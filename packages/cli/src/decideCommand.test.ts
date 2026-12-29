@@ -571,6 +571,60 @@ describe("cast decide --category outside the vocabulary", () => {
   });
 });
 
+// Which asks say `check`: the promise that this cast starts the card's readers, so the server holds it for them.
+describe("cast decide asks for readers", () => {
+  const SITE = "https://x.test";
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  let asks: any[] = [];
+  let spec: string;
+  beforeEach(() => {
+    asks = [];
+    spec = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cast-decide-form-")), "spec.json");
+    fs.writeFileSync(spec, JSON.stringify({ question: "How should late orders be refunded?", kind: "form", form: { fields: [
+      { key: "scope", label: "Which orders?", type: "select", options: ["All", "Only the first"] },
+      { key: "when", label: "From when?", type: "select", options: ["Now", "Next month"] },
+    ] } }));
+    console.log = () => {};
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      asks.push(JSON.parse(String(init!.body)));
+      return new Response(JSON.stringify({ id: "d1", short_id: "sd-1" }), { status: 200 });
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+    fs.rmSync(path.dirname(spec), { recursive: true, force: true });
+  });
+  async function posted(...argv: string[]) {
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+    program.command("vault"); // --run takes only a command cast has
+    await program.parseAsync(["node", "cast", "decide", ...argv, "--context", "One real case.", "--no-task"]);
+    return asks.at(-1);
+  }
+
+  it("a form of two menus with a page does, like any card with a page", async () => {
+    expect(await posted("--spec", spec, "--report", "PageSlug01")).toMatchObject({ kind: "form", report_slug: "PageSlug01", check: true });
+    expect(await posted("Refund?", "-o", "Yes", "-o", "No", "--report", "PageSlug01")).toMatchObject({ kind: "single", check: true });
+    expect(await posted("Where do bills go?", "--line", "Billing email", "--report", "PageSlug01")).toMatchObject({ kind: "form", check: true });
+  });
+
+  it("an edit always does, and lets the server say whether the card needs them", async () => {
+    await posted("edit", "sd-1", "--report", "PageSlug01");
+    expect(asks.at(-1)).toMatchObject({ action: "edit", report_slug: "PageSlug01", check: true });
+  });
+
+  it("a value ask or a form with no page, and a --run, do not", async () => {
+    expect((await posted("Where do bills go?", "--line", "Billing email")).check).toBeUndefined();
+    expect((await posted("--spec", spec)).check).toBeUndefined();
+    expect((await posted("Let this session read the key?", "--run", "cast vault ls", "--report", "PageSlug01")).check).toBeUndefined();
+  });
+});
+
 describe("the cards' confidence against their answers", () => {
   const row = (answer_label: string, verdict: "ship" | "revise" | "drop", confidence?: number) => ({
     id: answer_label, question: "q", options: [], answer_label,
@@ -620,5 +674,42 @@ describe("cast decide question read-back", () => {
 
   it("stays quiet on an edit that leaves the question alone", () => {
     expect(capture(() => printPreview(undefined, [], undefined, "x".repeat(300), undefined, "kept"))).not.toContain("among dozens");
+  });
+});
+
+// A card's page goes through the same picture copy as `cast publish`
+// (publishPictures.ts), so whatever closes the page closes its pictures.
+describe("cast decide --report with a stored picture", () => {
+  it("publishes the page with the picture as a file of its own", async () => {
+    const site = "https://x.test";
+    const picture = `${site}/api/storage/0b1f7c52-9d1e-4a57-8f0a-2f7f3a1c9e44`;
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-decide-picture-"));
+    const page = path.join(dir, "page.html");
+    fs.writeFileSync(page, `<title>T</title><img src="${picture}">`);
+    const published: any[] = [];
+    const realFetch = globalThis.fetch;
+    const realLog = console.log;
+    console.log = () => {};
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url) === picture) return new Response(png);
+      if (String(url).endsWith("/cli/artifacts/publish")) published.push(JSON.parse(String(init!.body)));
+      return new Response(JSON.stringify({ slug: "abc123", url: `${site}/a/abc123` }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const { Command } = await import("commander");
+      const { registerDecideCommand } = await import("./decideCommand.js");
+      const program = new Command();
+      program.exitOverride();
+      registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: site, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+      await program.parseAsync(["node", "cast", "decide", "edit", "sd-1", "--report", page]);
+    } finally {
+      globalThis.fetch = realFetch;
+      console.log = realLog;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    expect(published).toHaveLength(1);
+    expect(published[0].files).toMatchObject([{ from: [picture], content_b64: png.toString("base64") }]);
+    expect(published[0].files[0].path).toMatch(/^_pic\/[0-9a-f]{32}\.png$/);
   });
 });

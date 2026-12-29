@@ -5,6 +5,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { parseCodeThreadRootKey } from "@codecast/shared/comments";
 import { plainPreview } from "./chatText";
 import { canAccessComment, codeThreadRows } from "./codeComments";
+import { mayNamePage } from "./lib/cardPages";
 import {
   type ReadCtx,
   type PageCache,
@@ -46,12 +47,13 @@ export const pageKind: ThreadKindResolver = {
   async access(ctx, userId, row, cache) {
     // The owner and the verified commenters. A mention alone files the row
     // but does not open the discussion: access arrives with their first
-    // comment. Anonymous commenters have no account and no inbox.
+    // comment. Anonymous commenters have no account and no inbox. A closed
+    // page's discussion closes with it: having commented once is no key.
     const artifact = await artifactFor(ctx, row, cache);
     if (!artifact) return false;
     if (String(artifact.user_id) === String(userId)) return true;
     const comments = await pageCommentsFor(ctx, row, cache);
-    return comments.some((c) => String(c.author_user_id) === String(userId));
+    return comments.some((c) => String(c.author_user_id) === String(userId)) && (await mayNamePage(ctx, artifact, userId));
   },
   async unread(ctx, userId, row, cache) {
     const rows = await pageCommentsFor(ctx, row, cache);
@@ -86,7 +88,7 @@ export const pageKind: ThreadKindResolver = {
       comments: comments.map(stripCommentEmail),
     });
   },
-  async preview(ctx, _userId, row, cache) {
+  async preview(ctx, userId, row, cache) {
     const rows = await pageCommentsFor(ctx, row, cache);
     const newest = rows.reduce<Doc<"artifact_comments"> | null>(
       (best, c) => (!best || c.created_at >= best.created_at ? c : best), null);
@@ -96,7 +98,7 @@ export const pageKind: ThreadKindResolver = {
       _id: String(newest._id),
       user_id: newest.author_user_id ? String(newest.author_user_id) : undefined,
       author_kind: "user",
-      author_name: displayName(user) ?? newest.author_name,
+      author_name: (await displayName(ctx, userId, user)) ?? newest.author_name,
       created_at: newest.created_at,
       preview: plainPreview(newest.text, 160),
     };
@@ -124,9 +126,9 @@ function isOthersCodeComment(c: Doc<"review_comments">, userId: Id<"users">): bo
   return !c.author_user_id || String(c.author_user_id) !== String(userId);
 }
 
-async function codeAuthorName(ctx: ReadCtx, cache: PageCache, c: Doc<"review_comments">): Promise<string | undefined> {
+async function codeAuthorName(ctx: ReadCtx, userId: Id<"users">, cache: PageCache, c: Doc<"review_comments">): Promise<string | undefined> {
   if (c.author_kind === "agent") return "Agent";
-  return displayName(await userFor(ctx, cache, c.author_user_id)) ?? c.author_github_username ?? undefined;
+  return (await displayName(ctx, userId, await userFor(ctx, cache, c.author_user_id))) ?? c.author_github_username ?? undefined;
 }
 
 export const codeKind: ThreadKindResolver = {
@@ -164,7 +166,7 @@ export const codeKind: ThreadKindResolver = {
     const rows = (await codeThreadFor(ctx, row, cache)).slice(-THREAD_PAYLOAD_ROWS);
     payload.codeComments.push(...rows);
   },
-  async preview(ctx, _userId, row, cache) {
+  async preview(ctx, userId, row, cache) {
     const rows = await codeThreadFor(ctx, row, cache);
     const newest = rows[rows.length - 1];
     if (!newest) return null;
@@ -172,7 +174,7 @@ export const codeKind: ThreadKindResolver = {
       _id: String(newest._id),
       user_id: newest.author_user_id ? String(newest.author_user_id) : undefined,
       author_kind: newest.author_kind === "agent" ? "agent" : "user",
-      author_name: await codeAuthorName(ctx, cache, newest),
+      author_name: await codeAuthorName(ctx, userId, cache, newest),
       created_at: newest.created_at,
       preview: plainPreview(newest.content, 160),
     };

@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { c } from "../colors.js";
 import { execFileSync, spawnSync } from "../proc.js";
+import { keepStationLogs } from "../workspace/recordHold.js";
 import type { WorkflowGraph, WorkflowNode } from "./types.js";
 
 const NAMES_TREE = /\$(?:worktree\b|\{worktree\})/;
@@ -80,7 +81,8 @@ export async function branchForRemovedTree(repoRoot: string, branch: string): Pr
     git("branch", branch, `${ARCHIVE_REF_PREFIX}${branch}`);
   }
   // git refuses to check a branch out again while it still lists the removed directory as its worktree.
-  git("worktree", "prune");
+  const { pruneWorktrees } = await import("../workspace/acquireLeftovers.js");
+  await pruneWorktrees(repoRoot);
   // A branch checked out in another worktree is another run's now (restoreRunTree): git would refuse it anyway.
   const { worktreeOf } = await import("../lineTrialBranch.js");
   return worktreeOf(repoRoot, branch) ? "taken" : "free";
@@ -136,6 +138,12 @@ export async function releaseEndedRunTree(cwd: string, context: Record<string, s
     const repoRoot = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     const { readState } = await import("../workspace/contract.js");
     const tree = readState(repoRoot, name)?.path ?? path.join(repoRoot, ".codecast", "worktrees", name);
+    const { heldReason } = await import("../workspace/treePolicy.js");
+    const held = heldReason(tree);
+    if (held) {
+      console.log(`${c.dim}Kept worktree ${name}: ${held}${c.reset}`);
+      return;
+    }
     // Nobody asks the tree's typecheck watchers again once its run is over, and each holds gigabytes of the
     // machine's typecheck budget until its 45-minute idle exit (ct-115006). Their tsc works in the tree, so they
     // go before the look at what sits in it, or they alone would keep it.
@@ -207,6 +215,7 @@ export async function freeRunPreview(cwd: string, context: Record<string, string
   if (!dir || !fs.existsSync(path.join(dir, "preview.ran"))) return false;
   const [{ LINE_TEMPLATE_FILES }, { expandScriptVars }, { lineCommandEnv }] = await Promise.all([import("./templates.js"), import("./commandStation.js"), import("../lineProfile.js")]);
   const script = `${LINE_TEMPLATE_FILES["prototype/down.sh"]}\ndir=$run_dir\nfree_preview\n[ "$freed" = true ]\n`;
+  keepStationLogs(script, dir);
   const r = spawnSync("bash", ["-c", expandScriptVars(script, context)], { cwd, env: { ...process.env, ...lineCommandEnv(context) }, encoding: "utf-8" });
   if (r.status === 0) {
     console.log(`${c.dim}Freed the run's preview${c.reset}`);

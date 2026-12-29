@@ -8,6 +8,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { LEASE_TTL_MS } from "./ciLeases";
+import { recordLook } from "./ciPool";
 import { HANDOFF_MS, UNCLAIMED_ALERT_MS } from "./ciUnclaimed";
 
 setDefaultTimeout(120_000);
@@ -164,7 +165,142 @@ describe("a landing no host picks up", () => {
     const w = await world();
     await w.t.mutation(internal.metrics.pollDue, {});
     const names = await w.t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).map((f: any) => f.name));
-    expect(names.some((n: string) => n.includes("ciUnclaimed"))).toBe(true);
+    expect(names.filter((n: string) => n.includes("ciUnclaimed")).map((n: string) => n.split(":")[1]).sort()).toEqual(["check", "checkLooks"]);
+  });
+});
+
+describe("no look at main works (ct-119290)", () => {
+  const HOST = "<item><instanceId>i-0000000000000004</instanceId><instanceState><code>80</code><name>stopped</name></instanceState><launchTime>2026-12-23T18:00:00.000Z</launchTime><instanceLifecycle>spot</instanceLifecycle><tagSet><item><key>Name</key><value>codecast-ci-4</value></item><item><key>codecast-role</key><value>ci-pool</value></item></tagSet></item>";
+  /** A world whose real tick looks at a stubbed GitHub; `minute` runs the tick and then the check at that minute. */
+  async function looking(roles?: string[]) {
+    process.env.CI_POOL_ENABLED = "1";
+    process.env.CAST_MACHINES_AWS_ACCESS_KEY_ID = "AKIATEST";
+    process.env.CAST_MACHINES_AWS_SECRET_ACCESS_KEY = "secret";
+    const w = await world(roles);
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch((await ctx.db.query("github_app_installations").first())._id, { repository_selection: "all" });
+      await ctx.db.insert("github_installation_tokens", { installation_id: 1, token: "test-token", expires_at: T0 + 24 * 60 * MIN });
+    });
+    const gh = { down: false };
+    const calls = { started: 0 };
+    globalThis.fetch = (async (url: unknown, init?: any) => {
+      if (String(url).startsWith("https://api.github.com/")) {
+        if (gh.down) return new Response("unavailable", { status: 503 });
+        if (init?.headers?.["If-None-Match"]) return new Response(null, { status: 304 });
+        return String(url).endsWith("/commits/main") ? new Response(sha("1")) : Response.json([{ sha: sha("1"), parents: [] }]);
+      }
+      if (String(init?.body ?? url).includes("StartInstances")) calls.started++;
+      return new Response(`<r>${HOST}</r>`);
+    }) as unknown as typeof fetch;
+    const tick = async (m: number) => { setSystemTime(new Date(T0 + m * MIN)); return w.t.action(internal.ciPool.tick, {}); };
+    const checkLooks = async (m: number) => { setSystemTime(new Date(T0 + m * MIN)); return (await w.t.mutation(internal.ciUnclaimed.checkLooks, {}))[0]; };
+    const minute = async (m: number) => { await tick(m); return checkLooks(m); };
+    const look = () => w.t.run(async (ctx: any) => (await ctx.db.query("ci_pools").first()).look);
+    const setRoles = (status: string) => w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("org_roles").collect()) await ctx.db.patch(r._id, { status }); });
+    return { ...w, gh, calls, tick, checkLooks, minute, look, setRoles };
+  }
+
+  test("tells each role once at five minutes, with the error and since when, and once more when a look works", async () => {
+    const w = await looking();
+    expect(await w.minute(0)).toBeNull();
+    expect(await w.look()).toEqual({ from: T0, ok_at: T0 });
+    w.gh.down = true;
+    for (const m of [1, 2, 3, 4]) expect(await w.minute(m)).toBeNull();
+    expect(await w.told()).toEqual([]);
+    expect(await w.minute(5)).toBe("raised");
+    for (const m of [6, 7, 30]) expect(await w.minute(m)).toBeNull();
+    const first = await w.told();
+    expect(first.map(([to]) => to).sort()).toEqual(["infra", "release"]);
+    for (const [, text] of first) {
+      expect(text).toContain("has not worked for 5 minutes, since 2026-12-23 22:32 UTC");
+      expect(text).toContain("failed: GitHub answered 503: unavailable");
+    }
+
+    w.gh.down = false;
+    expect(await w.minute(31)).toBe("cleared");
+    expect(await w.minute(32)).toBeNull();
+    const after = (await w.told()).slice(2);
+    expect(after.map(([to]) => to).sort()).toEqual(["infra", "release"]);
+    expect(after[0]![1]).toContain("works again, as of 2026-12-23 23:03 UTC. None had worked since 2026-12-23 22:32 UTC. If at most 50 commits landed in between, all of them are queued now. If more did, only the newest is");
+    expect(await w.look()).toEqual({ from: T0, ok_at: T0 + 32 * MIN });
+
+    // The next outage is its own.
+    w.gh.down = true;
+    for (const m of [33, 34, 35, 36]) expect(await w.minute(m)).toBeNull();
+    expect(await w.minute(37)).toBe("raised");
+    expect(await w.told()).toHaveLength(6);
+  });
+
+  test("a one-off failure, again and again with a look that works between, tells nobody", async () => {
+    const w = await looking();
+    for (let m = 0; m < 12; m++) {
+      w.gh.down = m % 2 === 1;
+      expect(await w.minute(m)).toBeNull();
+    }
+    expect((await w.look()).error.text).toContain("503");
+    expect(await w.told()).toEqual([]);
+  });
+
+  test("a tick that stopped, or never recorded a look, alerts too and says so", async () => {
+    const w = await looking();
+    await w.minute(0);
+    for (const m of [1, 4]) expect(await w.checkLooks(m)).toBeNull();
+    expect(await w.checkLooks(5)).toBe("raised");
+    expect((await w.told())[0]![1]).toContain("No look is being recorded at all");
+
+    // A pool from before looks were recorded counts from the first check, so shipping this alerts nobody.
+    const old = await looking();
+    delete process.env.CI_POOL_ENABLED;
+    for (const m of [0, 4]) expect(await old.minute(m)).toBeNull();
+    expect(await old.minute(5)).toBe("raised");
+  });
+
+  test("a repository the GitHub App no longer covers is a failed look, and alerts", async () => {
+    const w = await looking();
+    await w.minute(0);
+    await w.t.run(async (ctx: any) => ctx.db.delete((await ctx.db.query("github_app_installations").first())._id));
+    for (const m of [1, 2, 3, 4]) expect(await w.minute(m)).toBeNull();
+    expect(await w.minute(5)).toBe("raised");
+    expect((await w.told())[0]![1]).toContain("no registered pool the GitHub App covers");
+  });
+
+  test("neither role reachable: the alert and the note are each tried again until one is", async () => {
+    const w = await looking();
+    await w.minute(0);
+    w.gh.down = true;
+    await w.setRoles("retired");
+    for (const m of [1, 2, 3, 4, 5, 6]) expect(await w.minute(m)).toBeNull();
+    expect((await w.look()).told).toBeUndefined();
+    await w.setRoles("active");
+    expect(await w.minute(7)).toBe("raised");
+    expect((await w.told())[0]![1]).toContain("for 7 minutes, since 2026-12-23 22:32 UTC");
+
+    w.gh.down = false;
+    await w.setRoles("retired");
+    expect(await w.minute(8)).toBeNull();
+    await w.setRoles("active");
+    expect(await w.minute(9)).toBe("cleared");
+    expect(await w.told()).toHaveLength(4);
+
+    const one = await looking(["release"]);
+    expect(await one.checkLooks(0)).toBeNull();
+    expect(await one.checkLooks(5)).toBe("raised");
+    expect((await one.told()).map(([to]) => to)).toEqual(["release"]);
+  });
+
+  test("a look that cannot be recorded never keeps the tick from waking a host", async () => {
+    const w = await looking();
+    await w.lease("a", T0);
+    const record = recordLook as any;
+    const real = record._handler;
+    record._handler = async () => { throw new Error("no write"); };
+    try {
+      expect(await w.tick(0)).toMatchObject({ started: ["i-0000000000000004"] });
+    } finally {
+      record._handler = real;
+    }
+    expect(w.calls.started).toBe(1);
+    expect(await w.look()).toBeFalsy();
   });
 });
 

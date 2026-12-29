@@ -35,7 +35,7 @@ const GROUPS: { name: string; rows: Row[] }[] = [
   {
     name: "Manage",
     rows: [
-      { cmd: "cast publish ls", does: "Every page: slug, title, version, kind, views, open comments, gates, session" },
+      { cmd: "cast publish ls [--all]", does: "Your 200 newest pages, or every one: slug, title, version, kind, views, gates, session; open comments on the plain list only" },
       { cmd: "cast publish versions <target>", does: "Version history with restore and compare hints" },
       { cmd: "cast publish rollback <target> <n>", does: "Restore version n as a new version" },
       { cmd: "cast publish comments <target>", does: <>Open comments; <C>--resolve &lt;id&gt;</C> or <C>--resolve-all</C></> },

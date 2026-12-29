@@ -76,6 +76,8 @@ export const SSH_CONFIG_BLOCK_START = "# >>> codecast git >>>";
 export const SSH_CONFIG_BLOCK_END = "# <<< codecast git <<<";
 export const PLACEHOLDER_NAME = "codecast";
 export const PLACEHOLDER_EMAIL = "codecast@local";
+/** What a commit goes out under for a person who hides their address and has a GitHub login (shared contracts/teamHosts). */
+const NOREPLY_SUFFIX = "@users.noreply.github.com";
 
 // ---------------------------------------------------------------------------
 // Origin parsing
@@ -181,6 +183,8 @@ export interface HostGitScriptOptions {
   lockWaitSeconds?: number;
   /** Write `identity` only where ~/.gitconfig has no user.email of its own (none, or the placeholder). */
   keepExistingIdentity?: boolean;
+  /** With keepExistingIdentity: an existing email equal to this one is replaced anyway (an identity written from the account's address before it was hidden). */
+  replaceEmail?: string;
   /** Keep ssh's default keys (~/.ssh/id_*) offered beside the device key, for a user whose own key already works. */
   keepDefaultKeys?: boolean;
 }
@@ -203,8 +207,10 @@ export const CREDENTIAL_USE_PATH_KEY = "credential.https://github.com.useHttpPat
  * up rather than replacing its own.
  */
 export const CREDENTIAL_HELPER_PATTERN = `^!.*cast ${CREDENTIAL_HELPER_VERB}$`;
-/** An askPass that answers nothing, so a credential prompt fails instead of blocking. */
-export const NO_ASKPASS = "/bin/true";
+/** An askPass that answers nothing, so a credential prompt fails instead of blocking. Linux and macOS both have it here. */
+export const NO_ASKPASS = "/usr/bin/true";
+/** What this script wrote before. macOS has no such file, so git there fell through to a prompt in the pane. */
+const OLD_NO_ASKPASS = "/bin/true";
 
 /** The keys ssh offers when no IdentityFile is configured; naming one IdentityFile drops them all. */
 export const SSH_DEFAULT_KEYS = ["~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa"] as const;
@@ -259,6 +265,7 @@ GC="$HOME/.gitconfig"
 ID_NAME=${shq(name)}
 ID_EMAIL=${shq(email)}
 KEEP_ID=${opts.keepExistingIdentity ? 1 : 0}
+REPLACE_EMAIL=${shq(opts.replaceEmail ?? "")}
 REPO=${shq(opts.repoPath ?? "")}
 ORIGIN=${shq(opts.origin ?? "")}
 APP_ORIGIN=${shq(opts.appOrigin ?? "")}
@@ -330,14 +337,19 @@ git config --file "$GC" --get-all include.path | grep -Fxq "$HOST_GIT" || git co
 # Either global file counts (~/.gitconfig, else git's XDG one; read by name,
 # since some gits skip the XDG file under --global once ~/.gitconfig exists);
 # an identity is still written to ~/.gitconfig.
+# The address this script wrote last is kept beside it: a GitHub noreply one that it wrote while the person hid their address
+# gives way to theirs once they show it again, and one they set themselves stays.
+wrote_email=$(git config --file "$HOST_GIT" --get codecast.identityEmail 2>/dev/null || true)
+case "$ID_EMAIL" in *${NOREPLY_SUFFIX}|"") ;; *) case "$wrote_email" in *${NOREPLY_SUFFIX}) [ -n "$REPLACE_EMAIL" ] || REPLACE_EMAIL=$wrote_email ;; esac ;; esac
 have_email=$(git config --file "$GC" --get user.email 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.email 2>/dev/null)
-if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ]; then
-  :
+if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ] && [ "$have_email" != "$REPLACE_EMAIL" ]; then
+  # An address other than the one written last is the person's own now: the record goes, so a noreply address they set later is not taken for ours.
+  [ "$have_email" = "$wrote_email" ] || git config --file "$HOST_GIT" --unset-all codecast.identityEmail 2>/dev/null || true
 elif [ -n "$ID_NAME" ] || [ -n "$ID_EMAIL" ]; then
   # A half nobody gave stays the host's own, else the placeholder's.
   [ -n "$ID_NAME" ] || ID_NAME=$(git config --file "$GC" --get user.name 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.name 2>/dev/null || echo ${shq(PLACEHOLDER_NAME)})
   [ -n "$ID_EMAIL" ] || ID_EMAIL=\${have_email:-${PLACEHOLDER_EMAIL}}
-  git config --file "$GC" user.name "$ID_NAME" && git config --file "$GC" user.email "$ID_EMAIL" && git config --file "$HOST_GIT" push.autoSetupRemote true && identity=mirrored
+  git config --file "$GC" user.name "$ID_NAME" && git config --file "$GC" user.email "$ID_EMAIL" && git config --file "$HOST_GIT" push.autoSetupRemote true && git config --file "$HOST_GIT" codecast.identityEmail "$ID_EMAIL" && identity=mirrored
   # Commits under the placeholder email are nobody's, whatever the name beside it.
   [ "$identity" = mirrored ] && [ "$ID_EMAIL" = ${shq(PLACEHOLDER_EMAIL)} ] && identity=placeholder
 elif [ -z "$have_email" ]; then
@@ -361,7 +373,9 @@ git config --file "$GC" ${shq(CREDENTIAL_USE_PATH_KEY)} true 2>/dev/null || true
 # per-url form of this key, so it reaches EVERY https remote on the host, not
 # only github.com: nothing on the box can ask a human for a password after
 # this, which is what we want on a machine with no human at it.
-[ -n "$(git config --file "$GC" --includes --get core.askPass 2>/dev/null)" ] || git config --file "$HOST_GIT" core.askPass ${shq(NO_ASKPASS)} 2>/dev/null || true
+case "$(git config --file "$GC" --includes --get core.askPass 2>/dev/null)" in
+  ""|${OLD_NO_ASKPASS}) git config --file "$HOST_GIT" core.askPass ${shq(NO_ASKPASS)} 2>/dev/null || true ;;
+esac
 [ -f "$GC" ] && chmod 600 "$GC"
 if [ "$lock_held" = 1 ] && grep -q "$lock_token" "$LOCK" 2>/dev/null; then rm -f "$LOCK"; fi
 # 5b. gh: a wrapper ahead of the real gh hands it GH_TOKEN from the same

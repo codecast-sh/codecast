@@ -6,6 +6,7 @@
 // gates), and the runtime the page loads is lib/castData.ts.
 
 import { v } from "convex/values";
+import { pageToUpdate } from "./lib/cardPages";
 import { action, internalAction, internalMutation, internalQuery } from "./functions";
 import type { ActionCtx } from "./functions";
 import { internal } from "./_generated/api";
@@ -480,7 +481,7 @@ export const ownerQueries = internalQuery({
     const artifact =
       bySlug && bySlug.user_id === args.owner
         ? bySlug
-        : await ctx.db.query("artifacts").withIndex("by_user_path", (q) => q.eq("user_id", args.owner).eq("source_path", args.target)).first();
+        : await pageToUpdate(ctx, { user_id: args.owner, source_path: args.target, card: false });
     if (!artifact) return null;
     const rows = await ctx.db.query("page_queries").withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id)).collect();
     return { artifact_id: artifact._id, slug: artifact.slug, title: artifact.title, rows: rows.sort((a, b) => a.position - b.position) };

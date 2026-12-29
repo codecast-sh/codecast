@@ -27,6 +27,11 @@ export const HostedAskingContext = createContext<boolean>(false);
 // say the card's question a second time.
 export const HostedCardShownContext = createContext<boolean>(false);
 
+// Whether the rows on screen are the store's live tail (ConversationViewProps
+// .liveTail). In a window around a jump target nothing keeps the store's rows
+// current, so a card may not read from them that the agent still waits on it.
+export const LiveTailContext = createContext<boolean>(false);
+
 // The decision reviews open under messages (MessageDecisionReview): message id
 // → the decisions it was opened on. The conversation view holds it, so a
 // review stays open while its virtualized row unmounts, and toggling one holds

@@ -117,6 +117,33 @@ describe("finalize refuses a manifest that misdescribes the helper", () => {
 });
 
 describe("only darwin is built on the Mac; finalize builds the rest on Linux", () => {
+  test("GitHub overlaps Swift with install, waits for both and propagates either failure", () => {
+    const run = step("Install dependencies").run;
+    expect(run).toContain("bun install --frozen-lockfile");
+    for (const scenario of ["success", "install", "swift", "codecast"]) {
+      const result = Bun.spawnSync(["bash", "-c", `
+        bun() {
+          if [[ "$1" == install ]]; then
+            if [[ "$RELEASE_RUNNER" != codecast ]]; then
+              [[ -n "$helper_pid" ]] || return 3
+              echo "install alongside helper"
+            fi
+            [[ "$SCENARIO" != install ]]
+          elif [[ "$1" == packages/cli/scripts/compile-computer-helper.ts ]]; then
+            echo "compiled"
+            [[ "$SCENARIO" != swift ]]
+          else
+            return 4
+          fi
+        }
+        ${run}
+      `], { env: { SCENARIO: scenario, RELEASE_RUNNER: scenario === "codecast" ? "codecast" : "" } });
+      expect(result.exitCode === 0).toBe(scenario === "success" || scenario === "codecast");
+      const lines = result.stdout.toString().trim().split("\n").sort();
+      expect(lines).toEqual(scenario === "codecast" ? [""] : ["compiled", "install alongside helper"]);
+    }
+  });
+
   test("the imsg and Darwin uploads overlap and both must finish successfully", async () => {
     const { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -165,8 +192,8 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
     expect(step(BUILD).run).toContain('CODECAST_BUILD_TARGETS="darwin-arm64 darwin-x64" ./scripts/build-binaries.sh');
     expect(step(MANIFEST).run).toContain("for artifact in codecast-darwin-arm64 codecast-darwin-x64; do");
     const upload = step("Upload the staging objects to R2").run;
-    expect(upload).toContain('r2-put.ts "$R2_BUCKET" --zstd');
-    expect(upload).toContain('"$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64"');
+    expect(upload).toContain("staging-delta.ts pack codecast-darwin-arm64 codecast-darwin-x64");
+    expect(upload).toContain('"$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64.zst"');
     expect(upload).not.toMatch(/linux|windows/);
   });
 

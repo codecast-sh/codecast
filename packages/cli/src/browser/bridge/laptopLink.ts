@@ -38,6 +38,9 @@ export const LAPTOP_LINK_CLOSED_FILE = "laptop-link-closed.json";
  */
 export const LAPTOP_LINKS_DIR = "laptop-links";
 
+/** Peer browser links opened over Tailscale direct grants (peer/browserClient.ts). */
+export const PEER_LINKS_DIR = "peer-links";
+
 export interface LaptopLinkClosed { v: 1; reason: "revoked"; laptop: string; hostId: string; at: number }
 
 export { LINK_HOST_PORT_BASE, LINK_HOST_PORT_SPAN };
@@ -56,15 +59,19 @@ export const isLinkDevice = (d: unknown): d is string => typeof d === "string" &
 
 export interface LaptopLink {
   v: 1;
-  /** The host loopback port forwarded to the laptop's bridge (linkHostPort: one per laptop). */
+  /** Target host IP; omitted (defaults to 127.0.0.1) for SSH reverse forwards, Tailscale IPv4 for peer links. */
+  host?: string;
+  /** The host loopback port forwarded to the laptop's bridge (or peer's Tailscale proxy port). */
   port: number;
   /** This host's own client token; the laptop stores only its hash. */
   token: string;
-  /** The laptop registry's id for this host: the bridge keys the token by it. */
+  /** The laptop registry's id for this host (or peer:<deviceId>): the bridge keys the token by it. */
   hostId: string;
   /** The laptop's name, for status lines. */
   laptop: string;
   linkedAt: number;
+  /** Optional expiry for peer links; expired files are ignored. */
+  expiresAt?: number;
   /** The laptop's device id; absent from a laptop whose cast predates per-laptop links. */
   device?: string;
   /** The user id the laptop is signed in as: a host session only uses its own person's laptop. */
@@ -75,7 +82,10 @@ export interface LaptopLink {
 export function readLaptopLinkFile(file: string): LaptopLink | null {
   try {
     const l = JSON.parse(fs.readFileSync(file, "utf-8")) as LaptopLink;
-    return l?.v === 1 && Number.isInteger(l.port) && typeof l.token === "string" && typeof l.hostId === "string" ? l : null;
+    if (!(l?.v === 1 && Number.isInteger(l.port) && typeof l.token === "string" && typeof l.hostId === "string")) return null;
+    if (l.host !== undefined && (typeof l.host !== "string" || !/^[0-9.]{7,15}$/.test(l.host))) return null;
+    if (l.expiresAt !== undefined && Date.now() > l.expiresAt) return null;
+    return l;
   } catch {
     return null;
   }
@@ -83,8 +93,9 @@ export function readLaptopLinkFile(file: string): LaptopLink | null {
 
 /**
  * Every laptop linked to this host right now, newest first, one per device.
- * The legacy file names whichever laptop wrote it last; it counts only for a
- * laptop that has no file of its own here (one whose cast predates them).
+ * Includes SSH links (`laptop-links/` + legacy `laptop-link.json`) and live
+ * direct Tailscale peer links (`peer-links/`). SSH links take precedence when
+ * both exist for the same device.
  */
 export function readLaptopLinks(home = browserHome(), owner?: string | null): LaptopLink[] {
   const dir = path.join(home, LAPTOP_LINKS_DIR);
@@ -93,6 +104,15 @@ export function readLaptopLinks(home = browserHome(), owner?: string | null): La
   const links = names.map((n) => readLaptopLinkFile(path.join(dir, n))).filter((l): l is LaptopLink => !!l);
   const legacy = readLaptopLinkFile(path.join(home, LAPTOP_LINK_FILE));
   if (legacy && !links.some((l) => (legacy.device && l.device === legacy.device) || l.token === legacy.token)) links.push(legacy);
+  const peerDir = path.join(home, PEER_LINKS_DIR);
+  let peerNames: string[] = [];
+  try { peerNames = fs.readdirSync(peerDir).filter((n) => n.endsWith(".json")); } catch { /* none yet */ }
+  for (const n of peerNames) {
+    const pl = readLaptopLinkFile(path.join(peerDir, n));
+    if (!pl) continue;
+    if (links.some((l) => (pl.device && l.device === pl.device) || l.token === pl.token)) continue;
+    links.push(pl);
+  }
   return links
     .filter((l) => !owner || !l.owner || l.owner === owner)
     .sort((a, b) => b.linkedAt - a.linkedAt);
@@ -151,12 +171,14 @@ export type LinkVerdict =
   | { mode: "host"; laptop?: string; reason: string; revoked?: true };
 
 /** The host's verdict once its laptop has refused this host's key. */
-export const revokedVerdict = (laptop: string, hostId: string): LinkVerdict => ({
-  mode: "host",
-  laptop,
-  revoked: true,
-  reason: `${laptop} refused this host's key (revoked there). To let this host use that Chrome again, ask your person with a Yes card: ${askToRun("Let this cloud host use the Chrome on your laptop again?", `cast browser extension link --host ${hostId}`, RUN_ON_LAPTOP)}`,
-});
+export const revokedVerdict = (laptop: string, hostId: string): LinkVerdict => {
+  const isPeer = hostId.startsWith("peer-");
+  const peerDevice = isPeer ? hostId.slice("peer-".length).replace(/-[0-9a-f]{8}$/, "") : "";
+  const reason = isPeer
+    ? `${laptop} refused this host's peer browser link (turned off or disallowed there). To re-enable it on ${laptop}, run \`cast browser extension peer on\` or ask your person with a Yes card: ${askToRun("Let this host use the Chrome on your laptop again?", `cast browser extension peer allow ${peerDevice || hostId}`, RUN_ON_LAPTOP)}`
+    : `${laptop} refused this host's key (revoked there). To let this host use that Chrome again, ask your person with a Yes card: ${askToRun("Let this cloud host use the Chrome on your laptop again?", `cast browser extension link --host ${hostId}`, RUN_ON_LAPTOP)}`;
+  return { mode: "host", laptop, revoked: true, reason };
+};
 
 /**
  * The whole probe's budget: a laptop that stopped answering costs a session
@@ -180,15 +202,16 @@ export const LINK_PROBE_BUDGET_MS = 5_000;
  */
 export async function proveLaptopBridge(link: LaptopLink, budgetMs = LINK_PROBE_BUDGET_MS): Promise<LinkVerdict | null> {
   const host = (reason: string): LinkVerdict => ({ mode: "host", laptop: link.laptop, reason });
+  const addr = link.host || "127.0.0.1";
   const nonce = randomNonce();
   let body: string;
   try {
-    const res = await fetch(`http://127.0.0.1:${link.port}/healthz?client=${encodeURIComponent(link.hostId)}&nonce=${nonce}`, { signal: AbortSignal.timeout(Math.max(100, budgetMs)) });
+    const res = await fetch(`http://${addr}:${link.port}/healthz?client=${encodeURIComponent(link.hostId)}&nonce=${nonce}`, { signal: AbortSignal.timeout(Math.max(100, budgetMs)) });
     body = await res.text();
   } catch {
     return host("the laptop is not reachable over its link");
   }
-  if (!body.startsWith("cast-bridge")) return host(`something else answers on 127.0.0.1:${link.port}`);
+  if (!body.startsWith("cast-bridge")) return host(`something else answers on ${addr}:${link.port}`);
   const proof = /proof=([0-9a-f]+)/.exec(body)?.[1];
   if (!secretMatches(bridgeProof(hashHostToken(link.token), "healthz", nonce), proof)) return revokedVerdict(link.laptop, link.hostId);
   return null;
@@ -201,7 +224,7 @@ export async function probeLaptopLink(link: LaptopLink, budgetMs = LINK_PROBE_BU
   const host = (reason: string): LinkVerdict => ({ mode: "host", laptop: link.laptop, reason });
   const refused = await proveLaptopBridge(link, budgetMs);
   if (refused) return refused;
-  const bridge = { port: link.port, token: link.token, extensionSeenAt: link.linkedAt, proven: true } as const satisfies ProvenBridge;
+  const bridge = { ...(link.host ? { host: link.host } : {}), port: link.port, token: link.token, extensionSeenAt: link.linkedAt, proven: true } as const satisfies ProvenBridge;
   let status: BridgeHostStatus;
   try {
     status = await Promise.race([

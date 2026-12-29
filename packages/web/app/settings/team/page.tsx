@@ -1,6 +1,6 @@
 import { useSyncTeamMembers } from "../../../hooks/useSyncTeamMembers";
 import { teamMembersOf } from "../../../lib/activeTeam";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { useRouter } from "next/navigation";
 import { useAction } from "convex/react";
@@ -94,10 +94,14 @@ export default function TeamPage() {
   // A regulated team's delete takes its data with it, for good (regulatedDeletion.destroyTeam).
   const regulated = !!regulatedTeam(team ? [team] : [], team?._id);
   const destroyPreview = useQueryNoThrow(api.regulatedDeletion.destroyPreview, deleteOpen && regulated && effectiveTeamId ? { team_id: effectiveTeamId } : "skip").data;
+  // The team page is the one place an admin reads an address a member hides: it comes from its own query, not the roster.
+  const pageEmails = useQueryNoThrow(api.teamDiscovery.teamPageEmails, effectiveTeamId ? { team_id: effectiveTeamId } : "skip").data;
+  const emailById = useMemo(() => new Map((pageEmails ?? []).map((r) => [String(r.user_id), r.email])), [pageEmails]);
+  const emailOf = (m: { _id: unknown; email?: string | null }) => emailById.get(String(m._id)) ?? m.email ?? undefined;
   const [roleChangeInProgress, setRoleChangeInProgress] = useState<Id<"users"> | null>(null);
   const [githubOrgName, setGithubOrgName] = useState("");
   const [isSyncingGithub, setIsSyncingGithub] = useState(false);
-  const [syncResult, setSyncResult] = useState<{ imported: any[]; skipped: any[]; total: number } | null>(null);
+  const [syncResult, setSyncResult] = useState<{ invited: any[]; skipped: Array<{ github_username: string; reason: string }>; total: number } | null>(null);
 
   // The dialog belongs to one team. If the active team changes underneath it
   // (the delete landed from another window, or the workspace was switched),
@@ -402,7 +406,7 @@ export default function TeamPage() {
         <SettingsSection
           title="GitHub org sync"
           icon={Github}
-          description="Import members from a GitHub organization to your team."
+          description="Email an invite to the members of a GitHub organization you own. Each person joins when they accept."
           actions={<GithubConnectControl user={user} need="read:org" returnTo="/settings/team" label="Allow org access" />}
         >
           <SettingsField
@@ -412,10 +416,15 @@ export default function TeamPage() {
               syncResult && (
                 <span>
                   <span className="text-sol-text">
-                    Imported {syncResult.imported.length} of {syncResult.total} members
+                    Invited {syncResult.invited.length} of {syncResult.total} members
                   </span>
                   {syncResult.skipped.length > 0 && (
-                    <span> · Skipped {syncResult.skipped.length} (already members)</span>
+                    <span>
+                      {" · Skipped "}
+                      {Object.entries(
+                        syncResult.skipped.reduce<Record<string, number>>((n, s) => ({ ...n, [s.reason]: (n[s.reason] ?? 0) + 1 }), {}),
+                      ).map(([reason, count]) => `${count} (${reason})`).join(", ")}
+                    </span>
                   )}
                 </span>
               )
@@ -436,7 +445,7 @@ export default function TeamPage() {
                 size="sm"
                 variant="cyan"
               >
-                {isSyncingGithub ? "Syncing..." : "Sync org"}
+                {isSyncingGithub ? "Inviting..." : "Invite members"}
               </Button>
             </div>
           </SettingsField>
@@ -467,7 +476,7 @@ export default function TeamPage() {
                     className="w-10 h-10 rounded-full"
                     fallback={
                       <div className="flex h-10 w-10 items-center justify-center rounded-full bg-sol-bg-highlight text-sm font-semibold text-sol-text">
-                        {member.name?.[0]?.toUpperCase() || member.email?.[0]?.toUpperCase() || "?"}
+                        {member.name?.[0]?.toUpperCase() || emailOf(member)?.[0]?.toUpperCase() || "?"}
                       </div>
                     }
                   />
@@ -487,7 +496,7 @@ export default function TeamPage() {
                     )}
                   </div>
                   <div className="truncate text-xs text-sol-text-muted">
-                    {member.email}
+                    {emailOf(member)}
                     {member.github_username && (
                       <>
                         {" • "}
@@ -508,7 +517,7 @@ export default function TeamPage() {
                 {!member.is_bot && effectiveTeamId && (
                   <WorkingDaysPicker
                     days={member.working_days}
-                    name={member.name || member.email || "member"}
+                    name={member.name || emailOf(member) || "member"}
                     editable={isAdmin || member._id === user._id}
                     onChange={(days) => setTeamMemberWorkingDays(effectiveTeamId, member._id, days)}
                   />
@@ -519,7 +528,7 @@ export default function TeamPage() {
                     value={member.role}
                     onChange={(e) => handleRoleChange(member._id, e.target.value as "member" | "admin")}
                     disabled={roleChangeInProgress === member._id}
-                    aria-label={`Role for ${member.name || member.email || "member"}`}
+                    aria-label={`Role for ${member.name || emailOf(member) || "member"}`}
                     className={`font-medium ${member.role === "admin" ? "text-sol-cyan" : "text-sol-text-muted"}`}
                   >
                     <option value="member">member</option>

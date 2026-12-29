@@ -10,6 +10,7 @@
 // its task. Landings after it get nothing and keep their places. A stack with no verdict, or red only where main is red
 // too, blames nobody: the green stacks below it still land. With none, a stack with no verdict holds as when the pool
 // does not answer (exit 4, poolHold), and one red only where main is exits 2.
+import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
@@ -185,7 +186,7 @@ export async function blameBatch(o: {
   const kept = land();
   if ("code" in kept) return kept;
   const made = marker(o.exec, o.at, culprit.commit, brief);
-  const pushed = "sha" in made ? o.exec("git", ["push", "-q", "--no-verify", "--force", "origin", `${made.sha}:refs/heads/${redBranch(culprit.mate.run)}`], o.at) : null;
+  const pushed = "sha" in made ? o.exec("git", [...GIT_PUSH, "-q", "--no-verify", "--force", "origin", `${made.sha}:refs/heads/${redBranch(culprit.mate.run)}`], o.at) : null;
   if (!pushed || pushed.status !== 0) o.log(`${runName(culprit.mate.run, culprit.mate.task)} made the batch red, but its brief could not be left on ${redBranch(culprit.mate.run)} (${"failed" in made ? made.failed : tail(pushed!.stderr)}); its own turn runs CI on it again`);
   if (culprit.mate.task) o.exec("cast", ["task", "comment", culprit.mate.task, brief, "-t", "blocker"], o.at);
   o.log(`${runName(culprit.mate.run, culprit.mate.task)} is the first red in the batch, ${runOf(first)}; ${below} land, and the landings after it keep their places`);

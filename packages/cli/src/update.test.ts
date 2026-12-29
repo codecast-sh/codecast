@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync } from "node:crypto";
 import { publicKeyToBase64, sha256Hex, signManifest, type UpdaterFs } from "@platform/cli-kit/update";
-import { DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING, createCodecastUpdater, makeCurlDownload, makeDarwinSignatureCheck, UPDATE_IN_PROGRESS, updateLockPath } from "./update";
+import { DARWIN_SIGNING_TEAM, MANAGED_UPDATE_NOTE, SOURCE_UPDATE_NOTE, howToUpdate, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING, createCodecastUpdater, makeCurlDownload, makeDarwinSignatureCheck, UPDATE_IN_PROGRESS, updateLockPath } from "./update";
 import { UPDATE_DEFER_RETRIES, UPDATE_DEFER_RETRY_MS, forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./daemonSelfUpdate";
 import { exclusiveUpdate, isReleaseRace, updateWithRetry } from "./updateRetry";
 
@@ -527,4 +527,10 @@ describe("darwin code signature gate", () => {
     expect(dec.decode(files.get("/opt/codecast/codecast")!)).toBe("OLD");
     expect([...files.keys()].filter((k) => k.startsWith("/opt/codecast/codecast."))).toEqual([]);
   });
+});
+
+it("names the way an update reaches this machine, so nobody is sent to a command that refuses", () => {
+  expect(howToUpdate(false, false)).toBe("install it with: cast update");
+  expect(howToUpdate(false, true)).toBe(MANAGED_UPDATE_NOTE);
+  expect(howToUpdate(true, false)).toBe(SOURCE_UPDATE_NOTE);
 });

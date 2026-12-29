@@ -17,7 +17,7 @@ import { useCallSync } from "../../hooks/useCallSync";
 import { HuddleAutoScribe } from "../../components/calls/HuddleAutoScribe";
 import { useWalkieSync } from "../../hooks/useWalkieSync";
 import { useRoomThreadAlerts } from "../../hooks/useRoomThreadAlerts";
-import { isVoiceHost } from "../../lib/desktop";
+import { isCallPanelWindow, isVoiceHost } from "../../lib/desktop";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { lazyNamed } from "../../lib/lazyNamed";
 
@@ -53,8 +53,10 @@ const CommandPalette = lazyNamed(() => import("../../components/CommandPalette")
  * will grow in.
  */
 export default function CallPanelPage() {
+  // Signed out, the call window waits where it is. The redirect took it to the
+  // sign-in page and from there to the inbox, a page that takes no calls.
   return (
-    <AuthGuard>
+    <AuthGuard blankSignedOut={isCallPanelWindow()}>
       <CallPanelWindow />
     </AuthGuard>
   );

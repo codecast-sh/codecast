@@ -32,9 +32,22 @@ export type MigrationDevice = {
   label?: string;
 };
 
+export type EligibilityReasonCode =
+  | "no_target"
+  | "held"
+  | "migrating"
+  | "placing"
+  | "not_claude"
+  | "same_device"
+  | "cloud_to_cloud"
+  | "source_offline"
+  | "no_online_laptop"
+  | "not_on_cloud"
+  | "target_offline";
+
 export type Eligibility =
   | { ok: true; direction: "to_cloud" | "to_local" }
-  | { ok: false; reason: string };
+  | { ok: false; code: EligibilityReasonCode; reason: string };
 
 const CLAUDE_TYPES = new Set(["claude", "claude_code", "claude-code", ""]);
 
@@ -43,23 +56,23 @@ export function eligibilityFor(
   target: MigrationDevice | undefined,
   devices: MigrationDevice[],
 ): Eligibility {
-  if (!target) return { ok: false, reason: "pick a destination" };
-  if (c.held_reason) return { ok: false, reason: c.held_reason };
-  if (c.migration) return { ok: false, reason: `already migrating (${c.migration.batch_id})` };
-  if (c.cloud_placement === "pending") return { ok: false, reason: "still being placed on the cloud host" };
-  if (!CLAUDE_TYPES.has((c.agent_type ?? "").toLowerCase())) return { ok: false, reason: "only Claude Code sessions can be transferred" };
-  if (c.owner_device_id === target.device_id) return { ok: false, reason: "already here" };
+  if (!target) return { ok: false, code: "no_target", reason: "pick a destination" };
+  if (c.held_reason) return { ok: false, code: "held", reason: c.held_reason };
+  if (c.migration) return { ok: false, code: "migrating", reason: `already migrating (${c.migration.batch_id})` };
+  if (c.cloud_placement === "pending") return { ok: false, code: "placing", reason: "still being placed on the cloud host" };
+  if (!CLAUDE_TYPES.has((c.agent_type ?? "").toLowerCase())) return { ok: false, code: "not_claude", reason: "only Claude Code sessions can be transferred" };
+  if (c.owner_device_id === target.device_id) return { ok: false, code: "same_device", reason: "already here" };
   const owner = devices.find((d) => d.device_id === c.owner_device_id);
   if (target.is_remote) {
-    if (owner?.is_remote) return { ok: false, reason: "cloud-to-cloud moves are not supported" };
+    if (owner?.is_remote) return { ok: false, code: "cloud_to_cloud", reason: "cloud-to-cloud moves are not supported" };
     // Only the owner holds the transcript and worktree; it must be up to push them.
-    if (owner && !owner.online) return { ok: false, reason: `${owner.label ?? "its machine"} is offline` };
+    if (owner && !owner.online) return { ok: false, code: "source_offline", reason: `${owner.label ?? "its machine"} is offline` };
     const anyLocalOnline = devices.some((d) => !d.is_remote && d.online);
-    if (!anyLocalOnline) return { ok: false, reason: "no online laptop can run the transfer" };
+    if (!anyLocalOnline) return { ok: false, code: "no_online_laptop", reason: "no online laptop can run the transfer" };
     return { ok: true, direction: "to_cloud" };
   }
-  if (!owner?.is_remote) return { ok: false, reason: "not on a cloud host (use Run on this device instead)" };
-  if (!target.online) return { ok: false, reason: `${target.label ?? "the destination"} is offline` };
+  if (!owner?.is_remote) return { ok: false, code: "not_on_cloud", reason: "not on a cloud host (use Run on this device instead)" };
+  if (!target.online) return { ok: false, code: "target_offline", reason: `${target.label ?? "the destination"} is offline` };
   return { ok: true, direction: "to_local" };
 }
 

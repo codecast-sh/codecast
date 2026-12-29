@@ -8,6 +8,7 @@
 // of haystacks on the first key.
 import { filterInboxScopeFromState } from "../store/inboxStore";
 import { warmSessionSearch } from "./instantSessionSearch";
+import { rowActivityAt } from "./rowActivityAt";
 import { searchIndexOf } from "./universalSearch";
 
 type Row = { _id: string; updated_at?: number; first_prompt?: string | null; [key: string]: any };
@@ -31,6 +32,17 @@ function learnOrigin(held: Row, index: Row): Row {
   const row = { ...held, first_prompt: index.first_prompt };
   withOrigin.set(held, { index, row });
   return row;
+}
+
+// A live row can lack its time (rowActivityAt says why): it takes the one
+// another copy of the session holds, so the pool sorts and draws it by that.
+const timed = new WeakMap<object, Row>();
+function withTime(row: Row, ...others: (Row | undefined)[]): Row {
+  const at = rowActivityAt(row, ...others);
+  if (at === undefined || at === row.updated_at) return row;
+  let hit = timed.get(row);
+  if (hit?.updated_at !== at) timed.set(row, (hit = { ...row, updated_at: at }));
+  return hit!;
 }
 
 // An index row is the viewer's own session (the index holds only those).
@@ -82,7 +94,7 @@ export function paletteSessionPool(state: Parameters<typeof filterInboxScopeFrom
   for (const c of serverRows ?? []) byId.set(c._id, c);
   for (const s of Object.values(scoped)) {
     const server = byId.get(s._id);
-    byId.set(s._id, server ? overlay(server, s) : s);
+    byId.set(s._id, withTime(server ? overlay(server, s) : s, server, state.sessionIndex?.[s._id]));
   }
   // The index (hooks/useSyncSessionIndex) reaches past the month the sessions
   // cache keeps. A row held above stays the live one and only learns what it
@@ -123,8 +135,8 @@ function patchPool(prev: Inputs, next: Inputs): Row[] {
   const rowFor = (id: string): Row | undefined => {
     const live = next.scoped[id];
     const fromServer = server.get(id);
-    const held = live ? (fromServer ? overlay(fromServer, live) : live) : fromServer;
     const indexed = index[id];
+    const held = live ? withTime(fromServer ? overlay(fromServer, live) : live, fromServer, indexed) : fromServer;
     return held ? (indexed ? learnOrigin(held, indexed) : held) : indexed ? ownIndexRow(indexed, next.meId) : undefined;
   };
   const touch = (id: string) => { if (!changed.has(id)) changed.set(id, rowFor(id)); };

@@ -1,6 +1,7 @@
 import { BOARD_VERBS } from '@codecast/shared/artifacts/board';
 
 import { BOARD_HANDLERS, boardVerb } from './board';
+import { LIMITS_VERBS } from './limits';
 import { parseWith, resolveCommand, type Tree } from './tree';
 import { VERBS, type Answer, type Handler } from './verbs';
 import { loadWorld, saveWorld, withLock, type FakeWorld, type WorldSeed } from './world';
@@ -13,7 +14,7 @@ export const DECLINE_EXIT = 125;
 
 /** A command path's handler: the fake's own verbs, then the board's. Looked up
  *  at call time, so verbs.ts stays a plain table that grow may edit. */
-export const handlerOf = (path: string): Handler | undefined => VERBS[path] ?? BOARD_HANDLERS[path];
+export const handlerOf = (path: string): Handler | undefined => VERBS[path] ?? LIMITS_VERBS[path] ?? BOARD_HANDLERS[path];
 
 /**
  * One call's answer. An argv the CLI refuses at parse time (an unknown

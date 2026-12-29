@@ -6,6 +6,7 @@ import type { SessionEdits } from "../land/attribute.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
+import type { RunLive } from "./liveRuns.js";
 import type { UnpushedCommit } from "./unpushedCommits.js";
 import { lineRunsRoot } from "./runDirs.js";
 
@@ -57,7 +58,7 @@ export type FrozenChange = {
   pushed?: boolean;
   /** Set on a placed change whose flow lands it (originBranch.ts landsBranch): the run's machine reads the graph from a stored copy that no longer says so. */
   lands?: boolean;
-  /** The run a placed change belongs to (set on the run's machine), which `cast flow refreeze <run>` names. */
+  /** The run a placed change belongs to, on both machines, which `cast flow refreeze <run>` names. */
   run?: string;
 };
 
@@ -167,11 +168,14 @@ export function readFrozenChange(runDir: string | undefined): FrozenChange | nul
  * The files other live runs of the same session froze from this checkout (their change.json beside `runDir` in the
  * checkout's run dirs, runDirs.ts). A run is live while its worktree is on disk: the daemon's worktree sweep removes a
  * run's tree once the server lists no live run working in it (worktreeGc.ts), so this needs no server call, and a run
- * that just ended keeps its files for the few minutes until the sweep. Each file maps to the run that froze it (its
- * run dir's name), so a refreeze that leaves one out can say where it went.
+ * that just ended keeps its files for the few minutes until the sweep. A run placed on another machine has no tree
+ * here: `placedLive` asks the server about it, and an answer that cannot be read counts as live, since a file held out
+ * is said while one taken from it lands unfinished. Each file maps to the run that froze it (its run dir's name), so a
+ * refreeze that leaves one out can say where it went.
  */
-export async function claimedByOtherRuns(root: string, runDir: string, change: Pick<FrozenChange, "session" | "conversation" | "branch">): Promise<Map<string, string>> {
+export async function claimedByOtherRuns(root: string, runDir: string, change: Pick<FrozenChange, "session" | "conversation" | "branch">, placedLive: RunLive = async () => null): Promise<Map<string, string>> {
   const { runWorktreePath } = await import("./subjectStation.js");
+  const { YOUNG_TREE_MS } = await import("./runBranch.js");
   const runs = lineRunsRoot(root);
   const claimed = new Map<string, string>();
   let dirs: string[];
@@ -179,11 +183,16 @@ export async function claimedByOtherRuns(root: string, runDir: string, change: P
   for (const d of dirs) {
     const dir = path.join(runs, d);
     if (path.resolve(dir) === path.resolve(runDir)) continue;
-    const other = readFrozenChange(dir);
-    if (!other || other.source !== "session" || other.pushed || other.branch === change.branch) continue;
-    const same = change.conversation ? other.conversation === change.conversation : !!change.session && other.session === change.session;
-    if (!same || !(await runWorktreePath(root, other.worktree))) continue;
-    for (const p of [...other.paths, ...(other.carried ?? [])]) claimed.set(p, d);
+    const mine = (other: FrozenChange | null): other is FrozenChange => !!other && other.source === "session" && other.branch !== change.branch
+      && (change.conversation ? other.conversation === change.conversation : !!change.session && other.session === change.session);
+    const here = readFrozenChange(dir);
+    const placed = readPlacedChange(dir);
+    const live = [
+      ...(mine(here) && !here.pushed && (await runWorktreePath(root, here.worktree)) ? [here] : []),
+      // Its run's id is recorded once the run exists; until then a fresh record is a run on its way.
+      ...(mine(placed) && (placed.run ? (await placedLive(placed.run)) !== false : Date.now() - fs.statSync(path.join(dir, PLACED_CHANGE_FILE)).mtimeMs < YOUNG_TREE_MS) ? [placed] : []),
+    ];
+    for (const other of live) for (const p of [...other.paths, ...(other.carried ?? [])]) claimed.set(p, d);
   }
   return claimed;
 }

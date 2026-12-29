@@ -14,11 +14,15 @@ import { CheckFailure, type ShortHere } from "./checkOutcome.js";
 import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
 import { queueMark } from "./stationQueue.js";
 import { isPidAlive } from "./workspace/chrome.js";
+import { projectHeapMb } from "./checkConfig.js";
+import { bunPeakKey, bunRunCap, bunRunRoom, isBunRun } from "./checkBunRuns.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
 import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
 
 /** The line an evicted watcher's log ends with, so an asker still on it is told to ask again (75) rather than of a death (70). */
 export const EVICTED_LINE = "stopped to make room for another watcher";
+/** The line a watcher's log ends with when an ask stops it to start another in its place, so other asks still on it follow the new one. */
+export const REPLACED_LINE = "stopped for a new watcher to take its place";
 
 /**
  * What a new watcher must fit within: a count (machineCap("check"), 16 unless
@@ -114,7 +118,7 @@ export function repoOf(root: string): string {
   return repos.get(root)!;
 }
 
-export type MachineCapacity = Capacity & { ceilingBytes: number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
+export type MachineCapacity = Capacity & { ceilingBytes: number; /** The ceiling of a watcher with this heap cap. */ ceilingOf: (heapMb?: number) => number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
 
 /**
  * The capacity rule, from its inputs: the machine's memory (its size, and
@@ -130,6 +134,8 @@ export function capacityFor(input: {
   totalBytes: number;
   maxWatchers: number;
   env?: NodeJS.ProcessEnv;
+  /** The heap cap the project asking for a watcher is given (projectHeapMb); none is the default cap. */
+  heapMb?: number;
   /** Peaks of the project asking for a watcher. */
   needPeaks: () => Peak[];
   /** Peaks of a live watcher's project. */
@@ -148,14 +154,15 @@ export function capacityFor(input: {
   const budget = budgetBytes(input.totalBytes, env);
   // A need above the whole budget means "alone" either way; capping it there keeps one project that died of memory
   // from holding every ask queued behind it to a reservation the machine can never offer.
-  const ceiling = Math.min(watcherCeilingBytes(env), Math.max(budget, 1));
+  const ceilingOf = (heapMb?: number): number => Math.min(watcherCeilingBytes(env, heapMb), Math.max(budget, 1));
+  const ceiling = ceilingOf(input.heapMb);
   const cold = coldReservationBytes(budget, input.learnedP95s, env);
   const holdOf = (w: WatchState & { dir: string }): number => {
     const known = input.peaksOf(w);
     const measured = input.measure(w);
     // Its size unreadable (ps failed or timed out under load) is unknown, not zero: it holds what its project reaches.
-    if (measured === null) return Math.max(w.peakRssBytes ?? 0, expectedBytes(known, ceiling, cold));
-    return holdBytes(w, measured, known, ceiling, cold);
+    if (measured === null) return Math.max(w.peakRssBytes ?? 0, expectedBytes(known, ceilingOf(w.heapMb), cold));
+    return holdBytes(w, measured, known, ceilingOf(w.heapMb), cold);
   };
   // Lazy, and measured once: sizing the head of the queue needs only its reservation, never the machine.
   let memory: MachineMemory | null = null;
@@ -193,6 +200,7 @@ export function capacityFor(input: {
     get needBytes() { return reservationBytes(input.needPeaks(), ceiling, cold); },
     holdOf,
     ceilingBytes: ceiling,
+    ceilingOf,
     coldBytes: cold,
   };
 }
@@ -208,8 +216,9 @@ export function machineCapacity(root: string, project: string, maxWatchers = mac
   return capacityFor({
     totalBytes: machineMemoryProbe.totalBytes(),
     maxWatchers,
+    heapMb: projectHeapMb(root, project),
     needPeaks: () => peaks(repoOf(root), project),
-    peaksOf: (w) => peaks(w.repo ?? repoOf(w.root), w.project),
+    peaksOf: (w) => peaks(w.repo ?? repoOf(w.root), isBunRun(w) ? bunPeakKey(w.project) : w.project),
     learnedP95s: learnedSizes().flatMap((l) => (l.warm && l.p95Bytes ? [l.p95Bytes] : [])),
     measure: (w) => {
       table ??= procTable();
@@ -346,34 +355,6 @@ export function coldBuildsFit(running: Array<number | null>, need: number | null
 
 /** A watcher still on its first pass. finishedAt: watchers from before firstFinishedAt existed. A bun run is counted in its own pool. */
 export const isColdBuild = (w: WatchState): boolean => !w.checker && !(w.firstFinishedAt ?? w.finishedAt);
-
-/**
- * bun check runs (checkBun.ts) have a pool of their own: each takes seconds,
- * four threads and one to three gigabytes, so waiting behind tsc first passes
- * that take minutes would cost more than the run. One per four cores, 1 to 4,
- * unless CAST_CHECK_BUN_RUNS sets it; memory admits them as it does watchers.
- */
-export const BUN_RUNS_ENV = "CAST_CHECK_BUN_RUNS";
-export const isBunRun = (w: WatchState): boolean => w.checker === "bun";
-
-/**
- * Whether one more bun run fits: under the run cap, and, beside other runs,
- * in the memory the machine has free now. A run never stops a watcher to make
- * room: it frees its memory in seconds, and a stopped watcher rebuilds its
- * whole program on its next ask. The first run always starts, as the first
- * watcher does, or a loaded machine would never check.
- */
-export function bunRunFits(runs: number, cap: number, needBytes: number, memory: MachineMemory | null, totalBytes = os.totalmem()): boolean {
-  if (runs >= cap) return false;
-  if (runs === 0 || !memory) return true;
-  return !underPressure(memory, totalBytes) && memory.availableBytes - memoryMarginBytes(totalBytes) >= needBytes;
-}
-
-export function bunRunCap(cores = os.availableParallelism?.() ?? os.cpus().length, env: NodeJS.ProcessEnv = process.env): number {
-  const set = parseInt(env[BUN_RUNS_ENV] ?? "", 10);
-  if (Number.isInteger(set) && set >= 1) return set;
-  return Math.max(1, Math.min(4, Math.floor(cores / 4)));
-}
 
 /** A project's learned p95, or null while none is known. */
 export function learnedP95(repo: string, project: string): number | null {
@@ -514,7 +495,7 @@ export function liveWords(live: Array<Pick<WatchState, "inProgress" | "askedAt" 
 async function bringUp(
   target: CheckProject,
   root: string,
-  opts: { start: WatcherStarter; note: (line: string) => void; isUp?: () => boolean; startNote?: string; bunRun?: boolean },
+  opts: { start: WatcherStarter; note: (line: string) => void; isUp?: () => boolean; startNote?: string; bunRun?: number },
   mayStart: () => boolean = () => true,
 ): Promise<void> {
   const project = target.name;
@@ -605,8 +586,8 @@ export async function startWhenSlotFrees(
     isUp?: () => boolean;
     /** The line noted on starting, in place of the watcher's. */
     startNote?: string;
-    /** A bun check run: it waits for a bun-run slot instead of a cold-build one. */
-    bunRun?: boolean;
+    /** A bun check run, by the threads it runs on: it waits for a bun-run slot instead of a cold-build one. */
+    bunRun?: number;
     /** The asking session, whose rank orders its ticket; by default CODECAST_CONVERSATION_ID. */
     conversation?: string;
   },
@@ -631,7 +612,7 @@ export async function startWhenSlotFrees(
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at, ...(conversation ? { conversation } : {}) }));
   let lastNote = "";
   let lastBehindCheck = 0;
-  const coldCap = opts.bunRun ? bunRunCap() : coldBuildCap();
+  const coldCap = opts.bunRun ? bunRunCap(opts.bunRun) : coldBuildCap();
   const need = learnedP95(repoOf(root), project);
   const slots = opts.bunRun ? "bun check run" : "cold build";
   /** A bun run last waited for memory, not for a slot. */
@@ -689,10 +670,9 @@ export async function startWhenSlotFrees(
         // A first pass starts only with a cold-build slot free; one behind the first in line also leaves the first's.
         // A bun run waits for a run slot and for memory as the machine has it now (bunRunFits), and stops nothing.
         const bunRoom = (): boolean => {
-          const runs = listWatchers().filter(isBunRun).length;
-          coldRunning = runs >= coldCap ? runs : 0;
-          const fits = bunRunFits(runs, coldCap, opts.maxWatchers !== undefined ? 0 : machineCapacity(root, `${project}.bun-check`).needBytes ?? 0, opts.maxWatchers !== undefined ? null : machineMemoryProbe.read());
-          bunShort = !fits && !coldRunning;
+          const { fits, running } = bunRunRoom(root, project, coldCap);
+          coldRunning = running;
+          bunShort = !fits && !running;
           return fits;
         };
         const coldSlotFree = (): boolean => {

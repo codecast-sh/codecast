@@ -66,8 +66,9 @@ A DRIFT line here means something else changed since the backend started, and th
 no `go` until someone knows what. `check` names changed environment values only, so once
 the two settings are in, any other kind of change would go unnamed.
 
-On 2026-12-23 the backend's start time was 2026-12-22T23:04:32Z, with a memory limit of
-256 GiB. A later start means someone restarted it: ask the Head of Infrastructure first.
+The backend last started at 2026-12-24T16:22:27Z, with a memory limit of 256 GiB. A later start
+means someone restarted it: ask the Head of Infrastructure first. Whatever `.env` held at that
+start is already running, so any value `check` names was changed after it.
 
 The data disk needs a finished snapshot from the last day, because deleted versions do not
 come back. The first line must say `completed`:
@@ -361,6 +362,11 @@ after the shim was killed. With the shim killed first it took 11 s. That machine
 ran no Postgres.
 
 ## What happened before
+
+On 2026-12-24 `docker compose up -d` met an old process that could not be killed yet ("PID … is
+zombie") and codecast was down 45 seconds. That can leave the container named
+`<id>_convex-backend-1`. `switch.sh` removes the old container before compose runs, so in
+rehearsal the same error only made it wait, and the new container got the plain name again.
 
 On 2026-12-09 and 2026-12-15 nobody had to force anything. The old server exited
 by itself, within about 2 minutes, and the site stayed down until someone ran the

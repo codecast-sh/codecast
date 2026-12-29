@@ -38,7 +38,7 @@ export interface MockCalls {
 
 export function makeScheduler(
   dueTasks: any[],
-  opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string } = {},
+  opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string; runsFile?: string } = {},
 ) {
   const calls: MockCalls = { claimed: [], failed: [], injected: [], completed: [], prompts: [], skipped: [] };
   const byId = new Map(dueTasks.map((t) => [t._id, t]));
@@ -92,7 +92,7 @@ export function makeScheduler(
     syncService: syncService as any,
     config: {},
     log: () => {},
-    runsFile: path.join(dir, "trigger-runs.json"),
+    runsFile: opts.runsFile ?? path.join(dir, "trigger-runs.json"),
   });
   return { scheduler: scheduler as any, calls };
 }

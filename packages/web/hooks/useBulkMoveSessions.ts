@@ -37,7 +37,10 @@ export function useBulkMoveSessions() {
   const createBatch = useMutation(api.sessionMigrations.createBatch);
   return useCallback(async (sessions: any[], device: Device) => {
     const store = useInboxStore.getState();
-    const plan = planBulkMove(sessions, device, devices);
+    // A destination outside the viewer's own devices is a team machine: route
+    // through the cross-account re-home rail, matching DeviceBadge's single move.
+    const isTeam = !devices.some((d) => d.device_id === device.device_id);
+    const plan = planBulkMove(sessions, device, devices, { isTeam });
     const name = deviceDisplayName(device);
     const ids = plan.batch.map((s) => store.getConvexId(s._id) ?? s._id).filter((id) => isConvexId(id));
     let batched = 0;
@@ -54,7 +57,7 @@ export function useBulkMoveSessions() {
         return;
       }
     }
-    for (const s of plan.reassign) void requestSessionMove(s._id, { device_id: device.device_id, is_remote: device.is_remote, label: name }).catch(() => {});
+    for (const s of plan.reassign) void requestSessionMove(s._id, { device_id: device.device_id, is_remote: isTeam ? false : device.is_remote, label: name }).catch(() => {});
     const moved = batched + plan.reassign.length;
     const skipped = [...plan.skipped.map((x) => `${x.session.short_id ?? String(x.session._id).slice(0, 8)}: ${x.reason}`), ...batchSkipped];
     if (moved === 0) {

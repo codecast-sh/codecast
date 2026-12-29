@@ -1,8 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
+
+// Each send test builds real git repositories, which takes over 5s on a busy machine.
+setDefaultTimeout(60_000);
 
 const SCRIPT = new URL("./cut-desktop-release.sh", import.meta.url).pathname;
 const dirs: string[] = [];
@@ -102,5 +105,23 @@ describe("the desktop send (ct-112399)", () => {
       const wait = Number(readFileSync(new URL(`./${script}`, import.meta.url), "utf-8").match(/CUT_WAIT_SECONDS:-(\d+)/)![1]);
       expect([script, wait + 300 <= station]).toEqual([script, true]);
     }
+  });
+});
+
+// The runner may be an Intel Mac, where electron-builder and clang build for Intel unless told otherwise (ct-119426).
+describe("the desktop build is for Apple silicon on any runner", () => {
+  const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf-8");
+
+  test("the workflow asks for arm64 and refuses an app with a part that lacks it", () => {
+    const workflow = Bun.YAML.parse(read(".github/workflows/cut-desktop-release.yml")) as { jobs: Record<string, { steps: { run?: string }[] }> };
+    const runs = Object.values(workflow.jobs).flatMap((job) => job.steps.map((step) => step.run ?? ""));
+    const builds = runs.flatMap((run) => run.split("\n")).filter((line) => /\bnpm run build\b/.test(line));
+    expect(builds.length).toBeGreaterThan(0);
+    for (const line of builds) expect(line).toContain("--arm64");
+    expect(runs.some((run) => /lipo .*-verify_arch arm64/.test(run))).toBe(true);
+  });
+
+  test("the notifications module is compiled for arm64", () => {
+    expect(read("packages/electron/scripts/build-native.sh")).toMatch(/clang\+\+[^\n]*-arch arm64/);
   });
 });

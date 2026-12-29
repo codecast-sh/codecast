@@ -4,8 +4,8 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { MOD_SECRET_NAME_RE, type ModManifest } from "@codecast/shared/contracts/mods";
-import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
-import { connectionKey } from "./tokenConnectors";
+import { encryptRefreshToken } from "./googleOAuth";
+import { connectionKey, decryptUnderConnectionKeys } from "./tokenConnectors";
 import { tokenUser } from "./modLocal";
 
 /**
@@ -17,13 +17,13 @@ import { tokenUser } from "./modLocal";
  * mod row's `secrets_set` says which are set and when, for the Mods page.
  */
 
-const MOD_SECRET_HKDF_INFO = "codecast-mod-secret-v1";
+export const MOD_SECRET_HKDF_INFO = "codecast-mod-secret-v1";
 const MAX_SECRET = 8_000;
 
 const deploymentKey = () => connectionKey("Mod secrets");
 
 export async function decryptModSecret(enc: string): Promise<string | null> {
-  return decryptRefreshToken(enc, deploymentKey(), MOD_SECRET_HKDF_INFO);
+  return decryptUnderConnectionKeys(enc, deploymentKey(), MOD_SECRET_HKDF_INFO);
 }
 
 /** The author's mod by id or name, with the secret declared in its manifest; a refusal names what is wrong. */

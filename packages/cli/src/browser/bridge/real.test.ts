@@ -20,6 +20,9 @@ import { freePort } from "../instance.js";
 import { isRealSession, realSessionKey } from "../engine.js";
 import { withAdvancedClone } from "../advanced.js";
 import { BRIDGE_STORE_URL, tabIdOfTarget, targetIdOfTab } from "./protocol.js";
+import { onPersonsMachineEachTest } from "../../test-helpers/personsMachine.js";
+
+onPersonsMachineEachTest();
 
 let dir: string;
 let prevEnv: string | undefined;

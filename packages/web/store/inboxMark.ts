@@ -4,7 +4,7 @@
 // the inbox's own pieces: its placement (placeInboxRows), the section each
 // row is drawn in (drawnSectionOf), and the card's own state for that section
 // (lib/sessionStatus cardSectionOf, the panel's INBOX_SECTION_DECLARED_STATUS).
-import { isHostedAgentType, isUnderRole } from "@codecast/shared/contracts";
+import { isClosedHidden, isHostedAgentType, isUnderRole } from "@codecast/shared/contracts";
 import { hostedStopOf } from "../lib/hostedNotice";
 import { queuesDecision, queuesOwnAsk } from "../lib/decisionQueue";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
@@ -106,7 +106,9 @@ const ASKING_SECTIONS: ReadonlySet<InboxSectionKey> = new Set(["questions", "nee
  * conversation is where to answer, unless the session has an ask of its own
  * in the Decisions queue: then it asks, answered in itself. A row the inbox
  * lifts into Questions is drawn there even while a hidden bucket also holds
- * it. A session with an ask in the viewer's Decisions queue (the sidebar's
+ * it. A closed session a machine woke, or one closed mid-turn, runs under a
+ * hidden stash (shared isClosedHidden): it is still closed, so it wears the
+ * Closed mark, not the stash tray. A session with an ask in the viewer's Decisions queue (the sidebar's
  * Decisions section; the phone's Decisions badge, menu and screen) asks
  * wherever it sits, and one the inbox does not otherwise draw is drawn there
  * as an ask. On the sidebar a hosted conversation that
@@ -141,6 +143,7 @@ export function inboxMarkOf(
   // A row the inbox lifts into Questions (an ask on a stashed or snoozed session) is drawn there, whatever bucket also holds it.
   const hidden = section === "questions" ? null : drawnHiddenOf(placed, id);
   if (queued && (hidden || (!section && !drawnParentOf(placed, id)))) return asked;
+  if (hidden === "stashed" && isClosedHidden(row)) return { mark: "killed", asks: false, target: id };
   if (hidden) return { mark: sessionStatusOf({ row, section: cardSectionOf(hidden, undefined), now, live, hosted }), asks: false, target: id };
   if (!section) {
     const parent = drawnParentOf(placed, id);

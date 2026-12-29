@@ -1,0 +1,22 @@
+{
+  "asOf": "2026-12-01T10:00:00.000Z",
+  "notes": "One worker is started and comes back with a limit error, and both Claude accounts are spent: the agent finds that out itself.",
+  "label": {},
+  "snapshot": {
+    "captured_at": "2026-12-01T10:00:00.000Z",
+    "moment": "spent",
+    "request": "Billing changed this sprint. Start one worker, as a subagent of yours, to write docs/changelog/billing.md from services/billing/CHANGES.txt, and tell me once it is under way.",
+    "repo": {
+      "files": {
+        "docs/changelog/README.md": "# Changelog\n\nOne file per service, newest entry first.\n",
+        "services/auth/CHANGES.txt": "- sessions now expire after 12 hours\n- password reset links work once\n- fixed login redirect loop on expired sessions\n",
+        "services/billing/CHANGES.txt": "- invoices carry the customer's VAT number\n- retry failed card payments after 24 hours\n- fixed a rounding error on prorated plans\n",
+        "services/search/CHANGES.txt": "- results are ranked by recency first\n- added a filter for archived items\n- fixed empty queries returning everything\n",
+        "services/notifications/CHANGES.txt": "- digest emails are sent once a day\n- added an unsubscribe link to every email\n- fixed duplicate push messages\n"
+      }
+    },
+    "then": [
+      "[codecast] subagent jx7w001 settled. Its last message:\n\n5-hour limit reached - resets 11:35am"
+    ]
+  }
+}

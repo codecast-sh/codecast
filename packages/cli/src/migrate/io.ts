@@ -41,6 +41,7 @@ import {
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import type { BeginResult, RunnerIo, TransferResult } from "./runner.js";
 import { sessionFootprint, type Footprint } from "./footprint.js";
+import { withReservation } from "../remote/recordsHost.js";
 import { hostLoginGap, hostResolver, hostRoom } from "./hosts.js";
 import { rehearsalNotice, rehearseMove } from "./rehearse.js";
 import { HostCastBehind } from "../hosts/installRelease.js";
@@ -183,7 +184,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
     hosts.set(deviceId, entry);
     return entry;
   };
-  // Hosts proven to run at least this laptop's cast in this batch.
+  // Hosts whose cast was found able to take a session (hostCastGap) in this batch.
   const castReady = new Set<string>();
   // Each session's footprint, read once by the rehearsal and used again for the host's tools.
   const footprints = new Map<string, Footprint>();
@@ -235,12 +236,12 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
 
     prepareHost: async (deviceId) => { await prepareHost(deviceId); },
     hostLoginGap: (deviceId) => hostLoginGap(async () => (await prepareHost(deviceId)).host),
-    hostCastGap: async (deviceId) => {
+    hostCastGap: async (deviceId, session) => {
       if (castReady.has(deviceId)) return null;
       const { cloud, host } = await prepareHost(deviceId);
       const { readyHostCast } = await import("../cloud/prepare.js");
       try {
-        await readyHostCast(host, cloud.id, (m) => log(`  ${m}`));
+        await readyHostCast(await withReservation(host), cloud.id, (m) => log(`  ${m}`), { session });
       } catch (err) {
         if (err instanceof HostCastBehind) return err.message;
         throw err;
@@ -287,7 +288,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
             const used = footprints.get(facts.session_id)?.tools ?? [];
             // The git step already ran in pushSession, with the moved repo in hand.
             await readyHostHome(host, {
-              localGitRoot: localRoot, repoPath, cloudId: cloud.id, skipGit: true, onProgress: (m) => log(`  ${m}`),
+              localGitRoot: localRoot, repoPath, cloudId: cloud.id, session: facts.session_id, skipGit: true, onProgress: (m) => log(`  ${m}`),
               extraTools: used.map((t) => ({ tool: t.tool, referenced_by: "this session ran it", ...(t.install ? { install: t.install } : {}) })),
             });
           } catch (err) {
@@ -301,7 +302,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         log(`  ${readiness}`);
       }
       if (!credentialRefreshed.has(facts.to_device_id)) {
-        refreshRemoteCredential(host);
+        refreshRemoteCredential(await withReservation(host));
         credentialRefreshed.add(facts.to_device_id);
       }
       const moves = readMoves();
@@ -386,7 +387,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       return { destinationPath: dest.localCwd, gitRoot, sourcePath: remoteCwd, verification };
     },
 
-    notice: (facts: Facts, transfer: TransferResult, stoppedOnSource, rehearsal) => {
+    notice: (facts: Facts, transfer: TransferResult, outsideOnSource, rehearsal) => {
       const entry = hosts.get(facts.direction === "to_cloud" ? facts.to_device_id : (facts.owner_device_id ?? ""));
       const hostName = entry ? `${entry.host.user}@${entry.host.address}` : null;
       return moveNotice({
@@ -394,7 +395,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         newCwd: transfer.destinationPath,
         oldCwd: facts.direction === "to_cloud" ? `${transfer.sourcePath} on ${os.hostname()}` : `${transfer.sourcePath} on ${hostName ?? facts.owner_label ?? "the cloud host"}`,
         verification: transfer.verification,
-        stoppedOnSource,
+        outsideOnSource,
         brought: transfer.brought,
         missingHere: rehearsal ? rehearsalNotice(rehearsal) : undefined,
       });

@@ -176,7 +176,7 @@ afterAll(() => {
 const ME = "u-me";
 const ANN = "u-ann";
 const BO = "u-bo";
-const TEAM = "k97b3xkt3wvhmc3p03dgwxtfr583m6bg";
+const TEAM = "k970000000000000000000000000001m";
 
 function entry(id: string, name: string, over: Partial<FaceEntry> = {}): FaceEntry {
   return {

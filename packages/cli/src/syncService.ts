@@ -10,10 +10,12 @@ import { readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import * as nodePath from "node:path";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { lookupByHash, lookupByPath, storeUpload } from "./imageCache.js";
 import { decodeImageBase64, detectImageMediaType, hashImageBytes } from "./imagePayload.js";
 import { countingSemaphore } from "./semaphore.js";
-import { redactSecrets } from "./redact.js";
+import { redactSecrets, redactSecretsDeep } from "./redact.js";
+import { vaultSettled, whenVaultSettled } from "./knownValueRedaction.js";
 import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
@@ -356,6 +358,23 @@ function withoutDeliveryIds<T extends { delivery_ids?: unknown }>(message: T): O
   return rest;
 }
 
+/** The arguments in which a call carries plain text for people: an error, a command's output, a run's summary. */
+const TEXT_ARGS = ["error", "message", "notice", "output", "reason", "summary", "title"];
+
+/** `args` with every plain text field through redactSecrets; the rest, and `args` itself, stay as they are. */
+export function withCleanText(args: Record<string, unknown>): Record<string, unknown> {
+  const text = TEXT_ARGS.filter((k) => typeof args[k] === "string").map((k) => [k, redactSecrets(args[k] as string)]);
+  return text.length ? { ...args, ...Object.fromEntries(text) } : args;
+}
+
+/** What a card may keep as rules. A rule with a secret in it is never kept: its patterns go out redacted, opaque and
+ *  with nothing for "always", and Claude's suggestions stay off the card. */
+export function keepableTerms(rule: PermissionRuleRequest | undefined, suggestions: unknown[] | undefined): { rule?: PermissionRuleRequest; suggestions?: unknown[] } {
+  const shown = redactSecretsDeep(rule);
+  if (!isDeepStrictEqual(shown, rule)) return { rule: { ...shown!, always: [], opaque: true } };
+  return { rule, ...(isDeepStrictEqual(redactSecretsDeep(suggestions), suggestions) && { suggestions }) };
+}
+
 export class SyncService {
   /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine, and (work_queue on) each local session's rank. */
   async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number>; idle_park_requested_at?: number } | undefined> {
@@ -452,10 +471,11 @@ export class SyncService {
   // wait exceeds ADD_MESSAGES_BATCH_TIMEOUT_MS, so callers time out while
   // their abandoned entries still run, retries re-enqueue duplicates, and
   // sync clogs against a perfectly healthy backend.
+  // Its plain text fields are cleaned here (withCleanText), so no caller has to.
   // `backoff: false` keeps a caller's refusal out of the shared backoff, so a
   // write nothing waits on (a live reply) can never pause message sync.
   private mutate(name: string, args: Record<string, unknown>, { backoff = true } = {}): Promise<any> {
-    return this.client.mutation(name as any, args, { skipQueue: true }).catch((err: unknown) => {
+    return this.client.mutation(name as any, withCleanText(args), { skipQueue: true }).catch((err: unknown) => {
       if (backoff && isWriteBudgetRefusal(err)) this.writeBudget.refused();
       throw err;
     });
@@ -923,6 +943,7 @@ export class SyncService {
    * silently disappears is the bug this whole path exists to fix.
    */
   async offloadFiles(messages: Array<{ files?: SyncFile[] }>): Promise<void> {
+    await whenVaultSettled();
     const uploads = countingSemaphore(IMAGE_UPLOAD_CONCURRENCY);
 
     const resolveFile = async (file: SyncFile): Promise<SyncFile> => {
@@ -975,6 +996,7 @@ export class SyncService {
     messages: Array<{ images?: Array<{ mediaType: string; data?: string; localPath?: string; storageId?: string; toolUseId?: string }> }>,
     _conversationId?: string,
   ): Promise<void> {
+    await whenVaultSettled();
     type Img = { mediaType: string; data?: string; localPath?: string; storageId?: string; toolUseId?: string };
 
     // A frame of a call the agent looked at syncs as the moment's reference,
@@ -1250,6 +1272,7 @@ export class SyncService {
     // The backstop for every client's sync pass: a session under a folder the
     // organization keeps on the device never reaches the server.
     if (params.projectPath && isManagedExcludedPath(params.projectPath)) throw new Error(POLICY_EXCLUDED_SESSION);
+    await whenVaultSettled();
     await this.throttle();
     const projectHash = params.projectPath
       ? hashPath(params.projectPath)
@@ -1266,7 +1289,7 @@ export class SyncService {
           project_hash: projectHash,
           project_path: params.projectPath,
           slug: params.slug,
-          title: params.title,
+          title: params.title && redactSecrets(params.title),
           ...(params.titleIsCustom ? { title_is_custom: true } : {}),
           started_at: params.startedAt,
           parent_message_uuid: params.parentMessageUuid,
@@ -1283,7 +1306,7 @@ export class SyncService {
           worktree_branch: gitInfo?.worktreeBranch,
           worktree_path: gitInfo?.worktreePath,
           worktree_status: gitInfo?.worktreeName ? "active" : undefined,
-          subagent_description: params.subagentDescription,
+          subagent_description: params.subagentDescription && redactSecrets(params.subagentDescription),
           is_subagent: params.isSubagent || undefined,
           runs_in_parent: params.runsInParent,
           agent_task_id: params.agentTaskId,
@@ -1319,6 +1342,7 @@ export class SyncService {
   }
 
   async linkSessions(parentConversationId: string, childConversationId: string, subagentDescription?: string): Promise<void> {
+    if (subagentDescription) await whenVaultSettled();
     await this.throttle();
     return this.guarded(async () => {
       await this.mutate(
@@ -1326,7 +1350,7 @@ export class SyncService {
         {
           parent_conversation_id: parentConversationId,
           child_conversation_id: childConversationId,
-          subagent_description: subagentDescription,
+          subagent_description: subagentDescription && redactSecrets(subagentDescription),
           api_token: this.apiToken,
         }
       );
@@ -1390,6 +1414,7 @@ export class SyncService {
     planContent: string;
     projectPath?: string;
   }): Promise<string | null> {
+    await whenVaultSettled();
     await this.throttle();
     return this.guarded(async () => {
       const result = await this.mutate(
@@ -1397,7 +1422,7 @@ export class SyncService {
         {
           api_token: this.apiToken,
           title: "",
-          content: params.planContent,
+          content: redactSecrets(params.planContent),
           source: "plan_mode",
           conversation_id: params.sessionId,
           project_path: params.projectPath,
@@ -1414,14 +1439,15 @@ export class SyncService {
     planShortId?: string;
     clientKey?: string;
   }): Promise<string | null> {
+    await whenVaultSettled();
     await this.throttle();
     return this.guarded(async () => {
       const result = await this.mutate(
         "tasks:create" as any,
         {
           api_token: this.apiToken,
-          title: params.title,
-          description: params.description,
+          title: redactSecrets(params.title),
+          description: params.description && redactSecrets(params.description),
           task_type: "task",
           status: "open",
           priority: "medium",
@@ -1485,6 +1511,7 @@ export class SyncService {
     usage?: import("./parser.js").ClaudeUsage;
     apiMessageId?: string;
   }): Promise<string> {
+    await whenVaultSettled();
     await this.throttle();
     await this.rescueLocalImageLinks([params]);
     // Before the images are copied out of the message: a frame's reference
@@ -1592,6 +1619,7 @@ export class SyncService {
     if (params.messages.length === 0) {
       return { inserted: 0, ids: [] };
     }
+    await whenVaultSettled();
     const echoes = this.deliveryEchoes;
     if (echoes) params = { ...params, messages: echoes.stamp(params.conversationId, params.messages) };
     params = { ...params, messages: params.messages.map((m) => (m.role === "human" && m.content.includes(' delivery="') ? { ...m, content: withoutDeliveryId(m.content) } : m)) };
@@ -1823,10 +1851,11 @@ export class SyncService {
 
   /** `provider`: the title is the provider's own name for the session (conversations.updateTitle's title_is_custom and replaces). */
   async updateTitle(conversationId: string, title: string, provider?: { replaces: string[] }): Promise<void> {
+    await whenVaultSettled();
     return this.guarded(async () => {
       await this.mutate("conversations:updateTitle" as any, {
         conversation_id: conversationId,
-        title,
+        title: redactSecrets(title),
         api_token: this.apiToken,
         ...(provider ? { title_is_custom: true, replaces: provider.replaces } : {}),
       });
@@ -1835,10 +1864,11 @@ export class SyncService {
 
   /** The local agent's own name for the session, kept only until a title pass names it (conversations.updateTitle's agent_guess). */
   async updateAgentTitle(conversationId: string, title: string): Promise<void> {
+    await whenVaultSettled();
     return this.guarded(async () => {
       await this.mutate("conversations:updateTitle" as any, {
         conversation_id: conversationId,
-        title,
+        title: redactSecrets(title),
         api_token: this.apiToken,
         agent_guess: true,
       });
@@ -2255,8 +2285,8 @@ export class SyncService {
     messageId: string;
     status: "pending" | "injected" | "delivered" | "failed" | "undeliverable";
     deliveredAt?: number;
-    // The paste was seen in the composer and the Enter accepted: the only
-    // "injected" a status ack may terminalize (managedSessions.ackableInjectedRow).
+    // Paste seen in composer and Enter accepted: if no echo arrives, the healer
+    // fails the row visibly as unconfirmed instead of re-typing automatically.
     pasteVerified?: boolean;
   }): Promise<void> {
     return this.guarded(async () => {
@@ -2311,12 +2341,13 @@ export class SyncService {
 
   // With holdReason the row is re-pended WITHOUT spending a retry: the paste was
   // refused because the terminal waits for a human, not because it failed.
+  // The screen excerpt is left out until the first Vault poll after a start; the next retry brings it.
   async retryMessage(messageId: string, opts?: { holdReason?: string; holdScreen?: string }): Promise<void> {
     return this.guarded(async () => {
       await this.mutate("pendingMessages:retryMessage" as any, {
         message_id: messageId,
         ...(opts?.holdReason ? { hold_reason: opts.holdReason } : {}),
-        ...(opts?.holdReason && opts.holdScreen ? { hold_screen: opts.holdScreen } : {}),
+        ...(opts?.holdReason && opts.holdScreen && vaultSettled() ? { hold_screen: redactSecrets(opts.holdScreen) } : {}),
         api_token: this.apiToken,
         device_id: deviceId(),
       });
@@ -2590,8 +2621,8 @@ export class SyncService {
           api_token: this.apiToken,
           ...(permissionMode ? { permission_mode: permissionMode } : {}),
           ...(openTasks ? { open_tasks: openTasks } : {}),
-          // The daemon's own post-injection presumption — painted, never taken
-          // as delivery proof (managedSessions.activeStatusAcksInjected).
+          // The daemon's own post-injection presumption — painted so the session
+          // reads live at once; agent status never proves delivery of a row.
           ...(presumed ? { presumed: true } : {}),
           ...(hibernatedAt !== undefined ? { hibernated_at: hibernatedAt } : {}),
           ...(settle?.sessionBoundary ? { session_boundary: true } : {}),
@@ -2638,23 +2669,25 @@ export class SyncService {
     suggestions?: unknown[];
     rule_request?: PermissionRuleRequest;
   } & PermissionSource): Promise<string> {
+    await whenVaultSettled();
     return this.guarded(async () => {
       const base = {
         conversation_id: params.conversation_id,
         session_id: params.session_id,
         tool_name: params.tool_name,
-        arguments_preview: params.arguments_preview,
+        arguments_preview: redactSecrets(params.arguments_preview),
         api_token: this.apiToken,
       };
       const create = (args: Record<string, unknown>) => this.mutate("permissions:createPermissionRequest" as any, args);
-      const bounded = params.rule_request && (await ruleBounds()).boundedRuleRequest(params.rule_request);
+      const kept = keepableTerms(params.rule_request, params.suggestions);
+      const bounded = kept.rule && (await ruleBounds()).boundedRuleRequest(kept.rule);
       const extras = {
-        ...(params.suggestions?.length && { suggestions: params.suggestions }),
+        ...(kept.suggestions?.length && { suggestions: kept.suggestions }),
         ...(params.subagent_type && { subagent_type: params.subagent_type }),
         ...(params.subagent_conversation_id && { subagent_conversation_id: params.subagent_conversation_id }),
         ...(params.safety_check && { safety_check: true }),
-        ...(params.intent && { intent: params.intent }),
-        ...(params.removals?.length && { removals: params.removals }),
+        ...(params.intent && { intent: redactSecrets(params.intent) }),
+        ...(params.removals?.length && { removals: redactSecretsDeep(params.removals) }),
         ...(bounded && { rule_request: bounded }),
       };
       if (Object.keys(extras).length === 0) return (await create(base)) as string;
@@ -2773,7 +2806,7 @@ export class SyncService {
           conversation_id: params.conversation_id,
           type: params.type,
           title: params.title,
-          message: params.message,
+          message: vaultSettled() ? redactSecrets(params.message) : "Open the session to see it.",
         }
       );
     } catch {

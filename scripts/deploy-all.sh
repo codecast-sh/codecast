@@ -124,11 +124,16 @@ fi
 echo ""
 
 # Wait until most Macs seen in the last 30 minutes run at least $1, for up to
-# $2 minutes. True when they do.
+# $2 minutes. True when they do. A refusal by run.sh (exit 2) ends the wait at once.
 await_fleet() {
-  local version="$1" minutes="$2" out total current
+  local version="$1" minutes="$2" out total current asked
   for _ in $(seq 1 "$minutes"); do
-    out=$(./packages/convex/run.sh devices:fleetAdoption "{\"version\":\"$version\"}" 2>/dev/null | tr -d "\n")
+    out=$(./packages/convex/run.sh devices:fleetAdoption "{\"version\":\"$version\"}" 2>/dev/null) && asked=0 || asked=$?
+    if [[ "$asked" == 2 ]]; then
+      echo "   ! run.sh refuses to read production for now, so nobody can say which CLI the Macs run; not waiting"
+      return 1
+    fi
+    out=$(echo "$out" | tr -d "\n")
     total=$(echo "$out" | sed -n 's/.*"total": *\([0-9]*\).*/\1/p')
     current=$(echo "$out" | sed -n 's/.*"current": *\([0-9]*\).*/\1/p')
     if [[ -n "$total" && "$total" -gt 0 && $((current * 10)) -ge $((total * 9)) ]]; then
@@ -163,13 +168,21 @@ else
       timeout 8 watchman version >/dev/null 2>&1 && echo "   watchman recovered" || echo "   WARNING: watchman still wedged; OTA may hang"
     fi
   fi
+  # A phone takes only updates made for its own app version, so each supported one gets its own.
+  # As ota.sh: phones match an update by app version, and a publish-only login may not record a fingerprint.
+  export EAS_SKIP_AUTO_FINGERPRINT=1
+  OTA_VERSIONS="$(node -p "require('./ota-versions.json').join(' ')")"
   if $PREVIEW_ONLY; then
     echo "   Pushing to preview branch..."
-    eas update --branch preview --message "$COMMIT_MSG" --non-interactive
+    for version in $OTA_VERSIONS; do
+      OTA_APP_VERSION="$version" eas update --branch preview --message "$COMMIT_MSG" --non-interactive
+    done
     echo "   ✓ OTA pushed to preview"
   else
     echo "   Pushing to production branch..."
-    eas update --branch production --message "$COMMIT_MSG" --non-interactive
+    for version in $OTA_VERSIONS; do
+      OTA_APP_VERSION="$version" eas update --branch production --message "$COMMIT_MSG" --non-interactive
+    done
     echo "   ✓ OTA pushed to production"
     # The mobile target's deploy (deploys.md DP11); a mark that fails never fails the release.
     cast ship mark --surface mobile --sha "$(git rev-parse HEAD)" || echo "   ! mobile deploy not recorded in codecast"

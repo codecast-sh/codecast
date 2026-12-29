@@ -302,6 +302,31 @@ export function canCarrySessions(
   return !p.reserved_for && !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
 }
 
+/** The first login saved on a machine whose sign-in would bring its sessions
+ *  back: dead with no live token behind it, on an account no profile there says
+ *  is spent or refused. Pool copies and logins kept for one job do not count.
+ *  While there is one the daemon keeps a signed-out machine off spent accounts
+ *  and the blocked banner offers the sign-in; both ask this, of every profile.
+ *  One model's own spent week does not count: the login still runs the others,
+ *  and the daemon cannot know which models the sessions stopped there run. */
+export function deadLoginWithRoom<
+  P extends {
+    email?: string;
+    usage?: CcUsage | null;
+    login_expired_at?: number | null;
+    access_refused_at?: number | null;
+    setup_token?: { expires_at: number } | null;
+    reserved_for?: string | null;
+    pool_share_id?: string;
+  },
+>(profiles: readonly P[], now: number): P | undefined {
+  const barred = (p: P) => !!p.access_refused_at || isUsageExhausted(p.usage, now);
+  const sameAccount = (a: P, b: P) => a === b || (!!a.email && a.email.trim().toLowerCase() === b.email?.trim().toLowerCase());
+  return profiles.find((p) =>
+    !p.pool_share_id && !p.reserved_for && !!p.login_expired_at && !(p.setup_token && p.setup_token.expires_at > now) &&
+    !profiles.some((q) => sameAccount(p, q) && barred(q)));
+}
+
 // ---------------------------------------------------------------------------
 // Explaining a recovery decision
 // ---------------------------------------------------------------------------
@@ -319,10 +344,16 @@ export function accountDisplayName(profiles: ReadonlyArray<{ name: string; email
   return p?.email || profileLabel(p?.name ?? key!.trim());
 }
 
+/** What a pooled copy's profile name starts with on every machine that holds one (accountPool.poolProfileName). */
+export const POOL_PROFILE_PREFIX = "pool-";
+
+/** Whether a profile name is a pooled copy's, which it still is once the copy left the machine and took its profile along. */
+export const isPoolProfileName = (name: string): boolean => name.startsWith(POOL_PROFILE_PREFIX);
+
 /** A profile's name as a person reads it: the daemon id without the
- * account-pool `pool-` prefix. Commands and keys keep the raw id. */
+ * account-pool prefix. Commands and keys keep the raw id. */
 export function profileLabel(name: string): string {
-  return name.replace(/^pool-/, "");
+  return isPoolProfileName(name) ? name.slice(POOL_PROFILE_PREFIX.length) : name;
 }
 
 /** The machine's `last_action` ("switch:<profile>", "manual", ...) as a phrase. */
@@ -350,9 +381,13 @@ export type RecoveryDecision = {
  * sessions it parked, and where the loop moved (or wants to move). The single
  * wording shared by the park card, the settings page and the CLI, so an
  * account change is never explained two different ways. Written in past tense
- * for what was done and future for what is proposed. */
-export function describeDecision(d: RecoveryDecision | undefined | null): string | null {
+ * for what was done and future for what is proposed. The accounts are named
+ * by their login address, so a text for anyone but the machine's owner passes
+ * `{ owner: false }`: it names no account and says the owner decides. */
+export function describeDecision(d: RecoveryDecision | undefined | null, opts: { owner?: boolean } = {}): string | null {
   if (!d) return null;
+  const owner = opts.owner !== false;
+  const active = owner ? d.from_email ?? "the active account" : "the active account";
   const sessions =
     d.parked_count && d.parked_count > 0
       ? `${d.parked_count} session${d.parked_count === 1 ? "" : "s"}`
@@ -360,19 +395,19 @@ export function describeDecision(d: RecoveryDecision | undefined | null): string
   // The cause, when the meters named a pegged window. Without one the honest
   // statement is just that the sessions parked — never invent a reason.
   const cause = d.pegged_window
-    ? `${d.pegged_window} hit its limit on ${d.from_email ?? "the active account"}`
-    : `${d.from_email ?? "the active account"} could not continue`;
-  const target = d.target_email ?? d.target_name?.replace(/^pool-/, "");
+    ? `${d.pegged_window} hit its limit on ${active}`
+    : `${active} could not continue`;
+  const target = owner ? d.target_email ?? d.target_name?.replace(/^pool-/, "") : undefined;
   const standing = d.target_percent != null ? ` (${Math.round(d.target_percent)}% used)` : "";
   switch (d.kind) {
     case "switch":
       return `${cause}, parking ${sessions} — switched to ${target ?? "another account"}${standing} and continued them.`;
     case "propose":
-      return `${cause}, parking ${sessions}. Recommended: ${target ?? "another account"}${standing} — waiting for you to approve the switch.`;
+      return `${cause}, parking ${sessions}. Recommended: ${target ?? "another account"}${standing} — waiting for ${owner ? "you" : "the machine's owner"} to approve the switch.`;
     case "continue":
       // The machine's login had room: sessions that parked on it, or on
       // another account's token, continued there without moving the machine.
-      return `${sessions} parked — continued them on ${target ?? d.from_email ?? "the active account"}, which had room.`;
+      return `${sessions} parked — continued them on ${target ?? active}, which had room.`;
     case "exhausted":
       return `${cause}, parking ${sessions} — every saved account is spent, waiting for the earliest window to reset.`;
   }

@@ -9,6 +9,9 @@
 //   recovers    a host back inside the threshold does not move
 //   no host     nothing always-on: nothing moves, one line to the owner, once
 //   nothing     a quiet host with nothing queued stays put
+//   slow        a host that is up and only freezing keeps its session, says
+//               nothing to the owner, and is still no destination
+//   pause       one hour between two moves, also after a move back by hand
 //   move back   always as the caller: refused onto a teammate's unshared
 //               machine (naming who can) and onto a host still offline;
 //               otherwise one action returns it and clears the line
@@ -17,8 +20,9 @@ import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
-import { ROLE_FAILOVER_QUIET_MS, hostTrouble, pickFailoverHost } from "./roleFailover";
+import { ROLE_FAILOVER_COOLDOWN_MS, ROLE_FAILOVER_QUIET_MS, hostTrouble, pickFailoverHost } from "./roleFailover";
 import { performReparentSessionToDevice } from "./devices";
+import { LOOP_FREEZE_ALERT_MS } from "./daemonLogs";
 import { moveBackRefusal, roleFailoverLine, roleMoveBackState } from "@codecast/shared/contracts/roleFailover";
 
 const MIN = 60_000;
@@ -122,10 +126,38 @@ test("with no cloud host nothing moves, and the owner gets one line, once", asyn
   expect(conv.owner_device_id).toBe("jason-mac");
   const lines = await notices(w.t, w.seed.ashot);
   expect(lines).toHaveLength(1);
-  expect(lines[0].message).toBe("@agent-quality is stuck: Jason's MacBook went offline for over 1 hour with work waiting, and there is no always-on machine to move it to.");
+  expect(lines[0].message).toBe("@agent-quality is stuck: Jason's MacBook went offline for over 1 hour with work waiting, and no always-on machine can run it.");
   await sweep(w.t, w.now + 5 * MIN);
   expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
 });
+
+// Dec 24: @codecast-cmo, a template role pinned to a closed MacBook, had work
+// waiting. The sweep picked a cloud host, the move refused, and the throw took
+// the owner's line with it, every five minutes for three hours.
+const pinToMac = (w: Awaited<ReturnType<typeof world>>) => w.t.run(async (ctx: any) => {
+  const project = await ctx.db.insert("projects", { user_id: w.seed.ashot, team_id: w.seed.team, title: "Marketing", status: "active", created_at: w.now, updated_at: w.now } as any);
+  await ctx.db.insert("org_template_instances", {
+    instance_key: "cmo", instance: "cmo", workspace: `team:${w.seed.team}`, template_id: "cmo", version: "1", digest: "d", project_id: project, role_id: w.role._id,
+    host: { machine: "jason-mac", dir: "/Users/jason/src/union", device_id: "jason-mac" }, phase: "ready", update_policy: "manual", created_by: w.seed.ashot, created_at: w.now, updated_at: w.now,
+  } as any);
+});
+const lackProfile = (w: Awaited<ReturnType<typeof world>>) => w.t.run((ctx: any) => ctx.db.patch(w.conv, { claude_profile: "work-profile" }));
+
+for (const [why, hold] of [["pinned to its template's machine", pinToMac], ["on a profile the cloud host lacks", lackProfile]] as const) {
+  test(`a role ${why} stays put, and the owner is told once`, async () => {
+    const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+    await hold(w);
+    expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason: "offline", moved: false })]);
+    const after = await w.t.run(async (ctx: any) => ({ role: await ctx.db.get(w.role._id), conv: await ctx.db.get(w.conv) }));
+    expect(after.conv.owner_device_id).toBe("jason-mac");
+    expect(after.role.failover).toMatchObject({ from: { device_id: "jason-mac" } });
+    expect(after.role.failover.to).toBeUndefined();
+    const lines = await notices(w.t, w.seed.ashot);
+    expect(lines.map((n: any) => n.message)).toEqual(["@agent-quality is stuck: Jason's MacBook went offline for over 1 hour with work waiting, and no always-on machine can run it."]);
+    expect((await sweep(w.t, w.now + 5 * MIN)).outcomes).toEqual([]);
+    expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
+  });
+}
 
 // The incident on Nov 15: a floor bump marked @agent-quality stuck, its host
 // updated minutes later, and the Stuck banner stayed for 16 hours.
@@ -254,16 +286,14 @@ test("a move by any path off the failover's host clears the line on the next swe
   expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toBeUndefined();
 });
 
-// Review of ct-115962: the move is refused by throwing, which rolls back its
-// whole mutation, so the clear has to have committed before it.
-test("a refused move still clears a false line, and moves nothing", async () => {
+// Review of ct-115962: a move that throws rolls back its whole mutation, so
+// the clear commits in one of its own, before the move is tried.
+test("a false line clears in its own mutation, before any move", async () => {
   const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
-  await w.t.run(async (ctx: any) => {
-    await ctx.db.patch(w.role._id, { failover: { at: w.now - 2 * 60 * MIN, reason: "offline", owner_user_id: w.seed.ashot,
-      from: { device_id: "jason-mac", label: "Jason's MacBook", user_id: w.seed.jason }, to: { device_id: "cloud-9", label: "cloud-9", user_id: w.seed.ashot } } });
-    await ctx.db.patch(w.conv, { claude_profile: "work-profile" }); // cloud-1 does not have it, so the move throws
-  });
-  expect((await sweep(w.t, w.now)).outcomes).toEqual([]);
+  await w.t.run((ctx: any) => ctx.db.patch(w.role._id, { failover: { at: w.now - 2 * 60 * MIN, reason: "offline", owner_user_id: w.seed.ashot,
+    from: { device_id: "jason-mac", label: "Jason's MacBook", user_id: w.seed.jason }, to: { device_id: "cloud-9", label: "cloud-9", user_id: w.seed.ashot } } }));
+  expect((await w.t.query(anyApi.roleFailover.planSweep, { now: w.now })).roles).toEqual([expect.objectContaining({ clearLine: true, trouble: true })]);
+  await w.t.mutation(anyApi.roleFailover.clearFalseLine, { role_id: w.role._id, now: w.now });
   const after = await w.t.run(async (ctx: any) => ({ role: await ctx.db.get(w.role._id), conv: await ctx.db.get(w.conv) }));
   expect(after.role.failover).toBeUndefined();
   expect(after.conv.owner_device_id).toBe("jason-mac");
@@ -290,6 +320,9 @@ test("hostTrouble folds in the unhealthy-host checks", () => {
   expect(hostTrouble({ ...up, cli_version: "1.4.9" }, {}, opts)).toBe("below_floor");
   expect(hostTrouble({ ...up, loop_freeze_1h_ms: 130_000 }, {}, opts)).toBe("freezing");
   expect(hostTrouble(up, { pane_refused_at: now - 5000 }, opts)).toBe("pane_refused");
+  // Freezing moves nothing, so it never hides a reason that does.
+  expect(hostTrouble({ ...up, loop_freeze_1h_ms: 130_000 }, { pane_refused_at: now - 5000 }, opts)).toBe("pane_refused");
+  expect(hostTrouble({ ...up, loop_freeze_1h_ms: 130_000, cli_version: "1.4.9" }, {}, opts)).toBe("below_floor");
   // A refusal from before the last failover is already handled.
   expect(hostTrouble(up, { pane_refused_at: now - 5000 }, { ...opts, lastFailoverAt: now - 1000 })).toBeNull();
   // A sleeping cloud host that queued work boots is not down.
@@ -308,6 +341,10 @@ test("pickFailoverHost takes the healthiest always-on machine", () => {
   expect(pickFailoverHost([a, b, laptop, old], "x", opts)?.device_id).toBe("b");
   expect(pickFailoverHost([a, b], "b", opts)?.device_id).toBe("a");
   expect(pickFailoverHost([laptop, old], "x", opts)).toBeNull();
+  // A machine that freezes past the alert bar is no destination, even alone.
+  const slow = { ...a, device_id: "s", loop_freeze_1h_ms: LOOP_FREEZE_ALERT_MS };
+  expect(pickFailoverHost([slow, a], "x", opts)?.device_id).toBe("a");
+  expect(pickFailoverHost([slow], "x", opts)).toBeNull();
 });
 
 test("the line names the account when the move changed it", () => {
@@ -324,3 +361,111 @@ test("a standing session that is a registered one is never failed over", async (
   expect((await w.t.run((ctx: any) => ctx.db.get(w.conv))).owner_device_id).toBe("jason-mac");
   expect(await notices(w.t, w.seed.ashot)).toEqual([]);
 });
+
+const patchMac = (w: Awaited<ReturnType<typeof world>>, fields: Record<string, unknown>) => w.t.run(async (ctx: any) => {
+  const mac = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "jason-mac");
+  await ctx.db.patch(mac._id, fields);
+});
+const roleAndConv = (w: Awaited<ReturnType<typeof world>>) => w.t.run(async (ctx: any) => ({ conv: await ctx.db.get(w.conv), role: await ctx.db.get(w.role._id) }));
+const slowMac = (w: Awaited<ReturnType<typeof world>>) => patchMac(w, { last_seen: w.now - 1000, loop_freeze_1h_ms: LOOP_FREEZE_ALERT_MS });
+
+for (const cloudHost of [true, false]) {
+  test(`a host that is up and only freezing keeps its session and tells the owner nothing (${cloudHost ? "with" : "without"} another host)`, async () => {
+    const w = await world({ macQuietMs: MIN, cloudHost });
+    await slowMac(w);
+    expect(await w.t.query(anyApi.roleFailover.planSweep, { now: w.now })).toEqual({ checked: 1, roles: [] });
+    for (const at of [w.now, w.now + 30_000]) expect((await sweep(w.t, at)).outcomes).toEqual([]);
+    expect(await w.t.mutation(anyApi.roleFailover.failOverRole, { role_id: w.role._id, now: w.now })).toBeNull();
+    const after = await roleAndConv(w);
+    expect(after.conv.owner_device_id).toBe("jason-mac");
+    expect(after.role.failover).toBeUndefined();
+    expect(after.role.failover_moved_at).toBeUndefined();
+    expect(await notices(w.t, w.seed.ashot)).toEqual([]);
+  });
+}
+
+test("a freezing host whose pane refused input still loses the session, for the refusal", async () => {
+  const w = await world({ macQuietMs: MIN });
+  await slowMac(w);
+  await w.t.run((ctx: any) => ctx.db.patch(w.conv, { pane_refused_at: w.now - MIN }));
+  expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason: "pane_refused", moved: true, to: "cloud-1" })]);
+});
+
+test("a stuck line clears once the host is back, even while it freezes", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN, cloudHost: false });
+  await sweep(w.t, w.now);
+  expect((await roleAndConv(w)).role.failover).toMatchObject({ reason: "offline" });
+  // No move happened, so no pause starts.
+  expect((await roleAndConv(w)).role.failover_moved_at).toBeUndefined();
+  await slowMac(w);
+  expect((await sweep(w.t, w.now)).outcomes).toEqual([]);
+  expect((await roleAndConv(w)).role.failover).toBeUndefined();
+  expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
+});
+
+// Every way back clears the line; none of them may end the pause with it.
+const waysBack: [string, (w: Awaited<ReturnType<typeof world>>) => Promise<unknown>][] = [
+  ["Move back", async (w) => { await shareMac(w); await w.asAshot.mutation(anyApi.roleFailover.moveBack, { role_id: String(w.role._id) }); }],
+  ["a pull onto the old host", async (w) => { await shareMac(w); await w.t.run((ctx: any) => performReparentSessionToDevice(ctx, w.seed.ashot, { session_id: String(w.conv), device_id: "jason-mac" })); }],
+  ["a write of the session's machine", (w) => w.t.run((ctx: any) => ctx.db.patch(w.conv, { owner_device_id: "jason-mac", user_id: w.seed.jason }))],
+];
+for (const [way, back] of waysBack) {
+  test(`the pause between moves holds after ${way}`, async () => {
+    const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+    expect((await failedOver(w)).role.failover_moved_at).toBe(w.now);
+    await macBack(w);
+    await back(w);
+    // The old host refuses input at once: a reason that does move a session.
+    const refuse = (at: number) => w.t.run((ctx: any) => ctx.db.patch(w.conv, { pane_refused_at: at }));
+    await refuse(w.now + MIN);
+    const early = w.now + ROLE_FAILOVER_COOLDOWN_MS - MIN;
+    await patchMac(w, { last_seen: early });
+    expect((await sweep(w.t, early)).outcomes).toEqual([]);
+    const held = await roleAndConv(w);
+    expect(held.conv.owner_device_id).toBe("jason-mac");
+    expect(held.role.failover).toBeUndefined();
+    expect(held.role.failover_moved_at).toBe(w.now);
+
+    const late = w.now + ROLE_FAILOVER_COOLDOWN_MS + MIN;
+    await w.t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { last_seen: late }); });
+    expect((await sweep(w.t, late)).outcomes).toEqual([expect.objectContaining({ reason: "pane_refused", moved: true })]);
+  });
+}
+
+// Counted from the last move, a refusal stays the reason until it is handled:
+// counted from the stuck line, it was gone on the next sweep, the line cleared,
+// and the sweep after that told the owner again.
+for (const freezing of [true, false]) {
+  test(`a refused pane with no other machine tells the owner once in an hour of sweeps (${freezing ? "freezing" : "quick"} host)`, async () => {
+    const w = await world({ macQuietMs: MIN, cloudHost: false });
+    await w.t.run((ctx: any) => ctx.db.patch(w.conv, { pane_refused_at: w.now - MIN }));
+    for (let at = w.now; at <= w.now + 60 * MIN; at += 5 * MIN) {
+      await patchMac(w, { last_seen: at, loop_freeze_1h_ms: freezing ? LOOP_FREEZE_ALERT_MS : 0 });
+      await sweep(w.t, at);
+    }
+    const after = await roleAndConv(w);
+    expect(after.conv.owner_device_id).toBe("jason-mac");
+    expect(after.role.failover).toMatchObject({ reason: "pane_refused", from: { device_id: "jason-mac" } });
+    expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
+  });
+}
+
+const settled: [string, string, (w: Awaited<ReturnType<typeof world>>) => Promise<unknown>][] = [
+  ["Move back", "jason-mac", async (w) => { await shareMac(w); await w.asAshot.mutation(anyApi.roleFailover.moveBack, { role_id: String(w.role._id) }); }],
+  ["Keep here", "cloud-1", (w) => w.asAshot.mutation(anyApi.roleFailover.keepHere, { role_id: String(w.role._id) })],
+];
+for (const [way, host, settle] of settled) {
+  test(`after ${way}, a refusal from before the move does not move the session once the hour is over`, async () => {
+    const w = await world({ macQuietMs: MIN });
+    // A second always-on machine, so the session could leave either host.
+    await w.t.run((ctx: any) => ctx.db.insert("devices", { user_id: w.seed.ashot, device_id: "cloud-2", label: "cloud-2", platform: "linux", is_remote: true, last_seen: w.now - 20_000 }));
+    await w.t.run((ctx: any) => ctx.db.patch(w.conv, { pane_refused_at: w.now - MIN }));
+    expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason: "pane_refused", moved: true, to: "cloud-1" })]);
+    await settle(w);
+    expect((await roleAndConv(w)).conv.pane_refused_at).toBe(w.now - MIN);
+    const late = w.now + ROLE_FAILOVER_COOLDOWN_MS + MIN;
+    await w.t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { last_seen: late }); });
+    expect((await sweep(w.t, late)).outcomes).toEqual([]);
+    expect((await roleAndConv(w)).conv.owner_device_id).toBe(host);
+  });
+}

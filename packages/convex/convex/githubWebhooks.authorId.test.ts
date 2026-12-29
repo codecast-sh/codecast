@@ -44,7 +44,7 @@ function setup(opts: { rowLogin: string; existingPr?: boolean }) {
     "githubWebhooks:applyPRSynchronize": async () => ({ ok: true }),
     "changeApprovals:gateFor": async () => null,
     "githubApp:getInstallationForRepoInTeam": async () => db._tables.github_app_installations[0],
-    "githubApp:getInstallationToken": async () => ({ token: "app-" + "installation-" + "token" }),
+    "githubApp:getCachedToken": async () => ({ token: "app-" + "installation-" + "token", expires_at: Date.now() + 3_600_000 }),
     "githubApi:getPRFiles": async () => ({ files: [], additions: 0, deletions: 0, changed_files: 0, commits_count: 1, base_ref: "main" }),
     "githubApi:listPRCommits": async () => [{ sha: SHA, message: "fix a thing" }],
     "pull_requests:updatePRFiles": async () => null,
@@ -69,7 +69,7 @@ function setup(opts: { rowLogin: string; existingPr?: boolean }) {
         pull_request: {
           id: 555, number: 12, title: "A change", body: "", draft: false, user: { login: who.githubLogin, id: who.githubId },
           head: { sha: SHA, ref: "fix-thing" }, base: { sha: "def", ref: "main" },
-          created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+          created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
         },
       };
     },

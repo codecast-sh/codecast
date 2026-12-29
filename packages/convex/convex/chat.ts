@@ -49,6 +49,7 @@ import {
   tallyUnread,
   threadFaceKey,
   withThreadMuted,
+  MAX_VOICE_WATCH_ROOMS,
 } from "@codecast/shared/chat";
 import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, isHostedAgentType, parseRoomKey } from "@codecast/shared/contracts";
 import { RateLimitError, checkRateLimit } from "./rateLimit";
@@ -56,6 +57,7 @@ import { matchHandle, resolveChatMentions, teamRoster } from "./lib/mentionResol
 import { agentPosterKey, hourBucket, mentionWakeQuotas, reserveQuotas, takeAgentPostQuota, takeQuotas } from "./lib/chatQuota";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { displayName } from "./lib/displayNames";
+import { personNamer } from "./lib/personNaming";
 import { purgeUserTeam, touchThread } from "./threadReads";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 // `userCanAccessAnchor` is the WAKE permission (any member of a team anchor's
@@ -97,8 +99,9 @@ import { collectChatExcerpt } from "./chatExcerpt";
 import { mayHandTo } from "./chatHandoff";
 import { onRoomLine, roomTakesTurns, type RoundResult } from "./chatRounds";
 import { openaiFetch } from "./lib/openai";
-import { upsertRead, touchThreadReads } from "./lib/chatReadState";
+import { recordThreadView, threadLastReadAt, upsertRead, touchThreadReads } from "./lib/chatReadState";
 import { notifyChat, threadParticipants, channelAudience, presentMembers } from "./lib/chatNotify";
+import { storageBlob } from "./lib/storageUrl";
 
 type ReadCtx = Pick<QueryCtx, "db"> | Pick<MutationCtx, "db">;
 
@@ -174,10 +177,9 @@ const VOICE_STALE_MS = 2 * 60_000;
 // orphan is minutes old at most, so the head of the channel is where it is —
 // and in a room busy enough to bury it, the burst is already scrolled past.
 const VOICE_SWEEP_SCAN = 25;
-// The walkie watcher's bounds: how many of the caller's DM rooms one
-// subscription may watch, and how deep into each it looks for a live burst.
-// A burst is by construction among the newest messages in its room.
-const VOICE_WATCH_CHANNELS = 40;
+// How deep into each DM the walkie watcher looks for a live burst (it watches
+// MAX_VOICE_WATCH_ROOMS of them). A burst is by construction among the newest
+// messages in its room.
 const VOICE_WATCH_SCAN = 5;
 
 // How long a placeholder may say "thinking" before the thread is told the answer
@@ -227,9 +229,10 @@ async function requireSessionMayRead(
   if (await sessionMayReadChannel(ctx, scope, channel, { deep: true, thread: opts.thread })) return;
   const withNames: string[] = [];
   let personInRoom = false;
+  const namer = personNamer(ctx, userId);
   for (const id of await channelMemberIds(ctx, channel._id)) {
     if (String(id) === String(userId)) personInRoom = true;
-    else withNames.push(oneLine(displayName(await ctx.db.get(id)), 40));
+    else withNames.push(oneLine(await namer.name(await ctx.db.get(id)), 40));
   }
   chatFail("FORBIDDEN", sessionDmRefusal(scope!, { withNames, readCommand, personInRoom }));
 }
@@ -769,7 +772,7 @@ export const listMessages = query({
     const messages = [...page.page].reverse().filter((r) => !isSilentAgentRow(r) || isClosedAgentPlaceholder(r));
     const reactions = await reactionsFor(ctx, messages);
     const threads = await threadSummariesFor(ctx, messages);
-    const authors = await authorsFor(ctx, messages);
+    const authors = await authorsFor(ctx, messages, userId);
     return {
       messages,
       reactions,
@@ -790,7 +793,9 @@ export const listMessages = query({
 export async function authorsFor(
   ctx: ReadCtx,
   rows: Array<Doc<"chat_messages"> | null>,
+  viewerId: Id<"users"> | null,
 ): Promise<Array<{ _id: Id<"users">; name: string; is_bot: boolean }>> {
+  const namer = personNamer(ctx, viewerId);
   const seen = new Set<string>();
   const out: Array<{ _id: Id<"users">; name: string; is_bot: boolean }> = [];
   for (const row of rows) {
@@ -801,7 +806,7 @@ export async function authorsFor(
     const user = await ctx.db.get(row.user_id);
     out.push({
       _id: row.user_id,
-      name: oneLine(displayName(user), 60),
+      name: oneLine(await namer.name(user), 60),
       is_bot: !!user?.is_bot,
     });
   }
@@ -926,6 +931,7 @@ export const getThread = query({
       has_more: false,
       next_cursor: null as string | null,
       unavailable: false,
+      last_read_at: null as number | null,
     };
     const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
     // Empty, not a throw, so a cached thread degrades instead of unmounting.
@@ -951,7 +957,7 @@ export const getThread = query({
     // anchor listening, nor the rows where it decided to stay quiet.
     const replies = [...page.page].reverse().filter((r) => !isSilentAgentRow(r) || isClosedAgentPlaceholder(r));
     const reactions = await reactionsFor(ctx, [root, ...replies]);
-    const authors = await authorsFor(ctx, [root, ...replies]);
+    const authors = await authorsFor(ctx, [root, ...replies], userId);
 
     // Whether a PLAIN reply posted now would reach the anchor — computed by the
     // same rule the send path applies (anchorFollowsThread), so the composer's
@@ -977,6 +983,8 @@ export const getThread = query({
       has_more: !page.isDone,
       next_cursor: page.isDone ? null : page.continueCursor,
       unavailable: false,
+      // The caller's own mark, never anyone else's. Reading here never moves it.
+      last_read_at: userId ? await threadLastReadAt(ctx, userId, root._id) : null,
     };
   },
 });
@@ -1323,7 +1331,8 @@ export const openDm = mutation({
     // notifies (chat_dm), which is the moment something was actually said.
     // A session reading as its person leaves the person's unread marks alone.
     if (speaker === userId && !readsAsPerson) await upsertRead(ctx, userId, teamId, room.channel._id, Date.now(), undefined, undefined);
-    const names = await Promise.all(others.map(async (id) => displayName(await ctx.db.get(id))));
+    const namer = personNamer(ctx, userId);
+    const names = await Promise.all(others.map(async (id) => namer.name(await ctx.db.get(id))));
     // Whose room this is: the session's own, a role's (its bot speaks), or the person's.
     const room_of = sessionRoom ? "session" : speaker !== userId ? "role" : "person";
     return { channel_id: room.channel._id, created: room.created, team_id: teamId, with: names, room_of };
@@ -1454,13 +1463,14 @@ export const listPeople = query({
       .withIndex("by_team_id", (q: any) => q.eq("team_id", teamId))
       .collect();
     const roles = new Map(memberships.map((m) => [m.user_id.toString(), m.role]));
-    const people = peopleOf(await teamRoster(ctx, teamId)).map((u) => ({
+    const namer = personNamer(ctx, userId);
+    const people = await Promise.all(peopleOf(await teamRoster(ctx, teamId)).map(async (u) => ({
       _id: u._id,
-      name: displayName(u),
+      name: await namer.name(u),
       handle: memberHandle(u),
       role: roles.get(u._id.toString()) ?? "member",
       is_you: u._id.toString() === userId.toString(),
-    }));
+    })));
     return { team_id: teamId, people };
   },
 });
@@ -1803,6 +1813,30 @@ export const markThreadRead = mutation({
       root_key: String(args.root_id),
     });
     return { root_id: args.root_id, last_read_at: result.last_read_at };
+  },
+});
+
+// A thread's replies were on the caller's screen, down to the named one (the
+// root, for a thread with none). The mark is that row's own stamp, never
+// "now": a reply that lands meanwhile stays unread. It follows nothing, so a
+// reader who never spoke in the thread gets no Threads inbox row from it.
+export const markThreadViewed = mutation({
+  args: {
+    api_token: v.optional(v.string()),
+    root_id: v.id("chat_messages"),
+    last_read_message_id: v.id("chat_messages"),
+  },
+  handler: async (ctx, args): Promise<{ root_id: Id<"chat_messages">; last_read_at: number | null }> => {
+    const userId = await requireCaller(ctx, args.api_token);
+    const root = await ctx.db.get(args.root_id);
+    if (!root || root.thread_root_id) chatFail("NOT_FOUND", "Thread not found");
+    const channel = await loadChannel(ctx, userId, root.channel_id);
+    const marker = await ctx.db.get(args.last_read_message_id);
+    // As markRead: a row that is gone or sits elsewhere moves nothing.
+    if (!marker || String(marker.thread_root_id ?? marker._id) !== String(root._id)) {
+      return { root_id: root._id, last_read_at: await threadLastReadAt(ctx, userId, root._id) };
+    }
+    return { root_id: root._id, last_read_at: await recordThreadView(ctx, userId, root, channel.team_id, marker.created_at) };
   },
 });
 
@@ -2995,7 +3029,7 @@ export const transcribeVoiceNote = internalAction({
     let content = "";
     if (process.env.OPENAI_API_KEY) {
       try {
-        const audio = await ctx.storage.get(args.storage_id);
+        const audio = await storageBlob(ctx, args.storage_id);
         if (audio) {
           const form = new FormData();
           // The extension is what the API reads the container off; the walkie
@@ -3259,7 +3293,7 @@ export const listLiveVoiceBursts = query({
       room_key?: string;
       created_at: number;
     }> = [];
-    for (const channelId of args.channel_ids.slice(0, VOICE_WATCH_CHANNELS)) {
+    for (const channelId of args.channel_ids.slice(0, MAX_VOICE_WATCH_ROOMS)) {
       const channel = await readChannel(ctx, userId, channelId);
       if (!channel || channel.kind !== "dm" || channel.archived_at) continue;
       const recent = await ctx.db
@@ -4491,6 +4525,7 @@ export async function collectLinesSince(
   // At most 20 channels per read; past that the answer is incomplete and says so.
   let truncated = channelIds.length > 20;
   const authors = new Map<string, Doc<"users"> | null>();
+  const namer = personNamer(ctx, userId);
   const lines: ChatLineSince[] = [];
   for (const channelId of channelIds.slice(0, 20)) {
     const channel = await readChannel(ctx as any, userId, channelId);
@@ -4515,7 +4550,7 @@ export async function collectLinesSince(
         message_id: row._id,
         channel_id: channel._id,
         channel_name: channel.name,
-        author_name: slack ? oneLine(slack.name || "Someone", 60) : row.origin_session_title ?? oneLine(displayName(author), 60),
+        author_name: slack ? oneLine(slack.name || "Someone", 60) : row.origin_session_title ?? oneLine(await namer.name(author), 60),
         is_bot: slack ? !!slack.is_bot : !!author?.is_bot,
         is_agent: slack ? !!slack.is_bot : !!author?.is_bot || row.origin === "agent",
         ...(row.external?.provider === "slack" && row.external.direction === "inbound" ? { via: "slack" as const } : {}),

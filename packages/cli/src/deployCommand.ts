@@ -61,7 +61,7 @@ export function registerDeployCommand(program: Command, deps: GroupDeps): void {
       const cwd = process.env.CODECAST_CWD || process.cwd();
       const repository = readLocalGitContext(cwd).repository;
       if (!repository) { console.error("No GitHub repository here: run inside the checkout whose targets these are"); process.exit(1); }
-      const head = originHead(cwd);
+      const head = await originHead(cwd);
       // --sha is the commit every deploy of the release makes live. --carrying plans the release by a commit main's
       // head holds (which targets lack it) and sends the head: a target whose command sends its tree can do only that.
       if (options.sha && options.carrying) { console.error("Name the commit to make live (--sha) or the one to carry (--carrying), not both"); process.exit(1); }

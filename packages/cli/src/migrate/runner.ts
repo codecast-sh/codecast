@@ -119,7 +119,7 @@ export interface RunnerIo {
   report(migrationId: string, patch: { status?: "waiting_idle" | "quiescing" | "transferring" | "switching" | "resuming"; stage?: string }): Promise<void>;
   enqueueQuiesce(migrationId: string, mode: "idle" | "force"): Promise<{ command_id: string | null; target_device_id: string | null }>;
   commandStatus(commandId: string): Promise<CommandStatus | null>;
-  finish(migrationId: string, args: { project_path: string; git_root?: string; verification?: string; source_path?: string }): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
+  finish(migrationId: string, args: { project_path: string; git_root?: string; verification?: string; source_path?: string; interrupted?: boolean }): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
   /** Hand a move back from a cloud host that cannot wake to the destination, which resumes the server's copy of the conversation. */
   resumeWithoutSource(migrationId: string, reason: string): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
   confirm(migrationId: string, ok: boolean, detail?: { error?: string; stage?: string }): Promise<void>;
@@ -132,10 +132,10 @@ export interface RunnerIo {
   /** Why the cloud host could not run a Claude session now (it has no live
    *  login and this machine has none to give it), or null when it can. */
   hostLoginGap(deviceId: string): Promise<string | null>;
-  /** Why the cloud host's cast cannot be brought to this machine's version
-   *  (hosts/updateHost castForPrepare installs it when behind), or null when
-   *  it runs at least that version. */
-  hostCastGap(deviceId: string): Promise<string | null>;
+  /** Why the cloud host's cast cannot take the session, or null when it can:
+   *  hosts/updateHost castForPrepare says which version a start needs there
+   *  and when it may install one. */
+  hostCastGap(deviceId: string, session?: string): Promise<string | null>;
   /** Whether the cloud host can take one more session now (cloud/hostHeadroom):
    *  `refuse` when it is out of memory, `small` when it has room but less memory
    *  than the session's repo declares it needs to typecheck and run its dev server. */
@@ -145,7 +145,7 @@ export interface RunnerIo {
   transferToCloud(facts: Extract<BeginResult, { ok: true }>, opts: { skipTree: boolean; pushedHead?: string; bring: string[] }): Promise<TransferResult & { localCwd: string; pushedHead?: string }>;
   transferToLocal(facts: Extract<BeginResult, { ok: true }>, opts?: { leaveFiles?: boolean }): Promise<TransferResult>;
   /** The reorientation notice for the moved agent, from what the transfer proved and what the rehearsal found. */
-  notice(facts: Extract<BeginResult, { ok: true }>, transfer: TransferResult, stoppedOnSource?: Array<{ name: string; via?: string }>, rehearsal?: MoveRehearsal): string | null;
+  notice(facts: Extract<BeginResult, { ok: true }>, transfer: TransferResult, outsideOnSource?: Array<{ name: string; via?: string }>, rehearsal?: MoveRehearsal): string | null;
 }
 
 /** Statuses that mean "a turn is being produced"; the wait is for these to end. */
@@ -264,8 +264,10 @@ export async function migrateRow(
   // Set once the session's running agent was stopped for the move: a failure
   // after that restarts it where it is.
   let stoppedRunning = false;
-  // What the source's quiesce named as started outside the agent's tree; its release stops them.
+  // What the source's quiesce named as started outside the agent's tree; its release stops all but the tmux sessions.
   let outside: Array<{ name: string; via?: string }> = [];
+  // Whether the stop cut a turn, by the status the source itself read; unset when it named none.
+  let interrupted: boolean | undefined;
   const fail = async (error: string): Promise<RowOutcome> => {
     io.log(`FAILED ${tag}: ${error}${stoppedRunning ? " (restarting it here)" : ""}`);
     await io.fail(id, error, false, stoppedRunning);
@@ -341,7 +343,7 @@ export async function migrateRow(
     if (facts.direction === "to_cloud") {
       const gap = await io.hostLoginGap(facts.to_device_id);
       if (gap) return fail(`${facts.to_label ?? "the cloud host"} has no Claude login (${gap}); the session was left running here`);
-      const castGap = await io.hostCastGap(facts.to_device_id);
+      const castGap = await io.hostCastGap(facts.to_device_id, facts.session_id);
       if (castGap) return fail(`${castGap}; the session was left running here`);
       const room = await io.hostRoom(facts.to_device_id, facts);
       if (room.refuse) return fail(`${facts.to_label ?? "the cloud host"} has no room for another session (${room.refuse}); the session was left running here. Free memory there (stop sessions on it) or move it to a bigger host`);
@@ -400,6 +402,7 @@ export async function migrateRow(
       try { parsed = st.result ? JSON.parse(st.result) : {}; } catch { /* non-JSON result: treat as done */ }
       if (parsed.quiesced === true && parsed.had_pane) stoppedRunning = true;
       if (parsed.quiesced === true && Array.isArray(parsed.outside)) outside = parsed.outside;
+      if (parsed.quiesced === true && typeof parsed.status === "string") interrupted = MID_TURN_AGENT_STATUSES.has(parsed.status);
       if (parsed.quiesced === false) {
         // A turn began between our check and the stop. Keep waiting inside
         // the same window; past it, force.
@@ -454,6 +457,7 @@ export async function migrateRow(
       git_root: transfer.gitRoot,
       verification: transfer.verification,
       source_path: transfer.sourcePath,
+      ...(interrupted === undefined ? {} : { interrupted }),
     });
     if (!fin.ok) return fail(`handoff refused: ${fin.reason}`);
     const notice = io.notice(facts, transfer, outside, rehearsal);

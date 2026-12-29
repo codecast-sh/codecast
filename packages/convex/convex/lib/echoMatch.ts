@@ -5,6 +5,7 @@ import type { Id } from "../_generated/dataModel";
 import { canonicalSlashCommand, stripPastedContent } from "@codecast/shared/contracts";
 import { redactSecrets } from "../redact";
 import { ATTACHMENT_FILE_RE } from "../sessionImages";
+import { storageUrl, type StorageUrlCtx } from "./storageUrl";
 
 // Storage ids embedded in an injected-image echo. The daemon delivers an image
 // as `[Image /tmp/codecast/images/<storageId>.png]` (downloadImage names the
@@ -77,14 +78,14 @@ export function resolveEchoImages(
 // missing thumbnail — so each candidate is resolved against storage first and
 // silently dropped if it doesn't exist.
 export async function verifiedEchoImages(
-  ctx: { storage: { getUrl: (id: Id<"_storage">) => Promise<string | null> } },
+  ctx: StorageUrlCtx,
   echoContent: string,
 ): Promise<Array<{ media_type: string; storage_id: Id<"_storage"> }>> {
   const kept: Array<{ media_type: string; storage_id: Id<"_storage"> }> = [];
   for (const ref of injectedImageRefs(echoContent)) {
     const id = ref.storage_id as Id<"_storage">;
     try {
-      if (await ctx.storage.getUrl(id)) kept.push({ media_type: ref.media_type, storage_id: id });
+      if (await storageUrl(ctx, id)) kept.push({ media_type: ref.media_type, storage_id: id });
     } catch {
       // Malformed id — not ours, ignore.
     }
@@ -117,15 +118,15 @@ export function imageEchoMatchesPending(
 // transcript row and leaving the delivered command's overlay unreconcilable.
 // "failed" rows are a second tier: a late echo proves a watchdog-failed row
 // actually landed. delivered/cancelled/undeliverable never re-match.
-// How far apart a status-ack "delivered" promotion and the transcript echo may
-// land while still pairing up. updateAgentStatus terminalizes injected rows the
-// moment the agent reports an active status — usually seconds before the echo
-// syncs — which made the echo unmatchable and silently dropped everything the
-// echo adopts from the pending row: sender attribution (from_user_id) on team
-// sends, client_id (web pending-copy reconcile), and images. Delivered rows are
-// a LAST-RESORT match tier: only rows not yet tied to an echo (echo_message_id
-// unset) and delivered within this window qualify, so an identical later send
-// can never be cross-stamped by an old delivered twin.
+// How far apart an explicit "delivered" settlement and the transcript echo may
+// land while still pairing up. Some deliveries settle explicitly before an echo
+// syncs (such as a slash command that opened a panel, or an app-server/cloud
+// ack), which would otherwise leave the echo unmatchable and drop everything
+// the echo adopts from the pending row: sender attribution (from_user_id) on
+// team sends, client_id (web pending-copy reconcile), and images. Delivered
+// rows are a LAST-RESORT match tier: only rows not yet tied to an echo
+// (echo_message_id unset) and delivered within this window qualify, so an
+// identical later send can never be cross-stamped by an old delivered twin.
 export const DELIVERED_ECHO_ADOPTION_WINDOW_MS = 30 * 60 * 1000;
 
 // Control bytes the terminal leaks into an echoed turn. The daemon clears the
@@ -213,9 +214,10 @@ export function findEchoedPendingMessage<
   const firstMatch = (statuses: readonly string[]) => inDeliveryOrder.find(
     (pm) => statuses.includes(pm.status) && !consumed?.has(pm._id) && contentMatches(pm),
   );
-  // Last resort: a row the status ack already terminalized before its echo
-  // synced. Adoption-only — markPendingDelivered on it is a no-op — and gated
-  // on never-adopted + recency so old delivered twins can't absorb a new echo.
+  // Last resort: a row settled explicitly before its echo synced (e.g. a slash
+  // command that opened a panel). Adoption-only — markPendingDelivered on it is
+  // a no-op — and gated on never-adopted + recency so old delivered twins can't
+  // absorb a new echo.
   const recentlyDeliveredMatch = () => inDeliveryOrder.find(
     (pm) =>
       pm.status === "delivered" &&

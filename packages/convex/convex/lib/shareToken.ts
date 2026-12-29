@@ -3,8 +3,9 @@
 // event. Leaf module, so a conversation, doc or plan mints its link without
 // importing publicShare.ts, whose call links reach the call modules and the
 // big import cycle (ct-92432).
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { isConversationOwner } from "../privacy";
 import { makePermanent } from "./accessKeys";
 import { recordAuthorityEvent } from "./authorityEvents";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./teamPolicyGuard";
@@ -30,6 +31,8 @@ export async function writeShareToken(
   // The api token of a CLI request, so a device enrolled in a team that
   // turned public sharing off is refused too (lib/teamPolicyGuard).
   apiToken?: string,
+  // The tool a change came through, for the audit row, when it is not the person's own press.
+  via?: string,
 ): Promise<"minted" | "revoked" | null> {
   // A call's link may also carry its video (callRecordings.setCallShareVideo).
   // That choice belongs to the link it was made for: a link cleared or
@@ -43,7 +46,7 @@ export async function writeShareToken(
       kind, actor_user_id: by, share_table: table, share_token: shareToken,
       conversation: table === "conversations" ? (row as any) : null,
       ...(table !== "conversations" && (row as any).team_id ? { team_id: (row as any).team_id } : {}),
-      detail: { before: { on: !!row.share_token }, after: { on: kind === "share_link_minted", table, row_id: row._id } },
+      detail: { before: { on: !!row.share_token }, after: { on: kind === "share_link_minted", table, row_id: row._id }, ...(via ? { via } : {}) },
     });
   };
   if (token === null) {
@@ -76,6 +79,31 @@ export async function claimShareToken(
   token: string | null,
   by?: Id<"users">,
   apiToken?: string,
+  via?: string,
 ): Promise<void> {
-  await writeShareToken(ctx, table, row, token, by, apiToken);
+  await writeShareToken(ctx, table, row, token, by, apiToken, via);
+}
+
+// ── Links to single messages (message_shares) ─────────────────────────────
+
+type MessageLink = Pick<Doc<"message_shares">, "user_id" | "created_at" | "revoked_at">;
+
+/** A link its maker turned off, or that was made before its session last became private, is closed for good. */
+const linkIsOn = (share: MessageLink, conversation: { message_links_closed_at?: number }): boolean =>
+  !share.revoked_at && share.created_at > (conversation.message_links_closed_at ?? 0);
+
+/** A message link serves while it is on and the person who made it still owns the session. */
+export async function messageLinkOpens(ctx: any, share: MessageLink, conversation: Doc<"conversations">): Promise<boolean> {
+  return linkIsOn(share, conversation) && (await isConversationOwner(ctx, share.user_id, conversation));
+}
+
+export function recordMessageLink(
+  ctx: Pick<MutationCtx, "db">, kind: "share_link_minted" | "share_link_revoked", userId: Id<"users">,
+  conversation: Doc<"conversations">, share: { _id: Id<"message_shares">; share_token: string },
+) {
+  const on = kind === "share_link_minted";
+  return recordAuthorityEvent(ctx, {
+    kind, actor_user_id: userId, conversation, share_table: "message_shares", share_token: share.share_token,
+    detail: { before: { on: !on }, after: { on, table: "message_shares", row_id: share._id } },
+  });
 }

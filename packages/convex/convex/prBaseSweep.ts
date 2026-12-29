@@ -9,6 +9,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { basePushedSince, scheduleMergeStateRefreshes } from "./prShepherd";
 import { baseSweepAt, sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
+import { tokenForPR } from "./lib/prAppAccess";
 
 /**
  * Open pull requests per page when they are listed. A row carries its files
@@ -87,7 +88,7 @@ export const sweepBase = internalAction({
     // One read of the branch head, for the whole repository, with the installation only: no one author's token
     // speaks for the repository, and with none the sweep goes straight on. The refresh batches it schedules resolve a
     // token for each PR themselves.
-    const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: first.prs[0]._id });
+    const token: string | null = await tokenForPR(ctx, first.prs[0]._id);
     if (token && (await basePushedSince(args.repository, args.base, token))) return 0;
     const ids = (await listOpenPRs(ctx, args.repository, args.base.branch)).map((pr) => pr._id);
     await scheduleMergeStateRefreshes(ctx, ids, 0);

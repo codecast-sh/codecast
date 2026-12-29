@@ -404,14 +404,17 @@ describe("runReconcileCrawl — a resync clears the watermark mid-crawl", () => 
       });
       setTimeout(resolve, 200); // a superseded run never completes
     });
-    return { done, release: async () => { while (!gates.length) await delay(1); gates.shift()!(); await delay(5); } };
+    return { done, release: async () => { while (!gates.length) await delay(1); gates.shift()!(); await delay(5); },
+      /** Until the crawl has asked for its nth page: a slow moment can outlast the wait in `release`, and a clear that lands before the next ask stops the run there. */
+      asked: async (n: number) => { while (page < n) await delay(1); } };
   };
 
   it("an old crawl in flight stamps nothing, and the relaunch runs the full walk", async () => {
     useInboxStore.getState().recordSyncMeta(KEY, { cursor: 50 }); // the old incremental watermark
     const log: string[] = [];
     const old = gatedCrawl("old", log);
-    await old.release(); // first page lands, checkpoint written
+    await old.release(); // first page lands
+    await old.asked(2);
     useInboxStore.getState().clearCrawlMetaForScope("team:T");
     expect(useInboxStore.getState().syncMeta[KEY]).toBeUndefined();
 
@@ -453,6 +456,7 @@ describe("runReconcileCrawl — a resync clears the watermark mid-crawl", () => 
     const log: string[] = [];
     const old = gatedCrawl("x", log);
     await old.release();
+    await old.asked(2);
     useInboxStore.getState().clearCrawlMetaForScope("team:T");
     await old.release();
     await old.done;

@@ -31,3 +31,13 @@ export function prMetadataFrom(prPayload: any): {
     assignees: (prPayload?.assignees ?? []).map((a: any) => a?.login).filter((l: any) => typeof l === "string"),
   };
 }
+
+/**
+ * When a push happened: GitHub's own `pushed_at` (whole seconds), so a push that came late lands where it belongs.
+ * Its arrival only when the payload has none: mixing the two would swap a push that came slowly with the one after it.
+ */
+export function pushTime(payload: any, arrivedAt: number): number {
+  const pushed = payload?.repository?.pushed_at;
+  const at = typeof pushed === "number" ? pushed * 1000 : Date.parse(pushed ?? "");
+  return Number.isFinite(at) ? at : arrivedAt;
+}

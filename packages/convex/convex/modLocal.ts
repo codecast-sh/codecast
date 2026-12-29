@@ -1,3 +1,4 @@
+import { personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -147,7 +148,8 @@ export const cliPendingCall = query({
 async function callerOf(ctx: any, call: any): Promise<{ id: string; name?: string; email?: string; is_author: boolean }> {
   const id = call.caller_id ?? call.user_id;
   const user = await ctx.db.get(id);
-  return { id: String(id), ...(user?.name ? { name: user.name } : {}), ...(user?.email ? { email: user.email } : {}), is_author: String(id) === String(call.user_id) };
+  const email = await personNamer(ctx, call.user_id).address(user); // told to the author's machine: only what the author may read
+  return { id: String(id), ...(user?.name ? { name: user.name } : {}), ...(email ? { email } : {}), is_author: String(id) === String(call.user_id) };
 }
 
 export const cliClaimCalls = mutation({

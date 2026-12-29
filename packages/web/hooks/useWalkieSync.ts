@@ -34,6 +34,8 @@ import {
   type LiveBurstRow,
 } from "../lib/calls/walkie";
 import { dmRoomEmptied, otherJoinedLive, senderHearingFrom, useWalkieStatus } from "./useWalkie";
+import { voiceWatchRooms } from "../lib/calls/voiceWatch";
+import { channelRowRoomKey } from "../lib/chatViews";
 import { machineDoorNow, subscribeMachineDoor, walkieDoorOpen } from "../lib/calls/walkieDoor";
 import { voiceHostElsewhere } from "../lib/desktop";
 import { useDeviceMuted } from "../lib/deviceMute";
@@ -58,16 +60,22 @@ export function useWalkieSync(): void {
   // read here as one value (lib/calls/walkieDoor).
   const machine = useSyncExternalStore(subscribeMachineDoor, machineDoorNow, machineDoorNow);
 
-  // The DM rooms worth watching. Subscribed as a signature of exactly those
-  // ids — the rail re-pushes on every message in every channel, and none of
-  // that moves this list.
+  // The DM rooms worth watching, the one the walkie is in always among them.
+  // Subscribed as a signature of exactly those ids: the rail re-pushes on every
+  // message in every channel, and most of that leaves this list as it was.
+  const { incoming, liveRoom } = useWalkieStatus();
+  const heardIn = incoming?.channelId;
+  const heldRoom = liveRoom?.key;
+  const watchSig = (st: any) =>
+    voiceWatchRooms(
+      st.chatRail,
+      st.chatChannels,
+      (channel, row) =>
+        channel._id === heardIn ||
+        (!!heldRoom && channelRowRoomKey(channel, row, String(st.currentUser?._id ?? ""), teamMembersOf(st)) === heldRoom),
+    ).join("|");
   const s = useTrackedStore([
-    (st: any) =>
-      (st.chatRail ?? [])
-        .map((r: any) => (st.chatChannels?.[r.channel_id]?.kind === "dm" ? r.channel_id : ""))
-        .filter(Boolean)
-        .sort()
-        .join("|"),
+    watchSig,
     (st: any) => st.currentUser?.walkie_pref ?? "",
     (st: any) => st.currentUser?.walkie_snoozed_until ?? 0,
     (st: any) => st.currentUser?.status ?? "",
@@ -78,23 +86,27 @@ export function useWalkieSync(): void {
     (st: any) => `${st.call?.roomKey ?? ""}:${st.call?.phase ?? ""}`,
   ]);
 
-  const channelIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const row of s.chatRail ?? []) {
-      if (s.chatChannels?.[row.channel_id]?.kind === "dm") ids.add(String(row.channel_id));
-    }
-    return [...ids].sort();
-  }, [s.chatRail, s.chatChannels]);
+  const watched = watchSig(s);
+  const channelIds = useMemo(() => (watched ? watched.split("|") : []), [watched]);
 
   const callsOn = !!s.callConfig?.enabled;
   const callSig = `${s.call?.roomKey ?? ""}:${s.call?.phase ?? ""}`;
   // The host hears for the whole app; a remote's copy of the same rows would
   // only be a subscription nobody reads.
   const hears = !machine.leader ? false : true;
-  const { data: bursts } = useQueryNoThrow(
+  const watching = isAuthenticated && callsOn && hears && channelIds.length > 0;
+  const { data, error } = useQueryNoThrow(
     api.chat.listLiveVoiceBursts,
-    isAuthenticated && callsOn && hears && channelIds.length > 0 ? { channel_ids: channelIds } : "skip",
+    watching ? { channel_ids: channelIds } : "skip",
   );
+  // A changed list is a new subscription with no answer yet, and "not answered"
+  // is not "nobody is talking": the voice playing now would cut out. The last
+  // answer stands until the next one lands. A watch that stopped or was refused
+  // holds nothing.
+  const lastAnswer = useRef<any[] | undefined>(undefined);
+  if (!watching || error) lastAnswer.current = undefined;
+  else if (data !== undefined) lastAnswer.current = data;
+  const bursts = lastAnswer.current;
 
   // The snooze runs out on a clock rather than on an event, so the door has to
   // be re-decided as time passes: without this the hour would end and nothing

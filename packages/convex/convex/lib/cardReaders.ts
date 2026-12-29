@@ -10,7 +10,7 @@
 // readers' mutations and the delivery a pass releases are decisionReaders.ts.
 import { v } from "convex/values";
 import { READER_ANGLES } from "@codecast/shared/contracts/cardReaderBrief";
-import { internal } from "../_generated/api";
+import { cardNeedsReaders } from "@codecast/shared/contracts/decisionChecking";
 import type { Doc, Id } from "../_generated/dataModel";
 
 type DecisionRow = Doc<"session_decisions">;
@@ -51,22 +51,6 @@ export async function openDecisions(ctx: { db: any }, index: "by_conversation_st
     ctx.db.query("session_decisions").withIndex(index, (q: any) => q.eq(field, id).eq("status", status)).collect()))).flat();
 }
 
-/** The readers of a card that have given no verdict on its version. */
-const owing = (c: DecisionRow) => (c.readers ?? []).filter((r) => !(c.checks ?? []).some((k) => k.angle === r.angle));
-
-/** The readers still owing a verdict on a session's checking cards: a station's end stops its session, never these. */
-export async function readersAtWork(ctx: { db: any }, askerId: unknown): Promise<Set<string>> {
-  const cards: DecisionRow[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", askerId).eq("status", "checking")).collect();
-  return new Set(cards.flatMap((c) => owing(c).map((r) => String(r.conversation_id))));
-}
-
-/** A card resolved while it was still being read, its asker already stopped: the readers that stop spared have nothing
- *  left to read and nobody left to stop them. A live asker's readers end with it. */
-export async function stopSparedReaders(ctx: { db: any; scheduler?: any }, row: DecisionRow): Promise<void> {
-  if (!owing(row).length || !(await ctx.db.get(row.conversation_id))?.inbox_killed_at) return;
-  for (const r of owing(row)) await ctx.scheduler?.runAfter(0, internal.cardRescue.stopReader, { conversation_id: r.conversation_id });
-}
-
 /** Whether a message to the card's asker reaches a session that can fix it: one neither killed nor ended, or the
  *  presenter whose station ended while its run still waits on this card, which a send brings back (stopStationHands). */
 export async function askerCanAct(ctx: { db: any }, row: DecisionRow, asker: Doc<"conversations"> | null): Promise<boolean> {
@@ -76,10 +60,10 @@ export async function askerCanAct(ctx: { db: any }, row: DecisionRow, asker: Doc
   return run?.status === "paused" && String(run.gate_decision_id ?? "") === String(row._id) && String(asker.parent_conversation_id ?? "") === String(run.primary_conversation_id);
 }
 
-/** Whether an ask is held for its readers: the asker said it starts them, and the card is one a person reads whole
- *  (a page, a choice). A --run permission, a one-line value ask and a trial's card go straight through. */
-export function readCheckApplies(a: { check?: boolean; report_slug?: string; run?: boolean; kind?: string; trial?: boolean }): boolean {
-  return !!a.check && !!a.report_slug && !a.run && (a.kind ?? "single") !== "form" && !a.trial;
+/** Whether an ask is held for its readers: the card is one that needs them, and the asker said it starts them. A cast
+ *  that never says so gets its card through unread, since held it would wait with nobody reading it. */
+export function readCheckApplies(a: { check?: boolean; report_slug?: string; run?: boolean; trial?: boolean }): boolean {
+  return !!a.check && cardNeedsReaders(a);
 }
 
 /** Refusing a blocking card that carries no page. Off while posters still send cards without one; C1b turns it on. */
@@ -146,15 +130,17 @@ export function nextReadFields(row: DecisionRow, reply: string | undefined) {
 
 /** `cast decide edit` on a read card: one whose words change (or whose presenter answers its readers) is a new version,
  *  read again before anyone is asked; a card already with people leaves their queue until it passes, and is not
- *  announced twice. */
+ *  announced twice. A card never read, such as one posted before it had its page, gets its first read the same way when
+ *  the editing cast starts readers (`check`). */
 export function rereadOnEdit(
   row: DecisionRow,
-  args: { question?: string; options?: unknown; context_md?: string; report_slug?: string; card?: unknown; kind?: string; form?: unknown; doc_md?: string; check_reply?: string },
+  args: { question?: string; options?: unknown; context_md?: string; report_slug?: string; card?: unknown; kind?: string; form?: unknown; doc_md?: string; check_reply?: string; check?: boolean },
 ) {
   const same = (a: unknown, b: unknown) => a === undefined || JSON.stringify(a) === JSON.stringify(b);
   const reworded = !same(args.question, row.question) || !same(args.options, row.options) || !same(args.context_md, row.context_md)
     || !same(args.report_slug, row.report_slug) || !same(args.card, row.card) || !same(args.kind, row.kind ?? "single") || !same(args.form, row.form) || args.doc_md !== undefined;
-  const reread = row.check_version !== undefined && (reworded || args.check_reply !== undefined);
+  const read = row.check_version !== undefined || readCheckApplies({ check: args.check, report_slug: args.report_slug ?? row.report_slug, run: !!row.run, trial: row.trial });
+  const reread = read && (reworded || args.check_reply !== undefined);
   const fields = reread
     ? { ...nextReadFields(row, args.check_reply), ...(row.status === "pending" ? { held_delivery: { queue: true, announce: false, carried: false } } : {}) }
     : {};

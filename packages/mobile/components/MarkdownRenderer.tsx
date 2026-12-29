@@ -6,12 +6,11 @@ import {
   ScrollView,
   TouchableOpacity,
   View as RNView,
-  Image as RNImage,
-  Modal,
   useWindowDimensions,
 } from 'react-native';
 import { isTrustedImageSrc, isTrustedVideoSrc } from '@/lib/convex';
-import { InlineVideo } from './InlineVideo';
+import { closedPictureOf } from '@codecast/web/lib/closedPictures';
+import { MarkdownMedia } from './MarkdownMedia';
 import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -34,6 +33,7 @@ import { ConversationFence } from './ConversationFence';
 import { EntityPill } from './EntityPill';
 import { MentionedCode } from './ChangeText';
 import { PageEmbed } from './PageEmbed';
+import { parseIssueLink } from '@codecast/shared/contracts/issueLinks';
 import { pushRunRefs, runOrLink } from './DeployRunRefs';
 import { ProposalCard } from './org/ProposalCard';
 import { DecisionCard } from './decisions/DecisionCard';
@@ -49,14 +49,13 @@ import { replaceShortcodes } from '@codecast/shared/chat';
 import { resolveDateDisplay } from '@codecast/web/lib/dateMention';
 
 import { LinkText, HighlightedCodeText, useLinkLongPress } from './CodeText';
-import { OutsideMessage, useMessageLongPress } from './MessageLongPress';
+import { useMessageLongPress } from './MessageLongPress';
 import { CommentAnchorContext } from './comments/CommentBubble';
 import { quotedRuns, rowBubblesBelow, unitBubble, unitCtx, unitPress, useCommentLayer, type CommentCtx, type CommentLayer } from './comments/markdownComments';
 import type { CommentUnit } from '@/lib/messageComments';
 
 export { LinkText, linkifyPlainText, HighlightedCodeText } from './CodeText';
 import { CodeBlockFullscreen } from './CodeBlockFullscreen';
-import { serverImageSource } from '@/lib/serverSources';
 export { CodeBlockFullscreen } from './CodeBlockFullscreen';
 
 // Trailing "<name> <entity-id>" inside an @[…] mention — same shape web's
@@ -215,7 +214,7 @@ function renderInlineNode(node: Nodes, ctx: MdCtx, k: string): React.ReactNode {
       // An autolink (<https://…>) reads as its shortened URL.
       const label = plainText(node) === node.url ? undefined : renderInline(node.children, ctx, k);
       const link = <LinkText key={k} url={node.url} label={label} isUser={ctx.isUser} />;
-      return runOrLink(node.url, link, k);
+      return runOrLink(node.url, link, k, plainText(node));
     }
     case 'image':
       // Inline among text, or from a source that is not ours: a link, never an
@@ -285,48 +284,6 @@ export function CodeBlockWithCopy({ content, language }: { content: string; lang
   );
 }
 
-function captionFromAlt(alt: string): string | undefined {
-  const t = alt.trim();
-  return t && !/^(image|img)$/i.test(t) ? t : undefined;
-}
-
-/** One image or video from a trusted paragraph; a video plays in the cast player. */
-function MarkdownMedia({ img, tiled }: { img: Image; tiled?: boolean }) {
-  const alt = img.alt ?? '';
-  if (isTrustedVideoSrc(img.url)) return <InlineVideo src={img.url} caption={captionFromAlt(alt)} tiled={tiled} />;
-  return <MarkdownImage src={img.url} alt={alt} tiled={tiled} />;
-}
-
-function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: boolean }) {
-  const Theme = useTheme();
-  const messageLongPress = useMessageLongPress();
-  const [full, setFull] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const caption = captionFromAlt(alt);
-  if (failed) return null;
-  return (
-    <RNView style={tiled ? mdStyles.imageTile : undefined}>
-      <TouchableOpacity onPress={() => setFull(true)} onLongPress={messageLongPress ? () => messageLongPress() : undefined} activeOpacity={0.85}>
-        <RNImage
-          source={serverImageSource(src)}
-          style={[mdStyles.image, tiled && mdStyles.imageTiled]}
-          resizeMode="cover"
-          accessibilityLabel={alt}
-          onError={() => setFailed(true)}
-        />
-      </TouchableOpacity>
-      {caption ? <RNText style={mdStyles.imageCaption}>{caption}</RNText> : null}
-<OutsideMessage>
-      <Modal visible={full} transparent animationType="fade" onRequestClose={() => setFull(false)}>
-        <TouchableOpacity style={mdStyles.imageModal} activeOpacity={1} onPress={() => setFull(false)}>
-          <RNImage source={serverImageSource(src)} style={mdStyles.imageFull} resizeMode="contain" />
-        </TouchableOpacity>
-      </Modal>
-      </OutsideMessage>
-    </RNView>
-  );
-}
-
 // A paragraph of nothing but images, every one from a trusted source
 // (storage-origin `cast image` uploads, pasted transcript images, videos on
 // our media host): web draws these inline with the alt as a caption, side by
@@ -339,7 +296,7 @@ function trustedImages(p: Paragraph): Image[] | null {
     else if (c.type === 'break' || (c.type === 'text' && !c.value.trim())) continue;
     else return null;
   }
-  return imgs.length > 0 && imgs.every((img) => isTrustedImageSrc(img.url) || isTrustedVideoSrc(img.url)) ? imgs : null;
+  return imgs.length > 0 && imgs.every((img) => isTrustedImageSrc(img.url) || isTrustedVideoSrc(img.url) || closedPictureOf(img.url)) ? imgs : null;
 }
 
 // Box-drawing/em-dash rule runs (optionally `code`/**bold**-wrapped) — the
@@ -372,6 +329,8 @@ function soloReference(p: Paragraph): SoloRef | null {
     if (label && label.replace(/^https?:\/\//, '') !== url.replace(/^https?:\/\//, '')) caption = label;
   }
   if (!url) return null;
+  // A tracker's issue is its own link inside the paragraph, never a card.
+  if (parseIssueLink(url)) return null;
   const entity = linkedEntity(url);
   if (entity && !caption) return { kind: 'entity', type: entity.type, id: entity.id, to: entity.to };
   return { kind: 'url', url, caption };
@@ -772,41 +731,11 @@ export const mdStyles = themedStyles((Theme) => StyleSheet.create({
     fontSize: 11,
     color: Theme.textDim,
   },
-  image: {
-    width: '100%',
-    height: 200,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.borderLight,
-    marginTop: 6,
-    marginBottom: 2,
-    backgroundColor: Theme.bgAlt,
-  },
-  imageTiled: {
-    height: 120,
-  },
-  imageTile: {
-    width: '48.5%',
-  },
   imageRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     columnGap: 8,
     marginBottom: 4,
-  },
-  imageCaption: {
-    fontSize: 11,
-    color: Theme.textMuted,
-    marginBottom: 6,
-  },
-  imageModal: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.92)',
-    justifyContent: 'center',
-  },
-  imageFull: {
-    width: '100%',
-    height: '85%',
   },
   inlineCode: {
     fontFamily: 'JetBrainsMono-Regular',

@@ -21,9 +21,13 @@ test("the hook is installed in the startup block before any window is created", 
   assert.ok(firstWindow > install, "before the first window is made");
 });
 
-test("the hook is read for the custom server this run loads, on the default session only", () => {
-  assert.match(MAIN, /accessHeaders\.installInjection\(session\.defaultSession, accessHeaders\.resolveAccess\(\{ settings: loadFullSettings\(\), customServer: CUSTOM_SERVER, vault: headerVault \}\)\)/);
-  assert.equal((MAIN.match(/installInjection\(/g) ?? []).length, 1, "one session gets it: browser panes and apps keep their own");
+test("the headers are read for the custom server this run loads, for the app's windows and the browser panes only", () => {
+  assert.match(MAIN, /const serverAccess = accessHeaders\.resolveAccess\(\{ settings: loadFullSettings\(\), customServer: CUSTOM_SERVER, vault: headerVault \}\);\s*accessHeaders\.installInjection\(session\.defaultSession, serverAccess\);/);
+  assert.equal((MAIN.match(/installInjection\(/g) ?? []).length, 2, "installed apps keep a session without them");
+});
+
+test("a browser pane, where any site can be open, gets them for pages only", () => {
+  assert.match(MAIN, /createBrowserPanes\(\{[\s\S]*?prepareSession: \(ses\) => accessHeaders\.installInjection\(ses, serverAccess, \{ pagesOnly: true \}\),\s*\}\)/);
 });
 
 test("the menu entry exists only while a self-hosted server is chosen", () => {

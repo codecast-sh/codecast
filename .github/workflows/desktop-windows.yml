@@ -40,6 +40,7 @@ jobs:
           node --test updatePolicy.test.js winInstaller.test.js smokeTest.test.js buildFiles.test.js
           installedApps/electronHost.test.js installedApps/host.test.js installedApps/icons.test.js
           installedApps/protocol.test.js installedApps/registry.test.js installedApps/engine.test.js
+          installedApps/serverPages.test.js installedApps/host.server.test.js installedApps/accessHeadersLink.test.js
 
       # main.js from source with its own profile, against local servers that
       # play the web app and a.codecast.sh: installs a fixture page as an app,

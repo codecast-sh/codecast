@@ -34,9 +34,11 @@ import { LOCKFILES } from "../land/scriptRuns.js";
 import { readBlobs, type RosterRow } from "../land/scan.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileAsync } from "../proc.js";
+import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
+import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
+import type { RunLive } from "./liveRuns.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
@@ -58,16 +60,12 @@ export class NoSessionChange extends Error {
 }
 
 /**
- * Fetched first, as a ship plan fetches, so the stale-copy guard and the replay read upstream as it is now. Offline,
- * slow or asking for credentials, it gives up and upstream reads as last fetched.
+ * Fetched first, as a ship plan fetches, so the stale-copy guard and the replay read upstream as it is now. Offline or
+ * refused, upstream reads as last fetched; so does one MAIN_WAIT_MS does not finish, whose download goes on by itself.
  */
 async function fetchUpstream(root: string, upstream: string): Promise<void> {
-  if (upstream !== "HEAD") await fetchRef(root, upstream.split("/")[0], upstream.split("/").slice(1).join("/")).catch(() => {});
-}
-
-/** A fetch that gives up after a minute and never prompts for credentials. */
-function fetchRef(root: string, remote: string, refspec: string) {
-  return execFileAsync("git", ["-C", root, "fetch", "--quiet", remote, refspec], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const [remote, ...branch] = upstream.split("/");
+  if (upstream !== "HEAD") await waitAtMost(fetchRemote(root, ["--quiet", remote, branch.join("/")]), MAIN_WAIT_MS);
 }
 
 /** Each of `paths` that `commit` holds, with its blob; a path it lacks is absent. */
@@ -187,7 +185,7 @@ export async function previewSessionChange(root: string, session: string, only?:
     .map((p) => ({ path: p, why: `its last commit came after this session's edits, which are still uncommitted, and they cannot be cut apart from another session's lines (${lines.tangled(p)}), so it stays out until those lines are committed` }));
   // A fix the session wrote after the brief to a file another run holds is said, so the brief names where it went.
   const elsewhere = ownPaths.filter((p) => claimed.has(p) && !named(mine, p) && fixedBy(mine, p))
-    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there; name it with --only to move it into this change` }));
+    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there` }));
   const held = [...wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! })), ...tangled, ...elsewhere];
   const kept = wrote.filter((p) => !heldWhy(p)).sort();
   // A file another session also changed goes in with only this session's lines when they can be told apart; one the
@@ -329,6 +327,7 @@ export class WorktreeMovedError extends Error {
  * at work in the earlier tree refuses (clearTree), saying what to do, before anything of it moves.
  */
 export async function putChangeInWorktree(repo: string, slug: string, earlier: string | null, change: Pick<FrozenChange, "branch" | "tip">, task: string, acquire: () => Promise<void>, hands?: RunHands): Promise<void> {
+  if (earlier) requireOwnCheckout(earlier, slug);
   const on = earlier ? await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   if (earlier && on !== change.branch) {
     if (!on) {
@@ -469,11 +468,11 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, branch
  * `since` (the fix's brief) even when the change's list does not name it, unless another live run of the session
  * froze it (claimedByOtherRuns); one whose files upstream now holds as the checkout does comes back as it was, landed.
  */
-async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas: string, since?: number): Promise<FrozenChange> {
+export async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas?: string, since?: number, placedLive?: RunLive): Promise<FrozenChange> {
   try {
     return await freezeSessionChange(root, before.conversation ?? before.session!, {
       branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since,
-      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before), branchWas,
+      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before, placedLive), branchWas,
     });
   } catch (err) {
     const landed = err instanceof NoSessionChange ? await pathsLandedOn(root, before.paths, before.tip) : null;
@@ -712,10 +711,11 @@ async function refuseCommittedCredentials(root: string, last: string, head: stri
  * one still moving after that is left as it is. Returns the new change, whether
  * anything moved, and what the carry held out.
  */
-export async function refreezeSessionChange(root: string, runDir: string, worktreePath: string | null, opts: { roster?: Roster; since?: number; resume?: string | null } = {}): Promise<{ change: FrozenChange; moved: boolean; held: FrozenChange["held"] }> {
+export async function refreezeSessionChange(root: string, runDir: string, worktreePath: string | null, opts: { roster?: Roster; since?: number; resume?: string | null; placedLive?: RunLive } = {}): Promise<{ change: FrozenChange; moved: boolean; held: FrozenChange["held"] }> {
   const { readFrozenChange, writeFrozenChange } = await import("./flowChangeFile.js");
   const before = readFrozenChange(runDir);
   if (!before || (rebuiltFrom(before) && !before.session && before.source !== "checkout")) throw new Error("The run's change did not come from a session, so there is no session's change to freeze again");
+  if (worktreePath) requireOwnCheckout(worktreePath);
   const rebuilt = rebuiltFrom(before);
   // A named branch is the change: a session that moved the worktree off it (to fix the change from elsewhere) pushed the fix there.
   const on = !rebuilt && worktreePath ? await gitTry(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : before.branch;
@@ -744,7 +744,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       await refuseCommittedCredentials(root, under, head);
       // What the worktree holds over that rebase is the session's own, carried as if made on the change as last frozen.
       const own = under === before.tip ? top : top === under ? before.tip : await replayCarry(root, under, top, before.tip, "the change as last frozen");
-      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since);
+      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since, opts.placedLive);
       // The freeze moved the branch to its tip, or left it (a change that came back landed): anywhere else, something committed.
       left = await branchAt();
       if (left !== change.tip && left !== branchWas) throw committedOn(before.branch, left, change.tip);

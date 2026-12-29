@@ -304,11 +304,19 @@ describe("performReparentSessionToDevice", () => {
       expect(a.from_device).toBeUndefined();
     });
 
-    test("falls back to email when a user has no display name", async () => {
+    test("falls back to email when a user has no display name and shares a team with the one who moves it", async () => {
       const db = fixtures();
+      db._tables.team_memberships = [JASON, ME].map((user_id, i) => ({ _id: `tm${i}`, team_id: "team1", user_id }));
       db._tables.users.find((u: any) => u._id === JASON).name = undefined;
       await performReparentSessionToDevice({ db }, ME as any, { session_id: "sess1", device_id: "mydev" });
       expect(argsOf(db).from_user).toBe("jason@x.ai");
+    });
+
+    test("names a nameless user with no shared team as the neutral word, never by address", async () => {
+      const db = fixtures();
+      db._tables.users.find((u: any) => u._id === JASON).name = undefined;
+      await performReparentSessionToDevice({ db }, ME as any, { session_id: "sess1", device_id: "mydev" });
+      expect(argsOf(db).from_user).toBe("Teammate");
     });
 
     test("an unknown source device omits the label rather than inventing one", async () => {

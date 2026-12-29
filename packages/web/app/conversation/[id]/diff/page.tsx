@@ -18,7 +18,7 @@ export default function ConversationDiffPage() {
   const id = params.id as string;
   const changeParam = searchParams.get("change");
 
-  const { conversation } = useConversationMessages(id);
+  const { conversation, targetMode } = useConversationMessages(id);
   const { selectChange, setDiffPanelOpen } = useDiffViewerStore();
 
   useWatchEffect(() => {
@@ -49,7 +49,7 @@ export default function ConversationDiffPage() {
   return (
     <AuthGuard>
       <DashboardLayout>
-        <ConversationDiffLayout conversation={conversation as ConversationData} embedded isOwner={(conversation as any).is_own !== false} headerExtra={<ConversationSharePopover conversation={conversation as any} canManage={(conversation as any).is_own !== false} />} />
+        <ConversationDiffLayout conversation={conversation as ConversationData} embedded liveTail={!targetMode} isOwner={(conversation as any).is_own !== false} headerExtra={<ConversationSharePopover conversation={conversation as any} canManage={(conversation as any).is_own !== false} />} />
       </DashboardLayout>
     </AuthGuard>
   );

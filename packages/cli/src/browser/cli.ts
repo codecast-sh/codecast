@@ -51,6 +51,7 @@ import { autoShotsEnabled, cdpAutoShotSource, clearAutoShots, maybeAutoShot, pru
 import { ownerKey } from "./owner.js";
 import { DesktopPaneUnavailable, withDesktopPanePage } from "./desktopPane.js";
 import { landingSignInNote, registerEngineCommands, useVaultSignin } from "./cliEngine.js";
+import { recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
 import { hideCloneControls, registerAdvancedClone } from "./advanced.js";
 import { startLocalBrowser, startManagedBrowser, stopRemoteManagedBrowser } from "./managedBrowser.js";
 import { resolveEngine, setBrowserDestination } from "./engine.js";
@@ -68,6 +69,7 @@ import {
 } from "./bridge/real.js";
 import { DEADLINE_ENV, DEFAULT_DEADLINE_S } from "./deadline.js";
 import { runBrowserSync, parseWaitSeconds, DEFAULT_SYNC_WAIT_S } from "./sync.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
 import { isRemoteDevice } from "../remote/device.js";
 import { buildHostsCommand } from "../hosts/cli.js";
 import { uploadOne } from "../imageCommand.js";
@@ -261,7 +263,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   const br = program
     .command("browser")
     .alias("br")
-    .option("--on <target>", "On a cloud box, repeat --on host for its Chrome or --on laptop for linked Chrome on each command. Use --on host sync <site> to copy that login. Page changes appear inline unless screenshots are off or you pass --no-shot.")
+    .option("--on <target>", "On a cloud box, choose host or laptop/device Chrome. Opening a page (`--on host open` or `--on laptop open`) remembers that browser and tab slot for this session; non-page commands like `--on host sync <site>` or `--on host status` apply only to that command. Page changes appear inline unless screenshots are off or you pass --no-shot.")
     .description(commandGroup("browser").description);
   // On a cloud host: the laptop's Chrome when its link is healthy, else the
   // host's own (bridge/laptopLink.ts). First, so every later hook and verb
@@ -270,7 +272,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     const on = _br.opts().on as string | undefined;
     // The engine arms its timer in the next hook. Leave the ordinary setup
     // budget intact in addition to the wait for the laptop's answer.
-    if (action.name() === "sync" && action.parent === _br && isRemoteDevice() &&
+    if (action.name() === "sync" && action.parent === _br && isCloudBrowserHost() &&
         _br.opts().deadline === undefined && !process.env[DEADLINE_ENV]) {
       const wait = parseWaitSeconds(action.opts().wait);
       if (wait !== null) _br.setOptionValue("deadline", String(DEFAULT_DEADLINE_S + wait));
@@ -278,16 +280,14 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     if (on !== undefined && (action.opts().pane || action.args.includes("--pane") || action.opts().real || action.args.includes("--real"))) {
       return die("Choose one browser destination. Use --on without --pane or --real.");
     }
-    try {
-      const choice = await selectHostBrowser(undefined, on);
-      setBrowserDestination(on === undefined ? undefined : choice?.mode === "laptop" ? `link-${choice.bridge.port}` : "host");
-      if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
-    } catch (err) {
-      return die((err as Error).message);
-    }
     // The verb directly under `browser` (`extension` for `extension status`).
     let verb = action;
     while (verb.parent && verb.parent !== _br) verb = verb.parent;
+
+    const { runCloudBrowserPreAction } = await import("../peer/browserClient.js");
+    const { choice, destination } = await runCloudBrowserPreAction({ verb: verb.name(), on, sessionKey: me() ?? undefined, tabName: (_br.opts().tab ?? _br.opts().session ?? action.opts().tab ?? action.opts().session) as string | undefined, selectHostBrowser, die });
+    setBrowserDestination(destination);
+    if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
     await prepareHostChrome(verb.name());
     // `--browser <id>`: the Chrome profile this session's new tabs open in (bridge/host.ts).
     const browser = (action.opts() as { browser?: string }).browser;
@@ -404,7 +404,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
       // The driver's own ensure: a stale instance.json is replaced and the
       // LIVE port is what goes in the request.
       const ensureBrowser = async () => { (await ensureDriver()).close(); };
-      process.exit(await runBrowserSync(url, o, { ensureBrowser, me, isRemote: isRemoteDevice }));
+      process.exit(await runBrowserSync(url, o, { ensureBrowser, me, isRemote: isCloudBrowserHost, isSingleOwnerRemote: isRemoteDevice }));
     });
 
   targetFlags(br.command("stop"))
@@ -543,6 +543,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         if (!r.settled) console.log(fmt.muted(`  (did not fully settle: ${r.reason})`));
       }
       const snap = await narrated("reading the page", snapshotPage(page, { maxChars: 1 }));
+      recordActiveBrowserPageOpened();
       console.log(pageLine(snap.url, snap.title));
       console.log(fmt.muted(`  real tab ${shortTabId(targetId)} — Chrome shows its debugging banner while cast drives it`));
       const signIn = landingSignInNote(snap.url, { real: true, owner: sessionKey, signin });
@@ -627,19 +628,11 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         // Then a sign-in the team saved in the Vault, where this browser has none for the site.
         const signin = await useVaultSignin(url, me);
 
-        // Don't reload a page we are already on.
-        //
-        // `open` reads as "get me to this URL", and an agent re-running it to
-        // re-orient — or a batch that opens before acting — should not throw
-        // away a loaded page. Reloading costs seconds, discards scroll position
-        // and any state the agent just built up, and on a heavy app it is the
-        // difference between instant and unusable. `--reload` forces it.
+        // Don't reload a page we are already on unless `--reload` is passed.
         const already = await currentUrl(page);
         const lastNav = s.navByTab?.[targetId];
         // Either we are already on the page asked for, or this exact request
-        // has already run in this tab and the page has not moved since — in
-        // which case running it again would land in the same place at the cost
-        // of a full load.
+        // already ran in this tab and the page has not moved since.
         const requestAlreadyRan =
           !!lastNav && already !== null && sameDocument(lastNav.requested, url) && sameDocument(lastNav.landed, already);
         const sameUrl = !o.reload && already !== null && (sameDocument(already, url) || requestAlreadyRan);
@@ -656,6 +649,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
           if (!r.settled) console.log(fmt.muted(`  (did not fully settle: ${r.reason})`));
         }
         const snap = await narrated("reading the page", snapshotPage(page, { maxChars: 1 }));
+        recordActiveBrowserPageOpened();
         if (!sameUrl) recordNavigation(targetId, url, snap.url);
         console.log(pageLine(snap.url, snap.title));
         // Audit where the tab actually LANDED — a redirect can differ from
@@ -1135,6 +1129,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   targetFlags(br.command("viewport [size]"))
     .description("Resize the page, or emulate a device: desktop, laptop, wide, tablet, mobile, mobile-small")
     .option("--reset", "Back to the real window size")
+    .option("--no-shot", "Accepted like on the other verbs; a resize takes no screenshot")
     .option("--tab <id>", "Act on a specific tab")
     .action(async (size: string | undefined, o: { reset?: boolean; tab?: string }) => {
       await act(o, async (page) => {
@@ -1316,11 +1311,13 @@ A step with no ref uses whatever the last \`find\` matched.`,
             const already = await currentUrl(page);
             if (already !== null && sameDocument(already, target)) {
               const snap = await snapshotPage(page, { maxChars: 1 });
+              recordActiveBrowserPageOpened();
               return `already on ${hideInTitle(snap.title || snap.url)}`;
             }
             await conn.send("Page.navigate", { url: target }, page.sessionId);
             await settle(page);
             const snap = await snapshotPage(page, { maxChars: 1 });
+            recordActiveBrowserPageOpened();
             const landed = auditLanding({ url: snap.url, tab: page.targetId, session: me(), via: "batch", policy });
             return `${hideInTitle(snap.title || "(untitled)")} — ${hideUrlFields(snap.url)}${landed ? `\n! ${landed}` : ""}`;
           },

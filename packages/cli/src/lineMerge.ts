@@ -9,6 +9,8 @@
 // exits 0 with one line saying why: an approved task whose merge is left to
 // a person is not a failed run.
 
+import { poolCiOn, poolStandsIn } from "./workflow/poolCi.js";
+import { GIT_PUSH } from "./gitPush.js";
 import { spawnSync } from "./proc.js";
 import { withIndexLockRecoverySync } from "./gitIndexLock.js";
 
@@ -59,6 +61,19 @@ export function checksGreen(rollup: unknown): { green: boolean; detail: string }
   return bad.length ? { green: false, detail: bad.join(", ") } : { green: true, detail: `${rollup.length} checks green` };
 }
 
+/** Why a pull request's green rollup is not enough yet: the repository's own CI pool runs its CI in GitHub's place and
+ *  has not reported on it, so nothing that ran its tests is among those checks. Null when nothing is missing; a ci.toml that
+ *  cannot be read is a reason too. */
+function poolSilent(exec: Exec, cwd: string, into: string, rollup: unknown): string | null {
+  const pool = poolCiOn(exec, cwd, into);
+  if (!pool) return null;
+  if ("unread" in pool) return pool.unread;
+  if ((rollup as any[]).some((c) => (c?.context ?? c?.name) === pool.landing)) return null;
+  const standsIn = poolStandsIn(exec, cwd, pool);
+  if (!standsIn) return null;
+  return `${pool.landing} has not reported${standsIn === true ? "" : `, and ${standsIn.unread}`}`;
+}
+
 /** Merge `branch` into `into`. With a pull request, `mergePullRequest` after
  *  its checks are green; without one, a fast forward push onto the default
  *  branch of what landingCommit says lands, read again when the default branch
@@ -81,6 +96,8 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     if (info.state && info.state !== "OPEN") return { kind: "left", reason: `the pull request is ${String(info.state).toLowerCase()}` };
     const checks = checksGreen(info.statusCheckRollup);
     if (!checks.green) return { kind: "left", reason: `checks are not green: ${checks.detail}` };
+    const silent = poolSilent(exec, cwd, into, info.statusCheckRollup);
+    if (silent) return { kind: "left", reason: `checks are not green: ${silent}` };
     if (info.mergeable && info.mergeable !== "MERGEABLE") return { kind: "left", reason: `the pull request is ${String(info.mergeable).toLowerCase()}` };
     const onto = exec("git", ["rev-parse", `origin/${into}`], cwd).stdout.trim();
     const undone = onto ? undoneChanges(exec, cwd, onto, sha) : [];
@@ -111,9 +128,9 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     const undone = undoneChanges(exec, cwd, exec("git", ["rev-parse", `origin/${into}`], cwd).stdout.trim(), landing.sha, { head: sha });
     if (undone.length) return { kind: "left", reason: undoneReason(branch, into, undone) };
     // CODECAST_SHIP_PUSH tells the repository's pre-push hook this is the line's own landing, not a hand push.
-    const push = exec("git", ["push", "origin", `${landing.sha}:refs/heads/${into}`], cwd, { CODECAST_SHIP_PUSH: "1" });
+    const push = exec("git", [...GIT_PUSH, "origin", `${landing.sha}:refs/heads/${into}`], cwd, { CODECAST_SHIP_PUSH: "1" });
     if (push.status === 0) {
-      exec("git", ["push", "origin", "--delete", branch], cwd);
+      exec("git", [...GIT_PUSH, "origin", "--delete", branch], cwd);
       return { kind: "merged", sha: landing.sha, into, via: "push" };
     }
     // Another push reached the default branch after the fetch (a merge, a run's record commit): read it again.
@@ -200,7 +217,7 @@ export function mergePullRequest(exec: Exec, cwd: string, args: { pr: string; br
     if (!merged) return { reason: `gh pr merge failed: ${firstLine(merge)}` };
   }
   const landed = landedSha(exec, cwd, args.pr, args.into, args.wait);
-  if ("sha" in landed) exec("git", ["push", `--force-with-lease=refs/heads/${args.branch}:${args.head}`, "origin", "--delete", args.branch], cwd);
+  if ("sha" in landed) exec("git", [...GIT_PUSH, `--force-with-lease=refs/heads/${args.branch}:${args.head}`, "origin", "--delete", args.branch], cwd);
   return landed;
 }
 

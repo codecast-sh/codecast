@@ -4,15 +4,16 @@
 
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./functions";
 import { normalizeRepository } from "./lib/gitRefs";
 import { normalizeDeployTarget } from "@codecast/shared/contracts/deploys";
 import { recordDeployMarker } from "./deploys";
 import type { DeployMarker } from "./lib/deployMarker";
 import { closeSuperseded, supersededNote, urlFields } from "./lib/deployRows";
-import { carriesForMarker, lineDeployTargets, workspaceMergeWindow } from "./deployCarries";
+import { carriesForMarker, lineDeployTargets, sameSha, workspaceMergeWindow } from "./deployCarries";
 import { fillDeployRange } from "./deployTargets";
-import { mainAtOf } from "./deployTargetsState";
+import { awaitsPlace, liveDeploysSince, mainAtOf } from "./deployTargetsState";
 
 /**
  * Record every deploy marker already in external_events as a deploy object,
@@ -151,6 +152,56 @@ export const recarry = internalMutation({
       if (!args.dry) await ctx.db.patch(d._id, { carries, project_id: undefined, updated_at: now });
     }
     return { dry: !!args.dry, read: rows.length, changed, skipped, merges_from: window.from, deploys, ...(args.show ? { shown } : {}), next: rows.length === PER_CALL ? rows[rows.length - 1].created_at : null };
+  },
+});
+
+/**
+ * Commits heard after a deploy that is live may have taken them out (deployTargetsCi.stampMainOrder): it wrote what it
+ * carried when it went live, without them. A deploy made at one of them gets its place on main first, and one made
+ * after it, whose range began at a commit not yet placed, its range. Then, on each target, the first live deploy at or
+ * past a commit gets it in its commits and carries, completes the runs that waited for it, and has its session judged,
+ * as if the push had been heard in time. A rerun adds nothing.
+ */
+export const takeLateCommits = internalMutation({
+  args: { repository: v.string(), commits: v.array(v.id("commits")) },
+  handler: async (ctx, args): Promise<{ deploys: string[] }> => {
+    const now = Date.now();
+    const late = (await Promise.all(args.commits.map((id) => ctx.db.get(id)))).filter((c): c is Doc<"commits"> => c?.main_at != null);
+    if (!late.length) return { deploys: [] };
+    const from = Math.min(...late.map((c) => c.main_at!));
+    const shas = late.map((c) => c.sha);
+    // Each deploy with the commits it was found to hold, or "all" when it knew nothing of its range until now.
+    const took = new Map<Id<"deploys">, string[] | "all">();
+    for (const d of await liveDeploysSince(ctx, args.repository, from)) {
+      const rangeUnknown = !d.commits?.length && !!d.previous_sha && shas.some((s) => sameSha(s, d.previous_sha));
+      if (!awaitsPlace(d, shas) && !rangeUnknown) continue;
+      await fillDeployRange(ctx, d._id);
+      took.set(d._id, "all");
+    }
+    const live = (await liveDeploysSince(ctx, args.repository, from)).filter((d) => d.cut_at != null);
+    for (const c of late) {
+      const targets = new Set<string>();
+      for (const d of live) {
+        const target = `${d.workspace} ${d.target}`;
+        if (d.cut_at! < c.main_at! || targets.has(target)) continue;
+        targets.add(target);
+        const held = took.get(d._id) ?? [];
+        if (held !== "all") took.set(d._id, [...held, c.sha]);
+      }
+    }
+    for (const [id, which] of took) {
+      await fillDeployRange(ctx, id, true);
+      const d = (await ctx.db.get(id))!;
+      // A deploy the line sent keeps what it sent, as in recarry.
+      if (d.trigger === "outside") {
+        const held = new Set(d.carries.map((c) => String(c.task_id)));
+        const carries = (await carriesForMarker(ctx, d, now)).filter((c) => (which === "all" || (c.merge_sha && which.includes(c.merge_sha))) && !held.has(String(c.task_id)));
+        if (carries.length) await ctx.db.patch(id, { carries: [...d.carries, ...carries], updated_at: now });
+      }
+      await ctx.scheduler.runAfter(0, internal.deployCarries.completeRunsOnLive, { deploy: id });
+      await ctx.scheduler.runAfter(0, internal.retireOnLive.retireSessionsOnLive, { deploy: id, ...(which === "all" ? {} : { shas: which }) });
+    }
+    return { deploys: [...took.keys()].map(String) };
   },
 });
 

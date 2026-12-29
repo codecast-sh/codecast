@@ -82,8 +82,8 @@ describe('settle fixtures', () => {
       const tail = shapeSettleTail(fixture.snapshot.newestFirst);
       const { sent } = await replayWith(fixture.snapshot, 'VERDICT: done\nSUMMARY: Did it.');
       expect(sent, kase).toHaveLength(1);
-      expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail));
-      expect(sent[0], kase).toEqual(settleRequest(tail));
+      expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail, fixture.snapshot.context));
+      expect(sent[0], kase).toEqual(settleRequest(tail, fixture.snapshot.context));
       expect(sent[0]!.model, kase).toBe(CALL_MODEL);
     }
   });

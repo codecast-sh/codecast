@@ -7,6 +7,13 @@
 # (convex.codecast.sh is DNS-only, pointing straight at the production host), so
 # no existing API/websocket traffic is affected.
 #
+# When a page's access changes the backend asks this worker to clear its copies
+# (POST /_clear). That needs three values, set with `npx wrangler secret put`:
+#   EDGE_CLEAR_SECRET             the same random value as the backend's EDGE_CLEAR_SECRET
+#   CLOUDFLARE_CACHE_PURGE_TOKEN  Zone > Cache Purge > Purge on codecast.sh, nothing else
+#   CLOUDFLARE_ZONE_ID            the zone id of codecast.sh
+# A clear is refused until all three are set.
+#
 # Deploy: npx wrangler deploy   (from this directory; needs the codecast.sh
 # zone in the same Cloudflare account — the custom domain below auto-creates
 # its DNS record and cert on first deploy.)
@@ -18,3 +25,14 @@ workers_dev = false
 routes = [
   { pattern = "a.codecast.sh", custom_domain = true },
 ]
+
+# One small object per page: when its copies were last cleared.
+# Cloudflare refuses `wrangler rollback` to a version from before this class. To
+# go back, deploy the earlier worker.js with `export class PageClears {}` added.
+[[durable_objects.bindings]]
+name = "PAGE_CLEARS"
+class_name = "PageClears"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PageClears"]

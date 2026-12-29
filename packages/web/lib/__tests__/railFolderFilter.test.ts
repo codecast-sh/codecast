@@ -14,8 +14,19 @@ describe("scratch folder detection", () => {
     expect(isUuidLikeFolder("a8c23c5c-46dd-4f1e-9a2b-3c4d5e6f7a8b-worktree")).toBe(true);
     expect(isUuidLikeFolder("0123456789abcdef0123")).toBe(true);
     expect(isScratchFolder("a8c23c5c-46dd-4f1e-9a2b-3c4d5e6f7a8b", 40)).toBe(true);
-    expect(isUuidLikeFolder("littlebird")).toBe(false);
+    expect(isUuidLikeFolder("meadowlark")).toBe(false);
     expect(isUuidLikeFolder("cafe")).toBe(false);
+  });
+
+  test("a name closed with a generated id is scratch whatever its count", () => {
+    expect(isScratchFolder("2026-12-28-act-as-the-reviewer-d341ae53", 9)).toBe(true);
+    expect(isScratchFolder("2026-12-28-d341ae53", 9)).toBe(true);
+    expect(isScratchFolder("fix-the-menu-ff7867934acfef61", 9)).toBe(true);
+    expect(isScratchFolder("t3-0f8c4237-5b9f3d7b1b50031b", 9)).toBe(true);
+    // A short id or a date alone is a name a person gives.
+    expect(isScratchFolder("release-d341ae53", 9)).toBe(false);
+    expect(isScratchFolder("2026-12-28-offsite-notes", 9)).toBe(false);
+    expect(isScratchFolder("site-20261228", 9)).toBe(false);
   });
 
   test("prompt-named folders are scratch only while they held one session", () => {
@@ -37,7 +48,7 @@ describe("folderShortList", () => {
   test("caps at five and leaves out UUID-named and one-off prompt folders", () => {
     const counts: Array<[string, number]> = [
       ["a8c23c5c-46dd-4f1e-9a2b-3c4d5e6f7a8b", 50],
-      ["littlebird", 40],
+      ["meadowlark", 40],
       ["alexandergreen", 15],
       ["codecast", 12],
       ["and-just-in-general-this-is", 1],
@@ -49,7 +60,7 @@ describe("folderShortList", () => {
     const activity: Record<string, FolderActivity> = Object.fromEntries(counts.map(([n, c]) => [n, act(c, 1000)]));
     const list = folderShortList(counts, activity);
     expect(list.length).toBe(FOLDER_SHORT_LIST_SIZE);
-    expect(list).toEqual(["littlebird", "alexandergreen", "codecast", "infra", "docs-site"]);
+    expect(list).toEqual(["meadowlark", "alexandergreen", "codecast", "infra", "docs-site"]);
     expect(list.some((n) => n.startsWith("a8c23c5c"))).toBe(false);
     expect(list).not.toContain("and-just-in-general-this-is");
   });

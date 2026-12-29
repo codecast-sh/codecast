@@ -32,7 +32,7 @@ import {
 import { bridgeBrowser, launchRealChrome, realChromeRunning, settlePairingPage, wakeExtension } from "./realChrome.js";
 import { realChromePid } from "../localChrome.js";
 import { BRIDGE_STORE_URL } from "./protocol.js";
-import { isRemoteDevice } from "../../remote/device.js";
+import { isCloudBrowserHost } from "../hostScreen.js";
 import { lastLinkedLaptop, ownUserId, pickLaptopLink, readLaptopLinks, probeLaptopLink, readLaptopLink, readLaptopLinkClosed, revokedVerdict, switchNotice, type LinkVerdict } from "./laptopLink.js";
 
 const cloneScope = new AsyncLocalStorage<boolean>();
@@ -159,14 +159,18 @@ export const browserDestination = () => selectedDevice;
  * choice changed since the last command here. A no-op off a remote device,
  * and on one with no link file or its own paired extension.
  */
-export async function selectHostBrowser(note: (line: string) => void = (l) => console.error(fmt.muted(l)), on?: string): Promise<LinkVerdict | null> {
+export async function selectHostBrowser(
+  note: (line: string) => void = (l) => console.error(fmt.muted(l)),
+  on?: string,
+  opts?: { explicitDestination?: boolean },
+): Promise<LinkVerdict | null> {
   laptopBridge = null;
   selectedDevice = undefined;
   hostBrowserVerdict = null;
   if (on !== undefined) {
     if (!hostHasNoHumanChrome()) throw new Error("--on requires a cloud host with a managed browser");
     if (on === "host") {
-      selectedDevice = on;
+      if (opts?.explicitDestination !== false) selectedDevice = on;
       return null;
     }
     if (!on.trim()) throw new Error("--on requires host, laptop, a laptop name or a device id");
@@ -174,12 +178,12 @@ export async function selectHostBrowser(note: (line: string) => void = (l) => co
     if ("error" in picked) throw new Error(picked.error);
     const verdict = await probeLaptopLink(picked.link);
     if (verdict.mode !== "laptop") throw new Error(verdict.reason);
-    selectedDevice = picked.link.device || picked.link.laptop;
+    selectedDevice = opts?.explicitDestination === false ? undefined : (picked.link.device || picked.link.laptop);
     laptopBridge = { ...verdict.bridge, laptop: verdict.laptop };
     hostBrowserVerdict = verdict;
     return verdict;
   }
-  if (!isRemoteDevice() || humanExtensionPaired()) return null;
+  if (!isCloudBrowserHost() || humanExtensionPaired()) return null;
   const link = readLaptopLink();
   // The link's own connection removes the file when it ends, so a laptop
   // that just went away usually leaves no file at all: still a switch. A
@@ -281,23 +285,24 @@ export function extensionReady(): boolean {
 }
 
 /**
- * A remote device (a cloud host, a rented Mac) has no human at its screen and
- * no human's Chrome to reach: its browser is the box's own Chrome, painted on
- * the screen the live view and VNC show, with logins carried in by
- * `cast browser sync`. A remote box someone did pair an extension on keeps
- * the ordinary default.
+ * A cloud host, shared/team Linux host, rented Mac, or screenless Linux server
+ * has no human at its screen and no human's Chrome to reach: its browser is
+ * the box's own Chrome, painted on the screen the live view and VNC show, with
+ * logins carried in by `cast browser sync` or Vault saved sign-ins. A box
+ * someone did pair an extension on keeps the ordinary default.
  */
 export function hostOwnsBrowser(): boolean {
   return hostHasNoHumanChrome() && !laptopBridge;
 }
 
 /**
- * A remote device with no extension of its own: no human's Chrome sits on
- * it, whether or not its sessions reach the laptop's (selectHostBrowser).
- * What decides how its own Chrome's profile starts (managedBrowser.ts).
+ * A cloud/shared/screenless host with no human-paired extension of its own: no
+ * human's Chrome sits on it, whether or not its sessions reach a laptop's
+ * (selectHostBrowser). What decides how its own Chrome's profile starts
+ * (managedBrowser.ts).
  */
-export function hostHasNoHumanChrome(): boolean {
-  if (!isRemoteDevice()) return false;
+export function hostHasNoHumanChrome(isCloud = isCloudBrowserHost()): boolean {
+  if (!isCloud) return false;
   const state = readBridgeState();
   return !state?.token || !state.extensionSeenAt || !!state.hostChrome;
 }
@@ -346,7 +351,8 @@ export function isPaneMode(opts: TargetFlags, sessionKey: string | null): boolea
  * from where the bridge stands. Null when the session is already there.
  */
 export function realModeHint(sessionKey: string | null): string | null {
-  if (stickyTarget(sessionKey) === "real") return null;
+  // A host that owns its browser has no person's Chrome to send anyone to.
+  if (hostOwnsBrowser() || stickyTarget(sessionKey) === "real") return null;
   if (extensionReady()) {
     return "your real Chrome is paired and holds this login: `cast browser target real` moves this session there (`open --real <url>` for one verb)";
   }

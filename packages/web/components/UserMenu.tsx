@@ -16,7 +16,7 @@ import {
   Settings, Keyboard, Compass, SlidersHorizontal, CircleUser, Rss, ListChecks,
   FileText, CalendarClock, ArrowLeftRight, ScrollText, Globe, LogOut, Waypoints,
   BookOpen, ExternalLink, Radio, Newspaper, Home, MonitorSmartphone,
-  Blocks, Library, Sun, Moon, SquareTerminal, CalendarDays, MessageSquareText,
+  Blocks, Library, Sun, Moon, SquareTerminal, CalendarDays, MessageSquareText, Users,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { objectHref, personRefOf } from "../lib/entityLinks";
@@ -225,6 +225,7 @@ export function UserMenu() {
                 }
               />
               <MenuItem icon={ScrollText} label={t("Daemon logs")} onClick={() => go("/admin/daemon-logs")} />
+              <MenuItem icon={Users} label={t("Team seat limits")} onClick={() => go("/admin/daemon-logs?tab=seats")} />
             </div>
           )}
 

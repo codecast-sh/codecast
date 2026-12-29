@@ -186,15 +186,16 @@ describe("should fix: every id the session held is tombstoned", () => {
     expect(tombs.map((r: any) => r.session_id).sort()).toEqual(["real-a", "real-b", "stub-1"]);
   });
 
-  test("the managed session rebind keeps the id it leaves too", async () => {
+  test("the managed session rebind takes no id away, so none is missing for the tombstones", async () => {
     const w = await setup();
     const t = await token(w);
     const conv = await temporary(w, 3 * HOUR, { session_id: "stub-2" });
-    // stub, then A by the session id update, then B by the rebind: A is a middle id only the rebind can keep.
+    // stub, then A by the session id update: a rebind to B would leave A, a middle id, with nobody to remember it.
     await w.t.mutation(api.conversations.updateSessionId, { api_token: t, conversation_id: conv, session_id: "real-c" } as any);
     await w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "real-c", conversation_id: conv, user_id: w.me, pid: 1, started_at: 1, last_heartbeat: Date.now(), agent_status: "idle" }));
-    await w.t.mutation(api.managedSessions.updateManagedSessionId, { api_token: t, old_session_id: "real-c", new_session_id: "real-d" } as any);
-    expect((await convOf(w.t, conv)).session_id).toBe("real-d");
+    await expect(w.t.mutation(api.managedSessions.updateManagedSessionId, { api_token: t, old_session_id: "real-c", new_session_id: "real-d" } as any)).rejects.toThrow("already has a conversation");
+    expect((await convOf(w.t, conv)).session_id).toBe("real-c");
+    await w.t.mutation(api.conversations.updateSessionId, { api_token: t, conversation_id: conv, session_id: "real-d" } as any);
     expect((await rowOf(w.t, conv)).earlier_session_ids).toEqual(["real-c"]);
   });
 });

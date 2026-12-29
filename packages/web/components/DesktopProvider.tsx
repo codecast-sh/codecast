@@ -39,8 +39,9 @@ import {
   onVoiceMirror,
   onShellProcessGone } from "../lib/desktop";
 import { track } from "../lib/analytics";
+import { watchCallWindowSilence } from "../lib/calls/callWindowSilence";
 import { runPlaced } from "../lib/desktopApps";
-import { deepLinkSessionId } from "../lib/pathLabel";
+import { conversationRefInPath, deepLinkSessionId } from "../lib/pathLabel";
 import { cleanNotificationBody } from "../lib/notificationText";
 import { notificationActor, notificationRoute, notificationTypeLabel, sessionLabel } from "../lib/notificationTypes";
 import { recordNotificationMiss } from "../lib/notificationNudge";
@@ -322,6 +323,7 @@ export function DesktopProvider() {
       installMeetingOfferListener();
     });
 
+    watchCallWindowSilence();
     // A dead window or GPU process leaves no other trace off the machine.
     onShellProcessGone((report) => track("desktop_process_gone", report));
 
@@ -369,7 +371,9 @@ export function DesktopProvider() {
       // inbox does not adopt a new ?s= from the URL alone, so without this
       // the path landed and the session on screen never changed. A share
       // link or a short id navigates instead (deepLinkSessionId).
-      const convId = deepLinkSessionId(path);
+      // A session just started in the compose popup is here under its stub id.
+      const ref = conversationRefInPath(path);
+      const convId = deepLinkSessionId(path) ?? (ref && useInboxStore.getState().sessions[ref] ? ref : null);
       if (convId) {
         useInboxStore.getState().navigateToSession(convId, "deeplink");
 

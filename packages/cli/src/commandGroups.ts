@@ -84,7 +84,10 @@ A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/
   cast ws acquire fix-auth        create it, or attach to it: prints its path, branch and ports
   cd "$(cast ws path fix-auth)"   its absolute path
   cast ws ls                      every tracked workspace
-  cast ws destroy fix-auth        run its teardown and remove the worktree`,
+  cast ws destroy fix-auth        run its teardown and remove the worktree
+  cast ws archive                 old worktrees this host would record and remove (a dry run)
+  cast ws unarchive fix-auth      bring an archived one back
+  cast ws hold <path>             never let codecast remove it`,
     load: () => import("./workspace/cli.js").then((m) => m.registerWorkspaceCommand),
   },
   {
@@ -184,7 +187,7 @@ A device is an id prefix or part of its name. Cloud instances themselves: cast h
 Re-publishing the same path updates the same URL (version history kept).
 
 Subcommands:
-  cast publish ls                          List your published pages
+  cast publish ls [--all]                  List your newest 200 published pages, or every one
   cast publish rm <slug|path>              Unpublish
   cast publish rollback <slug|path> <n>    Restore version n as a new version
   cast publish open <slug|path>            Print + open the share URL
@@ -233,6 +236,8 @@ Ask flags: --task ct-N (default: the bound task) --station s --stack ds-N --cate
   --proposal xp-N   the expectations proposal it settles (an answer opening Apply lands it, Keep closes it)
   --kind single|multi|rank|form --doc file.md|- --spec spec.json --option-body n=file.md
   --option-page n=file.html|slug|url   a page per option (a file publishes like --report); spec: "page" per option
+  --public         open the card's pages to anyone with the link; without it a new page opens only for
+                   its owner, the card's team and anyone it asks, signed in
 
 Examples:
   cast decide "Which schema wins?" -o "Frontmatter wins" -o "Path wins" --context -  <<'EOF'
@@ -760,7 +765,7 @@ Examples:
     load: () => import("./guide.js").then((m) => m.registerGuideCommand),
   },
   { token: "release", description: "What the Release Captain must act on now: cast release sweep [--team <t>] [--json] [--new] [--quiet] lists each exception with the command that acts, and exits 0 only when one exists (a precheck)", load: () => import("./releaseSweepCommand.js").then((m) => m.registerReleaseCommand) },
-  { token: "repo", description: "A repository's lease across machines: cast repo lease --repo <owner/name> [--holder <text>] [--note <text>] -- <cmd...> runs cmd in its turn behind every merge that asked first; cast repo leases <owner/name> lists its recent grants with their waits and holds", load: () => import("./land/repoLeaseCommand.js").then((m) => m.registerRepoCommand) },
+  { token: "repo", description: "A repository's lease across machines: cast repo lease --repo <owner/name> [--holder <text>] [--note <text>] -- <cmd...> runs cmd in its turn behind every merge that asked first; cast repo leases [owner/name] lists its recent grants (default: this checkout's) with their waits and holds", load: () => import("./land/repoLeaseCommand.js").then((m) => m.registerRepoCommand) },
   { token: "slot", description: "Named slots on this machine: at most a few holders of one name at once, none while memory is short (cast config <name>.per_machine <n>)", load: () => import("./slotCommand.js").then((m) => m.registerSlotCommand) },
   { token: "force-update", args: ["[version]"], hasOptions: true, description: "Set the minimum CLI version machines update to: every machine (platform staff) or a team's (its admins and its Release Captain raise it, its admins lower or clear it)", load: () => import("./forceUpdate.js").then((m) => m.registerForceUpdateCommand) },
   { token: "ci", description: "codecast's own CI: cast ci run <sha> [--repo <dir>] [--landing <branch>] [--unsandboxed] | request <sha> [--landing <branch>] [--again] [--os <lane>] | record --file <dir>/verdict.json | show <sha> [--json] | failures [--since 7d] [--json] | log <sha> <job>", load: () => import("./ciCommand.js").then((m) => m.registerCiCommand) },

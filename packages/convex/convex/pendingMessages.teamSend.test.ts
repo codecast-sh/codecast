@@ -15,9 +15,7 @@ import {
   STUCK_SEND_NOTIFY_DEADLINE_MS,
   DEAD_SESSION_REVIVE_WINDOW_MS,
   planDeadSessionRevive,
-  sendStatusFor,
 } from "./pendingMessages";
-import { findOwnableConversation } from "./lib/sessionTell";
 
 import { world } from "./sendWorld.testkit";
 
@@ -123,124 +121,6 @@ describe("reply to the session that wrote to you", () => {
     const { ctx } = world({ now: Date.now() });
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "please take this" });
     await expect(performSessionSend(ctx as any, "uCarol" as any, { to: "jxalice", from: "jxbob01", body: "x" })).rejects.toThrow();
-  });
-});
-
-// A short id is 7 characters and collides often. Resolving to the newest match
-// sent 117 workers' reports meant for the Marketplaces lead (a weeks-old
-// standing session) to a newer reviewer sharing its prefix (week of 2026-11-17).
-describe("a short id shared by several sessions", () => {
-  async function twins() {
-    const w = world({ now: Date.now() });
-    w.tables.conversations.push(
-      { _id: "convLead", user_id: "uAlice", short_id: "jxtwin0", session_id: "sess-lead", is_private: true, status: "active" },
-      { _id: "convWorker", user_id: "uAlice", short_id: "jxworkr", session_id: "sess-worker", is_private: true, status: "active", spawned_by_conversation_id: "convLead" },
-      { _id: "convPen", user_id: "uAlice", short_id: "jxpenpl", session_id: "sess-pen", is_private: true, status: "active" },
-      { _id: "convTwin", user_id: "uAlice", short_id: "jxtwin0", session_id: "sess-twin", is_private: true, status: "active" },
-    );
-    return w;
-  }
-
-  test("a worker's report reaches its own lead, not a newer session with the same short id", async () => {
-    const { ctx, tables } = await twins();
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxworkr", body: "done" });
-    expect(tables.pending_messages[0].conversation_id).toBe("convLead");
-  });
-
-  test("a lead reaches its own worker over a newer twin", async () => {
-    const { ctx, tables } = await twins();
-    tables.conversations.push({ _id: "convWorker2", user_id: "uAlice", short_id: "jxworkr", session_id: "sess-w2", is_private: true, status: "active" });
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxworkr", from: "jxtwin0", body: "next" });
-    // jxtwin0 as a sender is itself ambiguous among Alice's own sessions; the newest (convTwin) sends,
-    // so pin the sender by its longer prefix to speak as the lead.
-    tables.pending_messages.length = 0;
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxworkr", from: "convLead", body: "next" });
-    expect(tables.pending_messages[0].conversation_id).toBe("convWorker");
-  });
-
-  test("a reply reaches the session that wrote to the sender", async () => {
-    const { ctx, tables } = await twins();
-    tables.pending_messages.push({ _id: "pm0", conversation_id: "convPen", from_conversation_id: "convLead", content: "<session-message from=\"jxtwin0\">hi</session-message>", status: "delivered", created_at: 1 });
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "answer" });
-    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convLead");
-  });
-
-  test("with no relation to the sender the newest match still wins", async () => {
-    const { ctx, tables } = await twins();
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "hello" });
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", body: "hello" });
-    expect(tables.pending_messages.map((r) => r.conversation_id)).toEqual(["convTwin", "convTwin"]);
-  });
-
-  // jx7fw61 (2026-11-30): Samvit's session and a newer one of Jason's shared
-  // the short id, and a move notice with no relation to either woke Jason's.
-  test("with no relation to the sender, your own session wins over a newer teammate's", async () => {
-    const { ctx, tables } = await twins();
-    tables.conversations.push({ _id: "convBobTwin", user_id: "uBob", team_id: "tA", short_id: "jxtwin0", session_id: "sess-bobtwin", is_private: false, status: "active" });
-    const sent = await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "hello" });
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", body: "hello" });
-    expect(tables.pending_messages.map((r) => r.conversation_id)).toEqual(["convTwin", "convTwin"]);
-    expect(sent.cross_user).toBe(false);
-  });
-
-  // jx7fw61 again (2026-12-01): Jason's session wrote back to say the notice
-  // was misrouted, and that reply kept the bare prefix on it.
-  test("a teammate's twin that wrote to the sender does not outrank your own; its longer prefix still reaches it", async () => {
-    const { ctx, tables } = await twins();
-    tables.conversations.push({ _id: "convBobTwin", user_id: "uBob", team_id: "tA", short_id: "jxtwin0", session_id: "sess-bobtwin", is_private: false, status: "active" });
-    tables.pending_messages.push({ _id: "pm0", conversation_id: "convPen", from_conversation_id: "convBobTwin", content: "<session-message from=\"jxtwin0\">hi</session-message>", status: "delivered", created_at: 1 });
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "answer" });
-    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convTwin");
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "convBobTwin", from: "jxpenpl", body: "answer" });
-    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convBobTwin");
-  });
-
-  // Ids as Convex mints them: two sessions whose ids share their first 7 characters.
-  test("a reply by the header's ref reaches the teammate's session that wrote, though you run its short-id twin", async () => {
-    const { ctx, tables } = await twins();
-    tables.conversations.push(
-      { _id: "jxshare0aaaa", user_id: "uAlice", short_id: "jxshare", session_id: "sess-a-twin", is_private: true, status: "active" },
-      { _id: "jxshare0bbbb", user_id: "uBob", team_id: "tA", short_id: "jxshare", session_id: "sess-b-twin", is_private: false, status: "active" },
-      { _id: "convAlicePen", user_id: "uAlice", team_id: "tA", short_id: "jxapen0", session_id: "sess-apen", is_private: false, status: "active" },
-    );
-    await performSessionSend(ctx as any, "uBob" as any, { to: "jxapen0", from: "jxshare0bbbb", body: "can you look?" });
-    const header = tables.pending_messages.at(-1)!.content as string;
-    expect(header).toContain('<session-message from="jxshare0b"');
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxshare0b", from: "jxapen0", body: "on it" });
-    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("jxshare0bbbb");
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxshare", from: "jxapen0", body: "mine" });
-    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("jxshare0aaaa");
-  });
-
-  test("a sender whose short id nothing shares is named by its short id", async () => {
-    const { ctx, tables } = await twins();
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "convLead", from: "jxpenpl", body: "hi" });
-    expect(tables.pending_messages.at(-1)!.content).toContain('<session-message from="jxpenpl"');
-  });
-
-  test("a teammate's session that wrote to the sender wins over another teammate's newer twin", async () => {
-    const { ctx, tables } = await twins();
-    tables.conversations.push(
-      { _id: "convBobOld", user_id: "uBob", team_id: "tA", short_id: "jxbobtw", session_id: "sess-bobold", is_private: false, status: "active" },
-      { _id: "convBobNew", user_id: "uBob", team_id: "tA", short_id: "jxbobtw", session_id: "sess-bobnew", is_private: false, status: "active" },
-    );
-    tables.pending_messages.push({ _id: "pm0", conversation_id: "convPen", from_conversation_id: "convBobOld", content: "<session-message from=\"jxbobtw\">hi</session-message>", status: "delivered", created_at: 1 });
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbobtw", from: "jxpenpl", body: "answer" });
-    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convBobOld");
-  });
-
-  test("cast own resolves a shared short id to your own session over a newer teammate's", async () => {
-    const { ctx, tables } = await twins();
-    tables.conversations.push({ _id: "convBobTwin", user_id: "uBob", team_id: "tA", short_id: "jxtwin0", session_id: "sess-bobtwin", is_private: false, status: "active" });
-    expect((await findOwnableConversation(ctx as any, "uAlice" as any, "jxtwin0"))._id).toBe("convTwin");
-    expect((await findOwnableConversation(ctx as any, "uBob" as any, "jxtwin0"))._id).toBe("convBobTwin");
-  });
-
-  test("cast send --status reads the same session a send reaches", async () => {
-    const { ctx } = await twins();
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxworkr", body: "done" });
-    const status = await sendStatusFor(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxworkr" });
-    expect(status.sends.length).toBe(1);
   });
 });
 

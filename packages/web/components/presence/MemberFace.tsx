@@ -9,6 +9,7 @@ import {
   presenceAvatarClass,
   presenceLabel,
 } from "./memberPresence";
+import { memberDisplayName as liveMemberDisplayName } from "../../lib/liveEntities";
 import { useFaceRowSelect } from "../../hooks/useFaceRow";
 import { isInHuddle } from "../../lib/faces/faceRow";
 
@@ -46,7 +47,7 @@ export function MemberFace({
   const visual = memberPresenceVisual(member);
   const name = memberDisplayName(member);
   const avatar = member?.image || member?.github_avatar_url;
-  const initial = (member?.name || member?.email || "?").charAt(0).toUpperCase();
+  const initial = liveMemberDisplayName(member, "?").charAt(0).toUpperCase();
   // A SEAT IS NOT A HUDDLE. A walkie burst seats everyone who hears it and
   // holds that seat for half a minute afterwards, so a face wearing the chip
   // off `in_huddle` alone kept claiming a call that had already stopped. The

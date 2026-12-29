@@ -29,6 +29,8 @@ import * as path from "node:path";
 import { execFile, spawn } from "../proc.js";
 import { promisify } from "node:util";
 import { shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
+import { GIT_PUSH } from "../gitPush.js";
+import { refuseCommitsHolding } from "../remote/leaveBehind.js";
 import { runRemoteSide, runSide, type LandResult, type SnapshotResult, type SyncScope } from "./syncSide.js";
 
 const execFileAsync = promisify(execFile);
@@ -294,8 +296,9 @@ export function sshHostSide(host: RemoteHost, remoteCwd: string, name: string, l
       await git(localDir, ["fetch", "--quiet", "--no-tags", url, `+${hostRef}:${hostRef}`], env);
     },
     send: async (sha, have) => {
+      refuseCommitsHolding(localDir, [sha]);
       if (have && await pipePack(host, ssh, localDir, remoteCwd, sha, have, "send", laptopRef).catch(fellBack("send"))) return;
-      await git(localDir, ["push", "--quiet", "--force", "--no-verify", url, `${sha}:${laptopRef}`], env);
+      await git(localDir, [...GIT_PUSH, "--quiet", "--force", "--no-verify", url, `${sha}:${laptopRef}`], env);
     },
   };
 }

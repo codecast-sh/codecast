@@ -8,7 +8,7 @@ function rig(over = {}) {
   let t = 1_000;
   const shot = createComposeShot({
     capture: async () => { calls.capture++; return "data:image/png;base64,AAAA"; },
-    frontApp: async () => "Littlebird",
+    frontApp: async () => "Meadowlark",
     show: () => { calls.show++; },
     now: () => t,
     ...over,
@@ -20,7 +20,7 @@ test("a framed region opens the popup and is handed to its page once, with the f
   const { shot, calls } = rig();
   assert.equal(await shot.start(), true);
   assert.equal(calls.show, 1);
-  assert.deepEqual(shot.take(), { image: "data:image/png;base64,AAAA", app: "Littlebird" });
+  assert.deepEqual(shot.take(), { image: "data:image/png;base64,AAAA", app: "Meadowlark" });
   assert.equal(shot.take(), null);
 });
 

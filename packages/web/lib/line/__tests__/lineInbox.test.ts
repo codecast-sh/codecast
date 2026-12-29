@@ -66,12 +66,12 @@ describe("the line's inbox", () => {
     // The card says the question once; only what the note says besides it sits under it.
     expect(askParts("The ledger shows it completed. It can't be worked yet because nobody knows the state. A person needs to confirm which state is true.")).toEqual({ question: "Confirm which state is true.", context: "The ledger shows it completed." });
     expect(askParts("A person must say which sender is ours.").context).toBeNull();
-    expect(askParts("Akash took the call. It can't be worked yet because nothing says whether Quinn left.")).toEqual({ question: "Nothing says whether Quinn left.", context: "Akash took the call." });
-    expect(askLine("One report. Nothing shows whether João was told. A person needs to supply that before anyone closes it.")).toBe("Nothing shows whether João was told: supply that before anyone closes it.");
+    expect(askParts("Milan took the call. It can't be worked yet because nothing says whether Quinn left.")).toEqual({ question: "Nothing says whether Quinn left.", context: "Milan took the call." });
+    expect(askLine("One report. Nothing shows whether Jörg was told. A person needs to supply that before anyone closes it.")).toBe("Nothing shows whether Jörg was told: supply that before anyone closes it.");
   });
 
   test("an ask said as a statement reads as the question it is, its alternatives as one-press answers (ct-58311)", () => {
-    const quinn = askParts("Akash dealt with Quinn but the follow-ups were signed Riley. It can't be worked yet because the report says the persona rule is under review, and nothing says whether Quinn has actually left (so Riley is correct) or is still active (so the switch is the bug).").question;
+    const quinn = askParts("Milan dealt with Quinn but the follow-ups were signed Riley. It can't be worked yet because the report says the persona rule is under review, and nothing says whether Quinn has actually left (so Riley is correct) or is still active (so the switch is the bug).").question;
     expect(askAsQuestion(quinn)).toEqual({
       question: "Has Quinn actually left, or is Quinn still active?",
       choices: [{ says: "Quinn has actually left", so: "so Riley is correct" }, { says: "Quinn is still active", so: "so the switch is the bug" }],
@@ -81,7 +81,7 @@ describe("the line's inbox", () => {
     expect(askAsQuestion("Confirm whether the names came from truncated data or from the grader.").question).toBe("Which is it: the names came from truncated data, or from the grader?");
     // ct-58683's note, cut at its cap inside the ask's second alternative: the ask is kept, marked cut, and its whole
     // first alternative is asked as a yes or no, with that alternative as the one-press answer.
-    const cut = "The call grader's feedback is wrong for Eric S on call 94373d15: it said one name was on his card when four were sent, and it faulted him for not naming people the contact already had in writing and had deferred to email. This threatens the trustworthy call process in pj-mtd94t23. The fix is probably in the grader prompt or in how card context is built, but the signal doesn't say which. A person needs to confirm whether the card's name set came from truncated data (a data or code bug) or from th";
+    const cut = "The call grader's feedback is wrong for Nils S on call 0a1b2c3d: it said one name was on his card when four were sent, and it faulted him for not naming people the contact already had in writing and had deferred to email. This threatens the trustworthy call process in pj-mtd94t23. The fix is probably in the grader prompt or in how card context is built, but the signal doesn't say which. A person needs to confirm whether the card's name set came from truncated data (a data or code bug) or from th";
     expect(cut.length).toBe(500);
     const ask = askParts(cut).question;
     expect(ask).toBe("Confirm whether the card's name set came from truncated data (a data or code bug) or from th…");
@@ -149,7 +149,7 @@ describe("the line's inbox", () => {
     expect(silent.label).toBe("Verify failed 3 times, Build stopped retrying");
     expect(failCause({ fail_reason: "no outgoing edge from prove (outcome success, review_verdict none)" })).toMatchObject({ key: "deadend-silent:prove", step: "prove", label: "Prove ended without a report" });
     // A session whose result is only its routing JSON still reported: its pinned words are the report.
-    expect(failCause({ fail_reason: "no outgoing edge from prove (outcome success, review_verdict none)", node_statuses: [{ node_id: "prove", status: "failed", session: { _id: "s", result: '{"reproduced": true}', state: "Showed the grader still faulting Anna.\n```json\n{\"reproduced\": true}\n```" } }] as never })).toMatchObject({ key: "deadend:prove", label: "Prove: Showed the grader still faulting Anna." });
+    expect(failCause({ fail_reason: "no outgoing edge from prove (outcome success, review_verdict none)", node_statuses: [{ node_id: "prove", status: "failed", session: { _id: "s", result: '{"reproduced": true}', state: "Showed the grader still faulting Signe.\n```json\n{\"reproduced\": true}\n```" } }] as never })).toMatchObject({ key: "deadend:prove", label: "Prove: Showed the grader still faulting Signe." });
     expect(failCause({ fail_reason: "no outgoing edge from implement (outcome failure, review_verdict none)" })).toMatchObject({ step: "implement", label: "Implement ended without a report" });
     expect(failCause({ fail_reason: "hand jx7f7qs killed after 180m at implement" })).toMatchObject({ step: "implement", label: "Out of time, 3h" });
     expect(failCause({ fail_reason: "something odd (detail)", current_node_id: "ship" })).toMatchObject({ step: "ship", label: "something odd", raw: "something odd (detail)" });
@@ -300,7 +300,7 @@ describe("a trial project", () => {
 
 describe("an ask whose whether is one part of it (ct-57427)", () => {
   test("is read as written, never cut down to its whether", () => {
-    const note = "The title is about stop/unsubscribe handling (suppression scope, no acknowledgement), but the only evidence describes Jill getting three personas on two domains, which is a different problem. A person needs to say which behavior the cluster is about, and whether the persona rule under review already covers it, before anyone works on it.";
+    const note = "The title is about stop/unsubscribe handling (suppression scope, no acknowledgement), but the only evidence describes Tove getting three personas on two domains, which is a different problem. A person needs to say which behavior the cluster is about, and whether the persona rule under review already covers it, before anyone works on it.";
     const ask = askLine(note);
     expect(askAsQuestion(ask).question).toBe("Say which behavior the cluster is about, and whether the persona rule under review already covers it, before anyone works on it.");
     // A plain whether still reads as the question it is.
@@ -309,7 +309,7 @@ describe("an ask whose whether is one part of it (ct-57427)", () => {
 });
 
 test("a note ending on a bare request asks what nobody knows instead (ct-57501)", () => {
-  const note = "The expert rejected the draft because another email on the same topic had already gone to Paul Gallucci today. We can't tell whether that email came from the broker agent or was sent by the team outside the system, or whether the drafting step can see recent sends. If it can't, the fix is send-awareness or suppression logic rather than a prompt rewrite. Please name the earlier email and who sent it.";
+  const note = "The expert rejected the draft because another email on the same topic had already gone to Otto Brandvik today. We can't tell whether that email came from the broker agent or was sent by the team outside the system, or whether the drafting step can see recent sends. If it can't, the fix is send-awareness or suppression logic rather than a prompt rewrite. Please name the earlier email and who sent it.";
   const ask = askLine(note);
   expect(ask).toBe("We can't tell whether that email came from the broker agent or was sent by the team outside the system, or whether the drafting step can see recent sends.");
   // Two whethers in one ask: read as written, never split into wrong choices.

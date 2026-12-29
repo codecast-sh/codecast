@@ -48,11 +48,16 @@ export function roleFailoverBillsUnder(f: RoleFailover, viewerId: string | null,
   return f.to.user_id === viewerId ? "you" : nameOf(f.to.user_id);
 }
 
+/** Why nothing moved. True with no always-on machine at all, and with ones
+ *  this session may not run on (a template role pinned to its checkout's
+ *  machine, a provider profile they lack). */
+export const ROLE_FAILOVER_NO_HOST = "no always-on machine can run it";
+
 /** The owner's one line. A move names from, to, why, and the account when it
  *  changed; no host names the old one and why nothing moved. */
 export function roleFailoverLine(handle: string, f: RoleFailover, viewerId: string | null, nameOf: (userId: string) => string): string {
   const why = roleFailoverReasonWords(f.reason);
-  if (!f.to) return `@${handle} is stuck: ${f.from.label} ${why} with work waiting, and there is no always-on machine to move it to.`;
+  if (!f.to) return `@${handle} is stuck: ${f.from.label} ${why} with work waiting, and ${ROLE_FAILOVER_NO_HOST}.`;
   const under = roleFailoverBillsUnder(f, viewerId, nameOf);
   return `@${handle} moved from ${f.from.label} to ${f.to.label}: ${f.from.label} ${why} with work waiting.${under ? ` It now runs and bills under ${under}.` : ""}`;
 }

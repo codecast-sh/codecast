@@ -2,7 +2,6 @@ import { mutation, query, internalMutation, type MutationCtx } from "./functions
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { reapableRows } from "./lib/temporaryHold";
 import { retireSpentPark, withoutWaitingParks } from "./lib/parkedRetirement";
-import { setConversationSessionId } from "./lib/accessKeys";
 import { noteWriteCause } from "./lifecycleEvents";
 import { releaseQueuedRows } from "./pendingMessageWrites";
 import { v } from "convex/values";
@@ -24,6 +23,7 @@ import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } fro
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
+import { scheduleNarrativeRefresh } from "./lib/sessionNarrativeTrigger";
 import { releaseDecisionPushes } from "./lib/decisionPush";
 
 // A status CHANGE is the entry point to the needs-input push (see
@@ -272,6 +272,12 @@ export const registerManagedSession = mutation({
   },
 });
 
+/**
+ * Link a registered session to the conversation that already carries its id. Never the other way round: the `cast claude`
+ * wrapper, the only caller, took whichever transcript changed next for its own, and this wrote its id over a stranger's,
+ * whose commands then acted as another session (ct-120169). The daemon alone gives a conversation another id
+ * (conversations.updateSessionId). Wrappers of older releases stay around and catch the refusal.
+ */
 export const updateSessionConversation = mutation({
   args: {
     session_id: v.string(),
@@ -299,6 +305,8 @@ export const updateSessionConversation = mutation({
 
     await requireConversationExecution(ctx, authUserId, args.conversation_id);
     if (session.conversation_id) await requireConversationExecution(ctx, authUserId, session.conversation_id);
+    const conversation = await ctx.db.get(args.conversation_id);
+    if (conversation?.session_id !== session.session_id) throw new Error("The conversation belongs to another session ID");
 
     // Remove old sessions linked to this conversation to prevent duplicates
     const oldSessions = await ctx.db
@@ -315,15 +323,14 @@ export const updateSessionConversation = mutation({
     await ctx.db.patch(session._id, {
       conversation_id: args.conversation_id,
     });
-
-    const conversation = await ctx.db.get(args.conversation_id);
-    // Through the helper, so a temporary session keeps the id it leaves for its tombstones.
-    if (conversation && conversation.user_id.toString() === authUserId.toString() && conversation.session_id !== session.session_id) {
-      await setConversationSessionId(ctx, conversation, session.session_id);
-    }
   },
 });
 
+/**
+ * Rename a registered session that has no conversation yet. The new id is the wrapper's guess (see above), so one that
+ * is known already is refused, and so is any for a session with a conversation: a stranger that started a moment ago is
+ * not known here yet, and its id would go to that conversation.
+ */
 export const updateManagedSessionId = mutation({
   args: {
     old_session_id: v.string(),
@@ -349,7 +356,7 @@ export const updateManagedSessionId = mutation({
       throw new Error("Unauthorized");
     }
 
-    if (session.conversation_id) await requireConversationExecution(ctx, authUserId, session.conversation_id);
+    if (session.conversation_id) throw new Error("The session already has a conversation");
 
     const target = await ctx.db.query("managed_sessions")
       .withIndex("by_session_id", (q: any) => q.eq("session_id", args.new_session_id))
@@ -358,18 +365,11 @@ export const updateManagedSessionId = mutation({
     const conversationAtTarget = await ctx.db.query("conversations")
       .withIndex("by_session_id", (q: any) => q.eq("session_id", args.new_session_id))
       .first();
-    if (conversationAtTarget && conversationAtTarget._id !== session.conversation_id) throw new Error("Session ID already registered");
+    if (conversationAtTarget) throw new Error("Session ID already registered");
 
     await ctx.db.patch(session._id, {
       session_id: args.new_session_id,
     });
-
-    if (session.conversation_id) {
-      const conversation = await ctx.db.get(session.conversation_id);
-      if (conversation && conversation.user_id.toString() === authUserId.toString() && conversation.session_id !== args.new_session_id) {
-        await setConversationSessionId(ctx, conversation, args.new_session_id);
-      }
-    }
 
     return { found: true, updated: true };
   },
@@ -761,31 +761,6 @@ export const markMessageDelivered = mutation({
   },
 });
 
-/** Whether a reported agent status is proof that the injected messages
- * reached the agent. A processing state observed by a hook or read off the
- * pane is: the agent is working, so what was pasted got consumed. The
- * daemon's own post-injection "thinking" is not — it is the injection
- * assuming its own success. Taking it as proof made the ack circular: a paste
- * whose Enter never registered was reported "thinking", the row went terminal
- * "delivered", and the two-minute healer that re-pends stale "injected" rows
- * had nothing left to revive — the message sat in the composer for good
- * (2026-09-03). */
-// Which "injected" rows an observed working status may terminalize: only a
-// paste the daemon saw land. Exported for tests.
-export function ackableInjectedRow(row: { paste_verified_at?: number }): boolean {
-  return typeof row.paste_verified_at === "number";
-}
-
-export function activeStatusAcksInjected(agentStatus: string, presumed: boolean | undefined): boolean {
-  if (presumed === true) return false;
-  return (
-    agentStatus === "working" ||
-    agentStatus === "thinking" ||
-    agentStatus === "compacting" ||
-    agentStatus === "permission_blocked"
-  );
-}
-
 export const updateAgentStatus = mutation({
   args: {
     conversation_id: v.id("conversations"),
@@ -799,8 +774,8 @@ export const updateAgentStatus = mutation({
     open_tasks: v.optional(v.array(openTaskValidator)),
     // The status is the daemon's own presumption, not an observation: it just
     // pasted a message and reports "thinking" so the session reads live at
-    // once. Such a status paints the row but proves nothing about delivery —
-    // see activeStatusAcksInjected.
+    // once. Neither presumed nor observed agent statuses prove delivery of an
+    // injected row — only the transcript echo does.
     presumed: v.optional(v.boolean()),
     // When the daemon parked the pane. A number stamps the field, null clears
     // it, and absent leaves it alone — so a resume can undo the park in the
@@ -979,6 +954,8 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
     await closeSessionRepliesAfterTurn(ctx, args.conversation_id);
     // A floor it held in a chat round and ended its turn without answering: passed.
     await onRoundTurnEnded(ctx, args.conversation_id);
+    // The overview someone reads beside it catches up (sessionNarratives.ts).
+    await scheduleNarrativeRefresh(ctx, args.conversation_id);
     // A session working toward a goal has this turn judged (sessionGoals.ts).
     if (!args.session_boundary) {
       // A re-published settle carries its old stamp, so the stamp names the turn only when it advanced.
@@ -1010,34 +987,12 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
     await scheduleLiveActivityRefresh(ctx, session.user_id, { urgent: true });
   }
 
-  // An observed processing state proves the message reached the session — ack injected messages.
-  // Only rows whose paste the daemon has VERIFIED (paste_verified_at): the
-  // pre-paste "injected" mark is set before the guard even runs, and a working
-  // report from an unrelated turn acked one such row while its paste was being
-  // refused (the message never landed, 2026-09-08).
-  if (activeStatusAcksInjected(args.agent_status, args.presumed)) {
-    const injected = (await ctx.db
-      .query("pending_messages")
-      .withIndex("by_conversation_status", (q: any) =>
-        q.eq("conversation_id", args.conversation_id).eq("status", "injected")
-      )
-      .collect()).filter((msg: any) => ackableInjectedRow(msg));
-    const now = Date.now();
-    for (const msg of injected) {
-      await ctx.db.patch(msg._id, { status: "delivered" as const, delivered_at: now });
-    }
-    if (injected.length > 0) {
-      const remainingPending = await ctx.db
-        .query("pending_messages")
-        .withIndex("by_conversation_status", (q: any) =>
-          q.eq("conversation_id", args.conversation_id).eq("status", "pending")
-        )
-        .first();
-      if (!remainingPending) {
-        await ctx.db.patch(args.conversation_id, { has_pending_messages: false });
-      }
-    }
-  }
+  // Do NOT terminalize "injected" pending_messages from agent_status here:
+  // a working/thinking heartbeat proves only that SOME turn is running (such
+  // as the turn that was already running during a mid-turn send, or a later
+  // send's turn after an earlier send was dropped). Pending rows settle only
+  // on their transcript echo (messages.settleEchoedPending) or an explicit
+  // non-echoing delivery ack.
   return { applied: true };
 }
 

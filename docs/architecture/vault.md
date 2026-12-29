@@ -161,11 +161,13 @@ inherit this.
   `CONNECTION_SECRETS_KEY`, HKDF info `codecast-secret-v1:<workspace>`. The
   workspace in the info binds a ciphertext to its workspace: a row copied or
   re-keyed into another workspace fails to decrypt rather than leaking.
-- Queries return metadata only. Values leave the backend through three
-  actions, each writing an event first: `reveal` (a signed-in person, for one
+- Queries return metadata only. Values leave the backend three
+  ways, each writing an event first: `reveal` (a signed-in person, for one
   secret; a passkey for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
-  session) and `redactionValues` (an api token, the daemon's redaction feed:
-  a `redaction_sync` the first time each value reaches each user, not a use).
+  session) and the daemon's redaction feed (an api token), which
+  `redactionPlan` plans as references, writing a `redaction_sync` the first
+  time each value reaches each user (not a use), and `redactionPart` opens a
+  part at a time, asking again for each batch whether the user still holds it.
 - Values never sync into the web store, IndexedDB, or a transcript. The web
   reveals into component state for the copy or the eye toggle and drops it.
 - The daemon pulls the values of the secrets its user can read (version
@@ -198,6 +200,80 @@ inherit this.
   not sent it, since the daemon and its agents share one token. An approval,
   a first reveal and switching Ask first either way move the redaction
   version.
+
+## Replacing the key
+
+`CONNECTION_SECRETS_KEY` encrypts Vault values (kept versions included), shared
+MCP server keys, mod secrets, pasted-token connections with their endpoints, and
+Kaneo webhook secrets, and it keys the value digests. OAuth connections (Google,
+Linear, Notion, Whisk) derive from each app's own client secret and are not
+part of this.
+
+Reads try `CONNECTION_SECRETS_KEY`, then `CONNECTION_SECRETS_KEY_PREVIOUS` when
+it is set; writes use the first only. `connectionKeyRotation:run` moves what is
+stored to the first key (a dry run unless `dry` is false) and
+`connectionKeyRotation:check` counts what still needs the second. Both return
+counts only, and a long walk returns `done: false` with a `next` to pass back as
+`resume`.
+
+A running action keeps the environment it started with until it ends, for up to
+30 minutes (the backend's default; `V8_ACTION_USER_TIMEOUT_SECS` changes it).
+That is why the new key is made readable before anything is written under it,
+and why the steps wait.
+
+1. Have this code on main and deployed. A deploy without it during the steps
+   below would lose the fallback. Keep the old key, and the Convex admin key,
+   somewhere that does not depend on the Vault. Run `check` with no second key
+   set and note `unreadable`: rows lost before you began.
+2. Set `CONNECTION_SECRETS_KEY_PREVIOUS` to the **new** key. Wait 35 minutes.
+   Undo: unset it. Here and below, set even a single key from a `NAME='value'`
+   file as in step 3: `env set NAME --from-file` stores the file's trailing
+   newline as part of the key.
+3. Swap both in **one** request: `CONNECTION_SECRETS_KEY` the new key,
+   `CONNECTION_SECRETS_KEY_PREVIOUS` the old one. Two separate commands leave a
+   moment when one key is unknown. Make a file outside every checkout that only
+   you can read, `f=$(mktemp)`, never one in the repository, where a commit could
+   publish it. Write both lines there in an editor, each value in single quotes:
+   the CLI reads it as dotenv, which cuts an unquoted value at `#` and trims
+   spaces. From
+   `packages/convex`, with the CLI pointed at the deployment, confirm the file
+   holds the live key as the previous one, in single quotes. This prints `same`
+   or `DIFFERENT`, never a key (one that itself contains a single quote always
+   prints `DIFFERENT`: it cannot be sent from this file):
+
+   ```bash
+   npx convex env get CONNECTION_SECRETS_KEY | node -e '
+     const fs = require("fs"), name = "CONNECTION_SECRETS_KEY_PREVIOUS=";
+     const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/).filter((l) => l.includes(name));
+     const live = fs.readFileSync(0, "utf8").replace(/\n$/, "");
+     const same = live && !/[\x27\r\n]/.test(live) && lines.length === 1 && lines[0] === name + "\x27" + live + "\x27";
+     console.log(same ? "same" : "DIFFERENT")' "$f"
+   ```
+
+   Only on `same`, send it with `npx convex env set --force --from-file "$f"`,
+   which sends every line at once. On `DIFFERENT`, fix the file and compare
+   again. Either way delete it when you are done or stop: `rm "$f"`. The undo
+   below uses a file the same way.
+   Undo: in one request again, set `CONNECTION_SECRETS_KEY` to the old key
+   kept in step 1 and `CONNECTION_SECRETS_KEY_PREVIOUS` to the new key, since
+   values may already be stored under it. Take the old key from step 1, never
+   from what `CONNECTION_SECRETS_KEY_PREVIOUS` holds now.
+4. Run `check` at once. `unreadable` must equal the count from step 1. If it is
+   higher, the previous key is wrong: set `CONNECTION_SECRETS_KEY_PREVIOUS`
+   alone to the old key kept in step 1, leave `CONNECTION_SECRETS_KEY` as it
+   is, since new values are already written under it, and run `check` again.
+   Swapping the two here would encrypt new values under the wrong key. Go on
+   only when the count matches, and wait 35 minutes.
+5. `run` dry, then `run` with `{"dry":false}`, then again: the second moves 0.
+   Undo: set the keys as in step 3's undo and run it again, which moves
+   everything to the old key.
+6. `check` until `needs_previous` is 0 and `safe_to_remove` is true. When
+   step 1 counted unreadable rows it stays false; the same `unreadable` count
+   with `needs_previous` 0 means the same thing.
+7. Unset `CONNECTION_SECRETS_KEY_PREVIOUS`. Undo: set it to the old key again.
+
+A database backup taken before step 5 holds ciphertexts under the old key, so
+restoring one needs that key as the previous one, then step 5 again.
 
 ## Names across workspaces
 
@@ -281,20 +357,11 @@ so a purged or restored neighbour never widens it, to its rotation, and its
 reached before. `recordRedactionSync` judges every
 row again before a value leaves.
 
-**Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`
-records, once per session and person, everyone other than the session's runner
-(`conversation.user_id`) whose message entered it (`enqueuePendingMessage`). A
-session's outside input also counts the sessions it came from
-(`parent_conversation_id`, `forked_from`, `spawned_by_conversation_id`,
-`handed_off_from_conversation_id`, eight at most), their runners and what they
-recorded. A message from another session brings that session's people, copied
-into the receiving session at the send (`recordOutsideInput`), so a read walks
-only its own lineage. An agent read of a
-restricted secret from a session holding input from someone without use on it
-files the Ask first card ("… · holds input from Bob, without access"), and an
-approval covers only the people it named. Who approves any read card needs use
-on every secret it covers and is never a person it names. The boundary for a
-secret that must survive a hostile message is Ask first with a passkey.
+**Teammates' instructions.** Text from someone without use on a restricted
+secret never makes a session's read ask: whoever runs the session has use, and
+that is enough (Ashot, 2026-12-28; the card it used to file asked often and
+decided nothing). A secret that must not be read without a person's yes is
+marked Ask first; with a passkey on it, that holds against a hostile message.
 
 **Asking for access.** A read of a secret its caller cannot use says who
 manages it and how to ask. `cast vault request <locked name> --why` (or Ask for
@@ -519,18 +586,26 @@ An agent's read (`secrets.cliRead`, so `get`, `run`, `env`, `otp`, `cast dev`
 and the browser's sign-in alike) that includes an Ask first secret this
 conversation has no approval for returns no values. It files one decision
 for every such secret of the read together through `askCore` on the asking
-conversation, "<asker> asks to use <a>, <b> and <c>" (the asking session's
-title, else its short id), so one Approve, and at most one passkey, opens
+conversation, so one Approve, and at most one passkey, opens
 the whole set (a secret already waiting on an open decision stays on it)
 with Approve for this session / Deny, category `access` (a keyword may pin
 another category a person must answer), and returns `SecretNeedsApproval`: the
 decision ids and the dormant line. The CLI prints both on stderr and exits 3
 (`NEEDS_APPROVAL_EXIT`, `cli/src/secrets/approval.ts`); `run` never starts the
-command. The why goes in the decision's context, its first line, since it is
-the agent's own words: `--why` as given ("Why: ..."), else the read's purpose
-("To sign in to vercel.com."), then what Approve grants and for how long. A
-repeat read while the decision is open reuses it; a repeat with a new `--why`
-rewrites that context in place. A read with no session, or
+command. The card's words are `shared/contracts/keyAccessCard.ts`. The title
+asks to allow the key and quotes the session's `--why`, or says it gave
+none. The body leads with the risk, since a collapsed card shows only its first
+lines, then Approve, Deny, the whole reason when the title could not hold it,
+and the names and `sec-N` ids. The reason is an agent's text,
+maybe steered: `plainClaim` keeps it on one line inside quotes it cannot close,
+without markup, cut to a length, and `redactSecrets` runs over it first. What
+the key opens is its record's note, which people without use may not see, so it
+is not written on the card: `keyRecordFor` adds it to the detail of a viewer
+with use (`getWithDoc`). Two keys may be asked for with one reason, so these
+asks are `distinct` in `askCore`, never folded into a card with the same title.
+A repeat read while the decision is open reuses it; a repeat with a new `--why`
+rewrites the card in place, and the CLI asks for one when none, or fewer than
+three words, was given. A read with no session, or
 naming a conversation the caller does not own, is refused, so a token cannot
 borrow another session's approval.
 
@@ -763,16 +838,9 @@ use it.
 - Approving an Ask first decision from the phone or the desktop app takes the
   hand-off through `/confirm`, a browser round trip per approval.
 
-- Access is a tripwire against a teammate's message, not a boundary: an
-  agent that unsets its session variable or names another of its person's
-  sessions reads without the outside-input card; a session started without its
-  parent link, a lineage longer than eight sessions, and system relays that
-  carry a teammate's words under the owner's id (`tellRole`, decision
-  handoffs) or what an agent reads by itself (a task, a doc, a PR comment) are
-  not counted. A session give stands when someone without access writes into
-  the session after it (nobody there could approve a re-ask), and the Vault's
-  own ready and declined lines record no input. Ask first with a passkey is the
-  boundary.
+- Access does not guard against a teammate's message: an agent reads whatever
+  its person may use, whoever's words are in the session. Ask first with a
+  passkey is the boundary.
 - People who never had use hold no known-value redaction for a restricted
   secret: a value pasted from an old `.env` syncs with only credential-shape
   redaction. A server-side known-value pass at ingest would close it.

@@ -3,7 +3,7 @@
 // starters drawn from the web's one pool (simple/starterPool) over the
 // composer. Mail and calendar are named only once Whisk is connected
 // (useLaneMailAbilities).
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { Text } from '@/components/Themed';
@@ -52,12 +52,18 @@ function StarterRows({ starters, onStarter, held = false }: { starters: Array<{ 
 /** The new conversation sheet's body: starters over the first ask. A
  *  starter fills the composer, the person edits or sends it, and `onStart`
  *  gets the words. The sheet's own header says "What's next?". */
-export function AssistantStart({ onStart, onOpenPlan, seed: initialSeed }: {
+export function AssistantStart({ onStart, onOpenPlan, seed: initialSeed, attachments, refusal }: {
   onStart: (text: string) => void;
   /** Opens the Plan page from a used-up month's sentence; the sheet closes
    *  itself first. */
   onOpenPlan: () => void;
   seed?: string | null;
+  /** What the sheet holds that the assistant can't read, drawn over the box
+   *  with a way to remove each. */
+  attachments?: ReactNode;
+  /** Why that can't be sent. Send waits while it is set, so nothing attached
+   *  is dropped. */
+  refusal?: string | null;
 }) {
   const { c } = useHostedTheme();
   const [seed, setSeed] = useState<{ text: string; at: number } | null>(initialSeed ? { text: initialSeed, at: 0 } : null);
@@ -81,7 +87,11 @@ export function AssistantStart({ onStart, onOpenPlan, seed: initialSeed }: {
           ) : null}
         </Text>
       ) : null}
-      <Composer autoFocus={!initialSeed && !hold} held={!!hold} placeholder={LANE_COPY.home.placeholder} seed={seed} onSend={onStart} />
+      {attachments}
+      {refusal ? (
+        <Text accessibilityRole="alert" style={{ fontSize: 13.5, lineHeight: 20, color: c.soft, paddingHorizontal: 4 }}>{refusal}</Text>
+      ) : null}
+      <Composer autoFocus={!initialSeed && !hold && !refusal} held={!!hold || !!refusal} placeholder={LANE_COPY.home.placeholder} seed={seed} onSend={onStart} />
     </View>
   );
 }

@@ -54,6 +54,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:deferredDeletedSessions": "window",
   // A Vault Approve's answer message, held until that window's own answerDecision dispatch lands.
   "store/inboxStore.ts:heldAnswerDeliveries": "window",
+  // Sends another window carries out: the window that owns one must still redrive it, so the set is per window.
+  "store/inboxStore.ts:sendsOwnedElsewhere": "window",
   // The placement caches: each browser window keeps its own, and every key
   // checks that window's state refs, so they travel with the window and its
   // next turn may reuse them.
@@ -107,8 +109,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/liveArtifactsSlice.ts:ROW_META": CONSTANT,
   "store/inboxStore.ts:PER_DEVICE_UI_KEYS": CONSTANT,
   "store/inboxStore.ts:HELD_IN_NEW": CONSTANT,
-  "store/inboxStore.ts:QUIET_BUCKETS": CONSTANT,
-  "store/inboxStore.ts:SURFACED_PLAN_STATES": CONSTANT,
+  "store/planLens.ts:QUIET_BUCKETS": CONSTANT,
+  "store/planLens.ts:SURFACED_PLAN_STATES": CONSTANT,
 
   // the rest of store/
   "store/subagentCards.ts:SET_ASIDE_STATUSES": CONSTANT,
@@ -316,6 +318,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
       { shared: "the last query's tokens, a pure function of the query string; no window state goes into it" },
     ]),
   ),
+  "lib/savedViews.ts:PRESENTATION_FIELDS": CONSTANT,
+  "lib/savedViews.ts:META_FIELDS": CONSTANT,
   "lib/tabSafePath.ts:TAB_PATH_ACTIONS": CONSTANT,
   "lib/workflowRun.ts:HIDDEN_TYPES": CONSTANT,
   "store/orgSlice.ts:writeOptimisticMessage": { shared: "the store's optimistic message writer, bound once as the store module loads" },
@@ -323,6 +327,20 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "lib/calls/ringStubs.ts:settledRings": { shared: "rings a Join or Decline press answered, written only by that press; the sim answers no ring, so it stays empty" },
   "lib/chatViews.ts:knownAgents": { shared: "display-name fallback only; nothing an invariant compares reads it" },
   "lib/cuePlay.ts:shared": AUDIO,
+  "lib/voiceHostPulse.ts:WALKIE_ENDS": CONSTANT,
+  "lib/voiceHostPulse.ts:lastAt": DESKTOP,
+  "lib/voiceHostPulse.ts:hostAnswers": DESKTOP,
+  "lib/voiceHostPulse.ts:hostInCall": DESKTOP,
+  "lib/voiceHostPulse.ts:away": DESKTOP,
+  "lib/voiceHostPulse.ts:heardSince": DESKTOP,
+  "lib/voiceHostPulse.ts:ownCalls": DESKTOP,
+  "lib/voiceHostPulse.ts:waiting": DESKTOP,
+  "lib/voiceHostPulse.ts:answerBy": DESKTOP,
+  "lib/voiceHostPulse.ts:giveUpTimer": DESKTOP,
+  "lib/voiceHostPulse.ts:showTimer": DESKTOP,
+  "lib/voiceHostPulse.ts:shownSeat": DESKTOP,
+  "lib/voiceHostPulse.ts:awayWatchers": DESKTOP,
+  "lib/voiceHostPulse.ts:seatWatchers": DESKTOP,
   "lib/desktop.ts:shareCursorsUnsupported": DESKTOP,
   "lib/desktop.ts:shareFrameUnsupported": DESKTOP,
   "lib/desktop.ts:lastDesktopInputAt": DESKTOP,
@@ -393,7 +411,7 @@ type InboxSlots = ReturnType<InboxBindings["get"]>;
 // The inboxStore window bindings declared as const collections: set() refills
 // them in place, and the store's own setter reassigns the rest. A binding
 // missing here is never restored, which realm.selftest's round trip catches.
-const INBOX_CONST_COLLECTIONS = ["recentlyRequestedPendingMessages", "resolvedSessionPreparations", "_userMsgsProbed", "_idbHydrating", "deferredDeletedSessions", "heldAnswerDeliveries", "_placedMemo", "_visibleMemo"] as const;
+const INBOX_CONST_COLLECTIONS = ["recentlyRequestedPendingMessages", "resolvedSessionPreparations", "_userMsgsProbed", "_idbHydrating", "deferredDeletedSessions", "heldAnswerDeliveries", "sendsOwnedElsewhere", "_placedMemo", "_visibleMemo"] as const;
 
 // inboxStore exports its live window bindings; the copying lives here. A
 // snapshot copies the const collections and both levels of _heldOverlayFacts
@@ -423,6 +441,7 @@ function inboxStoreSeam(b: InboxBindings): SlotSeam {
       _lastParityCheckAt: 0,
       deferredDeletedSessions: new Set(),
       heldAnswerDeliveries: new Map(),
+      sendsOwnedElsewhere: new Set(),
       _membershipKey: null,
       _membershipVal: null,
       _visibleMemo: new Map(),

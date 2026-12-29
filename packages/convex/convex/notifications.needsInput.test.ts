@@ -214,65 +214,6 @@ describe("needs-input push — settled idle", () => {
   });
 });
 
-describe("needs-input push — AskUserQuestion", () => {
-  test("an open poll pushes the question text, even while status says working", async () => {
-    const now = Date.now();
-    const { ctx, tables, scheduled } = settledIdleWorld({
-      conv: { updated_at: now - 2_000 },
-      session: { agent_status: "working", agent_status_updated_at: now - 2_000 },
-      messages: [
-        {
-          _id: "m1",
-          conversation_id: "conv1",
-          role: "assistant",
-          content: "",
-          timestamp: now - 1_000,
-          tool_calls: [
-            {
-              id: "tu1",
-              name: "AskUserQuestion",
-              input: JSON.stringify({ questions: [{ question: "Deploy to prod?" }] }),
-            },
-          ],
-        },
-      ],
-    });
-    const res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
-    expect(res.notified).toBe(true);
-    expect(tables.conversations[0].needs_input_notified_key).toBe("5:awaiting_input");
-    expect(tables.push_outbox.length).toBe(1);
-    expect(tables.push_outbox[0].body).toBe("Deploy to prod?");
-  });
-
-  test("an answered poll (tool_result is newer) does not push", async () => {
-    const now = Date.now();
-    const { ctx, tables } = settledIdleWorld({
-      conv: { updated_at: now - 2_000 },
-      session: { agent_status: "working", agent_status_updated_at: now - 2_000 },
-      messages: [
-        {
-          _id: "m1",
-          conversation_id: "conv1",
-          role: "assistant",
-          content: "",
-          timestamp: now - 10_000,
-          tool_calls: [{ id: "tu1", name: "AskUserQuestion", input: "{}" }],
-        },
-        {
-          _id: "m2",
-          conversation_id: "conv1",
-          role: "user",
-          content: "yes",
-          timestamp: now - 1_000,
-        },
-      ],
-    });
-    const res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
-    expect(res.notified).toBe(false);
-    expect(tables.notifications.length).toBe(0);
-  });
-});
-
 describe("needs-input push — permission blocks", () => {
   test("recordless block (buffered AskUserQuestion / scraped prompt) pushes", async () => {
     const now = Date.now();

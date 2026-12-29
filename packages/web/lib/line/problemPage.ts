@@ -865,13 +865,13 @@ export function escalationFinding(s: Pick<FindingLike, "detail_md" | "source" | 
   const ask = ASK_LINE.exec(d);
   if (!ask || (!/escalation/i.test(s.source) && !/^This one: a escalation\b|^This one: an escalation\b/m.test(d))) return null;
   const reason = /```[^\n]*\n([\s\S]*?)(?:```|$)/.exec(d)?.[1]?.trim() ?? "";
-  // The contact the agent names first: "Steffen Trabert (SVP ...)", "Caitlin Jones has reached ...".
+  // The contact the agent names first: "Torsten Halberg (SVP ...)", "Cordula Finch has reached ...".
   const contact = /^([A-Z][\p{L}'’-]+(?:\s+(?:[A-Z][\p{L}'’-]+|de|van|von|da|del)){1,3})(?=[\s(,.:;'’])/u.exec(reason)?.[1] ?? null;
   const woke = /woken by `?([a-z_]+)`?/.exec(d)?.[1] ?? s.subject ?? null;
   return { ask: ask[1].trim(), about: ask[2].trim(), contact, after: woke ? WOKE[woke] ?? null : null };
 }
 
-/** An escalation finding's row: who, the ask, and what woke it. "Caitlin Jones · Call: email ceiling and no text thread". */
+/** An escalation finding's row: who, the ask, and what woke it. "Cordula Finch · Call: email ceiling and no text thread". */
 export function escalationWords(e: EscalationFinding): string {
   const about = e.about.charAt(0).toUpperCase() + e.about.slice(1);
   return [e.contact, `${e.ask}: ${about}`, e.after].filter(Boolean).join(" · ");
@@ -1016,7 +1016,7 @@ export const namesIn = (text: string): Set<string> => new Set([...text.matchAll(
 
 /**
  * The findings a question is about (LJ6.2 "What this asks about"): those whose words name the most of the people the
- * question and its reason name ("Akash dealt with Quinn but ... signed Riley" -> Akash's finding). Empty when the ask
+ * question and its reason name ("Milan dealt with Quinn but ... signed Riley" -> Milan's finding). Empty when the ask
  * names no one or every finding names them alike, so a question about the whole problem points at none. At most two.
  */
 export function askedAbout<T extends FindingLike>(ask: string, rows: ReadonlyArray<T>): T[] {

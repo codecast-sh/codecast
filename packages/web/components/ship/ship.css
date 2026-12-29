@@ -316,7 +316,7 @@ button.shp-link { background: none; border: 0; padding: 0; cursor: pointer; font
 .shp-foot .sj-btn[data-primary]:hover { filter: brightness(1.08); background: var(--sol-blue); }
 
 /* An inbox card's ship state. */
-.ssc { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; max-width: 150px; padding: 0 6px; border-radius: 999px; font-size: var(--fs-meta); font-weight: 600; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; --ssc: var(--sol-text-muted); color: var(--ssc); background: color-mix(in srgb, var(--ssc) 12%, transparent); }
+.ssc { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 1; min-width: 0; max-width: min(150px, 100%); padding: 0 6px; border-radius: 999px; font-size: var(--fs-meta); font-weight: 600; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; --ssc: var(--sol-text-muted); color: var(--ssc); background: color-mix(in srgb, var(--ssc) 12%, transparent); }
 .ssc i { width: 5px; height: 5px; border-radius: 999px; background: currentColor; flex: none; }
 .ssc-words { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssc[data-tone="working"] { --ssc: var(--sol-blue); }

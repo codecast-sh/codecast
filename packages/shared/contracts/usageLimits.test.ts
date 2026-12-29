@@ -126,8 +126,8 @@ describe("model-scoped windows cap their model, not the account", () => {
     }),
   };
   const nearlySpent = {
-    name: "joannagerkin",
-    email: "joanna@x.com",
+    name: "pool-extra",
+    email: "extra@x.com",
     usage: usage({
       session: { percent: 0 },
       weekly: { percent: 97, resets_at: now + 2 * 86_400_000 },
@@ -144,7 +144,7 @@ describe("model-scoped windows cap their model, not the account", () => {
 
   test("the switch picks the account with the most room in its own week", () => {
     const picks = fallbackProfiles([nearlySpent, fablePegged, { name: "active", email: "a@x.com" }], "a@x.com", now);
-    expect(picks.map((p) => p.name)).toEqual(["claude2", "joannagerkin"]);
+    expect(picks.map((p) => p.name)).toEqual(["claude2", "pool-extra"]);
   });
 
   test("the meters still show the Fable window, and name it when it is the one pegged", () => {
@@ -248,6 +248,16 @@ describe("describeDecision — why the account changed", () => {
 
   test("no decision recorded yet explains nothing", () => {
     expect(describeDecision(undefined)).toBeNull();
+  });
+
+  test("a text for anyone but the machine's owner names no account and says the owner decides", () => {
+    for (const kind of ["switch", "propose", "continue", "exhausted"] as const) {
+      const s = describeDecision({ kind, at: now, from_email: "claude6@x.com", target_email: "fresh@x.com", target_name: "fresh@x.com", pegged_window: "Session (5h)", parked_count: 2 }, { owner: false })!;
+      expect(s).not.toMatch(/@x\.com|fresh/);
+      expect(s).toContain("the active account");
+    }
+    const ask = describeDecision({ kind: "propose", at: now, from_email: "claude6@x.com", target_email: "fresh@x.com", parked_count: 1 }, { owner: false })!;
+    expect(ask).toContain("waiting for the machine's owner to approve the switch");
   });
 })
 

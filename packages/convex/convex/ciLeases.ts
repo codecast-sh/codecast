@@ -8,11 +8,14 @@
 // it once that run gives a verdict (widenBelow, supersedeJudged), and hosts are offered only the newest of a queued
 // chain (queueHeads).
 //
-// Two paths queue commits, by one rule (shared/contracts/ciQueue.ts): GitHub's push and pull_request webhooks
-// (enqueueFromWebhook, called as a delivery is stored), which work while every pool host is asleep, and the hosts'
-// own tick, a fallback for a missed delivery. Both go through enqueueCommits, which skips any sha already queued. The
-// commit a push leaves main at runs no CI of its own when Land's landing run already passed it (adoptLanding).
+// Webhooks and watchers queue commits, by one rule (shared/contracts/ciQueue.ts): GitHub's push and pull_request webhooks
+// (enqueueFromWebhook, called as a delivery is stored), which work while every pool host is asleep, and a look at
+// main itself, for a delivery that was lost or queued nothing: the hosts' own tick while one is awake, and for
+// codecast's pool the controller's every minute (ciPool.ts watchMain, queueWatched). All go through enqueueCommits,
+// which skips any sha already queued. The commit a push leaves main at runs no CI of its own when Land's landing run
+// already passed it (adoptLanding).
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
@@ -21,10 +24,13 @@ import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, 
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
+import { MARK_GRACE_MS } from "./ciStatus";
 import { routedTeamFor, runnerMainCiRun } from "./ciVerdicts";
 import { recordCiRun } from "./ingest";
+import { noteRunnerMainRun } from "./mainRedRunner";
 import { internal } from "./_generated/api";
 import { CI_POOL_REPOSITORY } from "./ciPool";
+import { installationRoutingRepoTo } from "./githubApp";
 
 export { LEASE_TTL_MS, MAX_ATTEMPTS };
 
@@ -102,8 +108,9 @@ async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l
  * Queue commits for a lane unless already known (any status). Returns how many were queued. `tip` is the commit a push
  * left main at: when it carries its `before` (main fast-forwarded to it: a forced push, or a head a watcher sees first,
  * comes without one), its main run takes its passed landing run's verdict (adoptLanding) rather than queueing.
+ * `look` says the commits were read off main and may span several pushes, so that verdict is the tip's alone.
  */
-async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string } = {}): Promise<number> {
+async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string; look?: boolean; forkPr?: number } = {}): Promise<number> {
   const { landing, askedRunId } = opts;
   const now = Date.now();
   let added = 0;
@@ -112,14 +119,15 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     if (await leaseAt(ctx, team, repository, sha, l, ev)) continue;
     if (ev === "push" && c.before && opts.tip && sha === sha40(opts.tip) && (await adoptLanding(ctx, team, repository, sha, l))) {
       // The commits this push brought under the tip are judged with it, as a widened run's are (supersedeJudged): the
-      // landing run's base sat at or below the push's `before`, and the pool runs only main's tips.
+      // landing run's base sat at or below the push's `before`, and the pool runs only main's tips. An earlier push's
+      // commit is not: the landing run may have compared only what came after it, so after a look they stay queued.
       const stop = commits[0]?.before;
-      await supersedeBelow(ctx, team, repository, l, sha, sha40(c.before), stop ? sha40(stop) : undefined);
+      if (!opts.look) await supersedeBelow(ctx, team, repository, l, sha, sha40(c.before), stop ? sha40(stop) : undefined);
       continue;
     }
     const id = await ctx.db.insert("ci_leases", {
       workspace: teamKey(team), team_id: team, repository, sha, lane: l, event: ev,
-      ...(landing ? { landing } : {}), ...(askedRunId ? { asked_run_id: askedRunId } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
+      ...(landing ? { landing } : {}), ...(opts.forkPr ? { fork_pr: opts.forkPr } : {}), ...(askedRunId ? { asked_run_id: askedRunId } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
       status: "queued", attempts: 0, queued_at: now, updated_at: now,
     });
     await postLeaseStatus(ctx, id);
@@ -166,7 +174,10 @@ async function adoptLanding(ctx: any, team: Id<"teams">, repository: string, sha
   await postLeaseStatus(ctx, id);
   // Main is watched as if the pool had run it: the red-main alert hears the pass (ciVerdicts.record does this for a main run).
   const mainRun = runnerMainCiRun({ ...row, run_kind: "main", run_id: row.run_id ?? landing.run_id ?? String(landing._id) }, repository, pool.branch, now);
-  if (mainRun) await recordCiRun(ctx, { ...mainRun, team_id: team });
+  if (mainRun) {
+    await recordCiRun(ctx, { ...mainRun, team_id: team });
+    await noteRunnerMainRun(ctx, mainRun, row.jobs ?? [], team);
+  }
   await kickAutoDeploy(ctx, repository, adopted);
   return true;
 }
@@ -197,16 +208,49 @@ export async function enqueueFromWebhook(ctx: any, eventType: string, action: st
   const pr = payload.pull_request ?? {};
   const q = pullRequestQueue({ action: action ?? "", repository, headRepository: normalizeRepository(pr.head?.repo?.full_name) ?? null, baseRef: String(pr.base?.ref ?? ""), headSha: String(pr.head?.sha ?? ""), headRef: String(pr.head?.ref ?? ""), branch: pool.branch });
   if ("skip" in q) return { queued: 0, why: q.skip };
+  if (q.fork) {
+    // Whether its people may run code here is GitHub's to say, which a mutation cannot ask: ciForkGate queues or refuses it.
+    const installation = await installationRoutingRepoTo(ctx, repository, team);
+    if (!installation) return { queued: 0, why: "from a fork, and no App installation to ask about its people" };
+    await ctx.scheduler.runAfter(0, internal.ciForkGate.decide, {
+      team_id: team, repository, installation_id: installation.installation_id, ...(pool.name ? { name: pool.name } : {}),
+      action: action ?? "", pr: Number(pr.number), sha: q.commit.sha, landing: q.landing,
+      head_owner: pr.head?.repo?.owner?.login ?? null, author: pr.user?.login ?? null, sender: payload.sender?.login ?? null,
+    });
+    return { queued: 0, why: "from a fork: asking GitHub whether its people have write access" };
+  }
   for (const l of pool.lanes) queued += await enqueueCommits(ctx, team, repository, l, "pull_request", [q.commit], { landing: q.landing });
   return { queued };
 }
 
+/** Queue a fork's head that ciForkGate cleared, at exactly the sha the delivery named. Internal: no member's key reaches it. */
+export const enqueueFork = internalMutation({
+  args: { team_id: v.id("teams"), repository: v.string(), sha: v.string(), landing: v.string(), pr: v.number() },
+  handler: async (ctx, args): Promise<number> => {
+    const pool = await poolOf(ctx, args.team_id, args.repository);
+    let queued = 0;
+    for (const l of pool?.lanes ?? []) queued += await enqueueCommits(ctx, args.team_id, args.repository, l, "pull_request", [{ sha: args.sha }], { landing: args.landing, forkPr: args.pr });
+    return queued;
+  },
+});
+
+/** Whether the pool was ever asked to run this sha as a landing run. */
+export const hasLandingLease = internalQuery({
+  args: { team_id: v.id("teams"), repository: v.string(), sha: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const pool = await poolOf(ctx, args.team_id, args.repository);
+    for (const l of pool?.lanes ?? []) if (await leaseAt(ctx, args.team_id, args.repository, args.sha, l, "pull_request")) return true;
+    return false;
+  },
+});
+
 /**
  * Post the lease's state on its commit as the GitHub status `codecast/<pool name>` (ciStatus.ts): pending from the
  * moment it is queued, so a reader on GitHub knows the commit waits for a verdict. Scheduled, so the write that changed
- * the lease never waits on GitHub.
+ * the lease never waits on GitHub; marked due, so a post that is lost or late is made again (ciStatus.repostDue).
  */
 async function postLeaseStatus(ctx: any, lease: Id<"ci_leases">): Promise<void> {
+  await ctx.db.patch(lease, { mark_due_at: Date.now() + MARK_GRACE_MS, mark_tries: undefined, mark_error: undefined });
   await ctx.scheduler.runAfter(0, internal.ciStatus.postLease, { lease_id: lease });
 }
 
@@ -214,7 +258,7 @@ async function postLeaseStatus(ctx: any, lease: Id<"ci_leases">): Promise<void> 
 export const leaseExpired = (row: Pick<Doc<"ci_leases">, "status" | "heartbeat_at">, now: number) => row.status === "running" && (row.heartbeat_at ?? 0) < now - LEASE_TTL_MS;
 
 const view = (r: Doc<"ci_leases">, now: number) => ({
-  id: r._id, repository: r.repository, sha: r.sha, lane: r.lane, event: r.event, landing: r.landing ?? null, asked_run_id: r.asked_run_id ?? null, before: r.before ?? null,
+  id: r._id, repository: r.repository, sha: r.sha, lane: r.lane, event: r.event, landing: r.landing ?? null, fork_pr: r.fork_pr ?? null, asked_run_id: r.asked_run_id ?? null, before: r.before ?? null,
   status: r.status, host: r.host ?? null, run_id: r.run_id ?? null, attempts: r.attempts, heartbeat_at: r.heartbeat_at ?? null,
   expired: leaseExpired(r, now), conclusion: r.conclusion ?? null, queued_at: r.queued_at, taken_from: r.taken_from ?? null,
 });
@@ -222,8 +266,8 @@ const view = (r: Doc<"ci_leases">, now: number) => ({
 /**
  * Commits a watcher saw land on main (the hosts' tick), oldest first, the last one main's tip (shared pushQueue), queued
  * for the pool unless already known; the tip takes its passed landing run's verdict (adoptLanding). Pushes only: a pull
- * request head is queued by GitHub's webhook alone (enqueueFromWebhook), which refuses a fork's, because a pool host
- * runs what it claims with the repository's secrets and any member's key can call this.
+ * request head is queued by GitHub's webhook alone (enqueueFromWebhook), which takes a fork's only from people with
+ * write access, because a pool host runs what it claims with the repository's secrets and any member's key can call this.
  */
 export const enqueue = mutation({
   args: { ...auth, repository: v.string(), lane, commits: v.array(v.object({ sha: v.string(), before: v.optional(v.string()) })), event: v.optional(event) },
@@ -231,7 +275,7 @@ export const enqueue = mutation({
     const { team, repository } = await teamOf(ctx, args);
     if ((args.event ?? "push") !== "push") throw new Error("Only GitHub's webhook queues a pull request head.");
     if (args.commits.length > 100) throw new Error("Enqueue at most 100 commits at once.");
-    return { added: await enqueueCommits(ctx, team, repository, args.lane, "push", args.commits, { tip: args.commits.at(-1)?.sha }) };
+    return { added: await enqueueCommits(ctx, team, repository, args.lane, "push", args.commits, { tip: args.commits.at(-1)?.sha, look: true }) };
   },
 });
 
@@ -290,7 +334,7 @@ export const gate = mutation({
       if (!pool) throw new Error(`${found.repository} has no CI pool, so no landing can wait on one.`);
       const userId = await requireUserOrToken(ctx, args.api_token);
       const user = await ctx.db.get(userId);
-      await ctx.db.patch(pool._id, { landing_gate: { on: args.on, at: Date.now(), by: String(user?.name ?? user?.email ?? userId) }, updated_at: Date.now() });
+      await ctx.db.patch(pool._id, { landing_gate: { on: args.on, at: Date.now(), by: String(user ? personNameFor(user, null) : userId) }, updated_at: Date.now() });
     }
     const row = pool ? await ctx.db.get(pool._id) : null;
     const g = row?.landing_gate;
@@ -351,7 +395,7 @@ export const claim = mutation({
     const row = await leaseAt(ctx, team, repository, sha, args.lane, args.event ?? "push");
     const holder = { status: "running" as const, host: args.host, run_id: args.run_id, claimed_at: now, heartbeat_at: now, updated_at: now };
     if (!row) {
-      // A pull request lease exists only once the webhook queued it (it refuses forks); a claim never makes one.
+      // A pull request lease exists only once the webhook queued it (it takes a fork's only once cleared); a claim never makes one.
       if ((args.event ?? "push") !== "push") return { claimed: false as const, reason: "not_queued" as const, lease: null };
       const id = await ctx.db.insert("ci_leases", {
         workspace: teamKey(team), team_id: team, repository, sha, lane: args.lane, event: args.event ?? "push",
@@ -475,11 +519,12 @@ export const requeueHostLeases = internalMutation({
 
 /**
  * What waits for a host on a lane: queued shas, and running ones whose holder stopped heartbeating. First the landing
- * runs the repository lease holder's flow run asked for (its landing commit, a batch's probes), then every other
- * landing, then main runs, each oldest first. The holder's CI is what every run in the lease line waits on, while a
- * waiter's pre-lease CI waits on nothing yet: served oldest first among landings, waiters' requests took the hosts and
- * Union's holder waited 16 min for one on 2026-12-20, with five runs behind it. Each kind is read from its own index,
- * so a long main queue cannot hide a landing.
+ * runs the repository lease holder's flow run asked for (its landing commit, a batch's probes), then main runs, then
+ * every other landing, each oldest first, cut at the limit. The holder's CI is what every run in the lease line waits
+ * on, while a waiter's pre-lease CI waits on nothing yet: served oldest first among landings, waiters' requests took the
+ * hosts and Union's holder waited 16 min for one on 2026-12-20, with five runs behind it. Main's come next because they
+ * are few (queueHeads) and the other landings are not: listed last, main's newest commit was cut off behind 200 waiting
+ * landings and its mark came 10 min late on 2026-12-29.
  */
 export const pending = query({
   args: { ...auth, repository: v.string(), lane, limit: v.optional(v.number()) },
@@ -502,10 +547,9 @@ export const pending = query({
     const others = (await queuedOf("pull_request")).filter((r) => mine(r) && !held.some((h) => h._id === r._id));
     const dying = dead.filter((r) => r.event === "pull_request");
     const isHeld = (r: Doc<"ci_leases">) => !!holderRun && r.asked_run_id === holderRun;
-    const landings = [...oldest([...held, ...dying.filter(isHeld)]), ...oldest([...others, ...dying.filter((r) => !isHeld(r))])];
     // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
     const pushes = oldest([...queueHeads((await queuedOf("push")).filter(mine), live), ...dead.filter((r) => r.event !== "pull_request")]);
-    const rows = [...landings, ...pushes].slice(0, limit);
+    const rows = [...oldest([...held, ...dying.filter(isHeld)]), ...pushes, ...oldest([...others, ...dying.filter((r) => !isHeld(r))])].slice(0, limit);
     return { repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
   },
 });
@@ -543,5 +587,19 @@ export const demand = internalQuery({
       }
     }
     return out;
+  },
+});
+
+/** Queue what the pool controller saw land on the branch (ciPool.ts watchMain), oldest first, and keep its tip as the head seen. */
+export const queueWatched = internalMutation({
+  args: { team_id: v.id("teams"), repository: v.string(), commits: v.array(v.object({ sha: v.string(), before: v.optional(v.string()) })) },
+  handler: async (ctx, args): Promise<{ queued: number }> => {
+    const pool = await poolOf(ctx, args.team_id, args.repository);
+    const tip = args.commits.at(-1)?.sha;
+    if (!pool || !tip) return { queued: 0 };
+    let queued = 0;
+    for (const l of pool.lanes) queued += await enqueueCommits(ctx, args.team_id, args.repository, l, "push", args.commits, { tip, look: true });
+    await ctx.db.patch(pool._id, { seen_head: tip });
+    return { queued };
   },
 });

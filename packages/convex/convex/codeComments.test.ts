@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
+import { goesOutAsPageComment } from "./lib/prPageComments";
 import { create, handedOffAndResolved, listForFile, mirrorToGitHub, remove, resolve, unresolve, update } from "./codeComments";
 
 const USER = "user_1" as any;
@@ -266,11 +268,11 @@ function mirrorContext(comment: Record<string, any>) {
   const sent: any[] = [];
   const recorded: any[] = [];
   const ctx = {
-    async runQuery(_ref: any, args: any) {
+    async runQuery(ref: any, args: any) {
+      if (getFunctionName(ref) === "githubApp:getCachedToken") return { token: "tok_123", expires_at: Date.now() + 3_600_000 };
       if (args.comment_id) return { _id: args.comment_id, content: "look at this block", file_path: "src/foo.ts", side: "RIGHT", ...comment };
       return { _id: PR, repository: "codecast-sh/codecast", number: 12, head_sha: HEAD };
     },
-    async runAction() { return "tok_123"; },
     async runMutation(_ref: any, args: any) { recorded.push(args); },
   } as any;
   return { ctx, sent, recorded };
@@ -333,6 +335,18 @@ describe("mirrorToGitHub", () => {
 
     expect(sent[0].url).toContain("/issues/12/comments");
     expect(sent[0].body).toEqual({ body: "look at this block" });
+  });
+
+  test("the mirror posts a row on the page exactly when the echo search takes it for a page comment", async () => {
+    for (const row of [{ file_path: "a.ts", line_number: undefined }, { file_path: undefined, line_number: undefined }, { file_path: "a.ts", line_number: 4 }]) {
+      const { ctx, sent } = mirrorContext(row);
+      await withStubbedFetch(sent, () => (mirrorToGitHub as any)._handler(ctx, { comment_id: "rc_1", pr_id: PR }));
+      expect(sent[0].url.includes("/issues/12/comments")).toBe(goesOutAsPageComment(row as any, HEAD, null));
+    }
+    // A file without a line really does go out on the page.
+    const { ctx, sent } = mirrorContext({ file_path: "a.ts", line_number: undefined });
+    await withStubbedFetch(sent, () => (mirrorToGitHub as any)._handler(ctx, { comment_id: "rc_1", pr_id: PR }));
+    expect(sent[0].url).toContain("/issues/12/comments");
   });
 
   test("the side the author chose is used for both ends", async () => {
@@ -528,14 +542,14 @@ describe("mirroring a reply", () => {
     const recorded: any[] = [];
     const scheduled: any[] = [];
     const ctx = {
-      async runQuery(_ref: any, args: any) {
+      async runQuery(ref: any, args: any) {
+        if (getFunctionName(ref) === "githubApp:getCachedToken") return { token: "tok_123", expires_at: Date.now() + 3_600_000 };
         if (args.comment_id === "rc_2") {
           return { _id: "rc_2", parent_id: "rc_1", content: "agreed", file_path: "src/foo.ts", line_number: 42, side: "RIGHT" };
         }
         if (args.comment_id === "rc_1") return parent;
         return { _id: PR, repository: "codecast-sh/codecast", number: 12, head_sha: HEAD };
       },
-      async runAction() { return "tok_123"; },
       async runMutation(_ref: any, args: any) { recorded.push(args); },
       scheduler: { async runAfter(delay: number, _ref: any, args: any) { scheduled.push({ delay, args }); } },
     } as any;
@@ -572,7 +586,8 @@ describe("mirroring a reply", () => {
 
   test("a reply on the conversation is another conversation comment", async () => {
     const { ctx, sent } = replyContext({ _id: "rc_1", github_comment_id: 700 });
-    ctx.runQuery = async (_ref: any, args: any) => {
+    ctx.runQuery = async (ref: any, args: any) => {
+      if (getFunctionName(ref) === "githubApp:getCachedToken") return { token: "tok_123", expires_at: Date.now() + 3_600_000 };
       if (args.comment_id === "rc_2") return { _id: "rc_2", parent_id: "rc_1", content: "agreed" };
       if (args.comment_id === "rc_1") return { _id: "rc_1", github_comment_id: 700 };
       return { _id: PR, repository: "codecast-sh/codecast", number: 12, head_sha: HEAD };

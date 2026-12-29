@@ -168,7 +168,7 @@ export async function readyHostChrome(note: (line: string) => void = () => {}): 
   // the pairing as a human's Chrome (real.ts hostHasNoHumanChrome).
   writeBridgeState({ ...(readBridgeState() ?? bridge), hostChrome: true });
   note("pairing the Codecast extension in this host's Chrome…");
-  await pairHostExtension(inst.port, bridge.port, mintPairingCode(null));
+  await pairHostExtension(inst.port, bridge.port, mintPairingCode(null, undefined, { hostChrome: true }));
   status = await waitForExtension(bridge, 20_000);
   return status.extensionConnected
     ? { ok: true, bridge, status, paired: true }

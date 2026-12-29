@@ -84,6 +84,8 @@ export interface GrokSessionOptions {
   /** Tests stand in a client; the host runs the real `grok agent stdio`. */
   client?: GrokAcpClient;
   log?: (line: string) => void;
+  /** Takes what grok prints to stderr, in place of the log. */
+  stderr?: (data: string) => void;
 }
 
 export class GrokAcpSession extends EventEmitter<ClaudeSdkSessionEvents> {
@@ -119,6 +121,7 @@ export class GrokAcpSession extends EventEmitter<ClaudeSdkSessionEvents> {
       cwd: spec.cwd,
       env: sdkSessionEnv(base, spec, { effortSet: false }),
       spawnPrefix: spec.spawnPrefix,
+      onStderr: opts.stderr,
       onPermission: (_sid, request) => this.ask(request),
     });
     this.client.on("update", (u) => this.observe(u));

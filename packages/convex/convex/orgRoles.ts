@@ -1,9 +1,10 @@
+import { personNameFor } from "./lib/personNaming";
 import { internalMutation, mutation, query } from "./functions";
 import { chainReaches, currentManagers, dropLegacyEntry, mayEditManagersAs, rolePeopleIds, writeManagers } from "./orgPeople";
 import { roleRunner } from "./lib/seatPlace";
 import { internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers, refreshArmedTriggerKind } from "./agentTasks";
+import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
 import { handRoleTriggersToRunner } from "./lib/agentTaskRows";
 import { HEAD_OF_PEOPLE_JOB } from "@codecast/shared/contracts/headOfPeoplePrompt";
@@ -23,8 +24,7 @@ import { Id } from "./_generated/dataModel";
 import { getAuthenticatedActor, getAuthenticatedUserId } from "./pendingMessages";
 import { nextShortId } from "./counters";
 import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole, headOfPeopleIn, liveRolesByHandle, requireRole, resolveRoleRef, rolesInBoundary, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { performRehomeSessions, performReparentSession, personName, roleMayHoldSession } from "./sessionOwnership";
-import { sessionsOwnedBy } from "./lib/orgOwnership";
+import { performReparentSession, personName, roleMayHoldSession } from "./sessionOwnership";
 import { notifySessionAssigned, notifySessionOwnershipChanged } from "./sessionAssignmentNotifications";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
@@ -42,7 +42,7 @@ import { charterPatch } from "./lib/orgCharter";
 // for hoisted functions called at run time, never for values read at load.
 import { takeOverSessionsSoon, takeoverPhrase } from "./orgInit";
 import { performArchiveAll } from "./orgProposals";
-import { reroutePendingDecisionsForConversation } from "./sessionDecisions";
+import { interruptHand, interruptText, releaseLater, releasePage } from "./orgRelease";
 import { handOpenTasksUpChain } from "./tasks";
 import { EMPTY_SCOPE, isScopeless, keepsReportsInside, normalizeScope, outsideKeptArea, sameScope, scopeIds, scopeOutside, scopeOverlap, type PlanProjectOf, type Scope } from "./lib/orgScope";
 import { areaMoves, areasOf, beginAreaHandoff, handOverAreaMoves, ownerSnapshot } from "./orgHandoff";
@@ -50,20 +50,20 @@ import { syncRoleAgenda } from "./orgAgenda";
 import { syncInboxLook } from "./orgInbox";
 import { roleMergeAllowance } from "./lib/regretRead";
 import { announceSeating, decommissionAnchorRow, provisionStandingAgent, roleBootstrapOf, seatTitlePatch, userCanAdminAnchor, workspaceAnchorFor } from "./anchors";
-import { clearHasPendingIfQuiet, enqueuePendingMessage, formatSessionMessage, tellRole, performSessionSend } from "./pendingMessages";
+import { clearHasPendingIfQuiet, tellRole, performSessionSend } from "./pendingMessages";
 import { isFencedPendingMessage } from "./executionBindings";
 import { byQueueOrder, queueOrder } from "./lib/sessionQueue";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
-import { doorArgs, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
+import { doorArgs, withOwnersAudit } from "./lib/ownersAudit";
 import { enqueueKillAndResume, resolveRestartTarget } from "./conversations";
 import { carriedModel } from "./lib/startQueue";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { performReparentSessionToDevice } from "./devices";
-import { ACTIVE_AGENT_STATUSES, isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
+import { isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
 import { siteUrl } from "./lib/siteUrl";
 import { movedFields, type OrgLogFields } from "@codecast/shared/contracts/orgChange";
-import { labelsOf, noteOrgChange, noteRoleChange, recordSubject, roleSubject, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
+import { labelsOf, noteOrgChange, noteRoleChange, openBatchId, recordSubject, roleSubject, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
 import { capsFor, countersNow, roleStartsOnItsOwn, trustOf } from "./lib/orgCaps";
 import { cliDocWriter, docRevision, writeDocBody } from "./lib/docBody";
 import { defaultCharter, insertCharterDoc, roleCharterOf, writeRoleCharter } from "./lib/roleCharter";
@@ -72,8 +72,7 @@ import { COMPANY_REVIEW_EVERY_MS, COMPANY_REVIEW_PROMPT, COMPANY_REVIEW_TITLE, R
 import { autonomyChangeWords, defaultTrustFor, switchFromStageWord, trustForSwitch } from "@codecast/shared/contracts/roleAutonomy";
 
 // Org roles: named seats in the reporting structure (docs/architecture/
-// org-roles.md S1, S2, S5). A role has no standing session in this slice; it is
-// the node sessions and other roles report to, plus the scope it owns.
+// org-roles.md S1, S2, S5). A role has no standing session in this slice; it is the node sessions and other roles report to, plus the scope it owns.
 //
 // Every mutation is a thin wrapper over a `perform*` function that takes the
 // db and the caller, so the fake-db tests drive the same code the mutation
@@ -672,8 +671,6 @@ export async function performSetRoleManagers(
 
 export type UnseatChoice = "keep" | "retire";
 
-const RETIRE_FALLBACK_NOTE = "The role that looked after this area was retired. This role looks after it now.";
-
 // `fall_back: false` is the reset's (S27): the area goes to no other role, so
 // every session returns to its owner.
 // `handoff` (org-staffing.md S32): "wait" (default) begins the knowledge
@@ -683,7 +680,13 @@ const RETIRE_FALLBACK_NOTE = "The role that looked after this area was retired. 
 type RetireArgs = { role_id: string; standing_session?: UnseatChoice; fall_back?: boolean; handoff?: "wait" | "skip" | "done" };
 
 export async function performRetireRole(ctx: any, userId: Id<"users">, args: RetireArgs): Promise<any> {
-  return withOrgChange(ctx, userId, { kind: "retire" }, () => performRetireRoleCore(ctx, userId, args));
+  // The entry is about the role, named here: a session an heir takes on the way
+  // reports itself first, and the first fact would otherwise name the entry.
+  const role = await requireRole(ctx, userId, args.role_id, "admin");
+  const out = await withOrgChange(ctx, userId, { kind: "retire", subject: roleSubject(role) }, () => performRetireRoleCore(ctx, userId, args));
+  // Scheduled once the entry is written, so the later pages join it.
+  if (out.still_releasing) await releaseLater(ctx, out._id, { by: userId, fall_back: args.fall_back, batch: openBatchId(ctx) });
+  return out;
 }
 
 async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: RetireArgs): Promise<any> {
@@ -712,10 +715,6 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
   // assistant they had. Any other seat goes down with its role unless asked
   // to stay.
   const keepStanding = (args.standing_session ?? (isHeadOfPeopleRole(role) ? "keep" : "retire")) === "keep";
-  // Live hands hear it first (before org_role_id is cleared, or handsOf finds
-  // nothing): stop at a safe point; the session now reports to its owner.
-  const interrupted = await interruptHands(ctx, role, userId, "role-retired",
-    `Your role ${role.name} (@${role.handle}) was retired. Stop at a safe point, pin your state with cast state, and end your turn. This session now reports to the role that looks after its area, or to its owner.`);
   // The standing session goes down with the seat: its routines are cancelled
   // (or they would fire into a dead role and spend the host's account), its
   // held and pending turns dropped, its anchor decommissioned (kill command,
@@ -761,20 +760,6 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
     // stays "another role's standing session" forever (org-staffing.md S6).
     if (standing) await ctx.db.patch(standing._id, { standing_role_id: undefined, anchor_id: undefined, acting_user_id: undefined, updated_at: now });
   }
-  const filed: any[] = await ctx.db
-    .query("conversations")
-    .withIndex("by_org_role", (q: any) => q.eq("org_role_id", role._id))
-    .collect();
-  // An open decision follows its session (S28): the retired role leaves the
-  // route, and the card goes to the people who now answer for the session.
-  // The role coming off is an owners change of each (lib/ownersAudit).
-  const shared = sharedOwnersReads(ctx);
-  for (const conv of filed) {
-    await withOwnersAudit(ctx, conv, { user_id: userId }, "role_retired", () => ctx.db.patch(conv._id, { org_role_id: undefined, org_role_hold: undefined }), {
-      rowsUnchanged: true, read: shared.read, ownersModel: await shared.ownersModel(conv),
-    });
-    await reroutePendingDecisionsForConversation(ctx, conv._id, now);
-  }
   // Child roles re-home to the retired role's own parent, the way its sessions
   // fall back to their owners: the tree hides retired roles, so a child left
   // pointing here would draw with no parent. No cycle is possible: the parent
@@ -791,19 +776,9 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
   const tasksHanded = await handOpenTasksUpChain(ctx, role, userId);
   await ctx.db.patch(role._id, { status: "retired", updated_at: now });
   const retired = await ctx.db.get(role._id);
-  // The area falls back (org-staffing.md S26): a released session whose work
-  // another live role now owns by the one rule goes to it, the head of people
-  // for what no narrower role covers, the way a lead's gain took it; the rest
-  // stay with their owners.
-  const remaining = args.fall_back === false ? [] : await rolesInBoundary(ctx, role);
-  let pool: Array<{ raw: any }> = (await Promise.all(filed.map((c: any) => ctx.db.get(c._id)))).filter(Boolean).map((raw: any) => ({ raw }));
-  for (const heir of remaining) {
-    if (!pool.length) break;
-    const owned = await sessionsOwnedBy(ctx, heir, remaining, pool);
-    if (!owned.length) continue;
-    await performRehomeSessions(ctx, userId, heir, owned, { note: RETIRE_FALLBACK_NOTE, by_rule: true });
-    pool = pool.filter((e) => !owned.includes(e));
-  }
+  // The sessions it held leave in bounded pages (orgRelease.ts): the first with
+  // the seat, the rest after it, however many the role has held.
+  const filed = await releasePage(ctx, userId, retired, { fall_back: args.fall_back });
   const stopped: any[] = [];
   for (const t of liveRoutines) if ((await ctx.db.get(t._id))?.status === "cancelled") stopped.push({ agent_task_id: String(t._id), title: t.title });
   const handed: any[] = [];
@@ -815,10 +790,10 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
       ...(stopped.length ? { routines_stopped: stopped } : {}),
       ...(handed.length ? { tasks_handed: handed } : {}),
       ...(children.length ? { children_moved: children.map((c: any) => ({ role_id: String(c._id), handle: c.handle, before: { kind: "role" as const, role_id: String(role._id) } })) } : {}),
-      ...(filed.length ? { sessions_released: filed.map((c: any) => ({ conversation_id: String(c._id), short_id: c.short_id ?? String(c._id).slice(0, 7), before: { owner_user_ids: [String(c.owner_user_id ?? c.user_id)], org_role_id: String(role._id) } })) } : {}),
+      ...(filed.sessions.length ? { sessions_released: filed.sessions } : {}),
     },
   });
-  return { ...retired, cleared: filed.length, sessions_released: filed.filter((c: any) => !c.standing_role_id).length, rehomed: children.length, tasks_handed: tasksHanded, interrupted, cancelled_triggers: cancelledTriggers, standing_session: standing ? (keepStanding ? "kept" : "retired") : "none" };
+  return { ...retired, cleared: filed.sessions.length, sessions_released: filed.hands, ...(filed.more ? { still_releasing: true } : {}), rehomed: children.length, tasks_handed: tasksHanded, interrupted: filed.interrupted, cancelled_triggers: cancelledTriggers, standing_session: standing ? (keepStanding ? "kept" : "retired") : "none" };
 }
 
 // A reset clears the org (org-staffing.md S27): every role is retired with
@@ -826,7 +801,7 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
 // their owners, and every proposal is withdrawn and archived. One act for the
 // CLI and the web, gated on whoever may reshape the workspace: a team admin,
 // or the owner of a personal workspace.
-export type ResetOrgResult = { roles: Array<{ short_id: string; handle: string; name: string }>; sessions_returned: number; triggers_cancelled: number; proposals_archived: number };
+export type ResetOrgResult = { roles: Array<{ short_id: string; handle: string; name: string }>; sessions_returned: number; triggers_cancelled: number; proposals_archived: number; /** Sessions of a long role still on their way back: `sessions_returned` leaves them out. */ still_releasing?: boolean };
 
 export async function performResetOrg(ctx: any, userId: Id<"users">, args: { team_id?: Id<"teams"> }): Promise<ResetOrgResult> {
   const boundary = args.team_id ? { team_id: args.team_id } : { scope_user_id: userId };
@@ -836,6 +811,7 @@ export async function performResetOrg(ctx: any, userId: Id<"users">, args: { tea
     const retired = await performRetireRole(ctx, userId, { role_id: String(role._id), standing_session: "retire", fall_back: false });
     out.roles.push({ short_id: role.short_id, handle: role.handle, name: role.name });
     out.sessions_returned += retired.sessions_released;
+    if (retired.still_releasing) out.still_releasing = true;
     out.triggers_cancelled += retired.cancelled_triggers;
   }
   out.proposals_archived = (await performArchiveAll(ctx, boundary)).archived;
@@ -1856,16 +1832,8 @@ async function performPauseRoleCore(ctx: any, userId: Id<"users">, args: { role_
 // thread already draws, so nobody reads a raw tag or a role id.
 export async function interruptHands(ctx: any, role: any, userId: Id<"users">, tag: string, text: string): Promise<number> {
   let interrupted = 0;
-  const content = formatSessionMessage("unknown", text, { name: personName(await ctx.db.get(userId)) });
-  for (const hand of await handsOf(ctx, role)) {
-    const managed = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", hand._id)).first();
-    if (!managed || !ACTIVE_AGENT_STATUSES.has(managed.agent_status ?? "")) continue;
-    await enqueuePendingMessage(ctx, hand, userId, {
-      content,
-      client_id: `${tag}:${role._id}:${hand._id}`,
-    });
-    interrupted++;
-  }
+  const content = await interruptText(ctx, userId, text);
+  for (const hand of await handsOf(ctx, role)) if (await interruptHand(ctx, role, hand, userId, tag, content)) interrupted++;
   return interrupted;
 }
 
@@ -1959,7 +1927,6 @@ async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: a
   }
   const spawned: any[] = await ctx.db.query("agent_tasks").withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", fromId)).collect();
   for (const trigger of spawned) if (isLiveTrigger(trigger)) await patchTask(ctx, trigger, repoint(trigger));
-  await refreshArmedTriggerKind(ctx, to._id);
 
   const queued = (await queuedTurnsOf(ctx, fromId)).filter((row) => !isBootstrapPrompt(row.content));
   if (!queued.length) return;
@@ -1980,7 +1947,7 @@ export async function performRestartRole(ctx: any, userId: Id<"users">, args: { 
     // A restart is a person's gesture: it brings a closed, stashed or killed
     // seat back to the list the way a session's Restart does.
     const { conv: seat } = await resolveRestartTarget(ctx, conv.user_id, conv._id, {});
-    await enqueueKillAndResume(ctx, conv.user_id, seat);
+    await enqueueKillAndResume(ctx, conv.user_id, seat, { explicitRestart: true });
     return { role_id: role._id, conversation_id: conv._id, short_id: conv.short_id };
   }
   refuseReseat(role, "restart it fresh");
@@ -2550,7 +2517,7 @@ export async function performSetReports(
     const u = await ctx.db.get(uid);
     if (!u || u.is_bot) throw new Error("Only a person can report to a role");
     if (role.team_id ? !(await isTeamMember(ctx as any, uid, role.team_id)) : String(uid) !== String(role.scope_user_id)) {
-      throw new Error(`${u.name ?? u.email ?? "That person"} is not in this workspace`);
+      throw new Error(`${personNameFor(u, null)} is not in this workspace`);
     }
   }
   const me: ReportsTo = { kind: "role", role_id: role._id };

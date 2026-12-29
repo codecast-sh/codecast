@@ -20,6 +20,8 @@
  *      wip pushes resurrect.
  *   2. FRESHNESS — fetch origin on a cadence, so origin/<branch> is a fact
  *      about the world rather than about the last time someone ran fetch.
+ *      Once per repository however many worktrees it has, in the background
+ *      when it is slow, and with a growing wait after a download that failed.
  *      Recovery from a failing fetch is reported upstream (same resurrect).
  *   3. MEASURE — ahead/behind vs upstream, published with the device
  *      heartbeat so drift is visible in the UI instead of discovered during
@@ -31,8 +33,12 @@
  */
 
 import { execFile } from "./proc.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { promisify } from "node:util";
+import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { githubRepo } from "./cloud/gitOrigin.js";
+import { fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
 import {
   deviceKeyEnv,
   gitEnvFor,
@@ -47,6 +53,11 @@ const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 30_000;
 /** Fetch each repo at most this often — freshness, not load. */
 const FETCH_INTERVAL_MS = 10 * 60_000;
+/** How long a sweep waits for a fetch it started. A slower one goes on, and a later sweep reports it. */
+const FETCH_WAIT_MS = 10_000;
+/** The wait after a fetch that spent a download and failed, doubled by each further one. */
+const RETRY_FIRST_MS = 5 * 60_000;
+const RETRY_MAX_MS = 60 * 60_000;
 /** Concurrent repos per sweep; fetches are network-bound and gentle. */
 const SWEEP_CONCURRENCY = 3;
 /** How many swept checkouts a heartbeat carries; which, and what comes beside them, is gitPlaneReport.ts's to say. */
@@ -92,6 +103,10 @@ export interface GitPlaneDeps {
    * wall (gitIdentity.ensureDeviceGitKey bound to the device label). Absent =
    * no fallback identity; auth failures surface as needs_access directly. */
   mintDeviceKey?: () => Promise<string | undefined>;
+  /** How long the sweep waits for a fetch, how long a fetch may run, and how long it may stand still. Set by tests. */
+  fetchWaitMs?: number;
+  fetchIdleMs?: number;
+  fetchLimitMs?: number;
   log: (line: string) => void;
 }
 
@@ -126,11 +141,6 @@ export async function gitTry(cwd: string, args: string[]): Promise<string | unde
   }
 }
 
-function stderrOf(e: unknown): string {
-  const err = e as { stderr?: string | Buffer; message?: string };
-  return (err.stderr?.toString() || err.message || String(e)).slice(0, 300);
-}
-
 /** cwd -> repo toplevel (or null for non-repos). Session cwds are stable, so
  * one git call per cwd for the daemon's lifetime. */
 const repoRootCache = new Map<string, string | null>();
@@ -150,6 +160,48 @@ export async function githubOriginAt(dir: string): Promise<string | null> {
   return repo ? `https://github.com/${repo}` : null;
 }
 
+/** How long a caller waits for a checkout's origin. The read itself goes on, and the next pass has its answer. */
+const ORIGIN_WAIT_MS = 5_000;
+/** checkout -> the git directory its repository's worktrees share. */
+const commonDirs = new Map<string, string>();
+/** Per shared git directory: origin's address as last read, at which mtime of its config, and the read under way. */
+const originUrls = new Map<string, { mtimeMs?: number; url: string | null; reading?: Promise<void> }>();
+
+/** `owner/name` of the checkout's GitHub origin, or null (originUrlOf). */
+export async function originRepositoryOf(root: string, waitMs?: number): Promise<string | null> {
+  return extractRepoFromRemoteUrl(await originUrlOf(root, waitMs));
+}
+
+/**
+ * The address of the checkout's origin, or null. For what asks every minute about every checkout: git runs only when
+ * the config, which worktrees share, has changed since the last read. A read that fails or takes too long leaves the
+ * last known address and is tried again at the next ask.
+ */
+export async function originUrlOf(root: string, waitMs = ORIGIN_WAIT_MS): Promise<string | null> {
+  const dir = commonDirs.get(root) ?? await waitAtMost(gitCommonDir(root).then((d) => { if (d) commonDirs.set(root, d); return d; }), waitMs);
+  if (!dir) return null;
+  let known = originUrls.get(dir);
+  if (!known) originUrls.set(dir, known = { url: null });
+  const mtimeMs = await fs.promises.stat(path.join(dir, "config")).then((s) => s.mtimeMs, () => undefined);
+  if (mtimeMs === undefined) commonDirs.delete(root); // moved or gone: found again at the next ask
+  else if (mtimeMs !== known.mtimeMs) {
+    known.reading ??= readOriginUrl(root).then((url) => {
+      if (url !== undefined) Object.assign(known, { mtimeMs, url });
+    }).finally(() => { known.reading = undefined; });
+    await waitAtMost(known.reading, waitMs);
+  }
+  return known.url;
+}
+
+/** Origin's address, null when there is no origin, undefined when git did not say. */
+async function readOriginUrl(root: string): Promise<string | null | undefined> {
+  try {
+    return (await git(root, ["remote", "get-url", "origin"])) || null;
+  } catch (e) {
+    return (e as { code?: unknown }).code === 2 ? null : undefined; // git's exit for "No such remote"
+  }
+}
+
 /**
  * The entries `git status --porcelain -z` names: "XY path", NUL-separated,
  * where a rename or copy adds its original path as the next entry (skipped:
@@ -167,19 +219,81 @@ export function porcelainEntries(out: string): Array<{ status: string; path: str
   return found;
 }
 
-/** root -> last successful fetch time (cadence gate). */
-const lastFetchAt = new Map<string, number>();
-/** root -> whether the last attempted fetch succeeded (recovery detection). */
+/** What the sweeps know of one repository's origin, shared by its worktrees. */
+interface OriginState {
+  origin: string;
+  /** Last successful fetch (cadence gate). */
+  fetchedAt?: number;
+  /** Outcome of the last finished fetch. */
+  ok?: boolean;
+  error?: string;
+  needsAccess?: boolean;
+  /** The device key is the identity that works. */
+  device?: boolean;
+  /** No fetch before this, after a download that failed; `retryMs` is the wait that set it. */
+  retryAt?: number;
+  retryMs?: number;
+  /** The fetch under way: the sweep that started it, and that sweep's bounded wait for it. */
+  running?: { sweep: number; waited: Promise<unknown> };
+}
+
+/** git common dir -> its origin's state. */
+const origins = new Map<string, OriginState>();
+/** root -> whether its last known fetch succeeded (recovery detection). */
 const lastFetchOk = new Map<string, boolean>();
-/** root -> last known needs_access, so cadence-skipped passes keep reporting it. */
-const needsAccess = new Map<string, boolean>();
 
 /** Test hook: forget cadence/recovery/root-cache state. */
 export function resetGitPlaneState(): void {
-  lastFetchAt.clear();
+  origins.clear();
   lastFetchOk.clear();
-  needsAccess.clear();
   repoRootCache.clear();
+  commonDirs.clear();
+  originUrls.clear();
+}
+
+/**
+ * One fetch of a repository's origin. Identity ladder: the user's own
+ * credentials first (or whichever identity already proved itself here), then,
+ * only on an AUTH wall and only for SSH remotes, the device fallback key. A
+ * device-key success is remembered so pushes ride the same identity; a
+ * device-key failure means the machine simply hasn't been granted access yet,
+ * which is the web card's job, not an error loop's.
+ */
+async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, now: number): Promise<void> {
+  const began = Date.now();
+  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, ["origin", "--quiet", "--prune"], { env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs });
+  let res = await fetch(st.device ? deviceKeyEnv() : gitEnvFor(root));
+  let denied = false;
+  if (!res.ok && isGitAuthError(res.stderr)) {
+    denied = true;
+    // Mint the key even when it can't help this remote (https): the web
+    // card needs a pubkey to offer, and the user may switch the remote.
+    const pubkey = await deps.mintDeviceKey?.();
+    if (pubkey && isSshRemote(st.origin) && !st.device && identityFor(root) !== "device") {
+      res = await fetch(deviceKeyEnv());
+      // Received means let in: a download that then failed says nothing about access.
+      if (res.ok || res.received) {
+        denied = false;
+        st.device = true;
+        deps.log(`[GITPLANE] device key is the working identity for ${root}`);
+      }
+    }
+  }
+  st.ok = res.ok;
+  st.error = res.ok ? undefined : res.stderr.slice(0, 200);
+  st.needsAccess = denied;
+  st.retryAt = undefined;
+  if (res.ok) {
+    st.fetchedAt = now;
+    st.retryMs = undefined;
+    return;
+  }
+  // The wait is there to spare downloads. A fetch that got no further than asking (offline, refused, no access, a
+  // connection that died) cost nothing, and what stopped it can end any minute, so the next sweep asks again.
+  if (!res.received) return;
+  st.retryMs = Math.min(st.retryMs ? st.retryMs * 2 : RETRY_FIRST_MS, RETRY_MAX_MS);
+  st.retryAt = now + (Date.now() - began) + st.retryMs;
+  deps.log(`[GITPLANE] download failed in ${root} (${st.error}); next try in ${Math.round(st.retryMs / 60_000)}m`);
 }
 
 async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): Promise<RepoPlaneState> {
@@ -210,62 +324,31 @@ async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): P
   state.origin_ok = isRendezvousUrl(origin);
   if (!state.origin_ok) return state;
 
-  // FRESHNESS: fetch on the cadence (or immediately after a repair, whose
-  // lastFetchAt entry is necessarily stale or absent). Identity ladder: the
-  // user's own credentials first (or whichever identity already proved itself
-  // for this repo), then — only on an AUTH wall, and only for SSH remotes —
-  // the device fallback key. A device-key success is remembered so pushes ride
-  // the same identity; a device-key failure means the machine simply hasn't
-  // been granted access yet, which is the web card's job, not an error loop's.
-  if (identityFor(repo.root) === "device") state.identity = "device";
-  const last = lastFetchAt.get(repo.root) ?? 0;
-  if (now - last >= FETCH_INTERVAL_MS) {
-    const fetchOk = () => {
-      lastFetchAt.set(repo.root, now);
-      state.fetched_at = now;
-      state.fetch_ok = true;
-      state.needs_access = undefined;
-      if (lastFetchOk.get(repo.root) === false) {
-        deps.log(`[GITPLANE] fetch recovered for ${repo.root}`);
-        deps.onRemoteUsable(repo.root, repo.conversationIds);
-      }
-      lastFetchOk.set(repo.root, true);
-    };
-    try {
-      await git(repo.root, ["fetch", "origin", "--quiet", "--prune"], gitEnvFor(repo.root));
-      fetchOk();
-    } catch (e) {
-      const stderr = stderrOf(e);
-      state.fetch_ok = false;
-      state.error = stderr.slice(0, 200);
-      lastFetchOk.set(repo.root, false);
-      if (isGitAuthError(stderr)) {
-        // Mint the key even when it can't help this remote (https): the web
-        // card needs a pubkey to offer, and the user may switch the remote.
-        const pubkey = deps.mintDeviceKey ? await deps.mintDeviceKey() : undefined;
-        if (pubkey && isSshRemote(origin) && identityFor(repo.root) !== "device") {
-          try {
-            await git(repo.root, ["fetch", "origin", "--quiet", "--prune"], deviceKeyEnv());
-            recordIdentity(repo.root, "device");
-            state.identity = "device";
-            state.error = undefined;
-            deps.log(`[GITPLANE] device key is the working identity for ${repo.root}`);
-            fetchOk();
-          } catch (retryErr) {
-            state.needs_access = true;
-            state.error = stderrOf(retryErr).slice(0, 200);
-          }
-        } else {
-          state.needs_access = true;
-        }
-      }
-    }
-  } else {
-    state.fetched_at = last;
-    state.fetch_ok = lastFetchOk.get(repo.root);
-    state.needs_access = needsAccess.get(repo.root) || undefined;
+  // FRESHNESS: fetch on the cadence (or at once after the origin changed, by a
+  // repair or by hand: what the old one answered says nothing about the new).
+  const dir = (await gitCommonDir(repo.root)) ?? repo.root;
+  let st = origins.get(dir);
+  if (!st || st.origin !== origin) origins.set(dir, (st = { origin: origin! }));
+  const at = st;
+  if (!at.running && now - (at.fetchedAt ?? 0) >= FETCH_INTERVAL_MS && now >= (at.retryAt ?? 0)) {
+    const run = fetchOrigin(repo.root, at, deps, now)
+      .catch((e) => { at.ok = false; at.error = String((e as Error)?.message ?? e).slice(0, 200); })
+      .finally(() => { at.running = undefined; });
+    at.running = { sweep: now, waited: waitAtMost(run, deps.fetchWaitMs ?? FETCH_WAIT_MS) };
   }
-  needsAccess.set(repo.root, state.needs_access === true);
+  // Only the sweep that started a fetch waits for it, all its worktrees together.
+  if (at.running?.sweep === now) await at.running.waited;
+  state.fetched_at = at.fetchedAt;
+  state.fetch_ok = at.ok;
+  state.error = at.error;
+  state.needs_access = at.needsAccess || undefined;
+  if (at.device) recordIdentity(repo.root, "device");
+  if (identityFor(repo.root) === "device") state.identity = "device";
+  if (at.ok && lastFetchOk.get(repo.root) === false) {
+    deps.log(`[GITPLANE] fetch recovered for ${repo.root}`);
+    deps.onRemoteUsable(repo.root, repo.conversationIds);
+  }
+  if (at.ok !== undefined) lastFetchOk.set(repo.root, at.ok);
 
   // MEASURE: ahead/behind vs the branch's upstream, falling back to the
   // remote's default branch. Absent counts mean "not measurable", not zero.

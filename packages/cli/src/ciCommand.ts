@@ -121,6 +121,7 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
     .option("--before <sha>", "A push's previous head (default: the commit's first parent)")
     .option("--base <sha>", "A pull request's base (default: main's tip)")
     .option("--landing <branch>", "A landing candidate's branch; implies --event pull_request")
+    .option("--fork-pr <number>", "The pull request a fork's head came from (the daemon passes it from the lease, once the server cleared its people): the sha must be on it, not on --landing's branch", (v: string) => Number.parseInt(v, 10))
     .option("--only <jobs>", "Only these jobs and what they need (a partial run, never recorded)")
     .option("--os <os>", "The lane: linux or darwin (default: this machine's)")
     .option("--unsandboxed", "Run the steps as you, in a temp HOME, with no isolation (a laptop, or the macOS lane)")

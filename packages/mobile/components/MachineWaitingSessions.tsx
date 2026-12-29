@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { machineWaitDetail } from '@codecast/web/lib/machineWait';
+import { machineWaitDetail, machineWaitStatusLabel, type MachineWaitReason } from '@codecast/web/lib/machineWait';
 import { compactAge } from '@codecast/web/lib/threadState';
 import type { InboxSession } from '@codecast/web/store/inboxStore';
 import type { MachineWait } from '@codecast/shared/contracts';
@@ -14,13 +14,13 @@ const SHOWN = 8;
 
 /** The sessions waiting on a machine, longest wait first, each opening itself
  *  (web's MachineWaitingSessions). */
-export function MachineWaitingSessions({ wait, now }: { wait: MachineWait<InboxSession>; now: number }) {
+export function MachineWaitingSessions({ wait, now, reason = 'unreachable' }: { wait: MachineWait<InboxSession>; now: number; reason?: MachineWaitReason }) {
   const Theme = useTheme();
   const router = useRouter();
   const [all, setAll] = useState(false);
   return (
     <RNView style={styles.box}>
-      <RNText style={styles.head}>Not delivering</RNText>
+      <RNText style={styles.head}>{machineWaitStatusLabel(reason)}</RNText>
       <RNText style={styles.sub}>{machineWaitDetail(wait, now)}</RNText>
       {(all ? wait.rows : wait.rows.slice(0, SHOWN)).map(({ row, since }) => (
         <TouchableOpacity key={row._id} style={styles.row} accessibilityRole="button" activeOpacity={0.6} onPress={() => router.push(`/session/${row._id}`)}>

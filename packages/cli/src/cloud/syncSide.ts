@@ -20,6 +20,10 @@
  *   repo      a nested repository (it has its own history to move)
  *   special   a device or fifo
  *   never     a path the person's `never` patterns name
+ *   credential  a file that stays on its own machine (remote/leaveBehind.ts);
+ *             no `always` pattern lifts it, and one git tracks stops the read.
+ *             A cloud start (`credentialNames`) also leaves untracked files
+ *             named like a credential, unless a pattern names the file itself
  *
  * Untracked agent config (.claude, .codex, … folders, CLAUDE.local.md and
  * the like, .mcp.json) is the home mirror's: it carries it with host paths
@@ -43,7 +47,8 @@ import * as proc from "../proc.js";
 import { promisify } from "node:util";
 import { shq, sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
 import { describeSyncSkipped, type SyncSkipReason } from "@codecast/shared/contracts";
-import { AGENT_CONTEXT_ROOTS, INSTRUCTION_FILE_RE, MEDIA_FILE_RE, NATIVE_BINARY_MAGICS } from "./mirror/discovery.js";
+import { leaveBehindNames } from "../remote/leaveBehind.js";
+import { AGENT_CONTEXT_ROOTS, CREDENTIAL_FILE_NAMES, INSTRUCTION_FILE_RE, MEDIA_FILE_RE, NATIVE_BINARY_MAGICS } from "./mirror/discovery.js";
 
 /**
  * What every command the laptop runs on a host starts with: a non-interactive
@@ -97,8 +102,13 @@ export interface SnapshotResult {
   untrackedBytes?: number;
 }
 
+/**
+ * `credentialNames` (a cloud start): untracked files named like a credential
+ * stay too. Those under a `sentApart` path are not reported as left, since the
+ * caller sends them by a step of its own.
+ */
 export type SideRequest =
-  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; listOnly?: boolean }
+  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; listOnly?: boolean; credentialNames?: { sentApart: string[] } }
   | { op: "land"; cwd: string; scope?: SyncScope; sha: string; expectTree: string; moveHead?: string; backupPrefix?: string }
   | { op: "ls"; cwd: string; paths: string[] };
 
@@ -162,6 +172,38 @@ function globRe(p) {
 const patterns = (list) => (list || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "")).filter(Boolean).map((p) => p.includes("/") ? { re: globRe(p) } : { re: globRe(p), base: true });
 const always = patterns(scope.always), never = patterns(scope.never);
 const matches = (list, rel) => list.some((m) => m.re.test(rel) || (m.base && rel.split("/").some((seg) => m.re.test(seg))));
+// Credential files that stay on their own machine, matched as remote/leaveBehind.ts isLeftBehind does.
+const fold = (p) => p.normalize("NFC").toLowerCase();
+const credentials = req.credentials.map(fold);
+const roots = [...new Set([cwd, fs.existsSync(cwd) ? fs.realpathSync(cwd) : cwd])];
+const isCredential = (rel) => { const under = fold("/" + rel + "/"); return credentials.some((n) => roots.some((r) => fold(path.join(r, rel)).endsWith("/" + n)) || under.includes("/" + n + "/")); };
+// The credential file reached through the link at rel, a folder on the way to it: its contents are then somewhere under another name too.
+const credentialThrough = (rel) => {
+  const file = fold(path.join(cwd, rel));
+  for (const n of req.credentials) {
+    const parts = n.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const rest = parts.slice(i).join("/");
+      if (file.endsWith("/" + fold(parts.slice(0, i).join("/"))) && fs.existsSync(path.join(cwd, rel, rest))) return rel + "/" + rest;
+    }
+  }
+  return null;
+};
+// Untracked files named like a credential, when the caller leaves those too. An
+// always pattern lifts one only by naming the file, never by naming a folder around it.
+const nameList = req.credentialPatterns ? patterns(req.credentialPatterns).map((m) => new RegExp(m.re.source, "i")) : null;
+const sentApart = ((req.credentialNames || {}).sentApart || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, ""));
+const isSentApart = (rel) => sentApart.some((p) => rel === p || rel.startsWith(p + "/"));
+const namesFile = (scope.always || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "")).filter((p) => !/^\**$/.test(p.split("/").pop()))
+  .map((p) => ({ whole: globRe(p), last: globRe(p.split("/").pop()), base: !p.includes("/") }));
+const isNamed = (rel) => { const name = rel.split("/").pop(); return namesFile.some((m) => m.last.test(name) && (m.base || m.whole.test(rel))); };
+const isCredentialName = (rel) => !!nameList && rel.split("/").some((seg) => nameList.some((re) => re.test(seg))) && !isNamed(rel);
+// A folder named like a credential is walked when an always pattern names it on the way to something inside, or
+// the caller sends a file in it itself; a bare * or ** names no folder. What is inside is still judged one by one.
+const namedFolders = (scope.always || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "").split("/"))
+  .flatMap((segs) => segs.slice(0, -1).map((seg, i) => ({ seg, depth: i + 1, re: globRe(segs.slice(0, i + 1).join("/")), last: globRe(seg), deep: segs.slice(0, i + 1).includes("**") })))
+  .filter((f) => !/^\**$/.test(f.seg));
+const credentialInside = (rel) => { const segs = rel.split("/"); return sentApart.some((p) => p.startsWith(rel + "/")) || namedFolders.some((f) => (f.deep || f.depth === segs.length) && f.last.test(segs[segs.length - 1]) && f.re.test(rel)); };
 // A dir some always pattern reaches into must be walked, not skipped whole.
 const alwaysInside = (rel) => (scope.always || []).some((p) => String(p).replace(/^\.\//, "").startsWith(rel + "/"));
 
@@ -177,6 +219,7 @@ async function snapshot(commit, ref) {
 async function snapshotOnce(commit, ref) {
   const [real, head, branch] = (await out(["rev-parse", "--path-format=absolute", "--git-path", "index", "HEAD", "--abbrev-ref", "HEAD"])).split("\n");
   const indexed = new Set((await git(["ls-files", "-z"])).stdout.split("\0").filter(Boolean));
+  for (const f of indexed) if (isCredential(f)) throw new Error("git tracks " + f + ", a file that must stay on its own machine; nothing was copied");
   const skipped = [], untracked = [], silent = [];
   // inRebuilt: walking a rebuilt folder only because an always pattern reaches into it.
   const walk = async (rel, inRebuilt) => {
@@ -186,6 +229,18 @@ async function snapshotOnce(commit, ref) {
       const r = rel ? rel + "/" + e.name : e.name;
       if (e.name === ".git" || e.name === ".DS_Store") continue;
       if (MACHINE.includes(r)) continue;
+      if (isCredential(r)) {
+        if (e.isSymbolicLink() && fs.existsSync(path.join(cwd, r))) throw new Error(r + " is a link, so a file that must stay on its own machine may also be here under another name; nothing was copied");
+        skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "credential" });
+        continue;
+      }
+      const through = e.isSymbolicLink() && credentialThrough(r);
+      if (through) throw new Error(through + " is reached through the link " + r + ", so a file that must stay on its own machine may also be here under another name; nothing was copied");
+      if (!indexed.has(r) && isCredentialName(r) && !(e.isDirectory() && !isSentApart(r) && credentialInside(r))) {
+        if (isSentApart(r)) silent.push(r);
+        else skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "credential" });
+        continue;
+      }
       const lifted = matches(always, r);
       if (inRebuilt && !lifted && !alwaysInside(r)) { if (!indexed.has(r)) skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "rebuilt" }); continue; }
       if (!lifted && matches(never, r)) { if (!indexed.has(r)) skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "never" }); continue; }
@@ -196,7 +251,9 @@ async function snapshotOnce(commit, ref) {
         // A Python virtualenv under any name (env/, .env-py/) is rebuilt like .venv.
         const rebuilt = !lifted && (REBUILT.has(e.name) || /^dist-/.test(e.name) || fs.existsSync(path.join(cwd, r, "pyvenv.cfg")));
         if (rebuilt && !alwaysInside(r)) { skipped.push({ path: r + "/", reason: "rebuilt" }); continue; }
-        if (fs.existsSync(path.join(cwd, r, ".git")) && !lifted) { skipped.push({ path: r + "/", reason: "repo" }); continue; }
+        // No always pattern lifts a bare repository: its objects can hold a credential file under no name this walk sees.
+        const bare = ["HEAD", "objects", "refs"].every((n) => fs.existsSync(path.join(cwd, r, n)));
+        if (bare || (fs.existsSync(path.join(cwd, r, ".git")) && !lifted)) { skipped.push({ path: r + "/", reason: "repo" }); continue; }
         await walk(r, inRebuilt || rebuilt);
       } else if (e.isSymbolicLink()) {
         if (!indexed.has(r)) untracked.push({ path: r, bytes: 0 });
@@ -216,6 +273,8 @@ async function snapshotOnce(commit, ref) {
     }
   };
   await walk("", false);
+  // First, so a capped list still names them.
+  skipped.sort((a, b) => (b.reason === "credential") - (a.reason === "credential"));
   let total = untracked.reduce((n, f) => n + f.bytes, 0);
   if (total > maxTotal) {
     for (const f of untracked.filter((f) => !f.lifted).sort((a, b) => b.bytes - a.bytes)) {
@@ -243,6 +302,8 @@ async function snapshotOnce(commit, ref) {
     const specs = [".", ...MACHINE.map((d) => ":(exclude,literal)" + d)];
     for (const s of skipped) specs.push(":(exclude,literal)" + s.path.replace(/\/$/, ""));
     for (const d of silent) specs.push(":(exclude,literal)" + d);
+    // By name too: one written after the walk must not slip into the add.
+    for (const n of req.credentials) specs.push(":(exclude,icase,glob)**/" + n, ":(exclude,icase,glob)**/" + n + "/**");
     for (const f of untracked) if (f.drop) specs.push(":(exclude,literal)" + f.path);
     const list = path.join(tmp, "specs");
     fs.writeFileSync(list, specs.join("\0"));
@@ -254,6 +315,11 @@ async function snapshotOnce(commit, ref) {
     if (inside.length) {
       fs.writeFileSync(list, inside.join("\0"));
       await git(["add", "-u", "--pathspec-from-file=" + list, "--pathspec-file-nul"], { env });
+    }
+    // One written after the walk is taken out again: the names cannot be excludes, which would hold back an edit to one git tracks.
+    if (nameList) {
+      const late = (await git(["ls-files", "-z"], { env })).stdout.split("\0").filter((f) => f && !indexed.has(f) && isCredentialName(f));
+      if (late.length) await git(["update-index", "--force-remove", "-z", "--stdin"], { env, input: late.join("\0") });
     }
     const tree = await out(["write-tree"], { env });
     const res = { tree, head, branch, skipped: skipped.slice(0, req.skippedLimit || 200), skippedCount: skipped.length };
@@ -366,7 +432,8 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
 const localRequire = createRequire(import.meta.url);
 
 function withConstants(req: SideRequest): object {
-  return { ...req, rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
+  // Throws when this machine's own list cannot be read, so nothing is copied on a guess.
+  return { ...req, ...(req.op === "snapshot" && req.credentialNames ? { credentialPatterns: CREDENTIAL_FILE_NAMES } : {}), credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
 }
 
 let compiled: ((...a: unknown[]) => Promise<unknown>) | null = null;

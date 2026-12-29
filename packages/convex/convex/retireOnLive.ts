@@ -276,15 +276,17 @@ export async function carriedSessions(ctx: any, d: Doc<"deploys">): Promise<Id<"
   return [...new Set(ids.flatMap((id) => (id ? [String(id)] : [])))].slice(0, SESSIONS_MAX) as Id<"conversations">[];
 }
 
-/** A deploy went live (deploys.ts onDeployStatus): each session owning a commit it carries is judged in its own transaction. */
+/** A deploy went live (deploys.ts onDeployStatus): each session owning a commit it carries is judged in its own transaction; with `shas`, only those of the commits it was found to carry late (deploysBackfill.takeLateCommits). */
 export const retireSessionsOnLive = internalMutation({
-  args: { deploy: v.id("deploys") },
+  args: { deploy: v.id("deploys"), shas: v.optional(v.array(v.string())) },
   handler: async (ctx, args) => {
     const d = await ctx.db.get(args.deploy);
     if (!d || d.status !== "live" || !d.sha || !d.repository) return { sessions: [] };
     // Behind the deploy's workspace's retire_on_live flag while it proves itself (Union first).
     if (!(await workspaceKeyHasFeature(ctx, d.workspace, "retire_on_live"))) return { sessions: [] };
-    const sessions = await carriedSessions(ctx, d);
+    const sessions = args.shas
+      ? [...new Set((d.commits ?? []).flatMap((c) => (c.conversation_id && args.shas!.includes(c.sha) ? [c.conversation_id] : [])))].slice(0, SESSIONS_MAX)
+      : await carriedSessions(ctx, d);
     for (const conversation of sessions) await ctx.scheduler.runAfter(0, internal.retireOnLive.retireSessionOnLive, { conversation, workspace: d.workspace });
     return { sessions: sessions.map(String) };
   },

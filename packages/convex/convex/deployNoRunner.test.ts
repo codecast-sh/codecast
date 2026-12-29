@@ -2,6 +2,7 @@
 // The job facts are those GitHub gave for codecast's own release cuts: runs 51067962018 (dp-7978) and 51051309640 on Dec
 // 22 waited 16 minutes for a macOS runner; run 50501333779 failed in its build. Everything else is synthetic.
 import { afterEach, describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { noRunnerTook } from "@codecast/shared/contracts/deploys";
 import { readRun, recordFailedRun, recordRun } from "./deployDispatch";
@@ -80,8 +81,7 @@ async function cutting(workflow: Record<string, unknown> = { fallback_workflow: 
     }) as any;
     return {
       scheduler: ctx.scheduler,
-      runQuery: async (_fn: any, a: any) => ("deploy" in a ? { repository: REPO, team_id: TEAM, workflow: "cut.yml", run: "51000", sha: null, deploy: dp, since: NOW } : installed ? { installation_id: 9 } : null),
-      runAction: async () => ({ token: "t" }),
+      runQuery: async (ref: any, a: any) => (getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "t", expires_at: Date.now() + 3_600_000 } : "deploy" in a ? { repository: REPO, team_id: TEAM, workflow: "cut.yml", run: "51000", sha: null, deploy: dp, since: NOW } : installed ? { installation_id: 9 } : null),
       runMutation: async (_fn: any, a: any) => (recordRun as any)._handler(ctx, a),
     };
   };

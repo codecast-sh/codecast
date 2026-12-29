@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
-import { appInLiveCall, archiveRefusal, holdForLiveCall, macosMeetsMinimum, shouldApplyWhileRunning, shouldAttemptDesktopUpdate, shouldRelaunch, stagingPaths, swapInBundle, waitForAppSwap, wantsReinstall } from "./desktopUpdate";
+import { appInLiveCall, archiveRefusal, holdForLiveCall, isDesktopAppRunning, macosMeetsMinimum, shouldApplyWhileRunning, shouldAttemptDesktopUpdate, shouldRelaunch, stagingPaths, swapInBundle, waitForAppSwap, wantsReinstall } from "./desktopUpdate";
 
 // An update swapped in while the app was closed must leave it closed: the
 // updater once reopened an app a person had quit on purpose, and a silenced
@@ -13,6 +13,24 @@ describe("shouldRelaunch", () => {
     expect(shouldRelaunch({ running: true, installed: true })).toBe(true);
     expect(shouldRelaunch({ running: false, installed: true })).toBe(false);
     expect(shouldRelaunch({ running: false, installed: false })).toBe(true);
+  });
+});
+
+// The daemon asks every few minutes, and a pgrep on a loaded Mac took 18 s.
+describe("isDesktopAppRunning", () => {
+  it.if(process.platform === "darwin")("finds the app's main process without holding the event loop", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-app-running-"));
+    const app = spawn("/bin/sh", ["-c", "sleep 30; :", path.join(dir, "Codecast.app/Contents/MacOS/Codecast")], { detached: true });
+    try {
+      let answered = false;
+      const asked = isDesktopAppRunning().finally(() => (answered = true));
+      expect(answered).toBe(false);
+      expect(asked).toBeInstanceOf(Promise);
+      expect(await asked).toBe(true);
+    } finally {
+      process.kill(-app.pid!, "SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

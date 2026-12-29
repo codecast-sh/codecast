@@ -384,28 +384,23 @@ describe("the shipped personal flow", () => {
     expect(s.sent().at(-1).body).toEndWith(`stopped at Left the run: ${GONE}`);
   }, 120_000);
 
-  test("the session the change came from is retired only from Live: never Deployed, unverified, Landed, or with a step left", async () => {
+  test("the session the change came from stays on Live (to validate in production) as well as Deployed, unverified, Landed, and a step left", async () => {
     const stays = /the session the change came from stays: the run ended at (.*)/;
-    const ends: Array<[object, string | null]> = [
-      [LIVE, null],
-      [{ ...LIVE, outcome: "unverified", seen_live: null }, "the run ended at Deployed, unverified, which leaves something for a person"],
-      [{ ...LIVE, outcome: "skipped", seen_live: null, commands: [] }, "the run ended at Landed, which leaves something for a person"],
-      [{ ...LIVE, left_for_you: "Reload the extension." }, "the run ended at Live, past Left for you, which leaves something for a person"],
+    const ends: Array<[object, string, RegExp | null]> = [
+      [LIVE, "the run ended at Live", /Monitor and validate the change in production/],
+      [{ ...LIVE, outcome: "unverified", seen_live: null }, "the run ended at Deployed, unverified", null],
+      [{ ...LIVE, outcome: "skipped", seen_live: null, commands: [] }, "the run ended at Landed", null],
+      [{ ...LIVE, left_for_you: "Reload the extension." }, "the run ended at Live, past Left for you", /Monitor and validate the change in production/],
     ];
-    for (const [answer, kept] of ends) {
+    for (const [answer, kept, expectMsg] of ends) {
       const w = world({ find: FOUND, review: [SHIP], deploy: [answer] });
-      server(w);
+      const s = server(w);
       expect(await run(w)).toBe("completed");
       const said = w.log.find((l) => stays.test(l));
-      if (kept) {
-        expect(said).toContain(kept);
-        expect(w.log.some((l) => /jx7ssss stays: /.test(l))).toBe(false);
-      }
-      else {
-        expect(said).toBeUndefined();
-        // From Live the runner goes on to ask whether it may retire it (here the harness's session stays, for its own reason).
-        expect(w.log.some((l) => /jx7ssss stays: /.test(l))).toBe(true);
-      }
+      expect(said).toContain(kept);
+      // None of these ends run retireSubject; the session stays alive so it can validate in production and pin done.
+      expect(w.log.some((l) => /jx7ssss stays: /.test(l))).toBe(false);
+      if (expectMsg) expect(s.sent().at(-1).body).toMatch(expectMsg);
     }
   }, 480_000);
 
@@ -546,13 +541,13 @@ describe("the shipped personal flow", () => {
 describe("which ends keep the session the change came from", () => {
   const graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.personal);
   const node = (id: string) => graph.nodes.get(id)!;
-  test("Live keeps nothing; Deployed, unverified, Landed and a step left for the person keep it", () => {
-    expect(subjectKept(graph, ["land", "landed", "deploy"], node("exit"))).toBeNull();
+  test("Live, Deployed, unverified, Landed and a step left for the person all keep the session", () => {
+    expect(subjectKept(graph, ["land", "landed", "deploy"], node("exit"))?.id).toBe("exit");
     expect(subjectKept(graph, ["land", "landed", "deploy"], node("unverified"))?.id).toBe("unverified");
     expect(subjectKept(graph, ["land", "landed", "deploy"], node("nodeploy"))?.id).toBe("nodeploy");
     expect(subjectKept(graph, ["land", "landed", "deploy", "left"], node("exit"))?.id).toBe("left");
     const change = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change);
-    expect(subjectKept(change, ["merge", "landed"], change.nodes.get("exit")!)).toBeNull();
+    expect(subjectKept(change, ["merge", "landed"], change.nodes.get("exit")!)?.id).toBe("exit");
   });
 });
 

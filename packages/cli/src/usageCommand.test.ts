@@ -4,10 +4,15 @@ import {
   buildUsageReport,
   renderAccountUsage,
   describeRecovery,
+  loadLocalUsageProfiles,
   renderUsageReport,
   USAGE_WARN_PERCENT,
   withServerPoolMeters,
 } from "./usageCommand";
+import { poolShown } from "./poolDisplay";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const now = 1_800_000_000_000;
 const H = 60 * 60 * 1000;
@@ -558,12 +563,13 @@ describe("pool copies read the server's meter", () => {
       ],
     );
     const rows = buildAccountUsage(profiles, now);
+    // A copy's row never spells the address its profile name was built from (see poolShown).
     expect(rows.map((r) => [r.name, r.status, r.switch_target])).toEqual([
       ["work", "active", false],
-      ["pool-arc", "exhausted", false],
-      ["pool-riley", "headroom", true],
+      ["shared by a teammate (sh1)", "exhausted", false],
+      ["shared by a teammate (sh2)", "headroom", true],
     ]);
-    expect(rows.find((r) => r.name === "pool-riley")?.reason).toBeUndefined();
+    expect(rows[2].reason).toBeUndefined();
   });
 
   test("the server's answer replaces the local one, and a copy it no longer lists is gone", () => {
@@ -589,5 +595,54 @@ describe("pool copies read the server's meter", () => {
     ), now);
     expect(rows[0]!.reason).toBe("the pool meter could not be read from the server: fetch failed");
     expect(rows[1]!.reason).toBe("no usage reading from the daemon yet");
+  });
+});
+
+describe("a pooled copy never prints the address its owner hides", () => {
+  const colors = c;
+  const copy = { name: "pool-mia.cole", email: "mia.cole@example.dev", active: true, pool_share_id: "share-ab12cd", pool_contributor: "Mia" };
+
+  test("the active row, the fallbacks and the account rows name the share by who shared it", () => {
+    const out = renderUsageReport(buildUsageReport([copy, { ...copy, name: "pool-mia.cole-2", active: false }], now, null), colors);
+    expect(out).not.toContain("mia.cole");
+    expect(out).not.toContain("example.dev");
+    expect(out).toContain("shared by Mia (ab12cd)");
+    const rows = buildAccountUsage([copy], now);
+    expect(JSON.stringify(rows)).not.toContain("mia");
+    expect(rows[0].name).toBe("shared by Mia (ab12cd)");
+  });
+
+  test("a copy whose sharer shows the login reads as it did, in the report and in the account rows", () => {
+    const shown = { ...copy, pool_hidden: false };
+    expect(renderUsageReport(buildUsageReport([shown], now, null), colors)).toContain("pool-mia.cole");
+    expect(buildAccountUsage([shown], now)[0].name).toBe("pool-mia.cole");
+  });
+
+  test("the server's label stands for a hidden copy, and a copy whose sharer shows the login is untouched", () => {
+    expect(poolShown({ ...copy, pool_hidden: true, pool_label: "pool-mia-ab12cd" })).toEqual({ name: "pool-mia-ab12cd", email: undefined });
+    expect(poolShown({ ...copy, pool_hidden: false })).toEqual({ name: "pool-mia.cole", email: "mia.cole@example.dev" });
+    expect(poolShown({ name: "work", email: "w@x.com" })).toEqual({ name: "work", email: "w@x.com" });
+    expect(poolShown({ ...copy, pool_contributor: "mia@example.dev" }).name).toBe("shared by a teammate (ab12cd)");
+  });
+});
+
+describe("the saved profiles a usage report reads", () => {
+  test("a pooled copy brings the server's word on its login and its label, so a shown login reads as it did", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "usage-pool-"));
+    const was = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = dir;
+    try {
+      const copy = { pool_share_id: "share-ab12cd", pool_contributor: "Mia" };
+      fs.writeFileSync(path.join(dir, "cc-accounts.json"), JSON.stringify({ profiles: {
+        "pool-mia.cole": { email: "mia.cole@example.dev", ...copy, pool_hidden: true, pool_label: "pool-mia-ab12cd" },
+        "pool-zed": { email: "zed@example.dev", ...copy, pool_hidden: false },
+      } }));
+      const rows = loadLocalUsageProfiles(null);
+      expect(poolShown(rows.find((r) => r.name === "pool-mia.cole")!)).toEqual({ name: "pool-mia-ab12cd", email: undefined });
+      expect(poolShown(rows.find((r) => r.name === "pool-zed")!)).toEqual({ name: "pool-zed", email: "zed@example.dev" });
+    } finally {
+      if (was === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = was;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

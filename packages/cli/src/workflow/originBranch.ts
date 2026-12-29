@@ -143,6 +143,19 @@ export async function branchHead(root: string, branch: string, own?: string | nu
   return { head, remote_tip };
 }
 
+/** The commit branchHead would start a run of `branch` from, read without moving a ref; "" when neither this checkout nor origin has the branch. */
+export async function branchStart(root: string, branch: string): Promise<string> {
+  const remote = (await originCommit(root, branch)) || "";
+  const head = (await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) || "";
+  return !head || (remote && (await startsFromOrigin(root, branch, head, remote))) ? remote : head;
+}
+
+/** Origin's default branch as it stands now, else as last fetched here; "" when this checkout knows none. */
+export async function defaultBranchTip(root: string): Promise<string> {
+  const main = ((await gitTry(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])) || "origin/main").replace(/^origin\//, "");
+  return (await originCommit(root, main)) || (await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${main}`])) || "";
+}
+
 /** Whether a flow takes a finished branch and lands it, so a branch with no commits gives it nothing to do. A segment that only checks, judges or deploys a branch may well be given one main already holds. */
 export function landsBranch(graph: Pick<WorkflowGraph, "takes" | "kind" | "shipped">): boolean {
   return !!graph.takes?.includes("branch") && (graph.kind === "line" || !!graph.shipped?.includes("ship"));
@@ -155,7 +168,7 @@ export function landsBranch(graph: Pick<WorkflowGraph, "takes" | "kind" | "shipp
  */
 export async function nothingBeyondMain(root: string, branch: string, tip: string): Promise<string | null> {
   const main = ((await gitTry(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])) || "origin/main").replace(/^origin\//, "");
-  const on = (await originCommit(root, main)) || (await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${main}`]));
+  const on = await defaultBranchTip(root);
   if (!on || !(await isAncestor(root, tip, on).catch(() => false))) return null;
   return `${branch} has no commits that ${main} lacks (${main} already holds its tip, ${tip.slice(0, 10)}), so there is nothing to test or land. If the change has landed, it is done; otherwise commit it on ${branch}, push it, and run this again`;
 }

@@ -20,6 +20,7 @@ import * as path from "node:path";
 import { fetchOrigin, type Exec } from "../lineMerge.js";
 import { mergeTree } from "./gitMergeTree";
 import type { QuickJudge } from "./quickTests";
+import { GIT_PUSH } from "../gitPush";
 
 export const RUN_TRAILER = "Codecast-Run";
 /** Where a waiting Land's head sits for a holder to stack. landingCi.ts pushes a holder's own tip under the same name
@@ -169,7 +170,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     const ours = !!parent && (parent === o.head || (runsOf(o.exec, o.cwd, parent).includes(o.runId) && holdsHead()));
     const brief = git("log", "-1", "--format=%B", local).stdout.trim();
     git("update-ref", "-d", local);
-    git("push", "-q", "--no-verify", "origin", "--delete", red);
+    git(...GIT_PUSH, "-q", "--no-verify", "origin", "--delete", red);
     if (!ours) o.log(`took a red marker off ${red} that is about another commit than ${short(o.head)}`);
     return ours && brief ? brief : null;
   };
@@ -208,7 +209,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     if (found) return { leave: "landed" in found ? `${short(o.head)} landed as ${short(found.landed)}` : `CI went red on ${short(o.head)} in a batch ahead of it` };
     if (noted) return;
     noted = true;
-    const push = git("push", "-q", "--no-verify", "--force", "origin", `${o.head}:refs/heads/${branch}`);
+    const push = git(...GIT_PUSH, "-q", "--no-verify", "--force", "origin", `${o.head}:refs/heads/${branch}`);
     if (push.status !== 0) { o.log(`could not push ${short(o.head)} to ${branch} for the landing ahead to take (${tail(push.stderr)}); it waits to land alone`); return; }
     onOrigin = true;
     const note: LandingNote = { v: 1, run: o.runId, ...(o.task ? { task: o.task } : {}), branch, sha: o.head };
@@ -224,7 +225,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     cleanup: () => {
       if (!onOrigin) return;
       onOrigin = false;
-      git("push", "-q", "--no-verify", "origin", "--delete", branch);
+      git(...GIT_PUSH, "-q", "--no-verify", "origin", "--delete", branch);
     },
   };
 }

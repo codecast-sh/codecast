@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { conversationFromSessionTrailer, normalizeRepository, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { afterFor, deployStepsOf } from "./deploysView";
 import { ciOf } from "./deployTargetsCi";
-import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
+import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, sameSha, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts/deploys";
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
@@ -286,6 +286,22 @@ export async function targetDeploys(ctx: any, workspace: string, target: string,
     .order("desc")
     .take(take);
 }
+
+/** Deploys read for the ones that took a push out before it was heard. */
+const DEPLOYS_SINCE_MAX = 500;
+
+/** The repository's live deploys that can hold a commit placed on main at `at`, first live first: a deploy goes out after its push, or shortly before it (deploy.sh runs first). */
+export async function liveDeploysSince(ctx: any, repository: string, at: number): Promise<Doc<"deploys">[]> {
+  const rows: Doc<"deploys">[] = await ctx.db
+    .query("deploys")
+    .withIndex("by_repository_created", (q: any) => q.eq("repository", repository).gte("created_at", at - 60 * 60_000))
+    .order("asc")
+    .take(DEPLOYS_SINCE_MAX);
+  return rows.filter((d) => d.status === "live" && d.sha).sort((a, b) => (a.live_at ?? a.created_at) - (b.live_at ?? b.created_at));
+}
+
+/** Whether a live deploy was made at one of these commits before it had a place on main, so nothing it carried is on it yet. */
+export const awaitsPlace = (d: Doc<"deploys">, shas: string[]): boolean => d.cut_at == null && shas.some((s) => sameSha(s, d.sha!));
 
 /** A target's dev pushes, the one saved last first; `after` keeps those saved since then. */
 export async function targetDevPushes(ctx: any, workspace: string, target: string, take: number, after?: number): Promise<Doc<"dev_pushes">[]> {

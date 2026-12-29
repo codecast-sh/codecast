@@ -5,14 +5,20 @@ import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { autoMerge, close, draft, edit, merge, mergeAccess, reopen, reviewers, review, updateBranch } from "./prCli";
 
-function harness(actor: any, answer: any = {}) {
+function harness(actor: any, answer: any = {}, installed = true) {
   const calls: Array<{ name: string; args: any }> = [];
   const ctx = {
-    async runQuery(_ref: any, _args: any) { return actor; },
+    async runQuery(ref: any, _args: any) {
+      const name = getFunctionName(ref);
+      if (name === "prShepherd:getPR") return { _id: actor.pr.id, team_id: "team_1", repository: actor.pr.repository };
+      if (name === "githubApp:getInstallationForRepoInTeam") return installed ? { installation_id: 7 } : null;
+      if (name === "githubApp:getCachedToken") return { token: "app_tok", expires_at: Date.now() + 3_600_000 };
+      return actor;
+    },
+    async runMutation(ref: any) { expect(getFunctionName(ref)).toBe("pull_requests:setGithubAppAccess"); },
     async runAction(ref: any, args: any) {
       const name = getFunctionName(ref);
       calls.push({ name, args });
-      if (name.includes("tokenForPR")) return "app_tok";
       if (name.includes("pullRequestMergeability") && typeof answer !== "function") {
         return { id: "PR_node", merge_state: "CLEAN", can_bypass: false, head_sha: "abc" };
       }
@@ -142,16 +148,14 @@ describe("pull request verbs", () => {
   });
 
   test("with no token and no installation, a profile-only person is told to allow repo access", async () => {
-    const { ctx } = harness({ ...withoutToken, github_gap: "connect" }, (name: string) => (name.includes("tokenForPR") ? null : {}));
-    (ctx as any).runAction = async () => null;
+    const { ctx } = harness({ ...withoutToken, github_gap: "connect" }, {}, false);
     const out = await (merge as any)._handler(ctx, { number: 12 });
     expect(out.error).toBe("No GitHub token to act with, and the repository has no codecast installation. Allow repo access in Settings > Accounts.");
     expect(out.github_gap).toBe("connect");
   });
 
   test("with no token and no GitHub link, the person is told to connect GitHub", async () => {
-    const { ctx } = harness({ ...withoutToken, github_gap: "link" });
-    (ctx as any).runAction = async () => null;
+    const { ctx } = harness({ ...withoutToken, github_gap: "link" }, {}, false);
     const out = await (merge as any)._handler(ctx, { number: 12 });
     expect(out.error).toBe("No GitHub token to act with, and the repository has no codecast installation. Connect GitHub in Settings > Accounts.");
     expect(out.github_gap).toBe("link");

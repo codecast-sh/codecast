@@ -113,7 +113,8 @@ describe("sharing an account into the team's pool", () => {
     expect(await targetsOf(db)).toEqual(["ashot-host", "jason-laptop", "jason-line", "line-host"]);
     const shareId = db._tables.account_shares[0]._id;
     expect((await store(db, shareId, ["line-host", "jason-line", "stranger-line"])).stored).toBe(2);
-    expect((await poolFor(db, ASHOT, "line-host")).copies).toMatchObject([{ share_id: shareId, name: "pool-claude4" }]);
+    expect((await poolFor(db, ASHOT, "line-host")).copies).toMatchObject([{ share_id: shareId, name: "pool-claude4", own: true }]);
+    expect((await poolFor(db, JASON, "jason-line")).copies).toMatchObject([{ own: false }]);
     expect((await (listPool as any)._handler(as(db, ASHOT), {}))[0].pools).toEqual(["line"]);
   });
 
@@ -136,6 +137,19 @@ describe("sharing an account into the team's pool", () => {
     expect(db._tables.account_pool_copies.map((c: any) => c.device_id).sort()).toEqual(["jason-laptop", "line-host"]);
     expect((await poolFor(db, JASON, "jason-line")).copies).toHaveLength(0);
     expect(await targetsOf(db)).toEqual(["ashot-host", "jason-laptop", "line-host"]);
+  });
+
+  test("a contributor with no name is named to the machine's owner by the address only while they show it", async () => {
+    const db = fixture();
+    await share(db);
+    const shareId = db._tables.account_shares[0]._id;
+    await store(db, shareId, ["jason-laptop"]);
+    const ashot = db._tables.users.find((u: any) => u._id === ASHOT);
+    delete ashot.name;
+    ashot.email = "ashot@x.com";
+    expect((await poolFor(db, JASON, "jason-laptop")).copies[0].contributor_name).toBe("ashot@x.com");
+    ashot.hide_email = true;
+    expect((await poolFor(db, JASON, "jason-laptop")).copies[0].contributor_name).toBe("Teammate");
   });
 
   test("an unknown pool label is refused", async () => {

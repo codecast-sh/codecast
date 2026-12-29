@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ensureImsgBinary, imsgDirName, signatureProblem } from "./fetch.js";
+import { checkSignature, ensureImsgBinary, imsgDirName } from "./fetch.js";
 import { IMSG_REQUIREMENT, builtImsgPin, imsgDownloadUrl, parseImsgPin, type ImsgPin } from "./pin.js";
 
 const TEST_REQUIREMENT = 'identifier "sh.codecast.imsg"';
@@ -112,8 +112,29 @@ describe.if(process.platform === "darwin")("ensureImsgBinary", () => {
   test("codecast's real requirement refuses an ad hoc build", async () => {
     const r = await run(good.pin, { requirement: IMSG_REQUIREMENT });
     expect(r.ok).toBe(false);
-    expect(signatureProblem(good.file, TEST_REQUIREMENT)).toBeNull();
-    expect(signatureProblem(good.file)).not.toBeNull();
+    expect(await checkSignature(good.file, TEST_REQUIREMENT)).toEqual({ state: "good" });
+    expect(await checkSignature(good.file)).toMatchObject({ state: "bad" });
+  });
+
+  test("a codesign stopped at its limit is unanswered, not a bad signature", async () => {
+    const slow = path.join(work, "slow-codesign");
+    fs.writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    expect(await checkSignature(good.file, TEST_REQUIREMENT, slow, 200)).toMatchObject({ state: "unanswered" });
+    expect(await checkSignature(good.file, TEST_REQUIREMENT, path.join(work, "no-codesign"))).toMatchObject({ state: "unanswered" });
+  });
+
+  test("an unanswered check keeps the file, on disk or just downloaded, and the next run downloads nothing", async () => {
+    const unanswered = { checkSignature: async () => ({ state: "unanswered" as const, why: "codesign gave no answer" }) };
+    const dir = path.join(root, imsgDirName(good.pin));
+    expect(await run(good.pin, unanswered)).toEqual({ ok: false, reason: expect.stringContaining("check again") });
+    expect(fs.readdirSync(dir)).toEqual(["imsg.part"]);
+    expect(await run(good.pin)).toMatchObject({ ok: true });
+    expect(requests.length).toBe(1);
+
+    expect(await run(good.pin, unanswered)).toEqual({ ok: false, reason: expect.stringContaining("check again") });
+    expect(fs.readdirSync(dir)).toEqual(["imsg"]);
+    expect(await run(good.pin)).toMatchObject({ ok: true, downloaded: false });
+    expect(requests.length).toBe(1);
   });
 
   test("an interrupted download resumes from where it stopped", async () => {

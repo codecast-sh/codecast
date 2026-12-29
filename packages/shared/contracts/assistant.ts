@@ -107,6 +107,9 @@ export const HOSTED_TITLE_MAX_CHARS = 200;
  *  queued, and the composer says it the moment an image is pasted or dropped. */
 export const HOSTED_IMAGE_REFUSAL = "The assistant can't read images yet. Describe what's in it, or paste the text.";
 
+/** The same for a file that is not an image: a composer says it and keeps the file out of the send. */
+export const HOSTED_FILE_REFUSAL = "The assistant can't read files. Paste the text instead.";
+
 export const PLAN_IDS = ["free", "plus", "pro"] as const;
 export type PlanId = (typeof PLAN_IDS)[number];
 

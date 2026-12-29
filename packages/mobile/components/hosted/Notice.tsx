@@ -11,13 +11,14 @@ import { useRouter } from 'expo-router';
 import { FontAwesome } from '@expo/vector-icons';
 import { Text, TextInput } from '@/components/Themed';
 import { useTheme } from '@/constants/Theme';
-import { NOTICE_TONE, noticeMove, noticeWords } from '@codecast/web/lib/hostedNotice';
+import { NOTICE_TONE, noticeMove, noticeWords, withoutPlanOffer } from '@codecast/web/lib/hostedNotice';
 import { sendToSession } from '@codecast/web/lib/sendToSession';
 import { useUpgradesOpen } from '@codecast/web/components/simple/billing';
 import { useThinkingAvailable } from '@codecast/web/components/simple/assistantPromise';
 import { PENDING_HOSTED_GRACE_MS } from '@codecast/web/components/conversation/pendingSend';
 import type { NoticeKind } from '@codecast/shared/contracts/assistant';
 import { EMAIL_PROOF_DIGITS, useEmailProof } from '@codecast/web/components/simple/useEmailProof';
+import { showsPlanSales } from '@/lib/planSales';
 import { useHostedTheme, HOSTED_RADIUS_SM } from './hostedTheme';
 
 export function HostedNoticeRow({ kind, content, conversationId, retryText, live, retries = 0 }: {
@@ -34,7 +35,7 @@ export function HostedNoticeRow({ kind, content, conversationId, retryText, live
   const Theme = useTheme();
   const { c } = useHostedTheme();
   const router = useRouter();
-  const upgradesOpen = useUpgradesOpen();
+  const upgradesOpen = useUpgradesOpen() && showsPlanSales();
   const move = live ? noticeMove(kind, retryText, upgradesOpen) : null;
   // While no provider can serve, a retry is a known failure: the button
   // waits, and comes back by itself when the server's probe gets through.
@@ -48,7 +49,7 @@ export function HostedNoticeRow({ kind, content, conversationId, retryText, live
     return () => clearTimeout(t);
   }, [sent]);
   const dot = Theme[NOTICE_TONE[kind]];
-  const words = noticeWords(content, retries, !!move || !live);
+  const words = noticeWords(showsPlanSales() ? content : withoutPlanOffer(content), retries, !!move || !live);
 
   if (!live) {
     return (

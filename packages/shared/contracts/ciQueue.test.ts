@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pullRequestQueue, pushedBranch, pushQueue, queueHeads } from "./ciQueue";
+import { forkHeadRefusal, pullRequestQueue, pushedBranch, pushQueue, queueHeads } from "./ciQueue";
 
 const s = (c: string) => c.repeat(40);
 
@@ -29,10 +29,25 @@ describe("what a push queues", () => {
 describe("what a pull request queues", () => {
   const pr = { action: "opened", repository: "acme/app", headRepository: "acme/app", baseRef: "main", headSha: s("e"), headRef: "feature", branch: "main" };
   test("its head when opened, pushed to or reopened, with its branch as the landing", () => {
-    for (const action of ["opened", "synchronize", "reopened"]) expect(pullRequestQueue({ ...pr, action })).toEqual({ commit: { sha: s("e") }, landing: "feature" });
+    for (const action of ["opened", "synchronize", "reopened"]) expect(pullRequestQueue({ ...pr, action })).toEqual({ commit: { sha: s("e") }, landing: "feature", fork: false });
   });
-  test("never a fork's head, another base, or an action that brings no new head", () => {
-    expect(pullRequestQueue({ ...pr, headRepository: "mallory/app" })).toMatchObject({ skip: expect.stringContaining("fork") });
+  test("a fork's head, or one whose repository is gone, is marked for the write-access check", () => {
+    for (const headRepository of ["mallory/app", null]) expect(pullRequestQueue({ ...pr, headRepository })).toEqual({ commit: { sha: s("e") }, landing: "feature", fork: true });
+  });
+  test("a fork's head runs only when its author owns the fork and GitHub gives author and sender write access", () => {
+    const ok = { action: "synchronize", headOwner: "Lee", author: "lee", authorPermission: "write", senderPermission: "admin" } as const;
+    expect(forkHeadRefusal(ok)).toBeNull();
+    expect(forkHeadRefusal({ ...ok, action: "opened" })).toBeNull();
+    expect(forkHeadRefusal({ ...ok, authorPermission: "read" })).toContain("author has no write access");
+    expect(forkHeadRefusal({ ...ok, senderPermission: "none" })).toContain("pushed it has no write access");
+    expect(forkHeadRefusal({ ...ok, authorPermission: null })).toContain("did not confirm");
+    expect(forkHeadRefusal({ ...ok, senderPermission: null })).toContain("did not confirm");
+    for (const headOwner of ["mallory", null]) expect(forkHeadRefusal({ ...ok, headOwner })).toContain("not its author's own");
+    expect(forkHeadRefusal({ ...ok, author: null })).toContain("not its author's own");
+    // Someone let into the fork may have pushed while it was closed; the reopen's sender did not.
+    expect(forkHeadRefusal({ ...ok, action: "reopened" })).toContain("push a commit");
+  });
+  test("never another base, or an action that brings no new head", () => {
     expect(pullRequestQueue({ ...pr, baseRef: "release" })).toMatchObject({ skip: expect.stringContaining("release") });
     expect(pullRequestQueue({ ...pr, action: "labeled" })).toMatchObject({ skip: expect.stringContaining("labeled") });
   });

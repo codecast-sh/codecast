@@ -1,12 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { computeDaemonBuildId, findRepoRoot } from "../src/daemonBuildIdCompute.js";
-import { findEntry, keepEntry } from "./machine-build-cache.js";
-
-const HELPER_BINARY = "codecast-computer";
+import { compileComputerHelper } from "./compile-computer-helper.js";
+export { helperBuildKey, reuseOrCompileHelper } from "./compile-computer-helper.js";
 
 const finalizeTargets = ["linux-x64", "windows-x64"];
 
@@ -86,6 +84,17 @@ export function compileIsolationArgs(argv: string[]): string[] {
   if (reenabled) throw new Error(`${reenabled} would let a compiled cast run a checkout's bunfig.toml or .env (ct-95521)`);
   return COMPILED_ENV_ARGS.filter((flag) => !argv.includes(flag));
 }
+
+/**
+ * No lookup from the build folder. ws, bundled through convex, asks for the optional native helpers bufferutil and
+ * utf-8-validate, and the bundled lookup for them starts from the folder the binary was built in, listing every folder
+ * on the way on each start: minutes on a Mac whose temp folder is full. A compiled cast needs neither, and ws skips the
+ * lookup when these are set, so they are compiled in as constants. Not set in the environment, which every process
+ * cast starts would inherit. They also remove convex's own copy of the lookup from the node dist, since convex ships
+ * ws inside its dist where EXTERNAL_WS does not reach; only the cast's own `ws` import, which stays external, is
+ * untouched.
+ */
+export const WS_NATIVE_DEFINES = ["--define", 'process.env.WS_NO_BUFFER_UTIL="1"', "--define", 'process.env.WS_NO_UTF_8_VALIDATE="1"'];
 
 /**
  * Files the CLI starts as a `new Worker`. Bun bundles a worker only when the
@@ -271,25 +280,11 @@ export function computerHelperEntitlements(): string {
  * swift that is present and fails to compile is a hard error.
  */
 export function buildComputerHelper(options: { stage: string; output: string; universal?: boolean; version?: string; cacheDir?: string | null }): number {
-  const swiftVersion = spawnSync("/usr/bin/env", ["swift", "--version"], { encoding: "utf8" });
-  if (swiftVersion.status !== 0) {
-    console.error("swift is not on PATH; building without the cast computer helper");
+  const binary = compileComputerHelper(options);
+  if (!binary) {
     fs.writeFileSync(options.output, "");
     return 0;
   }
-  const source = path.join(import.meta.dir, "../native/computer-use-macos");
-  const configuration = options.universal === false ? "debug" : "release";
-  const architectures = options.universal === false ? [] : ["--arch", "arm64", "--arch", "x86_64"];
-  const swiftArgs = ["swift", "build", "-c", configuration, ...architectures, "--package-path", source, "--scratch-path", path.join(options.stage, "swift")];
-  const compile = () => {
-    const binPath = spawnSync("/usr/bin/env", [...swiftArgs, "--show-bin-path"], { encoding: "utf8" });
-    if (binPath.status !== 0) throw new Error(`swift build --show-bin-path failed (${binPath.status})`);
-    run("/usr/bin/env", swiftArgs);
-    return path.join(binPath.stdout.trim(), "codecast-computer");
-  };
-  const binary = options.cacheDir
-    ? reuseOrCompileHelper(options.cacheDir, helperBuildKey(source, `${swiftVersion.stdout}\n${configuration} ${architectures.join(" ")}`), compile)
-    : compile();
 
   const bundle = path.join(options.stage, "bundle", `${COMPUTER_HELPER_BUNDLE_NAME}.app`);
   fs.mkdirSync(path.join(bundle, "Contents/MacOS"), { recursive: true });
@@ -307,39 +302,6 @@ export function buildComputerHelper(options: { stage: string; output: string; un
 
   run("/usr/bin/tar", ["-cf", options.output, "-C", path.dirname(bundle), path.basename(bundle)]);
   return fs.statSync(options.output).size;
-}
-
-/**
- * The helper's compiled binary depends only on its Swift sources, the Swift toolchain and the build arguments, so the
- * machine that builds releases keeps it (computer-helper-release.ts passes a cache directory) and skips the compile
- * when all three match: 17s on an idle Mac, most of two minutes on the loaded signing Mac. The key hashes the files'
- * contents, so an uncommitted edit builds afresh. The bundle around the binary (this release's version in Info.plist,
- * the icon, the entitlements) is still made and signed on every build.
- */
-export function helperBuildKey(source: string, toolchain: string): string {
-  const hash = createHash("sha256").update(toolchain);
-  const walk = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.name !== ".build" && e.name !== ".swiftpm")
-    .flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.isFile() ? [path.join(dir, e.name)] : []));
-  for (const file of walk(source).sort()) hash.update(`\0${path.relative(source, file)}\0`).update(fs.readFileSync(file));
-  return hash.digest("hex").slice(0, 32);
-}
-
-/** The binary kept for `key` (machine-build-cache.ts), else `compile()`'s, kept for next time; the three most recently used keys stay. */
-export function reuseOrCompileHelper(cacheDir: string, key: string, compile: () => string): string {
-  const entry = findEntry(cacheDir, key, [HELPER_BINARY]);
-  if (entry) {
-    console.error(`cast computer helper: reused the binary this machine compiled from the same sources (${key.slice(0, 12)})`);
-    return path.join(entry, HELPER_BINARY);
-  }
-  const binary = compile();
-  try {
-    fs.mkdirSync(cacheDir, { recursive: true });
-    keepEntry(cacheDir, key, { [HELPER_BINARY]: binary }, 3);
-  } catch (err) {
-    console.error(`cast computer helper: not kept for reuse (${err instanceof Error ? err.message : String(err)})`);
-  }
-  return binary;
 }
 
 /**
@@ -392,7 +354,7 @@ if (import.meta.main) {
     console.error(`browser extension: ${await packBrowserExtension()} bytes embedded`);
     const shared = [
       ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")),
-      ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS,
+      ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS, ...WS_NATIVE_DEFINES,
       "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine(),
     ];
     for (const invocation of invocations) {

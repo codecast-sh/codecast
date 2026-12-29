@@ -31,6 +31,7 @@ import {
   acquireWorkspace,
 } from "../lifecycle.js";
 import { deleteState, readState, stateToWorkspace, writeState } from "../contract.js";
+import { heldReason } from "../treePolicy.js";
 import {
   POOL_MAX_AGE_MS,
   initPool,
@@ -98,10 +99,10 @@ export async function maintainPool(
   // checkout of the repo, and this is the one function that builds them, so
   // the ceiling belongs where nothing can route around it (ct-49540).
   const size = Math.max(0, Math.min(Math.trunc(requestedSize) || 0, POOL_MAX_SLOTS));
-  let state = readPoolState(repoRoot);
-  if (!state) {
-    state = initPool(0);
-  }
+  const state = readPoolState(repoRoot) ?? initPool(0);
+  // With no demand and no slots there is nothing to fingerprint or persist.
+  // A shrinking pool must still recycle any remaining worktrees.
+  if (size === 0 && state.size === 0 && state.slots.length === 0) return state;
   resizePool(state, size);
   writePoolState(repoRoot, state);
 
@@ -138,7 +139,8 @@ export async function maintainPool(
   // before they disappear from the state file).
   for (const slot of state.slots) {
     if (slot.state === "stale") {
-      await teardownSlotArtifacts(repoRoot, slot);
+      // A held slot stays stale: warmed again under its name it would be the old tree, stamped with today's commit.
+      if (!await teardownSlotArtifacts(repoRoot, slot)) continue;
       transitionSlot(state, slot.slotId, "empty");
     }
   }
@@ -172,6 +174,7 @@ export async function maintainPool(
 /**
  * Tear down every slot and forget the pool. `cast ws pool drain` and the
  * teardown path use this to give the disk back without waiting for staleness.
+ * A slot on the host's never-touch list stays, stale, and the pool keeps knowing it. Returns how many went.
  */
 export async function drainPool(repoRoot: string): Promise<number> {
   return withClaimLock(async () => {
@@ -181,13 +184,15 @@ export async function drainPool(repoRoot: string): Promise<number> {
       return 0;
     }
     let removed = 0;
+    const held: PoolSlot[] = [];
     for (const slot of state.slots) {
       if (!slot.workspaceName) continue;
-      await teardownSlotArtifacts(repoRoot, slot);
-      removed++;
+      if (await teardownSlotArtifacts(repoRoot, slot)) removed++;
+      else held.push({ ...slot, state: "stale", updatedAt: new Date().toISOString() });
     }
     const { deletePoolState } = await import("./state.js");
-    deletePoolState(repoRoot);
+    if (held.length) writePoolState(repoRoot, { ...state, size: 0, slots: held });
+    else deletePoolState(repoRoot);
     clearDemand(repoRoot);
     return removed;
   });
@@ -234,7 +239,8 @@ export async function claimFromPool(
     const state = readPoolState(repoRoot);
     if (!state) return null;
 
-    const ready = state.slots.find((s) => s.state === "ready");
+    // A claim moves the slot's tree, so one on the host's never-touch list is not offered.
+    const ready = state.slots.find((s) => s.state === "ready" && !(s.workspaceName && heldReason(path.join(repoRoot, WORKTREES_DIR, s.workspaceName))));
     if (!ready || !ready.workspaceName) return null;
 
     // Mark claimed *first*, so concurrent maintainPool sees it as out of pool.
@@ -399,16 +405,18 @@ async function renameWorkspace(
 // Teardown for stale slots
 // --------------------------------------------------------------------------
 
+/** Remove a slot's tree, branch and record. False, with all three untouched, when the host's never-touch list covers the tree. */
 async function teardownSlotArtifacts(
   repoRoot: string,
   slot: PoolSlot,
-): Promise<void> {
-  if (!slot.workspaceName) return;
+): Promise<boolean> {
+  if (!slot.workspaceName) return true;
   const state = readState(repoRoot, slot.workspaceName);
-  if (!state) return;
+  if (!state) return true;
   // A rename into the trash, then the bytes at background IO priority (trash.ts): `git worktree remove --force` would
   // unlink the slot's node_modules file by file at full priority, inside the daemon that warms the pool.
   if (fs.existsSync(state.path)) {
+    if (heldReason(state.path)) return false; // the fallback below deletes in place
     try {
       deleteInBackground(moveToTrash(state.path), repoRoot);
     } catch {
@@ -426,4 +434,5 @@ async function teardownSlotArtifacts(
   await execFileAsync("git", ["branch", "-D", state.branch], { cwd: repoRoot })
     .catch(() => {});
   deleteState(repoRoot, slot.workspaceName);
+  return true;
 }

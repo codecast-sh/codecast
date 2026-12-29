@@ -93,3 +93,18 @@ test("install: full access the team does not allow is locked with the reason, an
     await done();
   }
 });
+
+test("an app from a self-hosted server: the sheet's header is the host the page opens from, and codecast.sh's is its public link", async () => {
+  const own = await mount({ ...install(info()), pageAddress: "pages.example.com/cli/a/k3j2h4" });
+  try {
+    assert.equal(own.q("[data-switch-subject]")!.textContent, "pages.example.com/cli/a/k3j2h4");
+  } finally {
+    await own.done();
+  }
+  const prod = await mount(install(info()));
+  try {
+    assert.match(prod.q("[data-switch-subject]")!.textContent!, /\/a\/k3j2h4$/);
+  } finally {
+    await prod.done();
+  }
+});

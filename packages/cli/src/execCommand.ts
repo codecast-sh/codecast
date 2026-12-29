@@ -23,6 +23,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Command } from "commander";
+import { placeTranscriptOrProblem } from "./transcriptCopies.js";
 import {
   AGENT_CLIENTS, LOCAL_AGENT_CLIENTS,
   AGENT_MODEL_CONFIG,
@@ -251,6 +252,8 @@ interface ResolvedLaunch {
   warnings: string[];
   /** The session id the child was told to use, when its client takes one. */
   childSessionId?: string;
+  /** The session a `--resume` continues. */
+  resumeId?: string;
 }
 
 /** Flags + an optional definition -> the binary and argv. Explicit flags win
@@ -308,7 +311,7 @@ function resolveLaunch(prompt: string, flags: ExecFlags, definition: AgentDefini
     assignedClaudeSessionId: childSessionId,
   });
   for (const flag of ignored) warnings.push(`${agent} does not support ${flag}; ignoring`);
-  return { agent, binary: launchBinary(agent), binaryArgs, warnings, childSessionId };
+  return { agent, binary: launchBinary(agent), binaryArgs, warnings, childSessionId, resumeId: flags.resumeId };
 }
 
 // Codex picks its own thread id and prints it as it starts: `session id: <id>`
@@ -334,12 +337,17 @@ export function announcedSessionId(agent: AgentClientId, text: string): string |
  *  is declared before it starts; one that picks its own is declared the moment
  *  it prints the id. */
 export function startLaunch(
-  launch: Pick<ResolvedLaunch, "agent" | "binary" | "binaryArgs" | "childSessionId">,
+  launch: Pick<ResolvedLaunch, "agent" | "binary" | "binaryArgs" | "childSessionId" | "resumeId">,
   opts: RunChildOptions,
   start: ChildLauncher = runChild,
   callerSessionId: string | null = sessionIdFromEnv(),
   configDir: string = CONFIG_DIR,
 ): Promise<ChildResult> {
+  const { problem } = launch.agent === "claude" && launch.resumeId ? placeTranscriptOrProblem({ sessionId: launch.resumeId, cwd: opts.cwd }) : {};
+  if (problem) {
+    process.stderr.write(`cast exec: ${problem}\n`);
+    return Promise.resolve({ code: 1, output: problem });
+  }
   if (!callerSessionId) return start(launch.binary, launch.binaryArgs, opts);
   if (launch.childSessionId) {
     declareSpawnParent(configDir, launch.childSessionId, callerSessionId);

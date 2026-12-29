@@ -5,7 +5,7 @@ import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
 import { hashToken } from "./apiTokens";
-import { OWNER_WINDOW_MS, PER_PASS, READER_SILENT_MS, RESTART_AFTER_MS } from "./cardRescue";
+import { OWNER_WINDOW_MS, PER_PASS, READER_ASK_MS, READER_SILENT_MS, RESTART_AFTER_MS } from "./cardRescue";
 import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(60_000);
@@ -78,6 +78,62 @@ test("readers at work are left alone, and one silent past any real read is not",
   expect((await w.get(w.readers[0].conversation_id)).inbox_killed_at).toBeGreaterThan(0);
 });
 
+/** A card whose readers went silent; `ask` files the first one's own access card, asked `ago` ms back. */
+async function silent() {
+  const w = await world({ reader: { updated_at: Date.now() - READER_SILENT_MS - 1000, started_at: 1 } });
+  const [cold, record] = w.readers.map((r: any) => r.conversation_id);
+  const ask = (ago: number) => w.t.run((ctx: any) => ctx.db.insert("session_decisions", { conversation_id: cold, session_id: "s-cold0", user_id: w.ana, short_id: "sd-50", question: "Let it read the page?", options: [{ label: "Approve" }, { label: "Deny" }], blocking: true, status: "pending", created_at: Date.now() - ago, updated_at: Date.now() } as any)) as Promise<any>;
+  const seat = async (angle: string) => String((await w.get(w.card)).readers.find((r: any) => r.angle === angle).conversation_id);
+  return { ...w, cold, record, ask, seat };
+}
+
+test("a silent reader waiting on a person's answer to its own card keeps its seat, and loses it once killed", async () => {
+  const w = await silent();
+  const access = await w.ask(0);
+  expect(await w.step()).toBe("start");
+  expect(await w.seat("cold")).toBe(String(w.cold));
+  expect(await w.seat("record")).not.toBe(String(w.record));
+  expect((await w.get(w.cold)).inbox_killed_at).toBeUndefined();
+  await w.patch(w.cold, DEAD);
+  await w.later(HOUR);
+  expect(await w.step()).toBe("start");
+  expect(await w.seat("cold")).not.toBe(String(w.cold));
+  expect((await w.get(access)).status).toBe("pending");
+});
+
+test("a reader whose question nobody answers in time holds the card no longer: its person sees it marked unread, and no reader starts to ask again", async () => {
+  const w = await silent();
+  const access = await w.ask(READER_ASK_MS + 1000);
+  // The other reader may still pass or refuse it, so the card waits while that one reads.
+  await w.patch(w.record, { updated_at: Date.now() });
+  expect(await w.step()).toBe("wait");
+  await w.patch(w.record, { updated_at: 1 });
+  expect(await w.step()).toBe("show");
+  expect(await w.get(w.card)).toMatchObject({ status: "pending", unpassed: { why: "unread" } });
+  expect([await w.seat("cold"), await w.seat("record")]).toEqual([String(w.cold), String(w.record)]);
+  expect((await w.get(access)).status).toBe("pending");
+});
+
+test("a card one reader refused goes to its owner, not its person, when the other's question runs out of time", async () => {
+  const w = await silent();
+  await w.ask(READER_ASK_MS + 1000);
+  await w.verdict("s-record0", "stand_down");
+  expect(await w.step()).toBe("tell");
+  expect((await w.get(w.card)).status).toBe("checking");
+});
+
+test("a silent reader that joined another session's access ask waits with it, for as long", async () => {
+  const w = await silent();
+  const access = await w.ask(0);
+  await w.t.run(async (ctx: any) => {
+    const secret = await ctx.db.insert("secrets", { workspace: `team:${w.team}`, team_id: w.team, short_id: "sec-1", name: "page-password", kind: "key", status: "ready", created_by: w.ana, created_at: 1, updated_at: 1 } as any);
+    await ctx.db.insert("secret_access_asks", { secret_id: secret, workspace: `team:${w.team}`, user_id: w.ana, why: "The page", at: Date.now(), conversation_id: w.cold, also_from: [w.record], decision_id: access } as any);
+  });
+  expect(await w.step()).toBe("wait");
+  await w.patch(access, { created_at: Date.now() - READER_ASK_MS - 1000 });
+  expect(await w.step()).toBe("show");
+});
+
 test("dead readers are replaced on the same version though the asker is dead, and their pass reaches the person", async () => {
   const w = await world({ asker: DEAD, reader: DEAD });
   expect(await w.step()).toBe("start");
@@ -91,6 +147,23 @@ test("dead readers are replaced on the same version though the asker is dead, an
   for (const r of fresh) await w.verdict(r.session_id, "pass");
   expect(await w.get(w.card)).toMatchObject({ status: "pending" });
   expect((await w.get(w.card)).unpassed).toBeUndefined();
+});
+
+test("a reader started again for a form is handed its fields", async () => {
+  const form = { fields: [{ key: "k_scope", label: "Which orders?", type: "select", options: ["All", "Only the first"] }] };
+  const w = await world({ reader: DEAD, card: { kind: "form", options: [], form } });
+  expect(await w.step()).toBe("start");
+  const fresh = await Promise.all((await w.get(w.card)).readers.map((r: any) => w.get(r.conversation_id)));
+  const prompts = (await w.all("pending_messages")).map((m) => String(m.content)).concat(fresh.map((r: any) => String(r.subagent_queued_start?.prompt ?? ""))).filter((s) => s.includes("cast decide read sd-1"));
+  expect(prompts).toHaveLength(2);
+  for (const p of prompts) expect(p).toContain(`1. "Which orders?": a menu of "All", "Only the first"; required, starts empty`);
+});
+
+test("a page added through the CLI's route holds the card, and the reply tells the CLI to start its readers", async () => {
+  const w = await world({ card: { status: "pending", check_version: undefined, readers: undefined, held_delivery: undefined, report_slug: undefined } });
+  const res = await w.t.fetch("/cli/decide", { method: "POST", body: JSON.stringify({ api_token: TOKEN, action: "edit", session_id: "s-ask0", decision_id: "sd-1", report_slug: "Page01", check: true }) });
+  expect(await res.json()).toMatchObject({ status: "checking", reread: true, check_version: 1 });
+  expect(await w.get(w.card)).toMatchObject({ status: "checking", report_slug: "Page01" });
 });
 
 test("a verdict already in is kept when the other reader died", async () => {
@@ -181,6 +254,7 @@ test("an edit starts over: a new version, no mark, no owner told", async () => {
 async function station(checks: Array<[string, string]> = []) {
   const w = await world({ checks });
   const run = await w.t.run((ctx: any) => ctx.db.insert("workflow_runs", { user_id: w.ana, workflow_name: "fix", status: "running", primary_conversation_id: w.log, node_statuses: [{ node_id: "build", status: "running", session_id: "jx7ask0", started_at: 1 }], created_at: 1, updated_at: 1 } as any));
+  await w.patch(w.log, { workflow_run_id: run });
   const report = (extra: Record<string, unknown>) => w.t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: run, current_node_id: "build", node_id: "build", session_id: "jx7ask0", node_status: "completed", outcome: "success", ...extra });
   const pause = () => w.t.mutation(api.workflow_runs.pauseAtGate, { api_token: TOKEN, run_id: run, node_id: "decide", prompt: "Ship?", choices: [{ key: "ship", label: "Ship", target: "land" }, { key: "no", label: "No", target: "end" }], asker_session_id: "jx7ask0", asker: "build" });
   /** Run the reader stops the last step scheduled; how many there were. */
@@ -231,6 +305,14 @@ test("a card its person answers while it is still being read stops the readers i
   for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeGreaterThan(0);
 });
 
+test("a reader that has given its verdict ends with its presenter's step; one still reading goes on", async () => {
+  const w = await station();
+  await w.verdict("s-cold0", "pass");
+  await w.report({});
+  expect((await w.get(w.readers[0].conversation_id)).inbox_killed_at).toBeGreaterThan(0);
+  expect((await w.get(w.readers[1].conversation_id)).inbox_killed_at).toBeUndefined();
+});
+
 test("a card refused between its step's end and its gate tells its presenter when the gate takes it up, once", async () => {
   const w = await station();
   await w.verdict("s-cold0", "pass");
@@ -240,4 +322,159 @@ test("a card refused between its step's end and its gate tells its presenter whe
   await w.pause();
   expect((await w.sentTo(w.asker)).filter((m) => m.includes("did not pass its readers"))).toHaveLength(1);
   expect(await w.step()).toBe("wait");
+});
+
+// A new version of a card is read by fresh readers, so the ones it replaces have nothing left to read.
+const EDIT = { question: "Ship the fee change?", check_reply: "Fixed." };
+const edit = (w: any, args: Record<string, unknown>) => w.t.mutation(api.sessionDecisions.edit, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask0", ...args });
+/** Two reader sessions the presenter has just started. */
+const started = (w: any) => w.t.run((ctx: any) => Promise.all(["cold", "record"].map(async (angle) => ({
+  angle, session: String(await ctx.db.insert("conversations", { user_id: w.ana, team_id: w.team, agent_type: "claude_code", started_at: 1, updated_at: Date.now(), message_count: 3, is_private: false, status: "active", session_id: `s-${angle}-new`, short_id: `jx7n${angle}`, parent_conversation_id: w.asker, is_subagent: true } as any)),
+})))) as Promise<Array<{ angle: string; session: string }>>;
+const register = (w: any, version: number, readers: Array<{ angle: string; session: string }>) => w.t.mutation(api.decisionReaders.registerReaders, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask0", version, readers });
+const ends = (w: any, ids: any[]) => Promise.all(ids.map(async (id) => !!(await w.get(id)).inbox_killed_at));
+const old = (w: any) => ends(w, w.readers.map((r: any) => r.conversation_id));
+const withdraw = (w: any) => w.t.run(async (ctx: any) => { await (await import("./sessionDecisions")).withdrawCore(ctx, await ctx.db.get(w.card), Date.now()); });
+const answer = (w: any) => w.t.run(async (ctx: any) => { await (await import("./sessionDecisions")).finalizeAnswer(ctx, await ctx.db.get(w.card), { status: "answered", answer_index: 1 } as any, { kind: "user", id: String(w.ana), user_id: w.ana } as any, { deliver: false }); });
+const reask = (w: any) => w.t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: "s-ask0", question: "Ship change 1?", options: [{ label: "Ship" }, { label: "No" }], report_slug: "Page01", check: true });
+
+for (const [name, verdicts, renew] of [
+  ["an edit after both readers sent it back", ["revise", "revise"], (w: any) => edit(w, EDIT)],
+  ["an edit after one reader answered", ["revise"], (w: any) => edit(w, EDIT)],
+  ["an edit before either reader answered", [], (w: any) => edit(w, EDIT)],
+  ["the same card asked again", ["revise"], reask],
+] as Array<[string, string[], (w: any) => Promise<any>]>) {
+  test(`${name} stops the readers it replaces, once each, and the new ones outlive the presenter's step`, async () => {
+    const w = await station();
+    for (const [i, v] of verdicts.entries()) await w.verdict(["s-cold0", "s-record0"][i], v);
+    expect((await renew(w)).check_version).toBe(3);
+    const fresh = await started(w);
+    expect(await register(w, 3, fresh)).toMatchObject({ readers: 2 });
+    await w.report({});
+    const stops = await w.stopDue();
+    expect({ stops, replaced: await old(w), fresh: await ends(w, fresh.map((r) => r.session)) })
+      .toEqual({ stops: 2, replaced: [true, true], fresh: [false, false] });
+  });
+}
+
+test("an edit that is no new version leaves its readers reading", async () => {
+  const w = await station();
+  expect((await edit(w, { impact: 4, impact_reason: "The release waits on it" })).reread).toBe(false);
+  await w.report({});
+  expect(await w.stopDue()).toBe(0);
+  for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeUndefined();
+});
+
+test("an edit of a card its gate took up stops the readers it replaces", async () => {
+  const w = await station();
+  await w.report({});
+  await w.pause();
+  expect((await edit(w, EDIT)).reread).toBe(true);
+  expect(await w.stopDue()).toBe(2);
+  for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeGreaterThan(0);
+});
+
+test("a session outside a run that edits its card or asks it again stops nobody", async () => {
+  const w = await station();
+  await w.patch(w.asker, { parent_conversation_id: undefined });
+  expect((await edit(w, { check_reply: "Fixed." })).reread).toBe(true);
+  await w.patch(w.card, { readers: w.readers });
+  expect((await reask(w)).check_version).toBe(4);
+  expect(await w.stopDue()).toBe(0);
+  for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeUndefined();
+});
+
+test("a replaced reader seated again on the new version before its stop runs goes on; the other is stopped", async () => {
+  const w = await station();
+  await edit(w, EDIT);
+  await w.patch(w.card, { readers: [w.readers[0]] });
+  expect(await w.stopDue()).toBe(2);
+  expect((await w.get(w.readers[0].conversation_id)).inbox_killed_at).toBeUndefined();
+  expect((await w.get(w.readers[1].conversation_id)).inbox_killed_at).toBeGreaterThan(0);
+});
+
+for (const [name, verdicts, settle] of [
+  ["withdrawn before either reader answered", [], withdraw],
+  ["withdrawn after one reader answered", ["pass"], withdraw],
+  ["answered while it was still being read", ["pass"], answer],
+] as Array<[string, string[], (w: any) => Promise<any>]>) {
+  test(`a card ${name}, its presenter still at work: both readers end with the presenter's step`, async () => {
+    const w = await station();
+    for (const v of verdicts) await w.verdict("s-cold0", v);
+    await settle(w);
+    expect(await old(w)).toEqual([false, false]);
+    await w.report({});
+    await w.stopDue();
+    expect(await old(w)).toEqual([true, true]);
+  });
+}
+
+test("a reader of a withdrawn card that still reads another of the presenter's cards goes on", async () => {
+  const w = await station();
+  const { _id, _creationTime, ...card } = await w.get(w.card);
+  await w.t.run((ctx: any) => ctx.db.insert("session_decisions", { ...card, short_id: "sd-2", question: "Ship change 2?", readers: [w.readers[0]] }));
+  await withdraw(w);
+  await w.report({});
+  expect(await old(w)).toEqual([false, true]);
+});
+
+test("readers started again on the same version replace the first two, which are stopped", async () => {
+  const w = await station();
+  await w.verdict("s-cold0", "pass");
+  const fresh = await started(w);
+  expect(await register(w, 2, fresh)).toMatchObject({ readers: 2 });
+  await w.report({});
+  expect(await w.stopDue()).toBe(2);
+  expect(await old(w)).toEqual([true, true]);
+  expect(await ends(w, fresh.map((r) => r.session))).toEqual([false, false]);
+});
+
+test("a reader named again on the same version goes on; the one replaced is stopped", async () => {
+  const w = await station();
+  const [, record] = await started(w);
+  await register(w, 2, [{ angle: "cold", session: String(w.readers[0].conversation_id) }, record]);
+  await w.stopDue();
+  expect(await old(w)).toEqual([false, true]);
+});
+
+test("a session outside a run that starts its readers again stops nobody", async () => {
+  const w = await station();
+  await w.patch(w.asker, { parent_conversation_id: undefined });
+  const fresh = await started(w);
+  await register(w, 2, fresh);
+  expect(await w.stopDue()).toBe(0);
+  expect(await old(w)).toEqual([false, false]);
+  expect((await register(w, 1, fresh)).error).toContain("is at version 2");
+  expect(await w.stopDue()).toBe(0);
+});
+
+for (const [name, move, version] of [["became a new version", (w: any) => edit(w, EDIT), 2], ["was withdrawn", withdraw, 2]] as Array<[string, (w: any) => Promise<any>, number]>) {
+  test(`readers started for a card that ${name} before they were named get no seat and are stopped`, async () => {
+    const w = await station();
+    const fresh = await started(w);
+    await move(w);
+    expect((await register(w, version, fresh)).error).toBeString();
+    await w.stopDue();
+    expect(await ends(w, fresh.map((r) => r.session))).toEqual([true, true]);
+  });
+}
+
+test("a rescue whose second start is refused keeps the first reader's seat, so the station's end knows it for a reader", async () => {
+  const w = await station();
+  for (const r of w.readers) await w.patch(r.conversation_id, DEAD);
+  await w.t.run(async (ctx: any) => {
+    let begun = 0;
+    const insert = (table: string, doc: any) => {
+      if (table === "conversations" && ++begun === 2) throw new Error("no room");
+      return ctx.db.insert(table, doc);
+    };
+    const db = new Proxy(ctx.db, { get: (d, k) => (k === "insert" ? insert : typeof d[k] === "function" ? d[k].bind(d) : d[k]) });
+    await ((await import("./cardRescue")).move as any)._handler({ ...ctx, db }, { decision_id: w.card });
+  });
+  const born = (await w.all("conversations")).filter((c) => String(c.parent_conversation_id) === String(w.asker) && !w.readers.some((r: any) => String(r.conversation_id) === String(c._id)));
+  expect(born).toHaveLength(1);
+  expect((await w.get(w.card)).readers.map((r: any) => String(r.conversation_id))).toEqual([String(born[0]._id), String(w.readers[1].conversation_id)]);
+  await withdraw(w);
+  await w.report({});
+  expect(await ends(w, [born[0]._id])).toEqual([true]);
 });

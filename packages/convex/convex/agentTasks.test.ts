@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { applyTaskUpdate, cancelTasksBoundToConversation, reactivateTasksCanceledOnKill } from "./agentTasks";
+import { makeFakeDb } from "./testDb";
 
 // Killing a session cancels the schedules that inject into it; restoring the
 // session must bring back exactly those schedules — not ones that completed
@@ -18,8 +19,10 @@ function fakeDb(rows: any[], indexes: string[] = []) {
         const eqs: Array<[string, any]> = [];
         const q = { eq(field: string, val: any) { eqs.push([field, val]); return q; } };
         cb(q);
+        const hits = () => rows.filter((r) => eqs.every(([f, v]) => r[f] === v));
         return {
-          collect: async () => rows.filter((r) => eqs.every(([f, v]) => r[f] === v)),
+          collect: async () => hits(),
+          order: (dir: "asc" | "desc") => ({ first: async () => hits().at(dir === "desc" ? -1 : 0) ?? null }),
         };
       },
     }),
@@ -210,6 +213,32 @@ describe("applyTaskUpdate", () => {
     expect(task.title).toBe("Second rename");
     expect(revs[1].actor_user_id).toBe("user2");
     expect(revs[1].source).toBe("web");
+  });
+
+  // Each revision holds a whole prompt. Reading them all to number the next one
+  // took 40 MB at 500 edits, and past 64 MB the trigger could not be edited.
+  test("an edit reads one revision however long the history is", async () => {
+    const task = editable();
+    const history = Array.from({ length: 500 }, (_, i) => ({ _id: `rev_${i}`, _table: "agent_task_revisions", task_id: "t1", revision: i + 1 }));
+    const db = makeFakeDb({ agent_tasks: [task], conversations: [home()], agent_task_revisions: history });
+    let read = 0;
+    const query = db.query.bind(db);
+    db.query = ((table: string) => {
+      const q: any = query(table);
+      if (table !== "agent_task_revisions") return q;
+      const collect = q.collect.bind(q);
+      const first = q.first.bind(q);
+      q.collect = async () => { const got = await collect(); read += got.length; return got; };
+      q.first = async () => { const got = await first(); read += got ? 1 : 0; return got; };
+      return q;
+    }) as typeof db.query;
+
+    await applyTaskUpdate({ db } as any, task as any, { title: "Renamed" }, ACTOR);
+
+    expect(read).toBe(1);
+    const written = db._inserted.filter((r: any) => (r.table ?? r._table) === "agent_task_revisions");
+    expect(written).toHaveLength(1);
+    expect((written[0].doc ?? written[0]).revision).toBe(501);
   });
 
   test("switching recurring to once clears the interval and audits both fields", async () => {

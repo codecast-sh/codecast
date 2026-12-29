@@ -1,11 +1,11 @@
 import type { Command } from "commander";
 import { commandGroup } from "../commandGroupLookup.js";
-import { dialsWithoutWakingNow, ensureUp, openCloudHosts, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
+import { defaultHostOf, dialsWithoutWakingNow, ensureUp, hostReservations, hostsOpenToRuns, pickedUnnamed, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import { currentCheckHosts, readCheckHosts } from "../hosts/adopt.js";
-import { isMacHost } from "../hosts/providers/registry.js";
 import { remoteRepoPath } from "../remote/session-move.js";
 import { resolveSeedRoots } from "../cloud/prepare.js";
 import { createWipSnapshotStrict, CLOUD_SEED_EXCLUDES } from "../wipSnapshot.js";
+import { heldBack } from "../snapshotFiles.js";
 import { EXIT_BUSY, EXIT_CANCELLED, EXIT_INFRA, EXIT_WAIT_ELAPSED, formatHint } from "../infraExit.js";
 import {
   awaitRun,
@@ -34,6 +34,9 @@ import {
 } from "./client.js";
 import type { HostInfoWire, RunStateWire } from "./hostRunner.js";
 
+/** Why a run may go to a host reserved for one job. An environment variable, so a script can carry it before every machine has a cast that asks. */
+const RESERVED_WHY = "CAST_RUN_RESERVED";
+
 export const RUN_USAGE = `Usage: cast run [options] -- <command...>
 
 Run one command on a cloud host against this checkout as it is now (uncommitted
@@ -46,7 +49,8 @@ edited here during the run is kept, and the host's copy goes to
 the run no longer makes stays. Files git ignores (.env and the like) stay here.
 
 Options:
-  --host [id]          a registered host (cast remote hosts); default: the least loaded one that has room
+  --host [id]          a registered host (cast remote hosts); default: the least loaded one that has room.
+                       One reserved for one job is refused unless ${RESERVED_WHY}="<why>" is set
   --max-wait <sec>     stop waiting after this long and exit 124; the run continues
   --detach             print the run id once the host accepts it, and return (cast run wait brings its outputs back)
   --env KEY[=VALUE]    pass an environment variable (this machine's value when no =); kept with the run on the host for a day
@@ -162,15 +166,15 @@ function hostRecord(cloud: CloudHost): RunRecord["host"] {
  * with room, else the default host woken. With `wake: false` (a dry run)
  * nothing is started: a stopped host is reported as the one a run would wake.
  */
-type Chosen = { host: RunRecord["host"]; info?: HostInfoWire; wouldWake?: boolean; sticky?: CloudHost };
+type Chosen = { host: RunRecord["host"]; info?: HostInfoWire; wouldWake?: boolean; sticky?: CloudHost; reservedWhy?: string };
 
 const dialable = async (hosts: CloudHost[]) => {
   const ok = await Promise.all(hosts.map((h) => dialsWithoutWakingNow(h)));
   return hosts.filter((_, i) => ok[i]);
 };
 
-/** The hosts cast picks among on its own: Linux (the default a cloud session gets; a Mac host is used when named), not reserved for one job. */
-const pickableHosts = async () => (await openCloudHosts()).filter((h) => h.address && !isMacHost(h));
+/** The hosts cast picks among on its own, of those known to be reserved for no job. */
+const pickable = (open: CloudHost[]) => open.filter(pickedUnnamed);
 
 export type HostRoom = { id: string; info?: HostInfoWire; error?: string; stopped?: boolean };
 
@@ -185,7 +189,7 @@ export async function runHostRoom(timeoutMs = 5000): Promise<HostRoom[]> {
     const d = await probeHostDetail(transportFor({ id: "local", address: "localhost", user: "", keyPath: "", local }), timeoutMs);
     return [{ id: "local", ...(d.info ? { info: d.info } : { error: d.error }) }];
   }
-  const all = await pickableHosts();
+  const all = pickable(await hostsOpenToRuns());
   const up = new Set((await dialable(all)).map((h) => h.id));
   return Promise.all(all.map(async (h): Promise<HostRoom> => {
     if (!up.has(h.id)) return { id: h.id, stopped: true };
@@ -219,15 +223,24 @@ async function chooseHost(flag: string | true | undefined, needGb: number, log: 
   if (typeof flag === "string") {
     // A check host is used where it stands, never woken.
     const check = readHosts().some((h) => h.id === flag) ? undefined : readCheckHosts().find((h) => h.id === flag);
-    if (check) return { host: hostRecord(check) };
-    try {
-      return await up(resolveCloudHost(flag));
-    } catch (e) {
-      throw new InfraError((e as Error).message, "cast remote hosts lists the registered hosts; the command did not start");
-    }
+    const refused = (e: unknown) => new InfraError((e as Error).message, "cast remote hosts lists the registered hosts; the command did not start");
+    let named: CloudHost;
+    try { named = check ?? resolveCloudHost(flag); } catch (e) { throw refused(e); }
+    // Asked now: the id may come from a brief or an old listing, and nothing here has read the reservation since.
+    const [now] = await hostReservations(undefined, undefined, [named]);
+    const job = now!.host.reservedFor;
+    const why = process.env[RESERVED_WHY]?.trim();
+    if (job && !why) throw new InfraError(`${flag} is reserved for one job (${job}) and takes no other run`, `leave --host out and cast picks a host (a typecheck: cast check <project> --elsewhere). Only when this run is part of that job, say why: ${RESERVED_WHY}="<why>" cast run --host ${flag} …`);
+    if (job) log(`${flag} is reserved for one job (${job}); this run goes there because: ${why}`);
+    else if (!now!.told) log(`${flag} may be reserved for one job: its reservation could not be read`);
+    const reservedWhy = job ? { reservedWhy: why } : {};
+    if (check) return { host: hostRecord(check), ...reservedWhy };
+    try { return { ...(await up(named)), ...reservedWhy }; } catch (e) { throw refused(e); }
   }
-  // A host reserved for one job (devices.reserved_for) takes runs only when named with --host.
-  const cands = await dialable(await pickableHosts());
+  // A host reserved for one job (devices.reserved_for) takes runs only when named with --host, with the reason (RESERVED_WHY).
+  const open = await hostsOpenToRuns();
+  if (!open.length && readHosts().length) throw new InfraError("no registered host is known to be free for any work: each is reserved for one job, or its reservation could not be read", "cast run hosts says which; the command did not start");
+  const cands = await dialable(pickable(open));
   const last = listRecords().find((r) => r.seedCwd === seedCwd && !r.host.local);
   // A host this checkout used in the last half hour without a tool failure holds its warm dependencies and slots:
   // go there without probing (the host's own queue handles a full host), so a loaded laptop's slow ssh cannot move the run.
@@ -266,7 +279,7 @@ async function chooseHost(flag: string | true | undefined, needGb: number, log: 
   if (best) return best;
   if (answered.length) return answered.sort((a, b) => b.info.memAvailGb - a.info.memAvailGb)[0]!;
   // Nothing answered: wake the host that holds this checkout's warm dependencies, else the default one.
-  const fallback = (last && cands.find((h) => h.id === last.host.id)) || resolveCloudHost();
+  const fallback = (last && cands.find((h) => h.id === last.host.id)) || defaultHostOf(open);
   if (!wake) return { ...(await up(fallback)), wouldWake: true };
   log(`no host answered; waking ${fallback.id}`);
   try {
@@ -294,6 +307,10 @@ async function mainAction(args: string[]): Promise<number> {
   const needGb = plan.job?.memoryGb ?? 2;
   const log = (m: string) => { if (!flags.quiet) process.stderr.write(`cast: ${m}\n`); };
 
+  // A checkout git cannot read fails at the snapshot, which says why.
+  const held = (await heldBack(plan.seedCwd, CLOUD_SEED_EXCLUDES).catch(() => [])).join(", ");
+  const heldWhy = "named like credentials; one git tracks goes as committed";
+
   if (flags.dryRun) {
     const snap = await createWipSnapshotStrict(plan.seedCwd, { exclude: CLOUD_SEED_EXCLUDES });
     if (!snap) throw new InfraError(`${plan.seedCwd} has no commits to snapshot`);
@@ -307,12 +324,15 @@ async function mainAction(args: string[]): Promise<number> {
       `upload    ${fmtBytes(est.bytes)} in ${est.objects} objects beyond origin (the push sends what the host lacks)${est.bytes > limit * 1048576 ? `, OVER the ${limit} MB limit` : ""}`,
       ...est.top.map((d) => `            ${fmtBytes(d.bytes).padStart(8)}  ${d.dir}`),
       ...(plan.notSent.length ? [`not sent  ${plan.notSent.join(", ")} (git ignores them; [setup] copy does not apply to cast run)`] : []),
+      ...(held ? [`not sent  ${held} (${heldWhy})`] : []),
       `deps      ${plan.install.length ? `keyed by ${plan.spec.depsKey?.join(", ") || "the lockfiles"}, installed with ${plan.install.join(" && ")}` : "no install step"}`,
       `host      ${chosen.host.id}${chosen.info ? `: ${chosen.info.memAvailGb} of ${chosen.info.memTotalGb} GB free, load ${chosen.info.load1.toFixed(1)} on ${chosen.info.cpus} cores, ${chosen.info.active} running, ${chosen.info.queued} queued` : chosen.wouldWake ? ": not answering; a real run would wake it" : ""}`,
     ];
     process.stdout.write(`${lines.join("\n")}\n`);
     return 0;
   }
+
+  if (held) log(`not sent: ${held} (${heldWhy})`);
 
   // Until follow takes over the signals, a killed client only says where the run went; it never cancels it.
   let runId: string | undefined;
@@ -377,6 +397,7 @@ async function mainAction(args: string[]): Promise<number> {
       ...(flags.maxUploadMb ? { maxUploadMb: flags.maxUploadMb } : {}),
       ...(flags.queueWaitS ? { queueWaitS: flags.queueWaitS } : {}),
       quiet: flags.quiet,
+      ...(c.reservedWhy ? { reservedWhy: c.reservedWhy } : {}),
       timings: { pickMs },
       onId: (id) => { runId = id; },
       onPrepared: (id) => { preparedId = id; },
@@ -443,6 +464,7 @@ function showRun(rec: RunRecord, state: RunStateWire | null, json: boolean, unre
   const lines = [
     `${rec.id}  ${rec.argv.join(" ")}`,
     `host      ${rec.host.id}${state ? ` (${state.host})` : ""}, slot ${state?.slot ?? "-"}`,
+    ...(rec.reservedWhy ? [`reserved  this run went there because: ${rec.reservedWhy}`] : []),
     `state     ${state ? state.phase : unreachable ? `unknown: ${rec.host.id} is ${unreachable}${rec.code !== undefined ? ` (last seen exit ${rec.code})` : ""}` : "gone from the host"}${state?.code !== undefined ? `, exit ${state.code}` : ""}${state?.reason ? ` (${state.reason})` : ""}`,
     `snapshot  ${rec.sha.slice(0, 10)}${rec.dirty ? " with uncommitted work" : ""}, ${fmtBytes(rec.uploadBytes ?? 0)} sent`,
     ...(state?.deps ? [`deps      ${state.deps.clone === "none" ? "none" : `${state.deps.warm ? "warm" : `cold (install ${fmtMs(state.deps.installMs ?? 0)})`}, ${state.deps.clone}`}`] : []),
@@ -481,14 +503,18 @@ async function subAction(verb: string, args: string[]): Promise<number> {
     return 0;
   }
   if (verb === "hosts") {
-    const check = readHosts().length ? [] : readCheckHosts().filter((h) => h.address);
-    const hosts = [...await dialable(readHosts().filter((h) => h.address)), ...check];
+    const checksOnly = !readHosts().length;
+    const reservations = await hostReservations(undefined, undefined, checksOnly ? readCheckHosts() : undefined);
+    const known = reservations.map((r) => r.host).filter((h) => h.address);
+    const hosts = checksOnly ? known : await dialable(known);
+    // Said beside the free memory: a reserved host with room reads as the one to name otherwise.
+    const kept = (h: CloudHost) => h.reservedFor ? `  RESERVED, not for other work: ${h.reservedFor}` : reservations.some((r) => r.host === h && !r.told) ? "  reservation unknown: takes no run by itself" : "";
     const infos = await Promise.all(hosts.map(async (h) => ({ h, r: await probeHostDetail(transportFor(hostRecord(h)), 10_000) })));
     for (const { h, r } of infos) {
       const info = r.info;
       process.stdout.write(info
-        ? `${h.id}  ${String(info.memAvailGb).padStart(5)} of ${info.memTotalGb} GB free  load ${info.load1.toFixed(1).padStart(5)} on ${info.cpus} cores  ${info.active} running  ${info.queued} queued  ${info.slots} slots${info.diskFreeGb !== undefined ? `  ${info.diskFreeGb} GB disk` : ""}${check.includes(h) ? "  typechecks only" : ""}\n`
-        : `${h.id}  ${r.reached ? "answers, but the runner failed" : "not answering"}: ${r.error}\n`);
+        ? `${h.id}  ${String(info.memAvailGb).padStart(5)} of ${info.memTotalGb} GB free  load ${info.load1.toFixed(1).padStart(5)} on ${info.cpus} cores  ${info.active} running  ${info.queued} queued  ${info.slots} slots${info.diskFreeGb !== undefined ? `  ${info.diskFreeGb} GB disk` : ""}${checksOnly ? "  typechecks only" : ""}${kept(h)}\n`
+        : `${h.id}  ${r.reached ? "answers, but the runner failed" : "not answering"}: ${r.error}${kept(h)}\n`);
     }
     return 0;
   }

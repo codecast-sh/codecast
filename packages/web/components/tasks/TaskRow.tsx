@@ -9,7 +9,9 @@ import { LivePulseHalo } from "../LivenessDot";
 import { TaskSessionBadge } from "./TaskSessionBadge";
 import { TaskCallChip } from "./TaskCallChip";
 import { TaskBlockedMark } from "./TaskBlockedMark";
-import { IssueLink } from "./IssueLink";
+import { TaskIssueLink } from "./IssueLink";
+import { TrackerIcon } from "./TrackerIcon";
+import { CODECAST_TRACKER } from "../../lib/taskTracker";
 import { TaskLineChip } from "./StationStrip";
 import { TaskDecisionChip } from "../decisions/TaskDecisions";
 import { TaskStatusBadge } from "../TaskStatusBadge";
@@ -63,7 +65,7 @@ export function SubtaskRing({ done, total }: { done: number; total: number }) {
 
 export type { TaskPriority } from "../../lib/taskPriority";
 
-export function TaskRow({ task, state, onFilterLabel, triageMode, onTriage, indent = 0, hiddenDescendantCount = 0, progress, collapsed = false, onToggleCollapse, parentChip }: {
+export function TaskRow({ task, state, onFilterLabel, triageMode, onTriage, indent = 0, hiddenDescendantCount = 0, progress, collapsed = false, onToggleCollapse, parentChip, trackerIcon }: {
   task: TaskItem;
   state: ItemRowState;
   onFilterLabel: (label: string) => void;
@@ -80,6 +82,10 @@ export function TaskRow({ task, state, onFilterLabel, triageMode, onTriage, inde
   onToggleCollapse?: () => void;
   /** Set on a floated subtask (parent filtered out of this view) for orientation. */
   parentChip?: { id: string; short_id: string; title: string } | null;
+  /** The list mixes trackers: every row names its own, codecast's too. False
+   *  drops the mark from a synced row (the list is one tracker). Unset leaves
+   *  the row as it always was. */
+  trackerIcon?: boolean;
 }) {
   // Modern adds its pill looks; Classic's class strings stay as they were.
   const m = useIsModernStyle();
@@ -135,7 +141,9 @@ export function TaskRow({ task, state, onFilterLabel, triageMode, onTriage, inde
         )}
       </button>
       {<ShortId id={task.short_id} className="text-xs text-sol-text-dim w-16 cq-hide-compact" />}
-      {task.external && <IssueLink external={task.external} className="cq-hide-compact" />}
+      {task.external
+        ? <TaskIssueLink external={task.external} icon={trackerIcon !== false} className="cq-hide-compact" />
+        : trackerIcon && <TrackerIcon id={CODECAST_TRACKER} titled className="w-3 h-3 cq-hide-compact" />}
       <TaskDecisionChip taskId={task._id} />
       {<TaskLineChip task={task as any} />}
       {state.isEditing ? (
@@ -330,6 +338,7 @@ export function KanbanCard({
   onDragEnd,
   parentChip,
   onAssign,
+  trackerIcon,
 }: {
   task: TaskItem;
   onFilterLabel: (label: string) => void;
@@ -342,6 +351,8 @@ export function KanbanCard({
   parentChip?: { short_id: string; title: string } | null;
   /** Opens the assignee picker; the board opens the store's palette. */
   onAssign?: () => void;
+  /** As on TaskRow: the board mixes trackers (true), or shows one (false). */
+  trackerIcon?: boolean;
 }) {
   const m = useIsModernStyle();
   const priorityLevel = taskPriorityLevel(task.priority, "none");
@@ -364,7 +375,9 @@ export function KanbanCard({
       <div className="flex items-start justify-between gap-2 mb-2">
         <span className="flex items-center gap-1.5 min-w-0 text-meta font-mono text-sol-text-dim leading-none mt-0.5">
           <ShortId id={task.short_id} />
-          {task.external && <IssueLink external={task.external} className="max-w-[9rem]" />}
+          {task.external
+            ? <TaskIssueLink external={task.external} icon={trackerIcon !== false} className="max-w-[9rem]" />
+            : trackerIcon && <TrackerIcon id={CODECAST_TRACKER} titled />}
           {parentChip && (
             <span className="flex items-center gap-0.5 min-w-0 opacity-80">
               <Mark id="task.parent"><CornerDownRight className="w-2.5 h-2.5 flex-shrink-0" /></Mark>

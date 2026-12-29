@@ -22,13 +22,14 @@ import { useCollectionRows } from "../hooks/useCollectionRows";
 import { useNeedsInputCount } from "../hooks/useNeedsInputCount";
 import { useDecisionQueue } from "../hooks/useDecisionQueue";
 import { useThreadUnread } from "../hooks/useThreadsSync";
-import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
-import { conversationProjectRoot, foldCheckoutsByRepository, knownCheckoutRoots, type ProjectTally } from "@codecast/convex/convex/projectPaths";
+import { sidebarFolders } from "../lib/sidebarFolders";
 import { readPins, togglePin } from "../lib/sidebarPins";
 import { useConvexSync } from "../hooks/useConvexSync";
 import { useSyncProjects } from "../hooks/useSyncProjects";
 import { useSyncSavedViews } from "../hooks/useSyncSavedViews";
 import { ModSidebarSections } from "./mods/ModSidebarSections";
+import { useShownDecisionPrefs } from "../hooks/useDecisionView";
+import { decisionsHref } from "../lib/decisions/decisionRows";
 import { activeViewId, currentViewId, VIEW_ID_KEY } from "../lib/savedViews";
 import { toast } from "sonner";
 import { Layers, Users, UserMinus, Pin, PinOff, Monitor, Smartphone } from "lucide-react";
@@ -262,7 +263,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   // a route, so "selected" is a comparison against the live prefs (lib/savedViews).
   const taskPrefs = useInboxStore((s) => s.clientState.ui?.task_view);
   const docPrefs = useInboxStore((s) => s.clientState.ui?.doc_view);
-  const decisionPrefs = useInboxStore((s) => s.clientState.ui?.decision_view);
+  const decisionPrefs = useShownDecisionPrefs();
   // The stamped view wins: it stays right while you edit filters, where
   // matching would go blank. Matching is the fallback for a list that simply
   // happens to be arranged like a view you never opened.
@@ -295,7 +296,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
     // Stamp which view this is, so the page can still name it after you change
     // a filter — the moment matching alone stops being able to answer.
     updateClientUI({ [pagePrefsKey]: { ...(view.prefs ?? {}), [VIEW_ID_KEY]: view._id } });
-    router.push(`/${view.page}`);
+    router.push(view.page === "decisions" ? decisionsHref(view.prefs) : `/${view.page}`);
     onMobileClose?.();
   }, [updateClientUI, router, onMobileClose]);
 
@@ -430,35 +431,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
     [conversations]
   );
 
-  // One entry per repository, the same folding the new-session picker gets from
-  // the server (projectPaths.ts), so all worktrees of a repo are one workspace
-  // that opens its main checkout.
-  const computedDirectories = useMemo(() => {
-    const checkouts = knownCheckoutRoots(filteredConversations);
-    const tallies = new Map<string, ProjectTally>();
-    for (const c of filteredConversations) {
-      const path = conversationProjectRoot(c, checkouts);
-      if (!path) continue;
-      const tally = tallies.get(path);
-      if (tally) {
-        tally.count++;
-        tally.lastActive = Math.max(tally.lastActive, c.updated_at);
-        tally.repository ??= repositoryKeyOfRemote(c.git_remote_url) ?? undefined;
-      } else {
-        tallies.set(path, { path, count: 1, lastActive: c.updated_at, repository: repositoryKeyOfRemote(c.git_remote_url) ?? undefined });
-      }
-    }
-    // The fold keeps one entry per home directory; the same repo on two
-    // machines is still one workspace here, under its busiest path.
-    const seen = new Set<string>();
-    return foldCheckoutsByRepository(Array.from(tallies.values()))
-      .sort((a, b) => b.count - a.count || b.lastActive - a.lastActive)
-      .map((p) => p.path)
-      .filter((path) => {
-        const name = path.split("/").pop()!;
-        return !seen.has(name) && !!seen.add(name);
-      });
-  }, [filteredConversations]);
+  const computedDirectories = useMemo(() => sidebarFolders(filteredConversations, directoryFilter), [filteredConversations, directoryFilter]);
 
   const pinnedRail = (
     <PinnedRail

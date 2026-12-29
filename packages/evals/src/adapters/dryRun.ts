@@ -7,6 +7,7 @@ import { stripAnsi } from '@platform/cli-kit/render';
 import type { WorldSeed } from '../fakes/cast/world';
 import { FAKE_MODULE } from '../fakes/seed';
 import { DRY_RUN_SCRIPT, homePaths } from '../paths';
+import { turnSuffix } from './agentActions';
 import { evalsApiKey, postCall } from './apiCall';
 import type { AgentOptions, AgentResult, CallResult, SurfaceRequest } from '../surface';
 
@@ -329,7 +330,7 @@ export function filesWrittenOf(streamText: string): string[] {
 /** What a finished agent run of `turnCount` turns wrote, read back: a fresh run and `rescore` read it the same way. */
 export function readAgentRun(runSubdir: string, model: string, turnCount: number, exitCode: number, realMs: number): AgentResult {
   // Turn 1 writes out.json, said.json and stream.jsonl, turn N outN.json, saidN.json and streamN.jsonl.
-  const names = Array.from({ length: turnCount }, (_, i) => (i === 0 ? '' : String(i + 1)));
+  const names = Array.from({ length: turnCount }, (_, i) => turnSuffix(i));
   const outs = names.map((n) => readJson(join(runSubdir, `out${n}.json`)));
   const turns = names.map((n) => ((readJson(join(runSubdir, `said${n}.json`)) ?? []) as string[]).map((s) => s.trim()).filter(Boolean));
   const last = outs.at(-1);

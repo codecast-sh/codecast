@@ -1,5 +1,6 @@
-// A machine sessions wait on: the one notice that names it, and the list of
-// those sessions on Settings → Machines, each opening itself.
+// A machine sessions wait on: the list of those sessions on Settings → Machines,
+// showing plain-English status (Offline / Overloaded / Queue stuck) and
+// opening each session longest-wait first.
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -15,8 +16,6 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
 }
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { MachineWaitNotices } = await import("../../MachineWaitNotices");
-const { SidebarSlot, StatusNoticeStack } = await import("../../StatusNoticeStack");
 const { MachineWaitingSessions } = await import("../MachineWaitingSessions");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const convex = offlineConvexClient("https://example.convex.cloud");
@@ -47,8 +46,6 @@ async function show(rows: any[], roster = [device("desk")]) {
   await act(async () => root.render(
     <ConvexProvider client={convex}>
       <MemoryRouter>
-        <MachineWaitNotices />
-        <StatusNoticeStack />
         <MachineWaitingSessions deviceId="desk" />
       </MemoryRouter>
     </ConvexProvider>,
@@ -62,50 +59,22 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); });
 afterAll(() => closeDomWindow(dom));
 
-test("one line names the machine, the count and the longest wait, and opens Machines", async () => {
+test("labels a stalled, offline, or overloaded machine in plain English", async () => {
   await show([waiting("a", 5), waiting("b", 2)]);
-  expect(document.querySelectorAll("[role=status]")).toHaveLength(1);
-  expect(document.querySelector("[role=status]")!.textContent).toContain("Studio Mac isn't delivering2 sessions waiting, 5h");
-  await act(async () => button("See sessions").click());
-  expect(useInboxStore.getState().settingsModalSection).toBe("devices");
-});
+  expect(text()).toContain("Queue stuck");
+  expect(text()).toContain("2 sessions waiting · 5h");
 
-test("an offline machine has the same line", async () => {
   await show([waiting("a", 5)], [device("desk", { online: false, last_seen: now - 6 * HOUR })]);
-  expect(document.querySelector("[role=status]")!.textContent).toContain("Studio Mac isn't delivering1 session waiting, 5h");
+  expect(text()).toContain("Offline");
+  expect(text()).toContain("1 session waiting · 5h");
+
+  await show([waiting("a", 5)], [device("desk", { online: true, loop_freeze_1h_ms: 180_000 })]);
+  expect(text()).toContain("Overloaded");
 });
 
 test("a short wait and another person's machine draw nothing", async () => {
   await show([waiting("a", 0), waiting("b", 5, { owner_device_id: "theirs" })]);
   expect(text()).toBe("");
-});
-
-test("closing one machine's notice leaves its list on Machines and every other machine's notice", async () => {
-  await show([waiting("a", 5), waiting("b", 2, { owner_device_id: "rack" })], [device("desk"), device("rack", { display_name: "Rack Mac" })]);
-  expect(document.querySelectorAll("[role=status]")).toHaveLength(2);
-  const desk = [...document.querySelectorAll("[role=status]")].find((n) => n.textContent!.includes("Studio Mac"))!;
-  await act(async () => (desk.querySelector("[aria-label=Dismiss]") as HTMLButtonElement).click());
-  expect([...document.querySelectorAll("[role=status]")].map((n) => n.textContent)).toEqual([expect.stringContaining("Rack Mac isn't delivering")]);
-  expect(text()).toContain("Session a");
-});
-
-test("an open sidebar carries the notice at its foot, under the list; a hidden one carries none", async () => {
-  await show([waiting("a", 5)]);
-  const slot = async (hidden: boolean) => act(async () => root.render(
-    <ConvexProvider client={convex}>
-      <MemoryRouter><MachineWaitNotices /><SidebarSlot hidden={hidden}><nav>Inbox</nav></SidebarSlot></MemoryRouter>
-    </ConvexProvider>,
-  ));
-  await slot(false);
-  const list = document.querySelector("nav")!.parentElement!;
-  const notices = document.querySelector("[data-status-notices]")!;
-  expect(notices.getAttribute("data-status-notices")).toBe("rail");
-  expect(notices.className).not.toContain("fixed");
-  expect(notices.textContent).toContain("Studio Mac isn't delivering");
-  expect(list.nextElementSibling).toBe(notices);
-  await slot(true);
-  expect(document.querySelector("nav")).not.toBeNull();
-  expect(document.querySelector("[data-status-notices]")).toBeNull();
 });
 
 test("the list opens each session, longest wait first, and unfolds past eight", async () => {

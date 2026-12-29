@@ -22,7 +22,10 @@ laptop's Chrome and adds no new tunnel, port or discovery.
   (`bridge/laptopLink.ts`). The file goes away when the connection ends.
   Which laptop is this person's is answered by the link itself: only the
   person's own laptop daemon manages the host (`hosts.json` on the laptop), and
-  a host shared with teammates never gets a link.
+  a host shared with teammates never gets an automatic SSH link (a shared team
+  host may drive the person's Chrome over peer transport only when the person
+  explicitly opts that device id in on their desktop with
+  `cast browser extension peer allow <device-id>`).
 - **Auth.** The laptop keeps only the sha256 of each host token in
   `bridge.json` (`bridge/hostClients.ts`). Before presenting the token, the
   host proves the bridge holds it (`/healthz?client=<id>&nonce=` answers an
@@ -119,7 +122,10 @@ environment. That id is only as trustworthy as the host: the laptop cannot
 tell one process on the host from another. A session-scoped grant therefore
 limits which agent is meant to use it, not what a hostile process on the host
 could do. A host that is not trusted with the laptop should not be granted at
-all, and a shared host never gets a link.
+all, and a shared host never gets an automatic link (for Chrome only, the person
+may explicitly opt a specific shared-host device in on their desktop with
+`cast browser extension peer allow <device-id>`; native app grants stay off for
+shared hosts).
 
 ## Grant model (for the person to decide)
 

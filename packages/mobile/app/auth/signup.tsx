@@ -1,6 +1,7 @@
 import {
   useState } from 'react';
-import { StyleSheet, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, View } from 'react-native';
+import { StyleSheet, TouchableOpacity, Platform, ScrollView, ActivityIndicator, Image, View } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { TextInput } from '@/components/Themed';
 import { Text } from '@/components/Themed';
 import { useAuth } from '@/lib/auth';

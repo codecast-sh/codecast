@@ -60,9 +60,15 @@ const SHARE_QUERIES: Record<ShareKind, (token: string) => Promise<unknown>> = {
   card: (t) => convex.query(api.publicShare.getSharedCard, { share_token: t }),
 };
 
+/** A link to single messages stops the moment its owner turns it off, so no copy of one is kept, here or in front of us. */
+export const cachesShare = (kind: ShareKind): boolean => kind !== "message";
+
 /** The shared object behind a token, through the cache. `null` = query failed;
  * `{ value: null }` = the token resolved to nothing. */
-export function fetchShared(kind: ShareKind, token: string): Promise<{ value: unknown } | null> {
+export async function fetchShared(kind: ShareKind, token: string): Promise<{ value: unknown } | null> {
+  if (!cachesShare(kind)) {
+    try { return { value: await SHARE_QUERIES[kind](token) }; } catch { return null; }
+  }
   return cachedQuery(`${kind}:${token}`, () => SHARE_QUERIES[kind](token));
 }
 

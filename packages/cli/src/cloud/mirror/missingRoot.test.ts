@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { claudeProjectDirName } from "../../projectPathResolver";
 import { readMcpSources } from "../hostTools";
 import { mirrorForPrepare } from "../prepare";
-import { applyMirrorBundle, readStamp, verifyMirrorStamp } from "./apply";
+import { applyMirrorBundle, mirrorVerifyAnswer, readStamp, verifyMirrorStamp } from "./apply";
 import { parseMirrorBundle } from "./bundle";
 import { pullHostMemory } from "./memoryBack";
 import { readProjectRegistrations, registerProjectContext, unregisterProjectContext } from "./projectRefresh";
@@ -61,7 +61,7 @@ beforeEach(async () => {
     writeLocalStamps: (next) => { stamps = next; },
     log: (m) => logged.push(m),
     build: (opts) => buildHomeMirror({ ...opts, home: local, deviceId: "d", gitEnv: { GIT_CONFIG_GLOBAL: path.join(local, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" } }),
-    readStamp: async () => verifyMirrorStamp(remote),
+    readStamp: () => mirrorVerifyAnswer(remote),
     push: async (_host, bytes) => {
       const result = await applyMirrorBundle(await parseMirrorBundle(bytes), { home: remote, configUserId: "u", previousStamp: readStamp(remote), refresh: () => {} });
       return { pushed: true, hash: result.hash, result };
@@ -117,6 +117,21 @@ test("the standing mirror goes on, says so once, and picks the folder up when it
   leave();
   await tick();
   expect(logged.filter((l) => l.startsWith(`skipped ${gone}:`))).toHaveLength(2);
+});
+
+test("a listed key changed while its folder was gone reaches the host when the folder is back", async () => {
+  deps.readConfig = () => ({ ...config, cloud_mirror_include: "disk/gone/conf/token" });
+  write(gone, "conf/token", "v1\n");
+  await tick();
+  expect(read(goneTarget, "conf/token")).toBe("v1\n");
+  leave();
+  write(app, "AGENTS.md", "edited\n");
+  expect((await tick()).pushed).toHaveLength(1);
+  expect(readStamp(remote)?.files["disk-work/gone/conf/token"]?.held).toBe(true);
+  fs.renameSync(away, gone);
+  write(gone, "conf/token", "v2\n");
+  await tick();
+  expect(read(goneTarget, "conf/token")).toBe("v2\n");
 });
 
 test("ENOTDIR counts as gone too: a parent that became a file, and a file where the folder was", async () => {

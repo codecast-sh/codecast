@@ -13,7 +13,7 @@ function rig(opts: { hydrated?: boolean; heartbeats?: number[]; hidden?: boolean
   let connected = true;
   let heldAt: number | null = null;
   let seq = 0;
-  const reads: Array<{ resolve: (applied: boolean) => void }> = [];
+  const reads: Array<{ signal: AbortSignal; resolve: (applied: boolean) => void }> = [];
   const listeners = { tick: new Set<() => void>(), conn: new Set<() => void>(), wake: new Set<() => void>(), store: new Set<() => void>() };
   const on = (set: Set<() => void>) => (fn: () => void) => {
     set.add(fn);
@@ -33,7 +33,7 @@ function rig(opts: { hydrated?: boolean; heartbeats?: number[]; hidden?: boolean
     release: (s) => {
       if (s === seq) heldAt = null;
     },
-    probe: () => new Promise<boolean>((resolve) => reads.push({ resolve })),
+    probe: (signal) => new Promise<boolean>((resolve) => reads.push({ signal, resolve })),
     connected: () => connected,
     hidden: () => hidden,
     onTick: on(listeners.tick),
@@ -104,6 +104,38 @@ describe("liveness hold", () => {
     r.setConnected(true);
     expect(r.reads.length).toBe(1);
     r.reads[0].resolve(true);
+    await settle();
+    expect(r.held()).toBeNull();
+  });
+
+  it("reconnect replaces a stuck read even if the previous socket never answers", async () => {
+    const r = rig({ heartbeats: [T0 - 1000] });
+    r.setConnected(false);
+    r.setConnected(true);
+    expect(r.reads[0].signal.aborted).toBe(true);
+    expect(r.reads).toHaveLength(2);
+    r.reads[0].resolve(true);
+    await settle();
+    expect(r.held()).not.toBeNull();
+    r.reads[1].resolve(true);
+    await settle();
+    expect(r.held()).toBeNull();
+  });
+
+  it("a stuck read on a connected socket cannot block every later tick", async () => {
+    const r = rig({ heartbeats: [T0 - 1000] });
+    r.advance(15_000);
+    r.tick();
+    expect(r.reads).toHaveLength(1);
+    r.advance(15_000);
+    r.tick();
+    expect(r.reads[0].signal.aborted).toBe(true);
+    expect(r.reads).toHaveLength(2);
+    // A server taking longer than the first deadline can still answer.
+    r.advance(31_000);
+    r.tick();
+    expect(r.reads[1].signal.aborted).toBe(false);
+    r.reads[1].resolve(true);
     await settle();
     expect(r.held()).toBeNull();
   });

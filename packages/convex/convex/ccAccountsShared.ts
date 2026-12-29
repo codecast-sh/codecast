@@ -3,7 +3,7 @@
 
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { hasModelRoom, type ModelPin } from "./lib/modelRoom";
+import { hasModelRoom, pooledPinOffStore, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
@@ -265,9 +265,9 @@ type FleetAccounts = {
  * keychain still names the old account while the fleet runs elsewhere. A
  * launch profile counts only while the inventory still shows it with a live
  * setup-token (the daemon drops the record when the token goes, but a stale
- * heartbeat must not pin sessions to a token nobody can source). On the fleet
- * store the launch profile is simply the account the store carries, and
- * nothing about it needs a restart (viaToken false). */
+ * heartbeat must not pin sessions to a token nobody can source), and never a
+ * pooled copy, which runs on the fleet store alone. On that store the launch
+ * profile is the account it carries, with no restart needed (viaToken false). */
 export function fleetAccount(
   accounts: FleetAccounts | undefined | null,
   now: number,
@@ -279,7 +279,7 @@ export function fleetAccount(
   }
   if (accounts.launch_profile) {
     const launch = accounts.profiles.find((p) => p.name === accounts.launch_profile);
-    if (profileHasSetupToken(launch, now)) return { email: launch!.email, profile: launch!.name, viaToken: true };
+    if (!launch?.pool_share_id && profileHasSetupToken(launch, now)) return { email: launch!.email, profile: launch!.name, viaToken: true };
   }
   return { email: accounts.active_email, viaToken: false };
 }
@@ -318,23 +318,6 @@ export function activeTokenProfile(accounts: FleetAccounts | undefined | null, n
   const fleet = fleetAccount(accounts, now);
   if (fleet.profile) return fleet.profile;
   return fleet.email ? tokenBackedProfile(accounts, { email: fleet.email }, now) : undefined;
-}
-
-/** Why `cast spawn --account <name>` cannot launch on a machine with this
- *  inventory, or null. Says nothing when the inventory cannot settle it (none
- *  reported, or a pool host); the machine's daemon refuses those itself. */
-export function accountSpawnProblem(accounts: FleetAccounts | undefined | null, name: string, now: number): string | null {
-  if (!accounts || accounts.fleet_store) return null;
-  const profile = accounts.profiles.find((p) => p.name === name);
-  if (!profile) {
-    const byEmail = accounts.profiles.find((p) => p.email?.toLowerCase() === name.toLowerCase());
-    if (byEmail) return `--account takes a profile name, not an email: that account is saved there as "${byEmail.name}"`;
-    const saved = accounts.profiles.map((p) => p.name).join(", ") || "none";
-    return `no saved account named "${name}" (saved there: ${saved}). Sign into it on that machine, then run: cast accounts save <name>`;
-  }
-  if (profile.pool_share_id || profile.token || profileHasSetupToken(profile, now)) return null;
-  if (name === accounts.launch_profile || (profile.email && profile.email === accounts.active_email)) return null;
-  return `account "${name}" has no launch credential there. Sign into it again on that machine from Settings, or run: cast accounts token ${name}`;
 }
 
 type ContinueDevice = {
@@ -478,6 +461,7 @@ export function resumePinFor(
   device: ContinueDevice | undefined,
   now: number,
 ): string | undefined {
+  if (pooledPinOffStore(conv.cc_account, device?.cc_accounts?.profiles, fleetAccount(device?.cc_accounts, now).profile)) conv = { ...conv, cc_account: undefined };
   // A session moved alone onto an account with room on its model
   // (lib/modelLimitPins.ts) resumes there, not on the fleet's account.
   const held = heldModelPin(conv, device, now);

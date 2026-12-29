@@ -7,7 +7,9 @@
 // acme-linux, a fresh account). Mobile's Metro reaches this file, so imports
 // stay relative.
 
+import type { DecisionOrigin } from "@codecast/shared/contracts/decisionOrigin";
 import { LIMIT_BANNER_PREFIX, agentSetupMarker } from "@codecast/shared/contracts";
+import { keyAccessBody, keyAccessTitle, type KeyAccessCard } from "@codecast/shared/contracts/keyAccessCard";
 import { inboxCrawlWsKey, syncMetaKey } from "../../hooks/syncMetaKeys";
 import { useInboxStore } from "../../store/inboxStore";
 import { DECISIONS_PART } from "./decisions";
@@ -496,6 +498,14 @@ const SKILL_CATALOG = JSON.stringify({
   ],
 });
 
+const ASK_FIRST_CARD: KeyAccessCard = {
+  secrets: [{ name: "prod-db", short_id: "sec-413", kind: "key", restricted: false }],
+  purpose: "run",
+  why: "Count the webhooks stuck in the production retry queue.",
+  session: { title: MS.vault.title },
+  hours: 12,
+};
+
 /** The Ask first read Maya's session waits on, as the server words it (convex secrets.ts). */
 const ASK_FIRST_DECISION = (now: number) => ({
   _id: cid("decaskfirstproddb"),
@@ -503,8 +513,8 @@ const ASK_FIRST_DECISION = (now: number) => ({
   conversation_id: MS.vault._id,
   session_id: `${MS.vault._id}-sess`,
   user_id: PEOPLE.me._id,
-  question: `${MS.vault.title} asks to use prod-db`,
-  context_md: "Why: count the webhooks stuck in the production retry queue\n\nprod-db (sec-413) is Ask first in the Vault. Approve lets this session read it until the session ends, for 12 hours at most, and a new value asks again.",
+  question: keyAccessTitle(ASK_FIRST_CARD),
+  context_md: keyAccessBody(ASK_FIRST_CARD),
   options: [{ label: "Approve for this session" }, { label: "Deny" }],
   kind: "single",
   category: "access",
@@ -523,6 +533,21 @@ const ASK_FIRST_DECISION = (now: number) => ({
   updated_at: now - MIN,
   asked_message_count: 2,
   problem_severity: null,
+});
+
+/** What set that session going, as the server reads it for the decision's page. */
+const ASK_FIRST_ORIGIN = (asked: number): DecisionOrigin => ({
+  raw: {
+    kind: "message",
+    text: "How many webhooks are stuck in the production retry queue?",
+    by_name: PEOPLE.maya.name,
+    by_user_id: PEOPLE.maya._id,
+    at: asked - MIN,
+    conversation_id: MS.vault._id,
+    conversation_title: MS.vault.title,
+    message_id: "hero-mv-ask",
+  },
+  hops: [{ kind: "session", conversation_id: MS.vault._id, title: MS.vault.title, readable: true }],
 });
 
 /* ── Scenes ──────────────────────────────────────────────────────────────── */
@@ -594,7 +619,7 @@ export const MACHINE_SESSIONS_PART: AcmePart = {
       const row = ASK_FIRST_DECISION(Date.now());
       if (args?.decision_id === row._id || args?.decision_id === row.short_id) {
         const me = { _id: PEOPLE.me._id, name: PEOPLE.me.name, image: PEOPLE.me.image };
-        return { decision: row, doc: null, task: null, stack: null, ladder: [], asked_users: [me], holder_role: null, grant_offer: null, grant: null, superseded: null };
+        return { decision: row, doc: null, task: null, stack: null, ladder: [], asked_users: [me], holder_role: null, grant_offer: null, grant: null, superseded: null, origin: ASK_FIRST_ORIGIN(row.created_at) };
       }
       return DECISIONS_PART.answers?.["sessionDecisions:getWithDoc"]?.(args) ?? null;
     },

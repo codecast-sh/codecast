@@ -139,6 +139,10 @@ describe("a card's ship word opens the Deploys page", () => {
     const landed = run("r", "c", { status: "completed", current_node_id: "exit", merge: { sha: SHA }, node_statuses: [{ node_id: "land__ship", status: "completed" }] });
     expect(runShip(landed)?.sha).toBe(SHA);
     expect(runShip({ ...landed, workspace: "team:T1" })).toMatchObject({ sha: SHA, team: "T1" });
+    // A completed Live run also carries its commit and team so clicking Live opens Deploys at that commit even before a deploy row matches.
+    const liveRun = run("r", "c", { status: "completed", workspace: "team:T1", current_node_id: "exit", merge: { sha: SHA }, node_statuses: [{ node_id: "deploy__wait", status: "completed" }] });
+    expect(runShip(liveRun)).toMatchObject({ words: "Live", tone: "ok", sha: SHA, team: "T1" });
+    expect(shipHref(runShip(liveRun)!)).toBe(`/deploys?team=T1&sha=${SHA}`);
     const waiting = { state: "waiting", targets: [target("production", "waiting")] } as any;
     expect(sessionShips([landed], [], { [SHA]: waiting }).get("c")).toMatchObject({ words: "Not live yet · production", sha: SHA });
   });

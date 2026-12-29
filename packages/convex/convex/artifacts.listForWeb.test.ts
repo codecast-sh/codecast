@@ -12,6 +12,24 @@ import { restampPagesLinkedTo, stampPageWorkspace } from "./lib/pageWorkspace";
 function fakeCtx(viewer: string, rows: Record<string, any[]>, reads = { n: 0 }) {
   const byId = new Map<string, any>();
   for (const table of Object.values(rows)) for (const r of table) byId.set(r._id, r);
+  // One map per table and set of fields, built on first use, as an index is: a scan of the table per query took
+  // seconds on the big team's 200,000 comments. A patch may move a row between keys, so it drops the maps.
+  const indexes = new Map<string, Map<string, any[]>>();
+  const lookup = (table: string, eqs: Array<[string, any]>): any[] => {
+    const name = JSON.stringify([table, ...eqs.map(([f]) => f)]);
+    let index = indexes.get(name);
+    if (!index) {
+      index = new Map();
+      for (const r of rows[table] ?? []) {
+        const key = JSON.stringify(eqs.map(([f]) => String(r[f])));
+        const at = index.get(key);
+        if (at) at.push(r);
+        else index.set(key, [r]);
+      }
+      indexes.set(name, index);
+    }
+    return [...(index.get(JSON.stringify(eqs.map(([, v]) => String(v)))) ?? [])];
+  };
   const result = (hit: any[]) => ({
     collect: async () => ((reads.n += Math.max(1, hit.length)), hit),
     first: async () => (reads.n++, hit[0] ?? null),
@@ -31,7 +49,7 @@ function fakeCtx(viewer: string, rows: Record<string, any[]>, reads = { n: 0 }) 
         withIndex: (_i: string, builder: any) => {
           const eqs: Array<[string, any]> = [];
           builder({ eq(f: string, v: any) { eqs.push([f, v]); return this; } });
-          const hit = (rows[table] ?? []).filter((r) => eqs.every(([f, v]) => String(r[f]) === String(v)));
+          const hit = lookup(table, eqs);
           return {
             ...result(hit),
             order: (dir: "asc" | "desc") =>
@@ -41,7 +59,7 @@ function fakeCtx(viewer: string, rows: Record<string, any[]>, reads = { n: 0 }) 
       }),
       get: async (id: string) => (reads.n++, byId.get(id) ?? null),
       normalizeId: (_t: string, id: string) => id,
-      patch: async (id: string, fields: Record<string, any>) => { Object.assign(byId.get(id), fields); },
+      patch: async (id: string, fields: Record<string, any>) => { Object.assign(byId.get(id), fields); indexes.clear(); },
     },
   } as any;
 }

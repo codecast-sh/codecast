@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { LEFT_BEHIND_BY_DEFAULT } from "../remote/leaveBehind.js";
 import { describeSkipped, remoteSideCommand, runSide, type LandResult, type SnapshotResult } from "./syncSide.js";
 
 // Every case spawns a dozen git processes; a loaded machine needs the room.
@@ -80,6 +81,18 @@ describe("what travels", () => {
     expect(all.agentPaths).toEqual([".claude"]);
   });
 
+  test("a bare repository stays whatever an always pattern says; a file git tracks inside one travels", async () => {
+    const d = repo();
+    write(d, "vendor/lib.js", "1\n");
+    for (const n of ["app.git", "fixture.git"]) git(d, "init", "-q", "--bare", `vendor/${n}`);
+    git(d, "add", "-f", "vendor/fixture.git/HEAD");
+    for (const always of [["vendor"], ["vendor/app.git"], ["vendor/app.git/HEAD", "vendor/lib.js"], ["*"]]) {
+      const r = await snap(d, { scope: { always } });
+      expect(files(d, r.tree).filter((f) => f.startsWith("vendor/"))).toEqual(["vendor/fixture.git/HEAD", "vendor/lib.js"]);
+      expect(r.skipped).toContainEqual({ path: "vendor/app.git/", reason: "repo" });
+    }
+  });
+
   test("gitignored files travel; dependency folders, oversized files, process files and nested repos stay", async () => {
     const d = repo();
     write(d, ".env", "SECRET=1\n");
@@ -93,9 +106,10 @@ describe("what travels", () => {
     write(d, "web/dist-ssr/x.js", "built\n");
     fs.mkdirSync(path.join(d, "inner"));
     git(path.join(d, "inner"), "init", "-q");
+    git(d, "init", "-q", "--bare", "store.git");
     const r = await snap(d, { scope: { maxFileBytes: 400 * 1024 } });
     expect(files(d, r.tree)).toEqual([".env", ".gitignore", "a.txt", "dist/keep.js", "run.log"]);
-    expect(Object.fromEntries(r.skipped.map((s) => [s.path, s.reason]))).toEqual({ "node_modules/": "rebuilt", "dist/": "rebuilt", "web/dist-ssr/": "rebuilt", "big.bin": "large", "app.sock": "live", "renders/film.mp4": "media", "bin/tool": "binary", "inner/": "repo" });
+    expect(Object.fromEntries(r.skipped.map((s) => [s.path, s.reason]))).toEqual({ "node_modules/": "rebuilt", "dist/": "rebuilt", "web/dist-ssr/": "rebuilt", "big.bin": "large", "app.sock": "live", "renders/film.mp4": "media", "bin/tool": "binary", "inner/": "repo", "store.git/": "repo" });
   });
 
   test("untracked agent config is the home mirror's and stays put, unnamed; tracked agent files still travel", async () => {
@@ -298,5 +312,154 @@ describe("the host command", () => {
   test("names what it skipped in words", () => {
     expect(describeSkipped({ path: "big.mov", reason: "large", bytes: 300 * 1048576 })).toBe("big.mov (300 MB): over the per-file limit");
     expect(describeSkipped({ path: "node_modules/", reason: "rebuilt" })).toBe("node_modules/: rebuilt on each machine");
+  });
+});
+
+describe("credential files stay on their own machine", () => {
+  const [CONVEX, SECOND] = LEFT_BEHIND_BY_DEFAULT as [string, string];
+
+  test("they are named and left, in a nested copy too, whatever an always pattern says; the ordinary .env travels", async () => {
+    const d = repo();
+    for (const f of [CONVEX, SECOND, `copy/${CONVEX}`]) write(d, f, "ADMINKEY\n");
+    write(d, ".env", "ORDINARY\n");
+    const s = await snap(d, { commit: true, scope: { always: ["**/.env*", CONVEX] } });
+    expect(files(d, s.tree)).toContain(".env");
+    expect(files(d, s.tree).filter((f) => f.includes("/.env"))).toEqual([]);
+    expect(s.skipped.filter((x) => x.reason === "credential").map((x) => x.path).sort()).toEqual([CONVEX, SECOND, `copy/${CONVEX}`].sort());
+  });
+
+  test("a list cut short still names them", async () => {
+    const d = repo();
+    for (let i = 0; i < 5; i++) write(d, `media/clip${i}.mp4`, "v");
+    write(d, CONVEX, "ADMINKEY\n");
+    expect((await snap(d, { skippedLimit: 1 })).skipped).toEqual([{ path: CONVEX, reason: "credential" }]);
+  });
+
+  test("one written while the folder is read does not slip in", async () => {
+    const d = repo();
+    write(d, "a.txt", "changed\n");
+    const mkdtemp = fs.mkdtempSync;
+    // The snapshot makes its temp index after the walk and before the add.
+    const spy = spyOn(require("node:fs"), "mkdtempSync").mockImplementation(((p: string) => { write(d, CONVEX, "ADMINKEY\n"); return mkdtemp(p); }) as never);
+    let s: SnapshotResult;
+    try { s = await snap(d); } finally { spy.mockRestore(); }
+    expect(fs.existsSync(path.join(d, CONVEX))).toBe(true);
+    expect(files(d, s.tree)).not.toContain(CONVEX);
+  });
+
+  test("one git tracks, or one reached through a link, stops the read", async () => {
+    const d = repo();
+    write(d, CONVEX, "ADMINKEY\n");
+    git(d, "add", "-f", CONVEX);
+    await expect(snap(d)).rejects.toThrow(`git tracks ${CONVEX}`);
+    const linked = repo();
+    write(linked, "keys/real", "ADMINKEY\n");
+    fs.mkdirSync(path.dirname(path.join(linked, CONVEX)), { recursive: true });
+    fs.symlinkSync(path.join(linked, "keys/real"), path.join(linked, CONVEX));
+    await expect(snap(linked)).rejects.toThrow("is a link");
+  });
+
+  test("one reached through a linked parent folder stops the read, at the root or in a copy; a link that leads to none does not", async () => {
+    for (const at of ["", "copy/"]) {
+      const d = repo();
+      write(d, "real/.env.local", "ADMINKEY\n");
+      fs.mkdirSync(path.dirname(path.dirname(path.join(d, at, CONVEX))), { recursive: true });
+      fs.symlinkSync(path.join(d, "real"), path.dirname(path.join(d, at, CONVEX)));
+      await expect(snap(d)).rejects.toThrow(`${at}${CONVEX} is reached through the link`);
+      fs.renameSync(path.join(d, "real/.env.local"), path.join(d, "real/other"));
+      expect(files(d, (await snap(d)).tree)).toContain("real/other");
+    }
+  });
+
+  test("the folder itself reached through a link is known by where it really is", async () => {
+    const top = fs.mkdtempSync(path.join(os.tmpdir(), "sync-side-top-"));
+    dirs.push(top);
+    const real = path.join(top, path.dirname(CONVEX));
+    fs.mkdirSync(path.dirname(real), { recursive: true });
+    fs.renameSync(repo(), real);
+    write(real, ".env.local", "ADMINKEY\n");
+    const alias = path.join(top, "alias");
+    fs.symlinkSync(real, alias);
+    for (const cwd of [real, alias]) expect(files(real, (await snap(cwd)).tree)).not.toContain(".env.local");
+  });
+
+  test("the host is told this machine's own names", () => {
+    const d = repo();
+    write(d, SECOND, "ADMINKEY\n");
+    const r = JSON.parse(execFileSync("bash", ["-c", remoteSideCommand({ op: "snapshot", cwd: d })], { encoding: "utf8" })) as SnapshotResult;
+    expect(git(d, "ls-tree", "-r", "--name-only", r.tree)).not.toContain(SECOND);
+  });
+});
+
+describe("a cloud start leaves files named like a credential", () => {
+  const start = (cwd: string, scope?: object, sentApart: string[] = []) => snap(cwd, { commit: true, ...(scope ? { scope } : {}), credentialNames: { sentApart } });
+  const left = (s: SnapshotResult) => s.skipped.filter((x) => x.reason === "credential").map((x) => x.path).sort();
+
+  test("in every folder, ignored or not, and names them; the rest of the folder travels", async () => {
+    const d = repo();
+    for (const f of [".env", ".envrc", "app/.env.local", "app/.env-prod", "app/.env_staging", "certs/Server.PEM", "ops/id_ed25519", "app/.npmrc", ".aws/config"]) write(d, f, "V\n");
+    for (const f of ["app/config.json", "debug.log", "app/keyboard.ts"]) write(d, f, "V\n");
+    const s = await start(d);
+    expect(files(d, s.tree)).toEqual([".gitignore", "a.txt", "app/config.json", "app/keyboard.ts", "debug.log", "dist/keep.js"]);
+    expect(left(s)).toEqual([".aws/", ".env", ".envrc", "app/.env-prod", "app/.env.local", "app/.env_staging", "app/.npmrc", "certs/Server.PEM", "ops/id_ed25519"]);
+  });
+
+  test("a sync, which does not ask for it, carries them as before", async () => {
+    const d = repo();
+    write(d, "app/.env.local", "V\n");
+    expect(files(d, (await snap(d)).tree)).toContain("app/.env.local");
+  });
+
+  test("one git tracks travels as it is now, inside a folder named like a store too", async () => {
+    const d = repo();
+    write(d, "app/.env.production", "v1\n");
+    write(d, ".aws/readme.md", "v1\n");
+    git(d, "add", "-f", "app/.env.production", ".aws/readme.md");
+    git(d, "commit", "-qm", "tracked");
+    write(d, "app/.env.production", "v2\n");
+    write(d, ".aws/readme.md", "v2\n");
+    write(d, ".aws/config", "V\n");
+    const s = await start(d);
+    expect(git(d, "show", `${s.tree}:app/.env.production`)).toBe("v2");
+    expect(git(d, "show", `${s.tree}:.aws/readme.md`)).toBe("v2");
+    expect(files(d, s.tree)).not.toContain(".aws/config");
+  });
+
+  test("an always pattern sends one it names, not one in a folder it names", async () => {
+    const d = repo();
+    for (const f of ["app/.env.test", "data/.env", "data/rows.csv"]) write(d, f, "V\n");
+    const s = await start(d, { always: ["app/.env.test", "data", "data/**"] });
+    expect(files(d, s.tree)).toEqual([".gitignore", "a.txt", "app/.env.test", "data/rows.csv", "dist/keep.js"]);
+    expect(left(s)).toEqual(["data/.env"]);
+  });
+
+  test("in a folder named like one, the file a pattern or the caller names goes and the rest is named and stays", async () => {
+    const d = repo();
+    for (const f of [".aws/config", ".aws/credentials", ".aws/sso/a.json", "app/.env.d/dev", "app/.env.d/prod", ".ssh/config"]) write(d, f, "V\n");
+    const s = await start(d, { always: [".aws/config", "**/.env.d/dev"] });
+    expect(files(d, s.tree)).toEqual([".aws/config", ".gitignore", "a.txt", "app/.env.d/dev", "dist/keep.js"]);
+    expect(left(s)).toEqual([".aws/credentials", ".aws/sso/", ".ssh/", "app/.env.d/prod"]);
+    const apart = await start(d, undefined, [".aws/config"]);
+    expect(files(d, apart.tree)).toEqual([".gitignore", "a.txt", "dist/keep.js"]);
+    expect(left(apart)).toEqual([".aws/credentials", ".aws/sso/", ".ssh/", "app/.env.d/"]);
+    expect(left(await start(d, { always: ["**/config", "*/config"] }))).toEqual([".aws/", ".ssh/", "app/.env.d/"]);
+  });
+
+  test("one the caller sends itself is out of the snapshot and not reported as left", async () => {
+    const d = repo();
+    for (const f of [".env", "secrets/app.pem", "other/app.pem"]) write(d, f, "V\n");
+    const s = await start(d, undefined, ["./.env", "secrets/"]);
+    expect(files(d, s.tree)).toEqual([".gitignore", "a.txt", "dist/keep.js"]);
+    expect(left(s)).toEqual(["other/app.pem"]);
+  });
+
+  test("one written while the folder is read does not slip in", async () => {
+    const d = repo();
+    const mkdtemp = fs.mkdtempSync;
+    const spy = spyOn(require("node:fs"), "mkdtempSync").mockImplementation(((p: string) => { write(d, "app/.env.local", "V\n"); return mkdtemp(p); }) as never);
+    let s: SnapshotResult;
+    try { s = await start(d); } finally { spy.mockRestore(); }
+    expect(fs.existsSync(path.join(d, "app/.env.local"))).toBe(true);
+    expect(files(d, s.tree)).not.toContain("app/.env.local");
   });
 });

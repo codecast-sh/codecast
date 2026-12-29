@@ -19,6 +19,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, parseWorkspaceKey } from "./lib/accessKeys";
+import { callNames } from "./lib/callSpeakers";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { FEATURE, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { hasOkRun, runBlocker } from "./priorityPassRun";
@@ -174,7 +175,7 @@ export const callLine = query({
       if (listener === "off" && !((await passOn(ctx, viewer, `team:${t.team_id}`)) && (await passReadsCall(ctx, vis, viewer, t)))) continue;
       const run = listener === "reads" ? await listenerRun(ctx, viewer, t._id) : null;
       return {
-        call: { _id: String(t._id), short_id: t.short_id, title: t.title, room_key: t.room_key, started_at: t.started_at, participants: t.participants, team_id: String(t.team_id) },
+        call: { _id: String(t._id), short_id: t.short_id, title: t.title, room_key: t.room_key, started_at: t.started_at, participants: (await callNames(ctx, t, [])).people(), team_id: String(t.team_id) },
         ended_at: t.ended_at ?? t.started_at,
         until: await callWait(ctx, vis, viewer, t, run),
         heard: run?.status === "ok" && run.listened ? run.listened : null,

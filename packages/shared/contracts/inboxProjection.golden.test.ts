@@ -169,6 +169,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // message waits in its queue (anchor_person_waiting, new); a machine's
   // leaves it hidden (anchor_machine_waiting, new). No older row moved.
   44: "8baa2012dcca6d8c",
+  // v45: a fire-and-forget session a person closed after its start is no longer
+  // under its birth hide, so it files stashed (faf_closed_later, new). No older row moved.
+  45: "25c4419d2d48f8dd",
 };
 
 type Expected = {

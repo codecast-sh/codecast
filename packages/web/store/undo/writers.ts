@@ -321,6 +321,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   pendingPermissions: "Written only by resolvePermission, an answer the agent acts on at once; never undoable.",
   guestSuggestions:
     "Written only by sendGuestSuggestion, a send, dismissGuestSuggestion, an answer the author sees at once, withdrawTeamSuggestion and sendTeamSuggestionNow, and proposeAnswer/proposePermission, proposals the owner sees at once; never undoable.",
+  messageLinks: "Written only by turnOffMessageLinks, which closes a public link for good; never undoable.",
   accountPool: "Written only by setAccountShares and setAccountDevices, settings changed back in the same control; never undoable.",
   workflowRuns: "Written only by respondToGate, a gate answer that resumes the run; never undoable.",
   currentUser: "Profile and preference settings; never undoable, and the undo binding ignores the key.",

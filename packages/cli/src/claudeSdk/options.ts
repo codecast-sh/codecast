@@ -33,7 +33,7 @@ export interface SdkLaunchSpec {
   /** The Claude provider profile the session runs under (claudeProfileLaunch.ts),
    *  resolved to its config dir at every launch. */
   claudeProfile?: { id: string; model?: string };
-  /** argv prefix for the claude process (the TCC disclaim wrapper), empty for none. */
+  /** Legacy saved field. Hosts ignore it and resolve their wrapper at launch. */
   spawnPrefix?: string[];
 }
 

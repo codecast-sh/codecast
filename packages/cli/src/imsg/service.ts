@@ -20,6 +20,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { mayDelete, numberLog } from "../workspace/recordHold.js";
 import { connectOurMessages, messagesSocketPath, MESSAGES_SOCKET_ENV, PeerRefused, type OurMessagesOptions } from "./socket.js";
 import { atomicWriteFile } from "../atomicWrite.js";
 import { resolveCastInvocation } from "../castInvocation.js";
@@ -33,7 +34,7 @@ import { spawnObserved } from "../computer/launchObserver.js";
 import { stampComputerRaise } from "../computer/instance.js";
 import { closePermissionSettings } from "../computer/permissions.js";
 import { ensureImsgWriteToken, imsgWriteTokenPath } from "./writeToken.js";
-import { ensureImsgBinary, type ImsgFetchResult } from "./fetch.js";
+import { ensureImsgBinary, imsgDownloaded, type ImsgFetchResult } from "./fetch.js";
 import { messagesEnabled, readImsgSettings, writeImsgSettings, imsgSettingsPath } from "./settings.js";
 
 /** The bundle id TCC knows the helper by; the service's health() names it as its client. */
@@ -71,6 +72,9 @@ export interface ServiceDeps {
   stopWaitMs?: number;
   /** The downloaded imsg the helper will run; the default fetches the pinned build (fetch.ts). */
   imsg?: () => Promise<ImsgFetchResult>;
+  /** Whether the pinned imsg is on disk, unchecked; the default looks (fetch.ts). */
+  imsgOnDisk?: () => boolean;
+  log?: (line: string) => void;
 }
 
 export const messagesServiceStatePath = (): string => path.join(computerHome(), "messages-service.json");
@@ -123,9 +127,12 @@ function defaultHelper(version: string): HelperBundle {
   return { appPath, executablePath };
 }
 
-function trimLog(file: string): void {
+/** Start a log past its limit over, or on a held machine keep it as a numbered copy. */
+export function trimLog(file: string): void {
   try {
-    if (fs.statSync(file).size > LOG_LIMIT_BYTES) fs.truncateSync(file, 0);
+    if (fs.statSync(file).size <= LOG_LIMIT_BYTES) return;
+    if (mayDelete(file)) fs.truncateSync(file, 0);
+    else numberLog(file);
   } catch {
     /* no log yet */
   }
@@ -157,9 +164,15 @@ export async function ensureMessagesService(deps: ServiceDeps = {}): Promise<Ens
   if (noDesktop) return { ok: false, reason: noDesktop };
   const version = deps.version ?? getVersion();
   const isService = deps.isService ?? isMessagesServicePid;
+  // The daemon asks every minute. A running service of this release already
+  // passed the checks below, and they read a 188 MB file: leave it alone.
+  const running = readServiceState();
+  if (running && running.version === version && (deps.imsgOnDisk ?? imsgDownloaded)() && isService(running.pid)) {
+    return { ok: true, socketPath: running.socketPath, pid: running.pid, started: false };
+  }
   // Before the start lock: a first download takes a while, and only here, with
   // Messages on, on this Mac's desktop, is imsg ever fetched.
-  const imsg = await (deps.imsg ?? (() => ensureImsgBinary()))();
+  const imsg = await (deps.imsg ?? (() => ensureImsgBinary({ log: deps.log })))();
   if (!imsg.ok) return { ok: false, reason: imsg.reason };
 
   const release = await acquireFileLock(path.join(computerHome(), "messages-start.lock"), { waitMs: 30_000, describe: "the Messages service" });
@@ -229,14 +242,20 @@ export async function ensureMessagesService(deps: ServiceDeps = {}): Promise<Ens
  */
 export function keepMessagesServiceUp(o: { log: (line: string) => void; logError: (what: string, err: Error) => void; firstTickMs?: number; everyMs?: number; deps?: ServiceDeps }): () => void {
   let last = "";
-  const tick = () =>
-    void ensureMessagesService(o.deps)
+  let checking = false;
+  const tick = () => {
+    // A download or a slow check outlasts the interval; the next tick asks again.
+    if (checking) return;
+    checking = true;
+    void ensureMessagesService({ log: o.log, ...o.deps })
       .then((r) => {
         const note = r.ok ? (r.started ? `started (pid ${r.pid ?? "?"})` : "") : r.off ? "" : `not running: ${r.reason}`;
         if (note && note !== last) o.log(`[IMSG] messages service ${note}`);
         last = r.ok ? "" : note;
       })
-      .catch((err) => o.logError("[IMSG] messages service check failed", err as Error));
+      .catch((err) => o.logError("[IMSG] messages service check failed", err as Error))
+      .finally(() => void (checking = false));
+  };
   const first = setTimeout(tick, o.firstTickMs ?? 20_000);
   const every = setInterval(tick, o.everyMs ?? 60_000);
   first.unref?.();

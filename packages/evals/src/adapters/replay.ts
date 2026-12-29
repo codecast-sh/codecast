@@ -392,7 +392,7 @@ export async function replayRep(p: PreparedFreeze, rep: number, reps: number, o:
           prompts.push(opts.prompt, ...(opts.then ?? []));
           named = opts.promptSha ?? named;
           const serveDir = opts.serveDir ?? loaded.dir;
-          const a = await runAgent({ ...opts, serveDir, sharePromptCache: meta.sharePromptCache }, join(dir, `agent${agents.length + 1}`), { dry: Boolean(o.dry), ...(o.fakes ? { fake: seedFor(serveDir, opts.seat, [opts.prompt, ...(opts.then ?? [])].join('\n')) } : {}) });
+          const a = await runAgent({ ...opts, serveDir, sharePromptCache: meta.sharePromptCache }, join(dir, `agent${agents.length + 1}`), { dry: Boolean(o.dry), ...(opts.fakeSeed ? { fake: opts.fakeSeed } : o.fakes ? { fake: seedFor(serveDir, opts.seat, [opts.prompt, ...(opts.then ?? [])].join('\n')) } : {}) });
           agents.push(a);
           assertAnswered(a, `agent${agents.length}`);
           return a;

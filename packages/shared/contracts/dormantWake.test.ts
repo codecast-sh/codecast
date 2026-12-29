@@ -40,8 +40,8 @@ describe("dormantWakeOf: a message its machine has not taken", () => {
     expect(dormantWakeOf(held, [], [], NOW)).toEqual({ kind: "undelivered", machine: null, since: held.pending_since });
     const a = sessionActivity({ row: held, triggers: [], machineName: "Studio Mac", now: NOW });
     expect(a).toMatchObject({ state: "sleeping", flavor: "waiting", wake: { kind: "undelivered", machine: "Studio Mac" } });
-    expect(sessionActivityWords(a, NOW)).toBe("Studio Mac isn't delivering · 5h");
-    expect(sessionActivityWords(sessionActivity({ row: { ...held, pending_since: null }, triggers: [], now: NOW }), NOW)).toBe("its machine isn't delivering");
+    expect(sessionActivityWords(a, NOW)).toBe("Studio Mac isn't responding · 5h");
+    expect(sessionActivityWords(sessionActivity({ row: { ...held, pending_since: null }, triggers: [], now: NOW }), NOW)).toBe("its machine isn't responding");
     expect(dormantWakeOf({ ...held, has_pending: false }, [], [], NOW).kind).toBe("claim");
   });
 
@@ -73,5 +73,75 @@ describe("dormantWakeOf: a message its machine has not taken", () => {
     const onWorker = { ...held, parked_wake_kind: "worker", updated_at: NOW };
     expect(dormantWakeOf(onWorker, [], [], NOW)).toEqual({ kind: "worker" });
     expect(sessionActivity({ row: onWorker, triggers: [], machineName: "Studio Mac", now: NOW })).toMatchObject({ since: null, wake: { kind: "worker" } });
+  });
+});
+
+// A `--spawn` trigger runs in fresh child sessions and keeps clean recurring
+// runs silent (triggerLifecycle runOwnerWakeOf), waking its creator only on
+// failure, unreported exit or `--needs-attention`. Its next run_at is never
+// this session's scheduled wake.
+describe("dormantWakeOf: --spawn triggers created by a session", () => {
+  const spawnTrigger = {
+    task: {
+      status: "scheduled",
+      schedule_type: "recurring",
+      run_at: NOW + 22 * 60_000,
+      created_by_conversation_id: "conv_parent",
+    },
+  };
+  const inlineTrigger = {
+    task: {
+      status: "scheduled",
+      schedule_type: "recurring",
+      run_at: NOW + 60 * 60_000,
+      originating_conversation_id: "conv_parent",
+      created_by_conversation_id: "conv_parent",
+    },
+  };
+
+  test("a spawn-only trigger resolves to wake kind spawn, never a scheduled trigger countdown", () => {
+    const row = { agent_status: "dormant", armed_trigger_kind: "none", parked_wake_kind: "spawn", updated_at: NOW - 5 * 86_400_000 };
+    expect(dormantWakeOf(row, [spawnTrigger], [], NOW)).toEqual({ kind: "spawn" });
+    const a = sessionActivity({ row, triggers: [spawnTrigger], now: NOW });
+    expect(a).toMatchObject({ state: "sleeping", flavor: "waiting", wake: { kind: "spawn" } });
+    expect(sessionActivityWords(a, NOW)).toBe("waiting on a trigger it armed");
+  });
+
+  test("an inline trigger on the same session still wins over a spawn-only trigger", () => {
+    const row = { agent_status: "dormant", armed_trigger_kind: "standing", parked_wake_kind: "spawn", updated_at: NOW };
+    const w = dormantWakeOf(row, [spawnTrigger, inlineTrigger], [], NOW);
+    expect(w).toEqual({ kind: "trigger", row: inlineTrigger, others: 0 });
+  });
+
+  test("a spawn-only PR event trigger does not make the creator read as waiting on that PR", () => {
+    const spawnPr = {
+      task: {
+        status: "scheduled",
+        schedule_type: "event",
+        created_by_conversation_id: "conv_parent",
+        event_filter: { event_type: "pr_merged", pr_number: 42, repository: "acme/app" },
+      },
+    };
+    const row = { agent_status: "dormant", armed_trigger_kind: "none", parked_wake_kind: "spawn", updated_at: NOW };
+    const a = sessionActivity({ row, triggers: [spawnPr], now: NOW });
+    expect(a).toMatchObject({ state: "sleeping", flavor: "waiting", on: null, wake: { kind: "spawn" } });
+  });
+
+  test("a dormant run of a recurring --spawn trigger stays stalled, never borrowing a spawn wake", () => {
+    const runRow = {
+      agent_status: "dormant",
+      agent_task_id: "t_spawn",
+      armed_trigger_kind: "none",
+      parked_wake_kind: "none",
+      updated_at: NOW - 5 * 60_000,
+    };
+    const withCreator = { task: { _id: "t_spawn", ...spawnTrigger.task } };
+    const withoutCreator = { task: { _id: "t_spawn", status: "scheduled", schedule_type: "recurring", run_at: NOW + 22 * 60_000 } };
+    for (const trig of [withCreator, withoutCreator]) {
+      expect(dormantWakeOf(runRow, [trig], [], NOW).kind).toBe("claim");
+      const a = sessionActivity({ row: runRow, triggers: [trig], now: NOW });
+      expect(a).toMatchObject({ state: "sleeping", flavor: "stalled" });
+      expect(sessionActivityWords(a, NOW)).toBe("nothing scheduled · back to you in 115m");
+    }
   });
 });

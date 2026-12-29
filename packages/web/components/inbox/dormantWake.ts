@@ -49,7 +49,7 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
     case "priority":
       return { what: "its priority, asleep", when: "when the priority wakes", warn: null };
     case "spawn":
-      return { what: "a trigger it armed", when: "when a run reports", warn: null };
+      return { what: "a trigger it armed", when: "when a run wakes it", warn: null };
     case "arriving":
       return { what: "a message on its way", when: "when it arrives", warn: null };
     case "undelivered":

@@ -60,10 +60,10 @@ const { ThemeContext } = await import("../ThemeProvider");
 const { default: TeamActivityPage } = await import("../../app/team/activity/page");
 const { ActivityPage } = await import("./ActivityPage");
 
-const TEAM = "k97b3xkt3wvhmc3p03dgwxtfr583m6bg";
-const ME = "kd75bs3q5x39xnc7bsjv6wz8wd7z9zy7";
-const SAM = "kd75bs3q5x39xnc7bsjv6wz8wd7zsam1";
-const ANA = "kd75bs3q5x39xnc7bsjv6wz8wd7zana1";
+const TEAM = "k970000000000000000000000000001m";
+const ME = "kd70000000000000000000000000001m";
+const SAM = "kd7000000000000000000000000sam01";
+const ANA = "kd7000000000000000000000000ana01";
 const NOW = Date.now();
 const startOfToday = new Date(NOW); startOfToday.setHours(0, 0, 0, 0);
 const today = (minutesAgo: number) => Math.max(startOfToday.getTime() + 60_000, NOW - minutesAgo * 60_000);

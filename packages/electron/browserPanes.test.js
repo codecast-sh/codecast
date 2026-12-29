@@ -92,7 +92,7 @@ class FakeWindow extends EventEmitter {
   getContentBounds() { return { x: 0, y: 0, ...this.content }; }
 }
 
-function rig({ trusted = true } = {}) {
+function rig({ trusted = true, prepareSession } = {}) {
   const host = new FakeWebContents();
   const win = new FakeWindow(host);
   const views = [];
@@ -112,6 +112,7 @@ function rig({ trusted = true } = {}) {
     ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
     BrowserWindow: { fromWebContents: (wc) => (wc === host ? win : null) },
     isTrusted: () => trusted,
+    prepareSession,
   });
   panes.install();
   const send = (cmd, payload) => handlers.get("app:browser-pane")({ sender: host }, cmd, payload);
@@ -597,4 +598,13 @@ test("registry: a manager built without a path never writes anywhere", () => {
   r.open();
   assert.equal(r.panes.registryPath, null);
   assert.equal(r.panes.writeRegistry(), false);
+});
+
+test("the shell prepares the panes' session once, before the first pane is made", () => {
+  const prepared = [];
+  const r = rig({ prepareSession: (ses) => prepared.push([ses.name, r.views.length]) });
+  assert.equal(prepared.length, 0);
+  r.open("p1");
+  r.open("p2");
+  assert.deepEqual(prepared, [[PANE_PARTITION, 0]]);
 });

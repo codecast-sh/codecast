@@ -32,19 +32,18 @@
 // Registered from index.ts via registerDecideCommand(program, deps), with the publish command's deps
 // contract, so it reuses cliFetch auth and the artifact publish payload builder rather than its own plumbing.
 import { RUN_OPTIONS, commandLine, parseRunCommand } from "@codecast/shared/contracts/commandRun";
-import { invalidImpact } from "@codecast/shared/contracts/decisionImpact"; import { UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
-import { invalidCategory } from "@codecast/shared/contracts/decisionCategory";
+import { invalidImpact } from "@codecast/shared/contracts/decisionImpact"; import { cardNeedsReaders, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
+import { invalidCategory } from "@codecast/shared/contracts/decisionCategory"; import { decisionAnswerLabel } from "@codecast/shared/contracts"; import { unconfirmedWords, type DecisionFormField } from "@codecast/shared/contracts/decisionForm";
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { Option, type Command } from "commander";
 import { apiPost, parseApiAnswer, type PublishDeps } from "./castApi.js";
-import { buildPublishPayload } from "./publish.js";
 import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
 import { READER_VERDICTS, repoAddendum, startReaders } from "./decideCheck.js";
-import { withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
+import { formFieldLines, withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
 // What a decision put to a person is, on any line: the brief a presenting station reads first.
 import presenterBrief from "./workflow/presenter.md" with { type: "text" };
 import { cliFetch, cliFetchRead } from "./cliHttp.js";
@@ -79,12 +78,7 @@ export interface DecideOption {
 export type DecideKind = "single" | "multi" | "rank" | "form";
 export const DECIDE_KINDS: DecideKind[] = ["single", "multi", "rank", "form"];
 
-export interface DecideFormField {
-  key: string;
-  label: string;
-  type: "text" | "number" | "select" | "bool";
-  options?: string[];
-}
+export type DecideFormField = DecisionFormField;
 
 // `--spec decision.json`: the whole ask in one file. Every key is optional
 // except options (or form fields for kind form); flags on the command line
@@ -185,54 +179,9 @@ export function parseAnswerSpec(
 
 export { parseOptionBodyArg, parseOptionFileArg, parseOptionPageArg } from "./decideOptions";
 import { applyOptionRoutes, parseOptionBodyArg, parseOptionPageArg } from "./decideOptions";
+export { attachOptionPages, attachedPages, pageAccessLine, pageRefToSlug } from "./decidePages.js";
+import { attachOptionPages, attachedPages, pageAccessLine, publishReport } from "./decidePages.js";
 
-// An option page reference that is already published: a codecast page url
-// (…/a/<slug>) or a bare slug. Anything else is a file to publish. A path
-// that exists on disk is always a file, so a file named like a slug still
-// publishes.
-export function pageRefToSlug(ref: string): string | null {
-  if (fs.existsSync(path.resolve(ref))) return null;
-  const fromUrl = ref.match(/^https?:\/\/[^/]+\/a\/([A-Za-z0-9_-]+)(?:[?#].*)?$/);
-  if (fromUrl) return fromUrl[1];
-  if (/^[A-Za-z0-9_-]{6,}$/.test(ref) && !/\.(html?|md|markdown|txt)$/i.test(ref)) return ref;
-  return null;
-}
-
-// Option pages (the-line.md L6): `--option-page n=file` flags and `page` on
-// spec options. A file publishes through the same path --report uses (one
-// publish per option, session_ref set); an existing slug or url is kept as
-// its slug. Returns the urls to print, by option index; the options are
-// patched in place with page_slug and stripped of `page` so the wire shape
-// matches the server validator.
-export async function attachOptionPages(
-  optionList: DecideOption[],
-  pageArgs: string[],
-  publish: (file: string) => Promise<{ slug?: string; url?: string }>,
-): Promise<Record<number, string | undefined>> {
-  const refs = new Map<number, string>();
-  optionList.forEach((o, i) => {
-    if (o.page) refs.set(i, o.page);
-  });
-  for (const raw of pageArgs) {
-    const { index, file } = parseOptionPageArg(raw);
-    if (index < 0 || index >= optionList.length) throw new Error(`--option-page ${raw}: no option ${index + 1}.`);
-    refs.set(index, file);
-  }
-  const urls: Record<number, string | undefined> = {};
-  for (const [index, ref] of refs) {
-    const slug = pageRefToSlug(ref);
-    let pageSlug: string | undefined = slug ?? undefined;
-    if (!slug) {
-      if (!fs.existsSync(path.resolve(ref))) throw new Error(`--option-page: no such file or page: ${ref}`);
-      const published = await publish(ref);
-      pageSlug = published.slug;
-      urls[index] = published.url;
-    }
-    const { page: _page, ...rest } = optionList[index];
-    optionList[index] = { ...rest, page_slug: pageSlug };
-  }
-  return urls;
-}
 
 // A markdown body from a file path, or the text itself when it arrived via
 // '-' (stdin is expanded before the action runs).
@@ -269,7 +218,7 @@ export interface DecisionRow {
   holder?: { kind: "user" | "role"; id: string };
   hops?: { role_id: string; recommendation?: number; note?: string; at: number; passed_at?: number }[];
   answered_by?: { kind: "user" | "role" | "policy"; id: string };
-  answer_json?: any;
+  answer_json?: any; answer_unconfirmed?: string[]; // form fields an older app may have sent untouched
   blocking: boolean;
   default_option?: number;
   impact?: number;
@@ -368,9 +317,8 @@ export function describeResolution(row: DecisionRow): string {
     const answer =
       row.answer_label ??
       (row.answer_index !== undefined ? row.options[row.answer_index]?.label : undefined) ??
-      row.answer_text ??
-      "an answer";
-    return `answered: ${answer}`;
+      decisionAnswerLabel(row, row) ?? "an answer";
+    return [`answered: ${answer}`, unconfirmedWords(row)].filter(Boolean).join(". ");
   }
   if (row.status === "dismissed") return "dismissed by your human without an answer";
   return "withdrawn";
@@ -405,6 +353,7 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
         lines.push(`    ${mark} ${i + 1}. ${o.label}${o.description ? `: ${o.description}` : ""}${recs ? `  (${recs} recommend${recs === 1 ? "s" : ""})` : ""}`);
         if (o.page_url ?? o.page_slug) lines.push(`         page: ${o.page_url ?? o.page_slug}`);
       });
+      for (const field of formFieldLines(r)) lines.push(`      ${field}`);
       return lines.join("\n");
     })
     .join("\n");
@@ -418,7 +367,7 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
   );
 }
 
-function fail(message: string): never {
+export function fail(message: string): never {
   console.error(fmt.error(message));
   process.exit(1);
 }
@@ -616,30 +565,6 @@ export async function askPersonToRun(deps: PublishDeps, ask: { question: string;
   return decisionHandle(result);
 }
 
-// A report is a file to publish, or a page already published (its codecast
-// url or slug), attached as it is, the way --option-page attaches one.
-async function publishReport(deps: PublishDeps, file: string, sessionId: string): Promise<{ slug?: string; url?: string }> {
-  const existing = pageRefToSlug(file);
-  if (existing) return { slug: existing, url: /^https?:\/\//.test(file) ? file : undefined };
-  const absPath = path.resolve(file);
-  if (!fs.existsSync(absPath)) fail(`No such report file: ${file}`);
-  const payload = buildPublishPayload(absPath);
-  const result = await apiPost(
-    deps,
-    "/cli/artifacts/publish",
-    {
-      title: payload.title,
-      source_path: payload.source_path,
-      ...(payload.kind ? { kind: payload.kind } : {}),
-      ...(payload.content !== undefined ? { content: payload.content } : {}),
-      ...(payload.files ? { files: payload.files } : {}),
-      session_ref: sessionId,
-    },
-    { exitOnError: false }
-  ).catch((err) => fail(`Report publish failed: ${err instanceof Error ? err.message : err}`));
-  return { slug: result?.slug, url: result?.url };
-}
-
 /** What posting or editing a read card started, and what the writer does next. */
 function readersLine(readers: Array<{ angle: string; session: string }> | { error: string } | null, handle: string, version: number | undefined): string {
   if (!readers || "error" in readers) {
@@ -723,7 +648,7 @@ function runDecisionKit(args: string[], serve = false): void {
 export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   ls: { usage: "cast decide ls [--mine | --stack <ds-N> | --answered-since <time>] [--json]", summary: "This session's decisions with their answers; --mine every pending one you hold; --answered-since a team's answered cards", flags: ["--mine", "--stack", "--answered-since", "--team", "--limit", "--calibration", "--session", "--json"] },
   show: { usage: "cast decide show <sd-N> [--json]", summary: "One decision with its document, ladder and answer", flags: ["--json"] },
-  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--option-route", "--report", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
+  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--option-route", "--report", "--public", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
   cancel: { usage: "cast decide cancel [sd-N] [--note -]", summary: "Withdraw this session's open decision when it no longer applies (default: the open one); another session's, with --note saying why, and that session is told", flags: ["--note", "--session", "--json"] },
   answer: { usage: 'cast decide answer <sd-N> <n | "1,3" | "2>1>3"> [--note -] [--form k=v]', summary: "Answer a decision: as a person at a plain shell, as the holder role under a grant, or for your human at their explicit word", flags: ["--note", "--form", "--for-human", "--json"] },
   recommend: { usage: "cast decide recommend <sd-N> <n> [--note -]", summary: "As a role on the decision's ladder, recommend an option to the people who decide", flags: ["--note", "--session", "--json"] },
@@ -755,7 +680,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     )
     .option("--question <text>", stdinText("edit: replace the question"))
     .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read on a phone that folds it after about 150px. Short labelled parts: what happened (who or what found it, when, and why it is a problem), before and after (the words or screen a person got, quoted, and the same moment after the change), how many it reaches out of how many, the main downside, and who recommends what. Every sentence carries a fact; anything more goes on the page. No ids, file paths or names this work coined"))
-    .option("--report <file|slug|url>", "The decision's page, built with cast decide kit (cast decide brief says what it holds), published as its body; a slug or codecast url attaches an existing page. Every card that waits on a person needs one: two fresh readers read the card and page before anyone is asked")
+    .option("--report <file|slug|url>", "The decision's page, built with cast decide kit (cast decide brief says what it holds), published as its body; a slug or codecast url attaches an existing page with the access it has. Every card that waits on a person needs one: two fresh readers read the card and page before anyone is asked")
+    .option("--public", "Open the card's page, and its option pages, to anyone who has the link, signed in or not. Without it a new page opens only for you, the signed-in members of the card's team (a personal card has none) and anyone it asks. For someone outside them who must see it, and nothing private on it")
     .option("--proposal <xp-N>", "The expectations proposal this decision settles: an answer opening with Apply lands it, one opening with Keep closes it, any other course leaves it open for you")
     .option("--run <command>", "Ask permission for any cast command only your person may run (a grant, a spend, a publish, a pairing, a setting on their laptop): the question says in plain words what will happen, the card asks Yes or Not now with the command only as a small terminal line at its foot, and Yes runs it as theirs; its output comes back as the answer. Never ask them to type a cast command instead")
     .option("--on <machine>", "With --run: where it runs. laptop is their own computer (from a cloud host, the laptop that manages it); or a machine's label or id. Default: this session's machine")
@@ -990,6 +916,16 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
 
       // Every remaining verb acts on this session's own decisions.
       if (!sessionId) fail("No session detected. Run inside a codecast session or pass --session <id>.");
+      const published: Array<{ slug?: string; url?: string; card_only?: boolean }> = [];
+      const publishPage = async (file: string) => {
+        const page = await publishReport(deps, file, sessionId, !!options.public);
+        published.push(page);
+        return page;
+      };
+      const pageAccess = (result: { open_pages?: string[] }, given: Array<string | undefined>) => {
+        const { open, shut } = attachedPages(result, given, published);
+        return pageAccessLine(published, !!options.public, open, shut);
+      };
 
       // ── edit / cancel: resolve the target first ──
       if (sub) {
@@ -1027,7 +963,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (typeof options.reply === "string" && options.reply.trim()) changes.check_reply = options.reply.trim();
         let pageUrls: Record<number, string | undefined> = {};
         if (optionList) {
-          pageUrls = await attachOptionPages(optionList, options.optionPage as string[], (file) => publishReport(deps, file, sessionId)).catch((err) => fail(err instanceof Error ? err.message : String(err)));
+          pageUrls = await attachOptionPages(optionList, options.optionPage as string[], publishPage).catch((err) => fail(err instanceof Error ? err.message : String(err)));
           changes.options = optionList;
         } else if ((options.optionPage as string[]).length > 0) {
           fail("--option-page needs the option list: pass every -o (or --spec) with it, pages attach by option number.");
@@ -1046,7 +982,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         }
         Object.assign(changes, resolveImpact(options.impact, spec));
         if (options.report) {
-          const report = await publishReport(deps, options.report, sessionId);
+          const report = await publishPage(options.report);
           changes.report_slug = report.slug;
           changes.report_url = report.url;
         }
@@ -1065,14 +1001,16 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (Object.keys(payload).length === 0) {
           fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --option-page, --advisory --default <n>, or --blocking.");
         }
-        const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, ...payload });
-        // A read card that changed is a new version: fresh readers read it before anyone is asked.
+        const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, check: true, ...payload });
+        const access = pageAccess(result, [payload.report_slug, ...(optionList ?? []).map((o) => o.page_slug)]);
+        // A read card that changed is a new version, and one given its page now gets its first read: this CLI starts the readers.
         const readers = result.reread ? await startReaders((body, route) => decideApi(deps, body, route), target, sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
         if (options.json) {
           console.log(JSON.stringify({ ...result, ...(reportUrl ? { report_url: reportUrl } : {}), ...(readers ? { readers } : {}) }, null, 2));
           return;
         }
         console.log(`${fmt.success("Decision updated:")} ${target}`);
+        if (access) console.log(fmt.muted(access));
         console.log(fmt.muted(`  changed: ${Object.keys(payload).filter((k) => k !== "clear_default").join(", ")}`));
         if (result.task) console.log(fmt.muted(`  task: ${result.task.short_id} held at ${result.task.station}`));
       if (result.proposal) console.log(fmt.muted(`  proposal: ${result.proposal}${result.replaced ? ` (its earlier decision ${result.replaced} is withdrawn)` : ""}`));
@@ -1115,12 +1053,12 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       let reportSlug: string | undefined;
       let reportUrl: string | undefined;
       if (options.report) {
-        const report = await publishReport(deps, options.report, sessionId);
+        const report = await publishPage(options.report);
         reportSlug = report.slug;
         reportUrl = report.url;
       }
       // Option pages (the-line.md L6): one publish per option, same path.
-      const pageUrls = await attachOptionPages(optionList, options.optionPage as string[], (file) => publishReport(deps, file, sessionId)).catch((err) => fail(err instanceof Error ? err.message : String(err)));
+      const pageUrls = await attachOptionPages(optionList, options.optionPage as string[], publishPage).catch((err) => fail(err instanceof Error ? err.message : String(err)));
 
       const result = await decideApi(deps, {
         session_id: sessionId,
@@ -1143,7 +1081,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         ...(options.to?.length ? { to: options.to } : {}),
         ...(options.proposal ? { proposal: options.proposal } : {}),
         // A card with a page is read by two fresh readers before anyone is asked; this CLI starts them below.
-        ...(reportSlug && runLine === undefined && kind !== "form" ? { check: true } : {}),
+        ...(cardNeedsReaders({ report_slug: reportSlug, run: runLine !== undefined }) ? { check: true } : {}),
       });
       const readers = result.checking ? await startReaders((body, route) => decideApi(deps, body, route), decisionHandle(result), sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
 
@@ -1167,6 +1105,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         console.log(fmt.muted(`  ladder: ${ladder.length} role${ladder.length === 1 ? "" : "s"} (${ladder.filter((h) => h.woken).length} woken${ladder.some((h) => h.skipped) ? `, ${ladder.filter((h) => h.skipped).length} skipped` : ""}); people: ${result.people ?? 1}`));
       }
       printPreview(question, optionList, defaultOption, contextMd, reportUrl, reportSlug, pageUrls, runLine !== undefined);
+      const access = pageAccess(result, [reportSlug, ...optionList.map((o) => o.page_slug)]);
+      if (access) console.log(fmt.muted(access));
 
       if (runLine !== undefined) {
         const parsed = parseRunCommand(runLine);

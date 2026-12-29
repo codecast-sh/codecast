@@ -42,36 +42,36 @@ block by "everything to end of file" destroys this paragraph.
 
 ## Thread state
 
-Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card, so they learn the situation without reading back.
+Pin a short state on this session saying where the work stands. The human reads it on the inbox card and above the composer.
 
-**End every turn by declaring who acts next** with `--status`. It decides where the session files in the human's inbox:
+**End every turn by declaring who acts next** with `--status`. It files the session in their inbox: ask what is left of the work they asked for, and whose move it is.
 
-- `blocked`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
-- `done`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
-- `dormant`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
+- `blocked`: something is left that only a person can move (a choice, an answer, access, a step by hand). Files under **Needs You**, even while other work goes on.
+- `done`: nothing they asked for is left. Offers and problems you noticed leave it done.
+- `dormant`: something is left and will wake you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
 - `working` (the default): still moving.
 
-`done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.
+`done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down: declare again each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.
 
-The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then up to three lines, one line each, only when they carry something:
+The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then, only when they carry something:
 
-- `You:` what the human must do or decide: the card, link or choice, never a command to type
+- `You:` one line for each thing you need from them, the most pressing first, written to be acted on from the inbox card alone: the question or step itself, the choices and your pick, what waits on it and by when. Never a command to type
 - `Done:` what is finished, short items joined by ` · `; proof counts ("tests green")
 - `Next:` what happens next and when, in local time: the running job, your next step, or what wakes you
 
-Leave IDs, hashes, branches, paths and UTC stamps in the transcript unless the human needs one, and never repeat the first line or write a line that says "nothing".
+Leave IDs, hashes, branches, paths and UTC stamps in the transcript unless the human needs one. Never repeat the first line or write a line that says "nothing".
 
 ```bash
 cast state --status done "Shipped: all four fixes verified in the browser"
-cast state --status dormant - <<'EOF'   # multi-line, exact newlines preserved
+cast state --status dormant - <<'EOF'
 Waiting on CI for the sync fix
 Done: fix pushed · unit tests green
 Next: 3 PM re-check, then merge if green
 EOF
 cast state --status blocked - <<'EOF'
-Release is waiting on a signing key
-You: add it to the repo secrets: `gh secret set SIGN_KEY < key.p12`
-Next: re-run the release, then verify the download
+Checkout is ready except for one price
+You: who pays the new price, new customers only (my pick) or everyone? The 5 PM release waits on it
+Next: release, then check a real order
 EOF
 ```
 

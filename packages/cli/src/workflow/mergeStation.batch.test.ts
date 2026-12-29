@@ -81,6 +81,24 @@ describe("cast ship land waiting in line", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a Land that waits in line sends none of a person's tags, though push.followTags is on", async () => {
+    const s = setup();
+    try {
+      s.git(s.work, "config", "push.followTags", "true");
+      const head = s.branch("feature.txt", "new\n");
+      s.git(s.work, "tag", "-a", "mine", "-m", "mine", `${head}^`);
+      let takes = 0, waitingAt = "";
+      s.answers["/cli/repo-lease"] = (body) => {
+        if (body.op !== "take") return body.op === "release" ? { released: true } : held();
+        waitingAt ||= onOrigin(s, `refs/heads/land/${RUN}`);
+        return ++takes < 4 ? inLine : held();
+      };
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(waitingAt).toBe(head);
+      expect(s.git(s.work, "ls-remote", "--tags", "origin")).toBe("");
+    } finally { s.done(); }
+  }, T);
+
   test("a holder ahead landed it: the wait ends with exit 0 naming the holder's commit, no before-merge step and no push of its own", async () => {
     const s = setup();
     try {

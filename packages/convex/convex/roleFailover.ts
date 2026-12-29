@@ -1,8 +1,8 @@
 // A role's standing session fails over on its own when its host stops serving
 // it while work waits (ct-93807). The sweep reads every active role's standing
 // session, judges its host (quiet past ROLE_FAILOVER_QUIET_MS, a cast version
-// below the floor, a frozen daemon, a pane that refused input after its
-// automatic restart), and when wakes or messages are queued for it, moves it
+// below the floor, a pane that refused input after its automatic restart),
+// and when wakes or messages are queued for it, moves it
 // to the healthiest always-on machine its owner can run it on, through the
 // one move every path uses (orgRoles.performMoveRole). Queued messages follow
 // the session's owner_device_id, so they deliver on the new host.
@@ -11,6 +11,11 @@
 // line, and the role carries `failover`, which the role page draws with Move
 // back. With no host to move to, the owner gets the line once and nothing
 // moves.
+//
+// A machine that is up and only slow ("freezing") keeps its sessions: it still
+// delivers, only later, and its own freeze notice (daemonLogs.ts) tells the
+// owner. It is still never picked as a destination.
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation } from "./functions";
@@ -23,7 +28,8 @@ import { ROLE_FAILOVER_QUIET_MS, moveBackRefusal, roleFailoverLine, roleHostQuie
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { LOOP_FREEZE_ALERT_MS } from "./daemonLogs";
 import { getSystemConfig } from "./systemConfig";
-import { listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
+import { claudeProfileMoveRefusal, listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
+import { templateMoveRefusals } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
 import { findPullableConversation } from "./devices";
 import { allRolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
@@ -33,7 +39,9 @@ import { emitNotification } from "./notificationRouter";
 export { ROLE_FAILOVER_QUIET_MS };
 
 /** After a move, the same role does not move again for this long: a new host
- *  that is slow to come up must not bounce the session around the fleet. */
+ *  that is slow to come up must not bounce the session around the fleet. It
+ *  counts from `failover_moved_at`, which outlives the line, so it also holds
+ *  after a person moved the session back. */
 export const ROLE_FAILOVER_COOLDOWN_MS = 60 * 60 * 1000;
 
 /** The most roles one sweep reads. */
@@ -51,8 +59,10 @@ const probesOf = (rows: Probe[], now: number) => rows.map((d) => ({ ...d, online
  * What is wrong with the host a standing session sits on, or null when it
  * serves. Quiet past the threshold is "offline", unless it is a cloud host
  * that queued work boots and whose last wake did not fail. A host that is
- * up but cannot serve: below the version floor, frozen past the alert bar,
- * or a pane refusal since the last failover (conversations.pane_refused_at).
+ * up but cannot serve: below the version floor, or a pane refusal since the
+ * last failover (conversations.pane_refused_at). "freezing", past the alert
+ * bar, comes last: that host still serves, so nothing moves for it
+ * (judgeRole), and it must not hide a reason that does move the session.
  */
 export function hostTrouble(
   device: Probe | null,
@@ -68,8 +78,8 @@ export function hostTrouble(
     return "offline";
   }
   if (device.cli_version && isBelowMinimum(device.cli_version, opts.minCliVersion)) return "below_floor";
-  if ((device.loop_freeze_1h_ms ?? 0) >= LOOP_FREEZE_ALERT_MS) return "freezing";
   if (conv.pane_refused_at && conv.pane_refused_at > opts.lastFailoverAt) return "pane_refused";
+  if ((device.loop_freeze_1h_ms ?? 0) >= LOOP_FREEZE_ALERT_MS) return "freezing";
   return null;
 }
 
@@ -114,21 +124,26 @@ async function queuedCount(ctx: any, conversationId: Id<"conversations">): Promi
   return n;
 }
 
-/** The machines `ownerId` may move this session to, each with what the move
- *  would check: their own, and a team machine only for a session they own
- *  (performReparentSessionToDevice refuses the rest). */
+/** The machines `ownerId` may move this session to, by the rules
+ *  performReparentSessionToDevice refuses on: their own, a team machine only
+ *  for a session they own, and of those only one that can run it (a template
+ *  role stays on its checkout's machine, a provider profile needs a machine
+ *  that has it). A machine the move would refuse must never be picked: the
+ *  refusal rolls back the owner's line with it, so a role pinned to a closed
+ *  laptop held its queued work and told nobody (2026-12-24). */
 async function candidateHosts(ctx: any, ownerId: Id<"users">, conv: any): Promise<any[]> {
   const own = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).collect();
   const ownsIt = (await checkConversationAccess(ctx, ownerId, conv)) === "owner";
   const team = ownsIt ? (await listTeamMachines(ctx, ownerId)).map((m) => m.device) : [];
-  return [...own, ...team];
+  const pinnedOff = await templateMoveRefusals(ctx, conv);
+  return [...own, ...team].filter((d) => !pinnedOff(d.device_id) && !claudeProfileMoveRefusal(conv, d));
 }
 
 const hostOf = (d: any) => ({ device_id: d.device_id as string, label: (d.label as string) || d.device_id, user_id: d.user_id as Id<"users"> });
 
 async function tellOwner(ctx: any, role: any, anchor: any, ownerId: Id<"users">, f: RoleFailover): Promise<void> {
   const runner = f.to && f.to.user_id !== String(ownerId) ? await ctx.db.get(f.to.user_id as Id<"users">) : null;
-  const line = roleFailoverLine(role.handle, f, String(ownerId), () => runner?.name || runner?.email || "a teammate");
+  const line = roleFailoverLine(role.handle, f, String(ownerId), () => (runner ? personNameFor(runner, null) : "a teammate"));
   await emitNotification(ctx, {
     event_type: "role_moved",
     entity_type: "org_role",
@@ -154,6 +169,7 @@ async function judgeRole(ctx: any, role: any, now: number, minCliVersion: string
   if (role.status !== "active") return { clearLine: false, trouble: null };
   let last: RoleFailover | undefined = role.failover;
   let clearLine = false;
+  const movedAt = Math.max(role.failover_moved_at ?? 0, last?.to ? last.at : 0);
   const conv = await standingConversationOf(ctx, role);
   // A move's line says where the standing session sits. Once the session sits
   // anywhere else (moved by hand, back from a cloud host, by any path) the
@@ -162,14 +178,14 @@ async function judgeRole(ctx: any, role: any, now: number, minCliVersion: string
     clearLine = true;
     last = undefined;
   }
-  if (last?.to && now - last.at < ROLE_FAILOVER_COOLDOWN_MS) return { clearLine, trouble: null };
+  if (now - movedAt < ROLE_FAILOVER_COOLDOWN_MS) return { clearLine, trouble: null };
   if (!conv?.owner_device_id || conv.register_only || conv.status !== "active") return { clearLine, trouble: null };
   const roster: Probe[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conv.user_id)).collect();
   const device = roster.find((d) => d.device_id === conv.owner_device_id) ?? null;
-  const reason = hostTrouble(device, conv, { now, roster, minCliVersion, lastFailoverAt: last?.at ?? 0 });
-  if (!reason) {
+  const reason = hostTrouble(device, conv, { now, roster, minCliVersion, lastFailoverAt: movedAt });
+  if (!reason || reason === "freezing") {
     // A stuck line is about the host as it was; once the session's host
-    // serves again the role is no longer stuck. A move (with `to`) stays, for
+    // serves again, slowly or not, the role is no longer stuck. A move (with `to`) stays, for
     // its move-back.
     return { clearLine: clearLine || (!!last && !last.to), trouble: null };
   }
@@ -197,7 +213,7 @@ async function performRoleFailover(ctx: any, role: any, now: number, minCliVersi
   const moved = host ? await performMoveRole(ctx, ownerId, { role_id: String(role._id), device_id: host.device_id }) : null;
   const to = host ? hostOf(host) : undefined;
   const stored = { at: now, reason, owner_user_id: ownerId, from, ...(to ? { to } : {}), ...(moved?.cross_user ? { cross_user: true } : {}) };
-  await ctx.db.patch(role._id, { failover: stored });
+  await ctx.db.patch(role._id, { failover: stored, ...(to ? { failover_moved_at: now } : {}) });
   await tellOwner(ctx, role, anchor, ownerId, asFailover(stored));
   return { role_id: role._id, handle: role.handle, reason, moved: !stuck, ...(to ? { to: to.label } : {}) };
 }
@@ -296,7 +312,7 @@ export async function performMoveRoleBack(ctx: any, userId: Id<"users">, args: {
   const state = roleMoveBackState(asFailover(f), machines, Date.now());
   if (state !== "ok") {
     const runner = await ctx.db.get(f.from.user_id);
-    throw new Error(moveBackRefusal(asFailover(f), state, () => runner?.name || runner?.email || "its owner"));
+    throw new Error(moveBackRefusal(asFailover(f), state, () => (runner ? personNameFor(runner, null) : "its owner")));
   }
   return moveStandingSession(ctx, userId, role, f.from.device_id);
 }

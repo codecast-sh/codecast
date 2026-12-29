@@ -385,7 +385,7 @@ async function mergedByOf(ctx: any, pr: Doc<"pull_requests">): Promise<string | 
 }
 
 /** The run a merged pull request's merge is recorded on: the newest run on it, when it ended before its own merge. */
-async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number): Promise<Doc<"workflow_runs"> | null> {
+export async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number): Promise<Doc<"workflow_runs"> | null> {
   if (pr.state !== "merged" || !pr.merge_commit_sha) return null;
   const run: Doc<"workflow_runs"> | null = await ctx.db
     .query("workflow_runs")

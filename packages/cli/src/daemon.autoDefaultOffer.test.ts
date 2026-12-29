@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { classifyWorkState } from "@codecast/shared/contracts";
+import { addOwnMessages } from "./ownMessages.js";
 import { closeSyntheticPrompt, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES, selectHighlightedOption, selectRowHasLabel } from "./daemon.js";
 import * as interactivePrompt from "./interactivePrompt.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
@@ -52,7 +53,7 @@ async function check(screen: string, opts: { target: string; frozen?: boolean; a
     extractAssistantProseAbovePrompt: () => "", sessionJsonlHasAssistantProse: () => false, readAskUserQuestionInput: () => null,
     sendAgentStatus: (_s: unknown, _c: string, _id: string, status: string) => { statuses.push(status); order.push(status); },
     closeSyntheticPrompt: opts.realClose ? closeSyntheticPrompt : async (_id: string, _c: string, _s: unknown, resolution: string) => { closed.push(resolution); },
-    daemonStartedAt: 1000, tmuxSessionCreatedAtMs: async () => opts.paneCreatedAt ?? 2000,
+    addOwnMessages, daemonStartedAt: 1000, tmuxSessionCreatedAtMs: async () => opts.paneCreatedAt ?? 2000,
     withTmuxLock: async (target: string, fn: () => Promise<unknown>) => {
       const mine = (locks.get(target) ?? Promise.resolve()).then(fn);
       locks.set(target, mine.catch(() => {}));

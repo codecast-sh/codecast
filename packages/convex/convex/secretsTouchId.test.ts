@@ -56,7 +56,7 @@ test("a read of several Ask first secrets files one decision: one Approve and on
   expect(new Set(held.approvals.map((a: any) => a.decision)).size).toBe(1);
   const decisions = await t.run(async (ctx: any) => ctx.db.query("session_decisions").collect());
   expect(decisions.length).toBe(1);
-  expect(decisions[0].question).toBe("Wire up billing asks to use stripe-live and prod-db");
+  expect(decisions[0].question).toBe("Allow 2 protected keys? The session gave no reason.");
   expect(decisions[0].touch_id).toBe(true);
   // A repeat reuses it.
   expect((await read(t, ["stripe-live", "prod-db"])).approvals.every((a: any) => a.decision === held.needs_approval.decision)).toBe(true);
@@ -84,8 +84,8 @@ test("switching off Ask first on one secret of a batched decision keeps it open 
   expect(decision.status).toBe("pending");
   expect(decision.short_id).toBe(held.needs_approval.decision);
   // It names only what it still waits on, and no longer asks for the dropped secret's passkey.
-  expect(decision.question).toBe("Wire up billing asks to use prod-db");
-  expect(decision.context_md).toStartWith("Why: refund order 123\n\nand check the ledger\n\nprod-db (");
+  expect(decision.question).toBe("Allow a protected key? “refund order 123 and check the ledger” (the session's words)");
+  expect(decision.context_md).toContain("Asked for: prod-db (");
   expect(decision.context_md).not.toContain("stripe-live");
   expect(decision.touch_id).toBeUndefined();
   await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: decision._id, status: "answered", answer_index: 0 });

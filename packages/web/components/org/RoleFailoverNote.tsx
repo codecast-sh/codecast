@@ -7,7 +7,7 @@
 // runs and bills under goes through the consequential review first.
 import { useState } from "react";
 import { ArrowRight, Check, TriangleAlert, Undo2 } from "lucide-react";
-import { moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, type MoveBackState, type RoleFailover } from "@codecast/shared/contracts/roleFailover";
+import { ROLE_FAILOVER_NO_HOST, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, type MoveBackState, type RoleFailover } from "@codecast/shared/contracts/roleFailover";
 import { useRoleMoveBack } from "../../hooks/useRoleMoveBack";
 import { cn } from "../../lib/utils";
 import { OrgButton } from "./OrgButton";
@@ -53,7 +53,7 @@ export function RoleFailoverNote({ role, failover: f, viewerId, nameOf, onMoveBa
         {f.to && <><ArrowRight className="w-3 h-3 shrink-0" style={{ color: "var(--sol-text-dim)" }} /><span className="truncate font-medium" style={{ color: "var(--sol-text)" }} data-failover-to>{f.to.label}</span></>}
         <span className="shrink-0" style={{ color: "var(--sol-text-dim)" }}>·</span>
         <span className="truncate" style={{ color: "var(--sol-text-muted)" }}>{roleFailoverReasonWords(f.reason)}</span>
-        {stuck && <><span className="shrink-0" style={{ color: "var(--sol-text-dim)" }}>·</span><span className="truncate" style={{ color: "var(--sol-text-muted)" }}>no always-on machine</span></>}
+        {stuck && <><span className="shrink-0" style={{ color: "var(--sol-text-dim)" }}>·</span><span className="truncate" style={{ color: "var(--sol-text-muted)" }}>{ROLE_FAILOVER_NO_HOST}</span></>}
         {under && <><span className="shrink-0" style={{ color: "var(--sol-text-dim)" }}>·</span><span className="shrink-0 font-medium" style={{ color: "var(--sol-orange)" }} data-failover-bills>bills under {under}</span></>}
       </span>
       {f.to && onMoveBack && back === "not_yours" && <span className="shrink-0 truncate max-w-[40%]" style={{ color: "var(--sol-text-dim)" }} data-failover-back-who>{moveBackRefusal(f, back, nameOf)}</span>}

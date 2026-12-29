@@ -17,7 +17,7 @@ import { ConfirmButton } from "../integrations/parts";
 import { Avatar } from "../tasks/TaskCommentStream";
 import { DeviceDot } from "../DeviceBadge";
 import { LoginCodePaste } from "../LoginCodePaste";
-import { membershipPhase, myMembership, type TeamMachine, type TeamMachineMember } from "../../lib/teamMachines";
+import { commitsAs, membershipPhase, myMembership, type TeamMachine, type TeamMachineMember } from "../../lib/teamMachines";
 import { Button } from "../ui/button";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
@@ -116,14 +116,14 @@ function MyControl({ m, mine, me }: { m: TeamMachine; mine: TeamMachineMember | 
 
   if (phase.kind === "none") {
     const linuxUser = pickLinuxUser(
-      { github: me.github_username, email: me.email, name: me.name },
+      { github: me.github_username, email: me.email, name: me.name, hide_email: me.hide_email },
       [m.admin_linux_user, ...m.members.map((r) => r.linux_user)],
     );
     return (
       <ConsequentialSwitch
         on={false}
         ledger={teamMachineJoinLedger({
-          machine: m.name, team: m.team_name, admin: m.admin_name, linuxUser, members: m.members.length,
+          machine: m.name, team: m.team_name, admin: m.admin_name, linuxUser, commitsAs: commitsAs(me), members: m.members.length,
           load: m.load, adminOnline: m.admin_online,
         })}
         onTurnOn={() => join(m._id)}

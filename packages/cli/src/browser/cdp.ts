@@ -236,7 +236,7 @@ export interface CdpTarget {
  *  to the front on purpose (the focus route, `tab --show`); the host lets no
  *  other socket raise the human's Chrome. */
 /** `profile` names the bridge's Chrome profile (bridge/links.ts id) a session's new tabs open in. */
-export type CdpEndpoint = number | { port: number; token?: string; session?: string; raise?: boolean; profile?: string };
+export type CdpEndpoint = number | { host?: string; port: number; token?: string; session?: string; raise?: boolean; profile?: string };
 
 /** Longer than the host's own tab listing budget (host.ts listTabs, 40 s), so the host answers before the reader gives up. */
 export const BRIDGE_HTTP_TIMEOUT_MS = 45_000;
@@ -245,10 +245,11 @@ export function cdpHttpTimeout(ep: CdpEndpoint, directMs = 5_000, bridgeMs = BRI
   return typeof ep !== "number" && ep.token ? bridgeMs : directMs;
 }
 
+const hostOf = (ep: CdpEndpoint): string => (typeof ep === "number" ? "127.0.0.1" : ep.host || "127.0.0.1");
 const portOf = (ep: CdpEndpoint): number => (typeof ep === "number" ? ep : ep.port);
 
 export function cdpHttpUrl(ep: CdpEndpoint, path: string): string {
-  const url = new URL(`http://127.0.0.1:${portOf(ep)}${path}`);
+  const url = new URL(`http://${hostOf(ep)}:${portOf(ep)}${path}`);
   if (typeof ep !== "number" && ep.token) url.searchParams.set("token", ep.token);
   return withSession(url.toString(), ep);
 }
@@ -292,7 +293,19 @@ export async function readCdpJson<T>(ep: CdpEndpoint, route: string, timeoutMs =
 export async function browserSocketUrl(ep: CdpEndpoint, timeoutMs = 10_000): Promise<string> {
   const body = await readCdpJson<{ webSocketDebuggerUrl?: string }>(ep, "/json/version", timeoutMs);
   if (!body.webSocketDebuggerUrl) throw new Error(`CDP endpoint on port ${portOf(ep)} exposed no browser socket`);
-  return withSession(body.webSocketDebuggerUrl, ep);
+  let wsUrl = body.webSocketDebuggerUrl;
+  const host = hostOf(ep);
+  if (host !== "127.0.0.1") {
+    try {
+      const u = new URL(wsUrl);
+      if (u.hostname === "127.0.0.1" || u.hostname === "localhost") {
+        u.hostname = host;
+        u.port = String(portOf(ep));
+        wsUrl = u.toString();
+      }
+    } catch { /* leave as returned */ }
+  }
+  return withSession(wsUrl, ep);
 }
 
 /** The bridge scopes a socket to the session named on its URL, and lets it

@@ -28,6 +28,15 @@ import { rerouteEscalatedWait } from "./inboxOwners";
 type AccessCtx = { db: any; scheduler?: Scheduler };
 
 /**
+ * What a visibility write adds when it makes an open session private: the
+ * moment its message links closed (lib/shareToken linkIsOn). One field in that
+ * same write, so nothing is read per link, and opening the session again
+ * brings none of them back. A link made afterwards is newer and opens.
+ */
+const closingMessageLinks = (before: { is_private?: boolean }, updates: Record<string, any>): Record<string, any> =>
+  before.is_private === false && updates.is_private === true ? { ...updates, message_links_closed_at: Date.now() } : updates;
+
+/**
  * Patch a conversation's visibility fields AND propagate the resulting access
  * key to linked work items in one call. Every visibility-changing write
  * (share, unshare, lock private, late path restamp, reparent) MUST go through
@@ -66,6 +75,7 @@ export async function patchConversationVisibility(
     updates = keepTeamSessionVisible(updates);
     if (Object.keys(updates).length === 0) return 0;
   }
+  updates = closingMessageLinks(conversation, updates);
   const drop = await roleDropForVisibility(ctx, { ...conversation, ...updates });
   const write = () => ctx.db.patch(conversation._id, drop ? { ...updates, ...drop.patch } : updates);
   // The role coming off with the team's sight of it is an owners change.

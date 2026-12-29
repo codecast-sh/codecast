@@ -10,6 +10,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { dropRecordFile } from "./workspace/recordHold.js";
 import { spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { liveDeployCheckout } from "./deployCheckout.js";
@@ -292,7 +293,7 @@ export async function startLineDeploy(commandArgs: string | undefined, o: { site
     try {
       if (pane) o.panes.kill(name);
       fs.mkdirSync(path.dirname(deployLaunchLog(deploy)), { recursive: true, mode: 0o700 });
-      fs.rmSync(deployLaunchLog(deploy), { force: true });
+      dropRecordFile(deployLaunchLog(deploy), "logs");
       await o.panes.start(name, root, deployPaneCommand(o.panes.cast, deploy, { CODECAST_CWD: root, ...o.panes.env }));
       // A host that ended within the start: one its shell could not run (126, 127) never claimed the deploy, so the daemon runs it.
       const ended = readPaneExit(deployLaunchLog(deploy));

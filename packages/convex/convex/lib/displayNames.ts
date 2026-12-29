@@ -4,11 +4,12 @@
 // a huddle) a person is a name they chose to show, never their address and
 // never an id.
 
+import { personNameFor, type EmailViewer } from "./personNaming";
 type NamedUser = { name?: string | null; github_username?: string | null; email?: string | null } | null | undefined;
 
 /** A teammate's name as the team sees it. */
-export function displayName(user: NamedUser): string {
-  return user?.name || user?.github_username || user?.email || "Someone";
+export function displayName(user: NamedUser, viewer?: EmailViewer): string {
+  return personNameFor(user, viewer);
 }
 
 /** A person's name as an outsider may see it, or null when they have shown

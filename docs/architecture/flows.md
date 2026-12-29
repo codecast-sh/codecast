@@ -221,6 +221,8 @@ and the Flows page. Nothing is deleted: a run already on a retired flow keeps th
 row stays readable for its versions and as a segment a run resolves. A repository's own flow of that slug still lists.
 A flow another listed flow composes (runs as a segment, or extends) refuses to retire, naming them, unless they retire
 in the same command; the team's default flow (its `default_flow`, else `change`) cannot retire. `cast flow restore <flow>` with no version brings one back.
+A command that changes a library (`retire`, `restore`, `pin`) takes the team named, else the one the directory is mapped to,
+else the calling session's own workspace, and stops when that cannot be read (`libraryForWrite`).
 
 ## FL3. Segments compose
 
@@ -241,6 +243,9 @@ in its stations' words and in its edges' conditions reads the composing node's
 attribute of that name (`judge [flow="judge", above=60]`), else the default
 after `=`, else nothing; a segment run on its own reads its defaults. A value
 is held to words, names and paths, since it lands in scripts as written.
+A segment composed with a param named `dry_run` set (`drive [flow="drive",
+dry_run="--dry-run"]`) lands nothing: the run never says it landed a change,
+even one main already holds.
 
 Expansion is a parse step, so the runner, checkpoints, gates, graph hashes and
 the map work unchanged: each expanded station is an ordinary station with its
@@ -541,7 +546,20 @@ other answer starts nothing and goes to the session the change came from. A run
 with no task or branch fails, and that session and the flow's `machine_owner`
 are told.
 
-A run that completes retires its subject once the change is live. The change
+A run that completes at an exit marked `keep_subject=true` (including `Live` on
+both `change` and `personal`, plus `Deployed, unverified`, `Landed`, `Left for
+you`, and `Handed to its role`) keeps the owning session alive and wakes it via
+`tellSubject` instead of retiring it. For `Live`, the end message tells the
+session its change is live and instructs it to monitor and validate the change
+in production (checking the live surface, logs, events, or arming a soak
+trigger) before pinning `done`. Because `keep_subject=true` skips runner-side
+`retireSubject` and server-side `retireOnLive` is only scheduled when a deploy
+goes live (at which point the session has not yet validated and pinned `done`,
+and only when the team's `retire_on_live` flag is on), a session that finishes
+validation and pins `done` stays until a person closes it or another pass
+retires it. A completed run whose exit
+(and passed stations) does not set `keep_subject` still retires its subject
+once the change is live. The change
 is on the default branch (`landedCommit`, fetched and decided with git), and
 every deploy target its files touch runs a deploy that holds it, read once
 from `/cli/deploys/targets` the way `cast flow await-deploy --once` reads it

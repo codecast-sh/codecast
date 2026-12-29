@@ -10,6 +10,8 @@ import { showActionSheet } from "@/lib/popups";
 import { PriorityMark, ROW_MARK, TaskStatusMark, webLook } from "@/components/marks";
 import { TASK_STATUS, type TaskStatus } from "@codecast/web/components/TaskStatusBadge";
 import { TASK_PRIORITY, type TaskPriority } from "@codecast/web/lib/taskPriority";
+import { trackerOf } from "@codecast/web/lib/taskTracker";
+import { TrackerMark } from "@/components/tasks/TrackerMark";
 
 /** Web's TASK_STATUS (drawn by TaskStatusMark) and TASK_PRIORITY (PriorityMark). */
 export const STATUS_CONFIG = webLook(TASK_STATUS);
@@ -37,6 +39,7 @@ export function TaskItemRow({
   hiddenDescendantCount = 0,
   parentChip,
   inPlan = false,
+  trackerMark = false,
 }: {
   task: TaskItemType;
   /** Drawn on its own plan's page, where naming the plan again says nothing. */
@@ -51,6 +54,10 @@ export function TaskItemRow({
   hiddenDescendantCount?: number;
   /** Set on a floated subtask (parent filtered out) so the row names its parent. */
   parentChip?: { short_id: string } | null;
+  /** The list mixes trackers: the row names its own, codecast's included
+   *  (lib/taskTracker rowTrackerMarks). The phone shows no issue identifier on
+   *  a synced row, so unset and false both draw nothing. */
+  trackerMark?: boolean;
 }) {
   if (PERF_PROBE) probeRender('TaskItemRow');
   const Theme = useTheme();
@@ -106,6 +113,7 @@ export function TaskItemRow({
 
       <RNView style={styles.metaLine}>
         <RNText style={[styles.shortId, codeFont]}>{task.short_id}</RNText>
+        {trackerMark && <RNView style={styles.trackerMark}><TrackerMark id={trackerOf(task)} size={12} /></RNView>}
 
         {task.plan && !inPlan && (
           <>
@@ -236,6 +244,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     fontWeight: "500",
     fontVariant: ["tabular-nums"],
   },
+  trackerMark: { marginLeft: 6 },
   sep: {
     color: Theme.textMuted0,
     marginHorizontal: 4,

@@ -118,7 +118,9 @@ export async function installFromDesktop(convex: ReturnType<typeof useConvex>, a
       toast.error(`Can't install: ${info.error}`);
       return;
     }
-    await apps.install(info as AppInfo);
+    const result = await apps.install(info as AppInfo);
+    // Main turned the install down for a reason the person can act on (a Mac, a server that needs a page host of its own).
+    if (result && result.refused) toast.error(result.refused);
   } catch {
     toast.error("Couldn't reach the page to install it");
   }

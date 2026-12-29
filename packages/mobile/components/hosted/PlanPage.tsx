@@ -4,7 +4,8 @@
 // wallet through the web's own hooks (usePlanFigures) and every word from the
 // shared plan rules (web components/simple/lane.ts). Checkout and the billing
 // portal open in the browser and return to the web's plan page; the meter
-// here updates by itself when a payment lands.
+// here updates by itself when a payment lands. An iPhone shows the person's
+// own plan alone, with no price and nothing to buy or ask for (lib/planSales).
 import { Pressable, View } from 'react-native';
 import { router } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
@@ -13,7 +14,8 @@ import Svg, { Defs, Pattern, Rect } from 'react-native-svg';
 import { Text } from '@/components/Themed';
 import { SettingsGroup, SettingsScroll } from '@/components/settings/SettingsUI';
 import { openLink, openWebPage } from '@/lib/links';
-import { PLANS } from '@codecast/shared/contracts/assistant';
+import { showsPlanSales } from '@/lib/planSales';
+import { PLANS, type PlanSpec } from '@codecast/shared/contracts/assistant';
 import { LANE_COPY, TOPUP_AMOUNTS_USD, conversationTitle, ledgerLines, meterLegend, monthShare, planCard, planPoints, planPrice, topupLabel, usageHeadline, workedTimes, type SupportWords } from '@codecast/web/components/simple/lane';
 import { useBilling } from '@codecast/web/components/simple/billing';
 import { planDay, usePlanFigures, usePlanMeter } from '@codecast/web/components/simple/usePlanFigures';
@@ -77,32 +79,30 @@ function Meter({ meter }: { meter: ReturnType<typeof usePlanMeter> }) {
   );
 }
 
-export function PlanPage() {
-  const { c, s } = useHostedTheme();
-  const planFigures = usePlanFigures();
-  const { wallet, known, plan, month, figures, resets, names, lines, history } = planFigures;
-  const billing = useBilling(openPage);
-  const ledger = ledgerLines(lines, month);
+const PLAN_CARD = { paddingHorizontal: 16, paddingVertical: 14, gap: 8 };
 
+/** What a plan gives, one checked line each. */
+function PlanPoints({ plan }: { plan: PlanSpec }) {
+  const { c } = useHostedTheme();
   return (
-    <SettingsScroll>
-      <SettingsGroup title={WORDS.thisMonth} footnote={WORDS.settingsLede}>
-        <View style={{ padding: 16, gap: 12 }}>
-          <Text style={{ fontSize: 15, fontWeight: '600', color: c.ink }}>{known ? usageHeadline(figures) : WORDS.checking}</Text>
-          <Meter meter={planFigures} />
-          {known ? (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 14, rowGap: 4 }}>
-              {meterLegend(figures, resets, month).map((line) => (
-                <Text key={line.key} style={{ fontSize: 12.5, color: c.soft }}>
-                  {line.strong ? <Text style={{ fontWeight: '600', color: c.ink }}>{line.strong}</Text> : null}
-                  {line.rest}
-                </Text>
-              ))}
-            </View>
-          ) : null}
+    <View style={{ gap: 3 }}>
+      {planPoints(plan).map((point) => (
+        <View key={point} style={{ flexDirection: 'row', gap: 7 }}>
+          <Feather name="check" size={13} color={c.ok} style={{ marginTop: 3 }} />
+          <Text style={{ flex: 1, fontSize: 13, lineHeight: 19, color: c.soft }}>{point}</Text>
         </View>
-      </SettingsGroup>
+      ))}
+    </View>
+  );
+}
 
+/** Every plan with its price and how to move to it, billing, and extra credit. */
+function PlanSales({ planFigures }: { planFigures: ReturnType<typeof usePlanFigures> }) {
+  const { c, s } = useHostedTheme();
+  const { wallet, plan } = planFigures;
+  const billing = useBilling(openPage);
+  return (
+    <>
       <SettingsGroup title={WORDS.plans}>
         {billing.known && !billing.available ? (
           <Callout icon={<Feather name="info" size={15} color={c.soft} />} style={{ margin: 12 }}>
@@ -112,20 +112,13 @@ export function PlanPage() {
         {Object.values(PLANS).map((p) => {
           const { current, offer } = planCard(p.id, planFigures, billing);
           return (
-            <View key={p.id} style={{ paddingHorizontal: 16, paddingVertical: 14, gap: 8 }}>
+            <View key={p.id} style={PLAN_CARD}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <Text style={{ fontSize: 15, fontWeight: '600', color: c.ink }}>{p.label}</Text>
                 {current ? <Pill label={WORDS.yours} /> : null}
                 <Text style={{ marginLeft: 'auto', fontSize: 14, color: c.soft, fontVariant: ['tabular-nums'] }}>{planPrice(p)}</Text>
               </View>
-              <View style={{ gap: 3 }}>
-                {planPoints(p).map((point) => (
-                  <View key={point} style={{ flexDirection: 'row', gap: 7 }}>
-                    <Feather name="check" size={13} color={c.ok} style={{ marginTop: 3 }} />
-                    <Text style={{ flex: 1, fontSize: 13, lineHeight: 19, color: c.soft }}>{point}</Text>
-                  </View>
-                ))}
-              </View>
+              <PlanPoints plan={p} />
               {offer === 'checkout' ? (
                 <HostedButton tone="yes" small label={WORDS.moveTo(p.label)} disabled={billing.busy} onPress={() => void billing.checkout({ plan: p.id })} style={{ alignSelf: 'flex-start', marginTop: 2 }} />
               ) : offer === 'ask' ? (
@@ -165,6 +158,43 @@ export function PlanPage() {
           ) : null}
         </View>
       </SettingsGroup>
+    </>
+  );
+}
+
+export function PlanPage() {
+  const { c, s } = useHostedTheme();
+  const planFigures = usePlanFigures();
+  const { known, plan, month, figures, resets, names, lines, history } = planFigures;
+  const ledger = ledgerLines(lines, month);
+
+  return (
+    <SettingsScroll>
+      <SettingsGroup title={WORDS.thisMonth} footnote={WORDS.settingsLede}>
+        <View style={{ padding: 16, gap: 12 }}>
+          <Text style={{ fontSize: 15, fontWeight: '600', color: c.ink }}>{known ? usageHeadline(figures) : WORDS.checking}</Text>
+          <Meter meter={planFigures} />
+          {known ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 14, rowGap: 4 }}>
+              {meterLegend(figures, resets, month).map((line) => (
+                <Text key={line.key} style={{ fontSize: 12.5, color: c.soft }}>
+                  {line.strong ? <Text style={{ fontWeight: '600', color: c.ink }}>{line.strong}</Text> : null}
+                  {line.rest}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      </SettingsGroup>
+
+      {showsPlanSales() ? <PlanSales planFigures={planFigures} /> : known ? (
+        <SettingsGroup title={WORDS.yours}>
+          <View style={PLAN_CARD}>
+            <Text style={{ fontSize: 15, fontWeight: '600', color: c.ink }}>{plan.label}</Text>
+            <PlanPoints plan={plan} />
+          </View>
+        </SettingsGroup>
+      ) : null}
 
       {ledger.shown.length > 0 || ledger.small > 0 ? (
         <SettingsGroup title={WORDS.where}>

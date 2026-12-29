@@ -6,10 +6,12 @@
 // the frozen change, and the target's `cast workflow run-daemon` fetches the
 // branch, makes the run's worktree on it and leaves change.json where the
 // runner reads it, as `cast flow run` does on the asking machine for a local run.
+import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
+import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
+import { runLiveVia, type RunLive } from "./liveRuns.js";
 import type { RunHands } from "../lineTrialBranch.js";
 
 /** The words that keep a run on the asking machine, whatever default is set. */
@@ -69,7 +71,7 @@ export function pushChangeBranch(top: string, change: Pick<FrozenChange, "source
   if (change.source === "pr") return null;
   if (originHasBranchAt(top, change.branch)) return null;
   const force = change.source === "session" ? "+" : "";
-  const r = spawnSync("git", ["-C", top, "push", "--quiet", "origin", `${force}refs/heads/${change.branch}:refs/heads/${change.branch}`], { encoding: "utf-8" });
+  const r = spawnSync("git", ["-C", top, ...GIT_PUSH, "--quiet", "origin", `${force}refs/heads/${change.branch}:refs/heads/${change.branch}`], { encoding: "utf-8" });
   if (r.status === 0) return null;
   const said = (r.stderr || r.stdout).trim();
   if (!force && /non-fast-forward|fetch first|rejected/i.test(said)) {
@@ -164,16 +166,26 @@ export async function resolveOwnDevice(name: string, what = "--device"): Promise
 
 /**
  * `cast flow refreeze <run>`, run by the subject session in its own checkout: its edits frozen again onto the placed
- * run's branch, cut the way the run's change was cut (freezeSessionChange: a commit on the checkout's HEAD, with the
- * shared tree, its index and HEAD untouched), and the branch pushed for the run's machine to fetch.
+ * run's branch, cut the way a run here cuts them (refreezeOwnChange: what the last freeze held, and what the session
+ * wrote since the fix's brief went out at `since`, named by --only or not), and the branch pushed for the run's machine
+ * to fetch. The shared tree, its index and HEAD stay untouched. The last freeze is the one recorded here, since the
+ * run's row keeps the change it started with. A change main already holds pushes nothing and throws: its earlier freeze
+ * sent again would have the run go on with what it held before the fix.
  */
-export async function refreezePlacedChange(top: string, placed: FrozenChange): Promise<FrozenChange> {
+export async function refreezePlacedChange(top: string, placed: FrozenChange, since?: number, placedLive?: RunLive): Promise<FrozenChange> {
   if (placed.source !== "session") throw new Error(`This run's change is branch ${placed.branch}: commit the fix there and push it`);
-  const { freezeSessionChange } = await import("./flowChange.js");
-  const change = await freezeSessionChange(top, placed.conversation ?? placed.session!, { branch: placed.branch, worktree: placed.worktree, title: placed.title ?? null, only: placed.only ?? null });
+  const { refreezeOwnChange } = await import("./flowChange.js");
+  const { lineRunsRoot } = await import("./runDirs.js");
+  const runDir = `${lineRunsRoot(top)}/${placed.worktree}`;
+  const last = readPlacedChange(runDir);
+  const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since, placedLive);
+  if (change.landed) throw new Error(`This change is already on main at ${change.landed.slice(0, 10)}, so nothing was sent and the run still holds the version from before. It has nothing left to land: end it with \`cast workflow cancel ${placed.run ?? "<run>"} --reason "already on main"\``);
   const refused = pushChangeBranch(top, change);
   if (refused) throw new Error(refused);
-  return { ...change, pushed: true };
+  // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
+  const sent: FrozenChange = { ...change, pushed: true, ...(placed.run ? { run: placed.run } : {}) };
+  writePlacedChange(runDir, sent);
+  return sent;
 }
 
 /**
@@ -200,18 +212,18 @@ export function handOffPlacedChange(top: string, runDir: string, change: FrozenC
 }
 
 /** `cast flow refreeze <run>`: this session's edits frozen again onto a placed run's branch and pushed (refreezePlacedChange). */
-export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (route: string, body: Record<string, any>) => Promise<any>): Promise<void> {
+export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (route: string, body: Record<string, any>, opts?: { throwOnError?: boolean }) => Promise<any>): Promise<void> {
   const top = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
   if (!top) { console.error("cast flow refreeze works inside the git checkout the session's edits are in"); process.exit(1); }
   const got = await cliPost("/cli/workflow-runs/get", { run_id: runId }).catch((err: Error) => ({ error: err.message }));
   const placed = got?.run?.placed_change;
   if (!placed) { console.error(got?.error ? `Could not read run ${runId}: ${got.error}` : `Run ${runId} was not placed on another machine: it freezes the session's edits again on its own`); process.exit(1); }
   try {
-    const change = await refreezePlacedChange(top, placed);
-    // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
-    const { lineRunsRoot } = await import("./runDirs.js");
-    writePlacedChange(`${lineRunsRoot(top)}/${change.worktree}`, change);
+    // The station waiting on the fix started when its brief went out.
+    const at = got.run.node_statuses?.find((n: any) => n.node_id === got.run.current_node_id)?.started_at;
+    const change = await refreezePlacedChange(top, { ...placed, run: runId }, typeof at === "number" ? at : undefined, runLiveVia(cliPost));
     console.log(`✓ ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} frozen at ${change.tip.slice(0, 10)} on ${change.branch} and pushed; end your turn and the run fetches it`);
+    for (const h of change.held) console.log(`  held out: ${h.path} (${h.why})`);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

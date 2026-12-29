@@ -18,6 +18,7 @@ import {
 } from "@platform/assistant/web";
 import { isMachineDeliveredMessage, parseDecisionAnswer } from "@codecast/shared/contracts";
 import { CHEAP_MODEL, postMessages } from "../../lib/anthropic";
+import type { Resolver } from "../../lib/guardedFetch";
 import { fetchPublicPage } from "../../lib/publicFetch";
 import type { VendorGate } from "../../lib/vendorGuard";
 
@@ -36,6 +37,8 @@ export {
 export interface WebDeps {
   /** The fetch fetch_page uses; tests pass a fake. */
   fetch?: typeof fetch;
+  /** How fetch_page resolves a host name; tests pass a fake. */
+  resolve?: Resolver;
   /** Whose content search_web sends to the Messages API (lib/vendorGuard); without it there is no search_web. */
   gate?: VendorGate;
 }
@@ -46,7 +49,7 @@ const USER_AGENT = "Mozilla/5.0 (compatible; CodecastAssistant/1.0; +https://cod
  *  Messages API only while the deployment's key is set. */
 function webDeps(deps: WebDeps): PlatformWebDeps {
   return {
-    readPage: (url, request) => fetchPublicPage(url, { ...request, fetch: deps.fetch }),
+    readPage: (url, request) => fetchPublicPage(url, { ...request, fetch: deps.fetch, resolve: deps.resolve }),
     ...(process.env.ANTHROPIC_API_KEY && deps.gate ? { messages: (req, opts) => postMessages(req, { ...opts, gate: deps.gate! }) } : {}),
     searchModel: CHEAP_MODEL,
     userAgent: USER_AGENT,

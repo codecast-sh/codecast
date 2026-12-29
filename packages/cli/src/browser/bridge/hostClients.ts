@@ -49,6 +49,17 @@ export function matchHostClient(clients: HostClients | undefined, presented: str
 }
 
 /**
+ * Canonical session owner id for a host client key: per-grant Tailscale peer
+ * keys (`peer-<device>-<hash8>`) collapse to the stable device id
+ * (`peer-<device>`) so a session keeps its tabs across 25-minute link renewals
+ * and concurrent grants while each grant retains its own revocable token.
+ */
+export function sessionOwnerOf(host: string | null | undefined): string | null {
+  if (!host) return null;
+  return host.startsWith("peer-") ? host.replace(/-[0-9a-f]{8}$/, "") : host;
+}
+
+/**
  * A cloud host's sessions live in a namespace of their own on the bridge
  * (`host:<id>:<session>`), so its token can never name, see or take over a
  * laptop session. A host socket that names none sees its own namespace
@@ -56,13 +67,15 @@ export function matchHostClient(clients: HostClients | undefined, presented: str
  */
 export function scopedSession(caller: { host: string | null }, raw: string | null | undefined): string | null {
   if (!raw) return null;
-  return caller.host ? `host:${caller.host}:${raw}` : raw;
+  const owner = sessionOwnerOf(caller.host);
+  return owner ? `host:${owner}:${raw}` : raw;
 }
 
 /** The sessions a caller may be shown: all of them to this laptop, only its own (unprefixed) to a host. */
 export function visibleSessions(caller: { host: string | null }, sessions: string[]): string[] {
-  if (!caller.host) return sessions;
-  const prefix = `host:${caller.host}:`;
+  const owner = sessionOwnerOf(caller.host);
+  if (!owner) return sessions;
+  const prefix = `host:${owner}:`;
   return sessions.filter((s) => s.startsWith(prefix)).map((s) => s.slice(prefix.length));
 }
 

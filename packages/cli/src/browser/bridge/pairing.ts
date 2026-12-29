@@ -69,6 +69,8 @@ interface PendingCode {
   /** The profile setup was pairing, so the record can name it. */
   dir?: string;
   name?: string;
+  /** True only when cast minted this code to pair a cloud/shared host's own managed Chrome (hostExtension.ts). */
+  hostChrome?: boolean;
 }
 
 export interface PairingFile {
@@ -137,11 +139,23 @@ export function pairingCodeKey(code: string): string {
 }
 
 /** A fresh one-time code for pairing the given profile; returned formatted. A new code resets the wrong-attempt count. */
-export function mintPairingCode(profile?: { dir: string; name: string } | null, now = Date.now()): string {
+export function mintPairingCode(
+  profile?: { dir: string; name: string } | null,
+  now = Date.now(),
+  opts?: { hostChrome?: boolean },
+): string {
   const code = Array.from(randomBytes(CODE_LENGTH), (b) => CROCKFORD[b & 31]).join("");
   updatePairing((f) => ({
     ...f,
-    codes: [...f.codes, { key: pairingCodeKey(code), expiresAt: now + PAIRING_CODE_TTL_MS, ...(profile ? { dir: profile.dir, name: profile.name } : {}) }].slice(-MAX_PENDING_CODES),
+    codes: [
+      ...f.codes,
+      {
+        key: pairingCodeKey(code),
+        expiresAt: now + PAIRING_CODE_TTL_MS,
+        ...(profile ? { dir: profile.dir, name: profile.name } : {}),
+        ...(opts?.hostChrome ? { hostChrome: true } : {}),
+      },
+    ].slice(-MAX_PENDING_CODES),
     failures: 0,
   }));
   return formatPairingCode(code);

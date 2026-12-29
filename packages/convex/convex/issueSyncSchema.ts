@@ -49,6 +49,8 @@ export const taskCommentExternalValidator = v.object({
   id: v.string(),
   url: v.optional(v.string()),
   author: v.optional(v.string()),
+  // When the provider last changed the text we hold, so an older edit that comes late does not replace it.
+  updated_at: v.optional(v.number()),
 });
 
 export const issueSyncSourceKindValidator = v.union(

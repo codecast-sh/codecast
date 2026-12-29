@@ -64,6 +64,11 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     fontSize: FontSize.sm,
     color: Theme.red,
   },
+  expired: {
+    fontSize: FontSize.sm,
+    fontWeight: '600',
+    color: Theme.red,
+  },
   actions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',

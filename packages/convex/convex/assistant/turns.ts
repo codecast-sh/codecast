@@ -567,7 +567,7 @@ async function askApproval(ctx: MutationCtx, conversation: Doc<"conversations">,
   ];
   const question = `${label}?`;
   const asked = await askCore(ctx, { userId: conversation.user_id }, {
-    session_id: conversation.session_id,
+    session_id: String(conversation._id),
     question,
     options,
     // Times in the draft read on the person's own clock (their profile's

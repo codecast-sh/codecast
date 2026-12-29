@@ -70,6 +70,12 @@ const DELEGATES: Delegate[] = [
   { commands: ["cloud_browser_sync"], file: "cloud/browserSync.ts", within: "parseBrowserSyncArgs", vars: ["parsed"], reads: {
     host_device_id: "a cloud host's device", cdp_port: "a port", origin: "a web site", all: "every site", conversation_id: "named",
   } },
+  { commands: ["peer_browser_link"], file: "peer/browserGrant.ts", within: "parsePeerBrowserLinkArgs", vars: ["parsed"], reads: {
+    requester_device_id: "the requesting peer device", requester_shared: "whether requester is a shared team host requiring opt-in", token_hash: "sha256 of the peer bridge token", tailnet: "requester tailnet ip and name", conversation_id: "named",
+  } },
+  { commands: ["peer_browser_exec"], file: "peer/browserExec.ts", within: "parsePeerBrowserExecArgs", vars: ["parsed"], reads: {
+    requester_device_id: "the requesting peer device", requester_shared: "whether requester is a shared team host requiring opt-in", argv: "validated cast browser page verb args", expires_at: "deadline after which desktop refuses late execution", conversation_id: "named", session_key: "isolated tab-group key on the peer desktop",
+  } },
   { commands: ["vault_capture_signin", "vault_check_signin"], file: "secrets/signin.ts", within: "parseCaptureSigninArgs", vars: ["a"], reads: {
     site: "a web site", name: "a Vault entry's name", team_id: "which Vault", personal: "which Vault", vouch: "a command id", access: "who may use the entry",
   } },

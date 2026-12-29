@@ -16,8 +16,9 @@ export function openSessionAtMessage(
   });
 }
 
+/** Whether this page draws a thread that takes the jump. A session's diff page draws none. */
 export function isOnThreadRoute(pathname?: string | null): boolean {
   const raw = pathname ?? (typeof window !== "undefined" ? window.location.pathname : "");
   const path = raw.split("?")[0].split("#")[0];
-  return path === "/inbox" || path.startsWith("/inbox/") || path.startsWith("/conversation/");
+  return path === "/inbox" || path.startsWith("/inbox/") || (path.startsWith("/conversation/") && !path.endsWith("/diff"));
 }

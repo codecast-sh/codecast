@@ -166,13 +166,13 @@ test("typed words on a folder-trust dialog are neither offered nor sent", async 
   unmount();
 });
 
-test("typed words on an agent's question menu go out as its answer", async () => {
+test("typed words on an agent's question menu go out as its answer, naming the question", async () => {
   seed(menu);
   sent.length = 0;
   const out: { takesWords?: boolean; sent?: boolean } = {};
   const { unmount } = await mount(<Probe item={item(false)} words="use DuckDB" out={out} />);
   expect(out.takesWords).toBe(true);
   expect(out.sent).toBe(true);
-  expect(sent).toEqual([{ conversationId: CONV, content: JSON.stringify({ __cc_poll: true, text: "use DuckDB", display: "use DuckDB" }) }]);
+  expect(sent).toEqual([{ conversationId: CONV, content: JSON.stringify({ __cc_poll: true, text: "use DuckDB", display: "use DuckDB", tool_use_id: "tu1" }) }]);
   unmount();
 });

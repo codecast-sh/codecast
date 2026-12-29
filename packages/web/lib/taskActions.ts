@@ -11,8 +11,8 @@ import { taskEditLabel } from "../store/undo/policies/work";
 // This module is shared by web AND mobile (which has no sonner), so it can't
 // import a toast lib. Surfaces that want a toast on a create refusal pass a
 // reporter; the default just warns. Set once at app start via setTaskErrorReporter.
-let reportError: (msg: string) => void = (msg) => { try { console.warn(msg); } catch {} };
-export function setTaskErrorReporter(fn: (msg: string) => void) { reportError = fn; }
+let reportError: (msg: string, error?: unknown) => void = (msg) => { try { console.warn(msg); } catch {} };
+export function setTaskErrorReporter(fn: (msg: string, error?: unknown) => void) { reportError = fn; }
 
 /** Direct children of a task that are still open, from the live store. Uses the
  *  shared countable predicate so the client's "N open subtasks" matches the
@@ -202,7 +202,7 @@ export async function createTaskAndAdopt(
     // The server refused (or dispatch is unwired past retry) — the stub can
     // never be superseded, so drop it rather than strand a ghost row.
     useInboxStore.getState().removeTaskStub(client_key);
-    reportError(err?.message ? cleanTaskError(err.message) : "Could not create task");
+    reportError(err?.message ? cleanTaskError(err.message) : "Could not create task", err);
     return null;
   }
 }

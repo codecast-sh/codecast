@@ -62,6 +62,9 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   cap_publish: { files: ["instructions"] },
   // Carries this laptop's browser login into a cloud host for one conversation.
   cloud_browser_sync: { other: ["conversation_id"] },
+  // Cross-device peer browser link & command execution for one conversation.
+  peer_browser_link: { other: ["conversation_id"] },
+  peer_browser_exec: { other: ["conversation_id"] },
   stream_pane: { panes: ["target"] },
   // `key` is a session id or a tmux name, but `tmux_session` is what the stream reads: with a session_uuid the relay streams by that uuid (watchRelay), so the key's tmux name is never looked up and needs no pane check.
   stream_browser: { other: ["session_uuid"], panes: ["tmux_session"], either: ["key"] },

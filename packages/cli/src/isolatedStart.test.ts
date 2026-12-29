@@ -192,6 +192,33 @@ describe("a resume of an isolated conversation whose worktree is gone (jx7f43r, 
   });
 });
 
+describe("a resume of an isolated conversation recorded outside its worktree (jx787t2, 2026-12-24)", () => {
+  const quiet = () => {};
+  const never = async (): Promise<{ error: string }> => { throw new Error("made a worktree"); };
+
+  test("runs in its own worktree when that stands whole, found from any folder of the repository", async () => {
+    const conv = conversation();
+    recordIsolatedStart(conv, NAME);
+    await legacy(root, NAME);
+    await legacy(root, "other");
+    const outreach = path.join(root, "outreach");
+    expect(await isolatedResumeCwd(conv, outreach, outreach, never, quiet)).toBe(tree());
+    expect(await isolatedResumeCwd(conv, root, root, never, quiet)).toBe(tree());
+    const other = path.join(root, ".codecast", "worktrees", "other");
+    expect(await isolatedResumeCwd(conv, other, other, never, quiet)).toBe(tree());
+  });
+
+  test("is refused when its worktree is gone or half made, never run in the checkout", async () => {
+    const conv = conversation();
+    recordIsolatedStart(conv, NAME);
+    const outreach = path.join(root, "outreach");
+    expect(await isolatedResumeCwd(conv, outreach, outreach, never, quiet)).toBeNull();
+    fs.mkdirSync(tree(), { recursive: true });
+    expect(await isolatedResumeCwd(conv, outreach, outreach, never, quiet)).toBeNull();
+    expect(await isolatedResumeCwd(conv, base, base, never, quiet)).toBeNull();
+  });
+});
+
 describe("a conversation an isolated start recorded", () => {
   test("is never started blank by a delivery; any other one may be", () => {
     const conv = conversation();

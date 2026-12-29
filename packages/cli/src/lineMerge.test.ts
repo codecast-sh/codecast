@@ -504,13 +504,36 @@ describe("mergeBranch", () => {
       r.git(r.work, "push", "-q", "origin", "b");
       let raced = false;
       const exec: Exec = (cmd, args, cwd, env) => {
-        if (!raced && cmd === "git" && args[0] === "push" && args[2]?.endsWith(":refs/heads/main")) { raced = true; r.advanceMain("record.txt", "a run's record\n"); }
+        if (!raced && cmd === "git" && args[0] === "push" && args.at(-1)?.endsWith(":refs/heads/main")) { raced = true; r.advanceMain("record.txt", "a run's record\n"); }
         return defaultExec(cmd, args, cwd, env);
       };
       expect(mergeBranch({ cwd: r.work, branch: "b", into: "main", pr_url: null, exec }).kind).toBe("merged");
       r.git(r.work, "fetch", "-q", "origin");
       expect(r.log("origin/main").map((l) => l.split("|")[0])).toEqual(["fix: b", "main: record.txt", "start"]);
     } finally { r.done(); }
+  });
+
+  test("where the repository's own pool runs its CI and GitHub does not, other apps' green checks do not merge a pull request the pool is silent on", () => {
+    const pr = "https://github.com/o/r/pull/5";
+    const on = (checks: unknown[], workflows: { status?: number; stdout?: string } = { stdout: ".github/workflows/release.yml\n" }, toml: { status?: number; stdout?: string } = { stdout: 'name = "app-ci"\n' }) => scripted({
+      "git rev-parse": { stdout: "abc\n" }, "git ls-tree": { stdout: ".codecast/ci.toml\n" }, "git show origin/main:.codecast/ci.toml": toml,
+      "gh api --paginate repos/{owner}/{repo}/actions/workflows": workflows,
+      "gh pr view": { stdout: JSON.stringify({ state: "OPEN", mergeable: "MERGEABLE", statusCheckRollup: checks, mergeCommit: { oid: "squashed" } }) },
+    });
+    const merge = (s: ReturnType<typeof scripted>) => mergeBranch({ cwd: "/repo", branch: "b", into: "main", pr_url: pr, exec: s.exec });
+    const guard = { name: "GitGuardian", conclusion: "SUCCESS" };
+    for (const checks of [[], [guard]]) expect(merge(on(checks))).toEqual({ kind: "left", reason: "checks are not green: codecast/app-ci-landing has not reported" });
+    expect(merge(on([guard], { status: 1 }))).toMatchObject({ kind: "left", reason: expect.stringContaining("GitHub did not say") });
+    expect(merge(on([guard, { context: "codecast/app-ci-landing", state: "SUCCESS" }])).kind).toBe("merged");
+    // A key this CLI does not know hides nothing; a file that cannot be read merges nothing, and one naming no pool requires nothing.
+    const withToml = (toml: { status?: number; stdout?: string }) => merge(on([guard], undefined, toml));
+    expect(withToml({ stdout: 'new_key = 1\nname = "app-ci"\n' })).toEqual({ kind: "left", reason: "checks are not green: codecast/app-ci-landing has not reported" });
+    expect(withToml({ stdout: 'name = "app-ci' })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml does not parse" });
+    expect(withToml({ stdout: "name = 7\n" })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml's name is not a name" });
+    expect(withToml({ status: 128 })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml on main could not be read" });
+    expect(withToml({ stdout: "parallel_jobs = 4\n" }).kind).toBe("merged");
+    // GitHub still runs ci.yml: its checks are the CI.
+    expect(merge(on([{ name: "test", conclusion: "SUCCESS" }], { stdout: ".github/workflows/ci.yml\n" })).kind).toBe("merged");
   });
 
   test("with a pull request: checks must be green and the PR open, then gh squashes the checked head and the merge commit on main is the sha", () => {
@@ -525,7 +548,7 @@ describe("mergeBranch", () => {
     expect(green.calls.find((c) => c.args[0] === "pr" && c.args[1] === "merge")?.args).toEqual(["pr", "merge", pr, "--squash", "--match-head-commit", "abc"]);
     // Only origin's branch goes, and only while it stands at the merged head: gh's --delete-branch would also take
     // the local branch and any worktree holding it.
-    expect(green.calls.at(-1)?.args).toEqual(["push", "--force-with-lease=refs/heads/b:abc", "origin", "--delete", "b"]);
+    expect(green.calls.at(-1)?.args).toEqual(["push", "--no-follow-tags", "--force-with-lease=refs/heads/b:abc", "origin", "--delete", "b"]);
     expect(green.calls.some((c) => c.args.join(" ") === "merge-base --is-ancestor squashed origin/main")).toBe(true);
 
     // gh calls it merged, but main does not hold the commit: nothing landed.

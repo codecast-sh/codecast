@@ -94,12 +94,12 @@ describe("backfillInstallationPulls", () => {
     const ctx = {
       runQuery: async (ref: any, args: any) => {
         calls.push({ kind: "query", name: fnName(ref), args });
+        if (fnName(ref).includes("getCachedToken")) return { token: "tok", expires_at: Date.now() + 3_600_000 };
         return row;
       },
       runAction: async (ref: any, args: any) => {
         const name = fnName(ref);
         calls.push({ kind: "action", name, args });
-        if (name.includes("getInstallationToken")) return { token: "tok", expires_at: 0 };
         if (name.includes("listPulls")) {
           return { pulls: args.page === 1 ? (pullsByRepo[args.repository] ?? []).filter((p) => (args.state === "open") === (p.state === "open")) : [] };
         }

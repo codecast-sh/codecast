@@ -17,6 +17,7 @@
 
 import { spawnSync } from "../proc.js";
 import { git as gitWrite } from "../wipSnapshot.js";
+import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { resolveManifest } from "./resolver.js";
 import { fileDepDirs, installKey, LOCKFILES, readByInstall, readInstallStamp, writeInstallStamp } from "./installStamp.js";
 import { runSetup } from "./setup.js";
@@ -108,9 +109,10 @@ export async function reinstallIfStale(tree: string, from?: string): Promise<Sta
  * Reset a tree to `tip` (a change run's worktree: flowChange.ts putChangeInWorktree and refreezeSessionChange), then
  * install again when what an install reads moved, said on stderr. The new tip can sit on a main that added a
  * dependency: ct-114906 failed Check and Local CI on "Cannot find module 'jpeg-js'". Throws only when the reset fails,
- * with git's words; a failed install is said and left to the station that needs the dependencies.
+ * with git's words, or when `tree` is no checkout of its own; a failed install is said and left to the station that needs the dependencies.
  */
 export async function resetAndReinstall(tree: string, tip: string): Promise<void> {
+  requireOwnCheckout(tree);
   const was = git(tree, ["rev-parse", "HEAD"]);
   await gitWrite(tree, ["reset", "--quiet", "--hard", tip]);
   const r = await reinstallIfStale(tree, was.ok ? was.out.trim() : undefined);

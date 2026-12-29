@@ -717,6 +717,7 @@
       "message_count": 5,
       "agent_status": "working",
       "is_idle": false,
+      "started_at": "E-30m",
       "fire_and_forget": true,
       "inbox_closed_at": "E-30m",
       "inbox_stashed_at": "E-30m",
@@ -730,6 +731,7 @@
       "agent_status": "stopped",
       "is_idle": true,
       "thread_state_status": "done",
+      "started_at": "E-40m",
       "fire_and_forget": true,
       "inbox_closed_at": "E-40m",
       "inbox_stashed_at": "E-40m",
@@ -747,6 +749,19 @@
       "thread_state_at": "E-6m",
       "fire_and_forget": true,
       "inbox_closed_at": "E-50m"
+    },
+    {
+      "_id": "faf_closed_later",
+      "status": "active",
+      "started_at": "E-60m",
+      "updated_at": "E-7m",
+      "message_count": 6,
+      "agent_status": "working",
+      "is_idle": false,
+      "fire_and_forget": true,
+      "inbox_closed_at": "E-8m",
+      "inbox_stashed_at": "E-8m",
+      "inbox_stash_hidden": true
     }
   ],
   "expected": {
@@ -762,7 +777,7 @@
         "working": 5,
         "idle": 0,
         "snoozed": 1,
-        "stashed": 2,
+        "stashed": 3,
         "dismissed": 1,
         "hidden": 0
       },
@@ -781,7 +796,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "aa77a200407b56d6",
+    "set_digest": "0dedcefd6f9f48df",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -896,6 +911,11 @@
       "fafblockedz100000000000000000000": [
         "needs_input",
         "needs_input",
+        false
+      ],
+      "fafclosedlaterz14000000000000000": [
+        "stashed",
+        "working",
         false
       ],
       "fafrunningz100000000000000000000": [
@@ -1168,6 +1188,7 @@
       "dormantclaimrunz1500000000000000": -10800000,
       "dormantclaimwaitstalez2100000000": -262800000,
       "fafblockedz100000000000000000000": -360000,
+      "fafclosedlaterz14000000000000000": -420000,
       "fafrunningz100000000000000000000": -240000,
       "forkchildz9000000000000000000000": -2460000,
       "hibernatedaskz130000000000000000": -7200000,
@@ -1294,6 +1315,7 @@
         "killedpinnedz1200000000000000000"
       ],
       "stashed": [
+        "fafclosedlaterz14000000000000000",
         "stashedz700000000000000000000000",
         "hibernatedstashedz17000000000000"
       ],

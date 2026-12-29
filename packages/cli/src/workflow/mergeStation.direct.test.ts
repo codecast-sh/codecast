@@ -24,6 +24,19 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a person's push.followTags sends none of their tags with a landing", async () => {
+    const s = setup();
+    try {
+      s.git(s.work, "config", "push.followTags", "true");
+      const head = s.branch("feature.txt", "new\n");
+      s.git(s.work, "tag", "-a", "mine", "-m", "mine", `${head}^`);
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.git(s.work, "ls-remote", "--tags", "origin")).toBe("");
+    } finally { s.done(); }
+  }, T);
+
   test("the landing is recorded as observed: the server holds no clearance for a run with no pull request", async () => {
     const s = setup();
     try {

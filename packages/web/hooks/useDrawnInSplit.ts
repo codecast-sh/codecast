@@ -1,7 +1,7 @@
 import type { WorkState } from "@codecast/shared/contracts";
 import { useTrackedStore, placeInboxRows, placedRailPlacement } from "../store/inboxStore";
 import { rowSigExcluding } from "../store/wakeSig";
-import { useCoarseNow } from "./useCoarseNow";
+import { INBOX_CLOCK_MS, useCoarseNow } from "./useCoarseNow";
 
 const LIVENESS_FIELDS = new Set(["updated_at", "last_heartbeat", "last_metrics_at", "last_active_at", "last_message_at"]);
 
@@ -19,9 +19,12 @@ export function useHeaderPlacement(conversationId: string | undefined): { drawnI
     (st) => (conversationId ? rowSigExcluding(st.sessions[conversationId], LIVENESS_FIELDS) : null),
     (st) => st.currentUser?._id,
   ]);
-  const now = useCoarseNow(30_000);
+  const now = useCoarseNow(INBOX_CLOCK_MS);
   if (!conversationId || !s.sessions[conversationId]) return { drawnInSplit: false, workState: null };
-  const placed = placeInboxRows(s, { focusedId: s.currentSessionId ?? null, now });
+  // Place at the present (matching GlobalSessionPanel), never at the lagging
+  // coarse tick, so this hits the rail's memo instead of rewinding it past a
+  // deadline like AGENT_IDLE_GRACE_MS.
+  const placed = placeInboxRows(s, { focusedId: s.currentSessionId ?? null, now: Math.max(now, Date.now()) });
   return {
     drawnInSplit: placed.dormant.some((r) => r._id === conversationId),
     workState: placedRailPlacement(placed, conversationId)?.state ?? null,

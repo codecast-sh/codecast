@@ -28,6 +28,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
+import { dropRecordFile } from "./workspace/recordHold.js";
 import { TOOL_PATH, execFileAsync, findOnPath, spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { bunPath } from "./momentsHost.js";
@@ -304,7 +305,7 @@ export function runEnv(gatewayEnv: Record<string, string>, castDir: string, base
 /** Start one review's session in its run directory (`dir`, else the runner's own for the review); resolves once the harness is running. */
 export function startRun(claim: ReviewClaim, account: string, o: { checkout: string; gatewayEnv: Record<string, string>; harness: string; castDir: string; dir?: string }): RunFiles {
   const dir = o.dir ?? path.join(runsDir(), claim.review);
-  fs.rmSync(dir, { recursive: true, force: true });
+  dropRecordFile(dir, "reviews");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const started = Date.now();
   fs.writeFileSync(path.join(dir, "claim.json"), JSON.stringify({ claim, account, started, checkout: o.checkout }, null, 1));
@@ -481,13 +482,13 @@ export async function tickReviews(deps: ReviewsTickDeps): Promise<{ handed: numb
     try {
       const reply = await deps.post("/cli/reviews/done", { device_id: deps.deviceId, ...body });
       deps.log(`[REVIEWS] ${r.claim.review} ${r.claim.moment} ${reply?.status ?? "?"}${reply?.findings !== undefined ? `, ${reply.findings} found` : ""}${reply?.error ? ` (${reply.error})` : ""} in ${Math.round(Number(body.took_ms) / 1000)}s on ${r.account}, $${Number(body.notional_usd).toFixed(2)} list of which the findings turn $${turn2.toFixed(2)}`);
-      fs.rmSync(r.dir, { recursive: true, force: true });
+      dropRecordFile(r.dir, "reviews");
       handed++;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       deps.log(`[REVIEWS] ${r.claim.review}: handing back failed: ${message}`);
       // A review the server no longer gives this machine is not coming back: its directory goes.
-      if (/not running on this machine/.test(message)) fs.rmSync(r.dir, { recursive: true, force: true });
+      if (/not running on this machine/.test(message)) dropRecordFile(r.dir, "reviews");
     }
   }
   held = heldRuns().filter((r) => r.alive);
@@ -495,7 +496,7 @@ export async function tickReviews(deps: ReviewsTickDeps): Promise<{ handed: numb
     const { lost } = await deps.post("/cli/reviews/renew", { device_id: deps.deviceId, reviews: held.map((r) => r.claim.review) }).catch(() => ({ lost: [] as string[] }));
     for (const r of held.filter((h) => lost.includes(h.claim.review))) {
       stopRun(r.dir);
-      fs.rmSync(r.dir, { recursive: true, force: true });
+      dropRecordFile(r.dir, "reviews");
       deps.log(`[REVIEWS] ${r.claim.review}: no longer this machine's (cancelled or taken back); stopped`);
     }
     held = held.filter((r) => !lost.includes(r.claim.review));
