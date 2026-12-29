@@ -1,7 +1,8 @@
 # CI on the direct path (.codecast/flows/change.cast): the round's commit goes to codecast's CI pool as a landing run,
 # beside the review. The pool runs all of ci.yml, typecheck included, in about four minutes on hosts of its own, so no
-# round waits for room on the machine the run is on. Land takes this pass when main has not moved, and runs CI on the
-# new tree when it has, so nothing lands on this verdict alone.
+# round waits for room on the machine the run is on. One still waiting for a host when the review asks for changes is
+# stopped (workflow/queuedStop.ts), so the fix starts at once. Land takes this pass when main has not moved, and runs
+# CI on the new tree when it has, so nothing lands on this verdict alone.
 #   exit 0  green; or no verdict (`carried`) with the landing gate on: Land asks the pool itself
 #   exit 1  red: what failed goes to the session
 #   exit 4  no verdict, and the landing gate is off or could not be read: nothing else would test it, so the run stops

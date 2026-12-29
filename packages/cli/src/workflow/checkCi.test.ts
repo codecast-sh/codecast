@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { checkCi } from "./checkCi";
+import { executeCommand } from "./commandStation";
+import type { WorkflowNode } from "./types";
 
 const SHA = "a".repeat(40), MAIN = "b".repeat(40);
 
@@ -87,4 +92,39 @@ describe("CI beside the review", () => {
     expect(a.asks[0].landing).not.toBe(b.asks[0].landing);
     for (const p of [a, b]) expect(p.git.at(-1)!.slice(-1)).toEqual([p.asks[0].landing]);
   });
+
+  test("stopped by the runner while it waits for a machine, and only then: its branch goes, so no machine tests it", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "check-ci-"));
+    try {
+      // A pool that holds the run in one status, and git that logs its last argument.
+      const script = path.join(dir, "judge.ts");
+      fs.writeFileSync(script, `
+        import * as fs from "node:fs";
+        import { checkCi } from ${JSON.stringify(path.resolve(import.meta.dir, "checkCi.ts"))};
+        const [status, log] = process.argv.slice(2);
+        let looks = 0;
+        const row = () => (status === "in_progress" && ++looks > 4 ? { status: "completed", conclusion: "success" } : { status, conclusion: null });
+        let asked = false;
+        const r = await checkCi({
+          repository: "o/r", sha: "a".repeat(40), onto: "b".repeat(40), runId: "run_1", at: ".", log: () => {}, sleep: () => new Promise((d) => setTimeout(d, 500)),
+          post: async (route) => route.endsWith("/gate") ? { on: true, name: "ci" } : route.endsWith("/request") ? (asked = true, row()) : { requests: asked ? [{ lane: "linux", run_kind: "landing", ...row() }] : [], runs: [] },
+          exec: (_c, args) => { fs.appendFileSync(log, (args.includes("--delete") ? "delete " : "push ") + args.at(-1) + "\\n"); return { status: 0, stdout: "", stderr: "" }; },
+        });
+        console.log(r.verdict);
+      `);
+      const run = async (status: string) => {
+        const log = path.join(dir, `${status}.log`), context: Record<string, string> = {};
+        const node = { id: "ci", type: "command", timeout: 40, script: `bun ${script} ${status} ${log}` } as WorkflowNode;
+        const outcome = await executeCommand(node, context, dir, { unwanted: Promise.resolve() });
+        return { outcome, said: context.last_error ?? "", git: fs.readFileSync(log, "utf-8").trim().split("\n") };
+      };
+      const [waiting, working] = await Promise.all([run("requested"), run("in_progress")]);
+      expect(waiting.outcome).toBe("failure");
+      expect(waiting.said).toContain("The pooled CI did not run: it was still queued when the review asked for changes");
+      const branch = waiting.git[0].split("refs/heads/")[1];
+      expect(waiting.git.slice(1)).toEqual([`delete ${branch}`]);
+      expect(working.outcome).toBe("success");
+      expect(working.git).toHaveLength(2);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
 });

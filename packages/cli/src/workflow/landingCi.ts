@@ -52,6 +52,8 @@ export type LandingCiArgs = {
   maxReds?: 1 | 2;
   /** Ask for a new run even where the tip has a finished one that did not pass. */
   again?: boolean;
+  /** Told, at every look at the tip's run, whether it still waits for a machine (checkCi.ts). */
+  waiting?: (yes: boolean) => void;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   budgetMs?: number;
@@ -189,11 +191,14 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     let state = await a.post("/cli/ci/request", { repository, sha, landing: to, run_id: a.runId, ...(again ? { again: true } : {}) });
     asked();
     a.log(`CI (${runner}) on ${short(sha)} as ${to}: ${state.status}`);
+    const say = () => { if (sha === a.tip) a.waiting?.(state.status === "requested"); };
+    say();
     while (state.status !== "completed") {
       if (now() >= until || dropped()) return null;
       await sleep(POLL_MS);
       if (dropped()) return null;
       state = landingRequest(await a.post("/cli/ci/show", { repository, sha })) ?? state;
+      say();
     }
     return state;
   };

@@ -4,13 +4,24 @@
 // runs CI on the new tree as before. One red run is the answer here, since a flaky one costs the session a look and
 // never the change: the next round, or Land, asks again.
 import { randomBytes } from "node:crypto";
+import * as fs from "node:fs";
 import type { Exec } from "../lineMerge.js";
+import { GIT_PUSH } from "../gitPush.js";
 import { realFailures } from "../ciFailures.js";
+import { STATION_QUEUED_ENV } from "./queuedStop";
 import { failingJobs, landingCi, landingRequest, readGate, type LandingCiArgs, type Show } from "./landingCi";
 import { redOnlyWhereMainIs } from "./landSplit";
 
 /** Inside the station's own timeout (change.cast), which would read as a failure of the change. */
 export const CHECK_CI_MS = 20 * 60_000;
+
+/** The station's mark (queuedStop.ts) while the run only waits for a machine: the runner then stops it as soon as the
+ *  review asks for changes, so the fix starts at once and no machine tests a commit nobody will land. */
+export function markQueued(waiting: boolean, file = process.env[STATION_QUEUED_ENV]): void {
+  if (!file) return;
+  // Renamed into place, so whoever takes it reads it whole. Without a mark the run is only waited for.
+  try { if (waiting) { fs.writeFileSync(`${file}.new`, "pooled CI\n"); fs.renameSync(`${file}.new`, file); } else fs.rmSync(file, { force: true }); } catch {}
+}
 
 export type CheckCi = { verdict: "green" | "red" | "none"; line: string };
 
@@ -31,11 +42,18 @@ export async function checkCi(a: {
   let again: boolean;
   try { const last = landingRequest(await show(sha)); again = last?.status === "completed" && last.conclusion !== "success"; }
   catch (err) { return none(`could not read CI on ${sha.slice(0, 10)} (${err instanceof Error ? err.message : String(err)})`); }
+  const branch = `land-check/${a.runId}-${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
+  // A run whose branch is gone ends at once on the machine that takes it, so one stopped in the queue costs nothing.
+  // Kept for every TERM: a stop sends two (stationProcs.ts), and the second would end this before the branch is deleted.
+  const stopped = () => { a.exec("git", [...GIT_PUSH, "--no-verify", "origin", "--delete", branch], a.at); process.exit(143); };
+  process.on("SIGTERM", stopped);
+  let queued = false;
+  const waiting = (yes: boolean) => { if (yes !== queued) markQueued(queued = yes); };
   const found = await landingCi({
     repository, runId: a.runId, tip: sha, onto: a.onto, at: a.at, post: a.post, exec: a.exec, log: a.log,
-    gate: { on: true, name: pool.name }, branch: `land-check/${a.runId}-${Date.now().toString(36)}${randomBytes(3).toString("hex")}`, maxReds: 1, again, budgetMs: a.budgetMs ?? CHECK_CI_MS,
+    gate: { on: true, name: pool.name }, branch, waiting, maxReds: 1, again, budgetMs: a.budgetMs ?? CHECK_CI_MS,
     ...(a.sleep ? { sleep: a.sleep } : {}), ...(a.now ? { now: a.now } : {}),
-  });
+  }).finally(() => { process.removeListener("SIGTERM", stopped); waiting(false); });
   if (!found) return { verdict: "green", line: `CI (${pool.name}) passed ${sha.slice(0, 10)}` };
   if ("split" in found || found.code !== 7) return none("split" in found ? "the CI pool gave no verdict" : found.line);
   const [red, main] = await Promise.all([sha, a.onto].map((s) => show(s).catch((): Show => ({}))));
