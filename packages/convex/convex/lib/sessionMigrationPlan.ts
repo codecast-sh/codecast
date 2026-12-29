@@ -135,7 +135,7 @@ export function planMigration(opts: {
   const target = byId.get(opts.targetDeviceId);
   const online = (d: PlanDevice | undefined) => !!d && now - d.last_seen < DEVICE_ONLINE_MS;
   const mostRecentOnlineLocal = opts.devices
-    .filter((d) => !d.is_remote && online(d))
+    .filter((d) => !d.is_remote && online(d) && !leaveRefusal(d))
     .sort((a, b) => b.last_seen - a.last_seen)[0];
   const rows: PlannedRow[] = [];
   const skipped: SkippedRow[] = [];

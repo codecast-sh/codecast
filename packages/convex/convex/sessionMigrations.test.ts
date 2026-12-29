@@ -70,6 +70,21 @@ describe("planMigration", () => {
   ];
   const base = { session_id: "s", agent_type: "claude_code", status: "active" };
 
+  test("a session no machine owns is sent by the freshest laptop that is not held", () => {
+    const plan = (reserved_for: string | undefined, others: any[]) => planMigration({
+      conversations: [{ ...base, _id: "legacy" }], targetDeviceId: BOX, now: NOW,
+      devices: [{ ...devices[0], last_seen: NOW, reserved_for }, ...others, devices[2]],
+    });
+    const free = { ...devices[1], last_seen: NOW - 1000 };
+    expect(plan(undefined, [free]).rows[0].executor_device_id).toBe(LAPTOP);
+    for (const held of ["records, until lifted", "off: account blocked"]) {
+      expect(plan(held, [free]).rows[0].executor_device_id).toBe(LAPTOP2);
+      const none = plan(held, []);
+      expect(none.rows).toEqual([]);
+      expect(none.skipped[0].reason).toContain("no online local machine");
+    }
+  });
+
   test("laptop → cloud: the owner executes (it holds the files), an offline owner's row waits for it, and an unowned row goes to the freshest online laptop", () => {
     const { rows, skipped } = planMigration({
       conversations: [

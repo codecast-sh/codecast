@@ -48,7 +48,8 @@ import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
 import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
-import { arriveRefusal, leaveRefusal } from "./lib/sessionMigrationPlan";
+import { leaveRefusal } from "./lib/sessionMigrationPlan";
+import { moveRefusalTo, takeRefusal } from "./lib/machineChange";
 import { ownDevice } from "./lib/startQueue";
 
 export { sanitizeSshHost };
@@ -398,9 +399,7 @@ export const moveToRemote = mutation({
  *  session's machine asks it, so a caller of its own (a role's move, a transfer's last step) cannot go round the planner.
  *  Asking for the machine it is on already moves nothing. */
 async function requireMovable(ctx: { db: any }, conv: any, dest: any): Promise<void> {
-  if (conv.owner_device_id && conv.owner_device_id === dest?.device_id) return;
-  const from = conv.owner_device_id ? await ownDevice(ctx, conv.user_id, conv.owner_device_id) : null;
-  const refusal = leaveRefusal(from) ?? arriveRefusal(dest);
+  const refusal = await moveRefusalTo(ctx, conv, dest);
   if (refusal) throw new Error(`This session can't move: ${refusal}`);
 }
 
@@ -1740,8 +1739,7 @@ export const claimConversation = mutation({
     if (!convId) return;
     const conv = await ctx.db.get(convId);
     if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) return;
-    const owner = conv.owner_device_id;
-    if (owner && owner !== args.device_id && leaveRefusal(await ownDevice(ctx, userId, owner))) return { ok: false, owner };
+    if (await takeRefusal(ctx, conv, args.device_id)) return { ok: false, owner: conv.owner_device_id };
     const device = await ownDevice(ctx, userId, args.device_id);
     await ctx.db.patch(convId, {
       owner_device_id: args.device_id,

@@ -114,3 +114,105 @@ test("with any other reservation, or none, an offline machine's session is taken
     expect((await s.after()).owner).toBe("other");
   }
 });
+
+// The other direction: a session that is on another machine does not go to a held one either, by any of the same ways.
+async function setupElsewhere(reserved_for: string | undefined, more: Record<string, unknown> = {}) {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const ids = await t.run(async (ctx) => {
+    const user = await ctx.db.insert("users", { name: "me" });
+    await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: 1, last_used_at: 1 });
+    await ctx.db.insert("devices", { user_id: user, device_id: "laptop", label: "Laptop", platform: "darwin", last_seen: now, local_project_roots: [ROOT] });
+    // Another cloud host, which a daemon elsewhere may take a session from while it is up.
+    await ctx.db.insert("devices", { user_id: user, device_id: "home", label: "Home", platform: "linux", is_remote: true, last_seen: now, local_project_roots: [ROOT] });
+    await ctx.db.insert("devices", { user_id: user, device_id: "kept", label: "Kept", platform: "linux", is_remote: true, last_seen: now, reserved_for });
+    const conv = await ctx.db.insert("conversations", {
+      user_id: user, session_id: "s1", owner_device_id: "home", agent_type: "claude_code", project_path: ROOT,
+      status: "active", is_private: true, message_count: 0, started_at: now, updated_at: now, ...more,
+    });
+    return { user, conv };
+  });
+  const place = { api_token: TOKEN, conversation_id: ids.conv, device_id: "kept", project_path: ROOT };
+  const reconfigure = (args: Record<string, string>) =>
+    t.withIdentity({ subject: `${ids.user}|session` }).mutation(api.conversations.reconfigureSession, { conversation_id: ids.conv, ...args });
+  return {
+    t, ...ids, reconfigure,
+    claimStarted: () => t.mutation(api.devices.claimConversation, { api_token: TOKEN, conversation_id: ids.conv, device_id: "kept" }),
+    register: () => t.run((ctx) => performRegisterManagedSession(ctx, ids.user, { session_id: "s1", pid: 7, conversation_id: ids.conv, device_id: "kept" })),
+    start: () => t.run((ctx) => enqueueStartSession(ctx, ids.user, { conversationId: ids.conv, agentType: "claude", projectPath: ROOT, targetDeviceId: "kept" })),
+    place: () => t.mutation(api.cloud.placeConversation, { ...place, start: false }),
+    claimCheckout: () => t.mutation(api.cloud.claimSharedCheckout, place),
+    after: () => t.run(async (ctx) => ({
+      conv: (await ctx.db.get(ids.conv))!,
+      commands: (await ctx.db.query("daemon_commands").collect()).map((c) => c.command),
+      registered: (await ctx.db.query("managed_sessions").collect()).length,
+    })),
+  };
+}
+
+for (const [reserved_for, why] of [["records, until lifted", "Kept is kept for its records"], ["off: account blocked", "Kept is switched off on purpose"]] as const) {
+  describe(`a session elsewhere and a machine reserved as "${reserved_for}"`, () => {
+    test("the held machine cannot claim or register it", async () => {
+      const s = await setupElsewhere(reserved_for);
+      expect(await s.claimStarted()).toEqual({ ok: false, owner: "home" });
+      expect(await s.register()).toEqual({ notOwner: true, owner: "home" });
+      const after = await s.after();
+      expect(after.conv.owner_device_id).toBe("home");
+      expect(after).toMatchObject({ commands: [], registered: 0 });
+    });
+
+    test("a start named for the held machine sends nothing and says why", async () => {
+      const s = await setupElsewhere(reserved_for);
+      expect(await s.start()).toBeNull();
+      const after = await s.after();
+      expect(after.conv).toMatchObject({ owner_device_id: "home", session_error: expect.stringContaining(why) });
+      expect(after.commands).toEqual([]);
+    });
+
+    test.each(["target_device_id", "cloud_device_id"])("a blank session is not reconfigured onto it with %s, and nothing changes", async (field) => {
+      const s = await setupElsewhere(reserved_for);
+      const before = await s.after();
+      await expect(s.reconfigure({ [field]: "kept", project_path: "/home/me/other" })).rejects.toThrow(why);
+      expect(await s.after()).toEqual(before);
+    });
+
+    test("nor off it, also while its cloud placement is pending", async () => {
+      for (const more of [{}, { cloud_placement: "pending" as const, cloud_placement_token: "t" }]) {
+        const s = await setupElsewhere(reserved_for, { owner_device_id: "kept", ...more });
+        const before = await s.after();
+        await expect(s.reconfigure({ target_device_id: "laptop" })).rejects.toThrow(why);
+        await expect(s.reconfigure({ cloud_device_id: "home" })).rejects.toThrow(why);
+        expect(await s.after()).toEqual(before);
+      }
+    });
+
+    test("a cloud placement does not bring it there", async () => {
+      const s = await setupElsewhere(reserved_for, { cloud_placement: "pending" });
+      const before = await s.after();
+      await expect(s.place()).rejects.toThrow(why);
+      await expect(s.claimCheckout()).rejects.toThrow(why);
+      expect(await s.after()).toEqual(before);
+    });
+
+    test("a new session with no machine yet still starts there by name", async () => {
+      for (const take of ["claimStarted", "register", "start"] as const) {
+        const s = await setupElsewhere(reserved_for, { owner_device_id: undefined });
+        await s[take]();
+        expect((await s.after()).conv.owner_device_id).toBe("kept");
+      }
+    });
+  });
+}
+
+test("with no reservation each of them moves the session as before", async () => {
+  for (const take of ["claimStarted", "register", "start", "place"] as const) {
+    const s = await setupElsewhere(undefined);
+    await s[take]();
+    expect((await s.after()).conv.owner_device_id).toBe("kept");
+  }
+  for (const field of ["target_device_id", "cloud_device_id"]) {
+    const s = await setupElsewhere(undefined);
+    await s.reconfigure({ [field]: "kept" });
+    expect((await s.after()).conv.owner_device_id).toBe("kept");
+  }
+});

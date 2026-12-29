@@ -23,6 +23,7 @@ import { DEVICE_ONLINE_MS, isOffReservation, pathUnderRoot } from "./deviceRouti
 import { releasePreviousOwner } from "./sessionRelease";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly } from "./lib/registerOnly";
+import { requireTakeable } from "./lib/machineChange";
 import {
   CLOUD_START_RUN_MS,
   cloudHostManaged,
@@ -316,6 +317,7 @@ export async function parkOnCloudHost(
   opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[] } = {},
 ): Promise<Id<"daemon_commands"> | null> {
   assertNotRegisterOnly(conv);
+  await requireTakeable(ctx, conv, cloudDeviceId);
   // Every cloud park passes here (web creates, dispatch, moves, re-parks).
   await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv) }, "cloud_hosts_disabled");
   // Cloud placement never waits in the work queue (workQueue.ts): a queued

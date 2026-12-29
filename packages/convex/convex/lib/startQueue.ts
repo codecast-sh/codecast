@@ -17,6 +17,7 @@ import { activeTokenProfile } from "../ccAccountsShared";
 import { accountOffStore } from "./spawnAccount";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
+import { takeRefusal } from "./machineChange";
 import { leaveRefusal } from "./sessionMigrationPlan";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
@@ -436,6 +437,12 @@ export async function enqueueStartSession(
       await ctx.db.patch(opts.conversationId, { session_error: `This session waits to start: ${stays}`, updated_at: Date.now() });
     }
     if (elsewhere) return null;
+  }
+  // Nor does a start named for a held machine take a session another one has.
+  const barred = conv && opts.targetDeviceId ? await takeRefusal(ctx, conv, opts.targetDeviceId) : null;
+  if (barred) {
+    await ctx.db.patch(opts.conversationId, { session_error: `This session stays where it is: ${barred}`, updated_at: Date.now() });
+    return null;
   }
 
   // The one place a dropdown-targeted launch from ANY client (mobile, `cast

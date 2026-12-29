@@ -196,6 +196,25 @@ describe("a queued move never starts a machine that is switched off", () => {
     expect((await performBeginSession(s.ctx, ME as any, { migration_id: before[0]._id, device_id: "laptop" })).ok).toBe(true);
   });
 
+  test("a session no machine owned: held on the laptop that sends it, it waits when that is off and ends when it is kept for records", async () => {
+    const s = setup({ conversations: [onBox("c1", { owner_device_id: undefined })], box: { reserved_for: undefined } });
+    const batch = await queued(s, ["c1"], "box");
+    const [row] = s.rows();
+    expect(row).toMatchObject({ executor_device_id: "laptop", status: "queued" });
+    expect(row.from_device_id).toBeUndefined();
+    const begin = () => performBeginSession(s.ctx, ME as any, { migration_id: row._id, device_id: "laptop" });
+
+    await s.db.patch("d1", { reserved_for: "off" });
+    expect(await handed(s, batch)).toEqual([]);
+    expect(await begin()).toEqual({ ok: false, reason: expect.stringContaining("switched off") });
+    expect(s.rows()[0].status).toBe("queued");
+
+    await s.db.patch("d1", { reserved_for: "records, until lifted" });
+    expect(await begin()).toEqual({ ok: false, reason: expect.stringContaining("kept for its records") });
+    expect(s.rows()[0].status).toBe("failed");
+    expect((await s.db.get("c1")).migration).toBeUndefined();
+  });
+
   test("a batch with other rows is sent, and only those are handed out", async () => {
     const s = setup({ conversations: [onBox("c1"), onBox("c2", { owner_device_id: "other" })] });
     const batch = await queued(s, ["c1", "c2"], "laptop");

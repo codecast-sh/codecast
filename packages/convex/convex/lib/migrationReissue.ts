@@ -17,8 +17,9 @@ export async function enqueueRunner(ctx: { db: any }, userId: Id<"users">, batch
   return id.toString();
 }
 
-/** The two machines a row moves between: the one its session is on, and its destination. */
-export const machinesOf = (row: any, conv: any): Array<string | undefined> => [conv?.owner_device_id ?? row.from_device_id, row.to_device_id];
+/** The machines a row needs: the one its session is on, its destination, and the one that runs the transfer. The last is
+ *  one of the other two, except for a session no machine owned, which a laptop sends from its own copy. */
+export const machinesOf = (row: any, conv: any): Array<string | undefined> => [conv?.owner_device_id ?? row.from_device_id, row.to_device_id, row.executor_device_id];
 
 /** Why a row must stay queued for now: a machine it moves between is switched off. Null when it may run. */
 export function offMachineRefusal(row: any, conv: any, devices: ReadonlyArray<any>): string | null {

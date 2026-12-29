@@ -573,7 +573,7 @@ export async function performBeginSession(
   const off = offMachineRefusal(row, conv, devices);
   if (off) return { ok: false, reason: off };
   // Kept for its records since the row was queued: the row ends here, before either machine is touched.
-  const held = leaveRefusal(owner) ?? arriveRefusal(target);
+  const held = leaveRefusal(owner) ?? arriveRefusal(target) ?? leaveRefusal(devices.find((d: any) => d.device_id === row.executor_device_id));
   if (held) return fail(held);
 
   const managed = conv.session_id
