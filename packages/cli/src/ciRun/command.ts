@@ -328,8 +328,15 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   for (const j of verdict.jobs) deps.log(`  ${j.name.padEnd(28)} ${j.conclusion.padEnd(8)} ${String(j.seconds).padStart(5)}s${j.counts ? "" : " (does not count)"}${j.note ? `  ${j.note}` : ""}`);
   deps.log(`${sha.slice(0, 12)}: ${verdict.conclusion}`);
   if (opts.record !== false && !only) {
-    const r = await deps.record(path.join(out, "verdict.json"), { logs: true });
-    deps.log(r.written ? "recorded" : "not recorded: a newer run of this sha is stored");
+    try {
+      const r = await deps.record(path.join(out, "verdict.json"), { logs: true });
+      deps.log(r.written ? "recorded" : "not recorded: a newer run of this sha is stored");
+    } catch (err) {
+      // A run by hand on a machine that is not the repository's CI (lib/ciRunner.ts) still judged the commit for whoever
+      // ran it: its verdict stays on this machine. A lease's run is the pool's, and its verdict must be stored.
+      if (lease?.key) throw err;
+      deps.log(`not recorded (${err instanceof Error ? err.message : String(err)}); the verdict is in ${out}`);
+    }
   } else if (only) deps.log("partial run (--only): not recorded");
   concluded(verdict.conclusion ?? "infra");
   return RUN_EXIT[verdict.conclusion ?? "infra"];

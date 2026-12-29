@@ -31,6 +31,9 @@ import { noteRunnerMainRun } from "./mainRedRunner";
 import { internal } from "./_generated/api";
 import { CI_POOL_REPOSITORY } from "./ciPool";
 import { installationRoutingRepoTo } from "./githubApp";
+import { isTeamAdmin } from "./privacy";
+import { poolOf, requireRunner, type RunnerCaller } from "./lib/ciRunner";
+
 
 export { LEASE_TTL_MS, MAX_ATTEMPTS };
 
@@ -55,6 +58,12 @@ async function teamOf(ctx: any, args: { api_token?: string; team_id?: Id<"teams"
   return routedTeamFor(ctx, userId, args.repository, args.team_id);
 }
 
+/** teamOf, for a machine that runs the repository's CI (lib/ciRunner.ts): what it says decides deploys and landings. */
+async function runnerOf(ctx: any, args: { api_token?: string; team_id?: Id<"teams">; repository: string }): Promise<{ team: Id<"teams">; repository: string; runner: RunnerCaller }> {
+  const found = await teamOf(ctx, args);
+  return { ...found, runner: await requireRunner(ctx, await requireUserOrToken(ctx, args.api_token), args.api_token, found.team, found.repository) };
+}
+
 async function leaseAt(ctx: any, team: Id<"teams">, repository: string, sha: string, l: Lane, ev: Event = "push"): Promise<Doc<"ci_leases"> | null> {
   const rows: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_sha_lane", (q: any) => q.eq("repository", repository).eq("sha", sha).eq("lane", l)).take(10);
   return rows.find((r) => r.workspace === teamKey(team) && r.event === ev) ?? null;
@@ -63,8 +72,8 @@ async function leaseAt(ctx: any, team: Id<"teams">, repository: string, sha: str
 /**
  * A main commit's run stands in for the queued main commits below it, as GitHub's run of a push's head does. At its
  * claim the run's `before` moves down past every queued push lease below it, so its path-gated jobs see their changes
- * too, and the commit's own parent is kept in `parent`. Nothing below is touched yet: the queue is not trusted (any
- * member's key can enqueue, and the host refuses a head that is not on main only after claiming it).
+ * too, and the commit's own parent is kept in `parent`. Nothing below is touched yet: the queue is not trusted (a
+ * webhook or a look may name a commit main has since dropped, and the host refuses a head that is not on main only after claiming it).
  */
 async function widenBelow(ctx: any, team: Id<"teams">, repository: string, l: Lane, claimed: Doc<"ci_leases">): Promise<void> {
   if (claimed.event !== "push" || claimed.landing || !claimed.before) return;
@@ -182,11 +191,6 @@ async function adoptLanding(ctx: any, team: Id<"teams">, repository: string, sha
   return true;
 }
 
-export async function poolOf(ctx: any, team: Id<"teams">, repository: string): Promise<Doc<"ci_pools"> | null> {
-  const rows: Doc<"ci_pools">[] = await ctx.db.query("ci_pools").withIndex("by_repository", (q: any) => q.eq("repository", repository)).take(10);
-  return rows.find((r) => r.workspace === teamKey(team)) ?? null;
-}
-
 /**
  * Queue what a GitHub push or pull_request delivery brings for a repository with a CI pool, on each of its lanes.
  * Called inside storeWebhookEvent, so a delivery and its queue land together; anything else costs one index read.
@@ -267,12 +271,12 @@ const view = (r: Doc<"ci_leases">, now: number) => ({
  * Commits a watcher saw land on main (the hosts' tick), oldest first, the last one main's tip (shared pushQueue), queued
  * for the pool unless already known; the tip takes its passed landing run's verdict (adoptLanding). Pushes only: a pull
  * request head is queued by GitHub's webhook alone (enqueueFromWebhook), which takes a fork's only from people with
- * write access, because a pool host runs what it claims with the repository's secrets and any member's key can call this.
+ * write access, because a pool host runs what it claims with the repository's secrets.
  */
 export const enqueue = mutation({
   args: { ...auth, repository: v.string(), lane, commits: v.array(v.object({ sha: v.string(), before: v.optional(v.string()) })), event: v.optional(event) },
   handler: async (ctx, args) => {
-    const { team, repository } = await teamOf(ctx, args);
+    const { team, repository } = await runnerOf(ctx, args);
     if ((args.event ?? "push") !== "push") throw new Error("Only GitHub's webhook queues a pull request head.");
     if (args.commits.length > 100) throw new Error("Enqueue at most 100 commits at once.");
     return { added: await enqueueCommits(ctx, team, repository, args.lane, "push", args.commits, { tip: args.commits.at(-1)?.sha, look: true }) };
@@ -322,7 +326,7 @@ export const request = mutation({
 /**
  * Whether Land may push onto the pool's branch only a commit the pool passed as a landing run (landingCi.ts), and
  * with `on`, switch it (`cast ci gate on|off`). A switch, not a commit, so a dead pool never blocks the change that
- * would turn it off. Every landing asks, in every repository: one with no pool, no team or no access to it reads off.
+ * would turn it off; an admin's to make. Every landing asks, in every repository: one with no pool, no team or no access to it reads off.
  */
 export const gate = mutation({
   args: { ...auth, repository: v.string(), on: v.optional(v.boolean()) },
@@ -336,6 +340,7 @@ export const gate = mutation({
     if (args.on !== undefined) {
       if (!pool) throw new Error(`${found.repository} has no CI pool, so no landing can wait on one.`);
       const userId = await requireUserOrToken(ctx, args.api_token);
+      if (!(await isTeamAdmin(ctx, userId, found.team))) throw new Error(`Only an admin of ${found.repository}'s team switches its landing gate.`);
       const user = await ctx.db.get(userId);
       await ctx.db.patch(pool._id, { landing_gate: { on: args.on, at: Date.now(), by: String(user ? personNameFor(user, null) : userId) }, updated_at: Date.now() });
     }
@@ -349,7 +354,7 @@ export const gate = mutation({
 export const registerPool = mutation({
   args: { ...auth, repository: v.string(), branch: v.string(), lanes: v.array(lane), host: v.string(), name: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const { team, repository } = await teamOf(ctx, args);
+    const { team, repository } = await runnerOf(ctx, args);
     return upsertPool(ctx, team, repository, args);
   },
 });
@@ -392,11 +397,11 @@ export const registerPoolInternal = internalMutation({
 export const claim = mutation({
   args: { ...auth, ...key, host: v.string(), run_id: v.string(), event: v.optional(event), before: v.optional(v.string()), landing: v.optional(v.string()), again: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
-    const { team, repository } = await teamOf(ctx, args);
+    const { team, repository, runner } = await runnerOf(ctx, args);
     const sha = sha40(args.sha);
     const now = Date.now();
     const row = await leaseAt(ctx, team, repository, sha, args.lane, args.event ?? "push");
-    const holder = { status: "running" as const, host: args.host, run_id: args.run_id, claimed_at: now, heartbeat_at: now, updated_at: now };
+    const holder = { status: "running" as const, claimed_by: runner, host: args.host, run_id: args.run_id, claimed_at: now, heartbeat_at: now, updated_at: now };
     if (!row) {
       // A pull request lease exists only once the webhook queued it (it takes a fork's only once cleared); a claim never makes one.
       if ((args.event ?? "push") !== "push") return { claimed: false as const, reason: "not_queued" as const, lease: null };
@@ -431,7 +436,7 @@ export const claim = mutation({
 export const heartbeat = mutation({
   args: { ...auth, ...key, host: v.string(), run_id: v.string() },
   handler: async (ctx, args) => {
-    const { team, repository } = await teamOf(ctx, args);
+    const { team, repository } = await runnerOf(ctx, args);
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane, args.event ?? "push");
     if (!row || row.status !== "running" || row.host !== args.host || row.run_id !== args.run_id) return { held: false, holder: row?.host ?? null };
     const now = Date.now();
@@ -444,7 +449,7 @@ export const heartbeat = mutation({
 export const finish = mutation({
   args: { ...auth, ...key, host: v.string(), run_id: v.string(), conclusion: v.string() },
   handler: async (ctx, args) => {
-    const { team, repository } = await teamOf(ctx, args);
+    const { team, repository } = await runnerOf(ctx, args);
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane, args.event ?? "push");
     if (!row || row.host !== args.host || row.run_id !== args.run_id) return { finished: false, holder: row?.host ?? null };
     const now = Date.now();
@@ -474,7 +479,7 @@ async function closeRunnerRows(ctx: any, repository: string, sha: string, which:
 export const release = mutation({
   args: { ...auth, ...key, host: v.string(), run_id: v.string() },
   handler: async (ctx, args) => {
-    const { team, repository } = await teamOf(ctx, args);
+    const { team, repository } = await runnerOf(ctx, args);
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane, args.event ?? "push");
     if (!row || row.status !== "running" || row.host !== args.host || row.run_id !== args.run_id) return { released: false };
     await ctx.db.patch(row._id, { status: "queued", host: undefined, run_id: undefined, heartbeat_at: undefined, updated_at: Date.now() });
