@@ -162,18 +162,20 @@ export async function runCi(shaArg: string, opts: RunOptions, deps: Deps): Promi
     code = await runCiOnce(shaArg, opts, deps, lease, (c) => { conclusion = c; });
   } finally {
     // A run that lost its lease leaves the sha to the host that took it over; one that gave it back left it queued.
-    if (lease.key && !lease.lost && !lease.released) await deps.post?.("/cli/ci/lease/finish", { ...lease.key, conclusion }).catch((err) => deps.log(`lease finish failed: ${err instanceof Error ? err.message : String(err)}`));
+    if (lease.key && !lease.lost && !lease.released) await deps.post?.("/cli/ci/lease/finish", { ...leaseBody(lease), conclusion }).catch((err) => deps.log(`lease finish failed: ${err instanceof Error ? err.message : String(err)}`));
   }
   return code;
 }
 
-type Lease = { lost: boolean; released: boolean; key: null | Record<string, unknown> };
+/** `unstarted`: the run ended before its first verdict (noteStarted), so this host could not start it, which the server benches it for (ciLeases.ts takeBack). */
+type Lease = { lost: boolean; released: boolean; unstarted?: true; key: null | Record<string, unknown> };
+const leaseBody = (lease: Lease) => ({ ...lease.key, ...(lease.unstarted ? { unstarted: true } : {}) });
 
 /** Give the lease back unrun or unrecorded: queued again, for the next host's tick. */
 async function releaseLease(lease: Lease | undefined, deps: Deps): Promise<void> {
   if (!lease?.key || lease.lost || lease.released) return;
   lease.released = true;
-  await deps.post?.("/cli/ci/lease/release", lease.key).catch((err) => deps.log(`lease release failed: ${err instanceof Error ? err.message : String(err)}`));
+  await deps.post?.("/cli/ci/lease/release", leaseBody(lease)).catch((err) => deps.log(`lease release failed: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 /** An infra first attempt, recorded nowhere: its directory set aside, this host leaving the sha alone a while, the lease queued again. */
@@ -182,6 +184,18 @@ async function requeue(out: string, sha: string, lane: string, host: string, lea
   markAvoid(sha, lane);
   await releaseLease(lease, deps);
   deps.log(`${sha.slice(0, 12)}: infra on ${host}; queued again for another host, not recorded${aside ? ` (kept in ${aside})` : ""}`);
+}
+
+/** In a run's directory: the inner half broke before the run began (brokeBefore), whatever verdict is beside it. */
+const UNSTARTED = "unstarted.txt";
+
+/** Whether a run got as far as its first verdict (runCommit writes one as it begins). */
+export const runStarted = (out: string): boolean => existsSync(path.join(out, "verdict.json")) && !existsSync(path.join(out, UNSTARTED));
+
+/** The inner half broke: an infra verdict, marked as a run that never began when it wrote none itself. */
+export function brokeBefore(out: string, verdict: RunnerVerdict, mask: (t: string) => string = (t) => t): void {
+  if (!existsSync(path.join(out, "verdict.json"))) writeFileSync(path.join(out, UNSTARTED), "the runner broke before the run\n");
+  writeFileSync(path.join(out, "verdict.json"), `${mask(JSON.stringify(verdict, null, 2))}\n`);
 }
 
 async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: Lease, concluded: (c: string) => void = () => {}): Promise<number> {
@@ -276,7 +290,8 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     if (opts.record === false || only) return;
     if (!force && Date.now() - lastBeat < 4 * 60_000) return;
     lastBeat = Date.now();
-    try { await deps.record(path.join(out, "verdict.json"), { logs: false }); } catch (err) { deps.log(`heartbeat record failed: ${err instanceof Error ? err.message : String(err)}`); }
+    // A failed one is tried again in 15 seconds: the server takes a job back from a host that shows no run for it (NO_RUN_MS).
+    try { await deps.record(path.join(out, "verdict.json"), { logs: false }); } catch (err) { lastBeat -= 4 * 60_000 - 15_000; deps.log(`heartbeat record failed: ${err instanceof Error ? err.message : String(err)}`); }
   };
 
   let verdict: RunnerVerdict | null = null;
@@ -306,6 +321,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     }
     sh("sudo", ["-n", "systemctl", "stop", `ownci-${id.replace("-", "_")}.slice`]);
     if (existsSync(path.join(out, "not-triggered.txt"))) { deps.log(`not run: ${readFileSync(path.join(out, "not-triggered.txt"), "utf-8").trim()}`); concluded("not_triggered"); return 0; }
+    if (lease && !runStarted(out)) lease.unstarted = true;
     if (lease?.lost) { deps.log("stopped: the lease went to another host, which records this sha"); return RUN_EXIT.infra; }
     try {
       verdict = JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")) as RunnerVerdict;
@@ -334,6 +350,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   concluded(verdict.conclusion ?? "infra");
   return RUN_EXIT[verdict.conclusion ?? "infra"];
   } catch (err) {
+    if (lease && !runStarted(out)) lease.unstarted = true;
     // A runner that threw (its host, the verdict store) judged nothing: like an infra verdict, a lease's first attempt
     // goes again on another host rather than ending infra.
     if (!lease?.key || lease.lost || lease.released || !requeueInfra({ conclusion: "infra", attempt: opts.attempt, enabled: config.host.requeue_infra, partial: !!opts.only })) throw err;
@@ -404,7 +421,7 @@ export async function runInner(jobFile: string): Promise<number> {
   } catch (err) {
     say(`the runner broke before the run: ${err instanceof Error ? err.message : String(err)}`);
     const v: RunnerVerdict = { version: 1, repository: input.repository, sha: input.sha, name: config.name, kind: input.event === "pull_request" ? "landing" : "main", host: input.host, run_id: `castci-${input.id}`, started_at: Date.now(), finished_at: Date.now(), status: "completed", conclusion: "infra", jobs: [] };
-    writeFileSync(path.join(input.out, "verdict.json"), `${masker.apply(JSON.stringify(v, null, 2))}\n`);
+    brokeBefore(input.out, v, masker.apply.bind(masker));
   } finally {
     noteResources(input.out, sampler.stop(), masker.apply.bind(masker), say);
     release();

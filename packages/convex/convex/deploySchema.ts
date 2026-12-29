@@ -186,11 +186,15 @@ export const deployTables = {
     host: v.optional(v.string()),
     run_id: v.optional(v.string()),
     claimed_at: v.optional(v.number()),
+    // When the holder's run first recorded itself (ciVerdicts.record); absent until then, and again at each claim.
+    started_at: v.optional(v.number()),
     heartbeat_at: v.optional(v.number()),
     // How many times the sha was claimed: above 1, a host died (or gave it back) mid-run.
     attempts: v.number(),
     // The previous holder a takeover replaced, and why.
     taken_from: v.optional(v.object({ host: v.string(), run_id: v.optional(v.string()), heartbeat_at: v.number() })),
+    // The runs the job was taken from, every one: a late report of theirs never speaks for it (ciLeases.runRecorded).
+    displaced: v.optional(v.array(v.string())),
     conclusion: v.optional(v.string()),
     // A push lease finished at birth with its sha's passed landing run (ciLeases.ts adoptLanding): that lease.
     verdict_from: v.optional(v.id("ci_leases")),
@@ -240,6 +244,8 @@ export const deployTables = {
     // The standing alert that no host picks up a landing's CI (ciUnclaimed.ts): the request it named and when it was
     // told. Absent once a host claims again.
     unclaimed: v.optional(v.object({ lease_id: v.id("ci_leases"), told_at: v.number() })),
+    // Hosts that held a job without showing a run for it, and since when they get none (ciLeases.heartbeat).
+    benched: v.optional(v.array(v.object({ host: v.string(), at: v.number() }))),
     // The branch's tip when the pool controller last looked (ciPool.ts watchMain): what landed since is queued from here.
     seen_head: v.optional(v.string()),
     // How those looks go (ciPool.recordLook), for the alert when none has worked for a while (ciUnclaimed.checkLooks):
