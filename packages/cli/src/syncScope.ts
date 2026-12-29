@@ -8,6 +8,7 @@
 // forever as phantom "stuck syncs" (file changed, never synced, "last sync
 // 20618 days ago").
 
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
@@ -48,6 +49,20 @@ export function isPathExcluded(projectPath: string, excludedPaths?: string): boo
   }
 
   return false;
+}
+
+/**
+ * Take the excluded folders on disk into the config a running daemon syncs by.
+ * Answers whether a folder came back into sync, so its transcripts are read now.
+ */
+export function takeExcludedPaths(active: Config, onDisk: Config, log: (message: string) => void): boolean {
+  const before = active.excluded_paths ?? "", after = onDisk.excluded_paths ?? "";
+  if (before === after) return false;
+  active.excluded_paths = onDisk.excluded_paths;
+  log(`Excluded paths: ${after || "none"}`);
+  const list = (value: string) => value.split(",").map(p => p.trim()).filter(p => p.length > 0);
+  const kept = list(after);
+  return list(before).some(p => !kept.includes(p));
 }
 
 /** A folder is in a list when it is one of them or sits below one; a
@@ -95,6 +110,28 @@ export function transcriptScopeRefusal(workspacePath: string | null, config: Con
   if (launched && config.sync_mode === "selected") return null;
   if (!isProjectAllowedToSync(workspacePath, config)) return `${config.sync_mode === "selected" ? "non-selected" : "excluded"} project ${workspacePath}`;
   return null;
+}
+
+/**
+ * The folder a Gemini transcript belongs to, or null. gemini-cli keeps a
+ * project's sessions in ~/.gemini/tmp/<project>/chats: it writes the folder to
+ * a `.project_root` file beside `chats`, and older versions named <project> by
+ * the SHA-256 of the folder instead. A hash names a folder only when it is one
+ * the scope lists, selected or excluded.
+ */
+export function geminiWorkspace(transcriptPath: string, config: Config): string | null {
+  const projectDir = path.dirname(path.dirname(transcriptPath));
+  let recorded = "";
+  try { recorded = fs.readFileSync(path.join(projectDir, ".project_root"), "utf8").trim(); } catch {}
+  if (path.isAbsolute(recorded)) return recorded;
+  const listed = [
+    ...(config.sync_projects ?? []),
+    ...(config.sync_excluded ?? []),
+    ...managedExcludedPaths(),
+    ...(config.excluded_paths ?? "").split(",").map(p => p.trim()).filter(p => p.length > 0),
+  ];
+  return listed.map(folder => path.resolve(folder))
+    .find(folder => createHash("sha256").update(folder).digest("hex") === path.basename(projectDir)) ?? null;
 }
 
 /**

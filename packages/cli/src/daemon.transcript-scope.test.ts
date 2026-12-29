@@ -322,7 +322,7 @@ test("Claude: a pass waiting to retry sends nothing once its folder leaves the s
   });
   const deps = { config: { user_id: "user" }, syncService, conversationCache: {}, retryQueue: queue, pendingMessages: {}, titleCache: {}, updateState: () => {} };
   setActiveConfigForTests(BOTH_SELECTED);
-  const owner = claudeTranscriptRetrySync(new Map(), file, sessionId, OUTSIDE, deps as Parameters<typeof claudeTranscriptRetrySync>[4]);
+  const owner = claudeTranscriptRetrySync(new Map(), file, sessionId, () => OUTSIDE, deps as Parameters<typeof claudeTranscriptRetrySync>[4]);
 
   const settled = owner.invalidateAndAwait();
   for (let i = 0; i < 600 && creates.length === 0; i++) await Bun.sleep(20);
@@ -334,6 +334,20 @@ test("Claude: a pass waiting to retry sends nothing once its folder leaves the s
   await settled;
 
   expect(server.calls.filter((call) => call === "createConversation" || call === "addMessages")).toEqual([]);
+}, 90_000);
+
+test("Claude: a followed transcript is judged by the folder it records, not the one first guessed", async () => {
+  const { sessionId, file } = claudeTranscript(SELECTED);
+  const server = recordingServer();
+  const deps = { config: { user_id: "user" }, syncService: server.syncService, conversationCache: {}, retryQueue: queue, pendingMessages: {}, titleCache: {}, updateState: () => {} };
+  setActiveConfigForTests(ONLY_SELECTED);
+  let folder = OUTSIDE; // the guess, from a directory name that cannot tell my_app from my/app
+  const owner = claudeTranscriptRetrySync(new Map(), file, sessionId, () => folder, deps as Parameters<typeof claudeTranscriptRetrySync>[4]);
+  await owner.invalidateAndAwait();
+  expect(server.calls).toEqual([]);
+  folder = SELECTED;
+  await owner.invalidateAndAwait();
+  expectUploaded(server.calls);
 }, 90_000);
 
 test("Claude: a session codecast started still syncs outside the selected projects, its subagents with it", async () => {

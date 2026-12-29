@@ -375,6 +375,28 @@ describe("SyncService.addMessages remote reconciliation", () => {
     expect(sentBatches[0].map((m: any) => m.message_uuid)).toEqual(["u2"]);
   });
 
+  it("asks what the server has only once a write of the same conversation is done, so a line it is sending counts", async () => {
+    const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
+    const rows = new Map<string, string>();
+    let land!: () => void;
+    const landing = new Promise<void>((resolve) => { land = resolve; });
+    (sync as any).client = {
+      query: async (_n: string, args: any) => args.message_uuids.filter((uuid: string) => rows.has(uuid)),
+      mutation: async (_n: string, args: any) => {
+        await landing;
+        for (const m of args.messages) rows.set(m.message_uuid, m.content);
+        return { inserted: args.messages.length, ids: [] };
+      },
+    };
+
+    const pass = sync.addMessages({ conversationId: "convA", messages: [{ ...msg("u1"), content: "the whole answer" }] });
+    const retry = sync.addMessages({ conversationId: "convA", messages: [{ ...msg("u1"), content: "the wh" }], reconcileRemoteExisting: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    land();
+    await Promise.all([pass, retry]);
+    expect([...rows]).toEqual([["u1", "the whole answer"]]);
+  });
+
   it("skips the mutation entirely when every message already exists remotely", async () => {
     const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
     let mutations = 0;

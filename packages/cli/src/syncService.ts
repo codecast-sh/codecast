@@ -894,25 +894,18 @@ export class SyncService {
     });
   }
 
-  private async existingMessageUuids(conversationId: string, messageUuids: string[]): Promise<Set<string> | null> {
+  /** A failure throws. To a retry, no answer read as "none of them" would write an old copy over the line the server has. */
+  private async existingMessageUuids(conversationId: string, messageUuids: string[]): Promise<Set<string>> {
     if (messageUuids.length === 0) return new Set();
     await this.throttle();
-    try {
-      return await this.guarded(async () => {
-        const existing = await this.client.query(
-          "messages:existingMessageUuids" as any,
-          {
-            conversation_id: conversationId,
-            message_uuids: messageUuids,
-            api_token: this.apiToken,
-          }
-        );
-        return new Set(Array.isArray(existing) ? existing : []);
-      });
-    } catch (error) {
-      if (error instanceof AuthExpiredError) throw error;
-      return null;
-    }
+    return this.guarded(async () => {
+      const existing = await withTimeout(
+        this.client.query("messages:existingMessageUuids" as any, { conversation_id: conversationId, message_uuids: messageUuids, api_token: this.apiToken }),
+        ADD_MESSAGES_BATCH_TIMEOUT_MS,
+        "existingMessageUuids"
+      );
+      return new Set(Array.isArray(existing) ? existing : []);
+    });
   }
 
   /** One stat or read of a file an agent named, bounded (LOCAL_FILE_IO_TIMEOUT_MS). */
@@ -1699,22 +1692,6 @@ export class SyncService {
       preparedIndexes?.set(preparedMessages[preparedMessages.length - 1], inputIndex);
     }
 
-    let sendMessages = preparedMessages;
-    if (params.reconcileRemoteExisting) {
-      const uuids = sendMessages
-        .map((msg) => msg.message_uuid)
-        .filter((uuid): uuid is string => typeof uuid === "string" && uuid.length > 0);
-      if (uuids.length > 0) {
-        const existing = await this.existingMessageUuids(params.conversationId, uuids);
-        if (existing && existing.size > 0) {
-          sendMessages = sendMessages.filter((msg) => !msg.message_uuid || !existing.has(msg.message_uuid));
-          if (sendMessages.length === 0) {
-            return { inserted: 0, ids: [] };
-          }
-        }
-      }
-    }
-
     // Batch by bytes, not just count. A single message can carry a large
     // inline image (up to MAX_INLINE_IMAGE_SIZE when Convex storage upload
     // fails), so a count-only cap of BATCH_SIZE lets an image-heavy batch grow
@@ -1723,11 +1700,18 @@ export class SyncService {
     // every retry identically, and because sync advances the file position only
     // after a batch lands, the whole tail behind it stays stuck forever. An
     // oversized single message still goes out alone (one message can't split).
-    const batches = chunkMessagesBySize(sendMessages);
-
+    //
     // Serialize the actual writes per conversation so concurrent sync triggers
-    // don't stampede the one conversation doc (see conversationWriteChains).
+    // don't stampede the one conversation doc (see conversationWriteChains). What
+    // the server has is asked in here too: a pass that holds the lock may be sending it.
     return this.withConversationLock(params.conversationId, async () => {
+      let sendMessages = preparedMessages;
+      if (params.reconcileRemoteExisting) {
+        const uuids = sendMessages.map((msg) => msg.message_uuid).filter((uuid): uuid is string => typeof uuid === "string" && uuid.length > 0);
+        const existing = await this.existingMessageUuids(params.conversationId, uuids);
+        sendMessages = sendMessages.filter((msg) => !msg.message_uuid || !existing.has(msg.message_uuid));
+      }
+      const batches = chunkMessagesBySize(sendMessages);
       let totalInserted = 0;
       const allIds: string[] = [];
 

@@ -6351,6 +6351,7 @@ program
 
     const displayValue = sensitiveKeys.includes(configKey) ? maskToken(value) : String(stored);
     console.log(`Updated ${configKey}: ${displayValue}`);
+    if (configKey === "excluded_paths") console.log("A running daemon follows it within a minute.");
     if (configKey === "claude_account_copy_auto" && stored === true) console.log(ACCOUNT_COPY_AUTO_WARNING);
   });
 

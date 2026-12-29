@@ -68,6 +68,8 @@ export interface RetryQueueConfig {
   // empty" while messages pile into the queue. The drain side already refreshes
   // via the executor, so this hook only needs to cover enqueue.
   onEnqueue?: () => void;
+  /** What an operation is judged by when it is sent (queuedScope.ts), kept on it as `scope`. */
+  scopeOf?: (params: Record<string, unknown>) => object | undefined;
 }
 
 // Match the Convex addMessages sub-batch size in syncService. Queueing a
@@ -173,8 +175,10 @@ function compactConversation(
   let createdAt = Date.now();
   let nextRetryAt = Date.now() + 1000;
   let lastError: string | undefined;
+  let scope: unknown;
 
   for (const op of ordered) {
+    scope = op.params.scope ?? scope; // the newest pass knows best
     attempts = Math.max(attempts, op.attempts);
     createdAt = Math.min(createdAt, op.createdAt);
     nextRetryAt = Math.min(nextRetryAt, op.nextRetryAt);
@@ -194,7 +198,7 @@ function compactConversation(
   const replacements = chunks.map((chunk, i) => ({
     id: `addMessages-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-c${i}`,
     type: "addMessages" as const,
-    params: { conversationId, messages: chunk },
+    params: { ...(scope ? { scope } : {}), conversationId, messages: chunk },
     attempts,
     nextRetryAt,
     createdAt,
@@ -350,8 +354,10 @@ export class RetryQueue {
   /** Per-conversation chunk ceiling, lowered each time a batch times out. */
   private readonly conversationChunkLimits = new Map<string, number>();
   private readonly log: (message: string, level?: LogLevel) => void;
+  private readonly scopeOf: RetryQueueConfig["scopeOf"];
 
-  constructor(config: RetryQueueConfig = {}) {
+  constructor({ scopeOf, ...config }: RetryQueueConfig = {}) {
+    this.scopeOf = scopeOf;
     const limits = this.conversationChunkLimits;
     const log = (this.log = config.onLog ?? (() => {}));
     // The package's constructor loads the persisted queue, so `onRestore` runs
@@ -427,6 +433,8 @@ export class RetryQueue {
   }
 
   add(type: RetryOperationType, params: Record<string, unknown>, error?: string): string {
+    const scope = this.scopeOf?.(params);
+    if (scope) params = { ...params, scope };
     if (type !== "addMessages") return this.queue.add(type, params, error);
 
     let msgs = (params as { messages?: unknown[] }).messages;
