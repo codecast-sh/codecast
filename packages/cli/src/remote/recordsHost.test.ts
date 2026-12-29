@@ -14,6 +14,7 @@ import { credentialPushScript, replaceFromStdin } from "./credentialPush";
 import { functionBlock } from "../test-helpers/sourceRegion";
 import { deviceLabel } from "./device";
 import { LoginRounds, readKeyStore } from "./loginRounds";
+import { takeCopies } from "./recordsCounts";
 import { copiesTo, withReservation } from "./recordsHost";
 import { copyAgentAuthToRemote, copyAgentAuthToRemoteAsync, copyCredentialToRemote, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, ensureRemoteCodexTrust, shq, sshBase, sshDestination, type RemoteHost } from "./session-move";
 import { SHARED_HOST_PUSH_GUARD } from "./sharedHostGuard";
@@ -230,6 +231,48 @@ describe("the login copies", () => {
     expect(() => copyCredentialToRemote(toRemoteHost(records))).toThrow("receiver exited 255");
     await expect(copyCredentialToRemoteAsync(toRemoteHost(records))).rejects.toThrow("receiver exited 255");
     expect(copyAgentAuthToRemote(toRemoteHost(records), bundle).pushed).toBe(false);
+  });
+});
+
+describe("the counts for the heartbeat", () => {
+  /** What was counted since the last look. */
+  const counted = () => { const t = takeCopies(false); t?.done(true); return t?.counts; };
+  const login = () => path.join(there, ".claude", ".credentials.json");
+  const noDial = { deps: { lock: async () => { throw new Error("dialed"); } } as never };
+
+  test("a records machine: a renewal that changed something and each refused copy count once, one in step does not", async () => {
+    const host = toRemoteHost(records);
+    copyCredentialToRemote(host);
+    expect(counted()).toBeUndefined();
+    fs.writeFileSync(login(), "older");
+    copyCredentialToRemote(host);
+    expect(counted()).toEqual({ renewed: 1, refused: 0, unread: 0 });
+    await copyCredentialToRemoteAsync(host);
+    expect(counted()).toBeUndefined();
+    await mirrorHomeToHost(host, noDial);
+    await copyProviderKeysToRemoteAsync(host, null);
+    ensureRemoteCodexTrust(host, "/w", { userId: "U", deviceId: "D" });
+    await syncChoice(readHosts()[1], offline);
+    expect(counted()).toEqual({ renewed: 0, refused: 4, unread: 0 });
+  });
+
+  test("a reservation that could not be read has its own number, and its renewals are not counted", async () => {
+    writeHosts([entry("i-1", { reservationReadAt: undefined })]);
+    const host = toRemoteHost(readHosts()[0]!);
+    await mirrorHomeToHost(host, noDial);
+    fs.writeFileSync(login(), "older");
+    expect(copyCredentialToRemote(host).said).toContain("renewed the Claude login");
+    expect(counted()).toEqual({ renewed: 0, refused: 0, unread: 1 });
+  });
+
+  test("an ordinary machine counts nothing, and a count that cannot be written changes no copy", async () => {
+    copyCredentialToRemote(toRemoteHost(ordinary));
+    copyAgentAuthToRemote(toRemoteHost(ordinary), bundle);
+    expect(counted()).toBeUndefined();
+    fs.mkdirSync(path.join(process.env.CODECAST_DIR!, "records-copies"));
+    fs.writeFileSync(login(), "older");
+    expect(copyCredentialToRemote(toRemoteHost(records))).toEqual({ pushed: true, cred: CRED, said: "renewed the Claude login (1 file)" });
+    expect(await mirrorHomeToHost(toRemoteHost(records), noDial)).toMatchObject({ skipped: "takes no home" });
   });
 });
 

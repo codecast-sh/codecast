@@ -28,7 +28,7 @@ import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFl
 import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries, SETUP_COPY_FALLBACK } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
-import { copiesTo, KEYS_STAY, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { copiesTo, homeRefused, KEYS_STAY, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
 import { RENEW_RECEIVER } from "./renewOnly.py.js";
 import { deviceId as localDeviceId, deviceLabel } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
@@ -791,7 +791,7 @@ export interface ProviderKeysPushOutcome {
  * credential push) with a hard 60s kill so a wedged ssh can't leak.
  */
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {
-  if (copiesTo(host).signIns === "renewals") return blob === null ? { pushed: true, said: KEYS_STAY } : renewed(await renewAsync(host, "keys", blob));
+  if (copiesTo(host).signIns === "renewals") return blob === null ? leftOut(host, KEYS_STAY) : renewed(await renewAsync(host, "keys", blob));
   // No local keys → remove the remote store so "cleared here" means "cleared there".
   const argv = blob === null
     ? [...sshBase(host), sshDestination(host), "rm -f ~/.codecast/provider-keys.json"]
@@ -848,8 +848,8 @@ export async function copyAgentAuthToRemoteAsync(host: RemoteHost, bundle: Agent
 }
 
 /** The renew-only push (renewOnly.py.ts), for a machine whose copiesTo says so. */
-const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(kind, runReceiver(host, RENEW_RECEIVER, { kind, body }));
-const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body }));
+const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(host, kind, runReceiver(host, RENEW_RECEIVER, { kind, body }));
+const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(host, kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body }));
 
 /** A failed renewal throws like any other failed push of a login. */
 function renewed(r: AgentAuthPushOutcome, cred?: string): CredentialPushOutcome {
@@ -889,7 +889,7 @@ export function ensureRemoteCodexTrust(host: RemoteHost, remoteCwd: string, orig
     if (cfg?.user_id) who = { userId: cfg.user_id, deviceId: localDeviceId() };
   }
   if (!who) return { pushed: false, kept: [], reason: "not logged in on this laptop — cast login" };
-  if (copiesTo(host).signIns === "renewals") return { pushed: true, kept: [], said: "no trust entry added" };
+  if (copiesTo(host).signIns === "renewals") return { ...leftOut(host, "no trust entry added"), kept: [] };
   return copyAgentAuthToRemote(host, trustOnlyBundle(who, [remoteCwd]));
 }
 
@@ -1050,7 +1050,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   // 2. host git readiness BEFORE the first commit lands there: known_hosts,
   //    the device key, and the mirrored identity (or the global placeholder)
   //    in the host's ~/.gitconfig. Non-fatal: a move must not be lost to it.
-  if (repo && copiesTo(host).home) {
+  if (repo && !homeRefused(host)) {
     try {
       const { ensureHostGitReady } = await import("../cloud/hostGit.js");
       ensureHostGitReady(host, { localGitRoot: root, repoPath: remoteRoot, onProgress: (m) => console.error(`  ${m}`) });
