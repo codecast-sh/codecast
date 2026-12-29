@@ -10,6 +10,7 @@ digraph change {
   // on a run of its own when it has.
   direct_check [removed]
   direct_fix [removed]
+  direct_changes [removed]
   direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=900]
   // On Codex, so a release never waits on the Claude accounts the sessions share.
   direct_review [agent=codex, guide="@change/review.guide.md"]
@@ -23,8 +24,8 @@ digraph change {
   start -> pr
   start -> direct_review [condition="ship_mode = direct", label="straight to main"]
   direct_review -> direct_ci [condition="review_verdict = approve", label="approved"]
-  direct_review -> direct_revise [condition="review_verdict = changes and change_conversation", label="changes asked"]
-  direct_review -> direct_changes [condition="review_verdict = changes", label="changes asked, no session"]
+  // The fix goes to the session the change came from; a change from no session is fixed by a hand of the run's own.
+  direct_review -> direct_revise [condition="review_verdict = changes", label="changes asked"]
   direct_review -> direct_rejected [condition="review_verdict = reject", label="rejected"]
   direct_review -> direct_unreviewed [label="no verdict"]
   // Only exit 1 is a red CI (pool_ci.sh). Any other failure, its timeout included, is no verdict, and an untested
