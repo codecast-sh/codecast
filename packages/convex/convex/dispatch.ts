@@ -100,7 +100,7 @@ import {
   canFileConversation,
 } from "./buckets";
 import { advanceLocalViewRevision, runLocalCommand } from "./localFirstCommands";
-import { withoutCommandWrites } from "./lib/reconfigureWrites";
+import { withNameMarked, withoutCommandWrites } from "./lib/reconfigureWrites";
 import { RECEIPT_OWNS_SERVER_WRITE, hasReceiptCommandId, receiptCommandId, receiptLocalResult, receiptOrLegacyCommandId, runReceiptBackedCreate, validatedCreateContinuation } from "./dispatchReceipts";
 import { deleteRecordingRun } from "./callRecordings";
 import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./sessionOwners";
@@ -243,7 +243,7 @@ export const dispatch = mutation({
       !(hasReceiptCommandId(result) && RECEIPT_OWNS_SERVER_WRITE.has(action))
     ) {
       const close = EXPLICIT_CLOSE_ACTIONS.has(action);
-      await applyPatches(ctx, userId, withoutCommandWrites(action, actionArgs, patches), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs), chosen: answerChosen(action, actionArgs) });
+      await applyPatches(ctx, userId, withNameMarked(action, actionArgs, withoutCommandWrites(action, actionArgs, patches)), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs), chosen: answerChosen(action, actionArgs) });
     }
 
     const out = sideEffect ? await sideEffect(ctx, userId, actionArgs, result) : undefined;

@@ -1,7 +1,8 @@
 // The session menu's Close and Kill, and the selection's Kill, mounted: Close
 // is one press; Kill ends at once when nothing is lost and asks first
 // (killReviewOf) when it would cancel a trigger, drop queued messages or cut a
-// turn off.
+// turn off. Also the menu a search result opens before its session was ever
+// opened (lib/searchSessionMenu).
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
@@ -33,6 +34,7 @@ const React = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { SessionMenuItems } = await import("../ObjectContextMenus");
+const { searchSessionMenu } = await import("../../../lib/searchSessionMenu");
 const { KillSelection } = await import("../../BulkMoveSessions");
 const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import("../../ui/dropdown-menu");
 type InboxSession = import("../../../store/inboxStore").InboxSession;
@@ -56,12 +58,12 @@ beforeEach(() => {
 });
 afterEach(async () => { await React.act(async () => root.unmount()); await tick(); w.document.body.innerHTML = '<div id="root"></div>'; });
 
-async function openMenu(session: InboxSession) {
+async function openMenu(session: InboxSession, isForeign = false) {
   await React.act(async () => root.render(
     <DropdownMenu open>
       <DropdownMenuTrigger asChild><button type="button">open</button></DropdownMenuTrigger>
       <DropdownMenuContent>
-        <SessionMenuItems session={session} onClose={() => calls.push("close")} onKill={() => calls.push("kill")} />
+        <SessionMenuItems session={session} isForeign={isForeign} onClose={() => calls.push("close")} onKill={() => calls.push("kill")} />
       </DropdownMenuContent>
     </DropdownMenu>,
   ));
@@ -99,6 +101,43 @@ describe("the session menu", () => {
     await openMenu(row("a", { inbox_dismissed_at: NOW - 1000 }));
     expect(itemNamed("Close")).toBeUndefined();
     expect(itemNamed("Kill session")).toBeDefined();
+  });
+});
+
+// The first right-click on a search result, with nothing about the session cached.
+describe("a search result nobody opened yet", () => {
+  const ID = "jx700000000000000000000000000001";
+  const hit = (isOwn: boolean) => searchSessionMenu({ conversationId: ID, title: "Found", isOwn });
+  const store = () => useInboxStore.getState() as any;
+  const openHit = async (isOwn: boolean) => { const { session, isForeign } = hit(isOwn); await openMenu(session, isForeign); };
+
+  test("a teammate's offers Rename, Pin, Label and Mark unread, and none that move the owner's card", async () => {
+    await openHit(false);
+    for (const name of ["Mark unread", "Pin session", "Label", "Rename"]) expect(itemNamed(name)).toBeDefined();
+    for (const name of ["Close", "Kill session"]) expect(itemNamed(name)).toBeUndefined();
+    // Nothing joins the inbox for having been searched.
+    expect(store().sessions[ID]).toBeUndefined();
+  });
+
+  test("Pin puts a teammate's in my sidebar", async () => {
+    const ui = store().clientState.ui;
+    useInboxStore.setState({ clientState: { ...store().clientState, ui: { ...ui, sidebar_pins: [] } } } as any);
+    await openHit(false);
+    await press(itemNamed("Pin session")!);
+    expect(store().clientState.ui.sidebar_pins).toEqual([{ kind: "session", id: ID, label: "Found" }]);
+  });
+
+  test("Rename opens on it and the new name is written, marked as a person's", async () => {
+    for (const isOwn of [false, true]) {
+      useInboxStore.setState({ conversations: {} } as any);
+      await openHit(isOwn);
+      await press(itemNamed("Rename")!);
+      expect(store().palette).toMatchObject({ open: true, initialMode: "rename", targetType: "session" });
+      expect(store().palette.targets[0]).toMatchObject({ _id: ID, title: "Found" });
+      store().renameSession(ID, "Named");
+      expect(store().conversations[ID]).toMatchObject({ title: "Named", title_is_custom: true });
+      store().closePalette();
+    }
   });
 });
 
