@@ -289,13 +289,20 @@ describe("a worker whose start its machine refused", () => {
     expect(told).toEqual(["worktree", "login", "worktree"]);
   });
 
-  test("the parent is told to kill it before clearing the reason: its machine may start it again by itself", async () => {
+  test("the refusal is said as of its time, and a worker that recovers before the parent reads it reports as any other", async () => {
     const w = world([blank("a")], []);
     await refuse(w, "a");
     await performTellParent(w.ctx, w.scheduled[0].args);
     const { content } = wakes(w.tables)[0];
-    expect(content.indexOf("cast kill")).toBeGreaterThan(0);
-    expect(content.indexOf("cast kill")).toBeLessThan(content.indexOf("clear the reason"));
+    expect(content).toContain(`at ${new Date(Date.now()).toISOString()}`);
+    // Looking comes before replacing: by the time the parent reads this the worker may be running, or done.
+    expect(content.indexOf("cast sessions")).toBeGreaterThan(0);
+    expect(content.indexOf("cast sessions")).toBeLessThan(content.indexOf("cast kill"));
+    // The account came back while the parent was busy: the worker ran and finished.
+    Object.assign(row(w.tables, "a"), { ...worker("a"), has_pending_messages: false, hand_wake_notified_key: row(w.tables, "a").hand_wake_notified_key });
+    w.tables.managed_sessions.push(session("a", "idle"));
+    expect(await performTellParent(w.ctx, { conversation_id: "conversations_a" as any })).toEqual({ told: 1 });
+    expect(wakes(w.tables)[1].content).not.toContain("could not start");
   });
 
   test("a safety block on the row outlives a refused start", async () => {
