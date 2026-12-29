@@ -989,6 +989,7 @@ export const listDevices = query({
         // What keeps it from reading a cloud agent provider (Settings: not "connected").
         cloud_agent_blocks: d.cloud_agent_blocks ?? undefined,
         agent_clis: d.agent_clis ?? undefined,
+        opencode_store_unreadable: d.opencode_store_unreadable ?? undefined,
         // Git-plane health + the device's public git key (grant-access flow).
         git_plane: d.git_plane ?? undefined,
         git_pubkey: d.git_pubkey ?? undefined,

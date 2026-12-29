@@ -7,6 +7,7 @@ import {
   isOpencodeModelName,
   isOpencodeProfileId,
   normalizeOpencodeProfileInventory,
+  opencodeStoreNote,
 } from "./opencodeProfile";
 
 describe("the profile id rule", () => {
@@ -102,5 +103,28 @@ describe("normalizeOpencodeProfileInventory", () => {
     const kept = normalizeOpencodeProfileInventory({ collected_at: -1, profiles: [] })!;
     expect(kept.profiles).toEqual([]);
     expect(kept.collected_at).toBeGreaterThanOrEqual(before);
+  });
+});
+
+describe("opencodeStoreNote", () => {
+  test("a machine that is beating and cannot read an OpenCode store, with a newer codecast to take, says to update", () => {
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: true, update_available: "1.2.3" })).toBe("Can't read this OpenCode version, update codecast");
+  });
+
+  test("on the newest codecast, or one with no check yet, it does not send the person to an update that is not there", () => {
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: true })).toBe("Can't read this OpenCode version yet");
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: true, update_available: "" })).toBe("Can't read this OpenCode version yet");
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: true, update_available: null })).toBe("Can't read this OpenCode version yet");
+  });
+
+  test("no note from a daemon that does not send the field, or one that reads its store", () => {
+    expect(opencodeStoreNote({ online: true })).toBeNull();
+    expect(opencodeStoreNote({ online: true, update_available: "1.2.3" })).toBeNull();
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: false })).toBeNull();
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: null })).toBeNull();
+  });
+
+  test("no note from a machine that is not beating", () => {
+    expect(opencodeStoreNote({ online: false, opencode_store_unreadable: true, update_available: "1.2.3" })).toBeNull();
   });
 });
