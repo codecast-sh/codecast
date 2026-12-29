@@ -42,6 +42,9 @@ export { sameCode };
 import { validateJudgeFixCard, type JudgeFixCard } from "@codecast/shared/contracts/judgeFix";
 import { isJudgeProblem, JUDGE_CASE_SOURCE } from "@codecast/shared/contracts/judgeReview";
 import { cancelCore, createRunCore, isLiveRunStatus, openDecisionOf, queueRunOnDaemon, resumeRunAt, stationSession, type GateChoice } from "./workflow_runs";
+import { stopReplacedReaders } from "./lib/closeAside";
+import { peopleKey } from "./lib/cardRecipients";
+import { nextReadFields } from "./lib/cardReaders";
 import { adoptedCategory } from "./lib/decisionCategory";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, refreshHolder, routeFor, routeToRole, syncDecisionInbox, tellHearingRole, userMayRead, withdrawClosedProblemAsks, withdrawCore } from "./sessionDecisions";
 import { gateMirror } from "./lib/gateChoices";
@@ -55,7 +58,7 @@ import { newLineMemo, problemSuperseded, runSuperseded, type LineMemo } from "./
 import { supersededCard, type Superseded } from "@codecast/shared/contracts/superseded";
 import { graphOfVersion, ownLineAfter, pinnedRowOf } from "./lib/runGraph";
 
-type Ctx = { db: any };
+type Ctx = { db: any; scheduler?: any };
 
 export { trialProjectOf };
 
@@ -96,7 +99,12 @@ export async function askTrialGate(
     // the decider role's, which is told once.
     const routed = await routeFor(ctx, station, now, task);
     const told = (own.hops ?? []).some((h: { role_id: Id<"org_roles"> }) => String(h.role_id) === String(routed.hears?._id));
+    const changed = peopleKey(own.asked_user_ids ?? [own.user_id]) !== peopleKey(routed.people);
+    const reread = changed && own.status === "checking";
     await ctx.db.patch(own._id, {
+      // The rescue sweep starts the new version's readers after the registration window.
+      ...(reread ? nextReadFields(own, undefined) : {}),
+      ...(changed ? { covering_for: undefined } : {}),
       workflow_run_id: run._id,
       gate_node_id: args.node_id,
       blocking: true,
@@ -110,6 +118,7 @@ export async function askTrialGate(
       ...joined,
       updated_at: now,
     });
+    if (reread) await stopReplacedReaders(ctx, own);
     const woken = routed.trial === "role" && !told ? await tellHearingRole(ctx, routed.hears, own, now) : [];
     // A post the rail did not see as the trial's (asked before the run nested its station) leaves every queue now;
     // a role's decision no role can hear is its line's person's at once.

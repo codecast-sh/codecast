@@ -60,6 +60,7 @@ export { buildLadder, workspaceAdmins };
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
+import { cardRecipients, peopleKey } from "./lib/cardRecipients";
 import { readerView } from "./lib/cardPages";
 import { takeCardPages } from "./lib/cardPageClose";
 import { closedPagesNote } from "./sendAttribution";
@@ -517,8 +518,7 @@ export async function rerouteAreaGivenDecisionsCore(ctx: Ctx, dryRun: boolean, n
     const { role, people, ladder, trial } = await routeFor(ctx, conversation, now, task);
     const charted = !!role || ladder.hops.length > 0 || !!row.hops?.length;
     if (trial || (!charted && !(row.team_id && (await ownPersonAnswers(ctx, conversation, row.team_id))))) continue;
-    const key = (ids: unknown[]) => ids.map(String).sort().join(",");
-    if (key(row.asked_user_ids ?? []) === key(people)) continue;
+    if (peopleKey(row.asked_user_ids ?? []) === peopleKey(people)) continue;
     moved.push(row.short_id ?? String(row._id));
     if (!dryRun) await rerouteRow(ctx, conversation, row, now);
   }
@@ -2172,7 +2172,8 @@ export const showForCli = query({
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
     const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
-    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours ? await readerView(ctx, row, shaped, args.at) : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    const recipients = yours && row.status === "checking" ? await cardRecipients(ctx, row) : undefined;
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, recipients, yours, ...readDetail(row, yours), ...(yours ? await readerView(ctx, row, shaped, args.at) : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 
