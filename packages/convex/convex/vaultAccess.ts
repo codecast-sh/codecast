@@ -20,7 +20,7 @@ import {
   teamOfWorkspace,
   vaultAccessFor,
 } from "./lib/secretAccess";
-import { afterAccessChange, narrowToAdminsPage, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
+import { afterAccessChange, askerKept, closesToAdmins, narrowToAdminsPage, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
 import { recordSecretEvent } from "./lib/secretApprovals";
 import { closeAsks } from "./lib/secretAccessAsks";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -351,15 +351,16 @@ export const adminsOnlyPreview = query({
     if (typeof admin !== "string") return null;
     const workspace = `team:${String(args.team_id)}`;
     const rows = (await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).collect()).filter((r) => !r.managed_by);
-    const open = rows.filter((r) => !isRestricted(r.access as any));
+    const open = rows.filter(closesToAdmins);
     const keeps = await usersWithUse(ctx, { workspace, access: adminsOnlyAccess() as any });
     const namer = personNamer(ctx, admin as Id<"users">);
     const loses = [];
     for (const id of await usersWithUse(ctx, { workspace })) {
-      const user = keeps.has(id) ? null : await ctx.db.get(id as Id<"users">);
+      // Losing use takes a secret that closes and does not keep them as its asker.
+      const user = keeps.has(id) || open.every((r) => String(askerKept(r) ?? "") === id) ? null : await ctx.db.get(id as Id<"users">);
       if (user && !user.is_bot) loses.push(await namer.name(user));
     }
-    return { open: open.length, restricted: rows.length - open.length, loses };
+    return { open: open.length, restricted: rows.length - open.length, loses, stored: open.some((r) => r.status === "ready") };
   },
 });
 

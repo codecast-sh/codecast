@@ -72,6 +72,11 @@ export function useVaultGroups(teamId: string | null | undefined): VaultGroup[] 
   return useMemo(() => rows.slice().sort((a, b) => a.name.localeCompare(b.name)), [rows]);
 }
 
+/** Whether a team's Vault is admins only: a new secret that names nobody goes to its admins (teams.vault_admins_only). */
+export function useVaultAdminsOnly(teamId: string | null | undefined): boolean {
+  return useInboxStore((s) => !!teamId && !!s.teams.find((x: any) => x?._id === teamId)?.vault_admins_only);
+}
+
 /** The server has answered for the Vault on this device, so an empty store means an empty Vault. */
 export function useSecretsLoaded(): boolean {
   const fed = useInboxStore((s) => !!s.syncMeta?.[SECRETS_FED]?.backfilledAt);

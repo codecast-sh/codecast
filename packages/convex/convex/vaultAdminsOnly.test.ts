@@ -62,7 +62,7 @@ test("on, every open secret closes to members and stays readable by admins; one 
   await add(s, s.ana, "prod-db");
   await add(s, s.ana, "shared-with-ben", { access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
   await benRead(s, "prod-db");
-  expect(await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toEqual({ open: 2, restricted: 1, loses: ["Ben"] });
+  expect(await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toEqual({ open: 2, restricted: 1, loses: ["Ben"], stored: true });
 
   expect(await switchOn(s)).toEqual({ on: true });
   // His own too: the switch closes what was open, whoever added it.
@@ -76,6 +76,19 @@ test("on, every open secret closes to members and stays readable by admins; one 
   expect((await benRead(s, "shared-with-ben")).secrets[0].payload.value).toBe(VALUE);
   const locked = (await s.as(s.ben).query(api.secrets.list, {})).find((r: any) => r.name === "prod-db");
   expect(locked).toMatchObject({ status: "locked", role: "none" });
+});
+
+test("the preview names only who loses use of something that closes, and says when a value was there to copy", async () => {
+  const s = await setup();
+  const preview = () => s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme });
+  expect(await preview()).toEqual({ open: 0, restricted: 0, loses: [], stored: false });
+  await add(s, s.ana, "shared-with-ben", { access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
+  expect(await preview()).toEqual({ open: 0, restricted: 1, loses: [], stored: false });
+  // A request he made closes and keeps him.
+  await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "asked", why: "deploy", team_id: s.acme });
+  expect(await preview()).toEqual({ open: 1, restricted: 1, loses: [], stored: false });
+  await add(s, s.ana, "prod-db");
+  expect(await preview()).toEqual({ open: 2, restricted: 1, loses: ["Ben"], stored: true });
 });
 
 test("a secret that names nobody lands closed: its author keeps manage, an asker keeps use, and a named one is as named", async () => {
