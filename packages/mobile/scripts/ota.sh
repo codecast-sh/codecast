@@ -54,6 +54,8 @@ MESSAGE="$(git log -1 --format=%s "$SHA")"
 PLATFORMS="$(node -p "(require('./app.json').expo.platforms || ['ios','android']).join(' ')")"
 # app.json's own version is always one of them, so a commit older than the list still publishes.
 VERSIONS="$(node -p "[...new Set([...(require('fs').existsSync('./ota-versions.json') ? require('./ota-versions.json') : []), require('./app.json').expo.version])].join(' ')")"
+# One update for all the platforms where there are two (--platform all is ios and android, never web).
+case "$PLATFORMS" in *ios*android*|*android*ios*) PLATFORM=all ;; *) PLATFORM="$PLATFORMS" ;; esac
 # Read whole before parsing, so a failing eas stops the send on its own error.
 LISTED="$($EAS channel:list --json --non-interactive)"
 CHANNELS="$(printf '%s' "$LISTED" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).currentPage.filter(c=>!c.isPaused).map(c=>c.name).join(" ")))')"
@@ -63,10 +65,13 @@ CHANNELS="$(printf '%s' "$LISTED" | node -e 'let s="";process.stdin.on("data",d=
 # failure (the build, the config, the sign-in) stops the send at once. Only the last lines are read, where
 # eas says why it stopped. Publishing the same commit twice leaves phones on the same code.
 NETWORK_ERROR='request to https?://[^ ]+ failed, reason:|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|socket hang up'
+# Only the first publish bundles the app, which takes minutes. The rest send the same bundle (dist/): the channel and
+# the app version are in the update's manifest, which eas writes at each publish, and not in the JavaScript.
+BUNDLED=
 publish() {
   local try
   for try in 1 2 3; do
-    if OTA_APP_VERSION="$3" $EAS update --channel "$1" --platform "$2" --message "$MESSAGE" --non-interactive 2>&1 | tee "$WT.out"; then return 0; fi
+    if OTA_APP_VERSION="$2" $EAS update --channel "$1" --platform "$PLATFORM" $BUNDLED --message "$MESSAGE" --non-interactive 2>&1 | tee "$WT.out"; then BUNDLED=--skip-bundler; return 0; fi
     if [ "$try" = 3 ] || ! tail -n 15 "$WT.out" | grep -E "$NETWORK_ERROR" >/dev/null; then return 1; fi
     echo "The network failed on try $try of 3; trying again in $((try * 30))s"
     sleep $((try * 30))
@@ -74,10 +79,8 @@ publish() {
 }
 
 for channel in $CHANNELS; do
-  for platform in $PLATFORMS; do
-    for version in $VERSIONS; do
-      echo "Publishing ${SHA:0:10} to $channel ($platform, app $version)"
-      publish "$channel" "$platform" "$version"
-    done
+  for version in $VERSIONS; do
+    echo "Publishing ${SHA:0:10} to $channel ($PLATFORM, app $version)"
+    publish "$channel" "$version"
   done
 done

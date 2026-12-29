@@ -44,7 +44,7 @@ case "$1" in
   whoami) exit "\${WHOAMI_EXIT:-0}" ;;
   channel:list)
     if [ -n "\${LIST_FAILS:-}" ]; then echo "An Expo user account is required to proceed." >&2; exit 1; fi
-    echo '{"currentPage":[{"name":"production","isPaused":false},{"name":"old","isPaused":true}]}' ;;
+    node -p 'JSON.stringify({ currentPage: [...JSON.parse(process.env.CHANNELS || "[\\"production\\"]").map((name) => ({ name, isPaused: false })), { name: "old", isPaused: true }] })' ;;
   update)
     echo "published for $OTA_APP_VERSION" >> "${calls}"
     echo "skip fingerprint \${EAS_SKIP_AUTO_FINGERPRINT:-no}" >> "${calls}"
@@ -125,12 +125,21 @@ describe('ota.sh publishes for every supported app version', () => {
   };
   const published = (log: string[]) => log.filter((l) => l.startsWith('published for ')).map((l) => l.slice(14));
 
-  test('the listed versions, on every platform', () => {
+  test('the listed versions, for every platform at once, on one bundle', () => {
     commit({ 'app.json': { expo: { version: '1.0.6', platforms: ['ios', 'android'] } }, 'ota-versions.json': ['1.0.5', '1.0.6'] });
-    const r = ota({ VAULT_HAS: '1' });
+    const r = ota({ VAULT_HAS: '1', CHANNELS: '["production","preview"]' });
     expect(r.code).toBe(0);
     expect(published(r.log)).toEqual(['1.0.5', '1.0.6', '1.0.5', '1.0.6']);
-    expect(r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.match(/--platform (\w+)/)![1])).toEqual(['ios', 'ios', 'android', 'android']);
+    expect(r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.match(/--channel (.*) --message/)![1])).toEqual([
+      'production --platform all', 'production --platform all --skip-bundler', 'preview --platform all --skip-bundler', 'preview --platform all --skip-bundler',
+    ]);
+  }, SLOW_MS);
+
+  test('a first publish that failed is tried again with a bundle of its own', () => {
+    commit({ 'ota-versions.json': ['1.0.5', '1.0.6'] });
+    const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '1', UPDATE_SAYS: 'getaddrinfo ENOTFOUND api.expo.dev' });
+    expect(r.code).toBe(0);
+    expect(r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.includes('--skip-bundler'))).toEqual([false, false, true]);
   }, SLOW_MS);
 
   test("app.json's own version when the list leaves it out", () => {
