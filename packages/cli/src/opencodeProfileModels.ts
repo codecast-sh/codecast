@@ -19,6 +19,7 @@ import {
 import { parseOpencodeModels } from "./modelInventory.js";
 import { opencodeProfileDirs, opencodeProfileEnv } from "./opencodeProfileEnv.js";
 import { PROBE_TIMEOUT_MS, holdProbeMarker, launchNoteAt, launchedRecently, type ProbeMarker } from "./opencodeProfileProbeMarker.js";
+import { wholeHostHeld } from "./workspace/treePolicy.js";
 
 /** A profile's list is refreshed this often after a run that worked. */
 export const MODELS_REFRESH_MS = 6 * 60 * 60 * 1000;
@@ -138,7 +139,8 @@ const defaultLiveness = async (id: string) => (await import("./opencodeProfileCl
 export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDeps = {}): Promise<boolean> {
   const now = deps.now ?? Date.now;
   for (const id of states.keys()) if (!ids.includes(id)) states.delete(id);
-  if (running || ids.length === 0 || now() < blockedUntil) return false;
+  // A held host starts no client by itself: one may update itself when it starts.
+  if (running || ids.length === 0 || now() < blockedUntil || wholeHostHeld()) return false;
   running = true;
   let changed = false;
   try {

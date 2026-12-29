@@ -13,6 +13,7 @@ import { execFile } from "./proc.js";
 import crypto from "crypto";
 import { AGENT_CLIENTS, agyBaseModelIds, type DeviceModelInventory } from "@codecast/shared/contracts";
 import { hasBin } from "./doctorClients.js";
+import { wholeHostHeld } from "./workspace/treePolicy.js";
 
 const REFRESH_MS = 6 * 60 * 60 * 1000;
 const COLLECT_TIMEOUT_MS = 20000;
@@ -171,12 +172,15 @@ export async function collectModelInventory(): Promise<DeviceModelInventory | nu
 /** Kick a background recollection when the cache is stale or when Antigravity's
  *  auth/settings files moved since the last collection (sign-in, plan upgrade).
  *  Called per heartbeat; a fresh result surfaces on the NEXT beat via
- *  pendingModelInventoryPayload. */
+ *  pendingModelInventoryPayload. Never on a held host: a client updates itself
+ *  when it starts (agy replaced its own program that way), and the server keeps
+ *  the last list it was sent. */
 export function ensureModelInventoryFresh(home?: string): void {
   if (inFlight) return;
   const ageStale = Date.now() - lastCollectedAt >= REFRESH_MS;
   const authMoved = lastCollectedAt > 0 && agyInventorySignalMtimeMs(home) > lastCollectedAt;
   if (!ageStale && !authMoved) return;
+  if (wholeHostHeld()) return;
   inFlight = true;
   void collectModelInventory()
     .then((inv) => {

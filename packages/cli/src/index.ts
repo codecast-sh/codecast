@@ -4661,16 +4661,22 @@ accountsCmd
     "--continue",
     "also restart every limit/auth-blocked session (last 48h) on the new account and send it a 'continue' (runs via the daemon)"
   )
+  .option("--session <id>", "with --continue: restart only this session, which a machine kept for its records may allow by name")
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
   .action(async (typed: string, options: any) => {
     const pick = poolPick(listProfiles(), typed);
+    if (options.session && !options.continue) {
+      console.error("--session names what --continue restarts: add --continue");
+      process.exit(1);
+    }
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const reviveArgs = { profile: pick.name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
+      const only = options.session ? { conversation_ids: [await resolveConversationFullId(readConfig() ?? {}, options.session)] } : {};
+      const reviveArgs = { profile: pick.name, ...only, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
       const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
       const probe = await post({ ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
