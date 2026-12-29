@@ -283,6 +283,7 @@ describe("agent owners answer a session's waits", () => {
   // parent was told runs its check again.
   test("a parent's death releases its running and waiting children and re-checks the waits, once its cascade has run, only under the flag", async () => {
     const child = (id: string, extra: Rec) => ({ _id: id, user_id: "u1", team_id: "team1", is_private: false, status: "active", is_subagent: true, parent_conversation_id: "parent", message_count: 5, updated_at: now, ...extra });
+    const done = { thread_state_status: "done", thread_state_at: now - 10 * 60_000, last_turn_at: now - 12 * 60_000, last_turn_origin: "machine" };
     const world = (flag: boolean) => makeFakeDb({
       teams: [...teams(flag), { _id: "team2", features: {} }, { _id: "team3", features: { session_owners: true } }],
       users: [{ _id: "u1" }], team_memberships: [member("u1")],
@@ -293,7 +294,9 @@ describe("agent owners answer a session's waits", () => {
         // A wait it told before its last message: over.
         child("told_before", { hand_wake_notified_key: "4:Which band?" }),
         // Its agent process is running. Done with a live process is history; done with a wait its parent was told is not.
-        child("running", {}), child("done_live", { thread_state_status: "done" }), child("done_waiting", { thread_state_status: "done", hand_wake_notified_key: "5:Which band?" }),
+        child("running", {}), child("done_live", done), child("done_waiting", { ...done, hand_wake_notified_key: "5:Which band?" }),
+        // Done, then a machine's turn after the pin: still in it, or a notice it has already ended.
+        child("back_at_work", { ...done, last_turn_at: now - 2 * 60_000 }), child("done_noticed", { ...done, last_turn_at: done.thread_state_at + 84 }),
         // History: idle with no process, and finished.
         child("idle", {}),
         child("finished", { status: "completed" }),
@@ -305,7 +308,7 @@ describe("agent owners answer a session's waits", () => {
         // A session it only spawned, waiting: its peer, never released.
         { ...child("spawned_told", { hand_wake_notified_key: "5:x" }), is_subagent: false, parent_conversation_id: undefined, spawned_by_conversation_id: "parent" },
       ],
-      managed_sessions: ["running", "done_live", "other_team_off", "other_team_on"].map((c) => ({ _id: `ms_${c}`, conversation_id: c, user_id: "u1", session_id: `s_${c}`, last_heartbeat: now - 1000 })),
+      managed_sessions: ["running", "done_live", "back_at_work", "done_noticed", "other_team_off", "other_team_on"].map((c) => ({ _id: `ms_${c}`, conversation_id: c, user_id: "u1", session_id: `s_${c}`, last_heartbeat: now - 1000, agent_status: c === "back_at_work" ? "working" : "idle" })),
     });
     for (const flag of [true, false]) {
       const db = world(flag);
@@ -316,11 +319,11 @@ describe("agent owners answer a session's waits", () => {
       expect(runs).toEqual([{ ms: 60_000, args: { parent_id: "parent", released_at: now - 5 } }]);
       // One pass, over the nested children only: a spawned peer is not its child.
       runs.length = 0;
-      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 4, rechecked: 3 });
+      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 5, rechecked: 3 });
       expect(runs.map((r) => r.args)).toEqual([{ conversation_id: "told" }, { conversation_id: "done_waiting" }, { conversation_id: "released_before" }]);
       const releasedAt = async (id: string) => (await db.get(id)).parent_released_at;
-      expect(await Promise.all(["told", "running", "done_waiting", "other_team_on"].map(releasedAt))).toEqual([now - 5, now - 5, now - 5, now - 5]);
-      expect(await Promise.all(["told_before", "done_live", "idle", "finished", "killed", "other_team_off"].map(releasedAt))).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
+      expect(await Promise.all(["told", "running", "done_waiting", "back_at_work", "other_team_on"].map(releasedAt))).toEqual([now - 5, now - 5, now - 5, now - 5, now - 5]);
+      expect(await Promise.all(["told_before", "done_live", "done_noticed", "idle", "finished", "killed", "other_team_off"].map(releasedAt))).toEqual(Array(7).fill(undefined));
       expect(await releasedAt("released_before")).toBe(now - 100);
       expect(await releasedAt("spawned_told")).toBeUndefined();
     }
@@ -410,6 +413,21 @@ describe("agent owners answer a session's waits", () => {
     expect(scheduled.map((r) => r.args)).toContainEqual({ conversation_id: "conv1" });
     res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
     expect([res.notified, rung(tables)]).toEqual([true, ["u1"]]);
+  });
+
+  // Its done pin says it finished, its settle verdict that it asks: the ask wins, and its person lists it.
+  test("a done helper that waits on its person is listed once its parent has ended", async () => {
+    const { ctx, tables } = parentWorld(true, { inbox_killed_at: now });
+    tables.team_memberships = [member("u1")];
+    Object.assign(tables.conversations[0], {
+      is_subagent: true, thread_state_status: "done", thread_state_at: now - 10 * 60_000, last_turn_at: now - 12 * 60_000, last_turn_origin: "machine",
+      hand_wake_notified_key: "5:Which price band for Texas?", settle_verdict: "needs_input", settle_verdict_at: now,
+    });
+    await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now });
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    expect(tables.conversations[0]).toMatchObject({ parent_released_at: now, wait_up_person: "u1", wait_up_count: 5 });
+    const db = makeFakeDb(JSON.parse(JSON.stringify(tables)));
+    expect((await computeInboxSessions({ db } as any, "u1" as any, { includeLiveness: false })).sessions.map((r: any) => r._id)).toContain("conv1");
   });
 
   test("a deleted parent's subagent is listed for its starter once the release job has run", async () => {

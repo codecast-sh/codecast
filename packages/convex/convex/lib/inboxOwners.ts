@@ -19,7 +19,7 @@ import { accessStampFor, authorizedFor } from "./accessKeys";
 import { buildLadder, workspaceAdmins } from "./roleLadder";
 import { checkConversationAccess } from "../privacy";
 import { internal } from "../_generated/api";
-import { waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
+import { finishedChild, waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { deadParentAt, humanStarterUser, ownersModelOn, sessionOwnerFactsOf } from "../sessionOwners";
 
 export type InboxOwnerFields = { owners_model: true; implicit_owner: string | null; owner_session_id: string | null };
@@ -210,10 +210,13 @@ export async function waitAudienceOf(ctx: { db: any }, conv: any, opts: { agentR
  *    (notifications.releaseDeadParentChildren writes it);
  *  - a released subagent its runner did not start (one moved to another
  *    account): the nested seat is its runner's, and the runner is not who
- *    owns it. */
+ *    owns it;
+ *  - a released subagent that reads finished (shared finishedChild), which
+ *    the nested seat leaves out until its wait is stamped. */
 export async function unseatedChild(ctx: { db: any }, conv: any): Promise<boolean> {
   if (conv.parent_released_at == null) return (await deadParentAt(ctx, conv)) != null;
   if (conv.is_subagent !== true) return false;
+  if (finishedChild(conv)) return true;
   const owners = await inboxOwnersOf(ctx, conv);
   return !!owners?.implicit_owner && owners.implicit_owner !== String(conv.user_id);
 }
