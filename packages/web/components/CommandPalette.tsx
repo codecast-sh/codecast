@@ -79,6 +79,7 @@ const NO_MEMBERS: any[] = [];
 import { compactDuration, teammateWhereabouts, type TeammateWhereabouts } from "./presence/memberPresence";
 import { MemberFace } from "./presence/MemberFace";
 import { useMissingSessionRow } from "../hooks/useMissingSessionRow";
+import { usePaletteRecents } from "../hooks/usePaletteRecents";
 import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useSessionQuerySuggestions } from "../hooks/useSessionQuerySuggestions";
 import { SessionQuerySuggestionRow } from "./SessionQuerySuggestList";
@@ -102,7 +103,6 @@ import { startHostedConversation } from "../lib/startHostedConversation";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { settleComposerAttachments } from "../lib/draftImages";
 import { previewQuery, withFavorites } from "../lib/paletteQuery";
-import { paletteSessionPool } from "../lib/paletteRecents";
 import { selectChatRail, type ChatAttachment } from "../store/chatSlice";
 import { chatFrecency } from "../store/chatFrecency";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
@@ -1705,21 +1705,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const allFavorites = useInboxStore((s) => s.favorites);
   const bookmarks = useInboxStore((s) => s.bookmarks);
 
-  // The palette is a TRANSIENT overlay, so it SNAPSHOTS session-derived data once
-  // per open rather than subscribing to it live. Every agent heartbeat bumps
-  // updated_at on its conversation, which both mints a fresh `s.sessions` ref AND
-  // pushes a new `listRecentSessions` result ~1-2×/sec — and the old live
-  // subscriptions re-ran a merge+sort over the WHOLE session cache (thousands of
-  // rows) on each one, janking the open palette. Recents going a few seconds stale
-  // while it's up is fine; the search groups below cover anything the snapshot misses.
-
-  // Server recents: gate on open AND "not yet frozen" so the query unsubscribes
-  // after its first result — heartbeat pushes then stop re-rendering the palette.
-  const recentFrozenRef = useRef(false);
-  const recentConversations = useStoredQuery(
-    api.conversations.listRecentSessions,
-    open && !recentFrozenRef.current ? {} : "skip",
-  ).data;
+  // A snapshot per open, never a live subscription (usePaletteRecents).
+  const recentSessions = usePaletteRecents(open);
 
   // Globally-synced lightweight index of tasks/docs/plans (title + short_id +
   // status), populated by DashboardLayout's useSyncMention* hooks, with the
@@ -1764,23 +1751,6 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const prioritiesOn = useAnyWorkspaceFeature("priorities");
   const featuresOn: Partial<Record<TeamFeatureKey, boolean>> = { chat: chatOn, calls: callsOn, org: orgOn, changes: changesOn, line: modernStyle && flowsOn, priorities: prioritiesOn };
   const featureOn = (f: TeamFeatureKey | undefined) => !f || featuresOn[f];
-
-  // Merge locally-loaded inbox sessions (own, instant) with the server list (own +
-  // team-visible). Shows local sessions immediately, re-merges once when the server
-  // result lands, then FREEZES — so heartbeat churn can't re-run this whole-cache
-  // sort while the palette is open, and the query above flips to "skip".
-  // The first render already holds the local pool, so the open paints its
-  // recents in one commit; the server rows re-merge when they land.
-  const [recentSessions, setRecentSessions] = useState<any[]>(() => (open ? paletteSessionPool(useInboxStore.getState() as any, undefined) : []));
-  useWatchEffect(() => {
-    if (!open) { recentFrozenRef.current = false; setRecentSessions([]); return; }
-    if (recentFrozenRef.current) return;
-    // Workers stay in: the ranking sinks them below the sessions they serve
-    // rather than hiding a session someone may be reaching for by name.
-    setRecentSessions(paletteSessionPool(useInboxStore.getState() as any, recentConversations));
-    // Server query has landed (undefined = still loading) → freeze.
-    if (recentConversations !== undefined) recentFrozenRef.current = true;
-  }, [open, recentConversations]);
 
   // "Recently Visited" — the unified recents rail (sessions, chip views,
   // pages), same source as the header's RecentlyViewedMenu. Empty-query only:

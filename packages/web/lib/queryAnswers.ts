@@ -28,7 +28,25 @@ export function answerKey(scope: string, query: FunctionReference<"query">, args
 
 type AnswerState = { queryAnswers?: Record<string, unknown> };
 
-const waiting = new Map<string, unknown>();
+/** Moves at every account change and sign-out, on web and phone (inboxStore's clearProtectedInboxMemory). What was read
+ *  before a move belongs to the account left behind and must neither paint nor be written after it. */
+export const answerEpoch = (): number => useInboxStore.getState().syncLogFloorEpoch;
+
+const waitingAnswers = new Map<string, unknown>();
+let waitingEpoch: number | undefined;
+function waitingNow(): Map<string, unknown> {
+  const epoch = answerEpoch();
+  if (epoch !== waitingEpoch) {
+    waitingAnswers.clear();
+    waitingEpoch = epoch;
+  }
+  return waitingAnswers;
+}
+
+/** A key that opens something (a share link's token, an invite code, an installed page's gate) is never written to the
+ *  cache, neither in an answer nor in the arguments that name it. Quotes inside a text are escaped in JSON, so words
+ *  about a token do not match. */
+const HOLDS_CREDENTIAL = /"(?:share_token|invite_code|api_token|identity_token|access_token|refresh_token|token|secret|password|k|e|m)":"/;
 
 function storedAnswer(key: string, s: AnswerState = useInboxStore.getState()): unknown {
   return (s.queryAnswers as Record<string, QueryAnswerRow> | undefined)?.[key]?.value;
@@ -36,6 +54,7 @@ function storedAnswer(key: string, s: AnswerState = useInboxStore.getState()): u
 
 /** The newest answer to a question this window has had: one still waiting for its store write, else the stored one. */
 export function heldAnswer(key: string, s?: AnswerState): unknown {
+  const waiting = waitingNow();
   return waiting.has(key) ? waiting.get(key) : storedAnswer(key, s);
 }
 
@@ -44,7 +63,8 @@ let dueAt = 0;
 
 /** Keep an answer. Answers gather and land in one store write (see the two waits above). */
 export function keepAnswer(key: string, value: unknown): void {
-  waiting.set(key, value);
+  if (HOLDS_CREDENTIAL.test(key)) return;
+  waitingNow().set(key, value);
   const due = Date.now() + (storedAnswer(key) === undefined ? FIRST_ANSWER_MS : NEWER_ANSWER_MS);
   if (timer !== null) {
     if (dueAt <= due) return;
@@ -58,30 +78,26 @@ export function keepAnswer(key: string, value: unknown): void {
 }
 
 export function flushAnswers(): void {
+  const waiting = waitingNow();
   if (!waiting.size) return;
   const held = (useInboxStore.getState().queryAnswers ?? {}) as Record<string, QueryAnswerRow>;
   const now = Date.now();
   const rows: QueryAnswerRow[] = [];
-  const tooLong: string[] = [];
+  const unfit: string[] = [];
   for (const [key, value] of waiting) {
     if (value === held[key]?.value) continue;
     if (fits(value)) rows.push({ _id: key, value, _cachedAt: cachedAt(held[key], now) });
-    else if (held[key]) tooLong.push(key);
+    else if (held[key]) unfit.push(key);
   }
   waiting.clear();
   if (rows.length) useInboxStore.getState().syncTable("queryAnswers", rows);
-  dropRows(tooLong);
+  dropRows(unfit);
 }
 
 /** The server answered that there is nothing here for this viewer: the held answer goes, from disk too. */
 export function dropAnswer(key: string): void {
-  waiting.delete(key);
+  waitingNow().delete(key);
   if (storedAnswer(key) !== undefined) dropRows([key]);
-}
-
-/** Answers still waiting belong to the account being left (store/principalBoundary). */
-export function forgetWaitingAnswers(): void {
-  waiting.clear();
 }
 
 function dropRows(keys: string[]): void {
@@ -92,7 +108,8 @@ function dropRows(keys: string[]): void {
 
 function fits(value: unknown): boolean {
   try {
-    return JSON.stringify(value).length <= MAX_ANSWER_CHARS;
+    const json = JSON.stringify(value);
+    return json.length <= MAX_ANSWER_CHARS && !HOLDS_CREDENTIAL.test(json);
   } catch {
     return false; // a bigint or bytes, which the cache cannot hold as they are
   }
