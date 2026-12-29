@@ -50,7 +50,7 @@ describe("every stable-context read of the feed is for an agent", () => {
     setSystemTime(Date.now() - 11 * 60_000);
     try { await refreshStableCache(config, { mode: "team", global: false, cwd: scratch, cacheDir: scratch }); } finally { setSystemTime(); }
     const bodies = feedReads();
-    expect(await warmStableCaches(config, scratch, Date.now())).toBe(1);
+    expect(await warmStableCaches(config, scratch, Date.now(), () => 0)).toBe(1);
     expect(bodies).toHaveLength(1);
     expect(bodies[0].agent_read).toBe(true);
   });
