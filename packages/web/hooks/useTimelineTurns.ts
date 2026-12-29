@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { isHiddenSystemNotice } from "../lib/conversationProcessor";
+import { systemRowDraws, userRowDraws } from "../lib/rowDraws";
 import { isRecoveryContinueClientId } from "@codecast/shared/contracts";
 import { foldNudgeRuns, nudgeLabel, type NudgeRow } from "../components/sessionMessage";
 import { FOLD_KEPT_USER_KINDS, isHiddenStubMessage, stripSystemTags } from "../components/conversation/classify";
@@ -65,17 +65,18 @@ export function useTimelineTurns({ messages, conversation, hasMoreAbove, timelin
       if (item.type !== 'message') continue;
       const msg = item.data as Message;
       if (msg.role === 'system') {
-        if (isHiddenSystemNotice(msg.content, msg.subtype)) hidden.add(msg._id);
+        if (!systemRowDraws(msg.content ?? '', msg.subtype)) hidden.add(msg._id);
       } else if (msg.role === 'user') {
-        const kind = userMsgKindMap.get(msg._id)?.kind ?? 'normal';
-        if (HIDDEN_USER_KINDS.has(kind) || commandExpansionMap.consumed.has(msg._id) || (foldWorkingTurns && !FOLD_KEPT_USER_KINDS.has(kind))) hidden.add(msg._id);
+        const known = userMsgKindMap.get(msg._id) ?? { kind: 'normal' as const };
+        const kind = known.kind;
+        if (HIDDEN_USER_KINDS.has(kind) || !userRowDraws(msg, known, conversation?.agent_type) || commandExpansionMap.consumed.has(msg._id) || (foldWorkingTurns && !FOLD_KEPT_USER_KINDS.has(kind))) hidden.add(msg._id);
       } else {
         const empty = !msg.content?.trim() && !msg.tool_calls?.length && !msg.images?.length && !msg.thinking?.trim();
         if (empty || isHiddenStubMessage(msg)) hidden.add(msg._id);
       }
     }
     return hidden;
-  }, [timeline, userMsgKindMap, commandExpansionMap, foldWorkingTurns]);
+  }, [timeline, userMsgKindMap, commandExpansionMap, foldWorkingTurns, conversation?.agent_type]);
 
   // Bare nudges ("continue") render as one compact line, and a run of the same
   // nudge folds into its first row with a count. Rows that render nothing sit
