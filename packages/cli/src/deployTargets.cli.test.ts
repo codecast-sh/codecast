@@ -10,7 +10,9 @@ import { targetDeployProfile, targetsOf } from "./lineDeploy.js";
 import { awaitLive, LIVE_QUEUE_MAX_MS } from "./lineDeployLive.js";
 import { shipPassBody } from "./land/shipCheckoutCli.js";
 import { loadLineProfile } from "./lineProfile.js";
-import { deployDuties, lineHeld } from "./workflow/awaitDeploy.js";
+import { execFileSync } from "node:child_process";
+import { commitTouchesTarget } from "@codecast/shared/contracts/deployTargets";
+import { deployDuties, landedDuties, lineHeld } from "./workflow/awaitDeploy.js";
 
 // A repository's deploy targets as the CLI reads them (docs/architecture/deploys.md DP10 to DP13).
 
@@ -88,10 +90,10 @@ describe("targets in .codecast/deploy.toml", () => {
     expect(() => parseManifestText(`[ship]\n[[ship.deploy]]\nrun = "a"\nstage = "press"\n`)).toThrow(/stage/);
   });
 
-  test("codecast's own files declare its five targets, and a ship sends only the backend", () => {
+  test("codecast's own files declare its six targets, and a ship sends only the backend", () => {
     const m = parseManifest(path.join(REPO, ".codecast/workspace.toml"))!;
     const targets = readDeployTargets(REPO, m.ship!.deploy);
-    expect(targets.map((t) => t.name)).toEqual(["backend", "web", "cli", "mobile", "desktop"]);
+    expect(targets.map((t) => t.name)).toEqual(["backend", "web", "cli", "cli-finalize", "mobile", "desktop"]);
     expect(deploysFor(shipSpec(REPO).deploy, ["packages/cli/src/index.ts", "packages/mobile/app.tsx", "packages/convex/convex/x.ts"]).map((s) => [s.name, s.target ?? null])).toEqual([["convex", "backend"]]);
   });
 
@@ -364,4 +366,31 @@ describe("a ship pass as codecast records it", () => {
     expect(body.deploys[0].pushed_age_ms).toBeGreaterThanOrEqual(60_000);
     expect(body.deploys[0]).not.toHaveProperty("pushed_at");
   });
+});
+
+test("only the signing cut queues Linux finalize, even when GitHub cuts the CLI", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "checked-in-targets-"));
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], { cwd, encoding: "utf8" }).trim();
+  git(repo, "init", "-q", "-b", "main");
+  fs.mkdirSync(path.join(repo, ".codecast"));
+  for (const file of ["deploy.toml", "workspace.toml", "line.toml"]) {
+    const src = path.resolve(import.meta.dir, "../../../.codecast", file);
+    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(repo, ".codecast", file));
+  }
+  git(repo, "add", ".codecast");
+  git(repo, "commit", "-qm", "checked-in deploy targets");
+  const sha = git(repo, "rev-parse", "HEAD");
+  const cases: [string, string[]][] = [
+    ["docs/readme.md", []], ["packages/cli/src/a.test.ts", []],
+    ["packages/mobile/app/index.tsx", ["mobile"]], ["packages/cli/src/index.ts", ["cli"]],
+  ];
+  for (const [file, expected] of cases) {
+    const plan = await landedDuties(repo, { sha, files: [file] }, { send: "release" });
+    expect(plan.duties.map(d => d.target)).toEqual(expected);
+  }
+  const { commitTargets } = await import("./lineDeploy.js");
+  const job = (await commitTargets(repo, sha)).targets.find(t => t.name === "cli-finalize")!;
+  expect(job.policy).toBe("press");
+  expect(commitTouchesTarget(job, null)).toBe(false);
+  expect(commitTouchesTarget(job, cases.map(([file]) => file))).toBe(false);
 });
