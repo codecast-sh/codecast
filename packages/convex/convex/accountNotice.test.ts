@@ -20,19 +20,21 @@ const realKey = process.env.RESEND_API_KEY;
 const realConsole = { log: console.log, warn: console.warn, error: console.error };
 let mails: any[] = [];
 let logged = "";
+let answerHeaders: Record<string, string> = {};
 let answer: (to: string) => number | "no answer" = () => 200;
 
 beforeEach(() => {
   mails = [];
   logged = "";
   answer = () => 200;
+  answerHeaders = {};
   process.env.RESEND_API_KEY = "made-up";
   globalThis.fetch = (async (_url: string, init: any) => {
     const mail = JSON.parse(init.body);
     const said = answer(mail.to[0]);
     if (said === "no answer") throw new Error(`no answer for ${mail.to[0]}`);
     if (said === 200) mails.push({ ...mail, once: init.headers["Idempotency-Key"] });
-    return new Response(`about ${mail.to[0]}`, { status: said });
+    return new Response(`about ${mail.to[0]}`, { status: said, headers: answerHeaders });
   }) as unknown as typeof fetch;
   // The pause between mails, and nothing longer.
   globalThis.setTimeout = ((fn: any, ms?: number, ...rest: any[]) => realTimeout(fn, ms === 600 ? 0 : ms, ...rest)) as any;
@@ -98,12 +100,13 @@ describe("the text", () => {
 });
 
 test("count gives each group its own number, one per address, and sends nothing", async () => {
-  const { t } = await world(PEOPLE);
-  expect(await t.action(internal.accountNotice.count, NO_TESTS)).toEqual({
+  const { t, ids } = await world(PEOPLE);
+  expect(await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] })).toEqual({
     everyone: { normal: 2, opted_out: 1, deleted: 2, never_signed_in: 1 },
     used: { normal: 1, opted_out: 1, deleted: 2, never_signed_in: 0 },
     tests: 3,
     no_address: 1,
+    vault: { outside: 0, in_teams_by_others: 0 },
   });
   expect(mails).toEqual([]);
 });
@@ -113,7 +116,7 @@ test("used: a conversation, a GitHub connection or team chat; an account with no
     { email: "convo@people.dev", synced: true }, { email: "hub@people.dev", github: "9" }, { email: "chat@people.dev" }, { email: "none@people.dev" },
   ]);
   await t.run((ctx) => ctx.db.insert("chat_reads", { user_id: ids[2], channel_id: "c", team_id: "t", last_read_at: 1, notify_level: "all", updated_at: 1 } as any));
-  const counted = await t.action(internal.accountNotice.count, NO_TESTS);
+  const counted = await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });
   expect([counted.everyone.normal, counted.used.normal]).toEqual([4, 3]);
   await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS });
   mails = [];
@@ -122,16 +125,42 @@ test("used: a conversation, a GitHub connection or team chat; an account with no
   expect(mails.map((m) => m.to[0]).sort()).toEqual(["chat@people.dev", "convo@people.dev", "hub@people.dev"]);
 });
 
+test("the test copy says whether Resend's answer carried the free plan's daily quota", async () => {
+  const { t, ids, text } = await world(PEOPLE);
+  await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });
+  answerHeaders = { "x-resend-daily-quota": "3" };
+  expect(await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS })).toEqual({ sent: 1, daily_quota_header: true });
+});
+
+test("count says how many filled Vault entries are other people's, and nothing about them", async () => {
+  const { t, ids } = await world(PEOPLE);
+  await t.run(async (ctx) => {
+    const [mine, other] = [await ctx.db.insert("teams", { name: "a" } as any), await ctx.db.insert("teams", { name: "b" } as any)];
+    await ctx.db.insert("team_memberships", { user_id: ids[0], team_id: mine, role: "member", joined_at: 1 } as any);
+    const entry = (workspace: string, created_by: any, status = "ready") =>
+      ctx.db.insert("secrets", { workspace, short_id: "s", name: "made-up-name", kind: "key", status, created_by, created_at: 1, updated_at: 1 } as any);
+    await entry(`user:${ids[0]}`, ids[0]);
+    await entry(`team:${mine}`, ids[0]);
+    await entry(`team:${mine}`, ids[1]);
+    await entry(`team:${other}`, ids[1]);
+    await entry(`user:${ids[1]}`, ids[1]);
+    await entry(`user:${ids[1]}`, ids[1], "requested");
+  });
+  const counted = await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });
+  expect(counted.vault).toEqual({ outside: 2, in_teams_by_others: 1 });
+  expect(JSON.stringify(counted)).not.toContain("made-up");
+});
+
 test("one opt-out counts for every account with that address", async () => {
-  const { t } = await world([{ email: "sam@people.dev", optedOut: true }, { email: "Sam@people.dev", synced: true }]);
-  const counted = await t.action(internal.accountNotice.count, NO_TESTS);
+  const { t, ids } = await world([{ email: "sam@people.dev", optedOut: true }, { email: "Sam@people.dev", synced: true }]);
+  const counted = await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });
   expect(counted.everyone).toEqual({ normal: 0, opted_out: 1, deleted: 0, never_signed_in: 0 });
   expect(counted.used).toEqual(counted.everyone);
 });
 
 test("a line of the test list that names nobody is refused without showing it", async () => {
   const { t, ids } = await world(PEOPLE);
-  const count = async (test_list: string) => t.action(internal.accountNotice.count, { test_list, test_list_sum: await sha256Hex(test_list) });
+  const count = async (test_list: string) => t.action(internal.accountNotice.count, { test_list, test_list_sum: await sha256Hex(test_list), vault_owner: ids[0] });
   for (const line of ["qa@people.dev", "not-an-id"]) {
     const said = await count(line).then(() => "counted", (e) => String(e));
     expect(said).toContain("The list of test accounts has a line");
@@ -143,8 +172,8 @@ test("a line of the test list that names nobody is refused without showing it", 
 describe("send", () => {
   test("goes once to each address of the named groups, as approved, and logs no address", async () => {
     const { t, ids, text, settled } = await world(PEOPLE);
-    await t.action(internal.accountNotice.count, NO_TESTS);
-    expect(await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS })).toEqual({ sent: 1 });
+    await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });
+    expect(await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS })).toEqual({ sent: 1, daily_quota_header: false });
     expect(mails.map((m) => m.to)).toEqual([["ada@people.dev"]]);
     mails = [];
     expect(await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, scope: "everyone", groups: ["normal", "opted_out"], approved_number: 3 })).toEqual({ queued: 3 });
@@ -170,7 +199,7 @@ describe("send", () => {
   test("refuses above the approved number, without a group, and without a test copy", async () => {
     const { t, ids, text } = await world(PEOPLE);
     await expect(t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS })).rejects.toThrow(/counted yet/);
-    await t.action(internal.accountNotice.count, NO_TESTS);
+    await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });
     await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 6 })).rejects.toThrow(/No test copy/);
     await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS });
     mails = [];
@@ -187,7 +216,7 @@ describe("send", () => {
 
   test("a refused mail can go again; one without an answer never does", async () => {
     const { t, ids, text, settled } = await world(PEOPLE);
-    await t.action(internal.accountNotice.count, NO_TESTS);
+    await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });
     await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS });
     mails = [];
     answer = (to) => (to.startsWith("ben") ? 429 : to.startsWith("cleo") ? "no answer" : 200);
@@ -204,7 +233,7 @@ describe("send", () => {
   const seven = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ email: `p${n}@people.dev` }));
   async function tested(people: Person[]) {
     const w = await world(people);
-    await w.t.action(internal.accountNotice.count, NO_TESTS);
+    await w.t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: w.ids[0] });
     await w.t.action(internal.accountNotice.test, { user_id: w.ids[0], ...w.text, ...NO_TESTS });
     mails = [];
     return w;
@@ -305,7 +334,7 @@ describe("send", () => {
 
   test("stops after three failures in a row", async () => {
     const { t, ids, text, settled } = await world([1, 2, 3, 4, 5].map((n) => ({ email: `p${n}@people.dev` })));
-    await t.action(internal.accountNotice.count, NO_TESTS);
+    await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });
     await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS });
     answer = () => 401;
     await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 5 });
