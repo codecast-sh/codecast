@@ -99,7 +99,7 @@ import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, is
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
-import { isTeamOwnedConversation, overlayViewerTriage, putAwayRowFields, recordViewerTriage, refuseHidingTeamSession, stashedForViewer } from "./lib/viewerTriage";
+import { isTeamOwnedConversation, overlayViewerTriage, putAwayRowFields, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, stampWorkItems, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
@@ -195,7 +195,7 @@ import { priorityOfNest } from "./lib/prioritySessionRow";
 import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
 import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seatKill";
-import { stashedAtWithRide } from "./lib/stashRide";
+import { stashedAtWithRide, stashedForViewer } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
 export { generateShareToken, isNonEmptyMessage };
