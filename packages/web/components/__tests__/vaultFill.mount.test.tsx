@@ -610,6 +610,20 @@ test("admins only: taking the last chip off a request saves what the picker then
   }
 });
 
+test("admins only: a request the switch has not reached is filled for the admins its picker shows, with no edit", async () => {
+  const { ValueEditor } = await import("../secrets/ValueForm");
+  adminsOnlyVault();
+  const fake = fakeConvex();
+  const t = await mount(<ValueEditor row={row({ workspace: `team:${TEAM}`, team_id: TEAM } as any)} mode="fulfill" />, fake.client);
+  try {
+    expect(t.q("[data-vault-only-admins]")).not.toBeNull();
+    await fillAndSave(t);
+    expect(fake.calls[0]!.args.access).toEqual({ team: "none", grants: [{ to: { admins: true }, role: "manage" }] });
+  } finally {
+    await t.unmount();
+  }
+});
+
 test("admins only: saving a sign-in that names nobody is reviewed as shared with the admins", async () => {
   const { SaveSigninDialog } = await import("../secrets/SaveSignin");
   adminsOnlyVault();
@@ -627,6 +641,10 @@ test("admins only: saving a sign-in that names nobody is reviewed as shared with
     // Tester, who saves it, and the one admin.
     expect(review.querySelector(`[data-switch-figure="people's agents sign in as you"]`)!.textContent).toBe("2");
     expect(inBody("[data-switch-confirm]").textContent).toContain("Share with them");
+    // The save carries what was confirmed, so a switch turned off before the laptop runs it opens nothing.
+    await act(async () => inBody("[data-switch-confirm]").click());
+    await settle();
+    expect(fake.calls[1]!.args.access).toEqual({ team: "none", grants: [{ to: { admins: true }, role: "manage" }] });
   } finally {
     await t.unmount();
   }

@@ -352,6 +352,8 @@ export const adminsOnlyPreview = query({
     const workspace = `team:${String(args.team_id)}`;
     const rows = (await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).collect()).filter((r) => !r.managed_by);
     const open = rows.filter(closesToAdmins);
+    // Everyone can use: restricted, so it stays as it is, readable by the whole team.
+    const everyone = rows.filter((r) => r.access?.team === "use").length;
     const keeps = await usersWithUse(ctx, { workspace, access: adminsOnlyAccess() as any });
     const namer = personNamer(ctx, admin as Id<"users">);
     const loses = [];
@@ -360,7 +362,7 @@ export const adminsOnlyPreview = query({
       const user = keeps.has(id) || open.every((r) => String(askerKept(r) ?? "") === id) ? null : await ctx.db.get(id as Id<"users">);
       if (user && !user.is_bot) loses.push(await namer.name(user));
     }
-    return { open: open.length, restricted: rows.length - open.length, loses, stored: open.some((r) => r.status === "ready") };
+    return { open: open.length, restricted: rows.length - open.length - everyone, everyone, loses, stored: open.some((r) => r.status === "ready") };
   },
 });
 

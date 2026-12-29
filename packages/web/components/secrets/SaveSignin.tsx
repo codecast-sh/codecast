@@ -29,8 +29,8 @@ import { ConsequentialSwitch, SwitchReview } from "../consequential/Consequentia
 import { KeyCap } from "../KeyCap";
 import { ScopePicker, type VaultScope } from "./AddSecretDialog";
 import { AccessChip, OnlyPicker } from "./AccessSection";
-import { ADMINS_NAME, grantTo } from "@codecast/shared/contracts/secretAccess";
-import type { OnlyPick } from "../../hooks/useCreateSecret";
+import { grantTo } from "@codecast/shared/contracts/secretAccess";
+import { ADMINS_PICK, accessOfPicks, type OnlyPick } from "../../hooks/useCreateSecret";
 import { CommandDisclosure, KindGlyph, Row } from "./parts";
 import { FIELD_MONO, VAULT_DIALOG } from "../../lib/secretLook";
 import { cn } from "../../lib/utils";
@@ -126,7 +126,7 @@ function useLaptopCommand<T>(check: boolean) {
       ...(check ? { check: true } : {}),
       ...(args.team ? { team_id: args.team.id as Id<"teams"> } : { personal: true }),
       // A team sign-in restricted to the picked groups and people from the moment it lands.
-      ...(args.team && args.only?.length && !check ? { access: { team: "none" as const, grants: args.only.map((p) => ({ to: p.to as any, role: "use" as const })) } } : {}),
+      ...(args.team && args.only?.length && !check ? { access: accessOfPicks(args.only) as any } : {}),
     }).catch(vaultFailure);
     if (press.current !== mine) return;
     if (res?.error) {
@@ -193,8 +193,8 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const groups = useVaultGroups(team?.id);
   // Restricted with Only: the admins when picked, the picked people, the people in the picked groups, and the person saving it.
-  // Naming nobody in an admins only Vault is the admins: the server gives it to them, and the review says so.
-  const audience: OnlyPick[] | undefined = !only?.length && adminsOnly && !replacing ? [{ to: { admins: true }, name: ADMINS_NAME }] : only;
+  // Naming nobody in an admins only Vault is the admins: the review says so and the save carries it, whatever the switch says when the laptop gets to it.
+  const audience: OnlyPick[] | undefined = !only?.length && adminsOnly && !replacing ? [ADMINS_PICK] : only;
   const people = audience?.length
     ? new Set([me, ...audience.flatMap((p) => (p.to.admins ? adminIds : p.to.user ? [p.to.user] : (groups.find((g) => g._id === p.to.group)?.people ?? []).map((x) => x._id)))]).size
     : teamPeople;
@@ -220,7 +220,7 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
     setReviewing(false);
     if (!device) return;
     setSaving(true);
-    void save.start({ site: host, name, device, laptopName, team, only: replacing ? undefined : only });
+    void save.start({ site: host, name, device, laptopName, team, only: replacing ? undefined : audience });
   };
   const press = () => {
     if (!device || blocked) return;

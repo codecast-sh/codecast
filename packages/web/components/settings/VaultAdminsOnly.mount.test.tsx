@@ -43,7 +43,7 @@ afterAll(() => {
   restoreGlobals();
 });
 
-const PREVIEW = { open: 5, restricted: 2, loses: ["Ben", "Cat"], stored: true };
+const PREVIEW = { open: 5, restricted: 2, everyone: 1, loses: ["Ben", "Cat"], stored: true };
 
 async function mount({ on = false, edits = true, fail = false } = {}) {
   const calls: [string, boolean][] = [];
@@ -77,6 +77,7 @@ test("turning it on shows what closes and who loses use, and only the review's b
   expect(review.querySelector('[data-switch-figure="secrets become admins only"]')!.textContent).toBe("5");
   expect(review.querySelector('[data-switch-row="Lose use"]')!.textContent).toContain("Ben, Cat");
   expect(review.querySelector('[data-switch-row="Already restricted"]')!.textContent).toContain("2 stay as they are");
+  expect(review.querySelector('[data-switch-row="Everyone can use"]')!.textContent).toContain("1 stay readable by the whole team");
   expect(m.confirm().textContent).toContain("Make admins only");
   await m.press(m.confirm());
   expect(m.calls).toEqual([["team1", true]]);
@@ -85,7 +86,7 @@ test("turning it on shows what closes and who loses use, and only the review's b
 });
 
 test("with nothing stored in what closes, the review asks nobody to rotate", async () => {
-  preview = { open: 0, restricted: 0, loses: [], stored: false };
+  preview = { open: 0, restricted: 0, everyone: 0, loses: [], stored: false };
   const m = await mount();
   await m.press(m.sw());
   const review = document.querySelector("[data-switch-review]")!;

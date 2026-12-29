@@ -62,7 +62,7 @@ test("on, every open secret closes to members and stays readable by admins; one 
   await add(s, s.ana, "prod-db");
   await add(s, s.ana, "shared-with-ben", { access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
   await benRead(s, "prod-db");
-  expect(await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toEqual({ open: 2, restricted: 1, loses: ["Ben"], stored: true });
+  expect(await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toEqual({ open: 2, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
 
   expect(await switchOn(s)).toEqual({ on: true });
   // His own too: the switch closes what was open, whoever added it.
@@ -81,14 +81,19 @@ test("on, every open secret closes to members and stays readable by admins; one 
 test("the preview names only who loses use of something that closes, and says when a value was there to copy", async () => {
   const s = await setup();
   const preview = () => s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme });
-  expect(await preview()).toEqual({ open: 0, restricted: 0, loses: [], stored: false });
+  expect(await preview()).toEqual({ open: 0, restricted: 0, everyone: 0, loses: [], stored: false });
   await add(s, s.ana, "shared-with-ben", { access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
-  expect(await preview()).toEqual({ open: 0, restricted: 1, loses: [], stored: false });
+  expect(await preview()).toEqual({ open: 0, restricted: 1, everyone: 0, loses: [], stored: false });
   // A request he made closes and keeps him.
   await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "asked", why: "deploy", team_id: s.acme });
-  expect(await preview()).toEqual({ open: 1, restricted: 1, loses: [], stored: false });
+  expect(await preview()).toEqual({ open: 1, restricted: 1, everyone: 0, loses: [], stored: false });
   await add(s, s.ana, "prod-db");
-  expect(await preview()).toEqual({ open: 2, restricted: 1, loses: ["Ben"], stored: true });
+  expect(await preview()).toEqual({ open: 2, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
+  // Everyone can use is a restriction the switch leaves alone, so the preview counts it apart.
+  await add(s, s.ana, "team-can-use", { access: { team: "use", grants: [{ to: { user: String(s.ana) }, role: "manage" }] } });
+  expect(await preview()).toMatchObject({ open: 2, restricted: 1, everyone: 1 });
+  await switchOn(s);
+  expect((await benRead(s, "team-can-use")).secrets[0].payload.value).toBe(VALUE);
 });
 
 test("a secret that names nobody lands closed: its author keeps manage, an asker keeps use, and a named one is as named", async () => {
@@ -110,6 +115,33 @@ test("a secret that names nobody lands closed: its author keeps manage, an asker
   // A personal secret is not the team's to close.
   await s.as(s.ben).action(api.secrets.create, { name: "mine", kind: "key", payload: { value: VALUE }, personal: true });
   expect((await show(s, s.ben, "mine")).access).toBeUndefined();
+});
+
+/** The switch on, and none of its pages run yet. */
+const flagOnly = (s: any, on: boolean) => s.t.run((ctx: any) => ctx.db.patch(s.acme, { vault_admins_only: on }));
+
+test("a request the switch has not reached yet is filled for the admins, its asker keeping use", async () => {
+  const s = await setup();
+  await s.t.mutation(api.secrets.request, { api_token: ANA_TOKEN, name: "asked-by-admin", why: "deploy", team_id: s.acme });
+  await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "asked-by-member", why: "deploy", team_id: s.acme });
+  await flagOnly(s, true);
+  for (const ref of ["asked-by-admin", "asked-by-member"]) await s.as(s.ana).action(api.secrets.fulfill, { ref, payload: { value: VALUE } });
+  expect((await benRead(s, "asked-by-admin")).error).toMatch(/restricted to Team admins/);
+  expect((await show(s, s.ben, "asked-by-member")).role).toBe("use");
+});
+
+test("a sign-in confirmed for the admins stays theirs when the switch goes off before the laptop saves it", async () => {
+  const s = await setup();
+  await s.t.run((ctx: any) => ctx.db.insert("devices", { user_id: s.ana, device_id: "lap1", label: "Ana's laptop", platform: "darwin", last_seen: Date.now() } as any));
+  await flagOnly(s, true);
+  const asked = await s.as(s.ana).mutation(api.secrets.requestSigninCapture, { site: "bank.test", name: "bank", team_id: s.acme, device_id: "lap1", access: adminsOnlyAccess() });
+  expect(asked.command_id).toBeTruthy();
+  await flagOnly(s, false);
+  const cookie = { name: "sid", value: "session-value-000", domain: ".bank.test", path: "/", secure: true, httpOnly: true, expires: Math.floor(Date.now() / 1000) + 86400 };
+  // The laptop's own token, from a daemon that forwards no access.
+  await s.t.action(api.secrets.create, { api_token: ANA_TOKEN, name: "bank", kind: "signin", payload: { cookies: [cookie], captured_from: "chrome" }, sites: ["bank.test"], team_id: s.acme });
+  expect((await show(s, s.ana, "bank")).access).toEqual({ team: "none", grants: [ADMINS] });
+  expect((await benRead(s, "bank")).error).toMatch(/restricted to Team admins/);
 });
 
 test("off opens nothing: closed secrets stay closed and the next one lands open", async () => {
