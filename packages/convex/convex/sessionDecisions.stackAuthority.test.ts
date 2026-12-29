@@ -173,16 +173,17 @@ describe("a card held by a role that may only recommend on it", () => {
     }
   });
 
-  test("the repair reads every open card, a page at a time", async () => {
+  test("the repair reads every open card once, a page at a time, also when two at a page's edge were asked at the same moment", async () => {
     const w = await world();
     onLadder(w);
     w.tables.org_roles.find((r: any) => r._id === HEAD).trust = "understand";
     const first = w.row();
     first.created_at = 1000;
-    for (let i = 1; i <= 120; i++) w.tables.session_decisions.push({ ...first, _id: `session_decisions_x${i}`, short_id: `sd-x${i}`, created_at: 1000 + i });
+    for (let i = 1; i <= 120; i++) w.tables.session_decisions.push({ ...first, _id: `session_decisions_x${i}`, short_id: `sd-x${i}`, created_at: 1000 + (i === 100 ? 99 : i) });
     const one = await handUpStrandedCore(w.ctx, NOW);
     const two = await handUpStrandedCore(w.ctx, NOW, one.next);
     expect([one.stranded.length, two.stranded.length, two.next]).toEqual([100, 21, undefined]);
+    expect(new Set([...one.stranded, ...two.stranded]).size).toBe(121);
   });
 
   test("goes up with only the role's note, which a role that can answer may not do", async () => {
