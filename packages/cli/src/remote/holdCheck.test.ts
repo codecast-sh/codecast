@@ -29,7 +29,8 @@ async function run(verb: string, args: string[], o: { held?: string; owner?: str
         const held = o.heldOnceReached && !reached ? undefined : o.held;
         return held && [...a.from_device_ids, ...a.to_device_ids, o.owner].includes(held) ? `${held} is kept for its records` : null;
       }
-      default: return [];
+      case "cloud:hostSessionsPage": return { rows: [], cursor: null, done: true };
+      default: throw new Error("not a query these commands make");
     }
   };
   const copy = (what: string) => async () => { did.push(what); throw new Error("copied"); };
