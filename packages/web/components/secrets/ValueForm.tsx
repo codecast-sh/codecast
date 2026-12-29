@@ -7,7 +7,7 @@
 import { OnlyPicker } from "./AccessSection";
 import { ROLE_LABEL, grantTo } from "@codecast/shared/contracts/secretAccess";
 import { useT } from "../../hooks/useI18n";
-import { ADMINS_PICK, accessOfPicks, type OnlyPick } from "../../hooks/useCreateSecret";
+import { ADMINS_PICK, accessOfPicks, useRequestAsker, type OnlyPick } from "../../hooks/useCreateSecret";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
@@ -208,6 +208,11 @@ function TypedValueEditor({ row, mode, review, onStart, onFilling, onDone, onCan
           ? { team: "none" as const, grants: [...kept, ...accessOfPicks([ADMINS_PICK]).grants] }
           : { team: "manage" as const, grants: [] }
     : undefined;
+  // A request with no proposal keeps its asker too, so once the value is restricted they are named beside the picker. An
+  // admin who asked is already among the admins it shows.
+  const requester = useRequestAsker(row);
+  const outsideProposal = !proposal && requester && (toAdmins ? !requester.admin : only.length > 0) ? requester.pick : null;
+  const keeps = asker ? { name: asker.name, role: asker.role } : outsideProposal ? { name: outsideProposal.name, role: "use" as const } : null;
   // A fill or replace with a value the workspace already holds under another name says so before it is saved.
   const sameAs = useSameValue(row.kind, ready ? checked.payload : null, row.team_id ? { team_id: row.team_id } : { personal: true }, row._id);
   // Replacing a login lays its lines out in the panel's label column, each blank one keeping its current value.
@@ -274,11 +279,11 @@ function TypedValueEditor({ row, mode, review, onStart, onFilling, onDone, onCan
         </div>
       )}
       {/* Where the value lands, before and after an edit: the team's part of the proposal, then the person who asked. */}
-      {mode === "fulfill" && teamId && !row.renewal && proposal && (!picked || only.length > 0 || proposal.team === "use" || toAdmins) && (
+      {mode === "fulfill" && teamId && !row.renewal && (proposal ? !picked || only.length > 0 || proposal.team === "use" || toAdmins : !!keeps) && (
         <span className="mt-1.5 block text-[12px] text-sol-text-dim" data-vault-fill-proposal>
           {[
-            proposal.team === "use" ? t("Everyone can use") : !only.length && !toAdmins ? t("Only") : null,
-            asker ? t("{name} asked for it · {role}", { name: asker.name, role: t(ROLE_LABEL[asker.role]) }) : null,
+            proposal?.team === "use" ? t("Everyone can use") : !only.length && !toAdmins ? t("Only") : null,
+            keeps ? t("{name} asked for it · {role}", { name: keeps.name, role: t(ROLE_LABEL[keeps.role]) }) : null,
           ].filter(Boolean).join(" · ")}
         </span>
       )}

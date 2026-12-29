@@ -5,8 +5,9 @@
 import { tActive } from "@codecast/shared/i18n";
 import type { SwitchLedger } from "../components/consequential/ConsequentialSwitch";
 
+// `shared`: on, what the whole team can still use.
 // `closing`: a closing under way or stopped (convex vault_closings).
-export type AdminsOnlyPreview = { on: boolean; closing: { left: number; stopped: boolean } | null; open: number; restricted: number; everyone: number; loses: string[]; stored: boolean };
+export type AdminsOnlyPreview = { on: boolean; closing: { left: number; stopped: boolean } | null; shared: { short_id: string; name: string }[]; open: number; restricted: number; everyone: number; loses: string[]; stored: boolean };
 
 const names = (list: string[]) => list.slice(0, 3).join(", ") + (list.length > 3 ? ` +${list.length - 3}` : "");
 

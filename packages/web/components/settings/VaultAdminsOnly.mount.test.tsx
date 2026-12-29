@@ -4,6 +4,7 @@
 import { afterAll, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
+import { MemoryRouter } from "react-router";
 import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
@@ -51,7 +52,7 @@ afterAll(() => {
 });
 
 const TEAM = "t".repeat(32);
-const PREVIEW = { on: false, closing: null, open: 5, restricted: 2, everyone: 1, loses: ["Ben", "Cat"], stored: true };
+const PREVIEW = { on: false, closing: null, shared: [], open: 5, restricted: 2, everyone: 1, loses: ["Ben", "Cat"], stored: true };
 
 async function mount({ on = false, edits = true, fail = false } = {}) {
   const calls: [string, boolean][] = [];
@@ -70,7 +71,7 @@ async function mount({ on = false, edits = true, fail = false } = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(() => root.render(<VaultAdminsOnly teamId={TEAM} edits={edits} onError={(e) => errors.push(e)} />));
+  await act(() => root.render(<MemoryRouter><VaultAdminsOnly teamId={TEAM} edits={edits} onError={(e) => errors.push(e)} /></MemoryRouter>));
   const sw = () => container.querySelector('[aria-label="Admins only"]') as HTMLButtonElement;
   const press = (el: HTMLElement) => act(async () => { el.click(); });
   const confirm = () => document.querySelector("[data-switch-confirm]") as HTMLButtonElement;
@@ -97,7 +98,7 @@ test("turning it on shows what closes and who loses use, and only the review's b
 });
 
 test("with nothing stored in what closes, the review asks nobody to rotate", async () => {
-  preview = { on: false, closing: null, open: 0, restricted: 0, everyone: 0, loses: [], stored: false };
+  preview = { on: false, closing: null, shared: [], open: 0, restricted: 0, everyone: 0, loses: [], stored: false };
   const m = await mount();
   await m.press(m.sw());
   const review = document.querySelector("[data-switch-review]")!;
@@ -192,4 +193,24 @@ test("on is not yet closed: the row counts what is left, and a closing that stop
   m = await mount({ on: true });
   expect(m.status()).toBeNull();
   await m.unmount();
+});
+
+test("closed, it reads as the default for new secrets and keeps naming what the whole team can still use", async () => {
+  const shared = Array.from({ length: 7 }, (_, i) => ({ short_id: `sec-${i}`, name: `shared-${i}` }));
+  preview = { ...PREVIEW, on: true, open: 0, everyone: 7, shared };
+  let m = await mount({ on: true });
+  const still = () => document.querySelector("[data-vault-still-shared]")!;
+  expect(still().textContent).toContain("Default for new secrets");
+  expect(still().textContent).toContain("7 open to the whole team");
+  expect(still().querySelector('a[href="/vault?s=sec-0"]')!.textContent).toBe("shared-0");
+  expect(still().textContent).toContain("+1");
+  await m.unmount();
+
+  // Nothing shared, and a member, who is not told which: the default alone.
+  preview = { ...PREVIEW, on: true };
+  for (const edits of [true, false]) {
+    m = await mount({ on: true, edits });
+    expect(still().textContent).toBe("Default for new secrets");
+    await m.unmount();
+  }
 });
