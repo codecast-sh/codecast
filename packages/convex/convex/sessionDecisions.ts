@@ -722,11 +722,11 @@ const STRANDED_PAGE = 100;
 // The same hand-up for a card whose lapse has come and gone: one a role heard before the lapse was scheduled, or one the
 // role could answer then and cannot now. Hourly (crons.ts), a page of open cards at a time, past their window and in no
 // person's queue; a card with a role that may answer it stays there, as handUpLapsedCore reads it.
-export async function handUpStrandedCore(ctx: Ctx, now: number, after = 0): Promise<{ stranded: string[]; next?: number }> {
-  const page: DecisionRow[] = await ctx.db
+export async function handUpStrandedCore(ctx: Ctx, now: number, cursor: string | null = null): Promise<{ stranded: string[]; next?: string }> {
+  const { page, isDone, continueCursor }: { page: DecisionRow[]; isDone: boolean; continueCursor: string } = await ctx.db
     .query("session_decisions")
-    .withIndex("by_status_created", (q: any) => q.eq("status", "pending").gt("created_at", after).lt("created_at", now - HOP_DEADLINE_MS))
-    .take(STRANDED_PAGE);
+    .withIndex("by_status_created", (q: any) => q.eq("status", "pending").lt("created_at", now - HOP_DEADLINE_MS))
+    .paginate({ cursor, numItems: STRANDED_PAGE });
   const stranded: string[] = [];
   for (const row of page) {
     if (!row.hops?.length || (row.passed_to?.at ?? 0) >= now - HOP_DEADLINE_MS) continue;
@@ -735,14 +735,16 @@ export async function handUpStrandedCore(ctx: Ctx, now: number, after = 0): Prom
     stranded.push(row.short_id ?? String(row._id));
     await handUp(ctx, row, now);
   }
-  return { stranded, ...(page.length === STRANDED_PAGE ? { next: page[page.length - 1].created_at } : {}) };
+  return { stranded, ...(isDone ? {} : { next: continueCursor }) };
 }
 
 export const handUpStranded = internalMutation({
-  args: { after: v.optional(v.number()) },
+  // `now` stays the first page's: a cursor belongs to one range of the index.
+  args: { cursor: v.optional(v.string()), now: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const done = await handUpStrandedCore(ctx, Date.now(), args.after);
-    if (done.next !== undefined) await ctx.scheduler.runAfter(0, internal.sessionDecisions.handUpStranded, { after: done.next });
+    const now = args.now ?? Date.now();
+    const done = await handUpStrandedCore(ctx, now, args.cursor ?? null);
+    if (done.next !== undefined) await ctx.scheduler.runAfter(0, internal.sessionDecisions.handUpStranded, { cursor: done.next, now });
     return done;
   },
 });
