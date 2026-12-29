@@ -2,7 +2,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
 import { useSyncCollection } from "@codecast/web/hooks/useSyncCollection";
 import { useBootstrapCollection } from "@codecast/web/hooks/useBootstrapCollection";
-import { useSyncPersonalProjects } from "@codecast/web/hooks/useSyncProjects";
+import { useSyncNamedProjects } from "@codecast/web/hooks/useSyncProjects";
 import { useSyncOrgTreeFeeder } from "@codecast/web/hooks/useSyncOrgTree";
 import { useSyncViewerRoles } from "@codecast/web/hooks/useSyncViewerRoles";
 import { useSyncUserRepoIcons } from "@codecast/web/hooks/useSyncUserRepoIcons";
@@ -33,7 +33,7 @@ export function useSyncWorkspaceData(): void {
     wsArgs === "skip" ? "skip" : workspaceStamp(wsArgs as any),
     { liveLoadingScope: "projects" },
   );
-  useSyncPersonalProjects();
+  useSyncNamedProjects();
   useSyncOrgTreeFeeder();
   // Every role the viewer can see, the one home of a role's face (lib/roleRows).
   useSyncViewerRoles();

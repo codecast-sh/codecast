@@ -20,9 +20,9 @@ test("the create files the session in the filtered project, unless it starts on 
   expect(flat).toContain("...(projectId ? { project_id: projectId } : {}),");
 });
 
-test("the viewer's own projects are fed in every workspace, so a filter to one has its folder", () => {
+test("the projects the inbox names are fed whichever workspace is open, so a filter to one has its folder", () => {
   const feeders = readFileSync(`${import.meta.dir}/../hooks/useSyncWorkspaceData.ts`, "utf8");
-  expect(feeders).toContain("\n  useSyncPersonalProjects();\n");
+  expect(feeders).toContain("\n  useSyncNamedProjects();\n");
 });
 
 test("the machine row moves with the filtered project", () => {

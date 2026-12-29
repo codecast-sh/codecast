@@ -38,7 +38,8 @@ session with that `project_id`, so it stays in the list the person is looking
 at (`inheritedProjectOf`, `store/inboxStore.ts`). Picking another folder,
 linking a task or turning on "new project" drops it. The folder's workspace
 must be the project's own: an inherited project never moves a session across
-workspaces.
+workspaces. The inbox spans workspaces, so a project it names outside the open
+one is read by id (`useSyncNamedProjects`, `hooks/useSyncProjects.ts`).
 
 ## SP2. The folder decides nothing
 
