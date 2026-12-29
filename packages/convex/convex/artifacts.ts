@@ -1860,6 +1860,11 @@ export const attachFromCLI = mutation({
     }
     const resolved = await resolveEvidenceBinding(ctx, auth.userId, { task: args.task, station: args.station });
     if (resolved.error || !resolved.binding) return { error: resolved.error ?? "Could not resolve task" };
+    // The binding decides the page's workspace, so moving a page that has one is its owner's to do.
+    const elsewhere = artifact.task_id ? artifact.task_id !== resolved.binding.task_id : !!artifact.plan_id && artifact.plan_id !== resolved.binding.plan_id;
+    if (artifact.user_id !== auth.userId && elsewhere) {
+      return { error: "This page is already attached to other work; only its owner can move it" };
+    }
     const bound = { ...artifact, ...evidencePatch(resolved.binding) };
     const gate = await teamGateFor(ctx, bound, { apiToken: args.api_token });
     await patchPageAccess(ctx, artifact, { ...evidencePatch(resolved.binding), ...gatePatch(artifact, gate?.team_id) } as Partial<Doc<"artifacts">>);

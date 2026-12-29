@@ -111,7 +111,7 @@ import { hideConversationForViewer, unhideConversationForViewer } from "./inboxH
 import { patchCommentWithRevision } from "./commentViewWrites";
 import { getComment } from "./commentStore";
 import type { CommentId } from "./lib/conversationCommentRows";
-import { canAccessConversation, canAccessProject, canAccessTask, requireTeamMembership } from "./lib/access";
+import { canAccessConversation, canAccessPlan, canAccessProject, canAccessTask, requireTeamMembership } from "./lib/access";
 import { moveConversationToWorkspace, patchConversationVisibility } from "./lib/conversationVisibility";
 import { enqueueConfigCommand } from "./users";
 import { patchConversationThroughFavoriteView } from "./favoriteViewWrites";
@@ -1319,11 +1319,12 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // don't clutter the top-level inbox. The plan is found via a linked task
     // or a directly-linked plan; resolveWorkerParentConversation only returns
     // a parent that the inbox will actually render the child under.
-    const workerPlanId: Id<"plans"> | undefined =
-      (linkedTask?.plan_id as Id<"plans"> | undefined) ??
-      (opts.linked_object?.type === "plan" && opts.linked_object.id
-        ? (opts.linked_object.id as Id<"plans">)
-        : undefined);
+    // The row's plan is read later as the session's own (its handoff, its
+    // log), so it is stored only when the person can open it.
+    const askedPlan = linkedTask?.plan_id ?? (opts.linked_object?.type === "plan" ? opts.linked_object.id : undefined);
+    const askedPlanId = askedPlan ? ctx.db.normalizeId("plans", String(askedPlan)) : null;
+    const linkedPlan = askedPlanId ? await ctx.db.get(askedPlanId) : null;
+    const workerPlanId: Id<"plans"> | undefined = linkedPlan && (await canAccessPlan(ctx as any, userId, linkedPlan)) ? linkedPlan._id : undefined;
     const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId, { task: linkedTask });
 
     // Born in the project its composer named (session-projects.md SP1). A
