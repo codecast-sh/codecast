@@ -54,7 +54,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "  cast send jx7c6zk --fyi \"main is red from 9f8e7d, not your change\"\n" +
       "  cast send jx7c6zk --status               # your last sends there: typed in, delivered\n" +
       "  cast send jx7c6zk --status --json        # the same rows for a script\n" +
-      "  cast send jx7c6zk --cancel               # stop your undelivered sends there\n" +
+      "  cast send jx7c6zk --cancel               # stop your sends there that delivery has not started on\n" +
       "  cast send jx7c6zk --raw \"/model opus\"   # slash command, no wrapper\n" +
       "  cast send jx7c6zk - <<'EOF'\n" +
       "  Multi-line briefing with headings and code blocks,\n" +
@@ -71,7 +71,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
     .addOption(new Option("--intent <intent>", "inform is --fyi, done is --done, request asks for a reply").choices(SESSION_MESSAGE_INTENTS).hideHelp())
     .option("--status", "Show your recent sends to this session: when each was typed in and delivered")
     .option("--json", "With --status: the rows as JSON (created_at, status, typed_in_at, delivered_at, reason, intent, preview)")
-    .option("--cancel [ref]", "Cancel your sends to this session that are not delivered yet, or just the one with this ref")
+    .option("--cancel [ref]", "Cancel your sends to this session that delivery has not started on, or just the one with this ref")
     .option("--raw", "Deliver the text exactly as typed, without the session-message wrapper, for the agent's own slash commands (/model opus, /effort high). Own sessions only.")
     .action(async (sessionId: string, text: string | undefined, options: SendOptions) => {
       if (options.intent) {
@@ -81,7 +81,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       if (options.cancel !== undefined) {
         if (text !== undefined) throw new Error("--cancel takes no message text");
         const extra = (["done", "fyi", "raw", "wake", "status", "json"] as const).find((flag) => options[flag]);
-        if (extra) throw new Error(`--cancel stops sends not delivered yet; it does not take --${extra}`);
+        if (extra) throw new Error(`--cancel stops sends that delivery has not started on; it does not take --${extra}`);
         const from = (options.from ?? io.currentSession())?.trim();
         if (!from) throw new Error("Sender session not detected. Pass --from <your session id>.");
         const ref = typeof options.cancel === "string" ? options.cancel : undefined;

@@ -658,7 +658,7 @@ export async function moveSeatToContinuation(ctx: any, userId: Id<"users">, sour
   if (!role) return;
   const child = await ctx.db.get(childId);
   const held = role.status === "paused" ? `@${role.handle} is paused (resume it first)`
-    : (await queuedTurnsOf(ctx, source._id)).some(isFencedPendingMessage) ? `@${role.handle}'s old seat has a queued message that cannot move (let it deliver or cancel it first)` : null;
+    : (await queuedTurnsOf(ctx, source._id)).some(isFencedPendingMessage) ? `@${role.handle}'s old seat has an undelivered message that cannot move (let it deliver or cancel it first)` : null;
   if (held) {
     await enqueuePendingMessage(ctx, child, userId, {
       content: `${held}, so the role stays on ${source.short_id ?? source._id} for now. Then run \`cast role adopt @${role.handle} ${child.short_id}\` to move it here.`,
