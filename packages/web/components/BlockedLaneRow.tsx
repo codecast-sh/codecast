@@ -196,7 +196,7 @@ function ResetLine({ device, resumesIn }: { device: RecoveryDevice; resumesIn: s
 function OpenAccountHere({ lane, now, resumesIn }: { lane: BlockedLane; now: number; resumesIn: string | null }) {
   const setAccountDevices = useInboxStore((s) => s.setAccountDevices);
   const account = lane.keptOff[0];
-  const percent = worstUsagePercent(account.usage, now);
+  const percent = account.measured ? worstUsagePercent(account.usage, now) : null;
   const ledger = openAccountLedger({
     email: account.email,
     percent,
@@ -217,7 +217,7 @@ function OpenAccountHere({ lane, now, resumesIn }: { lane: BlockedLane; now: num
           data-open-account={account.email}
           onClick={press}
           className="rounded border border-sol-amber/40 px-2 py-0.5 text-meta font-medium text-sol-amber hover:bg-sol-amber/10 modern:rounded-control"
-          title={`${account.email} has room but is kept off ${lane.label}`}
+          title={account.measured ? `${account.email} has room but is kept off ${lane.label}` : `${account.email} is kept off ${lane.label}. Its usage has not been read since its last reset.`}
         >
           Use {short(account.email)} now
           {percent != null && <span className="ml-1 font-normal text-sol-text-dim">{Math.round(percent)}% used</span>}
