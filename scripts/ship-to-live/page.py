@@ -39,9 +39,10 @@ with open(os.path.join(A.site, "runs.csv"), "w", newline="") as f:
         w.writerow([x["id"], x["repo"], when(x["created_at"]), x["end"], round(x["total_ms"] / 60000, 1) if x["total_ms"] else "",
                     x["multi"], x.get("check_trips")] + [round(st[s] / 60000, 1) if st.get(s) else "" for s in names])
 
-# data.json: everything the page draws. Per run it keeps only what the page's figures are built from: not its
-# task, which the page draws nowhere.
-DROP = {"task"}
+# data.json: everything the page draws. Per run it keeps only what the page's figures are built from: no fail reasons,
+# task, team or runner machine, which the page draws nowhere. measure.py writes only the task today; a report saved
+# before Dec 29, 2026 still holds the others, and this file is published.
+DROP = {"fail_reason", "task", "team", "runner"}
 with open(os.path.join(A.site, "data.json"), "w") as f:
     json.dump({**o, "runs": [{k: v for k, v in x.items() if k not in DROP} for x in o["runs"]]}, f, default=str)
 BASE = A.files_url.rstrip("/") + "/" if A.files_url else ""
