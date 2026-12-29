@@ -343,8 +343,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["orgPeople.ts:computePersonDetail", split(named(2), handle(1))],
   ["orgPeople.ts:roleReportsOf", split(named(1), handle(1))],
   ["orgProposals.ts:enrichAuthor", named(1)],
-  ["orgProposals.ts:get", server(1, "returns the proposal with its author named through the namer: a name, a GitHub login or \"Teammate\", never an address the reader may not read")],
-  ["orgProposals.ts:readProposal", server(1, "returns the proposal with its author named through the namer: a name, a GitHub login or \"Teammate\", never an address the reader may not read")],
   ["orgRoles.ts:hireRoleCore", row(2, "an org role row")],
   ["orgRoles.ts:performPauseRoleCore", row(2, "an org role row")],
   ["orgRoles.ts:performProvisionRoleCore", row(2, "an org role row")],
