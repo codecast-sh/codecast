@@ -1,6 +1,6 @@
 // Shared by the @convex-dev/auth patch scripts in this directory.
 
-import { existsSync, readFileSync, writeFileSync, globSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync, globSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
 export function copies(rel) {
@@ -33,6 +33,12 @@ export const rewriter = (tag) => (file, fn) => {
   const before = readFileSync(file, "utf8");
   const after = fn(before);
   if (after === before) return;
-  writeFileSync(file, after);
+  // A new file in its place, never a write into it: bun hard-links installed
+  // files to its cache and to every other checkout on the machine, and a write
+  // would change the library those run and deploy.
+  const real = realpathSync(file);
+  const fresh = `${real}.${process.pid}.tmp`;
+  writeFileSync(fresh, after);
+  renameSync(fresh, real);
   console.log(`[${tag}] Patched ${file}`);
 };
