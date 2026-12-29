@@ -3,8 +3,9 @@
 // policy. An agent creates one for a checklist of related asks, appends with
 // `cast decide --stack ds-N`, and sets a policy: `auto-default:<dur>` answers
 // advisory members with their default when the deadline passes (blocking
-// members never auto answer); `--delegate @handle` lets that role answer
-// every open category for the stack's members.
+// members never auto answer). Giving the stack to a role, which then answers every
+// open category for its members, takes a signed-in person on the stack's page: the
+// server refuses `delegate` and `--delegate` from here and names that page.
 //
 //   cast stack create "<title>" [--policy auto-default:24h] [--delegate @handle]
 //   cast stack ls [--all]
