@@ -7,7 +7,8 @@ import {
   useInboxStore, type InboxSession, type BucketItem, selectFavoriteSessions, sortLabels, computeChipCounts,
   orgLensSourcesOf, orgLensWakeSig, orgLensAvailable, ORG_LENS_MODES,
 } from '@codecast/web/store/inboxStore';
-import { inboxArrangeOptions, type InboxArrange } from '@codecast/web/store/inboxArrange';
+import { type InboxArrange } from '@codecast/web/store/inboxArrange';
+import { inboxViewModes } from '@codecast/web/store/inboxViewModes';
 import type { InboxViewMode } from '@codecast/web/store/clientPrefsTypes';
 import { machineChipKey, machineIdOfChipKey } from '@codecast/web/store/workProjects';
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from '@codecast/web/store/browserTabsView';
@@ -102,12 +103,12 @@ export function useInboxLenses(o: {
     [showFavorites, favoritesSig, sessionsSig],
   );
 
-  // What Group by and Sort by offer, from the desktop's availability inputs
+  // What the Sort/Group picker offers, from the desktop's availability inputs
   // (GlobalSessionPanel's inboxViewModes call).
   const prioritiesOn = useWorkspaceFeatureState('priorities') === true;
-  const arrangeOptions = useMemo(() => {
+  const viewModes = useMemo(() => {
     const named = computeChipCounts(activeSessions, bucketByConv).machineCounts.filter(([k]) => machines.has(machineIdOfChipKey(k)!));
-    return inboxArrangeOptions({
+    return inboxViewModes({
       hasPriorities: prioritiesOn,
       hasLabels: sortLabels(buckets).length > 0,
       hasPlans: activeSessions.some((x) => !!x.active_plan),
@@ -118,5 +119,5 @@ export function useInboxLenses(o: {
     });
   }, [prioritiesOn, buckets, activeSessions, bucketByConv, machines, lensSources, triggerRows, browserTabsByConv, viewMode]);
 
-  return { lensView, browserView, allFavorites, arrangeOptions };
+  return { lensView, browserView, allFavorites, viewModes };
 }

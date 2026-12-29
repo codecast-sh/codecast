@@ -2061,7 +2061,7 @@ import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings"
 export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, NoProjectGrouping, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
 import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, NoProjectGrouping, ClientLayouts, ClientDismissed, ClientTips, LocaleClientUI } from "./clientPrefsTypes";
 import { watchRailFilter } from "./railFilterPersist";
-import { arrangeOfMode, arrangeRows, compareDeferred, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, resolveNoProjectGrouping, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
+import { arrangeOfMode, arrangeRows, compareDeferred, modeOfArrange, resolveInboxArrange, resolveInboxOldestFirst, resolveNoProjectGrouping, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
 
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
@@ -11459,14 +11459,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
   setInboxNoProject: (grouping: NoProjectGrouping) => {
     get().updateClientUI({ inbox_no_project: grouping });
   },
-  // Steps through the tabs the panel shows, so the key never lands on a
-  // grouping without a tab. With no panel showing them there is nothing to
+  // Steps through the views the picker shows, so the key never lands on a
+  // view without an entry. With no panel showing them there is nothing to
   // cycle.
   cycleInboxViewMode: () => {
     const state = get();
     const shown = state.inboxViewModesShown;
-    const next = shown?.length ? nextInboxGroup(groupsOfModes(shown), resolveInboxArrange(state).group) : null;
-    if (next) state.setInboxGroup(next);
+    if (!shown?.length) return;
+    state.setInboxViewMode(shown[(shown.indexOf(state.inboxViewMode()) + 1) % shown.length]);
   },
   setSessionManualOrders: (keys: Record<string, number>) => {
     const current = get().clientState.ui?.inbox_manual_order ?? {};

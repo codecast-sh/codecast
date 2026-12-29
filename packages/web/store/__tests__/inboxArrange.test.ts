@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { computeVisualOrder, useInboxStore, type InboxSession } from "../inboxStore";
 import { arrangeOfMode, inboxArrangeOptions, modeOfArrange, resolveInboxArrange, resolveNoProjectGrouping } from "../inboxArrange";
 import type { InboxGroup, InboxSort, InboxViewMode } from "../clientPrefsTypes";
-import { arrangeInboxAxis } from "../../shortcuts/actions";
+import { arrangeInbox } from "../../shortcuts/actions";
 
 // Group and Sort: two synced prefs, read with a fallback to the legacy
 // inbox_view_mode, and every grouping orders its sessions by the chosen sort.
@@ -89,16 +89,16 @@ describe("resolving Group and Sort", () => {
 });
 
 describe("setting Group and Sort", () => {
-  it("the palette's Sort and Group commands each change only their own axis", () => {
-    useInboxStore.setState({ teams: [TEAM], showFavorites: false, clientState: { ui: { active_team_id: TEAM._id, inbox_group: "bucket", inbox_sort: "priority" } }, pending: {} } as any);
+  it("the palette's Sort and Group commands switch to that view mode", () => {
+    useInboxStore.setState({ teams: [TEAM], showFavorites: true, clientState: { ui: { active_team_id: TEAM._id, inbox_group: "bucket", inbox_sort: "priority" } }, pending: {} } as any);
     const now = () => resolveInboxArrange(useInboxStore.getState());
-    arrangeInboxAxis({ sort: "recent" });
-    expect(now()).toMatchObject({ group: "bucket", sort: "recent" });
-    arrangeInboxAxis({ sort: "created" });
-    expect(now()).toMatchObject({ group: "bucket", sort: "created" });
-    useInboxStore.getState().setInboxSort("priority");
-    arrangeInboxAxis({ group: "status" });
-    expect(now()).toMatchObject({ group: "status", sort: "priority" });
+    arrangeInbox("recent");
+    expect(useInboxStore.getState().showFavorites).toBe(false);
+    expect(now()).toMatchObject({ group: "none", sort: "recent" });
+    arrangeInbox("time");
+    expect(now()).toMatchObject({ group: "none", sort: "created" });
+    arrangeInbox("grouped");
+    expect(now()).toMatchObject({ group: "status", sort: "recent" });
     useInboxStore.setState({ clientState: {} } as any);
   });
 

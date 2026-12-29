@@ -1,8 +1,8 @@
-// The rail's view menu (InboxViewOptions) mounted in jsdom: the "Subagents on
-// cards" group with its count and four modes, the "Which ones" choice under
-// it (gone while Hidden is picked), no Show section (Team's and Old sessions
-// live in the Filter menu), picks
-// that hand back the prefs, and the dot that says something is off default.
+// The rail's view menu (InboxViewOptions) mounted in jsdom: the Show section
+// (Team's sessions, Old sessions with count), the "Subagents on cards" group
+// with its count and modes, the "Which ones" choice under it (gone while Hidden
+// is picked), picks that hand back the prefs, and the dot that says something
+// is off default.
 //
 // Run: bun test components/__tests__/inboxViewOptions.mount.test.tsx
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
@@ -46,11 +46,17 @@ beforeEach(() => {
 type Props = Parameters<typeof InboxViewOptions>[0];
 function mount(over: Partial<Props> = {}) {
   const props: Props = {
+    showTeam: true,
+    teamScope: false,
+    onTeamScope: (on) => picks.push(["team", on]),
     subagentCount: 106,
     subagentRows: "rows",
     onSubagentRows: (v) => picks.push(["rows", v]),
     subagentFilter: "active",
     onSubagentFilter: (v) => picks.push(["filter", v]),
+    oldCount: 12,
+    showOld: false,
+    onShowOld: (on) => picks.push(["old", on]),
     showCardBars: true,
     cardBars: "hidden",
     onCardBars: () => {},
@@ -72,13 +78,15 @@ function open() {
 }
 const radios = () => [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")];
 const radio = (label: string) => radios().find((el) => el.textContent?.trim() === label)!;
-const checkboxes = () => [...document.querySelectorAll<HTMLElement>("[role=menuitemcheckbox]")].map((el) => el.textContent?.trim());
+const checkboxes = () => [...document.querySelectorAll<HTMLElement>("[role=menuitemcheckbox]")];
 const click = (el: Element) => React.act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })); });
 const menuText = () => document.querySelector("[role=menu]")?.textContent ?? "";
 
-test("the subagents group: its count, three modes, then Which ones with three levels; no Show section", () => {
+test("Show section (Team's and Old sessions) plus subagents group with count, three modes, and Which ones", () => {
   mount();
   open();
+  expect(menuText()).toContain("Show");
+  expect(checkboxes().map((el) => el.textContent?.trim())).toEqual(["Team's sessions", "Old sessions12"]);
   expect(menuText()).toContain("Subagents on cards");
   expect(menuText()).toContain("106");
   const labels = radios().map((el) => el.textContent?.trim());
@@ -87,9 +95,6 @@ test("the subagents group: its count, three modes, then Which ones with three le
   expect(document.querySelector("[data-sv-subagent-filter-label]")?.textContent).toBe("Which ones");
   expect(radio("A row each").getAttribute("aria-checked")).toBe("true");
   expect(radio("Working or waiting").getAttribute("aria-checked")).toBe("true");
-  // Which sessions show is the Filter menu's: no Team's or Old sessions here.
-  expect(checkboxes()).toEqual([]);
-  expect(menuText()).not.toContain("Show");
 });
 
 test("Hidden takes Which ones away", () => {
@@ -103,17 +108,25 @@ test("Hidden takes Which ones away", () => {
 test("picks hand back the prefs", () => {
   mount();
   open();
+  click(checkboxes()[0]);
+  click(checkboxes()[1]);
   click(radio("A card each"));
   click(radio("Also done"));
   click(radio("All"));
   click(radio("Hidden"));
-  expect(picks).toEqual([["rows", "full"], ["filter", "active_done"], ["filter", "all"], ["rows", "hidden"]]);
+  expect(picks).toEqual([["team", true], ["old", true], ["rows", "full"], ["filter", "active_done"], ["filter", "all"], ["rows", "hidden"]]);
 });
 
-test("the dot shows when the mode or the filter is off its default", () => {
+test("the dot shows when Team's, Old, subagents, or filter is off its default", () => {
   const dot = () => trigger().querySelector("span[aria-hidden]");
   mount();
   expect(dot()).toBeNull();
+  React.act(() => root!.unmount());
+  mount({ teamScope: true });
+  expect(dot()).not.toBeNull();
+  React.act(() => root!.unmount());
+  mount({ showOld: true });
+  expect(dot()).not.toBeNull();
   React.act(() => root!.unmount());
   mount({ subagentRows: "full" });
   expect(dot()).not.toBeNull();

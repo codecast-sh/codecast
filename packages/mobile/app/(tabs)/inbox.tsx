@@ -518,9 +518,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // beside the title carries the count.
   const decisionsListed = !showFavorites && (viewMode === 'grouped' || viewMode === 'priorities');
 
-  // The lens groups, the Browser list, the Favorites shelf and what Group by
-  // and Sort by offer (hooks/useInboxLenses).
-  const { lensView, browserView, allFavorites, arrangeOptions } = useInboxLenses({
+  // The lens groups, the Browser list, the Favorites shelf and what the
+  // Sort/Group picker offers (hooks/useInboxLenses).
+  const { lensView, browserView, allFavorites, viewModes } = useInboxLenses({
     showFavorites, viewMode, arrange: { sort: arrangeSort, oldestFirst }, noProject, sortPlaceOf, arranged, chipMatches,
     sessionsSig, coarseNow, buckets, bucketByConv, planRows, placed, triggerRows: schedulePartition.rows, activeSessions,
     lensRows: [filteredPinned, filteredNew, filteredQuestions, filteredNeedsInput, filteredDone, filteredDormant, filteredWorking],
@@ -718,8 +718,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
 
       {!isSearching && (
         <InboxControls
-          groups={arrangeOptions.groups}
-          sorts={arrangeOptions.sorts}
+          modes={viewModes}
           countRows={countRows}
           bucketByConv={bucketByConv}
           subsByParent={subsByParent}
