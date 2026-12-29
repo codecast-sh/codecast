@@ -62,6 +62,13 @@ async function resolveTransferHost(hostId?: string): Promise<{ host: RemoteHost;
   return { host: loadRemoteHost(hostId) };
 }
 
+/** The host behind one codecast device, by the resolver the batch moves use: another open host never stands in for it. */
+async function resolveDeviceHost(id: string): ReturnType<typeof resolveTransferHost> {
+  const { hostResolver } = await import("../migrate/hosts.js");
+  const { cloud, host } = await hostResolver((line) => console.log(line))(id);
+  return { host, cloudId: cloud.id, deviceId: id };
+}
+
 /** A Convex client + api_token + generated api, from the local config (move flow).
  *  Defined in remote/convexClient.ts, a leaf the credential helper's fast path
  *  can load without this module's graph; re-exported here for every caller
@@ -183,12 +190,12 @@ export async function sendMoveNotice(
 /** What the transfer commands reach outside this file, so a test can see that a refused one copies nothing. */
 export const REMOTE_DEPS = {
   convexClient: () => convexClient(),
-  resolveTransferHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote,
+  resolveTransferHost, resolveDeviceHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote,
   readCloudHosts, readHostDeviceId: (host: RemoteHost) => readHostDeviceId(host), readMoves, writeMoves, deviceId,
 };
 
 export function registerRemoteCommand(program: Command, deps: typeof REMOTE_DEPS = REMOTE_DEPS): void {
-  const { resolveTransferHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote, readCloudHosts, readHostDeviceId, readMoves, writeMoves, deviceId } = deps;
+  const { resolveTransferHost, resolveDeviceHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote, readCloudHosts, readHostDeviceId, readMoves, writeMoves, deviceId } = deps;
 
   type Server = Awaited<ReturnType<typeof convexClient>>;
   /** Ends the command when either end is held, before anything there is woken or written. */
@@ -201,21 +208,27 @@ export function registerRemoteCommand(program: Command, deps: typeof REMOTE_DEPS
   /**
    * The host of a transfer, with both ends checked: first what is known without waking it (the named host, the
    * session's own machine), then the machine that was reached. That one is asked for its own device id, since a
-   * registry can have none or an old one; one that cannot say gets and gives nothing, since it may be held.
+   * registry can have none or an old one; one that cannot say gets and gives nothing, since it may be held. With a
+   * device named (`toDevice`), its files go to that machine or nowhere.
    */
-  const checkedHost = async (server: Server, sessionId: string, hostId: string | undefined, direction: "out" | "home", alsoTo?: string) => {
+  const checkedHost = async (server: Server, sessionId: string, hostId: string | undefined, direction: "out" | "home", toDevice?: string) => {
     const check = async (id: string | undefined, reached?: { deviceId?: string; host: RemoteHost }) => {
       const there = [...await hostDeviceIds(server, id, readCloudHosts()), ...(reached?.deviceId ? [reached.deviceId] : [])];
       if (reached && !reached.deviceId) {
         console.error(`Couldn't tell which codecast machine ${reached.host.user}@${reached.host.address} is, so it may be one nothing may be copied to or from. Nothing was copied. Check that \`cast remote hosts\` works there.`);
         process.exit(1);
       }
-      await (direction === "out" ? refuseHeld(server, sessionId, [deviceId()], [...there, alsoTo]) : refuseHeld(server, sessionId, there, [deviceId()]));
+      await (direction === "out" ? refuseHeld(server, sessionId, [deviceId()], [...there, toDevice]) : refuseHeld(server, sessionId, there, [deviceId()]));
     };
     await check(hostId);
-    const resolved = await resolveTransferHost(hostId);
+    // A Mac of the older registry has no device id to be found by, so with no cloud host here the one it holds is asked.
+    const resolved = toDevice && !hostId && readCloudHosts().length ? await resolveDeviceHost(toDevice) : await resolveTransferHost(hostId);
     const found = { ...resolved, deviceId: resolved.deviceId ?? readHostDeviceId(resolved.host) };
     await check(found.cloudId ?? hostId, found);
+    if (toDevice && found.deviceId !== toDevice) {
+      console.error(`${found.host.user}@${found.host.address} is device ${found.deviceId!.slice(0, 8)}, not ${toDevice.slice(0, 8)}. Nothing was copied.`);
+      process.exit(1);
+    }
     return found;
   };
 

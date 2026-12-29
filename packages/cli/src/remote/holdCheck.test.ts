@@ -7,7 +7,7 @@ import { anyApi, getFunctionName } from "convex/server";
 import { registerRemoteCommand, type REMOTE_DEPS } from "./cli";
 import { placementRefusal } from "./holdCheck";
 
-const LAPTOP = "laptop", BOX = "box", HOST = "i-box";
+const LAPTOP = "laptop", BOX = "box", HOST = "i-box", SECOND = "second-box";
 let exit: ReturnType<typeof spyOn>, errors: ReturnType<typeof spyOn>, logs: ReturnType<typeof spyOn>;
 beforeEach(() => {
   exit = spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Error(`exit ${code}`); }) as never);
@@ -17,13 +17,14 @@ beforeEach(() => {
 afterEach(() => { for (const s of [exit, errors, logs]) s.mockRestore(); });
 
 /** One run of a verb against a server that holds `held`. `learned`: the registry knows the host's device id. */
-async function run(verb: string, args: string[], o: { held?: string; owner?: string; learned?: boolean; heldOnceReached?: boolean; scaleway?: "names itself" | "silent"; unconfirmed?: boolean } = {}) {
+async function run(verb: string, args: string[], o: { held?: string; owner?: string; learned?: boolean; heldOnceReached?: boolean; scaleway?: "names itself" | "silent"; unconfirmed?: boolean; second?: boolean } = {}) {
   const did: string[] = [];
+  const copiedTo: string[] = [];
   const asked: Array<{ from: string[]; to: string[] }> = [];
   let reached = false;
   const query = async (fn: any, a: any) => {
     switch (typeof fn === "string" ? fn : getFunctionName(fn)) {
-      case "devices:listDevices": return [{ device_id: LAPTOP, online: true }, { device_id: BOX, is_remote: true, online: true, cloud_host: { instance_id: HOST } }];
+      case "devices:listDevices": return [{ device_id: LAPTOP, online: true }, { device_id: BOX, is_remote: true, online: true, cloud_host: { instance_id: HOST } }, ...(o.second ? [{ device_id: SECOND, is_remote: true, online: true, cloud_host: { instance_id: "i-second" } }] : [])];
       case "devices:resolveConversationBySession": return { _id: "conv", owner_device_id: o.owner };
       case "devices:copyRefusal": {
         asked.push({ from: a.from_device_ids, to: a.to_device_ids });
@@ -39,16 +40,17 @@ async function run(verb: string, args: string[], o: { held?: string; owner?: str
   registerRemoteCommand(program, {
     convexClient: async () => ({ client: { query, mutation: async () => { did.push("mutation"); } }, token: "t", api: anyApi }),
     resolveTransferHost: async () => { did.push("wake"); reached = true; return { host: { address: "198.51.100.1", user: "u", keyPath: "/k", remoteBaseDir: "/home/u/work" }, ...(o.scaleway ? {} : { cloudId: HOST, ...(o.unconfirmed ? {} : { deviceId: BOX }) }) }; },
+    resolveDeviceHost: async (id: string) => { did.push(`wake ${id}`); reached = true; return { host: { address: `${id}.example`, user: "u", keyPath: "/k", remoteBaseDir: "/home/u/work" }, cloudId: id === BOX ? HOST : "i-second", deviceId: id }; },
     readHostDeviceId: () => (o.scaleway === "names itself" ? BOX : undefined),
     resolveLocalSession: () => ({ cwd: os.tmpdir() }) as never,
-    pushSession: copy("push"), pullSession: copy("pull"), performMoveToRemote: copy("move"),
-    readCloudHosts: () => o.scaleway ? [] : [{ id: HOST, ...(o.learned === false ? {} : { deviceId: BOX }) }] as never,
+    pushSession: copy("push"), pullSession: copy("pull"), performMoveToRemote: async (host: { address: string }) => { copiedTo.push(host.address); return copy("move")(); },
+    readCloudHosts: () => o.scaleway ? [] : [{ id: HOST, ...(o.learned === false ? {} : { deviceId: BOX }) }, ...(o.second ? [{ id: "i-second", deviceId: SECOND }] : [])] as never,
     readMoves: () => ({ s1: { localCwd: "/l", remoteCwd: "/r" } }) as never,
     writeMoves: () => { did.push("record"); },
     deviceId: () => LAPTOP,
   } as unknown as typeof REMOTE_DEPS);
   const error = await program.parseAsync(["remote", verb, "s1", ...args], { from: "user" }).then(() => null, (e: Error) => e.message);
-  return { did, asked, error, said: errors.mock.calls.flat().join("\n") };
+  return { did, copiedTo, asked, error, said: errors.mock.calls.flat().join("\n") };
 }
 
 const VERBS = [["move", "out"], ["push", "out"], ["back", "home"], ["pull", "home"]] as const;
@@ -97,6 +99,15 @@ for (const [verb, way] of VERBS) {
 
 test("a move to a device named by id, as the app asks for one, is refused before the wake", async () => {
   expect(await run("move", ["--to-device", BOX], { held: BOX, owner: LAPTOP })).toMatchObject({ did: [], error: "exit 1" });
+});
+
+test("a move to the second of two open hosts copies there, and one whose --host is another machine copies nothing", async () => {
+  const two = { owner: LAPTOP, second: true };
+  expect(await run("move", ["--to-device", SECOND], two)).toMatchObject({ did: [`wake ${SECOND}`, "move"], copiedTo: [`${SECOND}.example`], error: "copied" });
+  expect(await run("move", ["--host", HOST, "--to-device", SECOND], two)).toMatchObject({ did: ["wake"], copiedTo: [], error: "exit 1", said: expect.stringContaining("is device box, not second-b. Nothing was copied.") });
+  // An older Mac, which no cloud registry holds, is asked who it is.
+  expect(await run("move", ["--to-device", SECOND], { ...two, scaleway: "names itself" })).toMatchObject({ did: ["wake"], copiedTo: [], error: "exit 1" });
+  expect(await run("move", ["--to-device", BOX], { owner: LAPTOP, scaleway: "names itself" })).toMatchObject({ did: ["wake", "move"], error: "copied" });
 });
 
 test("a session on a held machine is not fetched when no host is named", async () => {

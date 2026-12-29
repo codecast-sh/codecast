@@ -112,6 +112,28 @@ describe("collectMigrationCandidates", () => {
     expect(await moved({ conversation_ids: ["conversations_closedMidTurn", "conversations_closedLead", "conversations_closedForget"] })).toEqual([]);
   });
 
+  // Days later no heartbeat is left either, so when it was last active is all there is to find it by.
+  test("a session at work when its machine went down is a candidate past the machine's newest 300, and one past the cap is named", async () => {
+    const now = Date.now(), HOUR = 3_600_000, wentDown = now - 12 * 24 * HOUR;
+    const row = (id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, user_id: USER, owner_device_id: "down", status: "active", updated_at: wentDown - HOUR, ...more });
+    const worker = { is_subagent: true, runs_in_parent: false };
+    const conversations = [
+      row("worker", worker),
+      row("lead", { updated_at: wentDown - 2 * HOUR }),
+      row("inside", { ...worker, runs_in_parent: true }),
+      row("done", { ...worker, thread_state_status: "done", thread_state_at: wentDown - HOUR, last_turn_at: wentDown - 2 * HOUR }),
+      row("closed", { ...worker, inbox_closed_at: 6, inbox_stashed_at: 6, inbox_stash_hidden: true, started_at: 5 }),
+      row("old", { ...worker, updated_at: wentDown - 48 * HOUR }),
+      row("elsewhere", { ...worker, owner_device_id: "gone" }),
+      ...Array.from({ length: 300 }, (_, i) => row(`n${i}`, { _creationTime: 100 + i, status: "completed" })),
+    ];
+    const ctx = { db: makeFakeDb({ conversations, managed_sessions: [] }, { indexes: schemaIndexes(schema as any) }) } as any;
+    const find = async (opts = {}) => (await collectMigrationCandidates(ctx, USER, [{ device_id: "down", last_seen: wentDown }], opts)).map((c) => [String(c._id), !!c.unchecked]);
+    expect(await find()).toEqual([["conversations_worker", false], ["conversations_lead", false]]);
+    expect(await find({ cap: 1 })).toEqual([["conversations_worker", false], ["conversations_lead", true]]);
+    expect(await find({ only: new Set(["conversations_lead"]) })).toEqual([["conversations_lead", false]]);
+  });
+
   // A machine that went down within the day still has their last heartbeats, which count as live.
   test("a done or closed worker of a machine that went down an hour ago is not taken by its last heartbeat", async () => {
     const now = Date.now(), wentDown = now - 3_600_000;
