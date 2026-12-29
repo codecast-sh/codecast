@@ -35,6 +35,19 @@ describe("a stored document with a table", () => {
     expect(redactWithMatcher(input(token), m)).toBe(input(MARK));
     expect(redactWithMatcher(JSON.stringify({ content: `the password is\n${divider}\n` }), m)).toBe(JSON.stringify({ content: `the password is\n${MARK}\n` }));
   });
+
+  test("in a tool's input whose table opens or closes the JSON string", () => {
+    const m = fromFile(`# Stored\n\n${table(divider)}\n`);
+    const whole = [
+      { content: table(divider) },
+      { old: `| A | B | C | D | E |\n${divider}`, new: `| "a" | b\\ | c | d | e |\n${divider}` },
+      { path: "C:\\", content: `| A | B | C | D | E |\n${divider}` },
+    ];
+    for (const input of whole) expect(redactWithMatcher(JSON.stringify(input), m)).toBe(JSON.stringify(input));
+    // The next string starts anew: a header in the one before is not above it.
+    const apart = { a: `| A | B | C | D | E |\n${divider}`, b: divider, c: `the password is\n${divider}` };
+    expect(redactWithMatcher(JSON.stringify(apart), m)).toBe(JSON.stringify({ ...apart, b: MARK, c: `the password is\n${MARK}` }));
+  });
 });
 
 describe("a password of divider characters", () => {
@@ -46,10 +59,10 @@ describe("a password of divider characters", () => {
   ];
 
   test("stays redacted printed alone, in its own file and under a line that is no header of its width", () => {
-    for (const value of ["_".repeat(16), "|---|---|---|---|", "*-_==:||**:_-:|=", "-".repeat(20)]) {
+    for (const value of ["_".repeat(16), "|---|---|---|---|", "*-_==:||**:_-:|=", "-".repeat(20), `|${"-".repeat(16)}|`, `${"-".repeat(16)}|`]) {
       for (const form of forms) {
         const m = fromFile(form(value));
-        for (const text of [value, `the password is\n${value}\n`, `| a | b |\n${value}\n`, `\n${value}`]) {
+        for (const text of [value, `the password is\n${value}\n`, `    the password is\n    ${value}\n`, `the \\| password is\n${value}\n`, `| a | b |\n${value}\n`, `\n${value}`]) {
           expect(redactWithMatcher(text, m)).toBe(text.replace(value, MARK));
         }
         for (const line of form(value).split("\n").filter((l) => l.includes(value))) expect(redactWithMatcher(line, m)).toContain(MARK);
