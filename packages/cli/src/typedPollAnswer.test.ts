@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer";
+import { labelToWriteIn, newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer";
 
 // The /model menu as the daemon scraped it (Claude Code, 2026-09-27). Its
 // highlight opens on the current model (row 2), not on row 1.
@@ -115,5 +115,18 @@ describe("the words a typed answer was read from", () => {
 
   test("words that name nothing carry no field of the kind, they are the text itself", () => {
     expect(JSON.parse(typedMenuReply(menu, "neither one")!)).toEqual({ __cc_poll: true, text: "neither one" });
+  });
+});
+
+describe("an option numbered above 9 on a menu with a write-in row", () => {
+  const menu = { options: [...Array.from({ length: 9 }, (_, i) => ({ label: `Option ${i + 1}` })), { label: "A long label that wraps", description: "onto a second row" }, { label: "Write-in..." }] };
+  test("is written in whole when the screen wraps it", () => {
+    const display = "A long label that wraps onto a second row";
+    expect(labelToWriteIn(menu, { keys: ["10"], display })).toBe(display);
+    expect(labelToWriteIn(menu, { keys: ["10", "Right", "Enter"], display, multi: true })).toBe(display);
+  });
+  test("is not written in beside another pick, or where the menu has no such row", () => {
+    expect(labelToWriteIn(menu, { keys: ["2", "10", "Right", "Enter"], display: "Option 2, A long label that wraps", multi: true })).toBeNull();
+    expect(labelToWriteIn({ options: menu.options.slice(0, 10) }, { keys: ["10"], display: "A long label that wraps" })).toBeNull();
   });
 });

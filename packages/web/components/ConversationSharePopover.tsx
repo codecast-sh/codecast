@@ -9,6 +9,7 @@ import { SharePopover } from "./SharePopover";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import { usePolicyRefusal } from "../lib/managedPolicy";
 import { Switch } from "./ui/switch";
+import { ClosedPicturesNote } from "./ClosedPicture";
 import { MessageLinks } from "./MessageLinks";
 
 export function ConversationSharePopover({ conversation, canManage }: { conversation: any; canManage: boolean }) {
@@ -57,7 +58,7 @@ export function ConversationSharePopover({ conversation, canManage }: { conversa
             aria-label="Guests can suggest messages"
           />
         </label>
-      ) : null}<MessageLinks conversationId={convId} onNavigate={close} /></>}
+      ) : null}{conversation.share_token ? <ClosedPicturesNote conversationId={convId} /> : null}<MessageLinks conversationId={convId} onNavigate={close} /></>}
     />
   );
 }

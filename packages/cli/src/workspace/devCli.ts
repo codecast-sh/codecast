@@ -56,7 +56,7 @@ export function vaultEnv(deps: PublishDeps, map: VaultMap | undefined, say: (lin
       say(`${why}. Starting without them`);
       return {};
     }
-    if (isNeedsApproval(got)) exitForApproval(got);
+    if (isNeedsApproval(got)) exitForApproval(got, undefined, false);
     for (const gap of got.gaps.filter((g) => !g.required)) say(`${gap.line}. Starting without it`);
     const blocking = got.gaps.filter((g) => g.required);
     if (blocking.length) throw new Error(`required in [vault]: ${blocking.map((g) => g.line).join("; ")}`);

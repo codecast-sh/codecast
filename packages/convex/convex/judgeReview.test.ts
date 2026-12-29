@@ -380,7 +380,7 @@ describe("a ruling binds its message", () => {
         user_id: s.user, workspace: ws, short_id: short, source: "judge:comms", kind: "prompt_miss", fingerprint, title: "Apologizes", detail_md: detail,
         subject: "ex-3", observed_at: T0, created_at: T0, project_id: s.project, attach: "new", judge: "comms", judge_version: "9", ...extra,
       } as any);
-      await row("sg-300", KEY, "Apologizes.\n\n> Sefi, the slot passed without a booking. Sorry about that.", { judge_review: { trigger: "dissolve", at: T0, state: "waiting", attempts: 0 }, retired: { at: T0, reason: "found wrong by a line run's proof" } });
+      await row("sg-300", KEY, "Apologizes.\n\n> Runa, the slot passed without a booking. Sorry about that.", { judge_review: { trigger: "dissolve", at: T0, state: "waiting", attempts: 0 }, retired: { at: T0, reason: "found wrong by a line run's proof" } });
       // The same email, filed again after the extractor re-rendered it: a new key.
       const refile = await row("sg-301", "evidence:contacts/c-1:ex-3:bbbbbbbb", "Apologizes.\n\n> Sorry about that.", { task_id: problem, judge: "match" });
       // An upheld ruling on another message binds nothing.
@@ -388,7 +388,7 @@ describe("a ruling binds its message", () => {
       return { problem, refile };
     });
     const ruled = await s.t.query((internal as any).judgeRetire.rulings, { workspace: `user:${s.user}`, scopes: ["evidence:contacts/c-1:ex-3:"] });
-    expect(ruled).toEqual([{ key: KEY, short_id: "sg-300", expectation: "ex-3", quote: "Sefi, the slot passed without a booking. Sorry about that.", ruling: "" }]);
+    expect(ruled).toEqual([{ key: KEY, short_id: "sg-300", expectation: "ex-3", quote: "Runa, the slot passed without a booking. Sorry about that.", ruling: "" }]);
     // The person's whole scope reads the ruling under any line, so a judge reading that email against another line is shown it (momentJudging.rulingsOn).
     const anyLine = await s.t.query((internal as any).judgeRetire.rulings, { workspace: `user:${s.user}`, scopes: ["evidence:contacts/c-1:"] });
     expect(anyLine.map((r: any) => r.short_id)).toEqual(["sg-300"]);

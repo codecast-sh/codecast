@@ -104,7 +104,7 @@ describe("closeOwnCommandPanel", () => {
   });
 });
 
-// Captured from the LX lighting session's pane (Claude Code, 2026-11-22) right
+// Captured from a session's pane (Claude Code, 2026-11-22) right
 // after `/model opus` on a Fable conversation with a warm cache. The next
 // delivery's Escape chose "No, go back" every time, so the app's "Continue on
 // Opus" kept the session on Fable.

@@ -12,6 +12,7 @@ const summary = { projects: 2, plans: 1, tasks_open: 5, members: 3, sessions_30d
 const deps = (over: Partial<Parameters<typeof runAnalyzer>[0]> = {}) => ({
   cliPost: async () => null,
   readWorkspace: async () => ({ kind: "team" as const, team_id: "teams_a" }),
+  writeWorkspace: async () => ({ kind: "team" as const, team_id: "teams_a" }),
   workspaceArgs: () => ({ team_id: "teams_a" }),
   workspaceLabel: () => "Acme",
   webUrl: () => "https://codecast.sh/",

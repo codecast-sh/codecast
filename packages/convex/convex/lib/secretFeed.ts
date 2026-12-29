@@ -2,12 +2,14 @@
 // the redaction feed): which rows and versions reached a user, and the value
 // refs the feed loads.
 
+import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { SecretKind } from "@codecast/shared/contracts/secrets";
+import { redactionValuesOf, type SecretKind } from "@codecast/shared/contracts/secrets";
 import { atLeast, isRestricted } from "@codecast/shared/contracts/secretAccess";
 import { approvalHolds } from "./secretAskFirst";
 import { isManaged } from "./managedSecret";
-import type { VaultJudge } from "./secretAccess";
+import { vaultAccessFor, type VaultJudge } from "./secretAccess";
+import { decryptSecret } from "./secretCrypto";
 
 type SecretRow = Doc<"secrets">;
 
@@ -136,4 +138,37 @@ export async function feedRow(ctx: any, r: SecretRow, userId: Id<"users">, judge
   if (!held && !kept.length) return null;
   const unsent = held && !(await reachedUser(ctx, r, userId, { kinds: ["redaction_sync"] }));
   return { id: r._id, name: r.name, kind: r.kind, workspace: r.workspace, values: held ? [valueRefOf(r), ...kept] : kept, unsent, byRole, ifDropped: byRole ? reached : [] };
+}
+
+/** One stored value of a feed, before it is opened. */
+export type FeedRef = { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string } & ValueRef;
+
+export const feedRefValidator = v.object({
+  id: v.id("secrets"),
+  name: v.string(),
+  kind: v.string(),
+  workspace: v.string(),
+  value_id: v.optional(v.id("secret_values")),
+  value_enc: v.optional(v.string()),
+});
+
+const refKey = (r: ValueRef) => String(r.value_id ?? r.value_enc);
+
+/** Which refs of a feed planned a moment ago are still the user's to hold: the entry or the access may have gone since. */
+export async function stillInFeed(ctx: any, userId: Id<"users">, refs: FeedRef[]): Promise<boolean[]> {
+  const now = Date.now();
+  const judge = await vaultAccessFor(ctx, userId);
+  const held = new Map<string, Set<string>>();
+  for (const id of new Set(refs.map((r) => r.id))) {
+    const row: SecretRow | null = await ctx.db.get(id);
+    const feed = row && (await feedRow(ctx, row, userId, judge, now));
+    held.set(String(id), new Set(feed ? feed.values.map(refKey) : []));
+  }
+  return refs.map((r) => !!held.get(String(r.id))?.has(refKey(r)));
+}
+
+/** A stored payload as the values a daemon redacts. */
+export async function openValues(ref: { kind: SecretKind; workspace: string }, enc: string | null): Promise<string[]> {
+  const payload = enc ? await decryptSecret(enc, ref.workspace) : null;
+  return payload ? redactionValuesOf(ref.kind, payload) : [];
 }

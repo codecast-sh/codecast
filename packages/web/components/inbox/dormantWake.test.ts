@@ -74,5 +74,13 @@ describe("dormantWakeOf", () => {
     // Its tooltip is its own: the claim's two sentences are false for a wake the server saw.
     expect(DORMANT_UNCONFIRMED_TITLE).toBe("The server saw this wake, but nothing has happened for 3 days; it is yours to check.");
     expect(dormantWakeOf(quiet(0, { parked_wake_kind: "none" }), [], [], NOW).kind).toBe("claim");
+    // A --spawn trigger created by the session stays a spawn wake, not a scheduled countdown on the parent.
+    const spawnRow = { task: { _id: "sp", title: "Check buyers", prompt: "", status: "scheduled", schedule_type: "recurring", run_at: NOW + 60_000, run_count: 5, created_at: 0, created_by_conversation_id: "parent" }, unread: false } as TriggerRow;
+    const spawnWakeRow = { task: { _id: "spw", title: "One-off check", prompt: "", status: "scheduled", schedule_type: "once", wake_creator: true, run_at: NOW + 60_000, run_count: 0, created_at: 0, created_by_conversation_id: "parent" }, unread: false } as TriggerRow;
+    for (const r of [spawnRow, spawnWakeRow]) {
+      const spawnWake = dormantWakeOf(quiet(5 * 86_400_000, { parked_wake_kind: "spawn" }), [r], [], NOW);
+      expect(spawnWake).toEqual({ kind: "spawn" });
+      expect(dormantWakeLabel(spawnWake, NOW)).toEqual({ what: "a trigger it armed", when: "when a run wakes it", warn: null });
+    }
   });
 });

@@ -25,6 +25,11 @@ export function trackerChoices(input: { rows: TrackerTask[]; sources: Pick<Track
     .map((id) => ({ key: id, label: trackerName(id), count: counts[id] ?? 0, selected: picked.includes(id) }));
 }
 
+/** What the open Tracker sheet draws, as one string: each row's words, count
+ *  and check, and whether Any is checked. Equal strings draw the same sheet. */
+export const sheetSignature = (choices: TrackerChoice[], filter: string): string =>
+  `${filter ? 0 : 1}|${choices.map((c) => `${c.key}:${c.label}:${c.count}:${c.selected ? 1 : 0}`).join('|')}`;
+
 /** The pick after a tap: the tracker joins the pick or leaves it, in the shared order. */
 export function toggleTracker(filter: string, id: string): string {
   const picked = parseTrackerFilter(filter);

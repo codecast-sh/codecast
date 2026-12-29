@@ -137,7 +137,7 @@ function Band({ band, tiles, now, stoppedOf, onOpen, onTileContextMenu }: {
       ) : (
         <div className="-mx-2 flex flex-col">
           {shown.map(({ session: s, status }) => {
-            const stateView = threadStateView(s, s.message_count ?? 0, now);
+            const stateView = threadStateView(s, s.message_count ?? 0, now, status === "needs_you" ? "blocked" : undefined);
             const line = sessionCardLine({
               row: s,
               status,

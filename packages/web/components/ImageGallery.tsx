@@ -9,6 +9,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { addImagePin, composerPictureIndex, type ComposerPicture } from "../lib/reviewActions";
 import { pinNumbers, type PendingComment } from "../lib/quoteFormat";
 import { messageImageNotes } from "../lib/imageNotes";
+import { PictureImg } from "./ClosedPicture";
 import { MarkerNotes } from "./MarkerNotes";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { CommentEditor } from "./MessageReview";
@@ -88,7 +89,7 @@ export function ImageLightbox({ src, onClose }: { src: string; onClose: () => vo
           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
         </svg>
       </button>
-      <img
+      <PictureImg
         src={src}
         alt="Image preview"
         className="max-w-[90vw] max-h-[90vh] object-contain rounded"
@@ -390,14 +391,14 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
               along with it; each pin undoes the scale to keep its size. */}
           {currentSrc && <div className="relative flex flex-col items-center" onClick={e => e.stopPropagation()}>
             <div className="relative" {...zoom.imageProps}>
-              <img
+              <PictureImg
                 src={currentSrc}
                 alt="Gallery image"
                 draggable={false}
                 className={`block max-w-[90vw] object-contain rounded ${count > 1 ? "max-h-[78vh]" : "max-h-[86vh]"} ${
                   canPin && !zoom.zoomed ? "cursor-crosshair" : ""}`}
                 onClick={pinAt}
-                onLoad={(e) => setNatural({ src: e.currentTarget.getAttribute("src") ?? "", width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
+                onLoad={(e) => setNatural({ src: currentSrc, width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
               />
               {natural?.src === currentSrc && (
                 <MarkerNotes notes={currentNotes} width={natural.width} height={natural.height} contentClassName="!z-[10002]" />
@@ -460,7 +461,7 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
                     }`}
                     title={pinsBySrc.has(item.src) ? `Image ${i + 1} (${pinsBySrc.get(item.src)!.length} notes)` : `Image ${i + 1}`}
                   >
-                    <img src={item.src} alt="" className="h-9 w-9 object-cover" draggable={false} />
+                    <PictureImg small src={item.src} alt="" className="h-9 w-9 object-cover" draggable={false} />
                     {pinsBySrc.has(item.src) && (
                       <span className="absolute bottom-0 right-0 flex h-3.5 min-w-3.5 items-center justify-center rounded-tl bg-sol-yellow px-0.5 text-meta font-bold leading-none text-black">
                         {pinsBySrc.get(item.src)!.length}

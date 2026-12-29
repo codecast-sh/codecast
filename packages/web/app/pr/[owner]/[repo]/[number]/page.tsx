@@ -158,6 +158,8 @@ export function PRContent({
   );
   const reviews = useMemo(() => (reviewsQuery.data as any[]) ?? [], [reviewsQuery.data]);
 
+  const wakeLimits = useQueryNoThrow(api.prShepherd.wakeLimits, prId && pr?.shepherd_enabled ? { pr_id: prId } : "skip").data as any;
+
   const createComment = useMutation(api.codeComments.create);
   const setPrShepherd = useInboxStore((s) => s.setPrShepherd);
 
@@ -513,6 +515,7 @@ export function PRContent({
         filesHref={prViewHref(repository, number, "files", family)}
         onOpenComments={openThreadStops.length ? () => jumpTo(openThreadStops[0].file, openThreadStops[0].key) : undefined}
         sessionChoices={sessionChoices}
+        wakeLimits={wakeLimits}
         onSetShepherd={(conversationId, enabled) =>
           setPrShepherd(pr._id, conversationId, enabled)
         }

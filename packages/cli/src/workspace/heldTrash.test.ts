@@ -10,7 +10,7 @@ import { pollUntil } from "../test-helpers/pollUntil.js";
 import { tryFileLockSync } from "../lockFile.js";
 import { releaseEndedRunTree, restoreRunWorktree } from "../workflow/runWorktree.js";
 import { reapDestroyed } from "./destroyGuard.js";
-import { heldRecordFile, noteHeldTrees } from "./heldRecord.js";
+import { birthMoves, heldRecordFile, noteHeldTrees } from "./heldRecord.js";
 import { heldTrashTick, startHeldTrashRestorer } from "./heldTrash.js";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { CHECKING_PREFIX, KEPT_PREFIX, letGo, SWEEPING_PREFIX, sweepLockPath, sweepTrashAtLowPriority, sweepTrashDetached, TRASH_GRACE_MS } from "./trash.js";
@@ -44,6 +44,7 @@ async function endRun(current = false) {
   console.log = () => {};
   const before = new Set(trash());
   try { await releaseEndedRunTree(repo, { worktree: NAME }); } finally { console.log = log; }
+  if (!fs.existsSync(tree())) expect(trash()).toHaveLength(before.size + 1);
   if (!current) for (const t of trash()) if (!before.has(t)) fs.renameSync(t, t.replace(/@.*$/, ""));
 }
 /** Have the host note the listed tree while it stands, then forget the listing, so that its run's end trashes it as an old runner would. */
@@ -94,6 +95,7 @@ beforeEach(() => {
   git(repo, "commit", "-qm", "init");
 });
 afterEach(() => {
+  birthMoves.back = process.platform === "darwin";
   KEYS.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
   fs.rmSync(base, { recursive: true, force: true });
 });
@@ -290,6 +292,50 @@ test("a tree git gave another name is known by its folder: no sweep deletes it, 
   expect(git(other, "status", "--porcelain")).toBe("");
 });
 
+/** Note the tree, which git gave another name, with a birth `ms` after its own for each of `offsets`, then end its run. */
+async function endedRunNotedBorn(...offsets: number[]): Promise<string> {
+  namesake();
+  await make();
+  noteWhileItStands();
+  const [[key, noted]] = Object.entries(JSON.parse(fs.readFileSync(heldRecordFile(), "utf8")).trees);
+  const cut = key.lastIndexOf(":");
+  const trees = Object.fromEntries(offsets.map((ms) => [`${key.slice(0, cut)}:${BigInt(key.slice(cut + 1)) + BigInt(ms) * 1_000_000n}`, noted]));
+  fs.writeFileSync(heldRecordFile(), JSON.stringify({ trees }));
+  await endRun();
+  return trash()[0];
+}
+
+test("where a birth moves back, a folder born before its note is the noted tree and goes back", async () => {
+  birthMoves.back = true;
+  await endedRunNotedBorn(60_000);
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+});
+
+test.each([
+  ["born after its note, which took over the folder's number", true, [-60_000]],
+  ["that two notes with its number could be", true, [60_000, 120_000]],
+  ["born before its note where births never move", false, [60_000]],
+])("a folder %s does not go back, and is kept", async (_what, moves, offsets) => {
+  birthMoves.back = moves;
+  const t = await endedRunNotedBorn(...offsets); // left young: on a Mac, making it due would move its birth
+  hold(tree());
+  expect(await restore()).toEqual([]);
+  expect((await sweepTrashAtLowPriority(root())).held.map((h) => h.path)).toEqual([t]);
+});
+
+test("a folder born before the note of a tree no longer listed is any trash: kept while it may be a listed tree", async () => {
+  birthMoves.back = true;
+  const t = await endedRunNotedBorn(60_000);
+  const stands = path.join(root(), "stands");
+  fs.mkdirSync(stands);
+  hold(stands);
+  makeDue(t);
+  const { swept, held } = await sweepTrashAtLowPriority(root());
+  expect(swept).toEqual([]);
+  expect(held).toHaveLength(1);
+});
+
 /** Two sweeps, then a daemon that starts afresh, then two more: the marked piece is still there with the file only it holds. */
 async function staysKept(): Promise<string> {
   for (let n = 0; n < 2; n++) {
@@ -347,13 +393,15 @@ test("a known tree goes back, and the newer trash beside it that nothing places 
   await endRun();
   const [old] = trash();
   trashedAgo(old, 120_000);
-  git(repo, "worktree", "add", "-q", tree(), `codecast/${NAME}`);
+  // As a resumed run makes it, with a workspace record: a tree without one is deleted by its run's end at once.
+  expect(await restoreRunWorktree(repo, NAME, `codecast/${NAME}`, { noPorts: true })).toBe("restored");
   fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
   await endRun();
   for (const t of trash()) if (t !== old) trashedAgo(t, 10_000);
   hold(tree());
   expect(await restore()).toEqual([tree()]);
   expect(fs.existsSync(path.join(tree(), "notes.local"))).toBe(false);
+  expect(trash()).toHaveLength(1);
   expect((await sweepTrashAtLowPriority(root())).held.map((h) => h.path)).toEqual(trash()); // too young for its mark, and kept
   makeDue(trash()[0]);
   await staysKept();

@@ -9,6 +9,7 @@
 import { tombstoneOrdinaryDelete } from "./deletedSessions";
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./conversationRows";
 import { addCount, deleteStored, type PurgeNode } from "./purgeTree";
+import { clearHeldCopies } from "./heldCopies";
 import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns";
 import { deleteShareFrames } from "./shareFrameRows";
 import { purgeThread } from "../threadReads";
@@ -69,6 +70,7 @@ function plans() {
       await deleteStored(ctx, counts, row.storage_id);
       await deleteStored(ctx, counts, row.source_storage_id);
       await deleteStored(ctx, counts, row.thumb_storage_id);
+      await clearHeldCopies(ctx, row.slug);
     },
   };
   const artifact: PurgeNode = { table: "artifacts", index: "by_slug", field: "slug", value: (p) => p.slug, ...artifactBase };
@@ -194,6 +196,7 @@ function plans() {
     under("chat_channel_members", "by_channel", "channel_id"),
     under("chat_typing", "by_channel_updated", "channel_id"),
     under("thread_reads", "by_channel", "channel_id"),
+    under("chat_thread_views", "by_channel", "channel_id"),
     under("chat_session_rooms", "by_channel", "channel_id"),
   ];
   const modRows = [
@@ -385,6 +388,7 @@ export const LEFT_OUT: Record<string, string> = {
   ci_workflows: "which workflow files of a repository are CI, read from GitHub: paths, no content",
   ci_leases: "which pool host runs CI for a repository's sha: repository, sha, host and status, no content; indexed by repository first",
   ci_pools: "a repository's CI pool: its branch, lanes and last host, no content; indexed by repository first",
+  job_probes: "when the job that measures the scheduler was asked for and started: one row, no content",
   priority_pass_schedules: "when a person's next pass runs, no content; indexed by person first",
   // Per-person pointers, indexed by person first: no index reaches them from the conversation.
   inbox_hides: "per-person pointer, no conversation-leading index",

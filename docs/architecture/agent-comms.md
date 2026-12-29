@@ -60,7 +60,7 @@ A weekly spawned trigger runs it and iterates. A change to the wording is proven
 - `run.py` and `stats.py` run the scenario ablation, graded in code by `scenarios.py`;
 - `sim.py` runs the multi-agent world (`WORLD=big LEAD_FEED=1` for ten workers with a lead digest).
 
-Every run uses a saved account profile (`--account`), so a machine login switch cannot break it. After it, `weekly_checks.py` reads the DM cap (`chat_agent_quota` counts only), the saw-guidance split, session starts too long to be shown whole, and exact repeats by sender kind from the same exports, into `checks.json` in the run directory.
+Every run uses a saved account profile (`--account`), so a machine login switch cannot break it. After it, `weekly_checks.py` reads the DM cap (`chat_agent_quota` counts only), the saw-guidance split, session starts too long to be shown whole, exact repeats by sender kind, and messages into a session's worker from outside its tree, from the same exports, into `checks.json` in the run directory. For the last one it lists up to 20 delivered messages whose worker had not written to that sender earlier in the window (`unopened_cases`); an exchange the worker began before the window is listed too, so check for one. Open each with `cast read <read>`, the case's own field, and say whether the sender could have written to the worker's parent or its task instead, whether the worker needed it, and whether it cost the worker a wasted or wrong turn.
 
 **What to watch, and what each number means:**
 

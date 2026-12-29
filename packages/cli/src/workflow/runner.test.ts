@@ -1465,6 +1465,9 @@ describe("gatePayload asker", () => {
     const g = parseWorkflowSource(merging);
     const node = g.nodes.get("decide")!;
     expect(gatePayload(node, g, { repo_name: "acme-app", branch: "codecast/change-ct-1" }).prompt).toBe("In acme-app: Ship?");
+    // One driver session that lands the change is a landing station too (Union's Drive).
+    const driven = parseWorkflowSource(merging.replace('ship [shape=parallelogram, script="true"]', 'drive [backend=session, prompt="Land it."]').replace("decide -> ship", "decide -> drive"));
+    expect(gatePayload(driven.nodes.get("decide")!, driven, { repo_name: "acme-app", branch: "b" }).prompt).toBe("In acme-app: Ship?");
     const named = parseWorkflowSource(merging.replace('prompt="Ship?"', 'prompt="Ship this acme-app fix?"'));
     expect(gatePayload(named.nodes.get("decide")!, named, { repo_name: "acme-app", branch: "b" }).prompt).toBe("Ship this acme-app fix?");
     expect(gatePayload(node, g, { repo_name: "acme-app" }).prompt).toBe("Ship?");

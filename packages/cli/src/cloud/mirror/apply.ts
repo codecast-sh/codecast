@@ -10,6 +10,8 @@ import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
 import { CheckoutTracking, cleanTrackedFiles, hashIfRegular, judgeTracked, keptWorkSettled, matchesGitBlob, readIfRegular, restoreCommitted, throughSymlink, wroteTo, type Restore } from "./checkoutFiles.js";
+import { isKeyPath } from "../../secretPatterns.js";
+import { keepCopy, keyHere, writeMirroredFile } from "./hostFiles.js";
 import { heldProjects, liftHolds } from "./heldProjects.js";
 import { adoptFeatureSwitches } from "./features.js";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
@@ -43,8 +45,10 @@ export interface StampFile {
   left?: { work: string; offered: string };
   source?: string;
   removed?: true;
-  /** Its project's folder is gone from the laptop: carried forward as it was, neither checked nor pruned (heldProjects.ts). */
+  /** Its project's folder is gone from the laptop (heldProjects.ts), or it is a key that stays there: carried forward as it was, neither checked nor pruned. */
   held?: true;
+  /** Kept as a key: a link's own name may not say so once the laptop stops naming it. Gone when the file is sent again. */
+  key?: true;
   alias?: string;
   satisfied_alias?: { project: string; target: string };
   mcp_disabled?: string[];
@@ -94,6 +98,8 @@ export interface ApplyResult {
   left?: string[];
   /** Files not brought because they are links here to a file that has other text of its own (AGENTS.md to CLAUDE.md). */
   linked?: Array<{ path: string; to: string }>;
+  /** Files this push replaced (the host's own, on a first send), deleted, or took values from, each with the copy made first. */
+  copied?: Array<{ path: string; copy: string }>;
   /** Tracked files the mirror stopped carrying and put back to their checkout's committed version. */
   restored?: string[];
   /** Files the mirror stopped carrying and left alone because git could not say what they are. Asked again on the next push. */
@@ -405,35 +411,6 @@ export function mergeGitconfig(block: string, current: string | null): string {
 // ---------------------------------------------------------------------------
 // Writes
 // ---------------------------------------------------------------------------
-
-function ensureDirChain(root: string, relDir: string): string {
-  let dir = root;
-  for (const part of relDir.split("/").filter(Boolean)) {
-    dir = path.join(dir, part);
-    const st = fs.lstatSync(dir, { throwIfNoEntry: false });
-    if (!st) fs.mkdirSync(dir, { mode: 0o700 });
-    else if (st.isSymbolicLink()) throw new Error("destination directory is a symlink");
-    else if (!st.isDirectory()) throw new Error("destination directory is not a directory");
-  }
-  return dir;
-}
-
-/** Atomic write with receiveFile's rules: no symlinked component, regular-file destination only. */
-export function writeMirroredFile(root: string, rel: string, bytes: Buffer, mode: "0600" | "0700"): void {
-  const dir = ensureDirChain(root, path.posix.dirname(rel) === "." ? "" : path.posix.dirname(rel));
-  const dest = path.join(root, rel);
-  const old = fs.lstatSync(dest, { throwIfNoEntry: false });
-  if (old && !old.isFile()) throw new Error("destination is not a regular file");
-  const temp = fs.mkdtempSync(path.join(dir, ".cast-mirror-"));
-  try {
-    const file = path.join(temp, "file");
-    fs.writeFileSync(file, bytes, { mode: mode === "0700" ? 0o700 : 0o600 });
-    fs.chmodSync(file, mode === "0700" ? 0o700 : 0o600);
-    fs.renameSync(file, dest);
-  } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
-  }
-}
 
 /**
  * Whether a file's mode is the one the stamp expects. A file the mirror wrote
@@ -895,6 +872,10 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   const files = [...bundle.files];
   const deferred = new Set<string>();
   const checkouts = new CheckoutTracking(home);
+  const keep = async (rel: string, dest: string, kind: MirrorKind, current: Buffer, next: Buffer = Buffer.alloc(0), takenIn = false, written?: string) => {
+    const copy = await keepCopy(home, dest, kind, current, next, checkouts, takenIn, written);
+    if (copy) (result.copied ??= []).push({ path: rel, copy });
+  };
 
   for (const file of files) {
     if (isCodecastOwnedHomePath(file.path)) { result.errors.push({ path: file.path, error: "codecast-owned path" }); continue; }
@@ -987,6 +968,9 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       }
       if (sameBytes && sameMode) result.unchanged++;
       else {
+        // Only the mirror's own earlier version goes without a copy. A merge replaces a value the host set itself when the laptop adds the same field later.
+        const mayLose = !before || mergesFields(file.kind) && file.kind !== "gitconfig" || takenIn && sha256(current!) !== before.written;
+        if (current && !sameBytes && !ours && mayLose) await keep(file.path, dest, file.kind, current, bytes, takenIn, before?.source);
         writeMirroredFile(home, dest, bytes, file.mode);
         result.applied.push(file.path);
       }
@@ -1027,6 +1011,14 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       if (isDefaultExcluded(rel)) continue;
       const carried = held.carry(rel, info);
       if (carried) { stampFiles[rel] = carried; continue; }
+      // A push never deletes a key, by its path or, for a link to one, as the bundle names it: what is here may be in use. The entry
+      // is held, so a version listed later replaces the mirror's own and not the host's edit; with git's version here, git decides.
+      if ((isKeyPath(rel) || info.key || bundle.header.unmanaged_roots?.includes(rel)) && !info.removed) {
+        const here = await keyHere(home, rel, tracking);
+        if (here && !info.key) (result.kept ??= []).push({ path: rel, error: "it is a key, by its path or by the file it links to, and a push never deletes those" });
+        if (here && !here.committed) stampFiles[rel] = { ...info, held: true, key: true };
+        continue;
+      }
       if (bundle.header.unmanaged_roots?.some((root) => !held.roots.includes(root) && (rel === root || rel.startsWith(`${root}/`)))) continue;
       if (releasedProject(rel) || info.left) continue;
       // A file git tracks in any checkout here, a registered project or not, is
@@ -1055,7 +1047,10 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         const target = info.alias && !manifest.has(info.alias) && !prev.files[info.alias] ? info.alias : rel;
         const verdict = VERBATIM_KINDS.includes(kind) || kind === "claude-md" || kind === "agents-md"
           ? judgeTracked(home, rel, target, info, target === rel ? git : await tracking.of(target)) : "release";
-        if (typeof verdict === "object") restores.push(verdict);
+        if (typeof verdict === "object") {
+          try { await keep(rel, target, kind, fs.readFileSync(path.join(home, target))); restores.push(verdict); }
+          catch (err) { stampFiles[rel] = info; result.errors.push({ path: rel, error: err instanceof Error ? err.message : String(err) }); }
+        }
         else if (verdict === "release" && !info.removed) (result.released ??= []).push(rel);
         else if (verdict === "host-edited") {
           stampFiles[rel] = info.removed ? info : { ...info, host_edited: true };
@@ -1136,6 +1131,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
           if (info.source !== undefined && body !== info.source.trim()) { result.host_edited.push(rel); stampFiles[rel] = info; continue; }
           const stripped = stripGitconfigBlock(current.toString("utf-8"));
           if (stripped !== current.toString("utf-8")) {
+            await keep(rel, rel, kind, current, Buffer.from(stripped));
             if (stripped.trim()) writeMirroredFile(home, rel, Buffer.from(stripped), info.mode); else fs.unlinkSync(abs);
             result.pruned.push(rel);
           }
@@ -1155,6 +1151,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
           if (rel === ".codex/config.toml") nextOverrides = maskPins(nextOverrides, "codex", {}).next;
           if (rel === ".claude.json") nextOverrides = maskPins(nextOverrides, "claude", {}).next;
           if (!bytes.equals(current)) {
+            await keep(rel, dest, kind, current, bytes);
             if (bytes.toString().trim()) writeMirroredFile(home, dest, bytes, info.mode); else fs.unlinkSync(abs);
             result.pruned.push(rel);
           }
@@ -1175,6 +1172,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       if (!root) continue;
       if (sha256(current) !== info.written) { stampFiles[rel] = info; result.host_edited.push(rel); continue; }
       try {
+        await keep(rel, rel, kind, current);
         fs.unlinkSync(abs);
         result.pruned.push(rel);
         stampFiles[rel] = { ...info, removed: true };

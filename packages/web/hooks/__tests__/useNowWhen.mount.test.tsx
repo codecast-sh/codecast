@@ -29,12 +29,12 @@ test("N rows share one timer and re-render only on a threshold crossing", async 
     if (ms === INTERVAL) intervals++;
     return realSetInterval(fn, ms);
   }) as typeof setInterval;
-  const start = Date.now();
+  let crossAt = Infinity;
   const renders = [0, 0, 0, 0, 0];
   function Row({ i }: { i: number }) {
     renders[i]++;
-    // Row 0 crosses its threshold after 60ms; the others never do.
-    useNowWhen((now) => (i === 0 && now - start > 60 ? "late" : "early"), INTERVAL);
+    // Row 0 crosses its threshold at crossAt; the others never do.
+    useNowWhen((now) => (i === 0 && now > crossAt ? "late" : "early"), INTERVAL);
     return null;
   }
   const host = dom.window.document.createElement("div");
@@ -43,6 +43,9 @@ test("N rows share one timer and re-render only on a threshold crossing", async 
   try {
     await act(async () => { root.render(<>{renders.map((_, i) => <Row key={i} i={i} />)}</>); });
     expect(intervals).toBe(1);
+    // Counted from the mount: a first render that took longer than the
+    // threshold on a busy host left row 0 already past it, with nothing to cross.
+    crossAt = Date.now() + 60;
     // Wait for row 0's crossing rather than a fixed span: on a busy CI host a
     // 25ms interval can fire late enough that a fixed 160ms window ends first.
     const deadline = Date.now() + 3_000;

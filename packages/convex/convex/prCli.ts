@@ -32,6 +32,7 @@ import { tokenForPR } from "./lib/prAppAccess";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
+import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { teamRepositories } from "./lib/teamRepositories";
 import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 
@@ -323,6 +324,8 @@ async function fullRow(ctx: any, row: PR) {
       last_wake_reason: pr.shepherd_last_wake_reason ?? null,
       wake_count: pr.shepherd_wake_count ?? 0,
       trigger_short_id: trigger?.short_id ?? null,
+      // Only teammates with a linked GitHub account wake it until its owner links one (lib/prWakeAuthor).
+      owner_unlinked: !!shepherdSession && !isLinked(await shepherdOwner(ctx, pr)),
     },
   };
 }
@@ -642,9 +645,9 @@ export function parseCommentLocation(selector: string): { file: string; line?: n
 }
 
 /**
- * The comment a caller named. A full id or its last 8 characters name exactly
- * one; a file and line can cover several, so an unresolved thread wins over a
- * settled one and a genuine tie comes back for the caller to break.
+ * The comment a caller named, by its id, the last 8 characters of it, or a file
+ * and line. Those can cover several, so an unresolved thread wins over a
+ * settled one, and a genuine tie comes back for the caller to break.
  */
 export const findComment = query({
   args: { api_token: v.optional(v.string()), ...locatorArgs, selector: v.string() },
@@ -663,7 +666,10 @@ export const findComment = query({
         (looksLikeShortId(selector) && shortCommentId(c._id) === selector),
     );
     if (byId.length) {
-      return { pull_request: await compactRow(ctx, pr), comment_id: String(byId[0]._id), matches: await shaped(byId) };
+      const matches = await shaped(byId);
+      if (byId.length === 1) return { pull_request: await compactRow(ctx, pr), comment_id: matches[0].id, matches };
+      // Two threads whose ids end alike: only the whole id names one.
+      return { pull_request: await compactRow(ctx, pr), comment_id: null, matches: matches.map((m) => ({ ...m, short_id: m.id })) };
     }
 
     const location = parseCommentLocation(selector);

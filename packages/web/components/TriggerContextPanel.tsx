@@ -25,12 +25,13 @@ import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import {
   ARMED_STATUSES,
   isLoopFresh,
+  isSpawnTriggerTask,
   loopTaskRow,
   taskDisplayTitle,
   taskGist,
   type TaskRow,
 } from "./triggerTasks";
-import { isRunOf, liveTriggersFor, pillsShown } from "./triggerStrip";
+import { isRunOf, liveTriggersFor, pillsShown, triggerTriageNote } from "./triggerStrip";
 import type { InboxSession } from "../store/inboxStore";
 import { TriggerRunRail, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
 import { SchedFireBadge, SchedHealthDot } from "./TriggerRow";
@@ -341,6 +342,7 @@ export function SingleHeader({
       <span data-rail-full className="flex-shrink-0 text-sol-text-dim">{isLoop ? "self-paced loop" : describeTaskCadence(task)}</span>
       {isRun && <Tag>run</Tag>}
       {isLoop && <Tag>loop</Tag>}
+      {!isLoop && !isRun && isSpawnTriggerTask(task) && task.created_by_conversation_id === conversationId && <Tag>fresh session</Tag>}
       {/* Provenance: on a run's page "where did this come from" is the first
           question, so the full strip answers it without a click. */}
       {provenance.id && <span data-rail-full className="min-w-0 flex"><ProvenanceChip id={provenance.id} title={provenance.title} /></span>}
@@ -415,8 +417,12 @@ export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now
   const accent = schedAccent(task);
   const alert = task.status === "failed" || isTaskOverdue(task, now);
   const title = taskDisplayTitle(task);
+  const cadenceHint = task.status === "scheduled" && task.run_at !== undefined
+    ? `${describeTaskCadence(task)} · next at ${fmtClock(task.run_at)}`
+    : describeTaskCadence(task);
+  const hint = isSpawnTriggerTask(task) ? `${cadenceHint} · runs in fresh session` : cadenceHint;
   return (
-    <ShortcutTooltip label={title} hint={task.status === "scheduled" && task.run_at !== undefined ? `${describeTaskCadence(task)} · next at ${fmtClock(task.run_at)}` : describeTaskCadence(task)}>
+    <ShortcutTooltip label={title} hint={hint}>
       <button
         data-trigger-pill={task._id}
         aria-pressed={active}
@@ -487,6 +493,7 @@ function SetList({
                     {isLoop ? "self-paced loop" : describeTaskCadence(t)}
                   </span>
                   {isLoop && <Tag>loop</Tag>}
+                  {!isLoop && isSpawnTriggerTask(t) && t.created_by_conversation_id === conversationId && <Tag>fresh session</Tag>}
                   {provenance.id && provenance.id !== conversationId && (
                     <span className="truncate text-meta text-sol-cyan/80">from {provenance.title || "session"}</span>
                   )}
@@ -859,27 +866,12 @@ function TriggerDetail({
           the UI says so at the moment of choice. */}
       {ARMED_STATUSES.has(primary.status) && (
         <p className="text-meta leading-relaxed text-sol-text-dim/80 border-t border-sol-border/20 pt-1.5">
-          {isLoop ? (
-            <>
-              The agent set its own wakeup and controls this loop from inside the session — message it to steer or stop it.{" "}
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps it looping quietly out of your queue;{" "}
-              <span className="text-sol-text-dim font-medium">dismiss/kill</span> tears the session — and its loop — down.
-            </>
-          ) : primary.originating_conversation_id === conversationId ? (
-            <>
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps this session running quietly — the trigger still fires here, out of your queue.{" "}
-              <span className="text-sol-text-dim font-medium">Dismiss/kill</span> retires the session and cancels this trigger.
-            </>
-          ) : isRun ? (
-            <>
-              Dismissing this run leaves the trigger armed — the next run replaces it.{" "}
-              <span className="text-sol-text-dim font-medium">Cancel</span> above stops future runs.
-            </>
-          ) : (
-            <>
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps the target session running quietly.{" "}
-              <span className="text-sol-text-dim font-medium">Dismiss/kill</span> on it cancels this trigger.
-            </>
+          {triggerTriageNote(primary, conversationId, isLoop, isRun).map((part, i) =>
+            part.strong ? (
+              <span key={i} className="text-sol-text-dim font-medium">{part.text}</span>
+            ) : (
+              part.text
+            )
           )}
         </p>
       )}

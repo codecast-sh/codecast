@@ -11,10 +11,13 @@ const listeners = new Set<() => void>();
 const emit = () => { for (const l of listeners) l(); };
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
-/** The card of `call` sent its answer now. */
-export function noteCallSent(call: string, at: number = Date.now()): void {
+/** The card of `call` sent its answer now. Returns when, for the queue to keep: an answer pressed on an open card comes after
+ *  the refusal it shows, though a device whose clock runs behind the daemon's would stamp it earlier. */
+export function noteCallSent(call: string): number {
+  const at = Math.max(Date.now(), (refusedAt.get(call) ?? -1) + 1);
   sentAt.set(call, at);
   emit();
+  return at;
 }
 
 /** The daemon said at `at` that the answer for `call` was not pressed. */
@@ -24,11 +27,12 @@ export function noteCallRefused(call: string, at: number): void {
   emit();
 }
 
-/** Whether the answer sent for `call` was refused after it was sent, so its card is open again. */
-export function useRefusedAfterSend(call: string): boolean {
+/** Whether the answer sent for `call` was refused after it was sent, so its card is open again. `queuedAt` is when the answer
+ *  the queue still holds was made, read only when this window does not remember the send: the queue outlives that memory. */
+export function useRefusedAfterSend(call: string, queuedAt = 0): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => { const refused = refusedAt.get(call); return refused !== undefined && refused >= (sentAt.get(call) ?? 0); },
+    () => { const refused = refusedAt.get(call); return refused !== undefined && refused >= (sentAt.get(call) ?? queuedAt); },
     () => false,
   );
 }

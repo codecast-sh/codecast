@@ -17,7 +17,36 @@ The daemon finds declarations in the repos of its codecast panes (`@codecast_pro
 
 ## The index
 
-`convex/dataSync.ts` keeps one row per file (`data_files`): path, sha256, size, the writer's mtime, a tombstone flag, and the storage id of its bytes. Every write takes a `seq` that only grows per person, so a machine reads every change past the last one it saw. Bytes live in Convex storage, deduplicated by sha256; a commit that names uploaded bytes is checked against the storage's own size and sha256, and bytes no row points to any more are deleted. Limits: 25 MiB a file, 2 GiB a person.
+`convex/dataSync.ts` keeps one row per file (`data_files`): path, sha256, size, the writer's mtime, a tombstone flag, and the storage id of its bytes. Every write takes a `seq` that only grows per person, so a machine reads every change past the last one it saw. Bytes live in Convex storage, deduplicated by sha256; a commit that names uploaded bytes is checked against the storage's own size and sha256, and bytes no row points to any more are deleted. Limits: 25 MiB a file, 2 GiB a person. A hold changes both: some changes are not passed on, and the held list keeps its bytes.
+
+## The hold
+
+While one of a person's machines is reserved with a purpose that starts with "records", their folders pass on only new files. A machine still sends what it has, and `commit` decides:
+
+- A file whose path the index has never seen gets a row and reaches every machine.
+- A deletion or a changed file leaves the row as it is and goes on the held list (`data_sync_held`) with the machine that sent it. No other machine receives it.
+- The reserved machine's own token is refused, so its files stay as they are.
+
+The first commit or folder declaration under such a reservation writes the hold onto the person's folder rows, and it then lasts until it is switched off by hand (`setHold`), also after the reservation is removed. After that, a machine gets the new files from the hold and everything written since the switch. What was held is not carried out.
+
+A row counts as new only while its `new_seq` equals its `seq`. A backend without the hold gives a row a new `seq` when it rewrites it, so the row stops being new and the hold keeps it back.
+
+The held list also keeps the server's own version when a commit replaces one from before the switch. For a changed file it keeps each machine's first version and then one an hour. The list has no upper limit and does not count toward the 2 GiB; `heldTotals` gives its size and `heldChanges` its entries. Nothing downloads a held version yet. `convex/lib/dataSyncHold.ts` holds the rules, and the comment at `setHold` the order for switching it off.
+
+A backend without this code would end the hold, so `deploy.sh` and the dev watcher refuse a push that would drop `data_sync_held` from production (`packages/convex/scripts/held-list.ts`). That includes the change flow's Land when it sends main out again after a failed landing: production keeps the hold, and the change that carries it is landed again.
+
+These can still take the hold off:
+
+- a dev watcher started before that check (bf4a3af0e, Dec 28, 2026), or one in an older checkout that cannot fetch main; an older checkout's `deploy.sh` refuses, because the checkout is behind main
+- a raw convex command
+
+The push record then lists `fn:dataSync:heldTotals`, `fn:dataSync:heldChanges`, `fn:dataSync:setHold` and `table:data_sync_held` as dropped. To repair it, run `packages/convex/deploy.sh` from current main. What reached other machines in between stays there.
+
+A missing record, or one that names no drops, does not prove the hold stayed:
+
+- Recorded without lists: a watcher's push that could not read production or its own tree.
+- Not recorded: a watcher started before Nov 23, 2026 (ce1a70f493), or whose cast is missing, signed out, offline or older than `cast ship mark --via`; a push that exits with an error, even if part of it went out; a raw convex command.
+- Taken off the record: drops that a later push by the same watcher puts back at the same commit.
 
 ## A pass
 

@@ -136,7 +136,7 @@ Two things start it, side by side.
   the shared confirm flow), or `cast line deploy --go`. Always available,
   whatever the trigger, and counted against nothing.
 - **The line's role**, when the profile says `trigger = "role"` and
-  `role = "<handle>"` (Union's Release Captain, `@release`). Every ten minutes
+  `role = "<handle>"` (a team's Release Captain, `@release`). Every ten minutes
   `deploys.autoDeploy` (crons.ts) reads the roles that hold a live deploy
   grant and their teams' projects whose profile names them. For each, the
   role asks for a deploy (`trigger: role`, `started_by` the role) when fixes
@@ -148,6 +148,18 @@ Two things start it, side by side.
   role's `counters.deploys` and tells the role one line in its standing
   session. It runs on the machine that publishes the profile, as that
   profile's publisher.
+
+Codecast and Union use no role here. Whatever reaches main on either deploys
+itself, by its targets' own policy (DP10), and no agent role or session gives a
+go, a slot, an order or a freeze (Ashot, 2026-12-27). Only CI and checks in
+code, the change flow's one independent review, a yes a written rule reserves
+for a person, or a production pause a person ordered or a rollback brought
+(DP17, DP19) stops a change. The session whose change broke main or a deploy
+fixes it. When it does not, or none is named, `@eng` on codecast and `@ops` on
+Union answer for it with a fix forward or a revert. A rollback needs the
+pause permission (DP17): a session of someone who holds it may roll back its
+own change's regression, and any other session fixes forward or reverts and
+brings the need for a rollback to someone who holds it.
 
 What lets the role deploy is a person's act: the role's `deploy` authority
 grant (org-hire.md H4: id `deploy`, kind `publish`, a `per_day` limit and an
@@ -912,7 +924,7 @@ A pause (`deploy_pauses`, one standing per repository) stops every send to
 the repository's targets: `deployTargets.request` refuses a deploy or a
 redeploy while one stands, and auto targets wait. It records who paused, why
 and when, and what ends it: nothing, when the person who paused or the
-Release Captain lifts it, or a commit green on main (a rollback's, DP18).
+team's Release Captain lifts it, or a commit green on main (a rollback's, DP19).
 A lifted pause is kept as the record (`lifted_at`, `lifted_by`), and the
 lift runs the auto-deploy check at once, so what the pause held goes out then.
 
@@ -932,8 +944,15 @@ Pausing, lifting and rolling back are a permission of their own, separate
 from any deploy grant: team admins (founders) hold it, a member holds it
 once an admin grants it (`team_memberships.production_pause`, `cast line
 deploy grant <person>`), and a role holds it with the `production-pause`
-authority grant (the Release Captain) when the call comes from its session.
-Lifting is for whoever paused, or the Release Captain.
+authority grant (the team's Release Captain) when the call comes from its
+session. Lifting is for whoever paused, or the team's Release Captain.
+
+On codecast and Union no role holds that grant, and a pause is a person's
+decision. An agent sets and lifts one only as part of something a person
+approved, such as a planned restart; a session of someone who holds the
+permission does it as that person. An agent that sees a danger puts the stop
+in code or brings the fact to a person. A rollback's pause (DP19) comes with
+the rollback and lifts itself.
 
 `cast line deploy status|pause|lift` (`--json` for scripts; deploy.sh reads
 it before it sends) and the Deploys page. `deployTargets.view` returns
@@ -1028,8 +1047,10 @@ order it:
 2. reads what it takes off production, the commits on main after the
    commit it puts back up to the live one, and whether any carries a
    migration (a path under `migrations/` or `drizzle/`);
-3. files the commit that will end it to the Release Captain (the role
-   holding the pause authority, `@release` first) as a task: a revert of
+3. files the commit that will end it as a task, to the team's Release Captain
+   (the role holding the pause authority, `@release` first) or unassigned when
+   the team has none, as on codecast and Union, where whoever rolls back
+   assigns it to `@eng` or `@ops`. The task is a revert of
    each commit, or a fix forward when a migration rules the revert out (or
    the range could not be read whole: unknown, or more commits than codecast
    reads at once);
@@ -1046,12 +1067,12 @@ webhook of each passing CI run checks, and a sweep every five minutes is the
 backstop. When main has more commits since the rollback than codecast reads at
 once and the task's commit is not among them, the pause stays and its
 reminder says the ending commit could not be found, so its lifter lifts it by
-hand. Whoever paused, or the Release Captain, can lift it sooner.
+hand. Whoever paused, or the team's Release Captain, can lift it sooner.
 
 A standing pause reminds whoever lifts it every four hours, on weekdays
 from 9:00 to 18:00 in the team's zone only: a rollback's reminds the
-Release Captain of its task, any other the one who paused
-(`production_paused`).
+team's Release Captain of its task, any other, and a rollback's in a team
+without one, the one who paused (`production_paused`).
 
 ## DP20. A CLI release makes the team's machines update
 
@@ -1081,8 +1102,9 @@ A CLI release forces nothing when it goes live: the floor moves only to a
 release that has been live 8h with no rollback (sd-4745), so a bad build
 never reaches every daemon. Codecast's `cli` target has no `finish`. Once a
 release has soaked above the workspace's floor, `cast release sweep` lists it
-(`soaked`), which wakes the Release Captain's hourly check, and the captain
-runs `cast force-update <version> --deploy dp-N` (releaseFinish.ts). Forcing restarts every daemon, so it is
+(`soaked`), which wakes the hourly check of a team's Release Captain, and the
+captain runs `cast force-update <version> --deploy dp-N` (releaseFinish.ts). In
+a team without one, codecast included, a team admin runs it. Forcing restarts every daemon, so it is
 worth it only when the daemon changed: the command compares the daemon build id
 (daemonBuildIdCompute) of the tree at the deploy's sha with the one at the
 release the team's machines were last forced onto: the live deploy of the
@@ -1111,3 +1133,73 @@ release: the version, that it changes the daemon, the team's floor, how
 many machines run older, and `cast force-update <version> --team <team>`.
 The caller learns only how many teams were told, which the deploy's note
 records.
+
+## DP21. Why each change waits, and what proves what runs
+
+The Deploys page says, for every change between review and live, where it
+stands, why, who acts next, what happens then and since when. One pure model
+decides it (`packages/web/lib/deploys/status.ts` `changeStatus`,
+`openPrStatus`), and the Shipping column groups its cards by the answer:
+
+| Kind | It is this when |
+|---|---|
+| Stalled | what it waited for is gone or overdue: its machine is offline, its session is not running and nothing will wake it, a set wake is 30 minutes overdue, the session it waits on ended, it lost its place in line and its session is quiet, or nothing has worked the merge queue for 10 minutes |
+| Stopped | its run ended without landing, by a failure (red) or by its driver (orange) |
+| Needs an answer | a decision, a gate or its session waits on a person |
+| Account limit | its session hit its account's usage limit |
+| Can't tell | nothing recorded says whether it moves, or the record could not be read |
+| Moving | a session or a machine is seen at work, or it waits for something that is due |
+| In the merge line | it waits its turn, listed in the line's order |
+| On hold | someone stopped or dropped it, or its task has an open blocker (`blocked_by`, `waits`) |
+| Checking | a reading below that could change its kind is on its way and none recent enough is held |
+
+A kind comes from recorded facts only: codecast's own "Cancelled by user"
+prefix, blockers, the merge line, wakes, times. What a person or an agent
+wrote is shown, dated, and never read for meaning, so a hold written only in
+prose reads as the state its run is in. A quiet session is judged by what it
+waits for, and one with nothing recorded is "Can't tell". A decision whose
+readers still have its card names nobody, since it has reached nobody.
+
+Three reads feed it, because they change at different speeds and live in
+different places:
+
+- `workflow_runs.shippingRuns` (subscribed) carries what changes when someone
+  acts: the holds, who can answer the decision, the wait's note, the latest
+  review verdict since the run began, each station's start and end.
+- `shipStatus.shipPulse` (asked on open and once a minute while the page is
+  visible) carries signs of life: a session's last activity, whether it runs,
+  its error and its wake, a machine's heartbeat, a waiter's last ask. These
+  rows are written every few seconds, so a subscription would re-run for every
+  viewer on every heartbeat. A private session shows its activity without its
+  id or its note.
+- `shipStatus.shipQueue` (asked the same way) reads a repository's own
+  merge queue from the commit at `refs/line/queue/main` on GitHub, for a
+  viewer who may read that repository. Codecast keeps no copy, so the queue,
+  this page and any script that reads the ref agree. A repository codecast has
+  no access to on GitHub answers `no_access`, apart from a read that failed:
+  a stall there still shows, saying that a place in a queue would not.
+
+The two polled readings are kept in the store (`shipReadings`), each stamped
+when it was read, so a revisit draws the last one at once. One older than five
+minutes no longer speaks of now.
+
+Where that queue exists its entry decides the place, the ready time, the test
+group and the hold, before anything the driver's session does: the queue lands
+a change whose session has gone. The place is the number the queue wrote, never one worked out here. The ready time (`since`) is when the landing first
+joined, and a hold or a new commit does not move it. A repository with no such
+ref uses its lease line (`lease_place`). A queue that could not be read is
+never taken for an empty one: the page says so, no driven change is called
+stalled for its quiet driver, and an approved one is not called "not in line".
+
+One session drives a whole landing at one station in some flows. Its card then
+shows what is on record for each step, and marks a step "Not recorded" where
+codecast holds no CI result or verdict. A station's time needs both its start
+and its end; one that lacks either says so.
+
+What a service runs is proved by the service itself where it can be
+(`serviceProof`): its own answer (`last_read`, DP10) within 20 minutes that
+matches the live deploy's commit **confirms one process**; another commit
+**differs**; an old or failed reading is **not confirmed**; a target nothing
+reads shows its version **from its record**. An answer proves only the process
+that gave it: an API's health page says nothing of the workers that deploy
+beside it, and the page says they are not checked.

@@ -6,6 +6,10 @@ const SERVER = 'https://convex.example.com';
 const HEADERS = [{ name: 'P-Access-Token-Id', value: 'token-id-1' }, { name: 'P-Access-Token', value: 'token-secret-abcdef' }];
 
 mock.module('react-native', () => ({ Platform: { OS: 'android' } }));
+const guarded: unknown[] = [];
+const native = { guardHeaders: (...a: unknown[]) => { guarded.push(a); return true; } };
+mock.module('expo', () => ({ requireOptionalNativeModule: () => native }));
+mock.module('../modules/codecast-client-cert', () => ({ clientCertNative: native }));
 
 mock.module('expo-secure-store', () => ({
   AFTER_FIRST_UNLOCK: 'AFTER_FIRST_UNLOCK',
@@ -52,6 +56,11 @@ describe('accessHeadersConfig on Android', () => {
     expect(config.BOOT_ACCESS_HEADERS).toEqual(HEADERS);
     expect(serverImageSource(`${SERVER}/api/storage/x`)).toEqual({ uri: `${SERVER}/api/storage/x` });
     expect(serverWebSource(`${SERVER}/cli/a/slug`)).toEqual({ uri: `${SERVER}/cli/a/slug` });
+  });
+
+  test('names no header to the native redirect guard', async () => {
+    await expect(config.fetchWithHeaders(SERVER, HEADERS, () => {})(`${SERVER}/api/query`)).rejects.toThrow(TypeError);
+    expect(guarded).toEqual([]);
   });
 
   test('the sign-in check fetch sends no access headers but still classifies a denial', async () => {

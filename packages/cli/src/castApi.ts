@@ -61,12 +61,12 @@ export async function apiUpload(
   deps: PublishDeps,
   urlPath: string,
   body: Blob,
-  opts: { exitOnError?: boolean } = {},
+  opts: { exitOnError?: boolean; headers?: Record<string, string> } = {},
 ): Promise<any> {
   const { siteUrl, apiToken } = deps.getCliEndpoint();
   const response = await cliFetch(`${siteUrl}${urlPath}`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": body.type || "application/octet-stream" },
+    headers: { ...opts.headers, Authorization: `Bearer ${apiToken}`, "Content-Type": body.type || "application/octet-stream" },
     body,
   }, { timeoutMs: UPLOAD_TIMEOUT_MS });
   return readApiResult(response, urlPath, opts);

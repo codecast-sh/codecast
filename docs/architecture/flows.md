@@ -221,6 +221,8 @@ and the Flows page. Nothing is deleted: a run already on a retired flow keeps th
 row stays readable for its versions and as a segment a run resolves. A repository's own flow of that slug still lists.
 A flow another listed flow composes (runs as a segment, or extends) refuses to retire, naming them, unless they retire
 in the same command; the team's default flow (its `default_flow`, else `change`) cannot retire. `cast flow restore <flow>` with no version brings one back.
+A command that changes a library (`retire`, `restore`, `pin`) takes the team named, else the one the directory is mapped to,
+else the calling session's own workspace, and stops when that cannot be read (`libraryForWrite`).
 
 ## FL3. Segments compose
 
@@ -241,6 +243,9 @@ in its stations' words and in its edges' conditions reads the composing node's
 attribute of that name (`judge [flow="judge", above=60]`), else the default
 after `=`, else nothing; a segment run on its own reads its defaults. A value
 is held to words, names and paths, since it lands in scripts as written.
+A segment composed with a param named `dry_run` set (`drive [flow="drive",
+dry_run="--dry-run"]`) lands nothing: the run never says it landed a change,
+even one main already holds.
 
 Expansion is a parse step, so the runner, checkpoints, gates, graph hashes and
 the map work unchanged: each expanded station is an ordinary station with its

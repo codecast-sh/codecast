@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
 import schema from "./schema";
+import { slowModel } from "./lib/modelClock.testkit";
 import { captureFetch, goldenBody, recordGolden, loadGolden, type GoldenCase } from "./__golden__/golden.testkit";
 import {
   buildTitleMessageContext,
@@ -9,6 +10,7 @@ import {
   sampleEvenly,
   cleanShortTitle,
   buildShortTitlePrompt,
+  SHORT_TITLE_CONCURRENCY,
   pickSpineRows,
   selectTitleInput,
   shortTitleRequest,
@@ -250,7 +252,8 @@ describe("maybeScheduleTitleGeneration", () => {
   const makeCtx = () => {
     const calls: { patches: any[]; scheduled: any[] } = { patches: [], scheduled: [] };
     const ctx = {
-      db: { patch: async (id: any, p: any) => { calls.patches.push({ id, ...p }); } },
+      db: { patch: async (id: any, p: any) => { calls.patches.push({ id, ...p }); }, },
+      runQuery: async () => false,
       scheduler: { runAfter: async (_d: any, _f: any, a: any) => { calls.scheduled.push(a); } },
     } as any;
     return { ctx, calls };
@@ -424,6 +427,35 @@ describe("title request goldens", () => {
       actual.push({ case: name, body: fetchStub.bodies[0] });
     }
     expect(actual).toEqual(recordGolden("short-title", actual));
+  });
+});
+
+describe("a model that does not answer", () => {
+  test("naming one row gives up after a minute and leaves it unnamed; a batch ends within 90 seconds", async () => {
+    const { t, task } = await seedTitleFixture(titleFixtures()[0]);
+    const ids = await t.run(async (ctx) => {
+      const { _id, _creationTime, ...row } = (await ctx.db.get(task))!;
+      return Promise.all(Array.from({ length: 3 * SHORT_TITLE_CONCURRENCY }, (_, i) => ctx.db.insert("tasks", { ...row, short_id: `ct-${i + 2}` })));
+    });
+    const model = slowModel(() => null);
+    model.install();
+    try {
+      let started = Date.now();
+      await t.action(internal.titleGeneration.generateShortTitle, { id: task });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(60_000);
+      expect(Date.now() - started).toBeLessThan(65_000);
+      model.calls.length = 0;
+      started = Date.now();
+      await t.action(internal.titleGeneration.generateShortTitles, { ids });
+      // A first group for 60 seconds, a second for the 30 left, no third.
+      expect(model.calls).toHaveLength(2 * SHORT_TITLE_CONCURRENCY);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(90_000);
+      expect(Date.now() - started).toBeLessThan(95_000);
+    } finally {
+      model.restore();
+    }
+    const rows = await t.run((ctx) => Promise.all([task, ...ids].map((id) => ctx.db.get(id))));
+    expect(rows.every((r) => r!.short_title === undefined)).toBe(true);
   });
 });
 

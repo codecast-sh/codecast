@@ -182,7 +182,7 @@ test('a role-owned row lifted into Questions by a pending blocking decide draws 
 // Needs You, so the phone row shows the classifier's line, not the pin's.
 test("an overruled done pin shows the classifier's line on the phone row, as on web", () => {
   const pin = { thread_state: 'Found the classes; all done', thread_state_status: 'done', thread_state_at: Date.now(), thread_state_msg_count: 3 };
-  const refuted = row(S, { owners_model: false, ...pin, settle_verdict: 'needs_input', idle_summary: 'Choose whether to run the class search' });
+  const refuted = row(S, { owners_model: false, ...pin, settle_verdict: 'needs_input', settle_ask: { need: 'decision', text: 'Choose whether to run the class search' }, idle_summary: 'Class search findings' });
   store.useInboxStore.setState({ sessions: { [S]: refuted } } as any);
   const text = JSON.stringify(rowTree(refuted).toJSON());
   expect(text).toContain('Choose whether to run the class search');
@@ -273,4 +273,16 @@ test("the bar's lift counts from its host's bottom, not the window's: Android's 
   // 852 in an 900pt window; the window's height would put the bar 48pt high.
   expect(undo.undoBarLift(852, 700)).toBe(152);
   expect(undo.undoBarLift(852, 900)).toBe(0);
+});
+
+// An open question carries its ask with no summary beside it.
+test('a phone row with only an ask draws the ask and not the last message under it', () => {
+  const asking = row(S, { owners_model: false, settle_verdict: 'needs_input', settle_ask: { need: 'answer', text: 'Deploy to prod?' }, idle_summary: undefined, subtitle: undefined, last_user_message: 'ship the login fix' });
+  store.useInboxStore.setState({ sessions: { [S]: asking } } as any);
+  const text = JSON.stringify(rowTree(asking).toJSON());
+  expect(text).toContain('Deploy to prod?');
+  expect(text).not.toContain('ship the login fix');
+  const quiet = { ...asking, settle_ask: undefined };
+  store.useInboxStore.setState({ sessions: { [S]: quiet } } as any);
+  expect(JSON.stringify(rowTree(quiet).toJSON())).toContain('ship the login fix');
 });

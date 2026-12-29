@@ -39,8 +39,9 @@ export function useEdgeResize({
     (e: React.PointerEvent<HTMLElement>) => {
       e.preventDefault();
       const startX = e.clientX;
-      const startW = width;
       const hi = Math.max(min, typeof max === "number" ? max : max(e.currentTarget));
+      // A panel its owner draws narrower than the saved width moves with the pointer from where it stands.
+      const startW = Math.min(width, hi);
       let latest = startW;
       dragging.current = true;
       document.body.style.cursor = "col-resize";

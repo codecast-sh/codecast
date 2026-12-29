@@ -7,7 +7,7 @@
 // classifies them exactly as ci.yml classifies a pull request, so the same
 // jobs gate on. Each gated job runs its ci.yml steps, except:
 // - typecheck: `cast check --changed-since <base>` (by name with --full),
-//   never a bare tsc. It also checks mobile, which CI does not.
+//   never a bare compiler.
 // - a package test step (REACHED_STEPS) runs, by default, the suite's test
 //   files that are changed; that import a changed file (test-reach.ts's import
 //   graph; only directly, for a hub file); that read a changed file by name;
@@ -105,7 +105,7 @@ export function reachesDropped(job: string, step: string, changed: string[]): bo
   if (!files) drawn.set(key, (files = new Set(entries.flatMap((entry) => [...repoClosure(entry).keys()]))));
   return changed.some((p) => files.has(p));
 }
-/** CI's typecheck steps, which cast check stands in for in both modes: they run a bare tsc per program. */
+/** CI's typecheck steps, which cast check stands in for in both modes: they run a bare `bun check` per program. */
 export const CAST_CHECK_REPLACES = ["Typecheck"];
 /** The programs CI's typecheck matrix checks, which --full asks cast check for by name. */
 export const TYPECHECK_PROJECTS: string[] = matrixOf("typecheck").flatMap((entry) => String(entry.programs).split(/\s+/));
@@ -488,8 +488,8 @@ export function unjudged(job: string, what: string, why: string, output: string)
 const TSC_ERROR = /^(\S+?\.[cm]?[jt]sx?)\((\d+),\d+\): error (TS\d+): (.*)$/;
 
 /**
- * `cast check --json`'s answer per project: a type error is the change's (mobile's labeled local only, since
- * CI does not typecheck mobile), a project it could not check is the station's.
+ * `cast check --json`'s answer per project: a type error is the change's, a project
+ * it could not check is the station's.
  */
 export function typecheckFailures(results: Array<{ project: string; errors?: number; diagnostics?: string; error?: string }>): { failing: CiFailure[]; unjudged: CiFailure[] } {
   const failing: CiFailure[] = [];
@@ -501,13 +501,12 @@ export function typecheckFailures(results: Array<{ project: string; errors?: num
     }
     if (!r.errors) continue;
     const dir = CHECK_PROJECTS[r.project] ? dirname(CHECK_PROJECTS[r.project]) : ".";
-    const label = r.project === "mobile" ? "local only (CI doesn't typecheck mobile): " : "";
     const lines = (r.diagnostics ?? "").split("\n").map((line) => TSC_ERROR.exec(line.trim())).filter((m) => m !== null);
     for (const [text, file, line, code, message] of lines) {
       const path = relative(ROOT, join(ROOT, dir, file));
-      failing.push({ job: "typecheck", test: `${label}${path}: ${code} ${message}`, assertion: `${code}: ${message}`, file: path, line: Number(line), excerpt: text });
+      failing.push({ job: "typecheck", test: `${path}: ${code} ${message}`, assertion: `${code}: ${message}`, file: path, line: Number(line), excerpt: text });
     }
-    if (lines.length === 0) failing.push({ job: "typecheck", test: `${label}${r.project}: ${r.errors} errors`, assertion: null, file: null, line: null, excerpt: r.diagnostics ?? "" });
+    if (lines.length === 0) failing.push({ job: "typecheck", test: `${r.project}: ${r.errors} errors`, assertion: null, file: null, line: null, excerpt: r.diagnostics ?? "" });
   }
   return { failing, unjudged: station };
 }

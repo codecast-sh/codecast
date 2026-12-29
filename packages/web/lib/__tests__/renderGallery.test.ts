@@ -24,6 +24,8 @@ import { editFromOutput } from "../line/flowEditFence";
 import { pipelineCommandRepo } from "../line/flowCommandOutput";
 import { CONVERSATION_FENCE_LANG } from "../conversationFence";
 import { DIFF_FENCE } from "../castDiff";
+import { planPlace } from "../planReview";
+import { gistSource, needsGist } from "@codecast/shared/contracts/messageGist";
 
 const ROOT = join(import.meta.dir, "../../..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -75,6 +77,17 @@ const toolNames = new Set(rows.flatMap((r) => r.tool_calls?.map((c) => c.name) ?
 const casts = rows.flatMap((r) => r.tool_calls ?? []).map((c) => parseCastCommand(c as any)).filter((c) => !!c);
 
 describe("render gallery", () => {
+  test("the gallery ends on a plan that waits on the person, with its real text", () => {
+    const exits = rows.flatMap((r) => (r.tool_calls ?? []).filter((c) => c.name === "ExitPlanMode"));
+    const newest = exits.at(-1)!;
+    const results = new Set(rows.flatMap((r) => (r.tool_results ?? []).map((t) => t.tool_use_id)));
+    expect(results.has(newest.id)).toBe(false);
+    expect(planPlace(rows, newest.id)).toBe("current");
+    const plan = JSON.parse(newest.input).plan as string;
+    expect(plan).toContain("| Step | Owner | Done when |");
+    expect(plan.split("\n").length).toBeGreaterThan(8);
+  });
+
   test("ids are unique and prefixed, timestamps ascend", () => {
     expect(new Set(rows.map((r) => r._id)).size).toBe(rows.length);
     expect(rows.every((r) => r._id.startsWith("gallery-"))).toBe(true);
@@ -188,5 +201,13 @@ describe("render gallery", () => {
     const drawn = flowDiagram(pushedFlow(records.workflows[0]));
     expect(drawn.steps.find((s) => s.slot)?.slot?.filled).toBe("generated");
     expect(records.workflowRuns.find((r) => r._id === GALLERY_FLOW.libraryRun)?.workflow_slug).toBe("check");
+  });
+
+  test("a long session message and a long trigger each carry a stored summary", () => {
+    const gists = renderGalleryRecords(1_790_000_000_000, "u1", "team:t1", "conv1").messageGists;
+    const summarized = gists.map((g) => rows.find((r) => r._id === g._id)!.content);
+    expect(summarized.filter((c) => c.startsWith("<session-message"))).toHaveLength(2);
+    expect(summarized.filter((c) => c.startsWith("<scheduled-task"))).toHaveLength(1);
+    for (const content of summarized) expect(needsGist(gistSource(content))).toBe(true);
   });
 });

@@ -12,7 +12,7 @@ describe("decisionAnswer", () => {
 
   test("multi needs a pick and sends sorted indexes", () => {
     const d = { options: opts, kind: "multi" as const };
-    expect(buildDecisionAnswer(d, answerView(d, {}))).toEqual({ error: "Pick at least one option." });
+    expect(buildDecisionAnswer(d, answerView(d, {}))).toEqual({ error: "Pick at least one option.", missing: [] });
     const draft = togglePicked(togglePicked({}, 2), 0);
     expect(buildDecisionAnswer(d, answerView(d, draft))).toEqual({ input: { json: [0, 2] } });
     expect(togglePicked(draft, 2)).toEqual({ picked: [0] });
@@ -32,9 +32,32 @@ describe("decisionAnswer", () => {
       kind: "form" as const,
       form: { fields: [{ key: "n", label: "Count", type: "number" as const }, { key: "ok", label: "OK", type: "bool" as const }] },
     };
-    expect(buildDecisionAnswer(d, answerView(d, {}))).toEqual({ error: "Count is required." });
-    expect(buildDecisionAnswer(d, answerView(d, { values: { n: "x" } }))).toEqual({ error: "Count must be a number." });
-    expect(buildDecisionAnswer(d, answerView(d, { values: { n: "3" } }))).toEqual({ input: { json: { n: 3, ok: false } } });
+    expect(buildDecisionAnswer(d, answerView(d, {}))).toMatchObject({ missing: ["n", "ok"] });
+    expect(buildDecisionAnswer(d, answerView(d, { values: { n: "x", ok: true } }))).toMatchObject({ error: "Count must be a number.", missing: [] });
+    expect(buildDecisionAnswer(d, answerView(d, { values: { n: "3", ok: false } }))).toEqual({ input: { json: { n: 3, ok: false }, chosen: true } });
+  });
+
+  const menus = {
+    options: [],
+    kind: "form" as const,
+    form: { fields: [
+      { key: "region", label: "Region", type: "select" as const, options: ["North", "South"] },
+      { key: "size", label: "Size", type: "select" as const, options: ["Small", "Large"] },
+      { key: "tell", label: "Send a notice", type: "bool" as const },
+    ] },
+  };
+  test("a menu or a yes/no nobody touched is not sent as its first choice or No", () => {
+    expect(answerView(menus, {}).values).toEqual({ region: "", size: "", tell: undefined });
+    expect(buildDecisionAnswer(menus, answerView(menus, { values: { region: "South" } }))).toMatchObject({ missing: ["size", "tell"] });
+    expect(buildDecisionAnswer(menus, answerView(menus, { values: { region: "South", size: "Small", tell: false } })))
+      .toEqual({ input: { json: { region: "South", size: "Small", tell: false }, chosen: true } });
+  });
+  test("a draft from before keeps what was picked, and drops a choice an edit took off the menu", () => {
+    expect(answerView(menus, { values: { region: "North", size: "Medium" } }).values).toEqual({ region: "North", size: "", tell: undefined });
+  });
+  test("changing an answer starts from it, except the fields nobody confirmed", () => {
+    const answered = { ...menus, status: "answered" as const, answer_json: { region: "North", size: "Large", tell: false }, answer_unconfirmed: ["region", "tell"] };
+    expect(answerView(answered, {}).values).toEqual({ region: "", size: "Large", tell: undefined });
   });
 
   test("single has no submit", () => {

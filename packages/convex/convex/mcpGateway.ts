@@ -51,6 +51,8 @@ import { clipText } from "./lib/wellFormed";
 import { McpError, McpToolChanged, callTool } from "./lib/mcpHttpClient";
 import { administers, findServer, keyFor, recount, serverById, type Server } from "./mcpServers";
 import { heldKeysFor } from "./lib/accessKeys";
+import { RECORDS_KEPT } from "./lib/recordsKept";
+import type { MutationCtx } from "./_generated/server";
 import { serverNameProblem, toolDefinitionHash } from "@codecast/shared/contracts/mcpServers";
 import {
   MCP_CALLS_PAGE,
@@ -525,15 +527,18 @@ export const calls = query({
 const PRUNE_BATCH = 500;
 
 /** Retention (MCP_CALL_RETENTION_DAYS): the oldest rows past it, a batch at a time, until none are left. */
+export async function pruneOldCalls(ctx: MutationCtx, kept = RECORDS_KEPT): Promise<number> {
+  if (kept) return 0;
+  const old: Doc<"mcp_calls">[] = await ctx.db
+    .query("mcp_calls")
+    .withIndex("by_created", (q: any) => q.lt("created_at", Date.now() - MCP_CALL_RETENTION_DAYS * 24 * 60 * 60 * 1000))
+    .take(PRUNE_BATCH);
+  for (const row of old) await ctx.db.delete(row._id);
+  if (old.length === PRUNE_BATCH) await ctx.scheduler.runAfter(1000, internalApi.mcpGateway.prune, {});
+  return old.length;
+}
+
 export const prune = internalMutation({
   args: {},
-  handler: async (ctx): Promise<number> => {
-    const old: Doc<"mcp_calls">[] = await ctx.db
-      .query("mcp_calls")
-      .withIndex("by_created", (q: any) => q.lt("created_at", Date.now() - MCP_CALL_RETENTION_DAYS * 24 * 60 * 60 * 1000))
-      .take(PRUNE_BATCH);
-    for (const row of old) await ctx.db.delete(row._id);
-    if (old.length === PRUNE_BATCH) await ctx.scheduler.runAfter(1000, internalApi.mcpGateway.prune, {});
-    return old.length;
-  },
+  handler: (ctx): Promise<number> => pruneOldCalls(ctx),
 });

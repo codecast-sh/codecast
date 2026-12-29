@@ -55,6 +55,7 @@ export class Server {
   constructor(readonly dir: string) { this.project = { _id: "project-1", short_id: "pr-1", title: "Product", project_path: dir, workspace: "team:team-1" }; }
   deps: OrgInitDeps = {
     readWorkspace: async (team) => ({ kind: "team", teamId: team || "unrelated-active-team" }),
+    writeWorkspace: async (team) => ({ kind: "team", teamId: team || "unrelated-active-team" }),
     workspaceArgs: (ws) => ws.kind === "team" ? { team_id: ws.teamId } : {},
     workspaceLabel: (ws) => ws.kind,
     webUrl: () => "https://codecast.sh/",

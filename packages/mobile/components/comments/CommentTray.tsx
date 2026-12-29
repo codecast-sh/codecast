@@ -6,6 +6,7 @@ import { Pressable, StyleSheet, View as RNView } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { sortPendingComments, type PendingComment } from '@codecast/web/lib/quoteFormat';
+import { isPlanNote } from '@codecast/web/lib/planReview';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { appAlert } from '@/lib/popups';
@@ -24,12 +25,13 @@ function onWords(r: Row): string {
 export function CommentTray({ conversationId }: { conversationId: string }) {
   const Theme = useTheme();
   const [open, setOpen] = useState(false);
-  // A signature of the comments (proposal answers have their own card), so
+  // A signature of the comments (proposal answers have their own card, a plan's
+  // notes stay with the plan's), so
   // the composer above which this sits re-renders only when they change.
   const sig = useInboxStore((s) => {
     const list = s.reviewComments[conversationId];
     if (!list?.length) return '';
-    const rows: Row[] = sortPendingComments(list.filter((c) => !c.proposal)).map((c) => ({
+    const rows: Row[] = sortPendingComments(list.filter((c) => !c.proposal && !isPlanNote(c))).map((c) => ({
       id: c.id, quote: c.quote, body: c.body, messageId: c.messageId, blockIndex: c.blockIndex, createdAt: c.createdAt,
       on: c.image ? 'image' : c.page ? 'page' : 'text', snippet: c.page?.snippet,
     }));

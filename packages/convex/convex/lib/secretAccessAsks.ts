@@ -73,7 +73,7 @@ export async function fileAccessAsk(
   if (session) {
     // Addressed to the people who answer it, never the asker: a card the asker's own inbox never sees.
     const asked = await askCore(ctx as any, { userId: asker }, {
-      session_id: session.session_id,
+      session_id: String(session._id),
       question: `${displayName(await ctx.db.get(asker))} asks to use ${row.name}`,
       options: ACCESS_ASK_OPTIONS.map((label) => ({ label })),
       context_md: `Why: ${why}\n\n${GIVE_FOR_SESSION} lets ${session.short_id ?? "this session"} and the sessions it starts read ${row.name} for at most 12 hours. To give it for good, add them in its Access section on the Vault page.`,
@@ -180,7 +180,7 @@ export async function settleAccessAsk(
           const old = await ctx.db.get(had.decision_id);
           if (old?.status === "pending") await withdrawCore(ctx as any, old, now, undefined, `${secret.name} was given to this session`);
         }
-        const fields = { decision_id: row._id, status: "approved" as const, approved_by: actor, at: now, via: "give" as const, outside: undefined };
+        const fields = { decision_id: row._id, status: "approved" as const, approved_by: actor, at: now, via: "give" as const, outside: undefined, purpose: undefined, why: undefined };
         if (had) await ctx.db.patch(had._id, fields);
         else await ctx.db.insert("secret_approvals", { secret_id: secret._id, workspace: secret.workspace, conversation_id: c, ...fields });
       }
@@ -202,7 +202,7 @@ export async function settleAccessAsk(
 async function tell(ctx: Ctx, sessions: Id<"conversations">[], from: Id<"users">, content: string, clientId: string) {
   for (const id of sessions) {
     const conversation = await ctx.db.get(id);
-    if (conversation) await enqueuePendingMessage(ctx as any, conversation, from, { content, client_id: `${clientId}:${String(id)}`, human: true, wake_cause: "approval", server_notice: true });
+    if (conversation) await enqueuePendingMessage(ctx as any, conversation, from, { content, client_id: `${clientId}:${String(id)}`, human: true, wake_cause: "approval" });
   }
 }
 

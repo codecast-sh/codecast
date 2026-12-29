@@ -31,6 +31,7 @@ import { INTEGRATIONS_PART } from "./integrations";
 import { SHARING_ANSWERS } from "./sharing";
 import { TEAM_ACTIVITY_PART } from "./teamActivity";
 import { CONVERSATIONS_PART } from "./conversations";
+import { READ_ALOUD_PART } from "./readAloud";
 
 export type AcmePart = {
   name: string;
@@ -64,6 +65,7 @@ export const ACME_PARTS: AcmePart[] = [
   { name: "sharing", answers: SHARING_ANSWERS },
   TEAM_ACTIVITY_PART,
   CONVERSATIONS_PART,
+  READ_ALOUD_PART,
   SEARCH_PART,
   RECALL_PART,
   DOCS_PART,

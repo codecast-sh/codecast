@@ -31,7 +31,7 @@ const COMPOSER_STRIPS = [
   "components/session/SlashCommandPills.tsx",
   "components/chat/MentionStrip.tsx",
   "components/chat/ChatComposerBar.tsx", // the emoji strip
-  "components/session/MessageComposer.tsx",
+  "components/session/AttachmentStrip.tsx",
   "components/terminal/PaneTerminal.tsx", // the quick-key row sits on the keyboard
 ];
 

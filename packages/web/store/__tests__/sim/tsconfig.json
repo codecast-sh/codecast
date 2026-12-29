@@ -12,6 +12,8 @@
   },
   "include": [
     "./**/*.ts",
+    // The stylesheet imports of the web components the sims reach.
+    "../../../vite-env.d.ts",
     "../inboxSimHarness.ts",
     "../inboxConvergenceSim.test.ts",
     "../inboxMultiWindowSim.test.ts",

@@ -2,9 +2,11 @@
 // in flight. The web decides at the click (lib/sessionClose); this is the
 // server's own read of the row, so a close the client guessed wrong never cuts
 // a turn off or drops a wake. Both sides only gather facts and ask the shared
-// closeInFlightReason. Pure reads, no writes.
+// closeInFlightReason. Pure reads, no writes; stopReaders alone schedules.
 import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
-import { cascadeTakesDownRow, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
+import { cascadeTakesDownRow, goesDownWithLead, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
+import { internal } from "../_generated/api";
+import type { Doc } from "../_generated/dataModel";
 import { isBlockedConversation, isCurrentBlock, nestParentIdOf } from "../ccAccountsShared";
 import { closeInFlightOf, nestedInFlightFrom, type CloseFacts, type NestedInFlight } from "@codecast/shared/contracts/closeKind";
 
@@ -27,6 +29,51 @@ export async function nestedGroupOf(ctx: { db: any }, lead: any): Promise<any[]>
     if (nestParentIdOf(child) === leadId) out.push(child);
   }
   return out;
+}
+
+/** The readers of a card that have given no verdict on its version. */
+const owing = (c: Doc<"session_decisions">) => (c.readers ?? []).filter((r) => !(c.checks ?? []).some((k) => k.angle === r.angle));
+
+/** The readers still owing a verdict on a session's checking cards: a station's end stops its session, never these. */
+export async function readersAtWork(ctx: { db: any }, askerId: unknown): Promise<Set<string>> {
+  const cards: Doc<"session_decisions">[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", askerId).eq("status", "checking")).collect();
+  return new Set(cards.flatMap((c) => owing(c).map((r) => String(r.conversation_id))));
+}
+
+/** Every reader a session's cards name, whatever became of the card: seated on it, or with a verdict on it. None is a
+ *  worker of the session's, so one that is not still reading (readersAtWork) ends with its station. */
+export async function readersNamed(ctx: { db: any }, askerId: unknown): Promise<Set<string>> {
+  const cards: Doc<"session_decisions">[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", askerId)).collect();
+  return new Set(cards.flatMap((c) => [...(c.readers ?? []), ...(c.checks ?? [])].map((r) => String(r.conversation_id))));
+}
+
+async function stopReaders(ctx: { scheduler?: any }, seats: Array<{ conversation_id: Doc<"conversations">["_id"] }>, unlessSeatedOn?: Doc<"session_decisions">["_id"]): Promise<void> {
+  for (const id of new Set(seats.map((s) => s.conversation_id))) await ctx.scheduler?.runAfter(0, internal.cardRescue.stopReader, { conversation_id: id, ...(unlessSeatedOn ? { unless_seated_on: unlessSeatedOn } : {}) });
+}
+
+/** A card resolved while it was still being read, its asker already stopped: the readers that stop spared have nothing
+ *  left to read and nobody left to stop them. While its asker lives they wait for its end: a station's takes every reader its
+ *  cards name (readersNamed), and a kill takes all its nested sessions. */
+export async function stopSparedReaders(ctx: { db: any; scheduler?: any }, row: Doc<"session_decisions">): Promise<void> {
+  if (!owing(row).length || !(await ctx.db.get(row.conversation_id))?.inbox_killed_at) return;
+  await stopReaders(ctx, owing(row));
+}
+
+/** A station's card whose seats were given to others, as it stood before: the readers it had are done, whether they
+ *  answered or not, unless one is seated on the card again by the time the stop runs. The card no longer names them, so
+ *  the station's end could not tell them from the sessions it leaves running (outlivesStation). */
+export async function stopReplacedReaders(ctx: { scheduler?: any }, before: Pick<Doc<"session_decisions">, "_id" | "readers" | "checks">): Promise<void> {
+  await stopReaders(ctx, [...(before.readers ?? []), ...(before.checks ?? [])], before._id);
+}
+
+/** The nested sessions a station's end leaves running when its run stops the
+ *  station's own session (killConversation's `spare`): each that has a process
+ *  of its own, by the rule a close uses (goesDownWithLead), and the readers
+ *  still at work on its card. Any other reader its cards name ends with it. */
+export async function outlivesStation(ctx: { db: any }, hand: any): Promise<Set<string>> {
+  const [group, atWork, named] = await Promise.all([nestedGroupOf(ctx, hand), readersAtWork(ctx, hand._id), readersNamed(ctx, hand._id)]);
+  const own = group.filter((c) => !goesDownWithLead(c)).map((c) => String(c._id));
+  return new Set([...atWork, ...own.filter((id) => !named.has(id))]);
 }
 
 /** Whether a hide of a lead takes this member of its nested group down (the

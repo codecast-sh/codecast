@@ -105,13 +105,16 @@ describe("registerBrowserCommand", () => {
         const program = new Command();
         registerBrowserCommand(program, { detectCurrentSessionId: () => null, getCliEndpoint: () => { throw new Error("unexpected API call"); } });
         const br = program.commands.find((c) => c.name() === "browser");
-        console.log(JSON.stringify(br.commands.map((c) => c.name())));
+        const viewport = br.commands.find((c) => c.name() === "viewport");
+        console.log(JSON.stringify([...br.commands.map((c) => c.name()), ...viewport.options.map((o) => "viewport " + o.long)]));
       `;
       const p = Bun.spawn([process.execPath, "-e", script], { cwd: import.meta.dir, env, stdout: "pipe", stderr: "pipe" });
       const [code, out, err] = [await p.exited, await new Response(p.stdout).text(), await new Response(p.stderr).text()];
       expect(code, err).toBe(0);
       const verbs = JSON.parse(out.trim().split("\n").pop()!) as string[];
       expect(verbs).toEqual(expect.arrayContaining(["handoff", "subscribe", "read"]));
+      // Agents pass it to every verb; refusing it here left the page at its old width.
+      expect(verbs).toContain("viewport --no-shot");
       expect(npmRuns()).toBe(1);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

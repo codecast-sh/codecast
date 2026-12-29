@@ -7,16 +7,22 @@
 //
 // A holder can lose it without dying: a laptop that sleeps past the lease
 // comes back to a lease someone else took. So the background renewal marks the
-// lease lost when the server says another holds it or when no renewal has
-// succeeded for half the lease, and `assertHeld` asks the server outright
-// before anything that must happen under it.
+// lease lost when the server says another holds it or when a renewal fails and
+// none has succeeded for half the lease, and `assertHeld` asks the server
+// outright before anything that must happen under it. The age of the last
+// answer alone never decides: a holder that stood still for nine minutes asks
+// again, and the server says whether the lease is still its own. ct-119876's
+// Land, approved and green, was sent back on that age while the server still
+// held its lease.
 //
 // An ask the lease did not answer (the network, its gateway, or any fault
 // Convex raises around the call, in whatever words) is asked again with the
 // same token, backing off, so neither a waiter nor a holder gives up its place
 // for it. Only the lease's own refusals and a 4xx end the wait (leaseAnswered).
 // ct-111127 lost its place 28th in line, and ct-111828 8th, each to a Convex
-// fault whose wording the CLI did not list yet.
+// fault whose wording the CLI did not list yet. A renewal that hangs is such a
+// fault once RENEW_LIMIT_MS has passed, and an answer read later than that says
+// nothing about now: the process may have stood still between the two.
 //
 // A holder whose own process is stopped (a laptop asleep, a machine out of memory and swapping) renews nothing while it is, and the server
 // lets the lease lapse to the next in line. Nothing inside the process can renew through that, so the holder says it
@@ -60,6 +66,9 @@ const PARK_ASKS = 3;
  *  hearing from it (convex repoLeases.ts WAITER_STALE_MS), so a run of refusals still lands three asks inside it. */
 const ASK_AGAIN_MAX_MS = 20_000;
 const RENEW_MS = 60_000;
+/** How long one renewal may take to be answered: past the request's own time limit (cliHttp.ts), whose words are
+ *  better, and inside RENEW_MS, so a hung one is over before the next is due. */
+const RENEW_LIMIT_MS = 50_000;
 /** Half the server's ten-minute lease: a holder that has not renewed for this long may have lost it. */
 const STALE_MS = 5 * 60_000;
 /** How long a held step may show no progress before its holder gives the lease up: the server's STALL_MS. */
@@ -97,6 +106,17 @@ const errorText = (err: unknown) => { const e = err as { message?: string; code?
 
 /** A span as a person reads it: seconds under a minute and a half, minutes past it. */
 const span = (ms: number) => ms >= 90_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`;
+
+/** A moment as the log of a run on any machine reads it. */
+const clock = (ms: number) => `${new Date(ms).toISOString().slice(11, 19)} UTC`;
+
+/** `work`'s answer, or an error once `ms` has passed without one. The timer keeps the process alive: a holder waiting
+ *  on a hung ask must hear that it hung. */
+export async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${span(ms)}`)), ms); });
+  try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+}
 
 /** Who holds a lease, as a person waiting on it reads it: what, on which machine. */
 export const leaseHolder = (what: string) => `${what} on ${os.hostname()}`;
@@ -149,6 +169,8 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  `signal`: stops the wait, leaving the line, and throws.
  *  `onDisk`: given the token just before the first ask, to keep where the taker's next run finds it. True says it is
  *  kept, and a stop then leaves the place in line for that run rather than giving it up.
+ *  `stillKept`: whether that token is still there when the wait ends, by a stop or past its `waitMs`. Deleted since, no
+ *  run is coming back for it, and the place, which would only hold up the line, is given up.
  *  `waitMs`: how long to wait in line before throwing LeaseLineWait, leaving the line, or with `keepPlace` keeping
  *  the place for a retake with its `token` (the Merge station runs again; `cast repo lease --wait` exits).
  *  `onLost`: told once each time the lease, once held, is found lost (another holds it, or no renewal for half the lease),
@@ -159,8 +181,9 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  must never wait on a step that has stopped, nor deploy beside one that is still running.
  *  `whileWaiting`: asked after each answer that leaves the taker in line. `{ note }` replaces the note the next asks
  *  leave on the place (the server keeps the newest); `{ leave }` gives the place up and throws LeftLine with its words.
+ *  `renewLimitMs`: how long one renewal may take.
  *  `now` and `sleep` stand in for the clock and the waits between asks. */
-export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
+export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; stillKept?: () => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; renewLimitMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
   const now = o.now ?? Date.now;
   const pollMs = o.pollMs ?? POLL_MS;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
@@ -183,7 +206,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     if (o.signal?.aborted) {
       // Stopped before the first ask, a taker with a file has nothing of its own in line to give up: a token it was
       // given is an earlier run's place, still in that file.
-      if (onDisk === false || !o.onDisk) await ask("release").catch(() => {});
+      if (onDisk === false || !o.onDisk || o.stillKept?.() === false) await ask("release").catch(() => {});
       throw new Error(`stopped waiting for the lease on ${o.repository}`);
     }
     onDisk ??= o.onDisk?.(token) ?? false;
@@ -197,7 +220,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     });
     const out = r === null ? waitedOut(told) : r?.held ? null : waitedOut(placeOf(r));
     if (out) {
-      if (!o.keepPlace) await ask("release").catch(() => {});
+      if (!o.keepPlace || o.stillKept?.() === false) await ask("release").catch(() => {});
       throw out;
     }
     if (r === null) { await pause(askAgainIn(pollMs, ++failed)); continue; }
@@ -227,17 +250,19 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   let lost = false;
   const staleMs = o.staleMs ?? STALE_MS;
   const renewMs = o.renewMs ?? RENEW_MS;
+  const renewLimitMs = o.renewLimitMs ?? RENEW_LIMIT_MS;
   // The longest this process went without running a renewal it was due (its timer fired late), since the lease was last
   // answered: a frozen machine's own word for why the server stopped hearing from it.
   let frozeMs = 0;
   let lastTick = now();
   let renewFault = "";
+  let sampleFault = "";
   // The holder says it, with why: the station in the line it ends on, `cast repo lease` in its LOST line.
   const markLost = (why: string) => { if (!lost) { lost = true; o.onLost?.(why); } };
   const unheard = () => {
     const since = now() - lastHeld;
     const froze = frozeMs ? `, and this machine ran none of its renewals for ${span(frozeMs)} (asleep or frozen)` : "";
-    return `the server last answered a renewal ${span(since)} ago${froze}`;
+    return `the server last answered a renewal ${span(since)} ago, at ${clock(lastHeld)}${froze}`;
   };
   const takenBy = (r: any) => `${r?.holder && r.holder !== "nobody" ? `${r.holder} holds it` : "nobody holds it"}; ${unheard()}, and a lease not renewed for ten minutes goes to the next in line`;
   const stallMs = o.stallMs ?? STALL_MS;
@@ -265,28 +290,58 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     } else markLost(r?.stalled ? `${r.stalled}, so this holder gives it up` : takenBy(r));
     return !!r?.held;
   };
+  // One renewal, within its limit. An answer that says held is only as good as it is fresh: one read later than the
+  // limit was given before this process stood still, and the lease may have gone since. A process that stood still
+  // while it asked asks once more, so what decides is the server's word from after it woke.
+  const askRenewal = async (idle?: Idle): Promise<any> => {
+    for (let again = false; ; again = true) {
+      const askedAt = now();
+      const stoodStill = () => !again && now() - askedAt >= 2 * renewLimitMs;
+      try {
+        const r = await within(renewLimitMs, ask("renew", idle));
+        const took = now() - askedAt;
+        if (!r?.held || took <= renewLimitMs) return r;
+        if (!stoodStill()) throw new Error(`its answer was read ${span(took)} after it was asked for`);
+      } catch (err) {
+        if (leaseAnswered(err, o.repository) || !stoodStill()) throw err;
+      }
+      noteFrozen(now() - askedAt);
+    }
+  };
   // A renewal the server did not answer: said once per kind of fault, and the lease counted lost once half of it has
   // passed unanswered, before the server can have given it away.
   const unanswered = (err: unknown) => {
     const fault = errorText(err).slice(0, 200);
-    if (fault !== renewFault) { renewFault = fault; o.log(`could not renew the lease on ${o.repository} (${fault}); ${unheard()}`); }
-    if (now() - lastHeld > staleMs) markLost(`no renewal has been answered: ${unheard()} (last fault: ${fault})`);
+    if (fault !== renewFault) { renewFault = fault; o.log(`could not renew the lease on ${o.repository} (${fault}) at ${clock(now())}; ${unheard()}`); }
+    if (now() - lastHeld > staleMs) markLost(`no renewal has been answered: ${unheard()} (last fault: ${fault}, at ${clock(now())})`);
   };
   const words = (idle: Idle) => `${idle.doing || "the running step"} showed no progress (no output, no CPU, no process started or ended) for ${Math.round(idle.idleMs / 60_000)}m`;
-  const renewOnce = async () => {
-    // A timer that fires a whole interval late found this process stopped for that long: said now, while the step runs,
-    // since the server may already be counting the lease down.
-    const gap = now() - lastTick;
+  // This process stood still for `gap`: said now, while the step runs, since the server may already be counting the
+  // lease down.
+  const noteFrozen = (gap: number) => {
     lastTick = now();
-    if (gap >= 2 * renewMs) {
-      frozeMs = Math.max(frozeMs, gap);
-      o.log(`this machine ran no renewal of the lease on ${o.repository} for ${span(gap)} (asleep or frozen); ${unheard()}`);
-    }
+    frozeMs = Math.max(frozeMs, gap);
+    o.log(`this machine ran no renewal of the lease on ${o.repository} for ${span(gap)} until ${clock(now())} (asleep or frozen); ${unheard()}`);
+  };
+  // A renewal due a whole interval ago has not run. The timer finds it as it fires late, and a check that runs before
+  // the late timer finds it first; each stop is said once.
+  const checkFrozen = () => {
+    const gap = now() - lastTick;
+    if (gap >= 2 * renewMs) noteFrozen(gap);
+  };
+  const renewOnce = async () => {
+    checkFrozen();
+    lastTick = now();
     if (stalled) return;
-    await o.progress?.sample().catch(() => {});
+    // A look that could not be read ends within its own limit and gives the step the benefit of the doubt
+    // (stepProgress.ts), so it neither holds the renewal up nor counts as a stall, here or on the server.
+    if (o.progress) await o.progress.sample().then(() => { sampleFault = ""; }, (err) => {
+      const fault = errorText(err).slice(0, 200);
+      if (fault !== sampleFault) { sampleFault = fault; o.log(`could not see whether the running step is moving (${fault}) at ${clock(now())}; renewing the lease on ${o.repository} without it`); }
+    });
     const idle = o.progress?.idle();
     if (idle && idle.idleMs >= stallMs) return stall(words(idle));
-    await ask("renew", idle).then(answer, unanswered);
+    await askRenewal(idle).then(answer, unanswered);
   };
   const renew = setInterval(() => { void renewOnce(); }, renewMs);
   renew.unref?.();
@@ -322,14 +377,18 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     return kept;
   })));
   return {
-    // A renewal the server could not answer says nothing of another holder: asked again, backing off, until half the
-    // lease has passed since the last answer, when it may have lapsed.
+    // A renewal the server could not answer says nothing of another holder: asked again, backing off, until one fails
+    // with half the lease gone since the last answer, when it may have lapsed. However old that answer is, the server
+    // is asked before the lease counts as lost, and only its word lets the holder go on.
     assertHeld: async () => {
+      checkFrozen();
       for (let failed = 1; ; failed++) {
-        if (stalled || lost || now() - lastHeld > staleMs) { markLost(`no renewal has been answered: ${unheard()}`); return false; }
-        try { return answer(await ask("renew", o.progress?.idle())); }
+        if (stalled || lost) return false;
+        try { return answer(await askRenewal(o.progress?.idle())); }
         catch (err) {
           if (leaseAnswered(err, o.repository)) return false;
+          unanswered(err);
+          if (lost) return false;
           await sleep(askAgainIn(pollMs, failed));
         }
       }

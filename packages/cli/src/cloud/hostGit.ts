@@ -207,8 +207,10 @@ export const CREDENTIAL_USE_PATH_KEY = "credential.https://github.com.useHttpPat
  * up rather than replacing its own.
  */
 export const CREDENTIAL_HELPER_PATTERN = `^!.*cast ${CREDENTIAL_HELPER_VERB}$`;
-/** An askPass that answers nothing, so a credential prompt fails instead of blocking. */
-export const NO_ASKPASS = "/bin/true";
+/** An askPass that answers nothing, so a credential prompt fails instead of blocking. Linux and macOS both have it here. */
+export const NO_ASKPASS = "/usr/bin/true";
+/** What this script wrote before. macOS has no such file, so git there fell through to a prompt in the pane. */
+const OLD_NO_ASKPASS = "/bin/true";
 
 /** The keys ssh offers when no IdentityFile is configured; naming one IdentityFile drops them all. */
 export const SSH_DEFAULT_KEYS = ["~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa"] as const;
@@ -371,7 +373,9 @@ git config --file "$GC" ${shq(CREDENTIAL_USE_PATH_KEY)} true 2>/dev/null || true
 # per-url form of this key, so it reaches EVERY https remote on the host, not
 # only github.com: nothing on the box can ask a human for a password after
 # this, which is what we want on a machine with no human at it.
-[ -n "$(git config --file "$GC" --includes --get core.askPass 2>/dev/null)" ] || git config --file "$HOST_GIT" core.askPass ${shq(NO_ASKPASS)} 2>/dev/null || true
+case "$(git config --file "$GC" --includes --get core.askPass 2>/dev/null)" in
+  ""|${OLD_NO_ASKPASS}) git config --file "$HOST_GIT" core.askPass ${shq(NO_ASKPASS)} 2>/dev/null || true ;;
+esac
 [ -f "$GC" ] && chmod 600 "$GC"
 if [ "$lock_held" = 1 ] && grep -q "$lock_token" "$LOCK" 2>/dev/null; then rm -f "$LOCK"; fi
 # 5b. gh: a wrapper ahead of the real gh hands it GH_TOKEN from the same

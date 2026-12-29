@@ -137,6 +137,16 @@ describe("the CI pool's daemon tick", () => {
     expect(started).toHaveLength(1);
   });
 
+  test("a cleared fork's lease starts its run with the pull request it came from", async () => {
+    const w = hostWorld("fork-pr", "runs_per_host = 1\n");
+    const lease = { sha: "ef".repeat(20), event: "pull_request", landing: "fix", fork_pr: 7 };
+    const post = async (route: string, body: any) => (route.endsWith("/pending") ? { leases: [lease] } : w.post(route, body));
+    const started: string[][] = [];
+    await withHome(w.home, () => tickCiPool({ marker: w.marker, post, log: () => {}, spawnRun: (a) => { started.push(a); return process.pid; }, readings: () => idle }));
+    expect(started).toHaveLength(1);
+    expect(started[0]!.join(" ")).toContain("--event pull_request --landing fix --fork-pr 7");
+  });
+
   test("a mirror older than the head the host last saw is fetched before a queued push is refused as not on main", async () => {
     const dir = mkdtempSync(path.join(tmp, "stale-"));
     const origin = path.join(dir, "origin");

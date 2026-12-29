@@ -4,7 +4,7 @@ import { sessionWorkspaceOf, workspaceChoices } from "../sessionWorkspace";
 const ME = "me";
 const LIB = "l".repeat(32);
 const UNION = "u".repeat(32);
-const teams = [{ _id: UNION, name: "Union" }, { _id: LIB, name: "Society Library" }];
+const teams = [{ _id: UNION, name: "Union" }, { _id: LIB, name: "Harbor Library" }];
 
 describe("sessionWorkspaceOf", () => {
   it("is the team a session is shared with, else Personal", () => {
@@ -23,20 +23,20 @@ describe("workspaceChoices", () => {
   it("lists Personal, then the viewer's teams by name, the current one marked", () => {
     expect(workspaceChoices({ user_id: ME, is_private: false, team_id: LIB }, teams, ME)).toEqual([
       { teamId: null, name: "Personal", current: false },
-      { teamId: LIB, name: "Society Library", current: true },
+      { teamId: LIB, name: "Harbor Library", current: true },
       { teamId: UNION, name: "Union", current: false },
     ]);
     expect(workspaceChoices({ user_id: ME, is_private: true, team_id: LIB }, teams, ME)?.[0]).toEqual({ teamId: null, name: "Personal", current: true });
   });
 
   it("reads teams kept as a record too", () => {
-    expect(workspaceChoices({ user_id: ME, is_private: true }, { [LIB]: teams[1] }, ME)?.map((c) => c.name)).toEqual(["Personal", "Society Library"]);
+    expect(workspaceChoices({ user_id: ME, is_private: true }, { [LIB]: teams[1] }, ME)?.map((c) => c.name)).toEqual(["Personal", "Harbor Library"]);
   });
 
   it("offers nothing on a team-owned session, and no team still being created", () => {
     expect(workspaceChoices({ user_id: ME, is_private: false, team_id: LIB, team_session: true }, teams, ME)).toBeNull();
     expect(workspaceChoices({ user_id: ME, is_private: true }, [...teams, { _id: "stub-abc123", name: "New team" }], ME)?.map((c) => c.name))
-      .toEqual(["Personal", "Society Library", "Union"]);
+      .toEqual(["Personal", "Harbor Library", "Union"]);
   });
 
   it("offers nothing on a session the viewer does not own", () => {

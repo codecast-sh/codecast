@@ -159,9 +159,9 @@ describe("classifyChangedPaths", () => {
     expect(flags(["docs/architecture/sync-host.md"]).run_test_platform).toBe(false);
   });
 
-  test("a mobile change runs the mobile tests only", () => {
+  test("a mobile change runs the mobile tests and typecheck", () => {
     expect(flags(["packages/mobile/app/index.tsx"]).mobile).toBe(true);
-    expect(ran(["packages/mobile/app/index.tsx"])).toEqual(["test-mobile"]);
+    expect(ran(["packages/mobile/app/index.tsx"])).toEqual(["test-mobile", "typecheck"]);
   });
 
   // web imports electron's window registry, so an electron change reaches

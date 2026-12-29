@@ -21,7 +21,8 @@
 // message at the composer instead.
 
 import { isUsageLimitDialog } from "@codecast/shared/contracts";
-import { isAskUserQuestionMenu } from "./interactivePrompt.js";
+import { isAskUserQuestionMenu, writeInKey } from "./interactivePrompt.js";
+import { pollMenuSteps, type PollMessage } from "./pollMessage.js";
 
 // `toolUseId`: the agent's call the menu belongs to, when the transcript named it (a scraped dialog has none).
 type TypedPrompt = { options: MenuLine[]; isConfirmation?: boolean; toolUseId?: string; misnumbered?: number[] };
@@ -80,6 +81,19 @@ export function linesThatSay(lines: readonly MenuLine[], text: string, how: { qu
   return best === undefined ? [] : fits.flatMap((f, i) => (f === best ? [i] : []));
 }
 
+/**
+ * The label to write in for an answer that picks one option numbered above 9, on a menu with a write-in row; null for any
+ * other answer. Such a number has no key: its first digit would pick another option (jx723v2, 2026-12-26). A question that
+ * takes several picks sends its one pick with Right and Enter behind it. The answer's own label is written, whole where the
+ * screen wraps it.
+ */
+export function labelToWriteIn(menu: TypedPrompt, poll: PollMessage): string | null {
+  const keys = pollMenuSteps(poll).map((step) => step.key).join(" ");
+  if (!/^\d{2,}(?: Right Enter)?$/.test(keys) || poll.display === undefined || !writeInKey(menu)) return null;
+  const label = String(poll.display).trim();
+  return linesThatSay(menu.options, label, { question: true }).length === 1 ? label : null;
+}
+
 export function typedPollAnswer(prompt: TypedPrompt, content: string): string | null {
   const text = norm(content);
   if (!text || prompt.options.length === 0) return null;
@@ -104,14 +118,16 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
   const numbers = prompt.misnumbered ?? labels.map((_, i) => i + 1);
   const pick = (i: number) => JSON.stringify({ __cc_poll: true, keys: [String(numbers[i])], display: prompt.options[i].label, ...typedOf(content), ...callOf(prompt) });
   let idx = -1;
-  if (/^\d+$/.test(text)) {
+  // Antigravity's write-in row is no answer by itself: the card does not show it, so its number or name is the person's words.
+  const writeIn = writeInKey(prompt);
+  if (/^\d+$/.test(text) && text !== writeIn) {
     idx = numbers.indexOf(Number(text));
   } else {
     const question = !!prompt.toolUseId || isAskUserQuestionMenu(prompt);
     const says = linesThatSay(prompt.options, content, { question, typed: true });
     // The agent's question takes words too, so any that do not name one option go to it whole (typedMenuReply). On another
     // dialog the option they come nearest to is only a reading: planMenu.ts presses it when the words are enough.
-    if (question) return says.length === 1 ? pick(says[0]) : null;
+    if (question) return says.length === 1 && String(numbers[says[0]]) !== writeIn ? pick(says[0]) : null;
     const start = text.replace(/[.!]+$/, "");
     idx = says[0] ?? labels.findIndex(l => text.includes(l) || (!!start && l.startsWith(start) && /\W/.test(l.charAt(start.length))));
   }

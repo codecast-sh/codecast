@@ -88,8 +88,22 @@ export async function removeMade(repoRoot: string, made: { worktree?: string; br
   }
 }
 
-export async function pruneWorktrees(repoRoot: string): Promise<void> {
-  await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
+/** What git says when another prune removed `.git/worktrees`, or an entry in it, while this one was reading it. */
+const PRUNED_UNDER_US = /Invalid path '[^']*[\\/]worktrees\b[^']*': No such file or directory/;
+
+/**
+ * `git worktree prune`, safe beside other prunes of the same repository. The prune that drops the last entry removes
+ * `.git/worktrees` itself, and git dies in any prune reading it at that moment. Run again, it finds what is left.
+ */
+export async function pruneWorktrees(repoRoot: string, timeout?: number): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot, timeout, env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" } });
+      return;
+    } catch (err) {
+      if (attempt >= 5 || !PRUNED_UNDER_US.test(gitFailure(err).all)) throw err;
+    }
+  }
 }
 
 /** Remove a workspace's record, freeing its ports: renamed aside under the reservation lock, deleted after it. */

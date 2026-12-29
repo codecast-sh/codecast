@@ -1,3 +1,4 @@
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { noteWriteCause } from "./lifecycleEvents";
 import { internalMutation, mutation } from "./functions";
 import { v } from "convex/values";
@@ -62,6 +63,7 @@ export const deleteImportNoticeMessages = internalMutation({
     );
     if (!args.dry_run) {
       for (const m of notices) await ctx.db.delete(m._id);
+      for (const id of new Set(notices.map((m) => m.conversation_id))) await forgetNarrative(ctx, id);
     }
     return {
       scanned: candidates.length,
@@ -304,7 +306,7 @@ export async function applyHideTransition(
   ctx: { db: any },
   doc: any,
   patch: { inbox_dismissed_at?: any; inbox_stashed_at?: any },
-  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean; by?: StoppedBy },
+  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean; by?: StoppedBy; spare?: ReadonlySet<string> },
 ): Promise<{
   action: "reap" | "kill" | "none";
   canceledSchedules: number;
@@ -425,7 +427,7 @@ export async function applyHideTransition(
   // per-child transition call opts out to stay single-level.
   let cascaded = 0;
   if (opts?.cascade !== false && (patch.inbox_dismissed_at || patch.inbox_stashed_at)) {
-    cascaded = await cascadeHideToNestedChildren(ctx, doc, patch, { forceKill: action === "kill" && opts?.forceKill, close: opts?.close, cause: opts?.cause, by: opts?.by });
+    cascaded = await cascadeHideToNestedChildren(ctx, doc, patch, { forceKill: action === "kill" && opts?.forceKill, close: opts?.close, cause: opts?.cause, by: opts?.by, spare: opts?.spare });
   }
   return { action, canceledSchedules, canceledMessages, cascaded, teardownEnqueued };
 }
@@ -712,6 +714,7 @@ export async function deleteConversationBySessionIdCore(
     .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .take(500);
   for (const m of msgs) await ctx.db.delete(m._id);
+  await forgetNarrative(ctx, conv._id);
   // Drop the conversation only once its messages are drained, so a caller
   // can loop until done without orphaning rows past the per-call batch.
   const done = msgs.length < 500;
@@ -767,7 +770,8 @@ export const deleteCursorConversationsWithMessages = mutation({
         await ctx.db.delete(msg._id);
         messagesDeleted++;
       }
-      await keepIdOffTemporaryList(ctx, conv); await ctx.db.delete(conv._id);
+      await keepIdOffTemporaryList(ctx, conv); await forgetNarrative(ctx, conv._id);
+      await ctx.db.delete(conv._id);
     }
 
     return { conversationsDeleted: convos.length, messagesDeleted };

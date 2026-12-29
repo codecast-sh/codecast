@@ -126,7 +126,7 @@ export async function askTrialGate(
     if (!asker) return { error: "the gate could not ask anyone: the run has no session to ask from" };
     const [first, ...rest] = args.prompt.split("\n");
     const asked = await askCore(ctx, { userId: asker.user_id }, {
-      session_id: asker.session_id,
+      session_id: String(asker._id),
       question: first.trim() || args.node_id,
       context_md: rest.join("\n").trim() || undefined,
       options: args.choices.map((c) => ({ label: stripKey(c.label), ...(c.description ? { description: c.description } : {}) })),

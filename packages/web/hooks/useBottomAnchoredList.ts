@@ -169,6 +169,9 @@ export type BottomAnchoredList = {
   totalSize: number;
   /** Parked at the bottom (within bottomThresholdPx). */
   atBottom: boolean;
+  /** The same fact measured now, and `atBottom` corrected to it: rows that
+   *  measure taller than their estimate move the bottom with no scroll event. */
+  measureAtBottom: () => boolean;
   /** Inside the wider bands — use these to hide edge affordances. */
   nearTop: boolean;
   nearBottom: boolean;
@@ -213,6 +216,11 @@ export function useBottomAnchoredList(opts: BottomAnchoredListOptions): BottomAn
   const [atBottom, _setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
   const setAtBottom = useCallback((v: boolean) => { atBottomRef.current = v; _setAtBottom(v); }, []);
+  const measureAtBottom = useCallback(() => {
+    const sc = containerRef.current;
+    if (sc) setAtBottom(sc.scrollHeight - sc.scrollTop - sc.clientHeight < bottomThresholdPx);
+    return atBottomRef.current;
+  }, [setAtBottom, bottomThresholdPx]);
   const [nearTop, setNearTop] = useState(true);
   const [nearBottom, setNearBottom] = useState(true);
   const [isScrollable, setIsScrollable] = useState(false);
@@ -710,6 +718,7 @@ export function useBottomAnchoredList(opts: BottomAnchoredListOptions): BottomAn
     rowProps,
     totalSize: virtualizer.getTotalSize(),
     atBottom,
+    measureAtBottom,
     nearTop,
     nearBottom,
     isScrollable,

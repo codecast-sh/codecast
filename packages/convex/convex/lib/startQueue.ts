@@ -14,6 +14,7 @@ import { claudeProfileStart } from "../sessionLaunch";
 import { codexProfileStart } from "../codexProfileLaunch";
 import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
+import { accountOffStore } from "./spawnAccount";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
 
@@ -528,8 +529,14 @@ export async function enqueueStartSession(
   // the row too, so the pin survives every resume. Resolved here, the single
   // start chokepoint.
   let ccAccount = profiled ? undefined : opts.ccAccount;
-  if (!ccAccount && !profiled && opts.agentType === "claude" && target) {
-    const targetDevice = await ownDevice(ctx, userId, target);
+  const targetDevice = !profiled && opts.agentType === "claude" && target ? await ownDevice(ctx, userId, target) : null;
+  // The pool moved on since this account was named: the start runs on what the
+  // machine is on now, and the row names no account the session is not on.
+  if (ccAccount && accountOffStore(targetDevice?.cc_accounts, ccAccount, Date.now())) {
+    ccAccount = undefined;
+    if (conv?.cc_account) await ctx.db.patch(opts.conversationId, { cc_account: undefined, cc_account_auto: undefined });
+  }
+  if (!ccAccount && targetDevice) {
     ccAccount = activeTokenProfile(targetDevice?.cc_accounts, Date.now());
     if (ccAccount && conv && (conv.cc_account !== ccAccount || conv.cc_account_auto !== true)) {
       await ctx.db.patch(opts.conversationId, { cc_account: ccAccount, cc_account_auto: true });

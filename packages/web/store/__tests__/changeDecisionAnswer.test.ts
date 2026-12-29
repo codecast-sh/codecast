@@ -70,3 +70,31 @@ it("an answered approval card keeps its answer and sends no write to it", async 
   expect(dispatched.map((d) => d.patches)).toEqual([undefined]);
   expect(messages).toHaveLength(0);
 });
+
+const FORM = { fields: [
+  { key: "region", label: "Region", type: "select", options: ["North", "South"] },
+  { key: "tell", label: "Send a notice", type: "bool" },
+] };
+const form = (extra: Record<string, unknown> = {}) => answered({ kind: "form", options: [], form: FORM, answer_index: undefined, answer_json: { region: "North", tell: false }, ...extra });
+
+it("confirming a form answer marked as not confirmed takes the mark off and tells the session", async () => {
+  seed(form({ answer_unconfirmed: ["region", "tell"] }));
+  s().answerDecision(D, { json: { region: "North", tell: false }, chosen: true });
+  await flush();
+  expect(s().sessionDecisions[D].answer_unconfirmed).toBeUndefined();
+  const patch = dispatched.map((d) => (d.patches as any)?.session_decisions?.[D]).find(Boolean);
+  expect(patch).toMatchObject({ status: "answered", answer_json: { region: "North", tell: false } });
+  expect(messages).toHaveLength(1);
+  expect(parseDecisionAnswer(messages[0].content)?.detail).toBe("This confirms my earlier answer.");
+});
+
+it("no surface can answer a form with a field left out or with an option's number", async () => {
+  seed(form({ status: "pending", answer_json: undefined, answered_by: undefined, resolved_at: undefined, options: [{ label: "A" }] }));
+  s().answerDecision(D, { json: { region: "South" } });
+  s().answerDecision(D, { index: 0 });
+  await flush();
+  expect(s().sessionDecisions[D].status).toBe("pending");
+  expect(messages).toHaveLength(0);
+  s().answerDecision(D, { text: "Neither" });
+  expect(s().sessionDecisions[D]).toMatchObject({ status: "answered", answer_text: "Neither" });
+});
