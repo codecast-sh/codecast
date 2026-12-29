@@ -212,7 +212,7 @@ export const TOURS: TourDef[] = [
         id: "composer",
         target: "[data-composer-field]",
         title: "Steer it",
-        body: "Type here to answer or redirect it. The send menu holds the variants: queue, interrupt, send to another agent.",
+        body: "Type here to answer or redirect it, even while it works. Stop and send ends its turn first.",
         optional: true,
       },
     ],
