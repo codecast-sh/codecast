@@ -1,5 +1,6 @@
 // What a task screen says under its title: the issue it mirrors, in its
-// tracker's logo, and the priority line. A task of codecast's own has no issue.
+// tracker's logo, the priority line and the tracker's own fields. A task of
+// codecast's own has no issue and no such fields.
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 
@@ -17,6 +18,7 @@ mock.module('@/components/marks', () => ({ WebIcon: host('WebIcon'), useWebColor
 mock.module('@/lib/links', () => ({ openLink: async () => {} }));
 mock.module('@/components/CodeText', () => ({ useLinkLongPress: () => () => {} }));
 mock.module('./TaskPriorityLine', () => ({ TaskPriorityLine: host('PriorityLine') }));
+mock.module('./TrackerFieldRows', () => ({ TrackerFieldRows: host('FieldRows') }));
 
 let TestRenderer: typeof import('react-test-renderer');
 let TaskTitleLines: typeof import('./TaskTitleLines').TaskTitleLines;
@@ -36,18 +38,19 @@ function draw(task: unknown) {
 }
 
 describe('TaskTitleLines', () => {
-  test('a synced task shows its issue, above the priority line, opening in its tracker', () => {
+  test('a synced task shows its issue, above the priority line, opening in its tracker, then its fields', () => {
     const root = draw({ short_id: 'ct-1', external: { provider: 'linear', identifier: 'ENG-42', url: 'https://linear.app/a/issue/ENG-42' } });
     const link = root.findByProps({ testID: 'issue-link-linear' });
     expect(link.props.accessibilityLabel).toBe('Linear: ENG-42');
     expect(link.props.style.minHeight).toBeGreaterThanOrEqual(44);
-    const order = root.findAll((n) => n.props.testID === 'issue-link-linear' || n.type === ('PriorityLine' as never)).map((n) => String(n.props.testID ?? n.type));
-    expect(order).toEqual(['issue-link-linear', 'PriorityLine']);
+    const order = root.findAll((n) => n.props.testID === 'issue-link-linear' || ['PriorityLine', 'FieldRows'].includes(n.type as never)).map((n) => String(n.props.testID ?? n.type));
+    expect(order).toEqual(['issue-link-linear', 'PriorityLine', 'FieldRows']);
   });
 
   test("a codecast task of its own shows none", () => {
     const root = draw({ short_id: 'ct-2' });
     expect(root.findAll((n) => typeof n.props.testID === 'string' && n.props.testID.startsWith('issue-link'))).toEqual([]);
     expect(root.findAllByType('PriorityLine' as never).length).toBe(1);
+    expect(root.findAllByType('FieldRows' as never)).toEqual([]);
   });
 });
