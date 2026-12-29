@@ -426,6 +426,35 @@ describe("a project's or role's pause is judged when the session comes back", ()
     });
   }
 
+  for (const first of ["project", "role"]) for (const projectBeforeWake of [true, false]) {
+    test(`overlapping holds stay paused when ${first} resumes first, project paused before wake ${projectBeforeWake}`, async () => {
+      const s = await session();
+      const p = await project(s);
+      const role = await seat(s);
+      await s.t.run(async (ctx) => {
+        const anchor = await ctx.db.insert("anchors", { scope_type: "team", team_id: s.team, bot_user_id: s.user, host_user_id: s.user, conversation_id: s.id, name: "Lead", status: "active", created_at: T0 });
+        await ctx.db.patch(role, { anchor_id: anchor });
+        await ctx.db.patch(s.team, { features: { org: true, work_queue: true } });
+      });
+      const t = await s.trigger({ project_id: p, project_spawn: true, run_at: T0 });
+      const manual = await s.trigger({ project_id: p, project_spawn: true, status: "paused" });
+      await stopSeat(s);
+      if (projectBeforeWake) await moveProject(s, p, "active", "paused");
+      await roleIs(s, role, "paused");
+      await s.person();
+      if (!projectBeforeWake) await moveProject(s, p, "active", "paused");
+      const resumeProject = () => moveProject(s, p, "paused", "active");
+      const resumeRole = () => s.t.mutation(api.orgRoles.resume, { api_token: TOKEN, role_id: String(role) });
+      await (first === "project" ? resumeProject() : resumeRole());
+      expect((await s.get(t)).status).toBe("paused");
+      expect((await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).map((task) => task._id)).not.toContain(t);
+      await (first === "project" ? resumeRole() : resumeProject());
+      expect((await s.get(t)).status).toBe("scheduled");
+      expect((await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).map((task) => task._id)).toContain(t);
+      expect((await s.get(manual)).status).toBe("paused");
+    });
+  }
+
   test("a trigger whose pausing project is gone stays paused", async () => {
     const s = await session();
     const p = await project(s);
@@ -445,6 +474,20 @@ describe("a project's or role's pause is judged when the session comes back", ()
     await s.person();
     expect((await s.get(t)).status).toBe("paused");
   });
+});
+
+test("an old daemon cannot complete an undelivered firing after wake", async () => {
+  const s = await session();
+  const t = await s.trigger({ schedule_type: "once", interval_ms: undefined, run_at: T0 });
+  expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "old" })).not.toBeNull();
+  await s.t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: s.id, api_token: TOKEN, origin: "scheduler", content: `<scheduled-task title="check" task-id="${t}">look</scheduled-task>` } as any);
+  await byPerson(s);
+  await s.person();
+  expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "old" })).toBe(false);
+  later(2 * MIN);
+  expect((await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).map((task) => task._id)).toContain(t);
+  expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "new" })).not.toBeNull();
+  expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "new" })).toBe(true);
 });
 
 describe("event batches interrupted by a stop", () => {

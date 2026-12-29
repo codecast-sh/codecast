@@ -1851,7 +1851,6 @@ async function performResumeRoleCore(ctx: any, userId: Id<"users">, args: { role
   for (const t of standing ? await liveRoutinesOf(ctx, standing) : []) {
     if (String(t.paused_by_role_id ?? "") !== String(role._id)) continue;
     await applyResume(ctx, t);
-    await ctx.db.patch(t._id, { paused_by_role_id: undefined });
   }
   // A session that began waiting while the role was paused fired nothing:
   // its check runs again now that the trigger is armed.

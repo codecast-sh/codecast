@@ -55,9 +55,7 @@ export async function syncRoleAgenda(ctx: Ctx, role: any, standing: { _id: any; 
   if (!isLiveTrigger(found)) return "kept";
   if (found.prompt !== ROLE_AGENDA_PROMPT) await applyTaskUpdate(ctx as any, found, { prompt: ROLE_AGENDA_PROMPT }, { userId: standing.user_id, source: "cli" });
   if (wanted && found.status === "paused" && String(found.paused_by_role_id ?? "") === String(role._id)) {
-    await applyResume(ctx as any, found);
-    await ctx.db.patch(found._id, { paused_by_role_id: undefined });
-    return "resumed";
+    return await applyResume(ctx as any, found) ? "resumed" : "kept";
   }
   if (!wanted && found.status !== "paused") {
     if (await applyPause(ctx as any, found)) await ctx.db.patch(found._id, { paused_by_role_id: role._id });
