@@ -4,7 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { readHosts, writeHosts, type CloudHost } from "../browser/cloudHost";
+import { NEW_HOST_LOGINS, readHosts, writeHosts, type CloudHost } from "../browser/cloudHost";
+import { hostLoginTravels } from "../remote/agentAuth";
 import { HOST_AWS_COMMAND, parseHostAws, registerHostLoginsCommand, type HostLoginsDeps } from "./logins";
 
 let dir: string, prev: string | undefined, prevHome: string | undefined;
@@ -56,13 +57,26 @@ describe("cast hosts logins (#99)", () => {
     expect(readHosts()[0].logins).toEqual({ off: [] });
   });
 
-  test("turning on antigravity says what Google may do to the account, once, and so does the help", async () => {
+  test("turning on antigravity says the risk and that a copy stays, and changes nothing without --yes; the help says it too", async () => {
     const risk = "can get the account suspended";
-    expect((await cast("i-old", "--on", "antigravity")).join(" ")).toContain(risk);
-    expect((await cast("i-old")).join(" ")).not.toContain(risk);
-    expect((await cast("i-old", "--off", "aws")).join(" ")).not.toContain(risk);
-    expect((await cast("i-old", "--off", "antigravity")).join(" ")).not.toContain(risk);
-    expect((await cast("i-old", "--only", "gh,antigravity")).join(" ")).toContain(risk);
+    try {
+      for (const ask of [["--on", "antigravity"], ["--only", "gh,antigravity"]]) {
+        writeHosts([legacy]);
+        process.exitCode = 0;
+        const preview = (await cast("i-old", ...ask)).join(" ");
+        for (const said of [risk, "the copy stays there", "Nothing changed. Add --yes"]) expect(preview).toContain(said);
+        expect(readHosts()[0].logins).toBeUndefined();
+        expect(process.exitCode).toBe(1);
+        process.exitCode = 0;
+        const done = await cast("i-old", ...ask, "--yes");
+        expect(done[0]).toContain(risk);
+        expect(done.join(" ")).not.toContain("Nothing changed");
+        expect(hostLoginTravels(readHosts()[0].logins, "antigravity")).toBe(true);
+        expect(process.exitCode).toBe(0);
+        // Already on, it is not asked again.
+        expect((await cast("i-old", "--on", "antigravity,gh")).join(" ")).not.toContain(risk);
+      }
+    } finally { process.exitCode = 0; }
     const program = new Command();
     registerHostLoginsCommand(program.command("hosts"), deps);
     const logins = program.commands[0]!.commands[0]!;
@@ -71,10 +85,22 @@ describe("cast hosts logins (#99)", () => {
     expect(help).toContain(risk);
   });
 
+  test("turning antigravity off again turns nothing else on, and an --off that does says so", async () => {
+    for (const start of [NEW_HOST_LOGINS, { only: ["gh"] }]) {
+      writeHosts([{ ...legacy, logins: start }]);
+      await cast("i-old", "--on", "antigravity", "--yes");
+      expect(readHosts()[0].logins).not.toEqual(start);
+      expect((await cast("i-old", "--off", "antigravity")).join(" ")).not.toContain("Now also sent");
+      expect(readHosts()[0].logins).toEqual(start);
+    }
+    writeHosts([{ ...legacy, logins: { off: ["aws", "kube"] } }]);
+    expect((await cast("i-old", "--off", "aws")).join(" ")).toMatch(/Now also sent:.* kube \(--off replaces/);
+  });
+
   test("turning on an opt-in login says when it is held back, on a machine kept for its records too", async () => {
     const before = deps;
     const row = (teams?: string[], reserved_for?: string) => { deps = { ...before, reservations: async () => [{ device_id: "d", cloud_host: { instance_id: "i-old" }, ...(teams ? { shared_team_ids: teams } : {}), ...(reserved_for ? { reserved_for } : {}) }] }; };
-    const said = async () => { writeHosts([legacy]); return (await cast("i-old", "--on", "antigravity")).join(" "); };
+    const said = async () => { writeHosts([legacy]); return (await cast("i-old", "--on", "antigravity", "--yes")).join(" "); };
     try {
       row();
       expect(await said()).toContain("antigravity is not sent to i-old");

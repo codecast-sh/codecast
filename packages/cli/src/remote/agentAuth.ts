@@ -402,6 +402,12 @@ export function hostLoginSetting(current: HostLogins | undefined, o: { off?: str
   if (o.all) return { off: [], ...aws, ...also(kept) };
   if (o.off !== undefined) {
     const off = parseHostLoginNames(o.off);
+    // Only opt-in logins named: that takes them back and leaves the rest of the setting. As a new list it would turn on every login the old one held back.
+    if (off.length && off.every((n) => OPT_IN_LOGINS.has(n))) {
+      if (!current || !off.some((n) => kept.includes(n))) return current;
+      const { also: _also, ...rest } = current;
+      return { ...("only" in rest ? { ...rest, only: rest.only.filter((n) => !off.includes(n)) } : rest), ...also((current.also ?? []).filter((n) => !off.includes(n))) };
+    }
     return { off: off.filter((n) => !OPT_IN_LOGINS.has(n)), ...aws, ...also(kept.filter((n) => !off.includes(n))) };
   }
   if (o.only !== undefined) return { only: parseHostLoginNames(o.only), ...aws };
