@@ -57,6 +57,7 @@ export type KeptOffAccount = {
 export type LaneSession = { _id: string; pending_api_error_kind?: string | null; model?: string | null };
 
 export type BlockedLane = {
+  /** Names the lane while readings move, so what the person picked on it stays. */
   key: string;
   /** The machines, as a person names them: "MacBook", "5 line hosts". */
   label: string;
@@ -149,23 +150,25 @@ function inventoryKey(d: LaneDevice, now: number): string {
 /** The meter of the account a machine runs. */
 const fleetUsageOf = (d: LaneDevice, now: number) => d.profiles.find((p) => isFleetProfile(p, d, now))?.usage;
 
-/** What a machine would do with its sessions by itself. Machines share a lane
- *  only when this agrees: merged, one would be continued on an account that
- *  stopped the other's sessions. Once recovery was refused, the accounts count
- *  by name too, so no machine is offered one that refused it. */
-function decisionKey(d: LaneDevice, now: number, models: readonly string[]): string {
+/** The sessions one machine has in the banner: the models they run, and whether
+ *  a usage limit stopped them all. */
+type MachineLoad = { models: string[]; limitOnly: boolean };
+
+/** What a machine would do with its sessions by itself: stay or leave its
+ *  account, and for which. Machines share a lane only when this agrees: merged,
+ *  one would be continued on an account that stopped the other's sessions. */
+function decisionKey(d: LaneDevice, now: number, { models, limitOnly }: MachineLoad): string {
   const usage = fleetUsageOf(d, now);
   const refused = foundSpent(d, usage, now, models);
   const signedOut = signedOutOn(d, now);
-  const view = switchView(d, now, models);
-  const open = fallbackProfiles(view.profiles, view.active_email, now, models).map((p) => emailKey(p.email));
-  const stays = !signedOut && !refused && !isUsageExhausted(usage, now, models);
-  const next = open.length > 0 ? "open" : d.profiles.some((p) => !!p.email && usableOn(d, p, now)) ? "spent" : "dead";
-  const decision = stays ? "stay" : [signedOut ? "out" : "in", refused ? "refused" : "metered", next].join("/");
+  const stays = !signedOut && !refused && !(limitOnly && isUsageExhausted(usage, now, models));
   const spent = d.profiles.filter((p) => foundSpent(d, p.usage, now, models)).map((p) => `${emailKey(p.email) || p.name}/${p.pool_share_id ? "pool" : "own"}`);
-  if (!refused && spent.length === 0) return decision;
-  const names = [spent, signedOut ? refusedAccounts(d, now, models) : [], open].map((list) => [...new Set(list)].sort().join(","));
-  return [decision, ...names].join("|");
+  if (stays && spent.length === 0) return "stay";
+  const list = (names: Iterable<string>) => [...new Set(names)].sort().join(",");
+  const view = switchView(d, now, models);
+  const open = list(fallbackProfiles(view.profiles, view.active_email, now, models).map((p) => emailKey(p.email)));
+  const none = d.profiles.some((p) => !!p.email && usableOn(d, p, now)) ? "spent" : "dead";
+  return [stays ? "stay" : refused ? "refused" : "metered", signedOut ? "out" : "in", open || none, list(spent), signedOut ? list(refusedAccounts(d, now, models)) : ""].join("|");
 }
 
 // The profiles that are the account a machine runs: its own login and the
@@ -214,32 +217,33 @@ export function blockedLanes<S extends LaneSession>(input: {
   now: number;
 }): BlockedLane[] {
   const { now } = input;
-  type Group = { devices: Map<string, LaneDevice>; sessions: S[] };
+  type Group = { inventory: string; devices: Map<string, LaneDevice>; sessions: S[] };
   const groups = new Map<string, Group>();
-  // The models each machine's own sessions run: a week scoped to one model
+  // Each machine is judged on its own sessions: a week scoped to one model
   // refuses only the machines that run it.
-  const machineModels = new Map<string, string[]>();
+  const loads = new Map<string, MachineLoad>();
   const placed = input.sessions.map((sess) => {
     const d = input.executorFor(sess);
     const inventory = d ? inventoryKey(d, now) : "offline";
     const at = `${d?.device_id}|${inventory}`;
-    const models = machineModels.get(at) ?? [];
-    if (sess.model && !models.includes(sess.model)) models.push(sess.model);
-    machineModels.set(at, models);
-    return { sess, d, inventory, models };
+    const load = loads.get(at) ?? { models: [], limitOnly: true };
+    if (sess.model && !load.models.includes(sess.model)) load.models.push(sess.model);
+    if (sess.pending_api_error_kind && sess.pending_api_error_kind !== "limit") load.limitOnly = false;
+    loads.set(at, load);
+    return { sess, d, inventory, load };
   });
   const modelsOn = new Map<LaneDevice, string[]>();
-  for (const { sess, d, inventory, models } of placed) {
-    const key = d ? `${inventory}|${decisionKey(d, now, models)}` : inventory;
-    if (d) modelsOn.set(d, models);
-    const g: Group = groups.get(key) ?? { devices: new Map(), sessions: [] };
+  for (const { sess, d, inventory, load } of placed) {
+    const key = d ? `${inventory}|${decisionKey(d, now, load)}` : inventory;
+    if (d) modelsOn.set(d, load.models);
+    const g: Group = groups.get(key) ?? { inventory, devices: new Map(), sessions: [] };
     if (d) g.devices.set(d.device_id, d);
     g.sessions.push(sess);
     groups.set(key, g);
   }
 
   const lanes: BlockedLane[] = [];
-  for (const [key, g] of groups) {
+  for (const g of groups.values()) {
     const devices = [...g.devices.values()];
     const models = [...new Set(g.sessions.map((s) => s.model).filter((m): m is string => !!m))];
     const refusedOn = (d: LaneDevice, usage: CcUsage | undefined) => foundSpent(d, usage, now, modelsOn.get(d));
@@ -355,7 +359,7 @@ export function blockedLanes<S extends LaneSession>(input: {
 
     const heldAccounts = [...new Set(devices.flatMap((d) => d.profiles.filter((p) => usableOn(d, p, now)).map((p) => emailKey(p.email) || p.name)))];
     lanes.push({
-      key,
+      key: [g.inventory, ...devices.map((d) => d.device_id).sort().slice(0, 1)].join("|"),
       label: laneLabel(devices),
       devices,
       sessionIds: g.sessions.map((s) => s._id),

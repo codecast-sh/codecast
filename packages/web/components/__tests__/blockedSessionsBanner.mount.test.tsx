@@ -157,11 +157,27 @@ test("a recommended switch asks only for an account its machine can still use, a
     expect(sent.map((a) => a.email)).toEqual(["spare@example.com"]);
   }, false);
 
+  // Nothing stopped on the Mac that asks: its switch would not bring the host's session back.
+  const host = { ...machine("Host", "other"), is_remote: true };
+  await withBanner([asking(0), host], [parked("h1", "Host")], (el) => { expect(el.querySelector("[data-blocked-banner]")).toBeNull(); }, false);
+
   // Without a refusal, staying is still the person's to choose.
   await withBanner([asking(0, false)], [parked("m1", "Mac")], async (host) => {
     await act(async () => button(host, "stay on")!.click());
     expect(button(host, "use spare@example.com")).toBeDefined();
   }, false);
+}, 60_000);
+
+test("a full context is compacted only where its machine's account can take the /compact", async () => {
+  const now = Date.now();
+  const full = ["c1", "c2"].map((id) => parked(id, "Mac", { pending_api_error_kind: "context" }));
+  const mac = machine("Mac", "spare");
+  const buttons = (host: HTMLElement) => [...host.querySelectorAll("button")].map((b) => b.textContent);
+  await withBanner([mac], full, (host) => { expect(buttons(host)).toContain("Compact 2"); });
+  await withBanner([{ ...mac, auto_switch_state: { exhausted_at: now - 1000 }, profiles: mac.profiles.map((p) => ({ ...p, usage: { ...p.usage, fetched_at: now - 60_000 } })) }], full, (host) => {
+    expect(buttons(host).filter((label) => label?.startsWith("Compact"))).toEqual([]);
+    expect(buttons(host).some((label) => label?.startsWith("Clear"))).toBe(true);
+  });
 }, 60_000);
 
 test("a session signed out on another Mac continues on an account that Mac holds, not by signing in on this one", async () => {

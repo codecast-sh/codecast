@@ -369,8 +369,11 @@ test("a week scoped to one model holds only the machines whose sessions run it",
 });
 
 // What each machine's lane decides, and the restart it would send.
-const decisions = (machines: LaneDevice[]) => {
-  const lanes = limitLanes(machines);
+const decisions = (machines: LaneDevice[], kindOf: (id: string) => string = () => "limit") => {
+  const lanes = blockedLanes({
+    sessions: machines.map((d) => ({ _id: d.device_id, owner_device_id: d.device_id, pending_api_error_kind: kindOf(d.device_id) })),
+    executorFor: laneExecutor(machines), loginMachineFor: loginMachine(machines, NOW), pool: [], now: NOW,
+  });
   return Object.fromEntries(machines.map((d) => {
     const lane = lanes.find((l) => l.sessionIds.includes(d.device_id))!;
     const [batch] = restartBatches([{ _id: d.device_id }], new Map([[d.device_id, lane]]), (l) => laneTarget(l, ""));
@@ -403,7 +406,8 @@ test("machines decide together only as each would alone", () => {
     [read("me", 40, 10), { ...read("spare", 30, 1), ...dead }],
     [{ ...read("me", 40, 10), ...dead }, read("spare", 30, 1)],
     [read("me", 100, 1), read("spare", 100, 1)],
-    [read("me", 100, 1), read("spare", 30, 1)],
+    [read("me", 100, 1), read("spare", 30, 1), read("third", 100, 1)],
+    [read("me", 100, 1), read("spare", 100, 1), read("third", 30, 1)],
     [{ ...read("me", 40, 10), ...dead }, read("spare", 100, 1)],
     [{ ...read("me", 40, 10), ...dead }, { ...read("spare", 30, 1), ...dead }],
   ];
@@ -413,6 +417,16 @@ test("machines decide together only as each would alone", () => {
   const named = (d: LaneDevice, id: string) => ({ ...d, device_id: id, label: id });
   for (const [i, one] of variants.entries()) for (const [j, two] of variants.entries()) {
     const [a, b] = [named(one, "a"), named(two, "b")];
-    expect([i, j, decisions([a, b])]).toEqual([i, j, { ...decisions([a]), ...decisions([b]) }]);
+    for (const kinds of [{ a: "limit", b: "limit" }, { a: "limit", b: "connection" }, { a: "connection", b: "connection" }] as Record<string, string>[]) {
+      const on = (machines: LaneDevice[]) => decisions(machines, (id) => kinds[id]);
+      expect([i, j, kinds, on([a, b])]).toEqual([i, j, kinds, { ...on([a]), ...on([b]) }]);
+    }
   }
+});
+
+test("an account picked on a lane stays picked when another account's meter moves", () => {
+  const lane = (third: number) => limitLanes([{ ...tried("host", 0, [read("current", 100, 1), read("spare", 30, 1), read("third", third, 1)]), auto_switch_state: undefined }])[0];
+  const picks = { [lane(20).key]: "email:spare@x.com" };
+  expect([laneTarget(lane(20), undefined)?.email, laneTarget(lane(100), picks[lane(100).key])?.email]).toEqual(["third@x.com", "spare@x.com"]);
+  expect(lane(100).key).toBe(lane(20).key);
 });

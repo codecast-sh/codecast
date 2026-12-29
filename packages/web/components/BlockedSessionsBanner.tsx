@@ -19,7 +19,7 @@ import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
 import { machineWaitReason, machineWaitStatusLabel, freshMachineWaits } from "../lib/machineWait";
 import { accountProfilesOf } from "../lib/accountProfiles";
-import { bannerProposal, laneExecutor } from "../lib/needsPerson";
+import { bannerProposal, compactable, laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
 import { compactAge } from "../lib/threadState";
 import { getProjectName, useInboxStore, type InboxSession } from "../store/inboxStore";
@@ -165,7 +165,7 @@ export function BlockedSessionsBanner({
   // for these rows the restart is a /compact, so the banner never asks for a
   // second decision.
   const isContextFull = (sess: InboxSession) => sess.pending_api_error_kind === "context";
-  const contextBlocked = blocked.filter((sess) => isContextFull(sess) && !runsInParentProcess(sess));
+  const contextBlocked = compactable(blocked.filter((sess) => isContextFull(sess) && !runsInParentProcess(sess)), accountData?.devices ?? [], now);
   // Workers are drawn in their machine rows but start unticked, and join the
   // acted set only when a person ticks one — never because they are all that
   // is blocked. Continuing an in-process worker cannot reach it; it resumes a
@@ -650,7 +650,7 @@ export function BlockedSessionsBanner({
             );
           })}
 
-          {hasBlocked && hasWaits && (lanes.length > 0 || chosenCompact.length > 0) && (
+          {hasBlocked && hasWaits && clearableBesideWaits.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 bg-sol-bg-alt/25 px-2.5 py-1.5">
               {accountActionBar}
               <button
