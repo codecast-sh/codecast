@@ -10,6 +10,7 @@ import { runnerDeviceOf } from "./runnerDevice";
 import { syncPrimaryOwnerCache } from "../sessionOwners";
 import { withdrawMember } from "./changesDirty";
 import { purgeChatMembership } from "./chatMembershipPurge";
+import { endCallSeats } from "./callSeatEnd";
 import { removeFromTeamHosts } from "../teamHosts";
 import { scheduleSeatSync } from "./teamSeats";
 import { rerouteEscalatedWait } from "./inboxOwners";
@@ -160,6 +161,7 @@ export async function endMembership(
     });
   }
   await purgeChatMembership(ctx as any, userId, teamId);
+  await endCallSeats(ctx, userId, (seat) => String(seat.team_id) === String(teamId));
   await endSlackAccess(ctx, userId, teamId, opts);
   // Their logins on the team's machines go too (locked, home kept).
   await removeFromTeamHosts(ctx as any, userId, teamId);
