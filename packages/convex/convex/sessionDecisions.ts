@@ -1012,11 +1012,9 @@ async function noticeAnsweredForPeople(ctx: Ctx, row: DecisionRow, verdict: Verd
 // A web client resolved the row through the dispatch collection patch (the
 // store's answerDecision). The client already sent the answer message into
 // the session, so nothing is delivered here; the row gets its answered_by
-// stamp and the shared side effects. `row` is the PRE-patch row. The one
-// exceptions are a decision bound to a run (the-line.md L4) and an answer with
-// a recorded route (lib/answerRoute.ts), which the server may refuse: the
-// client never delivers those, so the server delivers when the run did not
-// consume it.
+// stamp and the shared side effects. `row` is the PRE-patch row. Two
+// exceptions, a decision bound to a run (the-line.md L4) and an answer with a recorded route (lib/answerRoute.ts), which
+// the server may refuse: the client never delivers those, so the server delivers when the run did not consume it.
 export async function settleClientResolution(
   ctx: Ctx,
   row: DecisionRow,
