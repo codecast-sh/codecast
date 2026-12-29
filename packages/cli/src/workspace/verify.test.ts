@@ -122,6 +122,26 @@ describe("codecast's change-flow Check", () => {
     expect(r.posted.map((l) => l.split("direct_checks ")[1])).toEqual(["First in line, waiting for the running check to finish", "Checking web"]);
   }, 20_000);
 
+  test.each([
+    ["first, short of memory", "queued: the machine has less memory free than the web bun check needs beside the runs in flight; starting when it does", "First in line, waiting for room on this machine"],
+    ["behind others, short of memory", "queued: 2 asks ahead, the machine has less memory free than the web bun check needs beside the runs in flight; starting when it does", null],
+    ["first, on a full machine", "queued for memory: the web typecheck needs 4.0 GB; starting when memory frees", "First in line, waiting for room on this machine"],
+    ["first, with every slot taken", "queued for the 3 typecheck slots: the live watchers hold passes someone is waiting on (api)", "First in line, waiting for room on this machine"],
+  ])("the place in line of a check that is %s", (_name, queued, first) => {
+    const env = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks", FAKE_CAST_LINES: `  ${queued}\n  running bun check for web in /tree` };
+    expect(verify([0], { env }).posted.map((l) => l.split("direct_checks ")[1])).toEqual(first ? [first, "Checking web"] : []);
+  }, 20_000);
+
+  test.each([
+    ["a bun check another ask started", ["sharing the web bun check another ask started on this tree", "waiting for the web bun check to finish…"], ["Checking web"]],
+    ["a watcher another ask started", ["waiting for the web typecheck pass to finish… (a first pass on a big program takes minutes)"], ["Checking web"]],
+    ["one of its own after a run on an earlier tree", ["waiting for the web bun check already running on an earlier tree to finish", "running bun check for web in /tree"], ["Waiting for a check of an earlier version to finish", "Checking web"]],
+  ])("a check that leaves the line for %s is told of so", (_name, after, posted) => {
+    const lines = ["queued: waiting for 1 bun check run to finish (1 at a time on this machine)", ...after].map((l) => `  ${l}`);
+    const env = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks", FAKE_CAST_LINES: lines.join("\n") };
+    expect(verify([0], { env }).posted.map((l) => l.split("direct_checks ")[1])).toEqual(["First in line, waiting for the running check to finish", ...posted]);
+  }, 30_000);
+
   test("a check that leaves the line here for another machine is told of there", () => {
     const station = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks" };
     const lines = ["  queued: waiting for 1 cold build to finish (1 first pass at a time on this machine)", "  [1/1] web got no answer here: its queue stayed full (3m)", "  checking web mobile on host-a (9.1 GB free), since this machine gave it no verdict"];
