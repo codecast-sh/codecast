@@ -52,9 +52,9 @@ export type LandingCiArgs = {
   maxReds?: 1 | 2;
   /** Ask for a new run even where the tip has a finished one that did not pass. */
   again?: boolean;
-  /** Asked at every look that finds the tip's run still waiting for a machine: true once it is withdrawn from the pool,
-   *  which ends the wait with no verdict (checkCi.ts). */
-  withdrawn?: () => Promise<boolean>;
+  /** Asked at every look that finds the tip's run still waiting for a machine, or taken back: whether to stop waiting for
+   *  it, with no verdict (checkCi.ts). "keep_branch" when another run's job is tested from the branch, which then stays. */
+  leave?: () => Promise<boolean | "keep_branch">;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   budgetMs?: number;
@@ -183,6 +183,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   };
   const pushFailed = push(a.tip, branch);
   if (pushFailed) return refuse(pushFailed);
+  let keepBranch = false;
   const minutes = Math.round((a.budgetMs ?? LANDING_CI_MS) / 60_000);
   const until = now() + (a.budgetMs ?? LANDING_CI_MS);
   /** One landing run of `sha` on `to`, waited for until the budget ends or `dropped` says nobody needs it: its state
@@ -197,7 +198,11 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
       await sleep(POLL_MS);
       if (dropped()) return null;
       state = landingRequest(await a.post("/cli/ci/show", { repository, sha })) ?? state;
-      if (sha === a.tip && state.status === "requested" && (await a.withdrawn?.())) return null;
+      if (sha === a.tip && a.leave && (state.status === "requested" || state.conclusion?.startsWith("superseded"))) {
+        const left = await a.leave();
+        keepBranch = left === "keep_branch";
+        if (left) return null;
+      }
     }
     return state;
   };
@@ -277,7 +282,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
       a.log(`CI (${runner}) ended ${short(a.tip)}'s run ${state.conclusion ?? "without a conclusion"}, which says nothing about the change; asking again`);
     }
   } finally {
-    git(...GIT_PUSH, "--no-verify", "origin", "--delete", branch);
+    if (!keepBranch) git(...GIT_PUSH, "--no-verify", "origin", "--delete", branch);
     // Probes still waiting (the rerun passed, or gave no verdict) are nobody's now: with its branch gone, one no host
     // has started yet ends at once on the host that takes it. Each stops at its next poll.
     probesOver = true;

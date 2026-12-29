@@ -96,7 +96,9 @@ describe("CI beside the review", () => {
   test("taken back once the review asks for changes, unless a machine claimed it between two looks: then its verdict is told", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "check-ci-"));
     try {
-      // A pool of one row: `free` never gets a machine; `claimed` gets one after the look that found it waiting.
+      // A pool of one row: `free` never gets a machine; `claimed` gets one after the look that found it waiting; `lost`
+      // takes the run back but its first answer never arrives; `first` and `second` share the row with another run,
+      // tested from the first one's branch.
       const script = path.join(dir, "judge.ts");
       fs.writeFileSync(script, `
         import * as fs from "node:fs";
@@ -109,13 +111,16 @@ describe("CI beside the review", () => {
           repository: "o/r", sha: "a".repeat(40), onto: "b".repeat(40), runId: "run_1", at: ".", log: () => {}, sleep: () => new Promise((d) => setTimeout(d, 300)),
           post: async (route, body: any) => {
             if (route.endsWith("/gate")) return { on: true, name: "ci" };
-            if (route.endsWith("/request")) { asked = true; return { ...row }; }
+            if (route.endsWith("/request")) { asked = true; note("ask"); return { ...row }; }
             if (route.endsWith("/withdraw")) {
               if (pool === "claimed") { row.status = "in_progress"; setTimeout(() => Object.assign(row, { status: "completed", conclusion: "success" }), 1500); }
-              const withdrawn = row.status === "requested";
+              if (pool === "first" || pool === "second") { note("left"); return { withdrawn: false, left: true, keep_branch: pool === "first" }; }
+              const again = pool === "lost" && row.status === "completed";
+              const withdrawn = again || row.status === "requested";
               note("withdraw " + body.landing + " " + withdrawn);
-              if (withdrawn) Object.assign(row, { status: "completed", conclusion: "superseded" });
-              return { withdrawn };
+              if (withdrawn) Object.assign(row, { status: "completed", conclusion: "superseded: its run no longer needs it" });
+              if (pool === "lost" && !again) throw new Error("the connection closed");
+              return { withdrawn, left: withdrawn, keep_branch: false };
             }
             return { requests: asked ? [{ lane: "linux", run_kind: "landing", ...row }] : [], runs: [] };
           },
@@ -130,13 +135,19 @@ describe("CI beside the review", () => {
         const [pushed, ...then] = fs.readFileSync(log, "utf-8").trim().split("\n");
         return { outcome, said: context.last_error ?? "", output: context["ci.output"], branch: pushed.replace("push ", ""), then };
       };
-      const [free, claimed] = await Promise.all([run("free", Promise.resolve()), run("claimed", Promise.resolve())]);
-      expect(free.outcome).toBe("failure");
-      expect(free.said).toContain("The pooled CI did not run: it was still queued when the review asked for changes");
-      expect(free.then).toEqual([`withdraw ${free.branch} true`, `delete ${free.branch}`]);
+      const [free, claimed, lost, first, second] = await Promise.all(["free", "claimed", "lost", "first", "second"].map((pool) => run(pool, Promise.resolve())));
+      for (const r of [free, lost, first, second]) {
+        expect(r.outcome).toBe("failure");
+        expect(r.said).toContain("The pooled CI did not run: it was still queued when the review asked for changes");
+      }
+      // Asked for once: a run taken back is never queued again, its answer lost or not.
+      expect(lost.then).toEqual(["ask", `withdraw ${lost.branch} true`, `withdraw ${lost.branch} true`, `delete ${lost.branch}`]);
+      expect(first.then).toEqual(["ask", "left"]);
+      expect(second.then).toEqual(["ask", "left", `delete ${second.branch}`]);
+      expect(free.then).toEqual(["ask", `withdraw ${free.branch} true`, `delete ${free.branch}`]);
       expect(claimed.outcome).toBe("success");
       expect(claimed.output).toBe("green");
-      expect(claimed.then).toEqual([`withdraw ${claimed.branch} false`, `delete ${claimed.branch}`]);
+      expect(claimed.then).toEqual(["ask", `withdraw ${claimed.branch} false`, `delete ${claimed.branch}`]);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
 });

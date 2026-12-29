@@ -316,20 +316,31 @@ export const request = mutation({
   },
 });
 
+/** How a landing run its own asker took back ends (withdraw). */
+const WITHDRAWN = "superseded: its run no longer needs it";
+
 /**
- * Take back a landing run nobody needs any more (checkCi.ts: the review asked for changes), unless a host has claimed
- * it: the claim and this are both transactions on the row, so exactly one of them has it. Only the run that asked
- * last, by the branch the row was queued for, so one never takes back what another waits on.
+ * Take back a landing run its asker no longer needs (checkCi.ts: the review asked for changes), unless a host has
+ * claimed it: the claim and this are both transactions on the row, so exactly one of them has it. `withdrawn` is also
+ * the answer to a repeat whose first answer was lost. A queued row that another run asked for too, before or after this
+ * one, stays queued for that run, and `left` says this one may stop waiting; `keep_branch` that the row is tested from
+ * this one's branch, which must then stay.
  */
 export const withdraw = mutation({
   args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), landing: v.string(), run_id: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ withdrawn: boolean; left: boolean; keep_branch: boolean }> => {
     const { team, repository } = await teamOf(ctx, args);
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane ?? "linux", "pull_request");
-    if (!row || row.status !== "queued" || row.landing !== args.landing || row.asked_run_id !== args.run_id) return { withdrawn: false };
-    await ctx.db.patch(row._id, { status: "done", conclusion: "superseded: its run no longer needs it", updated_at: Date.now() });
+    const say = (withdrawn: boolean, left = withdrawn, keep_branch = false) => ({ withdrawn, left, keep_branch });
+    if (!row) return say(false);
+    const branchIsMine = row.landing === args.landing;
+    const mine = branchIsMine && row.asked_run_id === args.run_id;
+    if (row.status === "done") return say(mine && row.conclusion === WITHDRAWN);
+    if (row.status !== "queued") return say(false);
+    if (!mine) return say(false, true, branchIsMine);
+    await ctx.db.patch(row._id, { status: "done", conclusion: WITHDRAWN, updated_at: Date.now() });
     await postLeaseStatus(ctx, row._id);
-    return { withdrawn: true };
+    return say(true);
   },
 });
 

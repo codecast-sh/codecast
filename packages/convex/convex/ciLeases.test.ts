@@ -423,17 +423,22 @@ describe("the order of what waits, and the landing gate", () => {
     const withdraw = (sha: string, run_id: string) => as(host).mutation(api.ciLeases.withdraw, { repository: REPO, sha, landing: `land-check/${run_id}`, run_id });
     const claim = (sha: string) => as(host).mutation(api.ciLeases.claim, { repository: REPO, sha, lane: "linux", event: "pull_request", host: "h1", run_id: "r1" });
     await ask(SHA, mine);
-    expect(await withdraw(SHA, other)).toEqual({ withdrawn: false });
-    expect(await withdraw(SHA, mine)).toEqual({ withdrawn: true });
+    expect(await withdraw(SHA, mine)).toMatchObject({ withdrawn: true, left: true });
+    // Asked again because the answer was lost, it says the same; to another run it says nothing.
+    expect(await withdraw(SHA, mine)).toMatchObject({ withdrawn: true, left: true });
+    expect(await withdraw(SHA, other)).toMatchObject({ withdrawn: false, left: false });
     expect(await claim(SHA)).toMatchObject({ claimed: false, reason: "done" });
     // The same commit in a later round is queued afresh, and once a host has it, it stays that host's.
     expect(await ask(SHA, mine, true)).toMatchObject({ requested: true, status: "requested" });
     expect(await claim(SHA)).toMatchObject({ claimed: true });
-    expect(await withdraw(SHA, mine)).toEqual({ withdrawn: false });
-    // Another run asked for the same queued commit after it: that one waits on it now.
+    expect(await withdraw(SHA, mine)).toEqual({ withdrawn: false, left: false, keep_branch: false });
+    // Two runs asked for one queued commit: either may leave, the job stays for the other on the first one's branch.
     await ask(SHA2, mine);
     await ask(SHA2, other);
-    expect(await withdraw(SHA2, mine)).toEqual({ withdrawn: false });
+    expect(await withdraw(SHA2, mine)).toEqual({ withdrawn: false, left: true, keep_branch: true });
+    expect(await withdraw(SHA2, other)).toEqual({ withdrawn: false, left: true, keep_branch: false });
+    expect(await claim(SHA2)).toMatchObject({ claimed: true, lease: { landing: `land-check/${mine}` } });
+    expect(await withdraw(SHA2, other)).toEqual({ withdrawn: false, left: false, keep_branch: false });
   });
 
   // 2026-12-29: 200 waiting landings hid Union's main commit from every host for ten minutes.
