@@ -41,6 +41,7 @@ const restoreGlobals = replaceGlobals({
 
 const CONV = "k57abcdefghijklmnopqrstuvwxyz044";
 const ME = "k57abcdefghijklmnopqrstuvwxyz045";
+const RUN = "k57abcdefghijklmnopqrstuvwxyz046";
 const TITLE = "fix(web): a retry never hides a hold";
 const event = (id: string, kind: string, created_at: number, over = {}) => ({ _id: id, kind, source: "git", conversation_id: CONV, repository: "o/r", actor_login: "ashot", title: TITLE, branch: "ct-1-land", sha: `${id}aaaaaaa`, created_at, ...over });
 const events = [
@@ -75,7 +76,7 @@ afterAll(async () => {
   restoreGlobals();
 });
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 200)); });
-const show = async (messages: unknown[], density = "full", commits: any[] = []) => {
+const show = async (messages: unknown[], density = "full", commits: any[] = [], over: Record<string, unknown> = {}) => {
   await act(async () => { root.render(null); });
   useInboxStore.setState((s: any) => ({
     currentUser: { _id: ME },
@@ -84,7 +85,7 @@ const show = async (messages: unknown[], density = "full", commits: any[] = []) 
     sessions: { ...s.sessions, [CONV]: { _id: CONV, user_id: ME, is_own: true, status: "active", message_count: messages.length, agent_type: "claude" } },
     messages: { ...s.messages, [CONV]: messages },
   }) as any);
-  const conversation = { _id: CONV, user_id: ME, status: "active", agent_type: "claude", message_count: messages.length, messages } as any;
+  const conversation = { _id: CONV, user_id: ME, status: "active", agent_type: "claude", message_count: messages.length, messages, ...over } as any;
   await act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ShortcutProvider><ConversationView conversation={conversation} backHref="/" hideHeader showMessageInput={false} initialDensity={density as any} liveTail hasMoreBelow={false} /></ShortcutProvider></MemoryRouter></ConvexProviderWithAuth>); });
   await settle();
 };
@@ -156,4 +157,28 @@ test("a linked commit leads the row when it came first, and alone it stays a car
   expect(groups()).toHaveLength(1);
   expect(groups()[0].textContent).toContain("×3");
   expect(host.textContent).toContain("f00dfac");
+});
+
+test("a workflow step splits the row until the run that shows it is at hand", async () => {
+  const step = said("step", 220, { subtype: "workflow_event", content: JSON.stringify({ __wf: "node_done", node_id: "build", node_label: "Build step" }) });
+  useInboxStore.setState({ workflowRuns: {} } as any);
+  await show([said("m1", 100), step, said("m2", 300)], "full", [], { workflow_run_id: RUN });
+  expect(host.textContent).toContain("Build step");
+  expect(groups()).toHaveLength(2);
+  await act(async () => { useInboxStore.setState({ workflowRuns: { [RUN]: { _id: RUN, status: "completed", node_statuses: [] } } } as any); });
+  await settle();
+  expect(host.textContent).not.toContain("Build step");
+  expect(groups()).toHaveLength(1);
+});
+
+test("a system line with no words draws nothing, and a compaction still splits the row", async () => {
+  const line = (over: object) => said("sys", 220, { role: "system", subtype: "informational", content: "", ...over });
+  for (const content of ["", "<status></status>"]) {
+    await show([said("m1", 100), line({ content }), said("m2", 300)]);
+    expect(groups()).toHaveLength(1);
+  }
+  await show([said("m1", 100), line({ content: "Status changed" }), said("m2", 300)]);
+  expect(groups()).toHaveLength(2);
+  await show([said("m1", 100), line({ subtype: "compact_boundary" }), said("m2", 300)]);
+  expect(groups()).toHaveLength(2);
 });

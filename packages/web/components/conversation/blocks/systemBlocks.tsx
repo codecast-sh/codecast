@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, memo, type ReactNode } from "react";
-import { getCommandType, cleanContent, extractSkillInfo, isHiddenSystemNotice, isWarningSystemNotice } from "../../../lib/conversationProcessor";
+import { getCommandType, cleanContent, extractSkillInfo, isWarningSystemNotice } from "../../../lib/conversationProcessor";
+import { drawnTeammateParts, drawnWorkflowEvent, systemNoticeText, systemRowDraws } from "../../../lib/rowDraws";
 import { compactionProgressMessage } from "../../../lib/compactionProgress";
 import { CompactionProgressCard } from "../CompactionProgressCard";
 import { getBuiltinCommands } from "../../../lib/builtinCommands";
@@ -22,7 +23,7 @@ import { FormattedSummary } from "../../FormattedSummary";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { ASSISTANT_MD_REMARK, MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS } from "../../messageMarkdown";
 import { useJumpToSendingMessage } from "../../../hooks/useJumpToSendingMessage";
-import { isTeammateFramingOnly, parseSpawnedTaskPrompt, chatWakeAction, type ChatWakeEntry, type ChatWakePrompt, type HuddleSummaryTag } from "../../sessionMessage";
+import { parseSpawnedTaskPrompt, chatWakeAction, type ChatWakeEntry, type ChatWakePrompt, type HuddleSummaryTag } from "../../sessionMessage";
 import { CLOUD_AGENT_ACTION_SUBTYPE, stripCompactionProvenance, parseHuddleDigestContent, parseScheduledTask, sessionEscalationCaption, type ScheduledTaskFrame, type SessionEscalationMessage, type WaitingSession } from "@codecast/shared/contracts";
 import { RoleFace } from "../../org/RoleFace";
 import { CallTranscriptDisclosure } from "../../calls/TranscriptTurns";
@@ -37,7 +38,7 @@ import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from "@codecast/sh
 import { ANSWER_TOO_LATE_SUBTYPE, parseLateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
 import { UserIcon } from "./shared";
 import { agentBorderMap, agentColorMap, agentTextMap } from "../../../lib/conversationBlockStyles";
-import { cleanCommandExpansion, cleanStickyContent, parseCommandInvocation, parseTaskNotification, parseTeammateMessages } from "../classify";
+import { cleanCommandExpansion, cleanStickyContent, parseCommandInvocation, parseTaskNotification } from "../classify";
 import { formatFullTimestamp, formatRelativeTime, stripAnsiCodes, useRelativeTime } from "../../../lib/conversationFormat";
 import { CMD_MD_COMPONENTS, MD_COMPONENTS_NO_IMG, MD_COMPONENTS_NO_PRE, hasRichMarkdown } from "../../../lib/conversationMarkdown";
 import { ReactMarkdown } from "../markdown";
@@ -967,18 +968,13 @@ export function ChatWakeBlock({ wake, timestamp }: { wake: ChatWakePrompt; times
 }
 
 export function TeammateEventsBlock({ content, timestamp, spawnedByConversationId, agentNameToChildMap }: { content: string; timestamp: number; spawnedByConversationId?: string; agentNameToChildMap?: Record<string, string> }) {
-  const parts = parseTeammateMessages(content);
+  const parts = drawnTeammateParts(content);
   return (
     <div className="my-1 space-y-1">
       {parts.map((part, i) => {
         if (part.type === 'teammate') {
           return <TeammateMessageCard key={i} teammateId={part.teammateId} color={part.color} summary={part.summary} content={part.content} timestamp={timestamp} spawnedByConversationId={spawnedByConversationId} agentNameToChildMap={agentNameToChildMap} />;
         }
-        // Drop the harness's framing boilerplate ("Another Claude session sent a
-        // message:" / the "permission laundering" disclaimer) — it's machine instruction
-        // to the receiving agent, not content. Keep any genuinely incidental prose.
-        const text = part.content.trim();
-        if (!text || isTeammateFramingOnly(text)) return null;
         return <span key={i} className="text-xs text-sol-text-dim whitespace-pre-wrap">{part.content}</span>;
       })}
     </div>
@@ -1078,7 +1074,7 @@ export function TeammateMessageCard({ teammateId, color, summary, content, times
 
 function SystemBlockImpl({ content, subtype, timestamp, messageUuid, messageId, conversationId, onOpenComments, onStartShareSelection }: { content: string; subtype?: string; timestamp?: number; messageUuid?: string; messageId?: string; conversationId?: Id<"conversations">; onOpenComments?: (messageId: string) => void; onStartShareSelection?: (messageId: string) => void }) {
   "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
-  if (isHiddenSystemNotice(content, subtype)) return null;
+  if (!systemRowDraws(content, subtype)) return null;
 
   if (subtype === "compact_boundary") {
     return (
@@ -1225,8 +1221,7 @@ function SystemBlockImpl({ content, subtype, timestamp, messageUuid, messageId, 
   const compaction = compactionProgressMessage(content);
   if (compaction) return <CompactionProgressCard progress={compaction} className="mb-3" />;
 
-  const cleanText = stripAnsiCodes(content.replace(/<[^>]+>/g, ""));
-  if (!cleanText) return null;
+  const cleanText = systemNoticeText(content);
 
   // Usage-limit notices share the amber warning tone of ApiErrorCard's limit
   // banner; every other status line keeps the neutral system gray.
@@ -1281,15 +1276,14 @@ export function WorkflowEventBlock({ content, workflowRun, onGateChoice }: {
   workflowRun?: { _id: string; status: string; gate_response?: string | null } | null;
   onGateChoice?: (key: string) => void;
 }) {
-  let event: Record<string, any> = {};
-  try { event = JSON.parse(content); } catch { return null; }
+  const event = drawnWorkflowEvent(content, !!workflowRun);
+  if (!event) return null;
 
   const wf = event.__wf as string;
 
   // A run's own session (is_workflow_primary) is its log: when the run row is
   // at hand, the started event draws the run once, its stations live with
   // their sessions, and the per-node events it already shows stay out.
-  if (workflowRun && (wf === "node_start" || wf === "node_done" || wf === "node_failed")) return null;
   if (wf === "started" && workflowRun) {
     return <DynamicRunCard runId={workflowRun._id} name={event.workflow_name} goal={event.goal} />;
   }

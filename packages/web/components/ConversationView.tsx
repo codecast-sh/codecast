@@ -1399,7 +1399,7 @@ const ConversationViewInner = (
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
   const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
   const { getPreviousNonToolResultMessage, nextMessage, retryFold, isRecoveryContinue, drawsNothing, gitRuns } = useRowVisibility({
-    timeline, agentType: conversation?.agent_type, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking,
+    timeline, agentType: conversation?.agent_type, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded: !!workflowRun,
   });
   // The fork chips' origin line: named by its next prompt after the fork point
   // and sized by its messages since, or, in a clean thread, by what that
@@ -4100,10 +4100,7 @@ const ConversationViewInner = (
           return <BashCommandBlock key={msg._id} messageId={msg._id} stdout={kind.stdout} stderr={kind.stderr} timestamp={msg.timestamp} userName={bashSender.name} avatarUrl={bashSender.image} />;
         }
         case 'interrupt':
-          // A hosted conversation's stop is told by its own notice
-          // (HostedStatusLine); a plain "user interrupted" says nothing to
-          // someone who only stopped typing.
-          if (isHostedAgentType(conversation?.agent_type)) return kind.tone === 'amber' ? <InterruptStatusLine key={msg._id} label="You stopped this" /> : null;
+          if (isHostedAgentType(conversation?.agent_type)) return <InterruptStatusLine key={msg._id} label="You stopped this" />;
           return <InterruptStatusLine key={msg._id} label={kind.tone === 'amber' ? "turn aborted" : undefined} tone={kind.tone} />;
         case 'machine_move':
           if (commandExpansionMap.consumed.has(msg._id)) return null;
@@ -4163,7 +4160,6 @@ const ConversationViewInner = (
         case 'decision_answer':
         case 'screen_recording':
         case 'normal': {
-          if (!msg.content?.trim() && !msg.images?.some(img => !img.tool_use_id)) return null;
           // A direct send names its sender on the wire, so the bubble is theirs
           // even when the roster can't resolve the row (no from_user_id yet, or
           // a sender outside the viewer's team).
