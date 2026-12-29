@@ -72,6 +72,9 @@ const applied = new Map<number, number>();
 // Linux forks inherit nice. Keep the children already present at the time
 // of a downgrade separate, even if we restart before the next capture.
 const existingChildren = new Map<number, Map<number, number | undefined>>();
+// Restoring a Linux parent ends inheritance, but the last snapshot may
+// predate a fork. Keep its identity until a new capture can see the child.
+const released = new Map<number, { start: number; at: number }>();
 const denied = new Map<number, number>();
 let lastSeen: ResourceProcess[] = [];
 const isApplied = (p: Pick<ResourceProcess, "pid" | "startedAt">) => applied.has(p.pid) && sameStartedAt(applied.get(p.pid), p.startedAt);
@@ -94,7 +97,8 @@ async function recover(file: string): Promise<void> {
   if (Array.isArray(entries)) {
     for (const pair of entries) {
       if (Array.isArray(pair) && Number.isSafeInteger(pair[0]) && pair[0] > 0 && Number.isFinite(pair[1])) {
-        applied.set(pair[0], pair[1]);
+        if (Number.isFinite(pair[3])) released.set(pair[0], { start: pair[1], at: pair[3] });
+        else applied.set(pair[0], pair[1]);
         if (Array.isArray(pair[2])) {
           const children = new Map<number, number | undefined>();
           for (const child of pair[2]) {
@@ -109,10 +113,14 @@ async function recover(file: string): Promise<void> {
 }
 
 function encode(entries: Map<number, number>): string {
-  return JSON.stringify([...entries].map(([pid, start]) => {
+  const rows = [...entries].map(([pid, start]) => {
     const children = existingChildren.get(pid);
     return children?.size ? [pid, start, [...children]] : [pid, start];
-  }));
+  });
+  for (const [pid, { start, at }] of released) {
+    if (!entries.has(pid)) rows.push([pid, start, [...(existingChildren.get(pid) ?? [])], at]);
+  }
+  return JSON.stringify(rows);
 }
 
 async function save(entries: Map<number, number>): Promise<void> {
@@ -125,12 +133,32 @@ async function save(entries: Map<number, number>): Promise<void> {
 
 // Walk from verified parents before releasing any of them. A restart can
 // be the first time we see a whole subtree, in arbitrary process-list order.
-function trackForks(live: Map<number, ResourceProcess>, nice: Nice) {
+function trackForks(live: Map<number, ResourceProcess>, nice: Nice, fresh: boolean) {
   const children = new Map<number, ResourceProcess[]>();
   for (const p of live.values()) {
     const group = children.get(p.ppid);
     if (group) group.push(p);
     else children.set(p.ppid, [p]);
+  }
+  const adopt = (pid: number, until?: number) => {
+    const prior = existingChildren.get(pid);
+    for (const child of children.get(pid) ?? []) {
+      if (child.startedAt === undefined || !Number.isFinite(child.startedAt) || isApplied(child) || released.has(child.pid)) continue;
+      if (until !== undefined && child.startedAt > until) continue;
+      if (prior?.has(child.pid) && sameStartedAt(prior.get(child.pid), child.startedAt)) continue;
+      if (nice(child.pid) === 10) applied.set(child.pid, child.startedAt);
+    }
+  };
+  if (fresh) {
+    for (const [pid, { start, at }] of released) {
+      const p = live.get(pid);
+      if (p && !Number.isFinite(p.startedAt)) continue;
+      // ps rounds elapsed time down to seconds, so a start can appear
+      // almost a second later than the fork.
+      if (p && sameStartedAt(start, p.startedAt)) adopt(pid, at + 1000);
+      released.delete(pid);
+      existingChildren.delete(pid);
+    }
   }
   // Map iteration also visits newly added descendants.
   for (const [pid] of applied) {
@@ -144,17 +172,12 @@ function trackForks(live: Map<number, ResourceProcess>, nice: Nice) {
       existingChildren.delete(pid);
       continue;
     }
-    const prior = existingChildren.get(pid);
-    for (const child of children.get(pid) ?? []) {
-      if (child.startedAt === undefined || !Number.isFinite(child.startedAt) || isApplied(child)) continue;
-      if (prior?.has(child.pid) && sameStartedAt(prior.get(child.pid), child.startedAt)) continue;
-      if (nice(child.pid) === 10) applied.set(child.pid, child.startedAt);
-    }
+    adopt(pid);
   }
   return children;
 }
 
-function reconcile(run: SetPriority): Promise<void> {
+function reconcile(run: SetPriority, fresh = false): Promise<void> {
   // A delivery or a release can arrive while the previous change is in flight.
   // Take the latest process list and policy when this turn actually starts.
   const next = serial.then(async () => {
@@ -172,7 +195,7 @@ function reconcile(run: SetPriority): Promise<void> {
         }
       }
     }
-    const children = run.nice && (applied.size || byGovernor.size || byPerson.size) ? trackForks(live, run.nice) : undefined;
+    const children = run.nice && (applied.size || released.size || byGovernor.size || byPerson.size) ? trackForks(live, run.nice, fresh) : undefined;
     // Once a parent is restored, a restart cannot infer inheritance from it.
     // Persist newly discovered forks first, but never block a release on I/O.
     if (children && applied.size) await save(applied).catch(reportPriorityError);
@@ -183,8 +206,13 @@ function reconcile(run: SetPriority): Promise<void> {
         denied.set(pid, start);
         console.warn(`[priority] permission denied attempting to ${background ? "lower" : "restore"} PID ${pid}, skipping further attempts for this process`);
       } else if (result) {
-        if (background) applied.set(pid, start);
-        else applied.delete(pid);
+        if (background) {
+          released.delete(pid);
+          applied.set(pid, start);
+        } else {
+          applied.delete(pid);
+          if (children) released.set(pid, { start, at: Date.now() });
+        }
       }
     };
     for (const [pid, start] of applied) {
@@ -208,7 +236,7 @@ function reconcile(run: SetPriority): Promise<void> {
         if (p.sessionId && wanted.has(p.sessionId)) await change(p.pid, p.startedAt, true);
       }
     }
-    for (const pid of existingChildren.keys()) if (!applied.has(pid)) existingChildren.delete(pid);
+    for (const pid of existingChildren.keys()) if (!applied.has(pid) && !released.has(pid)) existingChildren.delete(pid);
     await save(applied);
   });
   // Keep the last successful snapshot so a failed write retries next tick.
@@ -224,7 +252,7 @@ function reportPriorityError(error: unknown): void {
 /** Applies the wanted set to this tick's processes and marks the ones running at background priority. */
 export async function applyBackground(processes: ResourceProcess[], run: SetPriority = setPriority): Promise<ResourceProcess[]> {
   lastSeen = processes;
-  await reconcile(run);
+  await reconcile(run, true);
   return processes.map((p) => (isApplied(p) ? { ...p, background: true as const } : p));
 }
 
@@ -259,6 +287,7 @@ export function resetBackgroundForTest(file?: string): void {
   byPerson.clear();
   byGovernor.clear();
   applied.clear();
+  released.clear();
   existingChildren.clear();
   denied.clear();
   delivering.clear();

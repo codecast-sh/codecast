@@ -282,7 +282,8 @@ test("a crash before the first Linux downgrade leaves independent nice levels al
   expect(nice.get(21)).toBe(10);
 }));
 
-test.skipIf(process.platform !== "linux")("a real fork inherits nice and recovery requests both restores", () => withJournal(async file => {
+for (const earlyRelease of [true, false]) test.skipIf(process.platform !== "linux")(
+  `real Linux fork, release ${earlyRelease ? "before" : "after"} first child capture`, () => withJournal(async file => {
   const parent = Bun.spawn(["sh", "-c", "read go; sleep 60 & echo $!; wait"], { stdin: "pipe", stdout: "pipe" });
   let child: number | undefined;
   try {
@@ -305,10 +306,15 @@ test.skipIf(process.platform !== "linux")("a real fork inherits nice and recover
     expect(child).toBeGreaterThan(1);
     expect(getPriority(child)).toBe(10);
     const ps = [root, { ...proc(child, "s", Date.now()), ppid: parent.pid }];
-    expect((await applyBackground(ps, run)).every(p => p.background)).toBe(true);
+    if (earlyRelease) {
+      await holdForDelivery("s", run);
+      expect(restore).toEqual([parent.pid]);
+    } else {
+      expect((await applyBackground(ps, run)).every(p => p.background)).toBe(true);
+    }
     resetBackgroundForTest(file);
     await applyBackground(ps, run);
-    expect(new Set(restore)).toEqual(new Set([parent.pid, child]));
+    expect(restore).toEqual([parent.pid, child]);
   } finally {
     if (child && child > 1 && Number.isSafeInteger(child)) process.kill(child, "SIGTERM");
     parent.kill();
@@ -339,3 +345,30 @@ test("a second restart between parent and child restores keeps the child recover
   expect(recovery.calls).toEqual([[11, false]]);
   expect(nice.get(11)).toBe(0);
 }));
+
+for (const release of ["delivery", "governor"]) {
+  test(`Linux recovers unseen forks after ${release} between captures`, () => withJournal(async file => {
+    const nice = new Map([[10, 0], [11, 10]]);
+    const { run, calls } = linuxPriority(nice);
+    const root = proc(10, "s");
+    const old = { ...proc(11, "s"), ppid: 10 };
+    await setGovernorBackground(["s"], run);
+    await applyBackground([root, old], run);
+    nice.set(12, 10);
+    const child = { ...proc(12, "s", Date.now()), ppid: 10 };
+    if (release === "delivery") await holdForDelivery("s", run);
+    else await setGovernorBackground([], run);
+    expect(nice.get(10)).toBe(0);
+    await holdForDelivery("unrelated", run);
+    await applyBackground([], run);
+    if (release === "delivery") resetBackgroundForTest(file);
+    nice.set(13, 10);
+    const later = { ...proc(13, "s", Date.now() + 60000), ppid: 10 };
+    const ps = [child, old, root, later];
+    await applyBackground(ps, run);
+    expect([...nice.values()]).toEqual([0, 10, 0, 10]);
+    expect(calls).toEqual([[10, true], [10, false], [12, false]]);
+    await applyBackground(ps, run);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([]);
+  }));
+}
