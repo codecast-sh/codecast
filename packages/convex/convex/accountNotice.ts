@@ -18,7 +18,7 @@ import { internalQuery } from "./_generated/server";
 import { internalAction, internalMutation } from "./functions";
 import { BRAND } from "./emails/render";
 import { sha256Hex } from "./lib/hash";
-import { addressHolders, normalAddress } from "./accountNoticeLog";
+import { addressHolders, normalAddress } from "./accountDelete";
 
 const USERS_PER_PAGE = 25; // each reads a whole conversation row
 const SECRETS_PER_PAGE = 100;
