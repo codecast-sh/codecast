@@ -3,7 +3,8 @@
 // is no admin, so HOST's word is not the card's.
 import { describe, expect, test } from "bun:test";
 import { answerCore, askCore, GATE_PRESENT_AGAIN, handUpLapsedCore, recommendCore, refreshHolder } from "./sessionDecisions";
-import { passCore } from "./decisionHandoff";
+import { passCore, unassignCore } from "./decisionHandoff";
+import { askedAgain } from "./lib/decisionAccess";
 import { addToStackCore, applyAutoDefaultsCore, createStackCore, delegateStack } from "./decisionStacks";
 import { HOST, BOSS, NOW, TEAM, seated, askApproach } from "./testDecisions";
 
@@ -104,20 +105,63 @@ describe("a stack's delegate on a card that can Ship", () => {
 });
 
 describe("a card held by a role that may only recommend on it", () => {
-  test("reaches its people when the role stays silent, on the ladder before the pass or not", async () => {
-    for (const hops of [[], [{ role_id: HEAD, at: NOW }]]) {
-      const w = await world();
-      w.row().hops = hops;
-      await passCore(w.ctx, HOST, "sd-1", { kind: "role", id: HEAD });
-      expect(w.queued()).toEqual([]);
-      await handUpLapsedCore(w.ctx, w.row()._id, NOW);
-      expect(w.queued()).toEqual([BOSS]);
-    }
+  // Its queue, whether it may hand the card up with a note alone, and its Ship say the same thing of a role, each in a
+  // world of its own.
+  const sameEverywhere = async (setUp: (w: any) => unknown, answers: boolean) => {
+    const at = async () => { const w = await world(); await setUp(w); return w; };
+    const lapsed = await at();
+    await handUpLapsedCore(lapsed.ctx, lapsed.row()._id, NOW);
+    expect(lapsed.queued()).toEqual(answers ? [] : [BOSS]);
+    const noted = await at();
+    const said = await recommendCore(noted.ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-head", note: "Not mine to say" });
+    expect(!said.error).toBe(!answers);
+    const shipped = await at();
+    expect(!(await shipped.ship()).error).toBe(answers);
+    expect(shipped.run().status).toBe(answers ? "running" : "paused");
+  };
+  const toHead = (w: any, by: any = HOST) => passCore(w.ctx, by, "sd-1", { kind: "role", id: HEAD });
+  const onLadder = (w: any) => { w.row().hops = [{ role_id: HEAD, at: Date.now() - 60_000 }]; };
+  // A pass as the version before the mark stored it.
+  const unmarked = (w: any) => {
+    delete w.row().passed_to.by_holder;
+    w.row().hops = w.row().hops.map(({ by_reader: _mark, ...h }: any) => h);
+  };
+
+  test("reaches its people when the role stays silent and only a reader's pass brought it there", async () => {
+    await sameEverywhere((w) => toHead(w), false);
+    // On its own ladder it answers as it did before the pass, so the card stays with it.
+    await sameEverywhere(async (w) => { onLadder(w); await toHead(w); }, true);
+    // There by its ladder, and without what an answer takes: it may not, before the pass or after.
+    await sameEverywhere(async (w) => { onLadder(w); w.tables.org_roles.find((r: any) => r._id === HEAD).trust = "understand"; await toHead(w); }, false);
     // Passed by the person it was asked of, it is the role's and stays there.
     const held = await world();
     await passCore(held.ctx, BOSS, "sd-1", { kind: "role", id: HEAD });
     await handUpLapsedCore(held.ctx, held.row()._id, NOW);
     expect(held.queued()).toEqual([]);
+  });
+
+  test("a pass from before the mark reads the same, whatever is written on the card after it", async () => {
+    const recommend = (w: any) => recommendCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-head", recommendation: 0, note: "Ship it" });
+    await sameEverywhere(async (w) => { await toHead(w); unmarked(w); }, false);
+    await sameEverywhere(async (w) => { onLadder(w); await toHead(w); unmarked(w); }, true);
+    await sameEverywhere(async (w) => { await toHead(w, BOSS); unmarked(w); }, true);
+    // What the role wrote on its line before the mark no longer shows which came first, so it only hears.
+    await sameEverywhere(async (w) => { onLadder(w); await toHead(w); unmarked(w); w.row().hops[0].at = w.row().passed_to.at + 1; }, false);
+    // What replaces or clears the pass keeps what it said of the role.
+    for (const next of [
+      recommend,
+      (w: any) => unassignCore(w.ctx, HOST, "sd-1"),
+      (w: any) => passCore(w.ctx, BOSS, "sd-1", { kind: "user", id: BOSS }),
+      (w: any) => passCore(w.ctx, HOST, "sd-1", { kind: "role", id: "org_roles_lead" }),
+      (w: any) => Object.assign(w.row(), askedAgain(w.row(), [BOSS])),
+    ]) for (const ladder of [false, true]) {
+      const w = await world();
+      if (ladder) onLadder(w);
+      await toHead(w);
+      unmarked(w);
+      expect((await next(w) as any).error).toBeUndefined();
+      expect(!(await w.ship()).error).toBe(ladder);
+    }
   });
 
   test("goes up with only the role's note, which a role that can answer may not do", async () => {
