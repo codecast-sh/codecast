@@ -179,7 +179,10 @@ export type Commit = {
   deletions: number;
   author_name: string;
   author_email: string;
+  author_login?: string;
+  author_avatar_url?: string;
   repository?: string;
+  branch?: string;
   files?: CommitFile[];
 };
 
