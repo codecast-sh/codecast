@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { VaultInfo } from "@codecast/shared/contracts";
-import { git, gitBase } from "./codeGit.js";
+import { git, gitBase, vaultGitStatus } from "./codeGit.js";
 import { throughOwnGitDir, type GitSetting } from "./partialClone.js";
 
 // Several git processes per test: the 5s default is short on a loaded machine.
@@ -276,6 +276,70 @@ describe("a partial clone", () => {
     expect(kept(dir)).toBe(before);
     plain(dir, "fsck", "--connectivity-only");
     expect(tmpDirs().filter((d) => !dirsBefore.includes(d))).toEqual([]);
+  });
+
+  test("shows an earlier version by any name its own folder gives it", async () => {
+    const { dir } = partial();
+    const before = plain(dir, "rev-parse", "HEAD~1").trim();
+    plain(dir, "checkout", "-q", "-b", "mine", "--no-track", "HEAD");
+    plain(dir, "commit", "-q", "--allow-empty", "-m", "mine");
+    plain(dir, "update-ref", "refs/remotes/origin/other", before);
+    plain(dir, "branch", "-q", "--set-upstream-to=origin/other");
+    plain(dir, "tag", "-a", "-m", "t", "tagged", before);
+    const tree = `${dir}-linked`;
+    plain(dir, "worktree", "add", "-q", "-b", "linked", "--track", tree, "origin/other");
+    plain(tree, "reset", "-q", "--hard", "mine");
+    const old = { exists: true, content: "one\nkept\nlines\nchanged\n" };
+    for (const [root, refs] of [[dir, ["@{u}", "mine@{u}", "tagged", "origin/other", "mine@{0}~2"]], [tree, ["@{u}", "HEAD@{1}"]]] as const) {
+      for (const ref of refs) expect({ ref, ...(await gitBase({ id: root, name: "v", root } as VaultInfo, "f", ref)) }).toMatchObject({ ref, ...old });
+    }
+    plain(dir, "branch", "-q", "--unset-upstream");
+    expect(await gitBase({ id: dir, name: "v", root: dir } as VaultInfo, "f", "@{u}")).toEqual({ error: "unknown ref" });
+  });
+
+  test("has a status when a staged rename needs content it lacks", async () => {
+    const { from, dir } = partial();
+    plain(from, "mv", "f", "g");
+    fs.writeFileSync(path.join(from, "g"), "two\nkept\nlines\nchanged\nand more\n");
+    plain(from, "commit", "-qam", "g");
+    plain(dir, "pull", "-q");
+    // `f`, as it was two commits back, is not here; `g` is its edited successor.
+    plain(dir, "reset", "-q", "--soft", "HEAD~2");
+    const lacking = missing(dir);
+    const status = await vaultGitStatus({ id: `${dir}-s`, name: "v", root: dir } as VaultInfo, { fresh: true });
+    expect(status.files).toEqual({ f: "deleted", g: "added" });
+    expect(missing(dir)).toBe(lacking);
+    // Asked for that one file, it is still compared with what it was before.
+    expect(await gitBase({ id: `${dir}-s`, name: "v", root: dir } as VaultInfo, "g", "HEAD")).toMatchObject({ exists: true, content: "one\nkept\nlines\nchanged\n" });
+    // A rename without an edit needs no content, and is still told as one.
+    plain(dir, "reset", "-q", "--hard", "origin/main");
+    plain(dir, "mv", "g", "h");
+    expect((await vaultGitStatus({ id: `${dir}-s`, name: "v", root: dir } as VaultInfo, { fresh: true })).files).toEqual({ h: "renamed" });
+  });
+
+  test("a staged rename with an edit is told as one where its content is here", async () => {
+    const { dir } = partial();
+    plain(dir, "mv", "f", "h");
+    fs.appendFileSync(path.join(dir, "h"), "more\n");
+    plain(dir, "add", ".");
+    expect((await vaultGitStatus({ id: `${dir}-s`, name: "v", root: dir } as VaultInfo, { fresh: true })).files).toEqual({ h: "renamed" });
+  });
+
+  test("blame knows the other side of a merge, and an attributes file the config names", async () => {
+    const { dir } = partial();
+    plain(dir, "checkout", "-q", "-b", "mine", "HEAD~1");
+    plain(dir, "commit", "-q", "--allow-empty", "-m", "mine");
+    plain(dir, "merge", "-q", "--no-commit", "--no-ff", "origin/main");
+    const args = ["blame", "--porcelain", "--", "f"];
+    expect(await git(dir, args)).toBe(plain(dir, ...args));
+    expect(await git(dir, args)).not.toContain("Not Committed Yet");
+    plain(dir, "commit", "-qm", "merged");
+    fs.writeFileSync(path.join(dir, ".git/attributes"), "f text eol=crlf\n");
+    plain(dir, "config", "core.attributesFile", path.join(dir, ".git/attributes"));
+    fs.rmSync(path.join(dir, "f"));
+    plain(dir, "checkout", "--", "f");
+    expect(fs.readFileSync(path.join(dir, "f"), "utf8")).toContain("\r\n");
+    expect(await git(dir, args)).not.toContain("Not Committed Yet");
   });
 
   test("blame fetches all versions of the file in one go", async () => {
