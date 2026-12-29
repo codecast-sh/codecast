@@ -64,12 +64,26 @@ async function mounted(node: any, check: (container: any) => Promise<void> | voi
   }
 }
 
-async function boxFor(access_level: string, check: (box: TeammateBox | null, container: any) => void) {
+async function boxFor(access_level: string, check: (box: TeammateBox | null, container: any) => void, agent_type = "claude_code") {
   const { CollabComposer } = await import("../CollabComposer");
   let box: TeammateBox | null = null;
-  const conversation = { _id: CONV_ID, user_id: OWNER, team_id: TEAM, agent_type: "claude_code", access_level, user: { name: "Olive Owner" } } as any;
+  const conversation = { _id: CONV_ID, user_id: OWNER, team_id: TEAM, agent_type, access_level, user: { name: "Olive Owner" } } as any;
   await mounted(<CollabComposer conversation={conversation} renderInput={(b) => { box = b; return <div data-full-box />; }} />, (c) => check(box, c));
 }
+
+for (const level of ["team", "shared"]) {
+  test(`a hosted session read as ${level} offers no box, no Stop and no request, from the first paint`, async () => {
+    await boxFor(level, (box, c) => {
+      expect(box).toBeNull();
+      expect(c.querySelector("textarea, button")).toBeNull();
+      expect(c.textContent).toContain("Only Olive Owner can send here");
+    }, "codecast");
+  });
+}
+
+test("an assigned owner of a hosted session gets the full box", async () => {
+  await boxFor("owner", (box) => { expect(box).toBeTruthy(); }, "codecast");
+});
 
 test("a teammate gets the session's own box at once, before the grant is read", async () => {
   await boxFor("team", (box, c) => {
@@ -135,5 +149,16 @@ for (const [name, mods] of [["Enter", {}], ["\u2318\u21b5", { metaKey: true }], 
     expect(dispatched).not.toContain("sendMessage");
     expect(useInboxStore.getState().reviewComments[CONV_ID]?.map((c: any) => c.id)).toEqual(["q1"]);
     expect((useInboxStore.getState().drafts[CONV_ID] as any)?.draft_image_storage_ids?.[0]?.storageId).toBe("st_mate");
+  });
+
+  test(`${name} with a quoted gallery picture is refused the same way, keeping the words and the quote`, async () => {
+    const { MessageInput } = await import("../MessageInput");
+    const dispatched: string[] = [];
+    (useInboxStore.getState() as any)._setDispatch(async (action: string) => { dispatched.push(action); });
+    useInboxStore.setState({ drafts: { [CONV_ID]: { draft_message: "look" } } } as any);
+    useInboxStore.getState().addReviewComment(CONV_ID, { id: "q2", messageId: "m1", blockIndex: 0, quote: "", body: "this corner", createdAt: 1, image: { src: "https://example.com/shot.png", storageId: "st_gallery" } });
+    await type(<MessageInput conversationId={CONV_ID} status="active" agentType="claude_code" imageRefusal="words only" />, mods, "look", "look");
+    expect(dispatched).not.toContain("sendMessage");
+    expect(useInboxStore.getState().reviewComments[CONV_ID]?.map((c: any) => c.id)).toEqual(["q2"]);
   });
 }

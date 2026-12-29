@@ -357,6 +357,24 @@ describe("a composer send while the owner is in the session", () => {
     const view = await run(getMessageCoverageV2)(w.as("uJordan"), { conversation_id: "c1", command_ids: ["k7", "k8"] });
     expect(view.delivery).toEqual({ settled: ["k7"], failed: [], cancelled: ["k7"], unknown: ["k8"] });
   });
+
+  test("a send parked before hundreds of newer suggestions is still known: covered, and never sent again", async () => {
+    const w = world();
+    const [, sendBy] = rails[0]!;
+    const first = await sendBy(w, "uJordan", "hello", "old");
+    await w.db.patch(first.suggestion_id, { status: "dismissed" });
+    for (let i = 0; i < 205; i++) {
+      await w.db.insert("guest_suggestions", {
+        conversation_id: "c1", author_user_id: "uJordan", guest_name: "Jordan", owner_user_id: "uRiley",
+        body: `later ${i}`, status: "sent", created_at: w.now + i + 1, client_key: `later${i}`,
+      });
+    }
+    const view = await run(getMessageCoverageV2)(w.as("uJordan"), { conversation_id: "c1", command_ids: ["old"] });
+    expect(view.delivery).toEqual({ settled: ["old"], failed: [], cancelled: ["old"], unknown: [] });
+    await leaves(w);
+    for (const [, replay] of rails) expect((await replay(w, "uJordan", "hello", "old")).suggestion_id).toBe(first.suggestion_id);
+    expect(await queued(w)).toEqual([]);
+  });
 });
 
 describe("after the owner leaves", () => {

@@ -1614,7 +1614,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       row => row.storageId && !memoryImages.some(img => img.storageId === row.storageId)
     ) as typeof memoryImages;
     const submitImages = [...memoryImages, ...draftOnlyImages];
-    if (refuseImages(submitImages.length)) return false;
     // Auto-attach any pending review quotes/comments so a plain send carries them —
     // no separate "add to message" step. They prepend the typed reply and the batch
     // is cleared. (The gate path above takes it the same way; workflow does not.) Images
@@ -1629,6 +1628,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // Notes pinned on the composer's own pictures ride with those pictures,
     // in their places: each goes as a copy with its markers drawn on.
     const quoted = forking ? [] : quotedImages(conversationId, submitImages);
+    // Every picture this send would carry, before the batch is taken: a refusal leaves the words and quotes.
+    if (refuseImages(submitImages.length + quoted.length)) return false;
     const marked = composerMarkers(conversationId, submitImages);
     // The quotes it takes ride the send as ids too, so the server stamps their
     // records sent (lib/quoteDraftWire; empty unless the person turned it on).

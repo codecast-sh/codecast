@@ -266,7 +266,7 @@ export const getMessageCoverageV2 = query({
     // Waiting for the session's owner instead (teamSuggestions.ts): no turn of
     // this id will come, and the suggestion shows the words, so the bubble goes.
     const missing = String(conversation.user_id) === String(userId) ? [] : commandIds.filter((id, index) => !matches[index] && !deliveries.some(d => d?.commandId === id));
-    const suggested = missing.length ? await suggestedSends(ctx, userId, args.conversation_id) : null;
+    const suggested = missing.length ? await suggestedSends(ctx, userId, args.conversation_id, missing) : null;
     const parked = missing.filter((id) => suggested!.has(id));
     const settled = deliveries.filter(message => message?.status === "delivered" || message?.status === "cancelled")
       .map(message => message!.commandId).concat(parked);

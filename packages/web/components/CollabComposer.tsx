@@ -15,6 +15,8 @@ import { composerPresenceEnabled, hasCoOwner, typingRows, presenceMember, setCoP
 import { useOwnersFromStore } from "./OwnersBadge";
 import { useInboxStore } from "../store/inboxStore";
 import { isConvexId } from "../lib/entityLinks";
+import { useIsHostedConversation } from "../hooks/useConversationAgentType";
+import { isHostedAgentType } from "@codecast/shared/contracts";
 import { OverflowFace, PresenceFacepile } from "./PresenceFacepile";
 import { SharedQueue } from "./conversation/SharedQueue";
 import { ReaderFace } from "./conversation/ReadingMarks";
@@ -295,10 +297,23 @@ export const CollabComposer = memo(function CollabComposer(props: CollabProps) {
   // whole before the grant is read (and offline).
   const known: SendLevel = conversation.access_level === "team" || conversation.access_level === "owner" ? conversation.access_level : "shared";
   const level: SendLevel = !isAuthenticated ? "anonymous" : (access?.level as SendLevel) ?? known;
+  // The hosted assistant spends its owner's wallet, so the server takes input
+  // from an owner alone (canSendProductMessage): no box, and no grant to ask for.
+  const storeHosted = useIsHostedConversation(conversation._id.toString());
+  if ((storeHosted || isHostedAgentType(conversation.agent_type)) && level !== "owner") return <OwnerOnlyNote owner={ownerLabel(conversation)} />;
   return level === "granted" || level === "team" || level === "owner"
     ? <TeammateComposer {...props} level={level} />
     : <RequestComposer {...props} level={level} />;
 });
+
+function OwnerOnlyNote({ owner }: { owner: string }) {
+  return (
+    <div data-owner-only className="mx-auto conv-col px-4 sm:px-6 py-3 flex items-center gap-2 text-xs text-sol-text-dim">
+      <Lock className="w-3 h-3 shrink-0" />
+      <span className="truncate">Only <b>{owner}</b> can send here</span>
+    </div>
+  );
+}
 
 // A viewer who may send: the same box the owner has, plus what is true only of
 // someone else's session (it waits for the owner, or for the owner's machine).

@@ -5983,7 +5983,8 @@ export default defineSchema({
   })
     .index("by_conversation_status", ["conversation_id", "status"])
     .index("by_guest", ["guest_id"])
-    .index("by_author_conversation", ["author_user_id", "conversation_id"]),
+    .index("by_author_conversation", ["author_user_id", "conversation_id"])
+    .index("by_author_client_key", ["author_user_id", "conversation_id", "client_key"]),
 
   github_webhook_events: defineTable({
     delivery_id: v.string(),
