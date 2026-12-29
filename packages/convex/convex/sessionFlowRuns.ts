@@ -77,7 +77,7 @@ export const forPullRequest = query({
 const RECENT_RUNS = 120;
 
 /**
- * A team's sessions' newest change runs, one per session (the newest it started): what an inbox card reads to say
+ * A team's sessions' newest change runs, one per session (the newest it started or whose change is its own): what an inbox card reads to say
  * where the session's change is. Runs of other flows a session started (a deploy, a line run) are left out.
  */
 export const forTeam = query({
@@ -92,12 +92,12 @@ export const forTeam = query({
     const seen = new Set<string>();
     const picked: any[] = [];
     for (const r of runs) {
-      // A run no session started (a person's restart) stands for the session whose change it carries.
-      const session = r.spawner_conversation_id ?? r.subject_conversation_id;
-      if (!session || r.run_kind === "workflow" || seen.has(String(session))) continue;
-      if (!(await countsAsChangeRun(ctx, r, reads))) continue;
-      seen.add(String(session));
-      if (await canReadRun(ctx, userId, r)) picked.push(r);
+      // It speaks for the session that started it and for the one whose change it carries.
+      const sessions = [r.spawner_conversation_id, r.subject_conversation_id].filter(Boolean).map(String).filter((id) => !seen.has(id));
+      if (!sessions.length || r.run_kind === "workflow") continue;
+      if (!(await countsAsChangeRun(ctx, r, reads)) || !(await canReadRun(ctx, userId, r))) continue;
+      for (const id of sessions) seen.add(id);
+      picked.push(r);
     }
     // The same rows every run feed writes (one home: workflowRuns), so an inbox card and a run card read one run.
     // Without the stations' sessions: a card reads only each node's status, and the store keeps the sessions a run's
