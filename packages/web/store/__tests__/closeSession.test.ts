@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { _resetUndoStacks, getUndoHistory } from "@platform/engine";
-import { useInboxStore, type InboxSession } from "../inboxStore";
+import { sessionsWakeSig, useInboxStore, type InboxSession } from "../inboxStore";
 import { performUndo } from "../undoStack";
 import { animatedCloseSessions } from "../undoActions";
 
@@ -51,6 +51,14 @@ describe("closeSessions", () => {
     expect(get(BUSY).inbox_dismissed_at ?? null).toBeNull();
     expect(get(IDLE).inbox_dismissed_at).toBeGreaterThan(0);
     expect(get(SEAT).inbox_dismissed_at).toBeGreaterThan(0);
+  });
+
+  test("a close over an already stashed running session wakes the sidebar, which draws it Closed", () => {
+    useInboxStore.getState().stashSession(BUSY);
+    const before = sessionsWakeSig(useInboxStore.getState().sessions);
+    useInboxStore.getState().closeSession(BUSY);
+    expect(get(BUSY).inbox_closed_at).toBe(get(BUSY).inbox_stashed_at);
+    expect(sessionsWakeSig(useInboxStore.getState().sessions)).not.toBe(before);
   });
 
   test("an idle lead whose subagent is mid-turn is set aside, and nothing in its group is stopped", () => {

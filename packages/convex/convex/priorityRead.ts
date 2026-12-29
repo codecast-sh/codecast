@@ -18,6 +18,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { personDriven } from "./lib/priorityPassSchedule";
 import { callsFor } from "./lib/priorityCallHistory";
 import { conversationProjectRoot } from "./projectPaths";
+import { sessionOwnerRow } from "./sessionOwners";
+import { mayBeTeamOwned, overlayViewerTriage } from "./lib/viewerTriage";
 
 export const DAY = 86_400_000;
 /** Sessions a list shows per priority, and how many of the owner's mapped sessions it reads to count them before the pass stored a count ("50+" past that). */
@@ -266,6 +268,8 @@ export type LinkReads = {
   listed: (c: Doc<"conversations">) => Promise<boolean>;
   /** The viewer's own session (theirs, or one they co-own). */
   mine: (c: Doc<"conversations">) => Promise<boolean>;
+  /** The session as the viewer's inbox reads it: one a team owns wears the viewer's own close, stash and snooze (lib/viewerTriage), never the shared row's. */
+  viewed: (c: Doc<"conversations">) => Promise<Doc<"conversations">>;
 };
 
 /** The reads items make, each once per list call. A plan answers only when the viewer may read it. */
@@ -306,6 +310,14 @@ export function linkReads(ctx: Ctx, r: Reader): LinkReads {
     owner: (task) => owners(String(task._id)),
     listed,
     mine: r.owns,
+    viewed: byConv(async (c) => {
+      if (!mayBeTeamOwned(c)) return c;
+      const owned = await sessionOwnerRow(ctx, c._id, r.viewer, c);
+      if (!owned?.team_id) return c;
+      const row = { ...c };
+      overlayViewerTriage(row, owned.triage);
+      return row;
+    }),
   };
 }
 
@@ -323,9 +335,9 @@ function planState(plan: ItemPlan): PriorityItemState {
   return (plan.progress?.done ?? 0) === 0 && (plan.progress?.in_progress ?? 0) === 0 ? "unstarted" : "idle";
 }
 
-/** A session that may stand on a priority's list: one a person drives (no worker, subagent, role's, trigger's or workflow station's session) and the viewer may see. */
+/** A session that may stand on a priority's list, as the viewer reads it (LinkReads.viewed): one a person drives (no worker, subagent, role's, trigger's or workflow station's session) and the viewer may see. */
 async function listable(reads: LinkReads, c: Doc<"conversations"> | null): Promise<Doc<"conversations"> | null> {
-  return c && personDriven(c) && (await reads.listed(c)) ? c : null;
+  return c && personDriven(c) && (await reads.listed(c)) ? reads.viewed(c) : null;
 }
 
 /**
@@ -388,7 +400,10 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
   // Every read starts at once (each is memoized per call); what they found is laid down below in the order this list names them.
   const mappedRows = await r.sessionsOf(p, mapped);
   const found: Found[] = (await Promise.all<Found | Found[]>([
-    ...mappedRows.map(async (c): Promise<Found> => ((await listable(reads, c)) ? asSession(c) : null)),
+    ...mappedRows.map(async (row): Promise<Found> => {
+      const c = await listable(reads, row);
+      return c && asSession(c);
+    }),
     ...(refs ?? []).map(async (ref): Promise<Found | Found[]> => {
       if (ref.kind === "task") {
         const t = await reads.task(ref.id);
