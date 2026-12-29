@@ -5546,8 +5546,9 @@ export default defineSchema({
     // `from`: the people it was asked of before the first pass, whom taking the pass back (unassignCore) restores.
     // `note`: what the passer wrote for the new owner (decisionHandoff.ts).
     // `by_holder`: whether the passer had it to give (lib/decisionAccess mayHandOn), so whether the new owner's Ship counts.
+    // `owners`: whose Ship still counts after a pass by someone who did not have it to give, when it had been handed on before (answerOwners).
     passed_to: v.optional(
-      v.object({ kind: v.union(v.literal("user"), v.literal("role")), id: v.string(), by: v.id("users"), at: v.number(), from: v.optional(v.array(v.id("users"))), note: v.optional(v.string()), by_holder: v.optional(v.boolean()) })
+      v.object({ kind: v.union(v.literal("user"), v.literal("role")), id: v.string(), by: v.id("users"), at: v.number(), from: v.optional(v.array(v.id("users"))), note: v.optional(v.string()), by_holder: v.optional(v.boolean()), owners: v.optional(v.array(v.id("users"))) })
     ),
     // Sent up to the owner's manager, else the workspace admins (escalateCore):
     // who sent it, why, when, and whom it went to. It sorts first for them; a later pass or unassign clears it.
