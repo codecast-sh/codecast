@@ -12,6 +12,7 @@
 
 import { LoadDial } from "../../../components/resources/OffloadReview";
 import { sliceWeighted } from "../../../lib/resourceOffload";
+import { runsAgain } from "@codecast/shared/contracts/moveRehearsal";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ShortId } from "../../../components/ShortId";
@@ -206,6 +207,7 @@ function BatchCard({ b, devices, now, expandedDefault }: { b: Batch; devices: Ma
   const to = devices.get(b.to_device_id);
   const toName = to ? deviceDisplayName(to) : b.to_device_id.slice(0, 8);
   const running = b.state === "running";
+  const again = b.rows.filter(runsAgain).length;
   const pct = b.total ? Math.round(((b.done + b.failed + b.cancelled) / b.total) * 100) : 0;
   const unclaimed = running && batchLooksUnclaimed(b, now);
   const executors = b.executor_device_ids.map((id) => devices.get(id)).filter(Boolean) as Device[];
@@ -269,9 +271,9 @@ function BatchCard({ b, devices, now, expandedDefault }: { b: Batch; devices: Ma
           <Link href="/resources" className={`inline-flex h-7 items-center gap-1 rounded border border-sol-border/50 px-2 text-xs text-sol-text hover:bg-sol-bg-highlight ${modernButton({ variant: "outline", size: "sm" })}`} title="Resource moves are retried from Resources, where they are checked again">
             <RotateCcw className="h-3 w-3" /> Review in Resources
           </Link>
-        ) : (
+        ) : again > 0 && (
           <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => act("retry")} className="h-7 text-xs">
-            <RotateCcw className="h-3 w-3" /> Retry {b.failed} failed
+            <RotateCcw className="h-3 w-3" /> Retry {again}
           </Button>
         ))}
       </div>

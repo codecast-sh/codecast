@@ -3746,9 +3746,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   cancelResourceOffload: async (ctx, _userId, [batch_id], result) => {
     return ctx.runMutation!(api.sessionMigrations.cancelBatch, { batch_id, requested_at: result.requested_at });
   },
-  retryMigrationBatch: async (ctx, _userId, [batch_id]: [string]) => {
-    return ctx.runMutation!(api.sessionMigrations.retryFailed, { batch_id });
-  },
+  moveMigrationNow: async (ctx, _userId, [batch_id, attempt]: [string, number]) => ctx.runMutation!(api.sessionMigrations.moveNow, { batch_id, attempt }),
+  retryMigrationBatch: async (ctx, _userId, [batch_id]: [string]) => ctx.runMutation!(api.sessionMigrations.retryFailed, { batch_id }),
   // The work queue on /resources (workQueue.ts): a drag, and Start now.
   moveQueuedStart: async (ctx, _userId, [id, before_id]: [string, string | null]) => ctx.runMutation!(api.workQueue.move, { id: id as Id<"conversations">, before_id: before_id as Id<"conversations"> | null }),
   startQueuedNow: async (ctx, _userId, [id]: [string]) => ctx.runMutation!(api.workQueue.startNow, { id: id as Id<"conversations"> }),

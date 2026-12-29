@@ -165,6 +165,8 @@ const PAGE_ROUTES: Record<string, string> = {
   [settingsPathFor('team')]: '/settings/team',
   [settingsPathFor('plan')]: '/settings/plan',
   [settingsPathFor('integrations')]: '/settings/mail',
+  // Moves of sessions between machines (app/moves).
+  [settingsPathFor('migrate')]: '/moves',
   // Passkeys are the web's Accounts section; the phone gives them a screen of their own.
   [settingsPathFor('accounts')]: '/passkeys',
 };

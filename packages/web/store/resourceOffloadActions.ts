@@ -1,4 +1,5 @@
 import type { ResourceOffloadIntent, ResourceOffloadBatchId } from "@codecast/shared/contracts/resourceOffloadIntent";
+import { runsAgain } from "@codecast/shared/contracts/moveRehearsal";
 import type { MigrationBatch } from "../lib/migrationPlan";
 
 export function resourceOffloadStubs(intent: ResourceOffloadIntent, ids: ResourceOffloadBatchId[], now: number, sessions: Record<string, { title?: string; short_id?: string }>): MigrationBatch[] {
@@ -32,7 +33,7 @@ export function cancelResourceBatch(batch: MigrationBatch, now: number) {
 export function requeueMigrationBatch(batch: MigrationBatch, now: number) {
   batch.cancelled_at = null;
   for (const row of batch.rows) {
-    if (row.status !== "failed" && row.status !== "cancelled") continue;
+    if (!runsAgain(row)) continue;
     if (row.status === "failed") batch.failed--; else batch.cancelled--;
     row.status = "queued";
     row.error = null;
