@@ -6,13 +6,16 @@
 // not read, the server handles their writes), saves it where the transcript gate and a restarted daemon find it
 // (temporaryTombstones.ts), and then deals with each deleted session's local files
 // (temporaryLocalFiles.ts), but only in a run whose read of the list finished: with the saved list alone nothing is removed, since
-// it may name an id a live session took since. A complete read drops every entry the server no longer lists. What was deleted and what was left is written to
+// it may name an id a live session took since. Deleting is off until this machine's config.json turns it on (`deletingIsOn`): off, a run
+// does everything but the deletion and logs what it would delete. A complete read drops every entry the server no longer lists. What was deleted and what was left is written to
 // temporary-cleanup.log in the codecast dir. That log stays on this machine: nothing
 // here is sent anywhere.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
+import { defaultConfigDir } from "./config/configDir.js";
+import { readConfigFile, sharedConfigFile } from "./config/sharedConfig.js";
 import { applyServerTombstones, deletedEntry, markBusy, markHandled, markNotFound, unhandledDeleted, type ServerTombstones } from "./temporaryTombstones.js";
 import { createFileHeld, createIsRunning, createOpencodeRunning, type LsofResult } from "./temporaryLiveness.js";
 import { createRemover, type FileDeps, type Outcome, type RunResult } from "./temporaryLocalFiles.js";
@@ -37,7 +40,7 @@ export interface CleanupResult {
   refreshed: boolean;
   deleted: number;
   left: number;
-  /** Sessions kept for a later run: an agent still holds them. */
+  /** Sessions kept for a later run: an agent still holds them, or deleting is off. */
   waiting: number;
   /** Sessions due now that this run did not reach (the per-run limit). */
   more?: boolean;
@@ -64,6 +67,9 @@ function describe(id: string, outcome: Outcome): string {
   const why = outcome.reason ? ` (${outcome.reason})` : "";
   return `${outcome.action} ${outcome.agent}${what} of session ${id}${why}`;
 }
+
+/** Not decided for good: the session is asked about again, and its proof is kept. */
+const later = (outcome: Outcome) => outcome.action === "busy" || outcome.action === "would delete";
 
 async function readAll(fetchPage: CleanupDeps["fetchPage"]): Promise<ServerTombstones> {
   const all: ServerTombstones = { deleted: [] };
@@ -105,9 +111,9 @@ export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupRes
     for (const outcome of outcomes) {
       deps.log(describe(id, outcome));
       if (outcome.action === "deleted") result.deleted++;
-      else if (outcome.action !== "busy") result.left++;
+      else if (!later(outcome)) result.left++;
     }
-    if (outcomes.some((o) => o.action === "busy")) {
+    if (outcomes.some(later)) {
       result.waiting++;
       markBusy(id, now());
     } else if (!outcomes.length) markNotFound(id, now());
@@ -176,6 +182,12 @@ export async function lsofOf(file: string): Promise<LsofResult> {
   }
 }
 
+/** Whether this machine's own config.json turns deleting on (`temporary_files_delete`), read from disk on every call. A file that is
+ *  missing or cannot be read, and any value but `true`, is off. Managed policy is left out: only a word on this machine turns it on. */
+export function deletingIsOn(): boolean {
+  return readConfigFile(sharedConfigFile(defaultConfigDir()))?.temporary_files_delete === true;
+}
+
 /** The real dependencies: this machine's agent directories, `ps`, `lsof`, the agent's own command, the person's server.
  *  `probes` replaces the two process probes, so a test never runs them against the real machine. */
 export async function realCleanupDeps(probes: { psLines?: () => Promise<string | null>; lsof?: (file: string) => Promise<LsofResult>; client?: () => Promise<{ client: { query: (name: string, args: Record<string, unknown>) => Promise<Page> }; token: string }> } = {}): Promise<CleanupDeps> {
@@ -186,7 +198,6 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
     import("./codexAuthDecode.js"),
     import("./remote/convexClient.js"),
   ]);
-  const { defaultConfigDir } = await import("./config/configDir.js");
   const { localConversationEntry } = await import("./localConversationMap.js");
   const { provenLinkState, forgetProvenLink } = await import("./provenLinks.js");
   const clientOf = probes.client ?? (() => convexClient({ timeoutMs: 30_000 }));
@@ -216,6 +227,7 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
       localConversation: (id) => localConversationEntry(id),
       provenLink: (id, conversation) => provenLinkState(id, conversation),
       forgetProven: forgetProvenLink,
+      deletes: deletingIsOn,
       codexHome: () => machineCodexHome(),
       // Where codexAccounts.ts keeps each saved profile's home (`codex-accounts/<name>`), which a thread copied for resume (codexThreadHome.ts) also lands in.
       codexProfilesDir: () => path.join(defaultConfigDir(), "codex-accounts"),

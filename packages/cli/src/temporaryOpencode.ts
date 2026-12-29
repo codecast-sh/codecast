@@ -14,7 +14,8 @@
 //     nothing in it moved lately (a write in the store is the other sign that a TUI holds
 //     the session),
 //   - this machine's never-touch list does not cover the store's database (workspace/recordHold.ts). A
-//     held store is "busy", since the hold can end.
+//     held store is "busy", since the hold can end,
+//   - deleting is switched on for this machine. Off, the checks above still run and the outcome is "would delete".
 // The stores are read again right before the delete command, after the process check, and a
 // change (a write, a child, a copy in another store, a row gone) stops it. The window left is the
 // command itself: the store is read, then `opencode session delete` opens it.
@@ -24,7 +25,7 @@
 
 import * as fs from "node:fs";
 import { openOpencodeDb } from "./opencodeStorageQuery.js";
-import { HELD_REASON, writtenAfterReason, type Cutoff, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
+import { HELD_REASON, SWITCHED_OFF_REASON, deletingOn, writtenAfterReason, type Cutoff, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
 import { mayDelete } from "./workspace/recordHold.js";
 
 export interface OpencodeStore {
@@ -75,7 +76,7 @@ const signature = (holding: Holding[]) => JSON.stringify(holding.map((h) => [h.s
 
 /** Deal with one OpenCode session id. Null: no store holds it, so there is nothing to do. `cutoff` is the bound after which a
  *  write holds work the server never took (null: none can be named, so the session is left). */
-export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "opencodeStores" | "runAgent" | "opencodeRunning">, now: number, recentMs: number, cutoff: Cutoff | null, unproven?: () => { action: "left" | "busy"; reason: string } | null): Promise<Outcome | null> {
+export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "opencodeStores" | "runAgent" | "opencodeRunning" | "deletes">, now: number, recentMs: number, cutoff: Cutoff | null, unproven?: () => { action: "left" | "busy"; reason: string } | null): Promise<Outcome | null> {
   const agent = "opencode" as const;
   if (!deps.opencodeStores) return { agent, action: "left", target: "opencode session store", reason: "the stores are not known here, so the session is left in its database" };
   let holding: Holding[];
@@ -107,6 +108,7 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   const lost = unproven?.();
   if (lost) return { agent, target: storeName(machine.store), ...lost };
   if (!mayDelete(machine.store.path)) return held;
+  if (!deletingOn(deps)) return { agent, action: "would delete", target: storeName(machine.store), reason: SWITCHED_OFF_REASON };
   try {
     const result = await deps.runAgent("opencode", ["session", "delete", id]);
     // A delete that timed out, exited non-zero or could not start (the binary not found, a locked store) may work next time.

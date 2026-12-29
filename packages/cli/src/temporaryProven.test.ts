@@ -29,7 +29,7 @@ function put(file: string): string {
 }
 const transcript = (id = ID) => put(path.join(claude, "projects", "proj", `${id}.jsonl`));
 const rollout = (id = ID) => put(path.join(codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
-const deps = (extra: Partial<FileDeps> = {}): FileDeps => ({ localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra });
+const deps = (extra: Partial<FileDeps> = {}): FileDeps => ({ deletes: () => true, localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra });
 /** What the tests mean by a tombstone with an expiry: the server holds a last message exactly where the old expiry-less-skew bound sat, unless the test names `last_message_at` itself (undefined included). */
 const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : info);
 const remove = (extra: Partial<FileDeps> = {}, id = ID, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, withLast({ expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: CONV, ...info }));

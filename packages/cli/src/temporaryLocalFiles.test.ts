@@ -33,7 +33,7 @@ const transcript = (id = ID, project = "proj") => put(path.join(world.claude, "p
 const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
 
 function deps(extra: Partial<FileDeps> = {}): FileDeps {
-  return { localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
+  return { deletes: () => true, localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
 }
 /** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
 const EXPIRED_AFTER_WRITES: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: CONV };
@@ -153,7 +153,7 @@ describe("symlinks are never followed", () => {
 
   test("a file that is a regular file but resolves outside the agent directory is refused (what a swap between the lookup and the unlink would look like)", async () => {
     const file = put(path.join(world.outside, `${ID}.jsonl`), "keep\n");
-    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000 }, sessionId: ID, isHeld: async () => false, isRunning: () => false };
+    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000 }, sessionId: ID, isHeld: async () => false, isRunning: () => false, deletes: () => true };
     expect(await removeFile(world.claude, file, "claude", ctx)).toEqual(expect.objectContaining({ action: "refused", reason: "resolves outside the agent directory" }));
     expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
   });
@@ -251,7 +251,7 @@ describe.skipIf(asRoot)("a folder that exists and cannot be read is busy, never 
 
   test("a transcript inside a folder that cannot be read is busy when removeFile meets it", async () => {
     const t = transcript();
-    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000 }, sessionId: ID, isHeld: async () => false, isRunning: () => false };
+    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000 }, sessionId: ID, isHeld: async () => false, isRunning: () => false, deletes: () => true };
     const out = await locked([path.dirname(t)], () => removeFile(world.claude, t, "claude", ctx));
     expect(out).toEqual(expect.objectContaining({ action: "busy", reason: expect.stringContaining("cannot be inspected") }));
     expect(fs.existsSync(t)).toBe(true);
