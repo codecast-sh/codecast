@@ -782,12 +782,15 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Shared MCP servers on a private network | `MCP_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
 | Gmail and other Google connectors | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` |
 | Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (also encrypts the Vault, mod secrets and Kaneo webhook secrets; changing it on its own makes all of them unreadable, so replace it by the steps in [vault.md](architecture/vault.md#replacing-the-key)). `CONNECTION_SECRETS_KEY_PREVIOUS` is set only during a replacement. |
+| Sealing every stored credential | `VAULT_KEY_SOURCE` (see below) |
 | iOS push notifications | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`, `APNS_ENV` |
 | Published-page video and audio | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (default `codecast-media`), `MEDIA_PUBLIC_BASE` (the bucket's public URL, default `https://media.codecast.sh`) |
 | Screen and call recordings | `R2_ENDPOINT`, `CALL_REC_R2_BUCKET`, `CALL_REC_R2_ACCESS_KEY_ID`, `CALL_REC_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |
 | Session replays | `R2_ENDPOINT`, `REPLAYS_R2_BUCKET` (default `codecast-replays`), `REPLAYS_R2_ACCESS_KEY_ID`, `REPLAYS_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |
 | Signed outbound requests | `CODECAST_SIGNING_KEY` (generate with `bun packages/convex/scripts/codecast-signing-key.ts`) |
 | Sentry issue webhooks | `SENTRY_WEBHOOK_SECRET` |
+
+**Stored credentials.** Set `CONNECTION_SECRETS_KEY` (`openssl rand -base64 32`) and `VAULT_KEY_SOURCE=env`. Every credential codecast stores is then encrypted under that key: Vault values, connections, and the Slack, GitHub and OAuth tokens. With `VAULT_KEY_SOURCE` unset, Slack and GitHub tokens are stored as they are. Convex keeps its environment variables in your database, so **a copy of the database or a backup holds this key beside what it opens**: protect both as you would the key itself. To keep the key out of the database, use AWS KMS with `VAULT_KEY_SOURCE=kms`, by the steps in [vault.md](architecture/vault.md#moving-to-the-key-service). To switch an existing deployment to `env`, deploy, wait 35 minutes, set the variable, wait 35 minutes, then run `connectionKeyRotation:run` with `{"dry":false}`.
 
 A bucket is optional. Images and the other files codecast stores live in Convex file storage. An S3-compatible bucket (codecast.sh uses Cloudflare R2) is only needed for the three rows above: published-page video and audio, screen and call recordings, and session replays. The replays bucket also keeps moment bodies and agent review transcripts. On codecast.sh a lifecycle rule on that bucket expires its `replays/` and `moments-30d/` prefixes after 30 days. Add the same rule to yours, or those objects stay.
 

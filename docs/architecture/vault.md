@@ -162,10 +162,34 @@ inherit this.
 
 ## Encryption and where values travel
 
-- At rest: `encryptRefreshToken` (googleOAuth.ts) under the deployment's
-  `CONNECTION_SECRETS_KEY`, HKDF info `codecast-secret-v1:<workspace>`. The
-  workspace in the info binds a ciphertext to its workspace: a row copied or
-  re-keyed into another workspace fails to decrypt rather than leaking.
+- At rest: sealed by `lib/sealed.ts` for one workspace, table, row and field, so
+  a ciphertext copied to another place does not open. Vault values, shared MCP
+  server keys, mod secrets, pasted-token connections with their endpoints, Kaneo
+  webhook secrets, and the Slack, GitHub and OAuth tokens all go through it, and
+  `lib/sealedPlaces.ts` names every place. A Slack or GitHub token also travels
+  between functions sealed and is opened where the request is made.
+- `VAULT_KEY_SOURCE` says what a new value is sealed under. Reads take every
+  format whatever it says, and a value it does not know stops every write.
+
+  | Setting | New values | For |
+  |---|---|---|
+  | `kms` | A data key per workspace, which only AWS KMS can unwrap. The backend holds no key that opens a value. | codecast.sh, once moved |
+  | `env` | A key derived from `CONNECTION_SECRETS_KEY` | a deployment without AWS |
+  | unset | The format before this one: AES-GCM under `CONNECTION_SECRETS_KEY` bound to the workspace alone, and Slack and GitHub tokens as they are | until it is switched |
+
+- Under `kms`, each value carries its own wrapped data key, so opening one needs
+  no other row. `data_keys` keeps the key the next write of a workspace uses.
+  Each question to KMS names the workspace as its encryption context, so a data
+  key opens only for the workspace it was made for and CloudTrail records which.
+  An unwrapped key lives in the memory of the one action that asked: the runtime
+  starts each action with fresh module state (checked on the backend revision
+  codecast.sh runs, 2026-12-29). Only actions can do this. Queries and mutations
+  have no network, and the runtime refuses them RSA encryption.
+- KMS away or refusing: a write stores nothing and a read opens nothing, each
+  with a sentence that says so. Nothing falls back to a local key, and a value is
+  never reported damaged because KMS did not answer. An OAuth refresh asks for its
+  key before it spends the old token. A GitHub sign-in goes on without storing a
+  token.
 - Queries return metadata only. Values leave the backend three
   ways, each writing an event first: `reveal` (a signed-in person, for one
   secret; a passkey for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
@@ -206,18 +230,130 @@ inherit this.
   a first reveal and switching Ask first either way move the redaction
   version.
 
+## Moving to the key service
+
+The master key is an AWS KMS key that never leaves AWS. The backend's
+credential for it may only make and unwrap data keys, on that one key, from the
+backend host's address, and only naming a workspace. `scripts/vault-kms-setup.sh`
+(in `packages/convex`) creates the key, that user, a CloudTrail trail and the
+alarms, and prints everything first unless given `--apply`.
+
+The key belongs in an AWS account other than the one the backend host runs in,
+so that whoever administers the host's account, and could copy its disk, cannot
+also use the key.
+
+A person runs these steps at their own terminal: `run.sh` refuses an agent's
+shell. A running action keeps the settings it started with for up to 30 minutes,
+which is why the steps wait. Every value is readable at every step.
+
+1. Deploy this code with `VAULT_KEY_SOURCE` unset, and wait 35 minutes. Nothing
+   stored changes. Undo: redeploy the version before, until step 5.
+2. Make the recovery key on a computer that is not a server, and keep the private
+   file and its passphrase in two places outside codecast and outside AWS:
+
+   ```bash
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -aes256 -out vault-recovery.pem
+   openssl pkey -in vault-recovery.pem -pubout | grep -v -- ----- | tr -d '\n'
+   ```
+
+   The second command prints the public half, for step 4.
+3. Run the setup script without `--apply`, read the policy, then with it. Confirm
+   the subscription AWS mails to the alarm address.
+   Undo: "Undoing it" below.
+4. Add `VAULT_RECOVERY_PUBLIC_KEY='…'` to the file the script wrote, send it with
+   `npx convex env set --force --from-file <file>`, and delete the file. Run
+   `packages/convex/run.sh connectionKeyRotation:keyServiceCheck`: it must answer
+   `ok: true`. Wait 35 minutes. Undo: unset the `VAULT_KMS_*` and
+   `VAULT_RECOVERY_PUBLIC_KEY` values.
+5. Run `connectionKeyRotation:check` and note `unreadable`. Set
+   `VAULT_KEY_SOURCE=kms`. New values are sealed under KMS from here. Save a test
+   secret in the Vault, reveal it, and delete it. Wait 35 minutes. Undo: unset it,
+   then run `run` with `{"dry":false}`, which writes what was sealed back in the
+   old format. Do that before redeploying older code, which cannot read the new one.
+6. `run` dry, then with `{"dry":false}`, then again: the second moves 0. A sign-in
+   being refreshed is counted `changed` and moves on a run half an hour later. Undo:
+   as in step 5.
+7. `check` until `safe_to_remove` is true (or `needs_older` is 0 and `unreadable`
+   is the count from step 5). `dead` counts sign-ins their own app's secret stopped
+   opening earlier: those people have to connect again, and no key helps.
+8. After a week with no alarm, unset `CONNECTION_SECRETS_KEY` and
+   `CONNECTION_SECRETS_KEY_PREVIOUS`. Keep the old key offline until step 9 ends.
+   Undo: set it again.
+9. The old key stays in Postgres as an old revision for as long as Convex keeps
+   those (5 days, longer while the cleanup is behind: infra/convex-host/README.md),
+   and in each nightly backup for 14 days after that. Then destroy the offline copy.
+
+**A copy of the database from before step 9 ends holds both the old key and values
+it opens**, and moving the live rows does nothing about such a copy. Delete copies
+nobody needs (manual dumps, disk snapshots). When one may have been read, replace the
+values themselves: each Vault entry at its provider, the Slack app (reinstall), and
+the Linear, Notion, Google, Whisk, Sentry, PostHog and Kaneo connections, the GitHub
+sign-ins and the Kaneo webhook secrets (rotate or reconnect).
+
+### Undoing it
+
+Unset `VAULT_KEY_SOURCE` with `CONNECTION_SECRETS_KEY` set, wait 35 minutes, run
+`run` with `{"dry":false}`, and `check` until `needs_older` is 0. Only then unset the
+`VAULT_KMS_*` values, delete the user's access key, and disable the KMS key. Schedule
+its deletion only once no backup you would restore holds values sealed under it.
+
+### Day to day
+
+- **Alarms.** `refused` (the credential tried from another address or for something
+  else), `elsewhere` (anyone else unwrapping), `changed` (the key's policy, its life,
+  a new access key, or the trail) and `volume`. Set `volume` from a week of real use,
+  about three times the busiest five minutes. CloudTrail names the workspace of each
+  unwrap.
+- **The host's address changes.** The key's policy names it, so change the policy
+  first (both addresses, then the new one alone). Otherwise nothing opens.
+- **Replacing the access key.** Create the user's second key, set both
+  `VAULT_KMS_ACCESS_KEY_ID` and `VAULT_KMS_SECRET_ACCESS_KEY` in one request, wait 35
+  minutes, run `keyServiceCheck`, delete the first key.
+- **Replacing the master key.** AWS renews its material every year under the same id,
+  which changes nothing here. For a new key, set `VAULT_KMS_KEY_ARN_PREVIOUS` to the
+  old ARN and `VAULT_KMS_KEY_ARN` to the new one in one request, wait 35 minutes, and
+  `run` as in step 6. The new key's policy has to name the same user.
+- **Restoring a backup** needs the KMS keys its values were sealed under.
+
+### If the key service is lost
+
+The AWS account is gone, or the key was deleted. Each data key is also stored
+encrypted to the recovery key of step 2, so the values can be brought back:
+
+1. Export the database, and take the export and the recovery key to a computer that
+   is offline. Remove the passphrase with `openssl pkey -in vault-recovery.pem -out rec.pem`.
+2. Write a new `CONNECTION_SECRETS_KEY` (`openssl rand -base64 32`) to a file, and run
+   `bun scripts/vault-recover.ts --export <dir> --recovery-key rec.pem --new-key-file <file> --out replacements.jsonl`.
+   It writes each value sealed under the new key, prints counts only, and names what is
+   `lost`: a GitHub token stored at sign-in, whose owner signs in again.
+3. Set `CONNECTION_SECRETS_KEY` and `VAULT_KEY_SOURCE=env` in one request, then call
+   `connectionKeyRotation:replace` with each line of the file, then
+   `connectionKeyRotation:run` with `{"dry":false}`, which takes the digests again.
+4. Set up a new key service and move to it as above. Destroy `rec.pem`.
+
+Try this once a year on a backup.
+
+### What was compared
+
+| | Stops | Does not stop |
+|---|---|---|
+| **KMS called by the backend** (chosen) | The database, a backup or the settings in it opening a value: the credential works only from the backend's address | Someone who runs code in the backend or holds its admin key, who can ask it to unwrap while they are there. Each unwrap is recorded. |
+| A small key service beside the backend, holding the AWS credential in a root-only file | The same, and the credential is not in the database at all | The same people. One more service to run, patch and keep up: when it is down, nothing opens. Can be added in front of KMS later without changing what is stored. |
+| A key in a file on the host | The database and backups alone | Anything that reads the host's disk. Convex functions cannot read files, so it needs the service above anyway, with no record of use and no way to take the key back. |
+
 ## Replacing the key
 
-`CONNECTION_SECRETS_KEY` encrypts Vault values (kept versions included), shared
-MCP server keys, mod secrets, pasted-token connections with their endpoints, and
-Kaneo webhook secrets, and it keys the value digests. OAuth connections (Google,
-Linear, Notion, Whisk) derive from each app's own client secret and are not
-part of this.
+This is for a deployment that seals under `CONNECTION_SECRETS_KEY`. It holds Vault
+values (kept versions included), shared MCP server keys, mod secrets, pasted-token
+connections with their endpoints, and Kaneo webhook secrets, and it keys the value
+digests. With `VAULT_KEY_SOURCE=env` it holds the Slack, GitHub and OAuth tokens
+too. While that is unset, OAuth tokens (Google, Linear, Notion, Whisk) derive from
+each app's own client secret and are not part of this.
 
 Reads try `CONNECTION_SECRETS_KEY`, then `CONNECTION_SECRETS_KEY_PREVIOUS` when
 it is set; writes use the first only. `connectionKeyRotation:run` moves what is
 stored to the first key (a dry run unless `dry` is false) and
-`connectionKeyRotation:check` counts what still needs the second. Both return
+`connectionKeyRotation:check` counts what still needs the second (`needs_older`). Both return
 counts only, and a long walk returns `done: false` with a `next` to pass back as
 `resume`.
 
@@ -272,9 +408,9 @@ and why the steps wait.
 5. `run` dry, then `run` with `{"dry":false}`, then again: the second moves 0.
    Undo: set the keys as in step 3's undo and run it again, which moves
    everything to the old key.
-6. `check` until `needs_previous` is 0 and `safe_to_remove` is true. When
+6. `check` until `needs_older` is 0 and `safe_to_remove` is true. When
    step 1 counted unreadable rows it stays false; the same `unreadable` count
-   with `needs_previous` 0 means the same thing.
+   with `needs_older` 0 means the same thing.
 7. Unset `CONNECTION_SECRETS_KEY_PREVIOUS`. Undo: set it to the old key again.
 
 A database backup taken before step 5 holds ciphertexts under the old key, so

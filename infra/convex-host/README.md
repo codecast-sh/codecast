@@ -213,6 +213,13 @@ exception for the VPC resolver `172.31.0.2` port 53, which the container's DNS
 uses. Setting `HttpTokens=required` takes metadata away from containers
 entirely (the hop limit of 1 already blocks their token request).
 
+Once the Vault uses AWS KMS (docs/architecture/vault.md "Moving to the key
+service"), the backend calls `kms.us-east-1.amazonaws.com` from this host's
+Elastic IP, and the key's policy admits that address alone. Change the policy
+before the address changes. `guardedFetch` refuses KMS hosts, so no request a
+user wrote reaches it from here. A KMS VPC endpoint would change the address KMS
+sees: do not add one without changing the policy.
+
 ## Stopping and starting the machine
 
 Downtime is about two and a half minutes. Do it in the overnight trough (the box

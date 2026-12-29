@@ -73,7 +73,7 @@ Credentials live in `app_installations` (`oauthConnectorsSchema.ts`), the one
 credential table, through a new token connector (`tokenConnectors.ts`): a pasted
 token is validated by a live call in an action, encrypted with the googleOAuth
 AES-GCM helpers under its own HKDF info string and the deployment key
-`CONNECTION_SECRETS_KEY`, and stored confirmed. Non-secret settings go in a new
+`CONNECTION_SECRETS_KEY` (or sealed under the key service, [vault.md](vault.md#encryption-and-where-values-travel)), and stored confirmed. Non-secret settings go in a new
 optional `config` field. `appDescriptors.ts` gains `sentry`, `posthog` and `app`
 with `connectKind: "token-paste"` (`app` with `tokenOptional`: its secret is
 optional, X8 signed requests); `appConnections.connectedAt` answers for
