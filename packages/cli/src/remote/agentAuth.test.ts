@@ -3,11 +3,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  skippedLoginAdvice,
   AGENT_AUTH_SOURCES, TOOL_AUTH_SOURCES, AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, codexAuthHealth,
   antigravityAuthHealth, collectAgentAuthBundle, withoutOptInLogins, describeBundle, filterProviderAuthMap, geminiAuthHealth, grokAuthHealth, mirrorEnvSkipReason,
   parseClientVersion, planAgentAuthPush, readClaudeSettingsEnvForMirror, readInstalledClientVersions, trustOnlyBundle, type AgentAuthBundle,
 } from "./agentAuth";
+import { skippedLoginAdvice } from "./agentAuthOutcome";
 import { parseAgentAuthReceiverOutput, remoteHome, type RemoteHost } from "./session-move";
 import { jwtClaims } from "../codexAuthDecode";
 import { codexAuthJson, jwt } from "../test-helpers/codexCloudFixtures";

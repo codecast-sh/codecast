@@ -38,7 +38,7 @@ import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
-import { isCiReservation, isRecordsReservation, machineCopies, type MachineCopies } from "@codecast/shared/contracts";
+import { deviceDisplayName, isCiReservation, isRecordsReservation, machineCopies, type DeviceNameSource, type MachineCopies } from "@codecast/shared/contracts";
 import { withoutOptInLogins, type HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
@@ -181,10 +181,16 @@ interface ReservationRow {
   cloud_host?: { instance_id: string } | null;
 }
 
-async function reservationRows(): Promise<ReservationRow[]> {
+/** The user's machines as the server lists them. */
+async function deviceRows(): Promise<Array<ReservationRow & DeviceNameSource>> {
   const { convexClient } = await import("../remote/convexClient.js");
   const cc = await convexClient({ timeoutMs: 5000 });
   return cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });
+}
+
+/** Device id → its shown name; empty while the server is out of reach. */
+export async function deviceNames(rows: typeof deviceRows = deviceRows): Promise<Map<string, string>> {
+  return new Map((await rows().catch(() => [])).map((d) => [d.device_id, deviceDisplayName(d)]));
 }
 
 /** An entry's reservation as last read, and whether the server has ever answered for it: an entry with neither a label nor a time says nothing either way. */
@@ -216,7 +222,7 @@ export const copiesFor = (r: Pick<CloudHost, "reservedFor" | "alsoForCi">): Mach
  * this read sets it, and only when the device id the entry knows is among the rows, because an instance reported by
  * another device alone does not say who can use the one there now.
  */
-export async function hostReservations(rows: () => Promise<ReservationRow[]> = reservationRows, now = Date.now(), hosts = readHosts()): Promise<Array<{ host: CloudHost; told: boolean }>> {
+export async function hostReservations(rows: () => Promise<ReservationRow[]> = deviceRows, now = Date.now(), hosts = readHosts()): Promise<Array<{ host: CloudHost; told: boolean }>> {
   if (!hosts.length) return [];
   const devices = await rows().catch(() => null);
   // Recorded for a later read with the server out of reach, so a registry that cannot be written now costs that alone:
