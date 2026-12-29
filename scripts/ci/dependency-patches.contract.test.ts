@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+// @ts-expect-error plain node script, no types
 import { replaceFile } from "../../patches/convexAuthFiles.mjs";
 
 const PATCHES = join(import.meta.dir, "../../patches");
