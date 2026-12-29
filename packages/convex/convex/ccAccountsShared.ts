@@ -3,6 +3,7 @@
 
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
+import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./lib/blockedWorkers";
 import { hasModelRoom, pooledPinOffStore, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
@@ -1318,7 +1319,7 @@ export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_
 export async function releaseUnreachableWorkerPark(ctx: { db: any }, conversationId: any) {
   const conversation = await ctx.db.get(conversationId);
   if (!conversation?.pending_api_error || !runsInParentProcess(conversation)) return;
-  await ctx.db.patch(conversation._id, BLOCKED_FLAG_CLEAR);
+  await ctx.db.patch(conversation._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conversation) });
 }
 
 export { actedBlockedConversations, skippedBlockedWorkers } from "./lib/blockedWorkers";
@@ -1487,9 +1488,10 @@ export function isAgentSpawnedConversation(conv: {
 // Stale-flag sweep: past the revive window the flag stops meaning "current
 // incident" and just pollutes badges/selection — clear it.
 export function shouldSweepStaleFlag(
-  conv: { pending_api_error?: boolean; pending_api_error_at?: number | null; updated_at?: number },
+  conv: { pending_api_error?: boolean; pending_api_error_at?: number | null; updated_at?: number; session_error?: string | null },
   now: number,
 ): boolean {
-  return conv.pending_api_error === true && !isCurrentBlock(conv, now);
+  // A session kept stopped with its machine still says so, however long that lasts.
+  return conv.pending_api_error === true && !isCurrentBlock(conv, now) && conv.session_error !== RECORDS_KEPT_NOTE;
 }
 
