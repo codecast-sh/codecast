@@ -7,7 +7,9 @@ import * as os from "os";
 import * as path from "path";
 import { currentModelInventory, ensureModelInventoryFresh } from "./modelInventory.js";
 import { opencodeProfileDirs } from "./opencodeProfileEnv.js";
+import { collectOpencodeProfileInventory } from "./opencodeProfileInventory.js";
 import { refreshOpencodeProfileModels, resetOpencodeProfileModelsForTests } from "./opencodeProfileModels.js";
+import { shareProfiles } from "./servers/shareOut.js";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 
 let root: string;
@@ -57,4 +59,24 @@ test("a held host starts no client for its model lists, and starts them again on
   for (let i = 0; i < 200 && !currentModelInventory(); i++) await Bun.sleep(25);
   expect(started()).toEqual(["agy", "opencode"]);
   expect(currentModelInventory()?.clients.opencode).toEqual(["go/one"]);
+});
+
+test("after a restart on a held host the report says which lists are short, and is sent whole once the hold is over", async () => {
+  fs.mkdirSync(path.join(opencodeProfileDirs("go").dir, "data", "opencode"), { recursive: true });
+  policy("{}");
+  expect(await profileRuns()).toBe(1);
+  policy('{"hold":{"host":"records"}}');
+  const before = await collectOpencodeProfileInventory();
+  expect(before).toMatchObject({ profiles: [{ id: "go", models: [{ id: "p/m" }] }] });
+  expect(before.models_short).toBeUndefined();
+
+  resetOpencodeProfileModelsForTests(); // what a restart leaves
+  const held = await collectOpencodeProfileInventory();
+  expect(held).toMatchObject({ profiles: [{ id: "go", models: [] }], models_short: ["go"] });
+  expect(shareProfiles("opencode", held)).toMatchObject({ profiles: [{ id: "go", models: [] }], models_short: ["go"] });
+
+  policy("{}");
+  const free = await collectOpencodeProfileInventory();
+  expect(free.models_short).toBeUndefined();
+  expect(free.hash).not.toBe(held.hash);
 });
