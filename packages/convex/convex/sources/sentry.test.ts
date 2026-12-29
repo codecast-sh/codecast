@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
 import { getFunctionName } from "convex/server";
 import schema from "../schema";
 import { armedTriggerRows, makeFakeDb, schemaIndexes } from "../testDb";
@@ -40,6 +41,8 @@ import {
   trimFrames,
   type SentryTarget,
 } from "./sentry";
+
+beforeEach(() => knowPublicHosts("sentry.io", "us.sentry.io", "acme.sentry.io", "sentry.acme.dev", "sentry.example.com"));
 
 // Recorded shapes: the fields Sentry's API and webhooks send, trimmed to what
 // the adapter reads plus a few it must ignore. No live token is used here.

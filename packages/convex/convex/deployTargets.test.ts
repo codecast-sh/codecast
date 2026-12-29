@@ -356,7 +356,7 @@ describe("a repository GitHub does not report", () => {
 });
 
 describe("a json live reader's url (pollLiveReaders)", () => {
-  test("only http(s) to a public host is fetched", () => {
+  test("only https to a public host is fetched", () => {
     for (const url of [
       "file:///etc/passwd",
       "ftp://dl.acme.dev/latest.json",
@@ -378,6 +378,7 @@ describe("a json live reader's url (pollLiveReaders)", () => {
       "http://db.internal/x",
       "http://printer.local/x",
       "https://user:pw@dl.acme.dev/latest.json",
+      "http://dl.acme.dev/latest.json",
     ]) expect([url, liveReaderUrlRefusal(url) !== null]).toEqual([url, true]);
   });
 
@@ -391,7 +392,7 @@ describe("a json live reader's url (pollLiveReaders)", () => {
   test("a public release document is still read", () => {
     for (const url of [
       "https://dl.acme.dev/latest.json",
-      "http://dl.acme.dev:8080/latest.json",
+      "https://dl.acme.dev:8443/latest.json",
       "https://8.8.8.8/latest.json",
       "https://172.32.0.1/x",
       "https://[2606:4700::1111]/x",

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { internalHostRefusal, tokenHttp } from "./tokenHttp";
+import { withPublicDns } from "./publicDns.testkit";
+import { internalHostRefusal, tokenHttp as send, type FetchLike, type TokenHttpRequest } from "./tokenHttp";
+
+const resolve = async () => ["93.184.216.34"];
+const tokenHttp = (fetchImpl: FetchLike, req: TokenHttpRequest) => send(fetchImpl, { resolve, ...req });
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -46,6 +50,22 @@ describe("tokenHttp", () => {
     const res = await tokenHttp(async () => ((called = true), json(200, {})), { url: "https://10.0.0.1/x", token: "tok", vendor: "Acme" });
     expect(res).toMatchObject({ ok: false, status: 0, failure: "refused_host" });
     expect(called).toBe(false);
+  });
+
+  test("a public name that resolves inside a network is refused before any call, and the address is not repeated", async () => {
+    for (const addrs of [["10.0.0.5"], ["93.184.216.34", "169.254.169.254"], ["::ffff:127.0.0.1"]]) {
+      let called = false;
+      const res = await tokenHttp(async () => ((called = true), json(200, {})), { url: "https://api.example.com/x", token: "tok", vendor: "Acme", resolve: async () => addrs });
+      expect([res.failure, called]).toEqual(["refused_host", false]);
+      expect(res.error).toContain("private address");
+      expect(res.error).not.toContain(addrs[addrs.length - 1]);
+    }
+  });
+
+  test("the name is looked up through the same fetch when no resolver is given", async () => {
+    const seen: string[] = [];
+    const res = await send(withPublicDns(async (url) => (seen.push(url), json(200, {}))), { url: "https://lookup.example.com/x", token: "tok", vendor: "Acme" });
+    expect([res.ok, seen]).toEqual([true, ["https://lookup.example.com/x"]]);
   });
 
   test("a redirect is refused with its body cancelled and its target never echoed", async () => {

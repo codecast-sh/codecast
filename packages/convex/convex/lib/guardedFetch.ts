@@ -3,13 +3,19 @@
 // network, beside services and the cloud metadata endpoint, so before any
 // request leaves:
 //   - the URL's literal host must be public (shared/contracts/internalHost);
+//   - a host name is called over https only;
 //   - a host name must resolve, and every address it resolves to must be
 //     public, so a public name pointing at 10.x is refused. Convex actions
 //     cannot resolve DNS themselves, so names are resolved over DNS-over-HTTPS;
 //   - every redirect hop passes the same checks before it is requested.
-// The resolve-then-fetch pair leaves a window for DNS rebinding (a name that
-// answers our resolver and the backend's differently); egress rules on the
-// host are the layer that closes it.
+// Convex's fetch cannot connect to the address that was checked: it takes a URL,
+// has no lookup or agent to hand it, and resolves the name again. So a name that
+// answers our resolver and the backend's differently can still choose where the
+// connection goes. https is what makes that worth nothing: whatever answers there
+// must hold a certificate for the name, which nothing inside our network does (and
+// cloud metadata speaks plain http), so no request is sent and nothing is read. A
+// connection attempt can still tell an open port from a closed one; the egress rule
+// in infra/convex-host/README.md ends that too.
 // A leaf module with no Convex imports.
 import { internalAddressRefusal, internalHostRefusal as literalHostRefusal, isIpLiteral } from "@codecast/shared/contracts/internalHost";
 
@@ -107,6 +113,7 @@ export async function fetchTargetRefusal(raw: string, resolve: Resolver): Promis
   if (literal) return literal;
   const host = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (isIpLiteral(host)) return null;
+  if (new URL(raw).protocol !== "https:") return `${host} must be called over https`;
   const addrs = await resolve(host);
   if (addrs === null) return `${host} could not be resolved`;
   if (!addrs.length) return `${host} does not resolve`;
@@ -115,6 +122,19 @@ export async function fetchTargetRefusal(raw: string, resolve: Resolver): Promis
     if (refused) return `${host} resolves to ${refused}`;
   }
   return null;
+}
+
+/**
+ * A refusal as a request may report it. DNS can change after an address is
+ * saved, and the message of a request that then fails reaches `last_error`,
+ * which the whole team reads: it must not tell them which address the name
+ * now resolves to. The save-time check keeps the address, since the admin who
+ * typed the URL is the one reading it.
+ */
+export function withoutResolvedAddress(refusal: string): string {
+  return refusal
+    .replace(/ resolves to \S+ is a private address/, " resolves to a private address")
+    .replace(/ resolves to \S+ is not an address/, " resolves to something that is not an address");
 }
 
 /** A URL refused as one inside our own network. Its message names the host and why, never anything the server read. */

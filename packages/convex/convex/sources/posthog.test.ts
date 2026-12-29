@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
 import { getFunctionName } from "convex/server";
 import { gzipSync, strFromU8, strToU8 } from "fflate";
 import schema from "../schema";
@@ -32,6 +33,8 @@ import {
   SNAPSHOT_BLOBS_PER_READ,
   sourceForCaller,
 } from "./posthog";
+
+beforeEach(() => knowPublicHosts("us.posthog.com", "eu.posthog.com"));
 
 const h = (fn: any) => fn._handler;
 const conn = { token: "phx_SECRET", host: "https://us.posthog.com", project_id: "77" };

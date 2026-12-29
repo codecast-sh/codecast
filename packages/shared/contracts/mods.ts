@@ -232,7 +232,8 @@ export function validateManifest(raw: unknown): ManifestCheck {
       else if (!o.origins.every((x) => fetchAllows(perms?.fetch, x as string))) errors.push(`secrets: "${name}" goes to an origin permissions.fetch does not list`);
       else for (const origin of o.origins as string[]) {
         // A secret is attached on codecast's servers, so its origins must be on the public internet.
-        const refused = internalHostRefusal(origin);
+        // Over https only: the key would otherwise cross the network in the clear, and the server refuses the call.
+        const refused = origin.startsWith("https://") ? internalHostRefusal(origin) : "it is not https";
         if (refused) errors.push(`secrets: "${name}" goes to ${origin}, which codecast's servers do not call (${refused})`);
       }
       if (o.header !== undefined && (typeof o.header !== "string" || !/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(o.header))) errors.push(`secrets: "${name}".header must be a header name, like X-Api-Key`);

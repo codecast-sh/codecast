@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "./lib/publicDns.testkit";
 import { makeFakeDb } from "./testDb";
 import {
   connectTarget,
@@ -13,6 +14,8 @@ import {
 import { ISSUE_ADAPTERS } from "./lib/issueProviders";
 import { parseStoredEndpoint } from "./lib/issueEndpoint";
 import { listConnections } from "./appConnections";
+
+beforeEach(() => knowPublicHosts("sentry.io"));
 
 // A connection's own endpoint (issue-sync.md S11): an optional base URL and
 // extra headers, saved with the credential, encrypted, checked when saved,
