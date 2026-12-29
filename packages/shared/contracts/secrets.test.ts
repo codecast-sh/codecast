@@ -298,6 +298,30 @@ describe("env and redaction", () => {
     for (const v of ["manager", "settings"]) expect(got).not.toContain(v);
   });
 
+  test("a markdown divider or rule is layout, not a secret; any other line of symbols still is one", () => {
+    const dividers = ["|---|---|---|---|---|", "|:--------|--------:|", "---: |---|---|---|---|", "=".repeat(200), "_".repeat(20), "*".repeat(20)];
+    const symbols = "#%&!?*+~";
+    const bare = symbols.repeat(2);
+    const token = b64(40, 5);
+    const secrets = `${bare}\n${token}\nPASSWORD=${symbols}\nDB_PASSWORD=${"-=".repeat(8)}\n`;
+    const without = redactionValuesOf("file", { content: secrets });
+    for (const v of [bare, token, symbols, "-=".repeat(8)]) expect(without).toContain(v);
+    for (const filler of ["", "some words here\n".repeat(700)]) {
+      const got = redactionValuesOf("file", { content: `| a | b |\n${dividers.join("\n")}\n${secrets}${filler}` });
+      for (const v of dividers) expect(got).not.toContain(v);
+      expect(got.filter((v) => /^[\s|:=_*-]+$/.test(v))).toEqual(["-=".repeat(8)]);
+      for (const v of without.slice(1)) expect(got).toContain(v);
+    }
+    // Under a name, even one of underscores or dashes, such a value is still a secret.
+    const named = ["*-_==:||**:_-:|=", "=-:_*|=-:_*|=-:_*", "_-==:*__-==:_*-_=="];
+    const underscored = redactionValuesOf("file", { content: `OTHER=example1234\n__=${named[0]}\n_: ${named[1]}\n--: ${named[2]}\n` });
+    for (const v of named) expect(underscored).toContain(v);
+    for (const v of [symbols, "=".repeat(16)]) {
+      expect(redactionValuesOf("key", { value: v })).toEqual([v]);
+      expect(redactionValuesOf("login", { username: "ana", password: v })).toEqual([v]);
+    }
+  });
+
   test("a sign-in redacts its session cookies, never consent or preference words", () => {
     const cookie = (name: string, value: string, httpOnly = false) => ({ name, value, domain: ".acme.dev", path: "/", secure: true, httpOnly });
     const cookies = [
