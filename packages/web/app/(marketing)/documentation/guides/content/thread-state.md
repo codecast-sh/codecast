@@ -21,6 +21,7 @@ You don't need to ask for it once it is on, but you can steer it:
 - The mark says who acts next: in progress, needs you, complete or sleeping. When the session waits on you, the words are what it asks. Otherwise they are the headline, where the work stands. A yellow count says how many things it needs from you.
 - At the end, how old it is, such as *4m*. Once the thread has run well past the note, it turns yellow, and when messages are why, it counts them: *4h · 64 new messages*.
 - While the agent works, its live status takes the line and the note shrinks to a pin and its count.
+- To keep it out of the way, press the small arrow beside it. The line folds to the pin and its count in every session on this device until you press the arrow again. The pin still opens the whole note.
 
 Click the line and the whole note opens above the composer. Each thing the agent needs from you is its own row: click one to quote it into your message, or to open the decision it is about. The note stays open while you type, so you can answer several in one message. A row that ends in a command has a **Copy** button. Under the asks, **Done** is a checklist of what is finished, and **Next** says what happens next and when. The unpin button clears the note; a toast reads *Pinned state cleared* with **Undo**.
 

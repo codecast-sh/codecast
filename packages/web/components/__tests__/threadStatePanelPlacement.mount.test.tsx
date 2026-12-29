@@ -195,6 +195,35 @@ test("a session the classifier files under Needs you, with no pin, shows the ask
   host.remove();
 });
 
+test("folding shrinks the line to its pin in every thread, and the pin still opens the card", async () => {
+  const row = useInboxStore.getState().sessions[ID];
+  useInboxStore.setState({ sessions: { [ID]: { ...row, agent_status: "idle", settle_ask: null, settle_verdict: null } } } as any);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const pin = { threadState: "Two ways to go\nYou: pick one", threadStateAt: Date.now(), threadStateMsgCount: 8, threadStateStatus: "blocked", messageCount: 8 };
+  const folded = () => !!host.querySelector("[data-cc-state-line][data-cc-state-folded]");
+  const fold = () => host.querySelector<HTMLButtonElement>("[data-cc-state-fold]")!;
+  await act(async () => root.render(<ThreadStatePanel conversationId={ID} {...pin} />));
+  expect(folded()).toBe(false);
+  await act(async () => fold().click());
+  expect(folded()).toBe(true);
+  expect(useInboxStore.getState().clientState.ui?.thread_state_collapsed).toBe(true);
+  await act(async () => host.querySelector("button")!.click());
+  expect(document.querySelector("[data-cc-state-card]")?.textContent).toContain("pick one");
+  // Another thread opens folded too; with no composer the line has a row of its own and stays whole.
+  await act(async () => root.render(<ThreadStatePanel conversationId="another-thread" {...pin} />));
+  expect(folded()).toBe(true);
+  await act(async () => root.render(<ThreadStatePanel conversationId="another-thread" {...pin} strip />));
+  expect(folded()).toBe(false);
+  expect(fold()).toBeNull();
+  await act(async () => root.render(<ThreadStatePanel conversationId={ID} {...pin} />));
+  await act(async () => fold().click());
+  expect(folded()).toBe(false);
+  await act(async () => root.unmount());
+  host.remove();
+});
+
 test("Continue sends once from a stopped session and defers to questions and pending sends", async () => {
   const { ContinueSession } = await import("../ContinueSession");
   const host = document.createElement("div");

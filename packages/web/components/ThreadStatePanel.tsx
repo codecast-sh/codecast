@@ -1,7 +1,7 @@
 "use client";
 
 import React, { memo, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, Copy, Maximize2, Pin, PinOff, Reply } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Maximize2, Pin, PinOff, Reply } from "lucide-react";
 import { useDecisionOpener } from "../lib/decisionOpenRegistry";
 import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { sessionNeedWord } from "../lib/threadState";
@@ -36,6 +36,9 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 //
 // While an agent runs, the status line says so and this shrinks to a pin and
 // its ask count (ComposerShell's data-cc-status-live, app/globals.css).
+//
+// Folded (the chevron beside it), it stays that small at rest too, in every
+// thread on this device.
 //
 // Age stays honest without crying wolf: once the thread has run well past the
 // state it counts the messages since and turns yellow. Past that the view is
@@ -94,6 +97,7 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
   // names it ("answer the card…"), so pressing the ask opens it.
   const openDecision = useDecisionOpener(conversationId);
   const priorityLine = usePriorityPinLine(conversationId);
+  const folded = useInboxStore((s) => !!s.clientState?.ui?.thread_state_collapsed);
 
   const clear = (headline: string) => {
     // Nulls, not undefined: the patch rail reads null as an explicit clear and
@@ -139,10 +143,14 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
       linkedPrs={linkedPrs}
       priorityLine={priorityLine}
       strip={strip}
+      folded={folded}
+      onFold={setFolded}
       onClear={canClear ? clear : undefined}
     />
   );
 });
+
+const setFolded = (folded: boolean) => useInboxStore.getState().updateClientUI({ thread_state_collapsed: folded });
 
 type StateFields = {
   question?: SettleAsk | null;
@@ -200,6 +208,8 @@ export function ThreadStatePanelView({
   onClear,
   onOpenDecision,
   strip = false,
+  folded = false,
+  onFold,
   ...fields
 }: StateFields & {
   conversationId: string;
@@ -211,6 +221,9 @@ export function ThreadStatePanelView({
   /** Opens the decision docked above the composer, when the thread has one open. */
   onOpenDecision?: () => void;
   strip?: boolean;
+  /** Down to a pin and the ask count. A strip has a row of its own, so it never folds. */
+  folded?: boolean;
+  onFold?: (folded: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   useWatchEffect(() => setOpen(false), [conversationId]);
@@ -235,7 +248,7 @@ export function ThreadStatePanelView({
   if (!state && !prStatus && !otherPrs.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return null;
 
   const line = (
-    <div ref={lineRef} data-cc-state-line className="flex min-w-0 items-center gap-2 text-meta">
+    <div ref={lineRef} data-cc-state-line data-cc-state-folded={(state && folded && !strip) || undefined} className="flex min-w-0 items-center gap-2 text-meta">
       {state && (
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
@@ -268,6 +281,19 @@ export function ThreadStatePanelView({
             />
           </PopoverContent>
         </Popover>
+      )}
+      {state && onFold && !strip && (
+        <button
+          type="button"
+          data-cc-state-fold
+          onClick={() => { setOpen(false); onFold(!folded); }}
+          title={folded ? "Unfold the pinned state" : "Fold the pinned state"}
+          aria-label={folded ? "Unfold the pinned state" : "Fold the pinned state"}
+          aria-expanded={!folded}
+          className="-ml-1.5 flex h-6 w-5 shrink-0 items-center justify-center rounded-md text-sol-text-dim transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text"
+        >
+          {folded ? <ChevronRight className="h-3 w-3" strokeWidth={2} /> : <ChevronLeft className="h-3 w-3" strokeWidth={2} />}
+        </button>
       )}
       <PrStack shepherd={prStatus} prs={otherPrs} />
     </div>
