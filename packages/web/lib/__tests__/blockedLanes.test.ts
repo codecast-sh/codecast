@@ -493,3 +493,24 @@ test("machines given different accounts keep rows of their own once their readin
   expect(targets({ a: "email:three@x.com", b: "email:two@x.com" })).toEqual([[["a"], "three@x.com"], [["b"], "two@x.com"]]);
   expect(targets({ a: "email:three@x.com", b: "email:three@x.com" })).toEqual([[["a", "b"], "three@x.com"]]);
 });
+
+test("a signed-out machine whose only login is spent for its sessions' model waits, whatever stopped them", () => {
+  const usage = { ...read("me", 10, 1).usage, scoped: [{ label: "Fable", percent: 100, resets_at: NOW + 50 * H }] };
+  const mac: LaneDevice = { ...rented, active_email: "me@x.com", profiles: [{ name: "me", email: "me@x.com", login_expired_at: NOW - H, usage }] };
+  const lane = (kind: string, model: string, now = NOW) =>
+    blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", pending_api_error_kind: kind, model }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac], now), pool: [], now })[0];
+  for (const kind of ["auth", "limit", "connection", "context"]) {
+    expect([kind, lane(kind, "claude-fable-5-2").state, lane(kind, "claude-fable-5-2").signIn]).toEqual([kind, "wait", undefined]);
+    expect([kind, lane(kind, "claude-opus-5-6").state]).toEqual([kind, "continue"]);
+  }
+  // Once its week has reset, the sign-in is what brings them back.
+  const reset = lane("auth", "claude-fable-5-2", NOW + 51 * H);
+  expect([reset.state, reset.signIn?.email]).toEqual(["continue", "me@x.com"]);
+});
+
+test("a kept-off account with a current reading for the sessions' model is offered before one without", () => {
+  const row = (name: string, percent: number, resetsInH: number): LanePoolRow => ({ mine: true, team_id: null, email: `${name}@x.com`, device_ids: [], usage: { ...read(name, percent, 30).usage, scoped: [{ label: "Fable", percent, resets_at: NOW + resetsInH * H }] } });
+  const machine = { ...tried("host", 0, [read("current", 100, 1)]), auto_switch_state: undefined };
+  const [lane] = blockedLanes({ sessions: [{ _id: "a", owner_device_id: "host", pending_api_error_kind: "limit", model: "claude-fable-5-2" }], executorFor: laneExecutor([machine]), pool: [row("stale", 5, -0.1), row("fresh", 30, 50)], now: NOW });
+  expect(lane.keptOff.map((a) => [a.email, a.measured])).toEqual([["fresh@x.com", true], ["stale@x.com", false]]);
+});
