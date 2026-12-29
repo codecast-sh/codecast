@@ -533,7 +533,6 @@ import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
-import { automaticUpdates } from "./config/automaticUpdates.js";
 import { formatInstall, installHarnessCause, installOf, reinstallFromScript } from "./installLog.js";
 import { applyManagedPolicy, effectivePolicy, managedExcludedPaths, policySnippetAvailability, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import {
@@ -30170,13 +30169,11 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
 
     const currentVersion = getVersion();
     if (compareVersions(currentVersion, minVersion) < 0) {
-      // The user turned automatic updates off: the device page shows that an
-      // update is required, and the update waits for someone to ask for it.
-      // A managed install (Codecast.pkg) waits for the MDM to ship a newer pkg.
-      const auto = automaticUpdates(CONFIG_FILE);
-      if (auto !== "on" || isManagedInstall()) {
+      // A forced release goes to every machine, one with automatic updates off included: that switch is for releases
+      // nobody forced. A managed install (Codecast.pkg) cannot replace itself and waits for the MDM's newer pkg.
+      if (isManagedInstall()) {
         if (forcedUpdateDeclinedFor !== minVersion) {
-          log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}; ${isManagedInstall() ? "installed by the organization's MDM, so waiting for a newer Codecast.pkg" : `automatic update is off${auto === "unreadable" ? " (the settings file could not be read)" : ""}, so waiting for a manual update`}`);
+          log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}; installed by the organization's MDM, so waiting for a newer Codecast.pkg`);
           forcedUpdateDeclinedFor = minVersion;
         }
         return false;
@@ -35342,8 +35339,8 @@ export async function runWatchdog(): Promise<void> {
 
   // 3b. Check min_cli_version -- if daemon binary is outdated, update it
   // This catches cases where the daemon's own checkForForcedUpdate failed or killed the daemon
-  if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0 && (automaticUpdates(CONFIG_FILE) !== "on" || isManagedInstall())) {
-    logLine(`Binary outdated: current=${version} min=${minCliVersion}; ${isManagedInstall() ? "managed install, the MDM ships updates" : "automatic update is off"}, leaving it`);
+  if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0 && isManagedInstall()) {
+    logLine(`Binary outdated: current=${version} min=${minCliVersion}; managed install, the MDM ships updates, leaving it`);
   } else if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0
     && forcedUpdateWaits(version, (await updater.fetchManifest().catch(() => null))?.version ?? null)) {
     // The newest release already: a reinstall would restart into the same version (checkForForcedUpdate).

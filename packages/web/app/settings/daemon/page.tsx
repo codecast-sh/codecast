@@ -19,8 +19,8 @@ import { behindRelease, newestRelease, useLatestCliRelease } from "../../../lib/
 /**
  * Daemon: the codecast daemon on one machine. What version it runs, whether it
  * is healthy, and whether it may update itself. With automatic update off, a
- * machine takes a new release only when you press Update here or run
- * `cast update` there, so nothing about it changes between those moments.
+ * machine takes a new release when you press Update here or run `cast update`
+ * there; a forced release (below the minimum version) installs either way.
  */
 export default function DaemonPage() {
   const panel = useDeviceSettingsPanel(useSearchParams().get("device"));
@@ -159,7 +159,7 @@ function UpdatesSection({ d, panel }: { d: Device; panel: ReturnType<typeof useD
             ? "This machine's CLI always updates itself. Update it once with cast update to get this switch."
             : auto
               ? "On. New releases install on their own, and codecast refreshes its hooks and CLAUDE.md sections to match."
-              : "Off. A new release installs only when you press Update here or run cast update on the machine. Each change it makes still shows in Harness."
+              : "Off. A new release installs when you press Update here or run cast update on the machine, and a required one installs on its own. Each change it makes still shows in Harness."
         }
       >
         <Switch
