@@ -121,6 +121,13 @@ export function gateResponseOf(key: string | undefined, note: string | undefined
   return new RegExp(`^\\[?${escaped}\\]?([:\\s]|$)`, "i").test(text) ? text : `${key}: ${text}`;
 }
 
+/** What an answer hands a run, and every edge the runner may match it to: its graph's, and those the card's options took. */
+export function gateAnswerOf(answer: { answer_index?: number; answer_text?: string }, label: string | undefined, mirror: ReadonlyArray<GateChoice>, edges: ReadonlyArray<GateChoice>): { response: string; edges: GateChoice[] } {
+  const picked = answer.answer_index !== undefined;
+  const response = gateResponseOf(picked ? mirror[answer.answer_index!]?.key : undefined, answer.answer_text, label, picked);
+  return { response, edges: [...edges, ...mirror].filter((c) => c.key) };
+}
+
 /**
  * What a resume at `node` does to the run's gate binding: keep it, bind the answer back, or clear it (null).
  *
