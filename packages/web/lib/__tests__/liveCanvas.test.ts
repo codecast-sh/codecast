@@ -5,6 +5,7 @@ import { buildCanvasRuntime } from "../../scripts/build-canvas-runtime.mjs";
 import { buildLiveCanvas } from "../../../shared/render/liveCanvas";
 import { canvasHrefToRoute } from "../canvasLinks";
 import { isLiveCanvas as decide } from "../../../shared/render/isLiveCanvas";
+import { defuseShadowTemplates, writeDefused } from "../../../shared/render/shadowTemplates";
 import { closedPicturesDrawn } from "../canvasClosedPictures";
 
 const isLiveCanvas = (code: string) => decide(code, closedPicturesDrawn);
@@ -70,9 +71,66 @@ test("the canvas runs in a frame inside ours, neither with codecast's origin, an
   expect(inner).toContain("--sol-blue:#123456");
 });
 
+/** The shadow attributes a template would still carry once a browser has parsed `html`. */
+const parser = new JSDOM("").window.document;
+const shadowed = (html: string) => {
+  const all = (root: ParentNode): Element[] => [...root.querySelectorAll("template")].flatMap((t) => [t, ...all(t.content)]);
+  const box = parser.createElement("div");
+  box.innerHTML = html;
+  return all(box).flatMap((t) => t.getAttributeNames().filter((n) => n.startsWith("shadowroot")));
+};
+
 test("a declarative shadow root, where the runtime could not see a frame, is defused", () => {
   const inner = frameOf(build('<div><template shadowrootmode="closed"><iframe srcdoc="x"></iframe></template></div><script>1</script>')).getAttribute("srcdoc")!;
-  expect(inner).not.toMatch(/<template shadowrootmode/i);
+  expect(shadowed(inner)).toEqual([]);
+  expect(inner).toContain('<template data-shadowrootmode="closed">');
+  for (const html of [
+    "<TEMPLATE/ShadowRootMode=open>", '<template a=">" shadowrootmode=open>', "<template a='\"' shadowrootmode='open'>", '<template a="b"shadowrootmode=open>', "<template a = b/ shadowrootmode>",
+    '<!-- <template a=" --><template shadowrootmode=open>', '<p title="<template b=\'"><template shadowrootmode=open>',
+  ]) {
+    expect([html, shadowed(html).length]).toEqual([html, 1]);
+    expect([html, shadowed(defuseShadowTemplates(html).html)]).toEqual([html, []]);
+  }
+});
+
+test("no arrangement of tags, quotes and comments brings a declarative shadow root past the renaming", () => {
+  const parts = ["<template", "shadowrootmode", " ", "/", "=", '"', "'", ">", "a", "\n", "<!--", "-->", "<p", "<script>", "</script>", "</template>"];
+  let seed = 7, live = 0;
+  const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  let html = "", safe = "";
+  for (let i = 0; i < 20_000; i++) {
+    const code = Array.from({ length: 6 + pick(8) }, () => parts[pick(3) ? pick(8) : pick(parts.length)]).join("") + ">";
+    if (shadowed(code).length) live++;
+    const out = defuseShadowTemplates(code).html;
+    if (shadowed(out).length) { html = code; safe = out; break; }
+  }
+  expect([html, safe]).toEqual(["", ""]);
+  expect(live).toBeGreaterThan(200);
+}, 30_000);
+
+test("a script and a text keep their shadowRoot, in the page and in what a script writes", async () => {
+  const text = '<p>shadowRoot = open</p><div id="host"></div><template id="t"><b>x</b></template>';
+  const script = 'const shadowRoot = document.getElementById("host").attachShadow({mode:"open"}); shadowRoot.append(document.getElementById("t").content.cloneNode(true)); window.drawn = host.shadowRoot.innerHTML; const shadowrootmode = 1';
+  const inner = frameOf(build(`${text}<script>${script}</script>`)).getAttribute("srcdoc")!;
+  expect(inner).toContain(`${text}<script>${script}</script>`);
+  const dom = new JSDOM(inner.replace(/<meta http-equiv[^>]*>/, ""), { runScripts: "dangerously", url: "https://canvas.test", beforeParse(w: any) { w.ResizeObserver = class { observe() {} }; } });
+  await new Promise((r) => setTimeout(r, 20));
+  expect((dom.window as any).drawn).toBe("<b>x</b>");
+  dom.window.close();
+
+  const written: string[] = [];
+  const write = writeDefused((html) => written.push(html));
+  write("<p>shadowRoot = 1</p>");
+  expect(written.join("")).toBe("<p>shadowRoot = 1</p>");
+  // A tag that comes in pieces reaches the parser whole, or not at all.
+  for (const piece of ["<i>a</i><tem", "plate ", "a='>", "' shadow", "rootmode=open", "><b>c</b>", "<template shadowrootmode="]) write(piece);
+  expect(written.join("")).toBe("<p>shadowRoot = 1</p><i>a</i><template a='>' data-shadowrootmode=open><b>c</b>");
+});
+
+test("a long hostile canvas is scanned once", () => {
+  const start = performance.now();
+  for (const html of ['<template "'.repeat(40_000), "<template a='".repeat(40_000), "<template shadowrootmode ".repeat(20_000), "<templat".repeat(60_000)]) writeDefused(() => {})(html);
+  expect(performance.now() - start).toBeLessThan(2_000);
 });
 
 test("the runtime takes away WebRTC and child frames, and reports a pressed link and a failure", async () => {

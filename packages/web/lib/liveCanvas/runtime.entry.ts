@@ -3,6 +3,7 @@
 // page's policy cannot, fills in what a sandboxed page lacks, and gives the
 // canvas the same tabs and sortable tables a static one has.
 
+import { writeDefused } from "../../../shared/render/shadowTemplates";
 import { hydrateWidgets } from "../castWidgets";
 
 const LINK = "codecast:canvas-link";
@@ -35,10 +36,8 @@ pin(Element.prototype, "attachShadow", function (this: Element, init: ShadowRoot
 for (const target of [Element.prototype, ShadowRoot.prototype, Document] as object[]) {
   for (const name of Object.getOwnPropertyNames(target)) if (/HTMLUnsafe$/.test(name)) pin(target, name, undefined);
 }
-for (const name of ["write", "writeln"] as const) {
-  const write = document[name].bind(document);
-  pin(Document.prototype, name, (...parts: string[]) => write(parts.join("").replace(/shadowroot/gi, "data-shadowroot")));
-}
+const written = writeDefused(document.write.bind(document));
+for (const [name, end] of [["write", ""], ["writeln", "\n"]] as const) pin(Document.prototype, name, (...parts: string[]) => written(parts.join("") + end));
 
 // Storage throws in a sandboxed page, and libraries touch it on load. It lasts as long as the canvas does.
 for (const name of ["localStorage", "sessionStorage"]) {
