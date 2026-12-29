@@ -463,11 +463,12 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
   // claim is checked: final words that ask, offer or hand the person an item
   // need them whatever the pin says (shared doneClaimRefuted).
   const st = session?.agent_status;
-  if (st === "dormant" || st === "waiting") return { scheduled: false, reason: "declared" };
+  const disputed = st === "waiting" && conv.thread_state_status === "blocked";
+  if (st === "dormant" || (st === "waiting" && !disputed)) return { scheduled: false, reason: "declared" };
   // The daemon parks a quiet session hours after its settle; its last words
   // still stand, so a silent check that comes that late reads them.
   const parkedSince = !!args.silent && st === "hibernated";
-  if (st && st !== "idle" && st !== "done" && !parkedSince) return { scheduled: false, reason: `status_${st}` };
+  if (st && st !== "idle" && st !== "done" && !disputed && !parkedSince) return { scheduled: false, reason: `status_${st}` };
   // A turn that just ended has its live check on the way, which tells; a
   // silent verdict written first would read as current and swallow it.
   if (args.silent && Date.now() - (session?.agent_status_updated_at ?? 0) < LIVE_CHECK_MS) return { scheduled: false, reason: "live_check_due" };

@@ -159,7 +159,8 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 45 as const; // v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
+export const INBOX_PROJECTION_VERSION = 46 as const; // v46: a verified machine wait can correct a blocked pin without an ask.
+// v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -216,6 +217,10 @@ export interface WorkStateInput {
   prioritySleep?: boolean; // its priority holds it asleep (parked_wake_kind "priority") and a machine delivered the last turn: the person's own snooze, so a settled row files dormant whatever its soft verdict, and only a hard or pinned block surfaces it (rowWakeInputs)
   /** The settle classifier's verdict for THIS settle (settle_verdict, current per isSettleVerdictCurrent). With no declaration, "done" files the rest as done; "machine_wait" parks it dormant only behind a verifiedWake, since prose cannot supply a wake (idleSummary.SETTLE_VERDICTS); anything else is needs_input. Over a declared `done` it is the check on the claim: "needs_input" (the final words ask, offer or hand the person an item) overrules it (doneClaimRefuted). */
   settleVerdict?: string | null;
+  /** The current classifier read a blocked pin with no explicit ask and confirmed a verified wake. */
+  verifiedBlockWait?: boolean;
+  /** A current, actionable ask after the latest pin. */
+  personAsk?: boolean;
   /** conversations.thread_state_status — the agent's declaration ON THE ROW, for rows with no daemon status at all (see the fallback in classifyWorkState). */
   declaredStatus?: string | null;
   /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait or a run within PARKED_WAKE_TTL_MS of quiet). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
@@ -349,16 +354,12 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // (jx70vnz filed Done while its ship run sat in CI).
   const doneRest = (): WorkState => (input.armedOnceTriggerHome || input.parkedWakeLive ? "dormant" : "done");
   const restState = (): WorkState => {
-    // A blocked PIN is the agent's explicit claim on the human — the same
-    // claim that un-stashes (setThreadState) — so neither the classifier's
-    // soft verdict nor a structural park (a standing trigger or loop that
-    // keeps injecting into the session) overrides it. Cleared by the agent's
-    // own next declaration, never by a model.
+    // Keep the block unless the classifier and the actual wake agree.
     if (declaredBlockHolds(input)) return "needs_input";
     // Its workers are producing: the agent's own process is settled, and its
     // pin may well say dormant, but the work it coordinates is happening now.
     if (input.childProducing) return "working";
-    if (input.prioritySleep || declaredDormant || input.armedTriggerHome || input.armedLoopHome) return "dormant";
+    if (input.verifiedBlockWait || input.prioritySleep || declaredDormant || input.armedTriggerHome || input.armedLoopHome) return "dormant";
     if (declaredDone) return doneRest();
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "done") return doneRest();
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "machine_wait" && input.verifiedWake) return "dormant";
@@ -404,6 +405,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // Actively producing, or carrying deliverable queued work on a live daemon.
   if (agentStatus && ACTIVE_AGENT_STATUSES.has(agentStatus)) return "working";
   if (canDeliver && hasPending) return "working";
+  if (input.personAsk && hasMsgs && !input.prioritySleep) return "needs_input";
   if (agentStatus === "hibernated" && !hasPending) return hasMsgs ? restState() : "idle";
 
   // Dead or unresponsive with output → a human needs to read/restart it. A
@@ -453,10 +455,10 @@ export interface InboxPlacementInput extends WorkStateInput {
 
 export type InboxPlacement = { bucket: InboxBucket; work_state: WorkState };
 
-// A pinned `blocked` holds the row in needs_input over every wake until a newer word speaks (working, dormant, done):
+// A wake alone never defeats a blocked pin. Without a corroborating verdict,
 // idle, waiting (open background work, a park and never a word: jx78b43), hibernated, absent or dead hold it. Read raw.
-export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus">): boolean {
-  if (input.declaredStatus !== "blocked") return false;
+export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "verifiedBlockWait">): boolean {
+  if (input.declaredStatus !== "blocked" || input.verifiedBlockWait) return false;
   const s = input.agentStatus;
   return !s || s === "idle" || s === "waiting" || s === "hibernated" || DEAD_AGENT_STATUSES.has(s);
 }
@@ -515,9 +517,9 @@ export function keepsPinUnserved(input: Pick<WorkStateInput, "agentStatus" | "de
 // agent's own declared block. The one condition that surfaces an anchor row out
 // of `hidden`, and what keeps a standing trigger's home from collapsing under
 // its schedule row.
-export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "sendHeld" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
+export function isHardBlocked(input: Pick<WorkStateInput, "personAsk" | "prioritySleep" | "awaitingInput" | "sendHeld" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
   const hasMsgs = input.messageCount > 0;
-  if (input.awaitingInput || input.sendHeld) return true;
+  if (input.awaitingInput || input.sendHeld || (hasMsgs && input.personAsk && !input.prioritySleep)) return true;
   if (input.pendingApiError && hasMsgs) return true;
   if (input.agentStatus === "permission_blocked") return true;
   if (keepsPinUnserved(input)) return false;
@@ -1414,6 +1416,8 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   settle_verdict?: string | null;
   settle_verdict_at?: number | null;
   thread_state_status?: string | null;
+  thread_state?: string | null;
+  settle_ask?: { need?: string | null; text: string } | null;
   owner_told?: boolean | null; // the settle reached its lead (ownerToldThisEpisode), answered by the server
   pending_api_error?: boolean | null;
   session_error?: string | null;

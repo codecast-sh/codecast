@@ -12,6 +12,7 @@
 // (bench/bootGraph.guard.test.ts), and no CLI command places inbox rows.
 //
 // PURE isomorphic code, like inboxProjection.ts.
+import { threadStateAskRow, threadStateRows } from "./threadState";
 import { AGENT_IDLE_GRACE_MS, DORMANT_CLAIM_TTL_MS, HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS } from "./agentStatus";
 import { isLoopFresh, LOOP_OVERDUE_GRACE_MS } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
@@ -204,7 +205,7 @@ export function sendHeldReason(row: Pick<MachineWaitRow, "has_pending_messages" 
   return trustedStatus === "working" || trustedStatus === "thinking" || trustedStatus === "compacting" ? null : row.send_held;
 }
 
-export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
+export type WakeInputs = Pick<WorkStateInput, "personAsk" | "verifiedBlockWait" | "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -215,11 +216,12 @@ export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" 
 // with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
+    & Partial<Pick<ProjectableInboxRow, "settle_ask" | "thread_state" | "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
 ): WakeInputs {
+  const current = isSettleVerdictCurrent(row) && (row.settle_verdict_at ?? 0) >= (row.thread_state_at ?? 0);
   const verifiedWake = childProducing || rowVerifiedWake(row, epoch);
   const carried = rowPinCarried(row);
   const pinPredatesTurn = rowPinPredatesTurn(row) && !carried;
@@ -229,6 +231,12 @@ export function rowWakeInputs(
   const claim = status.trusted === "dormant" || (pinSpeaks && row.thread_state_status === "dormant");
   return {
     verifiedWake,
+    // A stalled verdict may also file as needs_input but has no human need.
+    personAsk: current && row.settle_verdict === "needs_input" && !!row.settle_ask?.need,
+    verifiedBlockWait: verifiedWake && row.thread_state_status === "blocked" &&
+      !!row.thread_state && !!row.thread_state_at && row.settle_verdict === "machine_wait" &&
+      current &&
+      !threadStateAskRow(threadStateRows(`.\n${row.thread_state}`)),
     // Like every structural park, only while the machine delivered the last
     // turn: a person who spoke last reads the answer under Done.
     parkedWakeLive: rowParkedWakeLive(row, epoch) && rowLastTurnAllowsPark(row),

@@ -1,0 +1,115 @@
+{
+  "about": "A verified watcher can correct a blocked pin. A direct question stays visible even with a reminder.",
+  "epoch": "E",
+  "asking": [],
+  "rows": [
+    {
+      "status": "active",
+      "updated_at": "E-2m",
+      "message_count": 5,
+      "is_idle": true,
+      "agent_status": "waiting",
+      "armed_trigger_kind": "once",
+      "thread_state_status": "blocked",
+      "thread_state_at": "E-3m",
+      "thread_state": "Waiting for a test machine",
+      "settle_verdict": "machine_wait",
+      "settle_verdict_at": "E-1m",
+      "_id": "watcher"
+    },
+    {
+      "status": "active",
+      "updated_at": "E-2m",
+      "message_count": 5,
+      "is_idle": true,
+      "agent_status": "waiting",
+      "armed_trigger_kind": "once",
+      "thread_state_status": "blocked",
+      "thread_state_at": "E-3m",
+      "thread_state": "Testing paused\nYou: allow access?",
+      "settle_verdict": "machine_wait",
+      "settle_verdict_at": "E-1m",
+      "_id": "question"
+    },
+    {
+      "status": "active",
+      "updated_at": "E-2m",
+      "message_count": 5,
+      "is_idle": true,
+      "agent_status": "waiting",
+      "armed_trigger_kind": "once",
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-3m",
+      "thread_state": "Waiting for a test machine",
+      "settle_verdict": "needs_input",
+      "settle_verdict_at": "E-1m",
+      "_id": "reminder",
+      "settle_ask": {
+        "need": "decision",
+        "text": "Which date should I book?"
+      }
+    }
+  ],
+  "expected": {
+    "truncated": [],
+    "tally": {
+      "shown": {
+        "questions": 0,
+        "pinned": 0,
+        "new": 0,
+        "needs_input": 2,
+        "done": 0,
+        "dormant": 1,
+        "working": 0,
+        "idle": 0,
+        "snoozed": 0,
+        "stashed": 0,
+        "dismissed": 0,
+        "hidden": 0
+      },
+      "folded": {
+        "questions": 0,
+        "pinned": 0,
+        "new": 0,
+        "needs_input": 0,
+        "done": 0,
+        "dormant": 0,
+        "working": 0,
+        "idle": 0,
+        "snoozed": 0,
+        "stashed": 0,
+        "dismissed": 0,
+        "hidden": 0
+      }
+    },
+    "set_digest": "161a5f99a4c88433",
+    "placements": {
+      "questionz80000000000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "reminderz80000000000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "watcherz700000000000000000000000": [
+        "dormant",
+        "dormant",
+        false
+      ]
+    },
+    "sort_at": {
+      "questionz80000000000000000000000": -120000,
+      "reminderz80000000000000000000000": -120000,
+      "watcherz700000000000000000000000": -120000
+    },
+    "sort_order": {
+      "needs_input": [
+        "questionz80000000000000000000000",
+        "reminderz80000000000000000000000"
+      ]
+    }
+  }
+}

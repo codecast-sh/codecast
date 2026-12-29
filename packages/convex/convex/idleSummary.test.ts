@@ -301,6 +301,7 @@ describe("classifySettle gate", () => {
     expect(await run("done")).toEqual({ scheduled: true });
     expect(await run("idle")).toEqual({ scheduled: true });
     expect(await run("dormant")).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("waiting", { thread_state_status: "blocked" })).toEqual({ scheduled: true });
     expect(await run("waiting")).toEqual({ scheduled: false, reason: "declared" });
     expect(await run("working")).toEqual({ scheduled: false, reason: "status_working" });
   });
