@@ -4,6 +4,7 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { enqueueStartSession } from "./lib/startQueue";
 import { performRegisterManagedSession } from "./managedSessions";
+import { performResumeWithoutSource } from "./sessionMigrationResume";
 import { performBeginSession, performCreateBatch } from "./sessionMigrations";
 import { claimPendingMessageForDaemon } from "./pendingMessages";
 import schema from "./schema";
@@ -274,5 +275,55 @@ test("a hold set after a move began stops it before the agent is stopped and bef
     await reserve(reserved_for);
     expect(await s.t.mutation(api.sessionMigrations.reportSession, { ...me, status: "transferring" })).toMatchObject({ ok: true });
     expect(await s.t.mutation(api.sessionMigrations.finishSession, { ...me, project_path: ROOT })).toMatchObject({ ok: false, reason: expect.stringContaining("Kept is ") });
+  }
+});
+
+// The runner copies from the machine it was told at the begin, so that one going on hold must still count once the session is elsewhere.
+test("a session that went to a third machine after its move began is neither stopped, copied nor taken over", async () => {
+  for (const [from, to] of [["kept", "laptop"], ["laptop", "kept"]] as const) for (const reserved_for of ["records, until lifted", undefined]) {
+    const s = await setupElsewhere(undefined, { owner_device_id: from });
+    const migration_id = await s.t.run(async (ctx) => {
+      const { rows } = await performCreateBatch(ctx, s.user, { conversation_ids: [s.conv], to_device_id: to });
+      const id = (rows[0] as any).migration_id;
+      expect((await performBeginSession(ctx, s.user, { migration_id: id, device_id: "laptop" })).ok).toBe(true);
+      return id;
+    });
+    const me = { api_token: TOKEN, migration_id };
+    const setOwner = (owner_device_id: string) => s.t.mutation(api.devices.setConversationOwner, { api_token: TOKEN, conversation_id: s.conv, owner_device_id });
+    const held = async () => (await s.t.query(api.sessionMigrations.sessionFacts, me))!.held;
+    expect(await held()).toBeNull();
+    await setOwner("home");
+    await s.t.run(async (ctx) => {
+      const d = (await ctx.db.query("devices").collect()).find((x) => x.device_id === "kept")!;
+      await ctx.db.patch(d._id, { reserved_for });
+    });
+    const before = await s.after();
+    const why = "it has changed machine since this move began";
+    expect(await held()).toBe(why);
+    for (const mode of ["idle", "force"] as const) await expect(s.t.mutation(api.sessionMigrations.enqueueQuiesce, { ...me, mode })).rejects.toThrow(why);
+    await expect(s.t.mutation(api.sessionMigrations.reportSession, { ...me, status: "transferring" })).rejects.toThrow(why);
+    expect(await s.t.mutation(api.sessionMigrations.finishSession, { ...me, project_path: ROOT })).toEqual({ ok: false, reason: why });
+    if (to === "laptop") expect(await s.t.run((ctx) => performResumeWithoutSource(ctx, s.user, { migration_id, reason: "Kept cannot wake" }))).toEqual({ ok: false, reason: why });
+    expect(await s.after()).toEqual(before);
+    expect(before.conv.owner_device_id).toBe("home");
+
+    // Back where it was, and nothing held: the move goes on.
+    if (reserved_for) continue;
+    await setOwner(from);
+    expect(await held()).toBeNull();
+  }
+});
+
+test("a resume in a terminal is told beforehand when the session has to stay where it is", async () => {
+  for (const reserved_for of ["records, until lifted", "off: account blocked", undefined]) {
+    const on = async (owner_device_id: string | undefined, device_id: string) => {
+      const s = await setupElsewhere(reserved_for, { owner_device_id });
+      return s.t.query(api.devices.resumeRefusal, { api_token: TOKEN, conversation_id: s.conv, device_id });
+    };
+    for (const refused of [await on("laptop", "kept"), await on("kept", "laptop"), await on(undefined, "kept")]) {
+      reserved_for ? expect(refused).toContain("Kept is ") : expect(refused).toBeNull();
+    }
+    expect(await on("kept", "kept")).toBeNull();
+    expect(await on("home", "laptop")).toBeNull();
   }
 });

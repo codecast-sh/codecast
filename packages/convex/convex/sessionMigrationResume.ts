@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { performReassignToDevice } from "./devices";
 import { IN_FLIGHT_STATUSES } from "./lib/sessionMigrationPlan";
-import { clearFence, getAuthenticatedUserId } from "./sessionMigrations";
+import { clearFence, getAuthenticatedUserId, sourceChanged } from "./sessionMigrations";
 
 /**
  * A move back from a cloud host that cannot wake (its account refuses to start
@@ -22,6 +22,8 @@ export async function performResumeWithoutSource(
   if (!row || row.user_id.toString() !== userId.toString()) return { ok: false, reason: "no such migration" };
   if (!IN_FLIGHT_STATUSES.has(row.status)) return { ok: false, reason: `row is ${row.status}` };
   if (row.direction !== "to_local") return { ok: false, reason: "only a move back from a cloud host can go on without it" };
+  const changed = sourceChanged(row, await ctx.db.get(row.conversation_id));
+  if (changed) return { ok: false, reason: changed };
   await clearFence(ctx, row);
   let moved: Awaited<ReturnType<typeof performReassignToDevice>>;
   try {

@@ -626,16 +626,31 @@ export const beginSession = mutation({
   },
 });
 
-/** Why a move that has begun may not go on, or null: a machine it needs is held now. A turn can take ten minutes to end,
- *  so a hold can come after the begin; it is asked again before the agent is stopped and before anything is copied. */
+/** Why a move that has begun no longer fits its session, or null: the session went to another machine. The mover stops
+ *  and copies what it was told at the begin, which is then neither the running copy nor a machine anything asked about.
+ *  A session no machine owned is sent from the executor's copy, so that machine taking it changes nothing. */
+export function sourceChanged(row: any, conv: any): string | null {
+  if (row.status === "queued" || row.status === "resuming" || TERMINAL_STATUSES.has(row.status)) return null;
+  const owner: string | undefined = conv?.owner_device_id;
+  const same = row.direction === "to_cloud"
+    ? !owner || owner === row.from_device_id || owner === row.executor_device_id
+    : !row.from_device_id || owner === row.from_device_id;
+  return same ? null : "it has changed machine since this move began";
+}
+
+/** Why a move that has begun may not go on, or null: its session is elsewhere, or a machine it needs is held now. A turn
+ *  can take ten minutes to end, so either can come after the begin; both are asked again before the agent is stopped and
+ *  before anything is copied. */
 async function heldNow(ctx: { db: any }, userId: Id<"users">, row: any, conv: any): Promise<string | null> {
+  const changed = sourceChanged(row, conv);
+  if (changed) return changed;
   const device = async (id: string | undefined) => (id ? await ownDevice(ctx, userId, id) : null);
   return leaveRefusal(await device(conv?.owner_device_id ?? row.from_device_id))
     ?? arriveRefusal(await device(row.to_device_id))
     ?? leaveRefusal(await device(row.executor_device_id));
 }
 
-/** What the idle wait polls: the live agent status, whether the batch was cancelled, and whether a machine is held now. */
+/** What the idle wait polls: the live agent status, whether the batch was cancelled, and why the move may not go on (heldNow). */
 export const sessionFacts = query({
   args: { api_token: v.optional(v.string()), migration_id: v.id("session_migrations") },
   handler: async (ctx, args) => {
@@ -799,6 +814,9 @@ export async function performFinishSession(
   if (!IN_FLIGHT_STATUSES.has(row.status)) return { ok: false, reason: `row is ${row.status}` };
   const conv = await ctx.db.get(row.conversation_id);
   if (!conv) return { ok: false, reason: "the session no longer exists" };
+  // What was copied is not what runs now, so the flip would drop the newer copy.
+  const changed = conv.register_only ? null : sourceChanged(row, conv);
+  if (changed) return { ok: false, reason: changed };
   // Sessions moved together from one laptop folder had one tree pushed for all
   // of them (the runner's ledger), so they share the host checkout as they
   // shared the folder; anyone else still holds it exclusively.

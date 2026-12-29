@@ -85,40 +85,68 @@ function errorText(err: unknown): string {
   return serverErrorLine(err instanceof Error ? err.message : String(err));
 }
 
-/** Adopt the conversation for a foreground launch about to run in `projectPath`
- *  (or this directory, when that path is not on this machine), and say what happened. */
-export async function adoptForForegroundResume(conversationId: string, projectPath?: string | null): Promise<void> {
-  const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : process.cwd();
-  let result: ResumeOwnershipResult;
-  try {
-    const { convexClient } = await import("./remote/convexClient.js");
-    const { client, token, api } = await convexClient({ timeoutMs: 10_000 });
-    result = await adoptConversationForResume({
-      thisDeviceId: deviceId(),
-      getOwnerDeviceId: async () => {
-        const info = await client.query(api.devices.getConversationOwner, { api_token: token, conversation_id: conversationId });
-        if (!info) throw new Error("conversation not found");
-        if (info.start_queued) throw new Error(QUEUED_RESUME_REFUSAL);
-        return info.owner_device_id ?? null;
-      },
-      moveHere: (path) => client.mutation(api.devices.moveSessionToDevice, {
-        api_token: token,
-        conversation_id: conversationId,
-        owner_device_id: deviceId(),
-        project_path: path,
-        resume: false,
-      }),
-    }, cwd);
-  } catch (err) {
-    result = { kind: "failed", error: errorText(err) };
-  }
-  const line = describeResumeOwnership(result, conversationId);
-  // A session still waiting in the work queue: running an agent here would
-  // make two once the queue starts it, so the resume stops before launching.
-  // So does one the server keeps on its machine.
-  if (result.kind === "queued" || result.kind === "held") {
-    console.error(line);
+/** The server's side of a foreground resume. */
+export interface ResumeServer {
+  /** Why the session may not run on this machine, or null. */
+  refusal: () => Promise<string | null>;
+  getOwnerDeviceId: ResumeOwnershipDeps["getOwnerDeviceId"];
+  moveHere: ResumeOwnershipDeps["moveHere"];
+}
+
+async function resumeServer(conversationId: string): Promise<ResumeServer> {
+  const { convexClient } = await import("./remote/convexClient.js");
+  const { client, token, api } = await convexClient({ timeoutMs: 10_000 });
+  const me = { api_token: token, conversation_id: conversationId };
+  return {
+    refusal: () => client.query(api.devices.resumeRefusal, { ...me, device_id: deviceId() }),
+    getOwnerDeviceId: async () => {
+      const info = await client.query(api.devices.getConversationOwner, me);
+      if (!info) throw new Error("conversation not found");
+      if (info.start_queued) throw new Error(QUEUED_RESUME_REFUSAL);
+      return info.owner_device_id ?? null;
+    },
+    moveHere: (path) => client.mutation(api.devices.moveSessionToDevice, { ...me, owner_device_id: deviceId(), project_path: path, resume: false }),
+  };
+}
+
+/**
+ * Get a session ready to run here (`prepare`: its transcript placed or rebuilt, its mapping written), then make this
+ * machine its owner and say what happened. The server is asked first, so a session it keeps where it is, or in the
+ * work queue, leaves nothing written here. An answer that cannot be had stops nothing: the change of owner asks again.
+ * `projectPath`: where it will run (this directory, when that path is not on this machine).
+ */
+export async function resumeHere<T>(
+  conversationId: string,
+  projectPath: string | null | undefined,
+  prepare: () => Promise<T>,
+  connect: (conversationId: string) => Promise<ResumeServer> = resumeServer,
+): Promise<T> {
+  // An agent beside the one the queue starts, or beside the one on the machine that keeps it, would be a second copy.
+  const stop = (result: ResumeOwnershipResult) => {
+    console.error(describeResumeOwnership(result, conversationId));
     process.exit(1);
+  };
+  let server: ResumeServer | undefined;
+  let unreachable: unknown;
+  let early: ResumeOwnershipResult | undefined;
+  try {
+    server = await connect(conversationId);
+    await server.getOwnerDeviceId();
+    const why = await server.refusal();
+    if (why) early = { kind: "held", why: `${STAYS}${why}` };
+  } catch (err) {
+    if (isQueuedRefusal(err)) early = { kind: "queued" };
+    else unreachable = err;
   }
+  if (early) stop(early);
+
+  const prepared = await prepare();
+  const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : process.cwd();
+  const result: ResumeOwnershipResult = server
+    ? await adoptConversationForResume({ thisDeviceId: deviceId(), getOwnerDeviceId: server.getOwnerDeviceId, moveHere: server.moveHere }, cwd)
+    : { kind: "failed", error: errorText(unreachable) };
+  if (result.kind === "queued" || result.kind === "held") stop(result);
+  const line = describeResumeOwnership(result, conversationId);
   if (line) console.log(result.kind === "failed" ? `! ${line}` : line);
+  return prepared;
 }

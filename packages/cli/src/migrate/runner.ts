@@ -90,7 +90,7 @@ export type SessionFacts = {
   owner_online: boolean;
   agent_status: string | null;
   fenced: boolean;
-  /** Why a machine the move needs is held now; absent from a server that does not say. */
+  /** Why the move may not go on (a machine it needs is held, the session changed machine); absent from a server that does not say. */
   held?: string | null;
 };
 
@@ -121,7 +121,7 @@ export interface RunnerIo {
   loadBatch(): Promise<RunnerBatch | null>;
   begin(migrationId: string): Promise<BeginResult>;
   facts(migrationId: string): Promise<SessionFacts | null>;
-  /** Why the move may not go on (a machine it needs was put on hold since it began), or null. */
+  /** Why the move may not go on (since it began, a machine it needs was put on hold or the session went to another), or null. */
   hold(migrationId: string): Promise<string | null>;
   report(migrationId: string, patch: { status?: "waiting_idle" | "quiescing" | "transferring" | "switching" | "resuming"; stage?: string }): Promise<void>;
   enqueueQuiesce(migrationId: string, mode: "idle" | "force"): Promise<{ command_id: string | null; target_device_id: string | null }>;

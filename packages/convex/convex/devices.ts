@@ -215,6 +215,19 @@ export const copyRefusal = query({
   },
 });
 
+/** Why `cast resume` may not run this session on that machine, or null. Asked before it writes a transcript there; the
+ *  change of owner (moveSessionToDevice) gives the same two answers again. Another account's session is left to that. */
+export const resumeRefusal = query({
+  args: { api_token: v.optional(v.string()), conversation_id: v.id("conversations"), device_id: v.string() },
+  handler: async (ctx, args): Promise<string | null> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const conv = await ctx.db.get(args.conversation_id);
+    if (!conv || conv.user_id.toString() !== userId.toString() || conv.owner_device_id === args.device_id) return null;
+    return await templateMoveRefusal(ctx, conv, args.device_id) ?? await moveRefusalTo(ctx, conv, await ownDevice(ctx, userId, args.device_id));
+  },
+});
+
 /**
  * Transcript divider for a box switch, inserted the moment the picker fires —
  * same shape as switchSessionAgent's agent-switch notice. Blank sessions skip
