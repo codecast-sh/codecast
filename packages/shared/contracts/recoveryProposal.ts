@@ -1,6 +1,6 @@
 // The account switch a machine recommends and waits for a yes on.
-import { rankPlaced, type AccountPlacement } from "./accountRank";
-import { fallbackProfiles, recoveryModeOf, usageStanding, type CcUsage, type RecoveryDecision } from "./usageLimits";
+import { switchTargets, type AccountPlacement } from "./accountRank";
+import { recoveryModeOf, usageStanding, type CcUsage, type RecoveryDecision } from "./usageLimits";
 
 type ProposalDevice = {
   online?: boolean;
@@ -47,8 +47,7 @@ function recoveryFlagsOf(d: ProposalDevice): {
  *
  * When `now` is passed and the device carries its profiles, the target is the
  * account a fresh ranking would pick, by the order the server recommends in
- * (rankPlaced), and the percent is that account's live
- * standing. The stored sentence is a snapshot; the meters move, and a frozen
+ * (switchTargets), and the percent is that account's live standing. The stored sentence is a snapshot; the meters move, and a frozen
  * "56% used" was still on screen after that account's week had pegged. */
 export function pendingProposal(
   devices: ReadonlyArray<ProposalDevice> | undefined | null,
@@ -64,7 +63,7 @@ export function pendingProposal(
     let decision = stored;
     if (now != null && d.profiles) {
       const running = d.fleet_email ?? d.active_email;
-      const best = rankPlaced(fallbackProfiles(d.profiles, running, now), now)[0];
+      const best = switchTargets(d.profiles, running, now)[0];
       // Nothing left to recommend: a spent or signed-out target is not an ask.
       if (!best?.email) continue;
       const pct = usageStanding(best.usage, now).percent;

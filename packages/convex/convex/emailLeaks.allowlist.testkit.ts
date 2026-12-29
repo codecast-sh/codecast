@@ -65,7 +65,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountPool.ts:holderProfile", account(2)],
   ["accountPool.ts:listPool", split(named(1), other(7, "a pool share's login: read through loginFor, which names the person who shared it instead when the login is their own address and they hide it"))],
   ["accountPool.ts:poolForDevice", split(account(7), named(1))], // the daemon of the device that draws on the pool needs the login to install and meter it; the name shown is built through loginFor
-  ["accountPool.ts:poolMetersForDevice", match(2)],
+  ["accountPool.ts:poolMetersForDevice", split(match(2), account(1))], // a login saved on the caller's own machine, told to that machine; a pool copy goes without
   ["accountPool.ts:poolUsageOverlay", account(6)],
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],

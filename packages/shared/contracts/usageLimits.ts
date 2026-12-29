@@ -487,7 +487,7 @@ export function describeLimitRecovery(r: LimitRecoveryFacts): string {
       : `On a limit: this machine asks before switching, and ${hop}${resetNote}.`;
   }
   if (r.recovery.auto_switch && best) {
-    return `On a limit: auto-switch hops to the freshest of ${hop} and continues parked sessions${resetNote}.`;
+    return `On a limit: auto-switch hops to the best of ${hop} and continues parked sessions${resetNote}.`;
   }
   if (r.recovery.auto_continue) {
     return `On a limit: sessions park and resume on their own when the window resets${resetNote}; ${hop}${

@@ -2634,9 +2634,8 @@ export const listAccountProfiles = query({
     const masks = await poolMasks(ctx, userId);
     const online = shown.filter((d) => isDeviceOnline(d, now));
     for (const d of shown) {
-      // A machine that asks first shows its recommendation on a card, which
-      // ranks the accounts again as their meters move (pendingProposal).
-      const choice = !d.is_remote && d.cc_recovery_ask === true ? await accountChoice(ctx, d, online, now, ownDevices) : undefined;
+      // Screens name the account a machine moves to next, ranked again as the meters move (switchTargets).
+      const choice = await accountChoice(ctx, d, online, now, ownDevices);
       profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => ({
         ...masks.profile(p, d.device_id),
         ...placementOf(p, choice),

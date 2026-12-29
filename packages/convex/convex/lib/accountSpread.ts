@@ -6,7 +6,7 @@
 // rankForMachine (shared accountRank.ts) orders the accounts by that.
 import type { AccountChoice, AccountPlacement } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
-import { fleetAccount } from "../ccAccountsShared";
+import { fleetAccount, listOnlineDevices } from "../ccAccountsShared";
 
 /** How long a switch the server sent may take to show in the machine's heartbeat. */
 export const MOVE_IN_FLIGHT_MS = 5 * 60 * 1000;
@@ -67,6 +67,14 @@ export async function accountChoice(
     known ?? ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", machine.user_id)).collect(),
   ]);
   return { machines, kept: keptAccounts(shares, devices, machine.device_id) };
+}
+
+/** Places accounts as `machine` would weigh them if it had to move now. */
+export async function placerFor(ctx: { db: any }, machine: Doc<"devices"> | undefined, now: number): Promise<(profile: { email?: string }) => AccountPlacement> {
+  if (!machine) return () => ({});
+  const { devices, online } = await listOnlineDevices(ctx, machine.user_id, now);
+  const choice = await accountChoice(ctx, machine, online, now, devices);
+  return (profile) => placementOf(profile, choice);
 }
 
 /** A choice as it stands for one account, sent with the profile. */
