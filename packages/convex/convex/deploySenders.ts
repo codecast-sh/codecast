@@ -9,6 +9,7 @@ import type { MutationCtx } from "./_generated/server";
 import { internalMutation } from "./functions";
 import { enqueueConfigCommand } from "./users";
 import { ownDevice } from "./lib/ownDevice";
+import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { splitPresentedToken } from "@platform/auth/convex";
 import { onDeployStatus } from "./deploys";
@@ -85,6 +86,8 @@ async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now: number, f
   const left: Doc<"daemon_commands"> | null = d.send_command ? await ctx.db.get(d.send_command) : null;
   const userId = left?.user_id ?? d.started_by?.user_id;
   if (d.send_phase === "publishing" || !d.device_id || (d.sent_at && !failedPreparation) || !userId || !d.repository) return null;
+  // Never on to another machine of someone who has left the workspace.
+  if (!(await workspaceGrantsAccess(ctx, userId, d.workspace))) return null;
   const t: Doc<"deploy_targets"> | undefined = (await ctx.db
     .query("deploy_targets")
     .withIndex("by_workspace_repository", (q: any) => q.eq("workspace", d.workspace).eq("repository", d.repository))

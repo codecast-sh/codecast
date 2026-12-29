@@ -519,11 +519,13 @@ export const getInstallationForRepoInTeam = internalQuery({
  * The second half of every user-facing resolution: the work's team is tried
  * first (getInstallationForRepoInTeam), and the person's own credential
  * serves when the team has none — that is what lets one personal grant follow
- * its owner into every workspace they work in.
+ * its owner into every workspace they work in. `team_id` names the team whose
+ * work it would serve: it serves none its owner has left.
  */
 export const getPersonalInstallationForRepo = internalQuery({
-  args: { repository: v.string(), user_id: v.id("users") },
-  handler: async (ctx, args) => await personalInstallationForRepo(ctx, args.user_id, args.repository),
+  args: { repository: v.string(), user_id: v.id("users"), team_id: v.optional(v.id("teams")) },
+  handler: async (ctx, args) =>
+    args.team_id && !(await isTeamMember(ctx, args.user_id, args.team_id)) ? null : await personalInstallationForRepo(ctx, args.user_id, args.repository),
 });
 
 /**

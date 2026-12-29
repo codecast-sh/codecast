@@ -432,7 +432,7 @@ describe("resolve and read", () => {
   test("tokenConnectionFor prefers the team's row, falls back to the person's, and returns no secret", async () => {
     const team = { _id: "ai_team", provider: "sentry", team_id: TEAM, connected_by: OWNER, access_token_enc: "ENC_TEAM", config: { org: "t" }, granted_scopes: [], created_at: 1, updated_at: 1 };
     const mine = { _id: "ai_me", provider: "sentry", scope_user_id: OWNER, connected_by: OWNER, access_token_enc: "ENC_ME", config: { org: "m" }, granted_scopes: [], created_at: 1, updated_at: 1 };
-    const c = dbCtx({ app_installations: [team, mine] });
+    const c = dbCtx({ app_installations: [team, mine], team_memberships: [{ _id: "tm_other", user_id: OWNER, team_id: "team_other" }] });
     const viaTeam = await (tokenConnectionFor as any)._handler(c, { provider: "sentry", team_id: TEAM, user_id: OWNER });
     expect(viaTeam).toMatchObject({ connection_id: "ai_team", scope: "team", config: { org: "t" } });
     expect(JSON.stringify(viaTeam)).not.toContain("ENC_TEAM");
