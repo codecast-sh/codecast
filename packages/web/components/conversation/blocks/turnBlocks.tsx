@@ -50,7 +50,7 @@ import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, Ch
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
-import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
+import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageDeliverableAt, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
@@ -280,22 +280,19 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     !!isPending,
   );
   // A Stop and send is held until the turn it stops has ended. Nothing is
-  // delivering before that, so every grace below starts at its release.
+  // delivering before that, so every grace below starts at its release, which
+  // the server records: this bubble may mount long after it.
   const heldForStop = pendingMessageHeldForStop(messageId, conversationPending);
   const delivering = !!isPending && !heldForStop;
-  const wasHeldRef = useRef(false);
-  const releasedAtRef = useRef<number | null>(null);
-  useWatchEffect(() => {
-    if (!heldForStop && wasHeldRef.current) releasedAtRef.current = Date.now();
-    wasHeldRef.current = heldForStop;
-  }, [heldForStop]);
+  const deliverableAt = pendingMessageDeliverableAt(messageId, timestamp, conversationPending);
   useWatchEffect(() => {
     if (!delivering || !conversationId || !isConvexId(conversationId)) { setRetryVisible(false); return; }
-    const remaining = PENDING_RETRY_AFTER_MS - (Date.now() - (releasedAtRef.current ?? timestamp));
+    const remaining = PENDING_RETRY_AFTER_MS - (Date.now() - deliverableAt);
     if (remaining <= 0) { setRetryVisible(true); return; }
+    setRetryVisible(false);
     const t = setTimeout(() => setRetryVisible(true), remaining);
     return () => clearTimeout(t);
-  }, [delivering, conversationId, timestamp]);
+  }, [delivering, conversationId, deliverableAt]);
   // The agent being alive and processing proves a queued message will be delivered
   // when the current turn ends — the daemon defers injection until the pane is idle
   // (ensureTmuxReady), so a long thinking turn legitimately holds the message. Don't
@@ -325,11 +322,12 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   useWatchEffect(() => {
     if (!delivering || !(agentBooting || agentAliveIdle)) { setBootGraceElapsed(false); return; }
     const budget = agentStatus === "resuming" ? PENDING_RESUME_GRACE_MS : PENDING_BOOT_GRACE_MS;
-    const remaining = budget - (Date.now() - (releasedAtRef.current ?? timestamp));
+    const remaining = budget - (Date.now() - deliverableAt);
     if (remaining <= 0) { setBootGraceElapsed(true); return; }
+    setBootGraceElapsed(false);
     const t = setTimeout(() => setBootGraceElapsed(true), remaining);
     return () => clearTimeout(t);
-  }, [delivering, agentBooting, agentAliveIdle, agentStatus, timestamp]);
+  }, [delivering, agentBooting, agentAliveIdle, agentStatus, deliverableAt]);
   const messageReachedSession = pendingMessageReachedSession(messageId, conversationPending);
   const unconfirmed = pendingMessageUnconfirmed(messageId, conversationPending);
   const holdReason = pendingMessageHoldReason(messageId, conversationPending);

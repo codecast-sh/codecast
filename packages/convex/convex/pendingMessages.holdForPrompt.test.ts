@@ -73,6 +73,13 @@ describe("hold for a human prompt", () => {
     expect(status?.hold_screen).toBe("❯ 1. Yes\n  2. No");
   });
 
+  test("a released stop and send says when it became deliverable, so a window opened later counts from there", async () => {
+    const f = setup({ status: "pending", queued: true, deliverable_at: 77 });
+    const status = await (getConversationPendingMessage as any)._handler(f.ctx, { conversation_id: CONVERSATION });
+    expect(status?.deliverable_at).toBe(77);
+    expect(status?.inflight[0].deliverable_at).toBe(77);
+  });
+
   test("Send anyway clears the hold and marks the row to go past the dialog check", async () => {
     const f = setup({ status: "pending", delivery_disposition_reason: "waiting for a human answer in the terminal", delivery_hold_screen: "❯ 1. Yes" });
     expect(await retryPendingMessageForUser(f.ctx, USER, CONVERSATION, { messageId: "message", force: true })).toBe("pending");

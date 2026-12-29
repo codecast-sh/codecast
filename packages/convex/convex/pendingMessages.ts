@@ -1945,7 +1945,7 @@ export const getConversationPendingMessage = query({
     const authors = await pendingAuthors(ctx, msgs, level, authUserId);
     const readAs = conversation ? await publicTranscriptOf(ctx, conversation, level, msgs.map((m) => m.content), msgs.map((m) => m.from_user_id)) : (t: any) => t;
     const shown = (m: (typeof msgs)[number]) => ({
-      message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, queue_at: m.queue_at, retry_count: m.retry_count,
+      message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, deliverable_at: m.deliverable_at, queue_at: m.queue_at, retry_count: m.retry_count,
       status: m.status as string, content: readAs(m.content), hold_reason: m.delivery_disposition_reason, hold_screen: m.delivery_hold_screen,
       delivery_status: m.delivery_status, queued: m.queued,
       from_user_id: m.from_user_id, from_name: authors.get(m.from_user_id.toString())?.name, from_image: authors.get(m.from_user_id.toString())?.image,
