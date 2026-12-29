@@ -256,7 +256,7 @@ export function parseChatWakePrompt(rawContent: string | null | undefined): Chat
     }
   }
   const deadline = tail.match(/You have about (\d+) minutes?/);
-  const tidy = (list: ChatWakeEntry[]) => list.map((e) => ({ ...e, content: e.content.trim() })).filter((e) => e.content);
+  const tidy = (list: ChatWakeEntry[]) => list.map((e) => ({ ...e, content: restoreFrameTags(e.content.trim()) })).filter((e) => e.content);
   return {
     channelName: header[1]?.trim() ?? "",
     direct: !!header[2],
@@ -288,7 +288,7 @@ export function parseMachineDeliveredMessage(
   if (isScheduledTaskMessage(rawContent)) {
     const m = rawContent.match(/<scheduled-task\s+title="([^"]*)"[^>]*>([\s\S]*?)(?:<\/scheduled-task>|$)/);
     const title = (m?.[1] ?? "").replace(/&quot;/g, '"');
-    return { kind: "schedule", source: title || "trigger run", body: (m?.[2] ?? "").trim() };
+    return { kind: "schedule", source: title || "trigger run", body: restoreFrameTags((m?.[2] ?? "").trim()) };
   }
   if (isSessionMessage(rawContent)) {
     const parsed = parseInboundSessionMessage(rawContent);

@@ -1,5 +1,7 @@
 import { isContextRecoveryPrompt } from "./handoffPrompt";
 import { parseScheduledTask } from "./roleCard";
+import { WIRE_TAGS, cleanFrameLabel, neutralizeFrameTags, plainFrameLabel, restoreFrameTags, type KeptTag } from "./frameTags";
+export { cleanFrameLabel, neutralizeFrameTags, opensFrame, plainFrameLabel, restoreFrameTags, COMPOSER_KEEPS, type KeptTag } from "./frameTags";
 export { roleCardInitiativeLine, roleCardLines, roleCardPersonLine, type RoleCard, type RoleCardInitiative, type RoleCardPerson } from "./roleCard";
 // The summary Claude Code writes when it compacts a conversation, synced as a
 // user-role row. It covers everything before it, so a transcript rebuilt from
@@ -60,7 +62,9 @@ export function titleLine(title: string | null | undefined): string {
 // composer appends it after the mention inside this tag, so every display
 // surface can show the message as typed while the agent still reads it.
 export function wrapMentionContext(markdown: string): string {
-  return `\n\n<mention-context>\n${markdown.trim().replace(/^---\n|\n---$/g, "").trim()}\n</mention-context>\n`;
+  // The entity's text is often someone else's: it cannot close the tag and go on as the person's words.
+  const inner = neutralizeFrameTags(markdown.trim().replace(/^---\n|\n---$/g, "").trim(), ["untrusted"]);
+  return `\n\n<mention-context>\n${inner}\n</mention-context>\n`;
 }
 
 // Messages sent before the tag existed carry the same block bare: a `---`
@@ -99,31 +103,7 @@ export function stripInjectionNoise(text: string): string {
     .replace(WIRE_TAG_JUNK_PREFIX, "");
 }
 
-// The wire tags a delivered turn opens with.
-const WIRE_TAGS = ["session-message", "agent-message", "user-message", "task-comment", "decision-discussion", "line-chat", "teammate-message", "scheduled-task", "session-escalation"];
-
 const WIRE_TAG_JUNK_PREFIX = new RegExp(`^[^<\\s]{1,2}(?=<(?:${WIRE_TAGS.join("|")})[\\s>])`);
-
-// Every tag an agent reads as framing that says who is speaking: the wire
-// tags, the proposal and reminder frames, and the nonce fence around foreign
-// text. A body someone else wrote must never open or close one of these, or it
-// could end its own wrapper and continue as a trigger, a reminder or another
-// sender. The writer turns their "<" into "&lt;" (which a markdown reader
-// shows as "<" anyway) and the parser turns it back, so the words read the
-// same everywhere and only the real wrapper carries the tag.
-const FRAME_TAGS = `${[...WIRE_TAGS, "proposal-message", "system-reminder", "task-reminder"].join("|")}|untrusted-[0-9a-f]+`;
-const FRAME_TAG_RE = new RegExp(`<(/?)(${FRAME_TAGS})(?=[\\s>/]|$)`, "gi");
-const NEUTRALIZED_FRAME_TAG_RE = new RegExp(`&lt;(/?)(${FRAME_TAGS})(?=[\\s>/]|$)`, "gi");
-
-/** A foreign body made safe to place inside a frame: it can no longer open or close one. */
-export function neutralizeFrameTags(body: string): string {
-  return body.replace(FRAME_TAG_RE, "&lt;$1$2");
-}
-
-/** The body as its author wrote it, for display. */
-export function restoreFrameTags(body: string): string {
-  return body.replace(NEUTRALIZED_FRAME_TAG_RE, "<$1$2");
-}
 
 // A user-role row that carries tool results is the harness answering the agent's
 // tool calls, never something a person typed (typed input always lands as its own
@@ -208,7 +188,7 @@ export function isAgentContextMessage(rawContent: string | null | undefined): bo
 // not be answered (the standing guidance in snippets.ts says so). Idea from
 // flopwire's intent="request|inform|done" (internal/busrender/busrender.go).
 export function formatSessionMessage(from: string, body: string, opts: { name?: string; subagent?: boolean; intent?: SessionMessageIntent } = {}): string {
-  const nameAttr = opts.name ? ` name="${neutralizeFrameTags(opts.name.replace(/"/g, "'").replace(/[\r\n]+/g, " "))}"` : "";
+  const nameAttr = opts.name ? ` name="${cleanFrameLabel(opts.name)}"` : "";
   const subagentAttr = opts.subagent ? ' subagent="true"' : "";
   const intentAttr = opts.intent && opts.intent !== "request" ? ` intent="${opts.intent}"` : "";
   return `<session-message from="${from}"${nameAttr}${subagentAttr}${intentAttr}>\n${neutralizeFrameTags(body)}\n</session-message>`;
@@ -268,13 +248,11 @@ export function isAgentMessage(rawContent: string | null | undefined): boolean {
 //   </user-message>
 //
 // The body is the sender's own text, so it cannot carry a frame tag of its
-// own (neutralizeFrameTags): the wrapper ends only at its real close.
-export function formatUserMessage(fromName: string, body: string): string {
-  return `<user-message from="${cleanFrameLabel(fromName)}">\n${neutralizeFrameTags(body)}\n</user-message>`;
+// own (neutralizeFrameTags): the wrapper ends only at its real close. `keep`
+// is what stays live: a mention's context, or a fence codecast itself built.
+export function formatUserMessage(fromName: string, body: string, keep: readonly KeptTag[] = ["mention-context"]): string {
+  return `<user-message from="${cleanFrameLabel(fromName)}">\n${neutralizeFrameTags(body, keep)}\n</user-message>`;
 }
-
-/** A name as an attribute value of a frame: no quote, line break or frame tag that would end it early. */
-export const cleanFrameLabel = (name: string): string => neutralizeFrameTags(name.replace(/"/g, "'").replace(/[\r\n]+/g, " "));
 
 export function isUserMessage(rawContent: string | null | undefined): boolean {
   if (!rawContent) return false;
@@ -350,7 +328,7 @@ export function parseProposalMessage(rawContent: string | null | undefined): { p
   // `ask` (S19) is the index `orgProposals.decideAsk` takes, from 0; present
   // only on a reply a person sent from an ask's card.
   const ask = attr("ask");
-  return { proposal: attr("proposal"), change: change ? Number(change) : null, ...(ask ? { ask: Number(ask) } : {}), from: attr("from").trim(), about, body };
+  return { proposal: attr("proposal"), change: change ? Number(change) : null, ...(ask ? { ask: Number(ask) } : {}), from: restoreFrameTags(attr("from").trim()), about: about && restoreFrameTags(about), body: restoreFrameTags(body) };
 }
 
 // A person's comment on a task, delivered into the session that owns the
@@ -363,9 +341,9 @@ export function parseProposalMessage(rawContent: string | null | undefined): { p
 export const TASK_COMMENT_TAG = "task-comment";
 
 export function formatTaskCommentMessage(o: { task: string; title: string; from: string; body: string }): string {
-  const q = (x: string) => x.replace(/"/g, "'");
+  const q = plainFrameLabel;
   const tail = `(This is a comment on ${o.task}, the task you own. Act on it; when a reply is wanted, answer on the task with \`cast task comment ${o.task} "..."\`, which is where ${q(o.from)} reads.)`;
-  return `<${TASK_COMMENT_TAG} task="${o.task}" from="${q(o.from)}">\nAbout ${o.task} ("${q(o.title)}"):\n\n${o.body}\n\n${tail}\n</${TASK_COMMENT_TAG}>`;
+  return `<${TASK_COMMENT_TAG} task="${o.task}" from="${q(o.from)}">\nAbout ${o.task} ("${q(o.title)}"):\n\n${neutralizeFrameTags(o.body)}\n\n${tail}\n</${TASK_COMMENT_TAG}>`;
 }
 
 export function parseTaskCommentMessage(rawContent: string | null | undefined): { task: string; from: string; about: string | null; body: string } | null {
@@ -380,7 +358,7 @@ export function parseTaskCommentMessage(rawContent: string | null | undefined): 
   let about: string | null = null;
   const head = body.match(/^(About \S+ \("[^\n]*"\):)\s*\n+/);
   if (head) { about = head[1]; body = body.slice(head[0].length).trim(); }
-  return { task: attr("task"), from: attr("from").trim(), about, body };
+  return { task: attr("task"), from: restoreFrameTags(attr("from").trim()), about: about && restoreFrameTags(about), body: restoreFrameTags(body) };
 }
 
 // A person discussing a decision with the session that owns it (the session
@@ -392,10 +370,10 @@ export function parseTaskCommentMessage(rawContent: string | null | undefined): 
 export const DECISION_DISCUSSION_TAG = "decision-discussion";
 
 export function formatDecisionDiscussion(o: { decision: string; question: string; from: string; body: string; note?: string | null }): string {
-  const q = (x: string) => x.replace(/"/g, "'").replace(/\s*\r?\n\s*/g, " ");
+  const q = plainFrameLabel;
   // `note`: what the reply can do on this decision's surface (a line decision's widgets).
-  const tail = `(A question about ${o.decision}, which you present; ${q(o.from)} reads your reply under it. Answer from the decision and its record. A change they ask for goes through the decision itself, never around it.${o.note ? ` ${o.note}` : ""})`;
-  return `<${DECISION_DISCUSSION_TAG} decision="${o.decision}" from="${q(o.from)}">\nAbout ${o.decision} ("${q(o.question).slice(0, 160)}"):\n\n${o.body}\n\n${tail}\n</${DECISION_DISCUSSION_TAG}>`;
+  const tail = `(A question about ${o.decision}, which you present; ${q(o.from)} reads your reply under it. Answer from the decision and its record. A change they ask for goes through the decision itself, never around it.${o.note ? ` ${neutralizeFrameTags(o.note)}` : ""})`;
+  return `<${DECISION_DISCUSSION_TAG} decision="${o.decision}" from="${q(o.from)}">\nAbout ${o.decision} ("${q(o.question).slice(0, 160)}"):\n\n${neutralizeFrameTags(o.body)}\n\n${tail}\n</${DECISION_DISCUSSION_TAG}>`;
 }
 
 export function parseDecisionDiscussion(rawContent: string | null | undefined): { decision: string; from: string; about: string | null; body: string } | null {
@@ -409,7 +387,7 @@ export function parseDecisionDiscussion(rawContent: string | null | undefined): 
   let about: string | null = null;
   const head = body.match(/^(About \S+ \("[^\n]*"\):)\s*\n+/);
   if (head) { about = head[1]; body = body.slice(head[0].length).trim(); }
-  return { decision: attr("decision"), from: attr("from").trim(), about, body };
+  return { decision: attr("decision"), from: restoreFrameTags(attr("from").trim()), about: about && restoreFrameTags(about), body: restoreFrameTags(body) };
 }
 
 // The multi-agent harness wraps a message from another agent in
@@ -459,6 +437,10 @@ export const CHAT_WAKE_HEADER = /^\[codecast team chat — (?:#([^\]\n]+?)|(a di
 // A mention of a role or session (chat.ts wakeMentionedParties) carries the
 // same wake inside <chat-mention channel=… thread=… from=…>. The wake is the
 // message; the envelope is routing for the agent.
+export function formatChatMention(o: { channel: string; thread: string; from: string; body: string }): string {
+  return `<chat-mention channel="${plainFrameLabel(o.channel)}" thread="${plainFrameLabel(o.thread)}" from="${plainFrameLabel(o.from)}">\n${neutralizeFrameTags(o.body)}\n</chat-mention>`;
+}
+
 export function chatWakeText(rawContent: string): string {
   const text = stripInjectionNoise(rawContent);
   const m = text.match(/^<chat-mention\b[^>]*>\n?([\s\S]*?)(?:\n?<\/chat-mention>\s*)?$/);
