@@ -26,6 +26,39 @@ export async function unshareDoc(post: DocPost, id: string): Promise<void> {
   await post("/cli/docs/unshare", { id });
 }
 
+type LimitAnswer = {
+  title: string; limited: boolean; changed: boolean; needs_confirmation?: boolean;
+  roles?: Array<{ handle: string; losing: "brief" | "charter"; session: string | null }>;
+  link_off?: boolean; plan_link_off?: string; was_personal?: boolean; opened_for?: "team" | "personal";
+};
+
+/** Limit a doc to its owner, or open it again (`off`). Answers what to print
+ *  and the exit code: 1 when nothing was written because a role's session
+ *  would lose its brief or charter, until the call says `yes`. */
+export async function limitDoc(post: DocPost, id: string, opts: { off?: boolean; yes?: boolean } = {}): Promise<{ lines: string[]; code: number }> {
+  const r: LimitAnswer = await post("/cli/docs/limit", { id, ...(opts.off ? { off: true } : {}), ...(opts.yes ? { confirm: true } : {}) });
+  const undo = `cast doc limit ${id} --off`;
+  const lost = (r.roles ?? []).map((l) => `  @${l.handle} loses its ${l.losing}${l.session ? ` (session ${l.session})` : ""}`);
+  if (r.needs_confirmation) {
+    return { code: 1, lines: [`Nothing changed. Limiting "${r.title}" would cut off:`, ...lost, "Access goes by account, and those sessions run under another one.", `To go on: cast doc limit ${id} --yes`, `To undo it later: ${undo}`] };
+  }
+  if (!r.changed) return { code: 0, lines: [r.limited ? `"${r.title}" is already limited to you. Nothing changed. Open it again: ${undo}` : `"${r.title}" isn't limited. Nothing changed.`] };
+  if (!r.limited) {
+    return { code: 0, lines: [
+      `ok "${r.title}" is open again ${r.opened_for === "team" ? "for the team" : "as it was: it is in your personal workspace"}`,
+      "Its named readers can open it again. A share link it had stays off: cast doc share makes a new one.",
+    ] };
+  }
+  return { code: 0, lines: [
+    `ok "${r.title}" is limited to you. Undo: ${undo}`,
+    ...(lost.length ? ["These roles' sessions run under another account and go on without it:", ...lost] : []),
+    "Nobody else can open it, team admins and named readers included. Opening it again brings its readers back.",
+    r.link_off ? "Its share link is off for good, and no new one can be made while it is limited." : "It has no share link, and none can be made while it is limited.",
+    ...(r.plan_link_off ? [`The share link of plan ${r.plan_link_off} is off too: its page showed this doc.`] : []),
+    ...(r.was_personal ? ["It was in your personal workspace already. It now also stays yours alone when its session is shared."] : []),
+  ] };
+}
+
 /** Archive takes the doc out of every list and makes it read only; unarchive brings it back as it was. */
 export async function setDocArchived(post: DocPost, id: string, archived: boolean): Promise<void> {
   await post("/cli/docs/update", { id, archived });
