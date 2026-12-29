@@ -335,7 +335,7 @@ the same value again does nothing, so a secret an admin opened since stays open.
 keeps naming what the whole team can still use (`shared`). A secret already restricted keeps the people it names, one with `team: use` included: the whole team still reads it, and the review counts those apart (`adminsOnlyPreview`), and the open requests that keep a member who asked (`asked`). From then on a secret
 that names nobody lands the same way (`defaultAccessFor`, at create and at
 request); its author keeps manage, and a request's asker keeps use. Turning it
-off changes only what lands next. Becoming an admin, stopping, or leaving is
+off changes only what lands next. Becoming an admin or stopping is
 judged at once, and what follows (exposure, asks, approvals, the redaction
 version) is settled in pages (`settleMember`, then `settleMemberApprovals` for
 their approvals, which a secret can hold any number of), since a team can hold more
@@ -411,9 +411,13 @@ it, linked to its Vault detail.
 
 **Leaving.** `endMembership` removes the person's group rows in the team
 whether or not it holds a restricted secret yet; when it does, it removes their
-grants, asks (withdrawing their cards) and session gives on each, settles each
-as a narrowing, and tells the admins about any secret left without a manager.
-Rejoining revives nothing. A team being deleted skips all of it.
+grants on each in the same transaction (`leaveVault`), and a session give stands
+only under the membership it was made in (`giveStands`), so access stops at once
+and rejoining revives nothing. The rest runs a few secrets at a time
+(`settleLeave`), since a team can hold more than one transaction may read: their
+asks go (withdrawing their cards), their approvals and gives are deleted, each
+secret is settled as a narrowing, and the admins hear of any left without a
+manager. A team being deleted skips all of it.
 
 ## Surfaces
 

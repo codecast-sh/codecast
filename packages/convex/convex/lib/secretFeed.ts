@@ -8,7 +8,7 @@ import { redactionValuesOf, type SecretKind } from "@codecast/shared/contracts/s
 import { atLeast, isRestricted } from "@codecast/shared/contracts/secretAccess";
 import { approvalHolds } from "./secretAskFirst";
 import { isManaged } from "./managedSecret";
-import { vaultAccessFor, type VaultJudge } from "./secretAccess";
+import { giveStands, vaultAccessFor, type VaultJudge } from "./secretAccess";
 import { decryptSecret } from "./secretCrypto";
 
 type SecretRow = Doc<"secrets">;
@@ -36,7 +36,7 @@ export async function approvedForUser(ctx: any, row: SecretRow, userId: Id<"user
   for (const a of approvals) {
     if (a.status !== "approved") continue;
     const conversation: any = await ctx.db.get(a.conversation_id);
-    if (conversation && String(conversation.user_id) === String(userId) && (!live || approvalHolds(a, conversation, now))) return true;
+    if (conversation && String(conversation.user_id) === String(userId) && (!live || (approvalHolds(a, conversation, now) && (a.via !== "give" || (await giveStands(ctx, row, userId, a.at)))))) return true;
   }
   return false;
 }

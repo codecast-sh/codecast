@@ -2,8 +2,9 @@
 // only): what is open narrows, what lands next lands closed, and becoming an
 // admin, stopping or leaving is followed through on every secret they reach.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { ANA_TOKEN, BEN_TOKEN, api, daemonFeed, read, seed, useVaultTestEnv } from "./secrets.testkit";
-import { VAULT_PAGE, narrowToAdminsPage, settleLost, type LostAt } from "./lib/secretAccessWrites";
+import { ANA_TOKEN, BEN_TOKEN, api, daemonFeed, read, seed, settle, useVaultTestEnv } from "./secrets.testkit";
+import { accessForWrite } from "./lib/secretAccess";
+import { VAULT_PAGE, narrowToAdminsPage, settleLeft, settleLost, vaultLeave, type LeftSecret, type LostAt } from "./lib/secretAccessWrites";
 import { adminsOnlyAccess } from "@codecast/shared/contracts/secretAccess";
 
 setDefaultTimeout(60_000);
@@ -25,15 +26,6 @@ async function setup() {
   });
   return s;
 }
-/** Runs what is scheduled for now, each next page included: a job due now starts on a real timer, so a wait for running ones alone returns before it. */
-const settle = async (s: any) => {
-  const due = () => s.t.run(async (ctx: any) =>
-    (await ctx.db.system.query("_scheduled_functions").collect()).some((j: any) => ["pending", "inProgress"].includes(j.state.kind) && j.scheduledTime <= Date.now()));
-  while (await due()) {
-    await new Promise((r) => setTimeout(r, 1));
-    await s.t.finishInProgressScheduledFunctions();
-  }
-};
 const add = (s: any, by: string, name: string, extra: Record<string, unknown> = {}) =>
   s.as(by).action(api.secrets.create, { name, kind: "key", payload: { value: VALUE }, team_id: s.acme, ...extra });
 const show = (s: any, by: string, ref: string) => s.as(by).query(api.secrets.show, { ref });
@@ -389,4 +381,55 @@ test("in a team of 120 with kept versions, no transaction nears the read limit, 
   expect(after.secrets.every((r: any) => r.access.team === "none")).toBe(true);
   expect(after.secrets.map((r: any) => !!r.exposed_at)).toEqual([...Array(VAULT_PAGE - 1).fill(false), true]);
   expect(after.versions.map((v: any) => !!v.exposed_at)).toEqual([false, true, false]);
+});
+
+test("someone leaves a Vault of hundreds of secrets their own default access named them on: their grants go at once, no step nears the read limit, and each is settled", async () => {
+  const s = await setup();
+  const MANY = 400;
+  const ids = await s.t.run(async (ctx: any) => {
+    // What an admins only Vault gives one Ben added (manage), and one he asked for that Ana filled (use).
+    const added = await accessForWrite(ctx, `team:${s.acme}`, adminsOnlyAccess(), s.ben, 1, s.ben);
+    const asked = await accessForWrite(ctx, `team:${s.acme}`, adminsOnlyAccess(), s.ana, 1, s.ana, s.ben);
+    const ids: any[] = [];
+    for (let i = 0; i < MANY; i++) {
+      ids.push(await ctx.db.insert("secrets", {
+        workspace: `team:${s.acme}`, team_id: s.acme, short_id: `sec-7${i}`, name: `his-${i}`, kind: "key", status: "ready", access: (i % 2 ? asked : added as any).access,
+        created_by: s.ben, created_at: 1, updated_by: s.ben, updated_at: 1, value_updated_at: 1,
+      }));
+    }
+    // He loaded the last one.
+    await ctx.db.insert("secret_events", { secret_id: ids.at(-1), workspace: `team:${s.acme}`, kind: "redaction_sync", actor_user_id: s.ben, at: 2 });
+    return ids;
+  });
+  const grantsOfBen = () => s.t.run(async (ctx: any) => (await Promise.all(ids.map((id: any) => ctx.db.get(id)))).filter((r: any) => r.access.grants.some((g: any) => g.to.user === s.ben)).length);
+
+  // Each step alone, its reads counted, on a copy that is rolled back.
+  class Undo extends Error {}
+  await s.t.run(async (raw: any) => {
+    const { ctx, reads } = counted(raw);
+    const left: LeftSecret[] = await vaultLeave(ctx, s.ben, s.acme);
+    expect(left.map((l) => l.was)).toEqual(ids.map((_: any, i: number) => (i % 2 ? "use" : "manage")));
+    expect(reads.n).toBeLessThan(20);
+    reads.n = 0;
+    expect(await settleLeft(ctx, left, s.ben, s.ana, "Ben: left the team")).toBe(VAULT_PAGE);
+    expect(reads.n).toBeLessThan(1000);
+    throw new Undo();
+  }).catch((e: unknown) => { if (!(e instanceof Undo)) throw e; });
+  expect(await grantsOfBen()).toBe(MANY);
+
+  const jobs = await held(() => s.as(s.ana).mutation(api.teams.removeMember, { member_user_id: s.ben, team_id: s.acme }));
+  // Nothing scheduled has run: he already reads nothing, and coming back finds no grant.
+  expect((await benRead(s, "his-0")).error).toBeTruthy();
+  expect(await grantsOfBen()).toBe(0);
+  await s.t.run((ctx: any) => ctx.db.insert("team_memberships", { user_id: s.ben, team_id: s.acme, role: "member", joined_at: Date.now() }));
+  expect((await benRead(s, "his-0")).error).toMatch(/restricted/);
+
+  for (const job of jobs) job();
+  await settle(s);
+  const after = await s.t.run(async (ctx: any) => ({
+    exposed: (await Promise.all(ids.map((id: any) => ctx.db.get(id)))).map((r: any) => !!r.exposed_at),
+    told: (await ctx.db.query("secret_events").collect()).filter((e: any) => e.detail === "Ben: left the team").length,
+  }));
+  expect(after.exposed).toEqual([...Array(MANY - 1).fill(false), true]);
+  expect(after.told).toBe(MANY);
 });

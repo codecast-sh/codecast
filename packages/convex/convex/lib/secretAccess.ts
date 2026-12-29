@@ -77,6 +77,13 @@ export async function vaultAccessFor(ctx: Ctx, userId: Id<"users">): Promise<Vau
   };
 }
 
+/** Whether a session give made at `at` still stands for its person: it ends with the membership it was made under, so leaving stops it at once and rejoining does not revive it. */
+export async function giveStands(ctx: Ctx, row: Pick<SecretRow, "workspace">, userId: Id<"users">, at: number): Promise<boolean> {
+  const id = ctx.db.normalizeId("teams", teamOfWorkspace(row.workspace) ?? "");
+  const seat: Doc<"team_memberships"> | null = id ? await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", id)).first() : null;
+  return !!seat && (seat.joined_at ?? 0) <= at;
+}
+
 /** One person's role on one row. */
 export const roleFor = async (ctx: Ctx, userId: Id<"users">, row: Pick<SecretRow, "workspace" | "access">): Promise<VaultRole> =>
   (await vaultAccessFor(ctx, userId)).roleOf(row);
