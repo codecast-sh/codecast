@@ -26,6 +26,9 @@
  *    server refuses the stop, or the handoff of a host that cannot wake, when
  *    it came later still.
  *  - Sessions sharing one working tree push the tree once per host.
+ *  - Either machine can be put on hold (kept for its records, switched off)
+ *    while a move waits, so that is asked again before a host is woken, the
+ *    agent is stopped (the server's enqueueQuiesce) or anything is copied.
  */
 
 import { mapLimit } from "@codecast/shared/async";
@@ -96,6 +99,8 @@ export type SessionFacts = {
   owner_online: boolean;
   agent_status: string | null;
   fenced: boolean;
+  /** Why the move may not go on (a machine it needs is held, the session changed machine); absent from a server that does not say. */
+  held?: string | null;
 };
 
 export type CommandStatus = {
@@ -130,6 +135,8 @@ export interface RunnerIo {
   loadBatch(): Promise<RunnerBatch | null>;
   begin(migrationId: string): Promise<BeginResult>;
   facts(migrationId: string): Promise<SessionFacts | null>;
+  /** Why the move may not go on (since it began, a machine it needs was put on hold or the session went to another), or null. */
+  hold(migrationId: string): Promise<string | null>;
   report(migrationId: string, patch: { status?: "waiting_idle" | "quiescing" | "transferring" | "switching" | "resuming"; stage?: string }): Promise<void>;
   enqueueQuiesce(migrationId: string, mode: "idle" | "force"): Promise<{ command_id: string | null; target_device_id: string | null }>;
   commandStatus(commandId: string): Promise<CommandStatus | null>;
@@ -302,6 +309,10 @@ export async function migrateRow(
     io.log(`${tag}: ${detail}`);
     return { migration_id: id, outcome: said.status === "cancelled" ? "cancelled" : "failed", detail };
   };
+  const refuseHeld = async () => {
+    const why = await io.hold(id);
+    if (why) throw new Error(`${why}; the session was left where it is`);
+  };
   // The handoff is done; wait for the destination to take the resume. `stage`
   // is what the row says once it has.
   const confirmResume = async (resumeCommandId: string | null, stage: string): Promise<RowOutcome> => {
@@ -333,6 +344,7 @@ export async function migrateRow(
         await io.fail(id, "cancelled before the transfer started", true);
         return { migration_id: id, outcome: "cancelled" };
       }
+      if (f.held) return fail(`${f.held}; the session was left where it is`);
       status = f.agent_status;
       if (f.wait_for_idle_ms !== undefined) deadline = waitStarted + Math.max(0, f.wait_for_idle_ms);
       if (f.interrupt_on_timeout !== undefined) mayInterrupt = f.interrupt_on_timeout;
@@ -373,10 +385,12 @@ export async function migrateRow(
     };
     const ended = await waitForTurn();
     if (ended) return ended;
+    await refuseHeld();
     if (forced) io.log(`${tag}: still ${status} after the idle window — interrupting the turn`);
     else if (status === "permission_blocked") io.log(`${tag}: stopped at a permission prompt — moving now; the prompt re-asks on the destination`);
 
     const prepareDestination = async (stage: "waiting_idle" | "transferring") => {
+      await refuseHeld();
       await io.report(id, { status: stage, stage: `waking ${facts.to_label ?? "the cloud host"}` });
       await io.prepareHost(facts.to_device_id);
       return awaitDeviceOnline(io, facts.to_device_id);
@@ -490,6 +504,7 @@ export async function migrateRow(
         owner = ledger.claim(key);
       }
       try {
+        await refuseHeld();
         const t = await whileReporting(io, id, owner ? "copying the files and conversation" : "copying the conversation",
           (say) => io.transferToCloud(facts, { skipTree: !owner, pushedHead, bring: row.bring_paths ?? [], say }));
         transfer = t;
@@ -499,6 +514,7 @@ export async function migrateRow(
         throw err;
       }
     } else {
+      await refuseHeld();
       transfer = await whileReporting(io, id, "finding its folder here", (say) => io.transferToLocal(facts, { leaveFiles: !!batch.leave_files, say }));
     }
     if (small) {

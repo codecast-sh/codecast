@@ -7,7 +7,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { workspaceHasFeature } from "./teamFeatureGuard";
 import { startRank } from "./startQueueRank";
 import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot } from "../deviceRouting";
-import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
+import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, machineHoldRow, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
 import { assertNotRegisterOnly } from "./registerOnly";
 import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
 import { claudeProfileStart } from "../sessionLaunch";
@@ -17,6 +17,7 @@ import { activeTokenProfile } from "../ccAccountsShared";
 import { accountOffStore } from "./spawnAccount";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
+import { holdRowOf, leaveRefusal, takeRefusal } from "./machineChange";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -71,7 +72,7 @@ export async function machinesOf(ctx: Ctx, userId: Id<"users">, now: number): Pr
       device_id: d.device_id,
       online: now - d.last_seen < DEVICE_ONLINE_MS,
       is_remote: d.is_remote,
-      reserved_for: d.reserved_for,
+      reserved_for: machineHoldRow(d, devices).reserved_for,
       local_project_roots: d.local_project_roots,
       queue_started_at: d.queue_started_at,
     },
@@ -423,6 +424,26 @@ export async function enqueueStartSession(
   // online) or re-home it to a laptop while cloud_placement stays pending.
   if (conv?.cloud_placement === "pending") return null;
 
+  // A held machine (kept for its records, or switched off on purpose) keeps its
+  // sessions, so their starts wait there and the row says why. A start named
+  // for another machine sends nothing; one that names none goes to its owner,
+  // which runs it as before when it is up. Messages stay queued for the owner.
+  const owner = conv?.owner_device_id ? await ownDevice(ctx, userId, conv.owner_device_id) : null;
+  const stays = leaveRefusal(await holdRowOf(ctx, owner));
+  if (stays && conv) {
+    const elsewhere = !!opts.targetDeviceId && opts.targetDeviceId !== owner.device_id;
+    if (elsewhere || Date.now() - owner.last_seen >= DEVICE_ONLINE_MS) {
+      await ctx.db.patch(opts.conversationId, { session_error: `This session waits to start: ${stays}`, updated_at: Date.now() });
+    }
+    if (elsewhere) return null;
+  }
+  // Nor does a start named for a held machine take a session another one has.
+  const barred = conv && opts.targetDeviceId ? await takeRefusal(ctx, conv, opts.targetDeviceId) : null;
+  if (barred) {
+    await ctx.db.patch(opts.conversationId, { session_error: `This session stays where it is: ${barred}`, updated_at: Date.now() });
+    return null;
+  }
+
   // The one place a dropdown-targeted launch from ANY client (mobile, `cast
   // spawn --device "Cloud Linux"`, the composer's reconfigure) is upgraded to
   // cloud placement: the runner's own wake-on-use host, a laptop folder, the
@@ -450,7 +471,7 @@ export async function enqueueStartSession(
     gitRoot,
     ownerDeviceId: conv?.owner_device_id ?? null,
     // A profile lives on one machine, so a restart stays on the owner rather than following a live checkout.
-    targetDeviceId: opts.targetDeviceId ?? ((opts.agentType === "claude" && conv?.claude_profile) || (opts.agentType === "codex" && conv?.codex_profile) || (opts.agentType === "opencode" && conv?.opencode_profile) ? conv.owner_device_id : null) ?? null,
+    targetDeviceId: (stays ? owner.device_id : opts.targetDeviceId) ?? ((opts.agentType === "claude" && conv?.claude_profile) || (opts.agentType === "codex" && conv?.codex_profile) || (opts.agentType === "opencode" && conv?.opencode_profile) ? conv.owner_device_id : null) ?? null,
   });
 
   // A start that lands in a folder of the cloud host's OWN roots (the
