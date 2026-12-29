@@ -42,7 +42,7 @@ const { HtmlSnippet } = await import("../HtmlSnippet");
 const { ThemeContext } = await import("../ThemeProvider");
 const { MessageIdentity } = await import("../../lib/conversationBlockContexts");
 const { MarkdownRenderer } = await import("../tools/MarkdownRenderer");
-const { keepHeight, keptHeight } = await import("../LiveCanvas");
+const { keepHeight, keptHeight } = await import("../../lib/canvasHeights");
 
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
