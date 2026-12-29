@@ -111,7 +111,7 @@ describe("a card its daemon did not live to close", () => {
     const deps: Record<string, unknown> = {
       ...interactivePrompt, Date: { now: () => now }, setTimeout: (run: () => void) => run(),
       swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([[SID, "pane"]]),
-      resumeInFlight: new Set(), expectedHibernationExits: new Set(), restartingSessionIds: new Map(), RESTART_GUARD_TTL_MS: 1,
+      stopWatch: () => () => false, resumeInFlight: new Set(), expectedHibernationExits: new Set(), restartingSessionIds: new Map(), RESTART_GUARD_TTL_MS: 1,
       isTmuxSessionMissingError: () => false, handleDeadSession: async () => {}, log: (line: string) => { if (/is not (defined|a function)/.test(line)) missing.push(line); },
       tmuxExec: async (args: string[]) => {
         if (args[0] === "capture-pane" && screen instanceof Error) throw screen;

@@ -257,6 +257,13 @@ export function openDialogOf(row: DialogRow): { key: string; machine: string | n
   return { key: row.dialog_key, machine: row.dialog_machine ?? null };
 }
 
+/** What openDialogOf reads, as an inbox row carries it. */
+export const dialogRowFields = (conv: DialogRow) => ({
+  dialog_count: conv.dialog_count ?? null,
+  dialog_key: conv.dialog_key ?? null,
+  dialog_machine: conv.dialog_machine ?? null,
+});
+
 /** The current wait reached the people: stamped, and no message since. A
  *  count, not a clock, so the server's stamp and a machine's message times
  *  never meet in one comparison. */
