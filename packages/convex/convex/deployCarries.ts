@@ -28,6 +28,7 @@ import { HANDED_EXIT } from "@codecast/shared/contracts/mergeOff";
 import { deployStopOf } from "@codecast/shared/contracts/deployStop";
 import { distinctShortRef } from "./conversationSessionLookup";
 import { withdrawWithCard } from "./sessionDecisions";
+import { runBehindPullRequest } from "./lib/runRepository";
 
 /** How far back merges are read for the waiting set and a marker's carries. */
 const MERGE_WINDOW_MS = 90 * DAY;
@@ -417,11 +418,7 @@ async function mergedByOf(ctx: any, pr: Doc<"pull_requests">): Promise<string | 
 /** The run a merged pull request's merge is recorded on: the newest run on it, when it ended before its own merge. */
 export async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number): Promise<Doc<"workflow_runs"> | null> {
   if (pr.state !== "merged" || !pr.merge_commit_sha) return null;
-  const run: Doc<"workflow_runs"> | null = await ctx.db
-    .query("workflow_runs")
-    .withIndex("by_pr", (q: any) => q.eq("pr.repository", pr.repository).eq("pr.number", pr.number))
-    .order("desc")
-    .first();
+  const run: Doc<"workflow_runs"> | null = await runBehindPullRequest(ctx, pr.repository, pr.number);
   if (!run || run.resume_queued || run.updated_at < now - STOPPED_RUN_WINDOW_MS) return null;
   if (endedBeforeMerge(run)) return run;
   // A card already answered resumes its run, whose Merge station reads the merged pull request itself.

@@ -3,9 +3,8 @@
 // clear it, through the real answer path.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { makeFakeDb } from "./testDb";
 import { evaluate, settle } from "./changeApprovals";
-import { actionCtx, gh, github, HEAD, installation, MB, MECHANISM_TEXT, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
+import { approvalDb, actionCtx, gh, github, HEAD, installation, MB, MECHANISM_TEXT, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
 import { answerCore, withdrawCore } from "./sessionDecisions";
 
 useMockedGitHub();
@@ -42,7 +41,7 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
   };
   const people = [{ _id: "u_ashot", name: "Ashot" }, { _id: "u_jason", name: "Jason", github_username: "jason-gh" }];
   const budget = (cap = 100) => ({ _id: "b1", workspace: "team:team1", team_id: "team1", cap_usd: cap, month: new Date().toISOString().slice(0, 7), spent_usd: 0, held_usd: 0, by_purpose: { judge: 0, grouping: 0, call: 0 }, refused: 0, history: [], updated_at: 1 });
-  const world = (tables: Record<string, any[]> = {}) => makeFakeDb(structuredClone({
+  const world = (tables: Record<string, any[]> = {}) => approvalDb(structuredClone({
     // A fresh row: other tests' fake dbs patch the shared prRow in place.
     github_app_installations: [installation], pull_requests: [{ ...prRow, approval: undefined }], workflow_runs: [], change_approvals: [], users: people,
     // Ashot is the workspace's admin; Jason a member.

@@ -4,9 +4,8 @@
 // request is changeApprovals.landing.test.ts.
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { makeFakeDb } from "./testDb";
 import { decide, evaluate, mechanismOf, mergeAsApp, settle, sweep, type ApprovalFacts } from "./changeApprovals";
-import { actionCtx, gh, github, HEAD, installation, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
+import { approvalDb, actionCtx, gh, github, HEAD, installation, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
 import { HOST_TOKEN_PERMISSIONS } from "./lib/githubAppToken";
 import { changeJudgedFiles, claimPress, gateOf, noticeCaptainRevertMerged, settleCardApproval } from "./lib/changeApprovalRows";
 import { processPRSynchronizeEvent } from "./githubWebhooks";
@@ -62,7 +61,7 @@ useMockedGitHub();
 
 describe("the status from GitHub", () => {
   test("a push re-posts: synchronize schedules the work-out for an opted-in repository", async () => {
-    const db = makeFakeDb({ github_app_installations: [installation] });
+    const db = approvalDb({ github_app_installations: [installation] });
     const scheduled: string[] = [];
     const ctx: any = {
       runQuery: async (ref: any, args: any) => {
@@ -82,7 +81,7 @@ describe("the status from GitHub", () => {
 
   test("reads all three pages, finds the judged file on the last, and with no codecast run asks the area's owner to review", async () => {
     github();
-    const db = makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
+    const db = approvalDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
     const { ctx } = actionCtx(db);
     // No run behind it, and the automatic review has no budget to run on: it fails closed to the area's owner, here an
     // owners file id this deployment does not know, so the status names no one in particular.
@@ -104,7 +103,7 @@ describe("the status from GitHub", () => {
     const inst = { ...installation, approval_gate: [{ ...installation.approval_gate[0], engineers: stored }] };
     gh.routes.push({ method: "GET", match: /\/contents\/outreach\/line\/change\/engineers\.txt/, reply: () => ({ status: 502, text: "bad gateway" }) });
     github();
-    const db = makeFakeDb({ github_app_installations: [inst], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
+    const db = approvalDb({ github_app_installations: [inst], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
     expect(await (evaluate as any)._handler(actionCtx(db).ctx, { repository: REPO, pr_number: 7, post: false })).toMatchObject({ state: "pending", description: expect.stringContaining("could not read GitHub") });
     expect(db._tables.github_app_installations[0].approval_gate[0].engineers).toEqual(stored);
     gh.routes.shift();
@@ -114,7 +113,7 @@ describe("the status from GitHub", () => {
 
   test("what GitHub shows decides whether to post: a stale status an overlapping evaluation landed last is posted over", async () => {
     github();
-    const db = makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
+    const db = approvalDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
     const posts = () => gh.calls.filter((c) => c.method === "POST" && /statuses/.test(c.url)).length;
     const evaluateNow = async () => (evaluate as any)._handler(actionCtx(db).ctx, { repository: REPO, pr_number: 7, post: true });
     expect(await evaluateNow()).toMatchObject({ state: "pending", posted: true });
@@ -133,7 +132,7 @@ describe("the status from GitHub", () => {
   test("with the review's answer in, judged files wait on the Requested-by person", async () => {
     github();
     const run = { _id: "run1", user_id: "agent", created_at: 1, node_statuses: [{ node_id: "review", status: "completed", session_id: "s", started_at: 2 }], review_verdict: { node_id: "review", verdict: "ship", head_sha: HEAD, mechanism: false, at: 3, attempt: 1 }, pr: { repository: REPO, number: 7, first_head_sha: HEAD, head_sha: HEAD, at: 1 } };
-    const db = makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [run], change_approvals: [], users: [] });
+    const db = approvalDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [run], change_approvals: [], users: [] });
     const out: any = await (evaluate as any)._handler(actionCtx(db).ctx, { repository: REPO, pr_number: 7, post: true });
     expect(out).toMatchObject({ state: "pending", description: "needs Samvit: edits outreach/line/change/land.cast" });
   });
@@ -142,14 +141,14 @@ describe("the status from GitHub", () => {
     github();
     gh.routes = gh.routes.filter((r) => !/judges/.test(String(r.match)));
     gh.routes.unshift({ method: "GET", match: /judges\.txt/, reply: () => ({ status: 404 }) });
-    const db = makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
+    const db = approvalDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
     const out: any = await (evaluate as any)._handler(actionCtx(db).ctx, { repository: REPO, pr_number: 7, post: true });
     expect(out).toMatchObject({ state: "pending", description: "could not read outreach/line/change/judges.txt on main; a person approves" });
   });
 
   test("an app without statuses: write records why and posts nothing", async () => {
     github();
-    const db = makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
+    const db = approvalDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
     const { ctx } = actionCtx(db, { contents: "write" });
     const out: any = await (evaluate as any)._handler(ctx, { repository: REPO, pr_number: 7, post: true });
     expect(out.posted).toBe(false);
@@ -164,14 +163,14 @@ describe("a person's approvals", () => {
 
   test("a Ship on a pull request run's card that a token or a session gave approves nothing: the status still asks the person", async () => {
     for (const how of [{}, { via: "c_other" as any }]) {
-      const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [] });
+      const db = approvalDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [] });
       await settleCardApproval({ db, scheduler: { runAfter: async () => {} } } as any, card("Ship") as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any, ...how }, 10);
       expect(db._tables.change_approvals).toEqual([]);
     }
   });
 
   test("a person's Ship on the run's card inserts the approval of what the card carried, and re-posts", async () => {
-    const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [] });
+    const db = approvalDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [] });
     const scheduled: string[] = [];
     const ctx = { db, scheduler: { runAfter: async (_: number, ref: any) => { scheduled.push(getFunctionName(ref)); } } };
     await settleCardApproval(ctx, card("Ship") as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any, signed_in: true }, 10);
@@ -181,7 +180,7 @@ describe("a person's approvals", () => {
 
   test("a Ship from someone the card did not ask approves nothing, and revokes nothing", async () => {
     const held = { _id: "a1", repository: REPO, workflow_run_id: "run1", source: "card", files: [], user_id: "u1", created_at: 2 };
-    const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [held] });
+    const db = approvalDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [held] });
     const ctx = { db, scheduler: { runAfter: async () => {} } };
     for (const asked of [{ asked_user_ids: ["u1"] }, { asked_user_ids: undefined }]) {
       await settleCardApproval(ctx, { ...card("Ship"), ...asked } as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u2" as any, signed_in: true }, 10);
@@ -191,7 +190,7 @@ describe("a person's approvals", () => {
   });
 
   test("an agent's Ship approves nothing; Approve merge counts as Ship", async () => {
-    const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [] });
+    const db = approvalDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [] });
     const ctx = { db, scheduler: { runAfter: async () => {} } };
     await settleCardApproval(ctx, card("Ship") as any, { status: "answered", answer_index: 0 }, { kind: "role" }, 10);
     expect(db._inserted).toEqual([]);
@@ -201,7 +200,7 @@ describe("a person's approvals", () => {
   });
 
   test("Revise revokes every approval of the run, the press included", async () => {
-    const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [
+    const db = approvalDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [
       { _id: "a1", repository: REPO, workflow_run_id: "run1", source: "ship_press", files: [], user_id: "u1", created_at: 1 },
       { _id: "a2", repository: REPO, workflow_run_id: "run1", source: "card", files: [], user_id: "u1", created_at: 2 },
     ] });
@@ -215,7 +214,7 @@ describe("a person's approvals", () => {
       { _id: "a2", repository: REPO, workflow_run_id: "run1", source: "card", files: [], user_id: "u1", created_at: 2 },
     ];
     const pending = { ...card("Ship"), status: "pending", user_id: "u1", question: "Ship it?", kind: "single", created_at: 5 };
-    const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: held, session_decisions: [pending], decision_inbox: [] });
+    const db = approvalDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: held, session_decisions: [pending], decision_inbox: [] });
     // The one withdraw every path takes: it settles the card as the conversation's owner, kind "user".
     await withdrawCore({ db, scheduler: { runAfter: async () => {} } } as any, pending as any, 20, "c1" as any);
     expect(db._tables.session_decisions[0].status).toBe("withdrawn");
@@ -224,7 +223,7 @@ describe("a person's approvals", () => {
   });
 
   test("a press joins the run its session started, and is tied to the judged diff of the run's first head", async () => {
-    const db = makeFakeDb({
+    const db = approvalDb({
       github_app_installations: [installation],
       workflow_runs: [{ ...run, node_statuses: [{ node_id: "review", status: "completed", session_id: "s", started_at: 2 }], review_verdict: { node_id: "review", verdict: "ship", head_sha: HEAD, mechanism: false, at: 3, attempt: 1 } }],
       change_approvals: [{ _id: "p1", repository: REPO, conversation_id: "c1", source: "ship_press", files: ["outreach/line/change/land.cast"], user_id: "u1", created_at: 100 }],
@@ -264,13 +263,13 @@ describe("merging as codecast's app", () => {
     const card = { _id: "a1", repository: REPO, pr_number: 7, source: "card", files: [], user_id: "u1", created_at: 1 };
     const run = { _id: "run1", user_id: "agent", created_at: 1, node_statuses: [{ node_id: "review", status: "completed", session_id: "s", started_at: 2 }], review_verdict: { node_id: "review", verdict: "ship", head_sha: HEAD, mechanism: false, at: 3, attempt: 1 }, pr: { repository: REPO, number: 7, first_head_sha: HEAD, head_sha: HEAD, at: 1 } };
     // Not approved: refused before any merge call.
-    let db = makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [run], change_approvals: [], users: [] });
+    let db = approvalDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [run], change_approvals: [], users: [] });
     let out: any = await (mergeAsApp as any)._handler(actionCtx(db).ctx, { repository: REPO, pr_number: 7, expected_head_sha: HEAD });
     expect(out.error).toMatch(/^not approved: needs/);
     expect(gh.calls.some((c) => c.method === "PUT")).toBe(false);
 
     // Approved by a card for this key: merges as the app.
-    db = makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [run], change_approvals: [card], users: [{ _id: "u1", name: "Ashot" }] });
+    db = approvalDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [run], change_approvals: [card], users: [{ _id: "u1", name: "Ashot" }] });
     await (evaluate as any)._handler(actionCtx(db).ctx, { repository: REPO, pr_number: 7, post: false });
     // The card answered on this judged diff: the key codecast worked out for the head.
     db._tables.change_approvals[0].judged_key = db._tables.pull_requests[0].approval.judged_key;
@@ -302,7 +301,7 @@ describe("merging as codecast's app", () => {
 describe("the run behind it", () => {
   const reviewed = { node_statuses: [{ node_id: "review", status: "completed", session_id: "s", started_at: 2 }], review_verdict: { node_id: "review", verdict: "ship", head_sha: HEAD, mechanism: false, at: 3, attempt: 1 } };
   const base = { _id: "run1", user_id: "agent", created_at: 1, task_id: "t1", pr: { repository: REPO, number: 7, first_head_sha: HEAD, head_sha: HEAD, at: 1 }, ...reviewed };
-  const ctxOf = (tables: Record<string, any[]>) => ({ db: makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], change_approvals: [], ...tables }), scheduler: { runAfter: async () => {} } });
+  const ctxOf = (tables: Record<string, any[]>) => ({ db: approvalDb({ github_app_installations: [installation], pull_requests: [prRow], change_approvals: [], ...tables }), scheduler: { runAfter: async () => {} } });
   const args = { repository: REPO, pr_number: 7, head_sha: HEAD, judged: ["outreach/line/change/land.cast"], key: "k1" };
 
   test("the Release Captain's revert needs no card; anyone else's revert is judged like any change", async () => {
@@ -374,7 +373,7 @@ test("the Release Captain's exemption needs every commit of the pull request to 
     github();
     // Ahead of github()'s own commits route, so this list is the one read.
     gh.routes.unshift({ method: "GET", match: /\/pulls\/7\/commits/, reply: () => ({ json: commits }) });
-    const db = makeFakeDb(structuredClone({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [captain], org_roles: [{ _id: "role1", handle: "release", name: "Release Captain" }], change_approvals: [], users: [] }));
+    const db = approvalDb(structuredClone({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [captain], org_roles: [{ _id: "role1", handle: "release", name: "Release Captain" }], change_approvals: [], users: [] }));
     return ((await (evaluate as any)._handler(actionCtx(db).ctx, { repository: REPO, pr_number: 7, post: false })) as any).state;
   };
   expect(await outcome([revert, revert])).toBe("success");
@@ -391,7 +390,7 @@ describe("the approval card", () => {
     ...["u_jason", "u_ashot", "u_cam"].map((u) => ({ _id: `c_own_${u}`, session_id: `own-${u}`, user_id: u, title: "Own", updated_at: 1, team_id: "team1" }))];
   const world = (tables: Record<string, any[]> = {}) => {
     // Every world gets its own copies: the fake db patches rows in place.
-    const db = makeFakeDb(structuredClone({ github_app_installations: [installation], pull_requests: [prRow], change_approvals: [], users, team_memberships: memberships, conversations, anchors: [{ _id: "a1", team_id: "team1", conversation_id: "c_anchor" }], session_decisions: [], decision_inbox: [], task_comments: [{ _id: "tc1", task_id: "t1", comment_type: "review", text: "Verdict: ship. It edits land.cast.", created_at: 5 }], pending_messages: [], workflow_runs: [run()], ...tables }));
+    const db = approvalDb(structuredClone({ github_app_installations: [installation], pull_requests: [prRow], change_approvals: [], users, team_memberships: memberships, conversations, anchors: [{ _id: "a1", team_id: "team1", conversation_id: "c_anchor" }], session_decisions: [], decision_inbox: [], task_comments: [{ _id: "tc1", task_id: "t1", comment_type: "review", text: "Verdict: ship. It edits land.cast.", created_at: 5 }], pending_messages: [], workflow_runs: [run()], ...tables }));
     return { db, ctx: { db, scheduler: { runAfter: async () => {} } } };
   };
   const people = { title: "Edit land", area_owner: { user_id: "u_ashot", name: "Ashot" }, engineers: [{ user_id: "u_jason", name: "Jason" }] };
@@ -671,7 +670,7 @@ describe("the approval card", () => {
 
 test("an api-token answer to a --run card is refused, Don't run included, as on main: the asking agent holds that token too", async () => {
   const card = { _id: "sd_run", short_id: "sd-501", status: "pending", conversation_id: "c_me", user_id: "u_me", asked_user_ids: ["u_me"], question: "Grant ads spend?", kind: "single", options: [{ label: "Approve" }, { label: "Decline" }], run: { argv: ["role", "authority"], state: "waiting", device_id: "dev", cwd: "/repo" }, created_at: 1 };
-  const db = makeFakeDb(structuredClone({ session_decisions: [card], conversations: [{ _id: "c_me", session_id: "me", user_id: "u_me" }], users: [{ _id: "u_me", name: "Me" }], decision_inbox: [] }));
+  const db = approvalDb(structuredClone({ session_decisions: [card], conversations: [{ _id: "c_me", session_id: "me", user_id: "u_me" }], users: [{ _id: "u_me", name: "Me" }], decision_inbox: [] }));
   const out = await answerCore({ db, scheduler: { runAfter: async () => {} } } as any, { userId: "u_me" as any }, { decision_id: "sd-501", answer_index: 1 });
   expect(out).toEqual({ error: expect.stringContaining("runs a command in your name") });
   expect(db._tables.session_decisions[0].status).toBe("pending");
@@ -680,7 +679,7 @@ test("an api-token answer to a --run card is refused, Don't run included, as on 
 test("Ship's list: the pull request's judged diff and the checkout's uncommitted judged files, each by the sessions that wrote it", async () => {
   const inst = { ...installation, approval_gate: [{ ...installation.approval_gate[0], judges: ["outreach/line/change/", "outreach/deploy.sh"] }] };
   const pr = (id: string, over: Record<string, any>) => ({ ...prRow, _id: id, linked_session_ids: ["c_me", "c_other"], approval: { head_sha: HEAD, state: "pending", description: "x", judged_key: "k", judged_files: ["outreach/line/change/land.cast"] }, ...over });
-  const db = makeFakeDb({
+  const db = approvalDb({
     github_app_installations: [inst],
     // An open pull request at the head its judged diff was worked out for; a closed one and a stale one list nothing.
     pull_requests: [
