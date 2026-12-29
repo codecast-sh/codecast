@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { internalMutation, internalAction } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { computeWorkspaceKey, linkedConversationId, tasksMoved } from "./lib/access";
+import { currentWorkspaceKey, linkedConversationId, rewriteWorkspaceKey, tasksMoved } from "./lib/access";
 import { pageWorkspace } from "./lib/pageWorkspace";
 
 // Workspace reconciler + backfill for the stored ACCESS key on work items.
@@ -12,7 +12,8 @@ import { pageWorkspace } from "./lib/pageWorkspace";
 // linked conversation's visibility changes. A stored value can only go stale
 // if that propagation misses a row, so this sweep is the proof: it recomputes
 // the key from today's rules (linked conversation's team visibility, else the
-// raw team tag, else personal to the row's OWNER) and reports every row whose
+// raw team tag, else personal to the row's OWNER; a doc that only lists a
+// session keeps its own, currentWorkspaceKey) and reports every row whose
 // stored key disagrees. With apply it writes the recomputed key — which is
 // also the one-time backfill for rows minted before the field existed.
 //
@@ -58,7 +59,7 @@ export const sweepPage = internalMutation({
     const movedTasks: Id<"tasks">[] = [];
     for (const row of page.page as any[]) {
       const conv = args.table === "artifacts" ? null : await convOf(linkedConversationId(row));
-      const expected = args.table === "artifacts" ? await pageWorkspace(ctx, row, convCache) : computeWorkspaceKey(row, conv);
+      const expected = args.table === "artifacts" ? await pageWorkspace(ctx, row, convCache) : currentWorkspaceKey(row, conv);
       const stored = typeof row.workspace === "string" && row.workspace ? row.workspace : undefined;
       if (stored === expected) continue;
       if (stored) stale++; else missing++;
@@ -73,7 +74,7 @@ export const sweepPage = internalMutation({
         });
       }
       if (args.apply) {
-        await ctx.db.patch(row._id, { workspace: expected });
+        await rewriteWorkspaceKey(ctx, args.table, row, expected);
         if (args.table === "tasks") movedTasks.push(row._id);
       }
     }

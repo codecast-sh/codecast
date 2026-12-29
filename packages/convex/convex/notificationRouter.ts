@@ -9,6 +9,7 @@ import { v, type ObjectType } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { enqueuePush } from "./pushRouter";
 import { isTeamMember } from "./privacy";
+import { canAccessDoc } from "./lib/access";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { isEphemeralTask } from "./lib/taskExecution";
 import { projectNameOf, pushesStrippedFor, stripPushContent } from "./lib/pushPrivacy";
@@ -358,6 +359,18 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
       }
     }
     allowed = members;
+  }
+  // A doc's notice carries its title or a comment's words: a subscription that
+  // outlived the reader's access brings nothing.
+  if (args.entity_type === "doc") {
+    const docId = ctx.db.normalizeId("docs", args.entity_id);
+    const doc = docId ? await ctx.db.get(docId) : null;
+    if (!doc) return { notified: 0 };
+    const readers: typeof recipients = [];
+    for (const recipient of recipients) {
+      if (await canAccessDoc(ctx, recipient._id, doc)) readers.push(recipient);
+    }
+    allowed = readers;
   }
 
   let created = 0;

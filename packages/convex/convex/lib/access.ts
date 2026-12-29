@@ -20,12 +20,13 @@ import {
   accessStampFor,
   accessStampFromDoc,
   authorizedFor,
-  computeWorkspaceKey,
   computeWorkspaceKeyDb,
+  currentWorkspaceKey,
   heldKeysFor,
   linkedConversationId,
   parseWorkspaceKey,
   resolveWorkspaceKey,
+  strayWorkspaceKey,
   workspaceGrantsAccess,
   workspaceKey,
   type AccessStamp,
@@ -270,6 +271,15 @@ export async function requireTeamAdmin(
   return membership;
 }
 
+/** Store a row's new key. A stray one it replaces is kept first, for the owner alone (workspaceKeySchema). */
+export async function rewriteWorkspaceKey(ctx: AccessCtx, table: string, row: any, key: string): Promise<void> {
+  const stray = strayWorkspaceKey(row);
+  if (stray && stray !== key) {
+    await ctx.db.insert("replaced_workspace_keys", { user_id: row.user_id, row_table: table, row_id: String(row._id), workspace: stray, replaced_at: Date.now() });
+  }
+  await ctx.db.patch(row._id, { workspace: key });
+}
+
 /**
  * THE propagation hook: rewrite the stored workspace key of every work item
  * linked to this conversation, after its visibility changed (share, unshare,
@@ -279,7 +289,8 @@ export async function requireTeamAdmin(
  * Coverage: every link comes off a reverse index. Array links
  * (conversation_ids / related_conversation_ids) are found through
  * first_linked_conversation, the indexed copy of the array's first id
- * (lib/accessKeys.ts firstLinkedConversationStamp), whoever owns the row.
+ * (lib/accessKeys.ts firstLinkedConversationStamp), whoever owns the row. A
+ * doc that only lists the session keeps its key (currentWorkspaceKey).
  */
 export async function recomputeWorkspaceForConversation(
   ctx: AccessCtx,
@@ -323,9 +334,9 @@ export async function recomputeWorkspaceForConversation(
   const pageLinks = { conversation: conv._id, tasks: [] as Id<"tasks">[], plans: [] as Id<"plans">[] };
   for (const { table, row } of rows) {
     if (linkedConversationId(row) !== convId) continue;
-    const key = computeWorkspaceKey(row, conv);
+    const key = currentWorkspaceKey(row, conv);
     if (row.workspace !== key) {
-      await ctx.db.patch(row._id, { workspace: key });
+      await rewriteWorkspaceKey(ctx, table, row, key);
       updated++;
       if (/^ct-\d+$/.test(row.short_id ?? "")) movedTasks.push(row._id);
       if (table === "tasks") pageLinks.tasks.push(row._id);

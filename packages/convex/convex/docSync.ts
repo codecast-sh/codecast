@@ -6,7 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { packSnapshotContent, readSnapshotContent } from "./lib/docSnapshot";
-import { requireAccessibleDoc } from "./lib/access";
+import { canAccessDoc, requireAccessibleDoc } from "./lib/access";
 import { checkConversationAccess, type AccessLevel } from "./privacy";
 import { publicPersonLabel } from "./lib/personLabel";
 import { notFound } from "./lib/auth";
@@ -248,6 +248,8 @@ export const submitSnapshot = mutation({
             for (const mentionedId of added) {
               if (mentionedId === userId.toString()) continue;
               try {
+                // Naming someone gives no access, so only a reader follows the doc and gets its title.
+                if (!(await canAccessDoc(ctx, mentionedId as Id<"users">, doc))) continue;
                 await ctx.runMutation(internal.notificationRouter.ensureSubscribed, {
                   user_id: mentionedId as Id<"users">,
                   entity_type: "doc",
