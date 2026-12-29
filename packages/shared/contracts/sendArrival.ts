@@ -27,7 +27,6 @@ export function sendArrival(t: {
   runLog: boolean;
   hosted: boolean;
   sessions: SendArrivalSession[];
-  queued: boolean;
   ownerOnline: boolean;
 }): SendArrival {
   if (t.runLog) return "never";
@@ -40,8 +39,7 @@ export function sendArrival(t: {
   const running = t.sessions.filter((s) => s.status !== "stopped" && s.status !== "hibernated");
   if (running.length === 0) return t.ownerOnline ? "on_resume" : "when_online";
   const busy = running.filter((s) => !SLOWER_THAN_A_TURN.includes(s.status ?? ""));
-  // "Queue for later" is held for the end of the turn on purpose.
-  if (busy.length > 0) return !t.queued && busy.some((s) => s.typeAhead && s.status !== "compacting") ? "next_tool_call" : "end_of_turn";
+  if (busy.length > 0) return busy.some((s) => s.typeAhead && s.status !== "compacting") ? "next_tool_call" : "end_of_turn";
   return running.some((s) => s.status !== "permission_blocked") ? "after_start" : "after_prompt";
 }
 

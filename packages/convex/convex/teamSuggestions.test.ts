@@ -382,12 +382,14 @@ test("a prompt the cron expired or any writer ended takes its proposals off both
   expect((await run(listMine)(w.as("uJordan"), { conversation_id: "c1" })).map((r: any) => r.status)).toEqual(["closed"]);
 });
 
-test("a queued send that waited as a suggestion still waits for the turn's end once sent", async () => {
+test("a suggestion an older composer saved for later goes in at once when the owner accepts it", async () => {
   const w = world();
-  const res = await performSessionSend(w.as("uJordan") as any, "uJordan" as any, { to: "c1", body: "after this turn", direct: true, queue: true });
-  await sendGuestSuggestionFor(w.as("uRiley") as any, "uRiley" as any, String(res.suggestion_id));
+  const { suggestion_id } = await send(w, "uJordan", "after this turn");
+  await w.db.patch(String(suggestion_id), { queued: true });
+  await sendGuestSuggestionFor(w.as("uRiley") as any, "uRiley" as any, String(suggestion_id));
   const [row] = await w.db.query("pending_messages").collect();
-  expect(row.queued).toBe(true);
+  expect(row.status).toBe("pending");
+  expect(row.queued).toBeUndefined();
 });
 
 test("a teammate who left the team is not sent in their name later", async () => {

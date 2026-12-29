@@ -76,6 +76,15 @@ describe("cast send says when the message arrives", () => {
     expect(result.target_live).toBe(true);
   });
 
+  test("a composer from before every send went in at once: its queue flag holds nothing, and the receipt says so", async () => {
+    const { t, send } = await setup({ session: { agent_status: "working", tmux_session: "cc-recv" } });
+    const result = await send({ from: undefined, direct: true, queue: true });
+    expect(result.arrives).toBe("next_tool_call");
+    const row: any = await t.run((ctx) => ctx.db.get(result.message_id!));
+    expect(row.status).toBe("pending");
+    expect(row.queued).toBeUndefined();
+  });
+
   test("a busy Claude session under the SDK host takes it at its next tool call", async () => {
     const { send } = await setup({ session: { agent_status: "working", backend: "sdk" } });
     expect((await send()).arrives).toBe("next_tool_call");
@@ -235,12 +244,11 @@ describe("cast send --status", () => {
 
 describe("sendArrival", () => {
   const busy = { status: "working", ready: false, typeAhead: true };
-  const base = { safetyBlocked: false, runLog: false, hosted: false, sessions: [busy], queued: false, ownerOnline: true };
+  const base = { safetyBlocked: false, runLog: false, hosted: false, sessions: [busy], ownerOnline: true };
   test("a run's log never takes it", () => expect(sendArrival({ ...base, runLog: true })).toBe("never"));
   test("a stopped row beside a working one does not decide", () => expect(sendArrival({ ...base, sessions: [{ status: "stopped", ready: false, typeAhead: true }, busy] })).toBe("next_tool_call"));
   test("a starting row beats a prompt-blocked one", () => expect(sendArrival({ ...base, sessions: [{ status: "permission_blocked", ready: false, typeAhead: true }, { status: "starting", ready: false, typeAhead: true }] })).toBe("after_start"));
   test("a safety stop holds everything", () => expect(sendArrival({ ...base, safetyBlocked: true, sessions: [{ ...busy, ready: true }] })).toBe("held"));
-  test("Queue for later waits for the end of the turn", () => expect(sendArrival({ ...base, queued: true })).toBe("end_of_turn"));
   test("compacting waits for the end of the turn", () => expect(sendArrival({ ...base, sessions: [{ ...busy, status: "compacting" }] })).toBe("end_of_turn"));
   test("any settled process takes it now", () => expect(sendArrival({ ...base, sessions: [busy, { status: "idle", ready: true, typeAhead: false }] })).toBe("now"));
   test("a hosted conversation's engine is woken by the enqueue", () => expect(sendArrival({ ...base, hosted: true, sessions: [], ownerOnline: false })).toBe("now"));
