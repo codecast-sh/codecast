@@ -71,6 +71,11 @@ export async function closedPagesNote(ctx: { db: any }, row: Pick<Doc<"session_d
     : `${closed} of this decision's pages were open to anyone with their link before and are closed now; if one is meant for someone outside, open it now (Open up, in the page's own settings).`;
 }
 
+/** What goes under a decision's answer, whichever path sends it: the fields to confirm and the pages closed. `row` holds the answer. */
+export async function answerNotes(ctx: { db: any }, row: Parameters<typeof unconfirmedNote>[0] & Pick<Doc<"session_decisions">, "closed_pages">): Promise<string[]> {
+  return [unconfirmedNote(row), await closedPagesNote(ctx, row)].filter((note): note is string => !!note);
+}
+
 /** An app's send of a decision's answer (formatDecisionAnswer) with the notes under it; any other message as it came.
  *  Here, on the shared rules alone, because every entry that shows a message loads this file (entryClosure.test.ts). */
 async function withAnswerNotes(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
@@ -78,8 +83,8 @@ async function withAnswerNotes(ctx: { db: any }, conversationId: Id<"conversatio
   const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
   const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
   if (!row || String(row.conversation_id) !== String(conversationId)) return content;
-  const unconfirmed = said!.answer === decisionAnswerLabel(row, row)?.trim() ? unconfirmedNote(row) : null;
-  return [content, unconfirmed, await closedPagesNote(ctx, row)].filter(Boolean).join("\n\n");
+  const current = said!.answer === decisionAnswerLabel(row, row)?.trim();
+  return [content, ...(await answerNotes(ctx, current ? row : { ...row, answer_unconfirmed: undefined }))].join("\n\n");
 }
 
 /**

@@ -72,15 +72,16 @@ export function restatedAnswerDetail(answer: string | undefined, replaced: strin
 
 // The client id the server's delivery of an answer carries (sessionDecisions
 // deliverAnswer), and its reading: the hosted turn engine tells an answer from
-// typed input by it, so both sides go through this pair.
+// typed input by it, so both sides go through this pair. A card asked again
+// (`reopenedAt`) gets its next answer under an id of its own.
 const DECISION_ANSWER_CLIENT_PREFIX = "decision-answer:";
 
-export function decisionAnswerClientId(decisionId: string): string {
-  return `${DECISION_ANSWER_CLIENT_PREFIX}${decisionId}`;
+export function decisionAnswerClientId(decisionId: string, reopenedAt?: number): string {
+  return `${DECISION_ANSWER_CLIENT_PREFIX}${decisionId}${reopenedAt ? `:${reopenedAt}` : ""}`;
 }
 
 export function decisionIdFromClientId(clientId: string | null | undefined): string | null {
-  return clientId?.startsWith(DECISION_ANSWER_CLIENT_PREFIX) ? clientId.slice(DECISION_ANSWER_CLIENT_PREFIX.length) || null : null;
+  return clientId?.startsWith(DECISION_ANSWER_CLIENT_PREFIX) ? clientId.slice(DECISION_ANSWER_CLIENT_PREFIX.length).split(":")[0] || null : null;
 }
 
 export function formatDecisionAnswer(a: { id: string; question: string; answer: string; detail?: string }): string {
