@@ -1028,15 +1028,19 @@ Two holds keep deploys and merges in order:
   The station asks the server outright before each step and before the merge,
   and refuses (exit 2) when the lease is no longer its own.
 
-The station works in a worktree it acquires under the main checkout, set up
-(env files, `bun install`) only when a step will run. The workspace state marks
-it as the station's own (`purpose: merge-scratch`, with the station's pid and
-start time). It is released afterwards. On SIGTERM it is released only once the
+The station works in a worktree with a fixed name under the main checkout,
+`land-place-1`, or the next number when that one is in use or not as the last
+landing left it (`workflow/landPlace.ts`). The next landing uses it again, so
+its setup (env files, `bun install`) runs only when a step will run, and
+installs only when a file an install reads changed. The workspace state marks
+it as the station's own (`purpose: land-place`). It is released afterwards, and
+stays. On SIGTERM it is released only once the
 running step's whole process group has stopped, which boots out deploy.sh's
-launchd job; a step that will not stop leaves its tree in place. The next
-station sweeps only trees marked as its own, named `merge-scratch-*`, older
-than three hours and whose maker is gone. A person's workspace named `merge-*`
-is never touched. Each round
+launchd job; a step that will not stop leaves its tree in place. A
+place with uncommitted files, at a commit the landing did not record, or with a
+process working in it stays where it is, and the log names it. No station
+removes a tree, and the `merge-scratch-*` trees of earlier releases are never
+touched. Each round
 fetches the default branch fresh and rebases onto it. A conflict only in
 files the default branch's `.codecast/generated.toml` lists (each set with the
 command that writes it) is Merge's own: it takes the default branch's side,
