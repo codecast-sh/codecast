@@ -1991,7 +1991,7 @@ export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv:
   // own sequence, so it cannot move to another session.
   const verb = "fresh" in to ? "restart it fresh" : to.via === "handoff" ? "hand it off" : "adopt a session";
   const fenced = (await queuedTurnsOf(ctx, conv._id)).filter(isFencedPendingMessage).length;
-  if (fenced) throw new Error(`@${role.handle}'s seat has ${fenced} queued message${fenced === 1 ? "" : "s"} that cannot move to a new session: let ${fenced === 1 ? "it" : "them"} deliver, or cancel ${fenced === 1 ? "it" : "them"}, then ${verb}`);
+  if (fenced) throw new Error(`@${role.handle}'s seat has ${fenced} undelivered message${fenced === 1 ? "" : "s"} that cannot move to a new session: let ${fenced === 1 ? "it" : "them"} deliver, or cancel ${fenced === 1 ? "it" : "them"}, then ${verb}`);
   return withOrgChange(ctx, userId, { kind: "adopt" }, async () => {
     const now = Date.now();
     const anchor = await ctx.db.get(role.anchor_id);

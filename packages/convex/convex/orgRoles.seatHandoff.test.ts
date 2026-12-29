@@ -180,7 +180,7 @@ test("a seat with a message fenced to it still hands off: the role stays and the
     conversation_id: w.seed.seat, from_user_id: w.seed.ashot, content: "queued wake", status: "pending",
     created_at: Date.now(), retry_count: 0, delivery_protocol_version: 1,
   } as any));
-  await heldHandoff(w, /queued message that cannot move/);
+  await heldHandoff(w, /an undelivered message that cannot move/);
 }, 60_000);
 
 test("a stale seat pointer on a session that is not the role's seat moves nothing, and its continuation is gated like any hand", async () => {
