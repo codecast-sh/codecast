@@ -210,7 +210,7 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "run_incidents",
     name: "Shared run incidents",
-    desc: "Runs that stop at the same exit open one incident for @release, which blocks their tasks until it is fixed. In development.",
+    desc: "Runs that stop at the same exit open one incident for the responsible change's owner, which blocks their tasks until it is fixed. In development.",
     short: "Runs stopped by one cause share an incident",
     inDevelopment: true,
     snippets: [],
