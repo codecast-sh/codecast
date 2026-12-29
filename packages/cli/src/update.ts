@@ -12,9 +12,11 @@
 
 import * as fs from "node:fs";
 import {
+  compareVersions,
   createUpdater,
   type DownloadOptions,
   type Updater,
+  type UpdateResult,
   type UpdaterConfig,
 } from "@platform/cli-kit/update";
 import { execFileSync, spawnSync } from "./proc.js";
@@ -135,6 +137,31 @@ export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): U
 
 export const updater = createCodecastUpdater();
 
+/** Reads each address once, so the manifest judged is the manifest installed. */
+function readOnce(fetchFn: typeof fetch): typeof fetch {
+  const read = new Map<string, Promise<{ status: number; bytes: ArrayBuffer }>>();
+  return (async (input: string | URL | Request) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (!read.has(url)) read.set(url, fetchFn(url).then(async (r) => ({ status: r.status, bytes: await r.arrayBuffer() })));
+    const { status, bytes } = await read.get(url)!;
+    return new Response(bytes, { status });
+  }) as typeof fetch;
+}
+
+/**
+ * Install what latest.json names, the same version again included, and never
+ * one older than the version running: latest.json only moves forward
+ * (docs/architecture/cli-releases.md), and an old one still carries a valid
+ * signature. The updater's own stamp says so only from a machine's second
+ * update on.
+ */
+export async function installLatest(overrides: Partial<UpdaterConfig> = {}): Promise<UpdateResult> {
+  const once = createCodecastUpdater({ ...overrides, fetch: readOnce(overrides.fetch ?? fetch) });
+  const latest = await once.fetchManifest();
+  if (latest && compareVersions(latest.version, overrides.currentVersion ?? VERSION) < 0) return { success: false, error: "older_release_refused" };
+  return once.performUpdate();
+}
+
 export async function checkForUpdates(force = false): Promise<string | null> {
   return updater.checkForUpdates(force);
 }
@@ -198,7 +225,7 @@ export async function performUpdate(cause: InstallCause): Promise<{ success: boo
   if (isDevMode()) return { success: false, error: "dev_mode" };
   // Loaded here, off the boot graph: only an update needs it.
   const [{ exclusiveUpdate, updateWithRetry }, { recordedInstall }] = await Promise.all([import("./updateRetry.js"), import("./installLog.js")]);
-  const result = await exclusiveUpdate(updateLockPath(), () => recordedInstall({ configDir: CONFIG_DIR, from: VERSION, cause }, () => updateWithRetry(() => updater.performUpdate())));
+  const result = await exclusiveUpdate(updateLockPath(), () => recordedInstall({ configDir: CONFIG_DIR, from: VERSION, cause }, () => updateWithRetry(() => installLatest())));
   // Callers print their own "Update failed" line without the reason, so name it
   // here. Dev mode is a refusal, not a failure, and stays quiet; so is a round
   // skipped because another updater is installing.

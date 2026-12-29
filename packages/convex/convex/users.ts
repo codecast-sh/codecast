@@ -919,6 +919,10 @@ export const reportCommandResult = mutation({
   },
 });
 
+// `reinstall` goes out as force_update: a CLI from before 2026-12-30 answers
+// reinstall by running the installer script, which checked no signature.
+const signedCommand = <C extends string>(command: C) => (command === "reinstall" ? "force_update" as const : command);
+
 // Staff remote maintenance of one user's daemon (the /admin/daemon-logs
 // panel). Only verbs that report state or restart/update the daemon from the
 // signed release channel, and never arguments: a staff account must not be a
@@ -948,7 +952,7 @@ export const sendDaemonCommand = mutation({
 
     const commandId = await ctx.db.insert("daemon_commands", {
       user_id: args.user_id,
-      command: args.command,
+      command: signedCommand(args.command),
       created_at: Date.now(),
     });
     await recordAuthorityEvent(ctx, {
@@ -1061,7 +1065,7 @@ export const sendDaemonCommandToAll = mutation({
     for (const user of targeted) {
       await ctx.db.insert("daemon_commands", {
         user_id: user._id,
-        command: args.command,
+        command: signedCommand(args.command),
         created_at: now,
       });
       sent++;

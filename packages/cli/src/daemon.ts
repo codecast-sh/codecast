@@ -534,7 +534,7 @@ import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { ensurePortBlocks } from "./hosts/portBlocks.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
-import { formatInstall, installHarnessCause, installOf, reinstallFromScript } from "./installLog.js";
+import { formatInstall, installHarnessCause, installOf } from "./installLog.js";
 import { applyManagedPolicy, effectivePolicy, managedExcludedPaths, policySnippetAvailability, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import {
   CodexAppServerRuntimeDriver,
@@ -7497,7 +7497,9 @@ async function executeRemoteCommand(
         await flushRemoteLogs();
         setTimeout(async () => {
           try {
-            await reinstallFromScript({ configDir: CONFIG_DIR, from: currentVersion });
+            // The signed release through this binary's own updater, never a script from the web.
+            const installed = await performUpdate("requested");
+            if (!installed.success) throw new Error(installed.error);
             logLifecycle("reinstall_complete", `Reinstalled from v${currentVersion}`);
           } catch (e) {
             logLifecycle("reinstall_failed", `Failed from v${currentVersion}: ${e instanceof Error ? e.message : String(e)}`);
