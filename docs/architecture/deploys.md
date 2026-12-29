@@ -395,8 +395,7 @@ holding its signing identity) is placed only by a publish from that machine
 (`deploySenders.ts placeTarget`). A publish from any other machine leaves it
 where it is, including a publish by an older cast that drops the key, so a
 pin is cleared only by a publish from its own machine of a file without the
-key. Until its own machine has published, a pinned target has no machine and
-nothing runs it. A `here` target's `standby` lists machines, by device id in
+key. If its own machine has not published yet, only a standby that has published can run it. A `here` target's `standby` lists machines, by device id in
 order, that take a send its machine cannot (`deploySenders.ts`). Each records
 its checkout when it publishes, and its publish leaves the target on its own
 machine. A Send that its machine stopped before the command ran (no room to

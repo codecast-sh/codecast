@@ -24,7 +24,8 @@
 // printed and written to <out>/timings.json, with each step's time in the cut (when it runs here) and in finalize; the
 // last lines name the disk finalize took on its host and each half's slowest steps.
 //
-// Where each half runs: --mac and --linux take `local` (this machine), `host:<id>` (a codecast cloud host, reached with
+// --linux server queues cli-finalize on a published Linux release machine.
+// For manual runs: --mac and --linux take `local` (this machine), `host:<id>` (a codecast cloud host, reached with
 // `cast run --host <id>`, which runs the half unsandboxed in a fresh clone with the host's own cast and login), or an
 // ssh host that has cast and a login (CLI_RELEASE_MAC, CLI_RELEASE_LINUX). Over ssh a Linux CI pool host runs finalize
 // sandboxed; `local`, `host:` and a Mac run unsandboxed. A half's secrets come from the vault, read by the login of
@@ -36,6 +37,7 @@
 //
 // The source must be on main (the cut refuses any other). CI_WAIT_SECONDS bounds the verdict wait (default 3600).
 
+import { finalizeArgs, type FinalizeInputs } from "./cli-release-finalize";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -208,6 +210,18 @@ function runWorkflow(where: string, label: string, sha: string, workflow: string
   return { pid: child.pid!, code: new Promise((resolve) => child.on("close", (code) => { running.delete(child.pid!); closeSync(log); resolve(code ?? 2); })) };
 }
 
+async function queueFinalize(inputs: FinalizeInputs): Promise<number> {
+  const deploy = process.env.CAST_DEPLOY_ID;
+  if (!deploy) throw new Error("--linux server needs a CLI deploy");
+  const child = spawn("bun", [path.join(repo, "packages/cli/src/index.ts"), "line", "deploy", "queue-finalize", deploy],
+    { cwd: repo, stdio: ["pipe", "inherit", "inherit"] });
+  child.stdin.end(JSON.stringify(inputs));
+  return new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", code => resolve(code ?? 2));
+  });
+}
+
 /** A file the job kept, from the run's verdict directory on that machine. */
 function kept(where: string, dir: string, job: string, file: string): string {
   const p = `${dir}/jobs/${job}-kept/${file}.gz`;
@@ -320,18 +334,19 @@ try {
   writeFileSync(path.join(out, "ci-verdict.json"), `${JSON.stringify(verdict, null, 2)}\n`);
 
   const finDir = linux === "local" ? path.join(out, "finalize") : `/tmp/cli-release-runs/${Date.now().toString(36)}-finalize`;
+  const inputs = {
+    version: manifest.version, source_commit: manifest.source_commit, artifact_manifest: JSON.stringify(manifest),
+    uploaded_after: uploadedAfter, ci_verdict: verdict ? JSON.stringify(verdict) : "", dry_run: dryRun,
+  };
   const finCode = await phase(dryRun ? "finalize dry run on Linux (identity, rebuilds, CI gate)" : "finalize on Linux (gate, immutable objects, tag, release, latest.json)", () =>
-    runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", ".codecast/release/finalize.toml", [
+    linux === "server"
+      ? queueFinalize(inputs)
+      : runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", ".codecast/release/finalize.toml", [
       ...(linux === "local" ? ["--unsandboxed"] : []),  // host: adds it in HOST_RUN_SCRIPT
-      "--input", `version=${manifest.version}`,
-      "--input", `source_commit=${manifest.source_commit}`,
-      "--input", `artifact_manifest=${JSON.stringify(manifest)}`,
-      "--input", `uploaded_after=${uploadedAfter}`,
-      "--input", "wait_minutes=30",
-      "--input", `ci_verdict=${verdict ? JSON.stringify(verdict) : ""}`,
-      ...(dryRun ? ["--input", "dry_run=true"] : []),
+      ...finalizeArgs(inputs),
     ], finDir).code);
   recordSteps("finalize", linux === "local" ? [path.join(finDir, "jobs", "finalize.log")] : [path.join(out, "finalize.log")]);
+  if (finCode !== 0 && linux === "server") throw new Error("Linux finalize failed. See its deploy above.");
   if (finCode !== 0) throw new Error(`finalize ended ${finCode === 1 ? "red" : "infra"} (log: ${path.join(out, "finalize.log")})`);
   // latest.json now names this release: record the deploy live here rather than leave it to the server's 5-minute poll
   // of the target's live reader. When it names another (a newer release finished first and carries this one), the

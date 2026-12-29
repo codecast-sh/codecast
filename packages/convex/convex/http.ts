@@ -3000,6 +3000,7 @@ cliRoute("/cli/pipelines", async (ctx, body) => ctx.runQuery(api.pipelines.forTe
 // Every device's checkouts of a repository (ct-98780): a daemon's report on change, and a team's read back.
 cliRoute("/cli/checkouts/report", async (ctx, body) => ctx.runMutation(api.checkouts.report, body), { forwardDeviceId: true });
 cliRoute("/cli/checkouts", async (ctx, body) => ctx.runQuery(api.checkouts.forTeam, body));
+cliRoute("/cli/deploys/queue-finalize", async (ctx, body) => ctx.runMutation(api.deployTargets.queueFinalize, body), { forwardDeviceId: true });
 cliRoute("/cli/deploys/target/request", async (ctx, body) => ctx.runMutation(api.deployTargets.request, body));
 registerDeployPauseRoutes(http); registerCiRoutes(http); registerDecisionReaderRoutes(http); registerLazyRoutes(http, LAZY_ROUTE_GROUPS.pushRelay.routes, LAZY_ROUTE_GROUPS.pushRelay.load); // self-hosted pushes and Live Activities (lib/pushRelayRoutes.ts)
 cliRoute("/cli/deploys/target/for-deploy", async (ctx, body) => ctx.runQuery(api.deployTargets.forDeploy, body));
