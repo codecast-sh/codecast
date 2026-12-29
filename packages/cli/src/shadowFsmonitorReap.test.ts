@@ -151,9 +151,10 @@ describe("planShadowReap", () => {
   });
 });
 
-// Real processes, shaped like the daemon: perl, started with argv0 `<dir>/git`
+// Real processes, shaped like the daemon: bun, started with argv0 `<dir>/git`
 // and Claude Code's own arguments (alternateRefsCommand included), so ps shows
-// the real command line while GIT_DIR sits only in the environment.
+// the real command line while GIT_DIR sits only in the environment. Never one of
+// macOS's own programs (/usr/bin/perl): ps -E does not show their environment.
 const CLAUDE_DAEMON_ARGS = [
   "-c", "protocol.ext.allow=never",
   "-c", `core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f`,
@@ -169,7 +170,7 @@ describe("one pass against real processes", () => {
   });
 
   function fakeDaemon(bin: string, gitDir: string): ChildProcess {
-    const child = spawn(Bun.which("perl")!, [path.join(bin, "sleep.pl"), ...CLAUDE_DAEMON_ARGS], {
+    const child = spawn(process.execPath, [path.join(bin, "sleep.js"), ...CLAUDE_DAEMON_ARGS], {
       argv0: path.join(bin, "git"),
       env: { ...process.env, GIT_DIR: gitDir },
       stdio: "ignore",
@@ -187,7 +188,7 @@ describe("one pass against real processes", () => {
     fs.mkdirSync(other, { recursive: true });
     const bin = path.join(root, "bin");
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "sleep.pl"), "sleep 600;\n");
+    fs.writeFileSync(path.join(bin, "sleep.js"), "setTimeout(() => {}, 600_000);\n");
     const doomed = fakeDaemon(bin, shadow);
     const kept = fakeDaemon(bin, other);
     const ours = new Set([doomed.pid!, kept.pid!]);
