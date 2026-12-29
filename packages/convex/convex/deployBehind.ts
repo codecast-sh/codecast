@@ -17,6 +17,7 @@ import { deployCiRows } from "./deployTargetsCi";
 import { runningOf, targetDeploys, waitingOn } from "./deployTargetsState";
 import { recordExternalEventOnce } from "./externalEvents";
 import { emitNotification } from "./notificationRouter";
+import { workspaceGrantsAccess } from "./lib/accessKeys";
 
 /** Keep why an automatic pass sent this target nothing, from when it first said so; cleared when a pass gives no reason. */
 export async function noteAutoHeld(ctx: any, t: Doc<"deploy_targets">, why: string | undefined): Promise<void> {
@@ -106,7 +107,7 @@ export async function noteBehind(ctx: any, t: Doc<"deploy_targets">, j: Judged, 
     entity_id: j.deploy ?? t.name,
     link: `/deploys?target=${encodeURIComponent(t.name)}&repo=${encodeURIComponent(t.repository)}`,
     message: `${title}.${t.auto_held ? ` The automatic deploy last said: ${t.auto_held.why}.` : ""}`,
-    recipient_ids: [t.publisher_user_id],
+    recipient_ids: (await workspaceGrantsAccess(ctx, t.publisher_user_id, t.workspace)) ? [t.publisher_user_id] : [],
   });
   return "raised";
 }

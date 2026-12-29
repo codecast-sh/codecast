@@ -22,7 +22,7 @@ import { recordLanded, releaseHeld } from "./lib/taskLanded";
 import { recordBranchHead, recordPushLanded } from "./lib/codeChangeLanded";
 import { tasksOnBranch } from "./lib/unlandedChange";
 import { v } from "convex/values";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
@@ -165,6 +165,7 @@ import { installationTokenForPR } from "./lib/prAppAccess";
 import type { MappedPull } from "./githubApi";
 import { openedPullNow } from "./lib/openedPull";
 import { makePermanent } from "./lib/accessKeys";
+import { prCommentToken } from "./lib/prCommentAuthor";
 import { changeForPull } from "./lib/codeChangePull";
 export { resolveTeamForRepository };
 
@@ -2064,34 +2065,22 @@ export const postPRCommentIfNeeded = internalMutation({
     if (!pr || pr.pr_comment_posted) {
       return { posted: false, reason: "Already posted or PR not found" };
     }
-
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation) {
       return { posted: false, reason: "Conversation not found" };
     }
-
-    const user = await ctx.db.get(conversation.user_id);
-    const commentToken = githubTokenFor(user, "repo");
-    if (!user || !commentToken) {
-      return { posted: false, reason: "No GitHub access token available" };
-    }
-
-    if (user.pr_auto_comment_enabled === false) {
-      return { posted: false, reason: "Auto-commenting disabled in user settings" };
-    }
-
+    const author = await prCommentToken(ctx, pr.team_id, conversation.user_id);
+    if (!author.token) return { posted: false, reason: author.reason };
     const conversationUrl = `https://codecast.sh/conversation/${args.conversation_id}`;
     const commentBody = `## 🎙️ Codecast Conversation\n\n**${conversation.title || "Untitled Conversation"}**\n\nThis PR was created during a Codecast session.\n\n[View full conversation →](${conversationUrl})`;
-
     try {
       void ctx.scheduler.runAfter(0, internal.githubApi.postPRComment, {
         repository: args.repository,
         pr_number: args.pr_number,
         comment_body: commentBody,
-        github_access_token: commentToken,
+        github_access_token: author.token,
         user_id: conversation.user_id,
       });
-
       await ctx.db.patch(args.pr_id, {
         pr_comment_posted: true,
       });

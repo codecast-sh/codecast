@@ -28,7 +28,7 @@ export const githubAdapter: IssueProviderAdapter = {
     if (!repo) return null;
     const installation = teamId
       ? (await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository: repo, team_id: teamId })) ??
-        (await ctx.runQuery(internal.githubApp.getPersonalInstallationForRepo, { repository: repo, user_id: userId }))
+        (await ctx.runQuery(internal.githubApp.getPersonalInstallationForRepo, { repository: repo, user_id: userId, team_id: teamId }))
       : await ctx.runQuery(internal.githubApp.getInstallationForRepo, { repository: repo, user_id: userId });
     if (!installation) return null;
     const token = await getInstallationToken(ctx, {
