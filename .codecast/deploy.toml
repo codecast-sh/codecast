@@ -108,6 +108,9 @@ deadline = "4h"
 # bundles shared and web code too, so those paths ship it.
 [[target]]
 name = "mobile"
+machine = "39fb0c61"
+# Codecast's Linux targets share this list on the server. Each machine publishes its own checkout.
+standby = []
 ci_workflow = "runner:codecast-ci"
 when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform/**"]
 # Not web's or shared's __tests__/ and __fixtures__/: web code imports some (evals views, previews), and those
@@ -124,6 +127,7 @@ after = ["backend"]
 # the laptop fallback for a machine holding the Developer ID identity.
 [[target]]
 name = "desktop"
+machine = "39fb0c61"
 ci_workflow = "runner:codecast-ci"
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
 when = ["packages/electron/**"]

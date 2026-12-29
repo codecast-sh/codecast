@@ -10,6 +10,8 @@
 # is in flight it waits for it. The release goes live when
 # dl.codecast.sh/desktop/release.json names its commit; the deploy run waits for that.
 set -euo pipefail
+source "$(dirname "$0")/deploy-phase.sh"
+deploy_phase preparing
 REPO=codecast-sh/codecast
 WORKFLOW=cut-desktop-release.yml
 # Under the Send station's 5400s timeout (line-deploy.cast), which would kill this script before it says why it stopped.
@@ -55,6 +57,7 @@ else
   fi
   echo "Cutting desktop from ${source:0:10}, main's head"
 fi
+deploy_phase publishing
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 gh workflow run "$WORKFLOW" -R "$REPO" -f source_commit="$source"
 # The run this dispatch made: the first dispatch created at or after it (the list is newest first).

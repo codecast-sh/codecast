@@ -10,7 +10,7 @@ set -euo pipefail
 
 SHA="${1:?usage: ota.sh <sha>}"
 
-# It runs on whichever machine last published the deploy targets, which need not be one
+# It runs on a release machine, which need not be one
 # where someone ran `eas login` (dp-3801 to dp-3875 ran on a box without it). So eas signs
 # in the same way everywhere: EXPO_TOKEN from the environment, else the Vault's
 # expo-publish-token, put in eas's env alone; this machine's own login is the last resort.
@@ -38,6 +38,8 @@ if [ -z "${EXPO_TOKEN:-}" ]; then
 fi
 
 ROOT="$(git rev-parse --show-toplevel)"
+source "$(dirname "$0")/../../../scripts/deploy-phase.sh"
+deploy_phase preparing
 WT="$(mktemp -d "${TMPDIR:-/tmp}/codecast-ota.XXXXXX")"
 cleanup() { rm -f "$WT.out"; git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"; }
 trap cleanup EXIT
@@ -78,6 +80,7 @@ publish() {
   done
 }
 
+deploy_phase publishing
 for channel in $CHANNELS; do
   for version in $VERSIONS; do
     echo "Publishing ${SHA:0:10} to $channel ($PLATFORM, app $version)"

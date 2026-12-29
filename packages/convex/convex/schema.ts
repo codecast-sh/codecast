@@ -4301,6 +4301,8 @@ export default defineSchema({
     // The line_deploy command that asked device_id for it, and each move of a send its machine could not take to the
     // target's next machine (deploySenders.ts).
     send_command: v.optional(v.id("daemon_commands")),
+    // Only a script that checks back before publishing can move while it runs.
+    send_phase: v.optional(v.union(v.literal("preparing"), v.literal("publishing"))),
     moves: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), why: v.string() }))),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),

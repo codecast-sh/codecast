@@ -169,6 +169,12 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       if (after?.status !== "live") process.exit(code || 1);
     });
   registerDeployPauseCommands(deploy, deps);
+  deploy.command("send-phase", { hidden: true })
+    .argument("<deploy>").argument("<phase>")
+    .action(async (deploy: string, send_phase: string) => {
+      const { deviceId } = await import("./remote/device.js");
+      await apiPost(deps, "/cli/line/deploy/report", { deploy, status: "running", device_id: deviceId(), send_phase });
+    });
   deploy
     .command("targets")
     .description("This repository's deploy targets: what runs on each (its live deploy), what is going out, and the commits on main waiting for it, by session, with CI")
