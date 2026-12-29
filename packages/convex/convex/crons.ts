@@ -75,8 +75,8 @@ crons.interval(
   // The only reader of a pull request's conversation comments. A batch stays small because a stored delivery can be
   // large, so a backlog is worked off by running often.
   { seconds: 15 },
-  internal.githubWebhooks.processCommentWebhooks,
-  { limit: 50 }
+  internal.lateWebhooks.comments,
+  {}
 );
 
 // Fit the tokens-per-percent rate against the slot that just closed. Runs on
