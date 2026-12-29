@@ -21102,7 +21102,6 @@ export async function syncAppServerTurnMessagesIfChanged(
   const progress = appServerTurnProgress.get(turnId);
   if (!progress) return;
   const previous = progress.syncChain ?? Promise.resolve();
-  // A message takes in more items under one uuid until the turn moves on.
   messages = messages.map(message => ({ ...message, grows: true, model: message.role === "assistant" ? message.model || progress.model : message.model }));
   const run = previous.catch(() => {}).then(async () => {
     const current = appServerTurnProgress.get(turnId);

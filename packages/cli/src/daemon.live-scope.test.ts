@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { appServerTurnProgress, conversationFolder, executeRetryOperation, flushAppServerPartialSync, persistedAppServerThreads, setActiveConfigForTests, syncAppServerTurnMessagesIfChanged } from "./daemon.js";
 import { codecastPath } from "./codecastDir.js";
 import type { Config } from "./config/types.js";
-import { releaseHeldWrites, resetHeldWritesMemo } from "./queuedScope.js";
+import { flushHeldWrites, releaseHeldWrites, resetHeldWritesMemo } from "./queuedScope.js";
 import { RetryQueue } from "./retryQueue.js";
 import type { SyncService } from "./syncService.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
@@ -19,7 +19,8 @@ const OUT: Config = { sync_mode: "all", excluded_paths: FOLDER };
 const isolated = isolateCodecastDir("live-scope-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "live-scope-"));
 const held = () => fs.existsSync(codecastPath("held-writes.json")) ? JSON.parse(fs.readFileSync(codecastPath("held-writes.json"), "utf8")) as Array<{ params: { messages: Array<{ content: string }> } }> : [];
-const heldLines = () => held().map((op) => op.params.messages.map((message) => message.content));
+/** The lines of each held write, once what waits to be written is. */
+const heldLines = () => { flushHeldWrites(); return held().map((op) => op.params.messages.map((message) => message.content)); };
 
 beforeEach(() => {
   persistedAppServerThreads.set("c", { threadId: "thread", cwd: FOLDER, updatedAt: 1 });
@@ -65,9 +66,10 @@ function openThread() {
       Object.assign(appServerTurnProgress.get("turn")!, { partials: new Map([["m", { itemId: "m", content: text }]]), partialOrder: ["m"] });
       return flushAppServerPartialSync("turn", "c", syncService, queue, "thread");
     },
-    /** What the heartbeat does, after a restart when asked. */
+    /** What the heartbeat does, after a restart. */
     release: async (config: Config) => {
       setActiveConfigForTests(config);
+      flushHeldWrites();
       resetHeldWritesMemo();
       return releaseHeldWrites(queue, config, (id) => conversationFolder(id, {}));
     },
@@ -218,6 +220,30 @@ test("a copy being sent when a newer one is queued is not tried again", async ()
   thread.queue.stop();
   expect(tries[0]).toEqual(["half", "b"]);
   expect(tries.slice(1).flat().sort()).toEqual(["b", "whole"]);
+}, 60_000);
+
+test("a long held turn is not written again for every item, and is on disk when the process exits", async () => {
+  const before = process.listeners("exit");
+  const thread = openThread();
+  setActiveConfigForTests(OUT);
+  const lines = Array.from({ length: 30 }, (_, i) => reply(`item ${i}`));
+  for (let i = 1; i <= lines.length; i++) await thread.lines(...lines.slice(0, i));
+  expect(held()).toEqual([]);
+  flushHeldWrites();
+  expect(heldLines()).toEqual([lines.map((line) => line.content)]);
+  const file = fs.statSync(codecastPath("held-writes.json"));
+  flushHeldWrites(); // nothing waits any more
+  expect(fs.statSync(codecastPath("held-writes.json")).ino).toBe(file.ino);
+  expect([...before, ...process.listeners("exit")]).toContain(flushHeldWrites);
+}, 60_000);
+
+test("a write held at once takes along what waits to be written", async () => {
+  const thread = openThread();
+  setActiveConfigForTests(OUT);
+  await thread.lines(reply("live"));
+  thread.queue.add("addMessages", { conversationId: "c", messages: [{ messageUuid: "queued", role: "human", content: "queued", timestamp: 1 }] });
+  await thread.drain();
+  expect(held().map((op) => op.params.messages.map((message) => message.content))).toEqual([["live"], ["queued"]]);
 }, 60_000);
 
 test("a write whose lookup says the conversation is another account's is dropped at once", async () => {
