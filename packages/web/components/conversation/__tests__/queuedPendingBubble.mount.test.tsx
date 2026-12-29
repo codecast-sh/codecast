@@ -65,13 +65,13 @@ function seed(queued: boolean, ownerId = "u-me") {
   } as any);
 }
 
-function mount(agentStatus?: string) {
+function mount(agentStatus?: string, sentAt = Date.now()) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   // Synchronous acts only: an awaited act hands its flush to setImmediate, which fake timers hold.
   act(() => root.render(
-    <MemoryRouter><UserPrompt content="please review" timestamp={Date.now()} messageId="pm-1" conversationId={CONV as any} isPending agentStatus={agentStatus as any} /></MemoryRouter>,
+    <MemoryRouter><UserPrompt content="please review" timestamp={sentAt} messageId="pm-1" conversationId={CONV as any} isPending agentStatus={agentStatus as any} /></MemoryRouter>,
   ));
   return {
     host,
@@ -174,7 +174,7 @@ test("a message held for its stop never offers Retry, and its grace starts when 
     jest.useFakeTimers();
     seed(false);
     const row = { message_id: "srv-1", client_id: "pm-1", created_at: Date.now(), content: "please review", queued: true };
-    const put = (state: string) => act(() => useInboxStore.setState({ pendingMessageStatus: { [CONV]: { ...row, status: state, inflight: [{ ...row, status: state }] } } } as any));
+    const put = (state: string, release = {}) => act(() => useInboxStore.setState({ pendingMessageStatus: { [CONV]: { ...row, ...release, status: state, inflight: [{ ...row, ...release, status: state }] } } } as any));
     put("held");
     const { host, advance, unmount } = mount(status);
     const retry = () => host.querySelector("[data-testid=pending-message-retry]");
@@ -182,11 +182,31 @@ test("a message held for its stop never offers Retry, and its grace starts when 
       advance(10_000);
       expect([status, retry()]).toEqual([status, null]);
     }
-    put("pending");
+    put("pending", { deliverable_at: Date.now() });
     expect([status, retry()]).toEqual([status, null]);
     advance(30_000);
     expect([status, retry()]).toEqual([status, null]);
     advance(60_000);
+    expect([status, !!retry()]).toEqual([status, true]);
+    unmount();
+    jest.useRealTimers();
+  }
+});
+
+// The conversation is opened after the release, so this window never saw the hold.
+test("a message released before the conversation was opened is not late for the time it was held", () => {
+  for (const status of [undefined, "idle", "dormant"]) {
+    jest.useFakeTimers();
+    seed(false);
+    const sentAt = Date.now() - 5 * 60_000;
+    const row = { message_id: "srv-1", client_id: "pm-1", created_at: sentAt, deliverable_at: Date.now(), content: "please review", queued: true, status: "pending" };
+    act(() => useInboxStore.setState({ pendingMessageStatus: { [CONV]: { ...row, inflight: [row] } } } as any));
+    const { host, advance, unmount } = mount(status, sentAt);
+    const retry = () => host.querySelector("[data-testid=pending-message-retry]");
+    expect([status, retry()]).toEqual([status, null]);
+    advance(15_000);
+    expect([status, retry()]).toEqual([status, null]);
+    advance(75_000);
     expect([status, !!retry()]).toEqual([status, true]);
     unmount();
     jest.useRealTimers();

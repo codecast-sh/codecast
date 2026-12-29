@@ -67,7 +67,8 @@ export function pendingRetryClientId(messageId: string): string | undefined {
 }
 
 // hold_screen: the terminal rows the daemon read when it held the message for a dialog.
-export type ServerPendingRow = { message_id: string; client_id?: string; created_at: number; delivered_at?: number; status: string; content: string; hold_reason?: string; hold_screen?: string; queued?: boolean; from_user_id?: string };
+// deliverable_at: when a row that was held became deliverable; absent when it always was.
+export type ServerPendingRow = { message_id: string; client_id?: string; created_at: number; delivered_at?: number; deliverable_at?: number; status: string; content: string; hold_reason?: string; hold_screen?: string; queued?: boolean; from_user_id?: string };
 // getConversationPendingMessage: the primary row (oldest in flight, else the
 // newest settled) plus `inflight`, every undelivered row, and `delivered`, the
 // recently delivered rows. Older servers send neither list.
@@ -97,7 +98,7 @@ export function heldSendsOf(s: { pendingMessageStatus?: Record<string, unknown> 
   return conversationId ? heldSends(s.pendingMessageStatus?.[conversationId] as ServerPendingStatus | undefined) : [];
 }
 
-type PendingRowRef = { message_id: string; client_id?: string; status?: string; queued?: boolean; hold_reason?: string; hold_screen?: string };
+type PendingRowRef = { message_id: string; client_id?: string; status?: string; deliverable_at?: number; queued?: boolean; hold_reason?: string; hold_screen?: string };
 type PendingLookup = PendingRowRef & { inflight?: PendingRowRef[] };
 
 // The server row behind a bubble: `serverpending_<id>` or the sender's client id.
@@ -174,8 +175,9 @@ export function serverPendingBubbles(
     if (id && (timeline.seen.has(id) || timeline.local.some((m) => m._id === id || m._clientId === id))) continue;
     const norm = timeline.normalize(row.content);
     if (!norm) continue;
-    // The same words said earlier are another message, not this one's echo.
-    const saidAt = timeline.seenContent.get(norm);
+    // The same words said earlier are another message, not this one's echo. A
+    // held row has no echo at all: nothing has been given to the agent yet.
+    const saidAt = row.status === "held" ? undefined : timeline.seenContent.get(norm);
     if (saidAt !== undefined && saidAt >= row.created_at - ECHO_SKEW_MS) continue;
     bubbles.push({
       _id: `serverpending_${row.message_id}`,
@@ -232,6 +234,11 @@ export function pendingMessageReachedSession(messageId: string, pending?: Pendin
 export function pendingMessageHeldForStop(messageId: string, pending?: PendingLookup | null): boolean {
   const row = serverPendingRowFor(messageId, pending);
   return row?.status === "held" && !!row.queued;
+}
+
+/** When the message could first be delivered: its send, or its release for one that was held. Every "late" clock starts here. */
+export function pendingMessageDeliverableAt(messageId: string, sentAt: number, pending?: PendingLookup | null): number {
+  return Math.max(sentAt, serverPendingRowFor(messageId, pending)?.deliverable_at ?? sentAt);
 }
 
 /** Whether the server marked this submitted message unconfirmed (no echo arrived, or a later send bypassed it). */
