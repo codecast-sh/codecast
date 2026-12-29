@@ -262,3 +262,19 @@ export function buildAppServerPartialMessages(progress: AppServerTurnProgress): 
   }
   return buildAppServerStreamingTailMessages(progress.items, partials);
 }
+
+/** What a turn's messages say, to send them again only when they changed. */
+export function buildAppServerProgressSignature(messages: RawMessage[]): string {
+  return JSON.stringify(messages.map((message) => ({
+    uuid: message.uuid,
+    role: message.role,
+    content: message.content,
+    thinking: message.thinking,
+    toolCalls: message.toolCalls,
+    toolResults: message.toolResults,
+    images: message.images,
+    files: message.files,
+    subtype: message.subtype,
+    model: message.model,
+  })));
+}

@@ -7,7 +7,7 @@
 // A refused write is held here, on disk, until its folder syncs again. Most
 // lines are in a transcript the next pass reads again, but not all: a line the
 // daemon wrote itself is in no file, and the app server's rollouts are marked
-// read to their end. The server knows a line by its uuid, so one that comes
+// read to their end. Their live stream asks the rule as well. The server knows a line by its uuid, so one that comes
 // both ways lands once.
 
 import * as fs from "node:fs";
@@ -72,11 +72,36 @@ export function holdWrite(op: RetryOperation): void {
   keep([...held().filter((other) => other.id !== op.id), op]);
 }
 
+/**
+ * Why the live stream of an app-server Codex thread is not sent, or null when
+ * it is. Codecast runs the thread, so it counts as launched: only a folder the
+ * person keeps out stops it.
+ */
+export const liveScopeRefusal = (folder: string | undefined, config: Config): string | null =>
+  folder ? transcriptScopeRefusal(folder, config, true) : null;
+
+const LIVE = "live-";
+
+/**
+ * Holds a refused live turn, whose rollout no pass reads again. A turn is held
+ * once: each call brings all its lines so far, and replaces the last. When the
+ * held writes cannot be read it waits in the queue instead.
+ */
+export function holdLiveTurn(turnId: string, write: Record<string, unknown> & { conversationId: string }, folder: string, refusal: string, queue: RetryQueue): void {
+  const params = { ...write, scope: { folder, launched: true } satisfies PassScope };
+  try {
+    holdWrite({ id: LIVE + turnId, type: "addMessages", params, attempts: 0, nextRetryAt: 0, createdAt: Date.now() });
+  } catch {
+    queue.add("addMessages", params, refusal);
+  }
+}
+
 /** Queues the held writes whose folder syncs again, and answers how many. */
 export async function releaseHeldWrites(queue: RetryQueue, config: Config, folderOf: FolderOf): Promise<number> {
   const free = new Set<RetryOperation>();
   for (const op of held()) if (!await queuedScopeRefusal(op, config, folderOf)) free.add(op);
-  const back = held().filter((op) => free.has(op));
+  // Live turns last: a queued write was made before them, also when it was held after.
+  const back = held().filter((op) => free.has(op)).sort((a, b) => Number(a.id.startsWith(LIVE)) - Number(b.id.startsWith(LIVE)));
   if (back.length === 0) return 0;
   // The same line can be held twice, first half written: its newest copy goes.
   const taken = new Set<string>();
