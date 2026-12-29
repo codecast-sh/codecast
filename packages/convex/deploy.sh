@@ -8,14 +8,37 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(git rev-parse --show-toplevel)"
 
+# One deploy at a time across machines, too: a push from another machine can
+# finish after this one and take off prod what this one put there. So a deploy
+# started by hand waits its turn in the line every landing waits in
+# (`cast repo lease`), and is ended if it loses that turn. Land and
+# `cast ship checkout` hold the turn already when they run this script, and say
+# so with CAST_SHIP_TIP. A dry run sends nothing, and a repository of its own
+# (scripts/convex-base-remote.sh) has no such line. The line is kept by the very
+# backend this script deploys, so while that backend answers nothing,
+# DEPLOY_NO_LEASE=1 lets its repair out.
+[ -n "${CAST_SHIP_TIP:-}" ] && CAST_DEPLOY_LEASED=1
+case " $* " in *" --dry-run "*) CAST_DEPLOY_LEASED=1 ;; esac
+if [ -n "${DEPLOY_NO_LEASE:-}" ]; then
+    echo "warning: DEPLOY_NO_LEASE is set: a landing or a deploy on another machine may run beside this one" >&2
+    CAST_DEPLOY_LEASED=1
+fi
+if [ -z "${CAST_DEPLOY_LEASED:-}" ] && [[ "$(git remote get-url "$("$ROOT/scripts/convex-base-remote.sh")")" =~ [:/]codecast-sh/codecast(\.git)?$ ]]; then
+    if ! command -v cast >/dev/null 2>&1; then
+        echo "REFUSING to deploy: cast is not on PATH, so this deploy cannot wait its turn behind the landings and deploys of other machines. Nothing was pushed." >&2
+        exit 1
+    fi
+    exec cast repo lease --repo codecast-sh/codecast --holder "deploy.sh by hand" --strict --require -- /usr/bin/env CAST_DEPLOY_LEASED=1 "$PWD/deploy.sh" "$@"
+fi
+
 # Run as an Interactive launchd job on macOS. Started from an agent shell, a
 # deploy inherits the utility QoS clamp and spends most of an hour in its
 # typecheck under load, holding the lock below that every other deploy waits
 # on (2026-10-02, 2026-10-04). The job reruns this script with
 # CAST_LAUNCHD_LABEL set, which skips this step.
 if [ "$(uname)" = "Darwin" ] && [ -z "${CAST_LAUNCHD_LABEL:-}" ] && [ -z "${DEPLOY_NO_INTERACTIVE:-}" ]; then
-    # The job starts with a bare environment, so what Land's CI passed (below) goes along by name.
-    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- /usr/bin/env "CAST_LANDING_CI_SHA=${CAST_LANDING_CI_SHA:-}" "$PWD/deploy.sh" "$@"
+    # The job starts with a bare environment, so what Land's CI passed (below) and the turn held go along by name.
+    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- /usr/bin/env "CAST_LANDING_CI_SHA=${CAST_LANDING_CI_SHA:-}" "CAST_DEPLOY_LEASED=${CAST_DEPLOY_LEASED:-}" "$PWD/deploy.sh" "$@"
 fi
 
 # One deploy at a time per checkout. A push ships the tree as it was bundled,
