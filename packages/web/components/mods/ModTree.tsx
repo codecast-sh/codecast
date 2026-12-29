@@ -13,13 +13,15 @@ import { EntityIdPill } from "../EntityIdPill";
 import { ModObjectPill } from "./ModObjectPill";
 import { isObjectRef } from "../../lib/mods/objects";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
+import { RemoteMediaGate } from "../tools/MarkdownImages";
 import { CodeBlock } from "../CodeBlock";
 import { ShadowCanvas, type CanvasEvent } from "../HtmlSnippet";
 import { sanitizeCanvasHtml } from "../../lib/canvasSanitize";
+import { isTrustedAbsoluteImageSrc } from "../../lib/trustedImageOrigins";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { hydrateCharts } from "../../lib/castChart";
 import { formatRelativeTime } from "../../lib/conversationFormat";
-import { MOD_ELEMENTS, type ModNode } from "@codecast/shared/contracts/mods";
+import { MOD_ELEMENTS, fetchAllows, type ModNode } from "@codecast/shared/contracts/mods";
 import { isAppPath } from "../../lib/mods/host";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -28,7 +30,15 @@ type Fn = { $fn: string };
 type Invoke = (fn: string, args: unknown[]) => void;
 type Navigate = (path: string) => void;
 
-const Ctx = createContext<{ invoke: Invoke; navigate: Navigate }>({ invoke: () => {}, navigate: () => {} });
+type FetchGrant = string[] | "*" | undefined;
+
+const Ctx = createContext<{ invoke: Invoke; navigate: Navigate; fetch: FetchGrant }>({ invoke: () => {}, navigate: () => {}, fetch: undefined });
+
+/** A picture's address can carry data out as well as a request can, so one loads by itself only
+ *  from codecast's own storage or an origin the mod was granted to fetch from. */
+function pictureLoads(src: string, grant: FetchGrant): boolean {
+  return isTrustedAbsoluteImageSrc(src) || (URL.canParse(src) && fetchAllows(grant, new URL(src).origin));
+}
 
 const KNOWN = new Set<string>([...MOD_ELEMENTS, "Fragment"]);
 
@@ -525,14 +535,25 @@ function ModLink({ p, c }: { p: Record<string, any>; c: ModNode[] }) {
 }
 
 function Avatar({ p }: { p: Record<string, any> }) {
+  const { fetch } = useContext(Ctx);
   const size = typeof p.size === "number" ? p.size : 22;
   const src = str(p.src);
   // Profile photo URLs expire (LinkedIn's do within weeks): one that no longer
   // loads falls back to the initials rather than a broken image.
   const [failed, setFailed] = useState<string | null>(null);
   const initials = str(p.name).split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
-  if (/^https:\/\//.test(src) && failed !== src) return <img src={src} alt={str(p.name)} width={size} height={size} onError={() => setFailed(src)} className="shrink-0 rounded-full object-cover" style={{ width: size, height: size }} />;
+  if (/^https:\/\//.test(src) && failed !== src && pictureLoads(src, fetch)) return <img src={src} alt={str(p.name)} width={size} height={size} onError={() => setFailed(src)} className="shrink-0 rounded-full object-cover" style={{ width: size, height: size }} />;
   return <span className="inline-flex shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--sol-text)_9%,transparent)] text-sol-text-muted font-medium" style={{ width: size, height: size, fontSize: size * 0.42 }}>{initials || "?"}</span>;
+}
+
+/** A picture from an origin the mod was not granted waits for the reader's click, as one in a message does. */
+function Picture({ p }: { p: Record<string, any> }) {
+  const { fetch } = useContext(Ctx);
+  const src = str(p.src);
+  const [allowed, setAllowed] = useState<string | null>(null);
+  if (!/^(https:|data:image\/)/.test(src)) return null;
+  if (allowed !== src && !pictureLoads(src, fetch)) return <RemoteMediaGate src={src} kind="image" onLoad={() => setAllowed(src)} />;
+  return <img src={src} alt={str(p.alt)} style={{ width: dim(p.width), height: dim(p.height), borderRadius: p.rounded ? 8 : undefined, maxWidth: "100%" }} />;
 }
 
 /**
@@ -605,11 +626,7 @@ const Node = memo(function Node({ n }: { n: ModNode }): ReactNode {
     case "Spacer": return <div style={{ flexGrow: p.size === undefined ? 1 : undefined, height: space(p.size), width: space(p.size) }} />;
     case "Icon": return <DynamicIcon name={str(p.name) as any} size={typeof p.size === "number" ? p.size : 15} style={{ color: tone(p.tone), flexShrink: 0 }} />;
     case "Link": return <ModLink p={p} c={c} />;
-    case "Image": {
-      const src = str(p.src);
-      if (!/^(https:|data:image\/)/.test(src)) return null;
-      return <img src={src} alt={str(p.alt)} style={{ width: dim(p.width), height: dim(p.height), borderRadius: p.rounded ? 8 : undefined, maxWidth: "100%" }} />;
-    }
+    case "Image": return <Picture p={p} />;
     case "Kbd": return <span className="inline-flex gap-0.5">{str(p.keys).split("+").map((k) => <KeyCap key={k}>{k}</KeyCap>)}</span>;
     case "Stat": return <Stat p={p} />;
     case "Empty": return (
@@ -635,8 +652,8 @@ export function rootCard(tree: ModNode | undefined): { t: string; p?: Record<str
   return tree && typeof tree === "object" && tree.t === "Card" ? tree : null;
 }
 
-export function ModTree({ tree, invoke, navigate, framed }: { tree: ModNode | undefined; invoke: Invoke; navigate: Navigate; framed?: boolean }) {
-  const value = useMemo(() => ({ invoke, navigate }), [invoke, navigate]);
+export function ModTree({ tree, invoke, navigate, framed, fetch }: { tree: ModNode | undefined; invoke: Invoke; navigate: Navigate; framed?: boolean; /** The mod's fetch grant: the origins its pictures load from without a click. */ fetch?: FetchGrant }) {
+  const value = useMemo(() => ({ invoke, navigate, fetch }), [invoke, navigate, fetch]);
   if (tree === undefined) return null;
   const card = framed ? rootCard(tree) : null;
   return (
