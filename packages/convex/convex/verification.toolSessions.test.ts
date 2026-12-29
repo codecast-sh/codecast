@@ -4,6 +4,8 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { generateKeyPairSync } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
@@ -87,4 +89,58 @@ test("every sign-in made here leaves one line with its machine, tool and account
   for (const line of lines) expect(line).toMatchObject({ at: START, action: "sign_in", detail: `account ${every[0].userId}` });
   const written = JSON.stringify(lines);
   for (const m of minted) for (const secret of [m.token, m.refreshToken]) expect(written).not.toContain(secret);
+});
+
+test("the end of a session leaves a line that says whose it was, when it was made and ended, and by which tool, and no token", async () => {
+  for (const [mark, label] of [[server(3401), "test copy on box-1:3401"], [asUser, "cast app as-user on box-1"]] as const) {
+    const { t, mint, sessions } = await setup();
+    const minted = await mint(mark);
+    const [session] = await sessions();
+    const tokenIds = (await t.run((ctx) => ctx.db.query("authRefreshTokens").collect())).map((r) => String(r._id));
+    expect(tokenIds.length).toBeGreaterThan(0);
+    setSystemTime(START + HOUR);
+    await t.mutation(internal.verification.endToolSessions, { session_ids: [minted.session_id!], made_by: mark });
+
+    const ends = (await t.run((ctx) => ctx.db.query("access_log").collect())).filter((l) => l.action === "sign_out");
+    expect(ends).toHaveLength(1);
+    expect(ends[0]).toMatchObject({
+      actor_label: label,
+      object_table: "authSessions",
+      object_id: minted.session_id!,
+      detail: `account ${session.userId}, signed in at ${new Date(session._creationTime).toISOString()}`,
+      at: START + HOUR,
+    });
+    for (const secret of [minted.token, minted.refreshToken, ...tokenIds]) expect(JSON.stringify(ends)).not.toContain(secret);
+  }
+});
+
+test("when the line cannot be written, no session of the call is ended", async () => {
+  const { t, mint, refresh, sessions } = await setup();
+  const minted = [await mint(server(3401)), await mint(server(3401))];
+  const last = (await sessions())[1];
+  // The log takes a line for the first session and none for the second.
+  await t.run((ctx) => ctx.db.insert("access_log", {
+    actor_label: "test copy on box-1:3401", action: "sign_out", object_table: "authSessions", object_id: String(last._id), client: "script", at: START,
+    repeat_key: `l:test copy on box-1:3401|sign_out|authSessions:${last._id}|account ${last.userId}, signed in at ${new Date(last._creationTime).toISOString()}`,
+  }));
+  await expect(t.mutation(internal.verification.endToolSessions, { session_ids: minted.map((m) => m.session_id!), made_by: server(3401) })).rejects.toThrow("could not be recorded");
+  expect(await sessions()).toHaveLength(2);
+  for (const m of minted) expect(await refresh(m.refreshToken)).not.toBeNull();
+});
+
+test("a session with no mark is refused when its id is passed in directly, and leaves no line", async () => {
+  const { t, mint, refresh, sessions } = await setup();
+  const minted = await mint();
+  const id = String((await sessions())[0]._id);
+  for (const made_by of [server(3401), asUser]) expect(await t.mutation(internal.verification.endToolSessions, { session_ids: [id], made_by })).toEqual({ ended: 0 });
+  expect(await refresh(minted.refreshToken)).not.toBeNull();
+  expect((await t.run((ctx) => ctx.db.query("access_log").collect())).map((l) => l.action)).toEqual(["sign_in"]);
+});
+
+test("nothing in the backend calls endToolSessions, so no cron, scheduled job or migration does", () => {
+  const files = (readdirSync(import.meta.dir, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.ts$/.test(f) && !f.startsWith("_generated"));
+  expect(files).toContain("crons.ts");
+  const code = (f: string) => readFileSync(join(import.meta.dir, f), "utf-8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+  expect(files.filter((f) => code(f).includes("endToolSessions"))).toEqual(["verification.ts"]);
+  expect(code("verification.ts").split("endToolSessions")).toHaveLength(2);
 });
