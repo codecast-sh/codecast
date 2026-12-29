@@ -24,6 +24,10 @@ export function githubProcessorOf(eventType: string, action: string | undefined)
   }
 }
 
+/** How much of the queue of stored deliveries one look reads before the next goes on from there. */
+export const READ_ROWS = 500;
+export const READ_CHARS = 4_000_000;
+
 /** Tries before a delivery that cannot be worked off is marked processed and logged. */
 export const LATE_TRIES_MAX = 3;
 

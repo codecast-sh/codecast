@@ -7,6 +7,7 @@ import { requireUser } from "./lib/auth";
 import { commitRecordedBy, isConversationLinkable, normalizeRepository } from "./lib/gitRefs";
 import { patchPullRequest } from "./prShepherd";
 import { noteNews, pullNews } from "./lib/githubNews";
+import { releaseWaiting } from "./lib/waitsForPull";
 import { autoMergeValidator } from "./githubPrPayload";
 import { authorFieldsToWrite, pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts } from "./lib/prParts";
@@ -154,6 +155,7 @@ export const create = internalMutation({
       updated_at: Date.now(),
     });
     await syncPullRequestSessions(ctx, (await ctx.db.get(prId))!);
+    await releaseWaiting(ctx, args.repository, args.number);
     return prId;
   },
 });
@@ -277,6 +279,7 @@ export const syncPRFromGitHub = internalMutation({
     });
     // The head goes in where every head does, which brings the checks heard of it. Nothing is told: the webhook owns that.
     await patchPullRequest(ctx, prId, { head_sha, base_sha, updated_at: args.updated_at });
+    await releaseWaiting(ctx, args.repository, args.number);
     return { pr_id: prId, created: true };
   },
 });
