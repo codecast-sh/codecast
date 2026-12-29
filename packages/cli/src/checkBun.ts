@@ -416,6 +416,7 @@ export async function checkWithBun(
       runId = id;
       fresh = false;
     } else {
+      // flow-check.sh reads this one too.
       note(`sharing the ${project} bun check another ask started on this tree`);
     }
     opts.onUp?.();
