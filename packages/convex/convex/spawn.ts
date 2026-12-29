@@ -7,7 +7,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
-import { inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
+import { copyPrivacy, inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
 import { admitSubagent, startSpawnedSession, type QueuedStart } from "./subagentFleet";
 import { startQueuePlace } from "./workQueue";
 import { checkoutInUseMessage, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, spawnedCaps, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
@@ -180,10 +180,15 @@ export async function spawnSessionCore(
   // (handoff.applyHandoffLink), so it lands in the seat's workspace, not
   // wherever its folder's mapping would put a new session.
   const seatSource = opts.handoffFrom?.standing_role_id ? opts.handoffFrom : null;
+  // A handoff's prompt retells its source, so the source caps the folder's answer.
+  const byFolder = async () => {
+    const wanted = await resolveCreationPrivacy(ctx, userId, opts.privacyPath || opts.gitRoot || opts.projectPath);
+    return opts.handoffFrom ? copyPrivacy(ctx, opts.handoffFrom, wanted) : wanted;
+  };
   const privacy =
     opts.privacy ??
     inheritedChildPrivacy(parent ?? seatSource, runnerUserId) ??
-    (await resolveCreationPrivacy(ctx, userId, opts.privacyPath || opts.gitRoot || opts.projectPath));
+    (await byFolder());
   if (opts.cloudPark?.workspace === "shared") {
     // The device has to be the ROW OWNER's own wake-on-use host, checked here
     // the way every other cloud creator checks it (conversations.createConversation,
