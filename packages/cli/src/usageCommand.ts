@@ -15,6 +15,7 @@ import {
   describeLimitRecovery,
   formatAgo,
   formatCountdown,
+  mergeReadings,
   nextPressuredReset,
   switchTargets,
   isUsageExhausted,
@@ -164,12 +165,13 @@ export interface PoolMeter extends AccountPlacement {
  * fleet runs on it (ccUsagePoll.ts), and auto-switch ranks copies on the
  * server's overlay. A copy the server leaves out is one this person may no
  * longer draw, so it is left out here too. When the server could not be
- * asked, each copy says why it has no meter. An account saved here keeps the
- * reading of this machine unless the server's is newer: a session refused on
- * another machine is news this one's meter does not have. A reading is taken
+ * asked, each copy says why it has no meter. An account saved here is read from
+ * both (mergeReadings): a session refused on another machine is news this
+ * one's meter does not have, which a newer reading of the week alone leaves
+ * standing. A reading is taken
  * for the account it names and never for a profile name alone, which can be on
  * another account since the machine last reported. */
-export function withServerPoolMeters(profiles: UsageProfile[], meters: readonly PoolMeter[] | { error: string }): UsageProfile[] {
+export function withServerPoolMeters(profiles: UsageProfile[], meters: readonly PoolMeter[] | { error: string }, now = Date.now()): UsageProfile[] {
   if ("error" in meters) return profiles.map((p) => (p.pool_share_id ? { ...p, pool_unread: meters.error } : p));
   const address = (email?: string) => email?.trim().toLowerCase();
   return profiles.flatMap((p) => {
@@ -178,7 +180,10 @@ export function withServerPoolMeters(profiles: UsageProfile[], meters: readonly 
       : !x.pool_share_id && !!p.email && address(x.email) === address(p.email));
     if (!m) return p.pool_share_id ? [] : [p];
     const placed = { ...(m.on_machines !== undefined ? { on_machines: m.on_machines } : {}), ...(m.kept ? { kept: true } : {}) };
-    if (!p.pool_share_id) return [{ ...p, ...placed, ...(m.usage && m.usage.fetched_at > (p.usage?.fetched_at ?? 0) ? { usage: m.usage } : {}) }];
+    if (!p.pool_share_id) {
+      const usage = mergeReadings(p.usage, m.usage, now);
+      return [{ ...p, ...placed, ...(usage ? { usage } : {}) }];
+    }
     const { retry: _local, usage: _local2, ...rest } = p;
     return [{ ...rest, ...placed, ...(m.usage ? { usage: m.usage } : {}) }];
   });

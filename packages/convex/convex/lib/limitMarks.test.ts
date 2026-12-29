@@ -79,8 +79,20 @@ describe("accountAtLimit", () => {
 test("a meter read after the banner outranks the mark, and the mark ends at the reset", () => {
   const mark = { limit_until: until, limit_seen_at: at };
   expect(withLimitMark({ fetched_at: at - 1 }, mark, at)?.session).toEqual({ percent: 100, resets_at: until });
-  expect(withLimitMark({ fetched_at: at + 1 }, mark, at)?.session).toBeUndefined();
+  const open = { percent: 3, resets_at: until + HOUR };
+  expect(withLimitMark({ fetched_at: at + 1, session: open }, mark, at)?.session).toEqual(open);
   expect(withLimitMark({ fetched_at: at - 1 }, mark, until)?.session).toBeUndefined();
+});
+
+test("a newer reading of the week alone, or of a window that had rolled, leaves the refusal standing", () => {
+  const mark = { limit_until: until, limit_seen_at: at };
+  const weekly = { percent: 10, resets_at: until + 90 * HOUR };
+  for (const session of [undefined, { percent: 15, resets_at: at - HOUR }]) {
+    const read = withLimitMark({ fetched_at: at + 5000, weekly, session, extra: { enabled: true, percent: 10 } } as any, mark, at + 6000);
+    expect(read).toMatchObject({ fetched_at: at + 5000, weekly, session: { percent: 100, resets_at: until } });
+    expect(isUsageExhausted(read, at + 6000)).toBe(true);
+    expect(isUsageExhausted(withLimitMark(read, mark, until), until)).toBe(false);
+  }
 });
 
 test("the newest banner of a login stands, on every copy whose meter is not newer", () => {
@@ -88,8 +100,8 @@ test("the newest banner of a login stands, on every copy whose meter is not newe
   noteMark(marks, "J@x.com", { limit_until: until, limit_seen_at: at });
   noteMark(marks, "j@x.com", { limit_until: until + 1, limit_seen_at: at - 1 });
   noteMark(marks, "j@x.com", null);
-  const profiles = [{ email: "j@x.com", usage: { fetched_at: at - 1 } }, { email: "J@x.com", usage: { fetched_at: at + 1 } }, { email: "other@x.com" }];
+  const profiles = [{ email: "j@x.com", usage: { fetched_at: at - 1 } }, { email: "J@x.com", usage: { fetched_at: at + 1, session: { percent: 3, resets_at: until + 5 } } }, { email: "other@x.com" }];
   const out = applyLimitMarks(profiles as any[], marks, at);
-  expect(out.map((p) => p.usage?.session?.resets_at)).toEqual([until, undefined, undefined]);
+  expect(out.map((p) => p.usage?.session?.resets_at)).toEqual([until, until + 5, undefined]);
   expect(out[2]).toBe(profiles[2]);
 });

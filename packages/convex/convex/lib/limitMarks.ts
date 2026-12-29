@@ -5,7 +5,7 @@
 // (2026-12-28, six machines). A weekly or spend banner is matched to its
 // account by its reset instead (spendCaps.ts).
 import type { Doc, Id } from "../_generated/dataModel";
-import type { CcUsage } from "@codecast/shared/contracts";
+import { readsSession, type CcUsage } from "@codecast/shared/contracts";
 import { fleetAccount } from "../ccAccountsShared";
 import { runsOnClaudeProfile } from "../sessionLaunch";
 import { pooledPinOffStore } from "./modelRoom";
@@ -43,12 +43,13 @@ export function accountAtLimit(input: { until: number; at: number; profiles: rea
 export type LimitMark = Pick<Doc<"account_limits">, "limit_until" | "limit_seen_at">;
 
 /** A meter with its account's mark applied: the 5 hour window is spent until
- *  the printed reset, unless the meter was read after the banner. */
+ *  the printed reset, unless that window was itself measured after the banner.
+ *  A newer reading of the week alone keeps its week and stays spent. */
 export function withLimitMark<U extends CcUsage | null | undefined>(usage: U, mark: LimitMark | null | undefined, now: number): U | CcUsage {
   const { limit_until: until, limit_seen_at: seen } = mark ?? {};
-  if (!until || !seen || until <= now || (usage?.fetched_at ?? 0) > seen) return usage;
+  if (!until || !seen || until <= now || (readsSession(usage) && usage!.fetched_at > seen)) return usage;
   // Extra credits that still read as available did not stop the refusal.
-  return { ...usage, fetched_at: seen, session: { percent: 100, resets_at: until }, extra: undefined };
+  return { ...usage, fetched_at: Math.max(seen, usage?.fetched_at ?? 0), session: { percent: 100, resets_at: until }, extra: undefined };
 }
 
 /** The accounts found at their limit, by address. */
@@ -70,8 +71,9 @@ export function applyLimitMarks<P extends Metered>(profiles: P[], marks: LimitMa
 
 /** Marks the accounts this machine's parked sessions stopped on. Every park
  *  counts, since the only one that names an account can be older than a burst
- *  of others. `readProfiles` gives the machine's accounts with their current
- *  meters; it is called only when a park names a reset still ahead. */
+ *  of others. `readProfiles` gives the machine's accounts with their meters as
+ *  read, without marks: the reset in a mark is a banner's own, so it says
+ *  nothing about whose the next banner is. It is called only when a park names a reset still ahead. */
 export async function markLimits(
   ctx: { db: any },
   machine: Doc<"devices">,
