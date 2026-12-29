@@ -195,6 +195,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
       // Every host shares one budget: one left with too little time is named as not tried rather than started.
       const left = Math.floor(budgetS - elapsedS());
       if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out` }); continue; }
+      // flow-check.sh reads this one.
       deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
       const worked = mark.work();
       if (!worked) { tried.push({ machine: id, why: "not tried: the check was stopped while it was queued" }); break; }

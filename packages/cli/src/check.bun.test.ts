@@ -12,7 +12,8 @@ import { CheckFailure, summarize } from "./checkOutcome.js";
 import { bunRunCap, bunRunFits, readCheckConfig, readChecker, readWatchState, removeOwnState, watchDir, watcherIdentity, writeWatchState } from "./check.js";
 import { bunBinary, bunCachePath, bunCheckArgs, BUN_CACHE_MIN_VERSION, bunCheckUnavailable, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, runCheckProcess, treeSignature, versionAtLeast } from "./checkBun.js";
 import { programFiles } from "./checkAffected.js";
-import { bunPeakKey, queueDir, repoOf } from "./check.js";
+import { bunPeakKey, listQueue, queueDir, repoOf, STAY_FIRST_ENV } from "./check.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { machineMemoryProbe, readPeaks } from "./watcherMemory.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 
@@ -333,6 +334,40 @@ mkdir -p "${dir}"; touch "${bunCachePath(dir)}"; sleep 0.6\necho "✓ No type er
       Object.assign(machineMemoryProbe, realMemory);
       if (realRuns === undefined) delete process.env.CAST_CHECK_BUN_RUNS;
       else process.env.CAST_CHECK_BUN_RUNS = realRuns;
+    }
+  }, 60_000);
+
+  test("the first in line stays while a run in flight holds the memory it needs, and takes its place when that ends", async () => {
+    const GB = 2 ** 30;
+    const realMemory = { ...machineMemoryProbe };
+    const was = { CAST_CHECK_BUN_RUNS: process.env.CAST_CHECK_BUN_RUNS, [STAY_FIRST_ENV]: process.env[STAY_FIRST_ENV] };
+    const inFlight = watchDir(tree, "in-flight");
+    try {
+      process.env.CAST_CHECK_BUN_RUNS = "2";
+      process.env[STAY_FIRST_ENV] = "1";
+      machineMemoryProbe.totalBytes = () => 64 * GB;
+      machineMemoryProbe.read = () => ({ availableBytes: GB, swapUsedBytes: 0, swapTotalBytes: 8 * GB }) as never;
+      writeWatchState(inFlight, { pid: process.pid, project: "in-flight", tsconfig: "x", root: tree, startedAt: Date.now(), inProgress: true, checker: "bun", runId: "r" });
+      let started = 0;
+      const start = (_r: string, _t: unknown, _b: string, id: string) => {
+        started++;
+        putResult(watchDir(tree, "web"), { runId: id, startedAt: Date.now(), finishedAt: Date.now(), errors: 0, diagnostics: "" });
+      };
+      const answer = checkWithBun({ name: "web", tsconfig: "x" }, tree, { bin: "/bin/bun", start, signature: () => null, queueWaitMs: 1_000, budgetMs: 60_000 }).then(() => "answered", (e) => e.kind as string);
+      await pollUntil(() => listQueue().length === 1, "the ask joining the queue");
+      // Each turn of its wait takes the program's start.lock: one past the queue's wait, and the one after it.
+      const turnAt = () => fs.statSync(watchDir(tree, "web")).mtimeMs;
+      const past = Date.now() + 1_000;
+      await pollUntil(() => turnAt() > past, "a turn past the queue's wait");
+      const turn = turnAt();
+      await pollUntil(() => turnAt() > turn + 500, "the turn after it");
+      expect([listQueue().length, started]).toEqual([1, 0]);
+      removeOwnState(inFlight, process.pid);
+      expect(await answer).toBe("answered");
+      expect(started).toBe(1);
+    } finally {
+      Object.assign(machineMemoryProbe, realMemory);
+      for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   }, 60_000);
 

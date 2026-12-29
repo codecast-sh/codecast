@@ -154,6 +154,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     } catch (err) {
       const failure = err instanceof CheckFailure ? err : new CheckFailure((err as Error).message, "infra");
       outcomes.push({ project, failure });
+      // flow-check.sh reads this one, for the line on the run's page.
       note(`${project} got no answer here: ${timed(failure.kind)}`);
       if (o.json) results.push({ project, error: failure.message, kind: failure.kind });
       else { beat?.said(`${project}: ${failure.message}`); console.error(`${fmt.error("✗")} ${project}: ${failure.message}`); }
