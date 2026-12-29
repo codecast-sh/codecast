@@ -457,16 +457,16 @@ describe("cast ship land holding the lease: a batch", () => {
     } finally { s.done(); }
   }, T);
 
-  test("a batch takes at most 3 mates, and an invalid note stops it there", async () => {
+  test("a batch takes at most 7 mates, and an invalid note stops it there", async () => {
     const s = setup();
     try {
       const head = s.branch("feature.txt", "new\n");
-      const m = ["run_2", "run_3", "run_4", "run_5"].map((run) => mate(s, run, [[`${run}.txt`, `${run}\n`]]));
+      const m = [2, 3, 4, 5, 6, 7, 8, 9].map((i) => `run_${i}`).map((run) => mate(s, run, [[`${run}.txt`, `${run}\n`]]));
       line(s, m.map((x) => x.place));
       const r = await s.land(head, fast);
       expect(r.code).toBe(0);
-      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(["run_2: run_2.txt", "run_3: run_3.txt", "run_4: run_4.txt"]);
-      expect(onOrigin(s, `refs/heads/land/run_5`)).toBe(m[3].sha);
+      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual([2, 3, 4, 5, 6, 7, 8].map((i) => `run_${i}: run_${i}.txt`));
+      expect(onOrigin(s, `refs/heads/land/run_9`)).toBe(m[7].sha);
     } finally { s.done(); }
 
     const t = setup();

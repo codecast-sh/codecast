@@ -772,9 +772,7 @@ export async function landCommand(opts: { head?: string; dir?: string; run?: str
   const branch = process.env.branch || defaultExec("git", ["symbolic-ref", "-q", "--short", "HEAD"], opts.cwd).stdout.trim() || "HEAD";
   let repository: string | null = null;
   try { repository = (await import("../prCommand.js")).readLocalGitContext(opts.cwd).repository; } catch {}
-  const r = await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), pushTokenCommand: opts.pushTokenCommand ?? null, branch, runDir, runId, into, repository, post: opts.post,
-    // Timed, so a slow landing shows which part held the lease.
-    log: (l) => console.error(`${new Date().toISOString().slice(11, 19)} ${l}`) });
+  const r = await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), pushTokenCommand: opts.pushTokenCommand ?? null, branch, runDir, runId, into, repository, post: opts.post, log: (l) => console.error(`${new Date().toISOString().slice(11, 19)} ${l}`) });
   return say(landExit(r));
 }
 
