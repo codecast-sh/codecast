@@ -1130,7 +1130,8 @@ deploy's team floor to the release, then read the team's fleet
 (`teamCliFloor.fleet`: every member's machine seen in the last day) each
 minute for up to 20 minutes (`--wait`), until no online machine lags. The
 decision and the fleet (took it, lagging, offline, cannot update itself:
-a source checkout, a managed install, or automatic update turned off) are
+a source checkout or a managed install; one with automatic update off takes a
+forced release too) are
 appended to the deploy's note, re-read after the wait so a note written
 meanwhile is kept. A run whose caller may not raise the team's floor
 records "Not forced" with the refusal, and the team's @release hears it

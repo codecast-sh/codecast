@@ -160,12 +160,12 @@ describe("the team's fleet on a release", () => {
     await expect(t.query(api.teamCliFloor.fleet, { api_token: tokens.bo, team_id: team, version: "1.1.305" })).rejects.toThrow(/held by/);
   });
 
-  test("a machine with automatic update off cannot update itself; it is not lagging", async () => {
+  test("a machine with automatic update off takes a forced release, so below it is lagging", async () => {
     const { t, team, bo, tokens } = await setup();
     await t.run(async (ctx: any) => ctx.db.insert("devices", { user_id: bo, device_id: "bo-manual", label: "bo-manual", platform: "darwin", last_seen: Date.now(), cli_version: "1.1.301", settings: { auto_update: false } }));
     const f: any = await t.query(api.teamCliFloor.fleet, { api_token: tokens.ana, team_id: team, version: "1.1.305" });
-    expect(f.lagging).toEqual([]);
-    expect(f.cannot_update.map((d: any) => d.label)).toEqual(["bo-manual"]);
+    expect(f.lagging.map((d: any) => d.label)).toEqual(["bo-manual"]);
+    expect(f.cannot_update).toEqual([]);
   });
 });
 

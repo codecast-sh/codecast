@@ -931,8 +931,8 @@ export const listDevices = query({
       .query("devices")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
-    // The fleet floor below which a daemon updates itself. A device below it
-    // with automatic update off waits for its Update button (Settings > Daemon).
+    // The fleet floor below which a daemon updates itself, also with automatic
+    // update off.
     const minCliVersion = await effectiveMinCliVersion(ctx, userId);
     const shares = await ctx.db
       .query("device_shares")
