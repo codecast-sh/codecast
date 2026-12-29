@@ -79,7 +79,7 @@ import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet, pauseReleases, releasingLaptop } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { jobLagMs } from "./lib/optionalWork";
-import { keptLabels, keptStopped, noteKept, recordsMachines, type RecoveryAsk } from "./lib/recordsHold";
+import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines, type RecoveryAsk } from "./lib/recordsHold";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
@@ -486,7 +486,7 @@ export const requestAccountSwitch = mutation({
     }
     const pinned = args.device_id && move ? records.get(args.device_id) : undefined;
     if (pinned && !blocked.some((c) => c.owner_device_id === pinned.device_id)) {
-      throw new Error(`${pinned.display_name ?? pinned.label} is kept for its records, so its account stays as it is until that ends.`);
+      throw new Error(accountStays(pinned));
     }
     await noteKept(ctx, kept);
 
@@ -517,6 +517,8 @@ export const requestAccountSwitch = mutation({
       if (bound) await ctx.db.patch(bound._id, { request_id: args.request_id });
     }
     if ((wanted.profile || wanted.email) && res.devices === 0) {
+      const keptMain = primary ? undefined : online.find((d) => !d.is_remote && records.has(d.device_id));
+      if (keptMain) throw new Error(accountStays(keptMain));
       const offline = primary ? [] : await offlineOwnerLabels(ctx, userId, blocked, onlineById);
       const waiting = res.waitingOnPrimaryDevices;
       const notes = [
@@ -2391,22 +2393,22 @@ export const listStaleCodexSessions = query({
 // the banner/badge then always means "current incident", and abandoned
 // workers stop accumulating as phantom blocked sessions. The conversation's
 // message history still holds the banner turn for rendering; only the
-// denormalized flag is reset. Bounded batch per run; the hourly cadence
-// drains any realistic backlog within a day.
+// denormalized flag is reset. Each run reads one page and books the next.
 export const sweepStaleApiErrorFlags = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+  args: { cursor: v.optional(v.string()) },
+  handler: async (ctx, args) => {
     // Every flagged row, oldest touch first: the age that matters is when the
     // block landed, and a re-synced row carries an old block on a fresh
-    // updated_at, so the index range cannot cut on it. The flagged set stays
-    // small because this sweep keeps it that way.
+    // updated_at, so the index range cannot cut on it. It goes through all of
+    // them: the rows of machines kept for their records stay flagged and are
+    // the oldest, so a sweep that stopped after one page could read only those.
     const now = Date.now();
     const flagged = await ctx.db
       .query("conversations")
       .withIndex("by_pending_api_error", (q) => q.eq("pending_api_error", true))
-      .take(500);
+      .paginate({ cursor: args.cursor ?? null, numItems: 500 });
     let swept = 0;
-    for (const conv of flagged) {
+    for (const conv of flagged.page) {
       if (!shouldSweepStaleFlag(conv, now)) continue;
       await ctx.db.patch(conv._id, {
         pending_api_error: false,
@@ -2416,6 +2418,7 @@ export const sweepStaleApiErrorFlags = internalMutation({
       });
       swept++;
     }
+    if (!flagged.isDone) await ctx.scheduler.runAfter(0, internal.accountSwitch.sweepStaleApiErrorFlags, { cursor: flagged.continueCursor });
     if (swept > 0) console.log(`sweepStaleApiErrorFlags: cleared ${swept} stale flag(s)`);
     return { swept };
   },

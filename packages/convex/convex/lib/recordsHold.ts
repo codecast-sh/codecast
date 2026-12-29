@@ -8,6 +8,7 @@ import { internal } from "../_generated/api";
 import { isRecordsReservation } from "@codecast/shared/contracts";
 import { isDeviceOnline } from "../ccAccountsShared";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./blockedWorkers";
+import { setDeviceAccountNames } from "./deviceAccountNames";
 
 type Ctx = { db: any };
 type Device = Doc<"devices">;
@@ -39,6 +40,10 @@ export function keptLabels(kept: ReadonlyMap<string, Device>, left: readonly Pic
   return [...kept.values()].filter((d) => ids.has(d.device_id)).map((d) => d.display_name ?? d.label);
 }
 
+/** Why an account switch on such a machine is refused. */
+export const accountStays = (d: Pick<Device, "display_name" | "label">): string =>
+  `${d.display_name ?? d.label} is kept for its records, so its account stays as it is until that ends.`;
+
 /** Says on each session why it stays stopped. An error it already shows is left in place. */
 export async function noteKept(ctx: Ctx, left: readonly Conv[]): Promise<void> {
   for (const c of left) if (!c.session_error) await ctx.db.patch(c._id, { session_error: RECORDS_KEPT_NOTE });
@@ -58,4 +63,12 @@ export async function releaseRecordsMachine(ctx: Ctx & { scheduler: any }, userI
   const now = Date.now();
   if (!isDeviceOnline(device, now)) await ctx.db.patch(device._id, { cc_auto_switch_state: { ...device.cc_auto_switch_state, next_check_at: now } });
   await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: userId });
+}
+
+/** Takes a machine off the roster: its row (null when it has none), its account names and its daemon's state. That ends a reservation too. */
+export async function deleteDevice(ctx: Ctx & { scheduler: any }, userId: Id<"users">, deviceId: string, device: Device | null): Promise<void> {
+  if (device && isRecordsReservation(device)) await releaseRecordsMachine(ctx, userId, device);
+  if (device) await ctx.db.delete(device._id);
+  await setDeviceAccountNames(ctx, userId, deviceId, null);
+  await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, { user_id: userId, device_id: deviceId });
 }

@@ -12,6 +12,7 @@ import {
   isReservedDevice,
   isUnattendedConversation,
   isCiReservation,
+  isRecordsReservation,
   blockedKindsForAgent,
   fallbackProfiles,
   isUsageExhausted,
@@ -1170,11 +1171,12 @@ export async function listOnlineDevices(
   // line work), one of them still runs account switches, the one with a
   // signed-in account first, while insertSwitchCommands keeps it from
   // reclaiming an offline machine's sessions. A CI reservation holds no
-  // credentials and never qualifies.
+  // credentials and never qualifies, and a machine kept for its records keeps
+  // its account and starts nothing (lib/recordsHold.ts).
   const rank = (d: Doc<"devices">) =>
     (isReservedDevice(d) ? 2 : 0) + ((d.cc_accounts as any)?.active_email ? 0 : 1);
   const primary = online
-    .filter((d) => !d.is_remote && !isCiReservation(d))
+    .filter((d) => !d.is_remote && !isCiReservation(d) && !isRecordsReservation(d))
     .sort((a, b) => rank(a) - rank(b) || b.last_seen - a.last_seen)[0];
   return { online, primary };
 }

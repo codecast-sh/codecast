@@ -28,7 +28,7 @@ const BUDGETS: Record<string, number> = {
   "cloud.ts": 126, // 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
-  "devices.ts": 146,
+  "devices.ts": 147, // 2026-12-29: main sat at 146, and removing a machine kept for its records releases its stopped sessions (lib/recordsHold, which loads nothing devices.ts did not load already) is the one more
   "machineResources.ts": 80,
   "pendingMessages.ts": 110,
 };
