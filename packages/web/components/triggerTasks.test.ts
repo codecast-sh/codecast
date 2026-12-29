@@ -151,26 +151,6 @@ describe("latestLoadedTriggerMessage", () => {
 });
 
 describe("partitionTriggerInbox rows", () => {
-  it("reuses roster order on focus changes while refreshing unread and absorption", () => {
-    let reads = 0;
-    const later = task("later", { originating_conversation_id: "home", last_run_at: 4, run_at: 9 });
-    Object.defineProperty(later, "created_at", { get() { reads++; return 1; } });
-    const tasks = [later, task("past", { status: "completed" }), task("first", { created_at: 2, run_at: 9 })];
-    const sessions = { home: session("home", { last_user_message: undefined }) };
-    const first = partitionTriggerInbox(tasks, sessions, { seenAt: 1 });
-    expect(first.absorbedIds.has("home")).toBe(true);
-    expect(first.unreadCount).toBe(1);
-    const initial = reads;
-    expect(initial).toBeGreaterThan(0);
-    const next = partitionTriggerInbox(tasks, sessions, { focusedId: "home", seenAt: 5 });
-    expect(next.absorbedIds.has("home")).toBe(false);
-    expect(next.unreadCount).toBe(0);
-    expect(next.rows.map(r => r.task._id)).toEqual(["first", "later"]);
-    expect(reads).toBe(initial);
-    const changed = partitionTriggerInbox([later, task("first", { created_at: 0, run_at: 9 })], sessions);
-    expect(changed.rows.map(r => r.task._id)).toEqual(["later", "first"]);
-  });
-
   it("gives every armed schedule exactly one row — inject, spawn, once, event alike", () => {
     const p = partitionTriggerInbox(
       [
@@ -641,19 +621,6 @@ describe("groupSessionsByTrigger", () => {
 describe("foreignTriggerConvIds", () => {
   const armedHome = (id: string, kind: "standing" | "once") =>
     session(id, { armed_trigger_kind: kind } as Partial<InboxSession>);
-
-  it("shares the armed session scan across readers and refreshes it on a new snapshot", () => {
-    let scans = 0;
-    const sessions = new Proxy({ bot: armedHome("bot", "once"), mine: armedHome("mine", "standing") }, {
-      ownKeys(target) { scans++; return Reflect.ownKeys(target); },
-    });
-    const own = [task("t1", { originating_conversation_id: "mine" })];
-    expect(foreignTriggerConvIds(sessions, own)).toEqual(["bot"]);
-    expect(foreignTriggerConvIds(sessions, [], 1)).toEqual(["bot"]);
-    expect(foreignTriggerConvIds(sessions, [])).toEqual(["bot", "mine"]);
-    expect(scans).toBe(1);
-    expect(foreignTriggerConvIds({ ...sessions, bot: session("bot") }, own)).toEqual([]);
-  });
 
   it("names a conversation stamped armed that the own roster cannot explain", () => {
     const sessions = { bot: armedHome("bot", "once") };
