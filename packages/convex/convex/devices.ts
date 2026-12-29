@@ -1,5 +1,6 @@
 import { namerFor } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
+import { isOwnRemote } from "./lib/ownRemote";
 import { hostsLineWork } from "./ccSwitchAhead";
 import { peerLinkRowsByDevice } from "./lib/peerLinkRows";
 import { mutation, query, internalQuery } from "./functions";
@@ -718,6 +719,8 @@ export async function performReparentSessionToDevice(
   // missing) git_remote_url — see resolveRemoteForReparent.
   const queued = await startQueuedOn(ctx, conv._id, args.device_id, { requestId: args.request_id });
   const remoteUrl = queued ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
+  // The address the person typed is their word; one that came with the session is checked.
+  const remoteOwn = !!remoteUrl && (!!args.remote_url?.trim() || await isOwnRemote(ctx, [userId, runnerId], previousConversation, remoteUrl));
   const commandId = queued ? queued.commandId : await ctx.db.insert("daemon_commands", {
     user_id: runnerId,
     command: "resume_session" as const,
@@ -731,7 +734,7 @@ export async function performReparentSessionToDevice(
       ...claudeProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...codexProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...opencodeProfileResumeArgs({ ...conv, ...patch }, runnerId),
-      ...(remoteUrl ? { git_remote_url: remoteUrl } : {}),
+      ...(remoteUrl ? { git_remote_url: remoteUrl, git_remote_own: remoteOwn } : {}),
       reparented: true,
       device_changed: deviceChanged,
       ...(priorDevice?.label ? { from_device: priorDevice.label } : {}),
