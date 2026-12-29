@@ -277,6 +277,32 @@ describe("awaitTmuxComposerPayload", () => {
     expect(out).toBe("matched");
   });
 
+  // A client that stalls between two reads leaves the first characters of the
+  // message alone at the prompt, for longer than a foreign draft is given.
+  test.each([true, false])("the message's own first characters are waited on, not read as foreign (re-paste allowed=%s)", async allowRePaste => {
+    let captures = 0;
+    const out = await awaitTmuxComposerPayload("t:0.0", PAYLOAD, {
+      typed: true,
+      allowRePaste,
+      rePaste: async () => { throw new Error("must not write the message again"); },
+      exec: (async (args: Args) => {
+        if (args[0] === "send-keys") throw new Error("must not clear a message still arriving");
+        return { stdout: BOX(++captures <= 6 ? "Hello w" : PAYLOAD) };
+      }) as any,
+    });
+    expect(out).toBe("matched");
+    expect(captures).toBe(7);
+  });
+
+  test("a draft that only shares the message's first letters is still foreign", async () => {
+    await expect(awaitTmuxComposerPayload("t:0.0", PAYLOAD, {
+      typed: true,
+      allowRePaste: false,
+      rePaste: async () => {},
+      exec: (async () => ({ stdout: BOX("Hello there") })) as any,
+    })).rejects.toThrow(/has not appeared intact/);
+  });
+
   test("throws AGENT_STDIN_NOT_READY when the payload never renders", async () => {
     const exec = async (args: Args): Promise<{ stdout: string }> => {
       if (args[0] === "capture-pane") return { stdout: BOX("stuck foreign draft") };
