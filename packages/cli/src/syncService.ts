@@ -24,7 +24,7 @@ import { AuthExpiredError, PlanDocGoneError, WriteBudgetBackoff, isAuthError, is
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
-import { planAnswerOf, planCreateArgs, type PlanSaveRequest } from "./planMode/versions.js";
+import type { PlanSaveRequest } from "./planMode/versions.js";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
 import { MAX_USER_FILE_SIZE, fileBasename, mediaTypeForFile } from "@codecast/shared/files";
 import { filesForWire, type SyncFile } from "./userFiles.js";
@@ -1391,6 +1391,8 @@ export class SyncService {
   }
 
   async syncPlanFromPlanMode(params: PlanSaveRequest): Promise<string | null> {
+    // Loaded here: only the daemon saves plans, and every cast command loads this file (bench/bootGraph.guard.test.ts).
+    const { planAnswerOf, planCreateArgs } = await import("./planMode/versions.js");
     await whenVaultSettled();
     await this.throttle();
     return this.guarded(async () => {
