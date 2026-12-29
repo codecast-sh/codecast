@@ -1,5 +1,4 @@
 import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
-import { cleanRowReducer } from "@codecast/shared/contracts/cleanThreadRows";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage, outlivesStation } from "./lib/closeAside";
@@ -89,7 +88,7 @@ import { checkRateLimit } from "./rateLimit";
 import { verifyApiToken } from "./apiTokens";
 import { internal } from "./_generated/api";
 import { resetConversationPendingMessages, cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
-import { latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
+import { CLEAN_PAGE_MAX_DRAWABLE, pageCleanRows, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { inboxVisibilityFields, INBOX_PINNED_CAP, pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, stampRunConversation, tasksOriginatedBy } from "./lib/agentTaskRows";
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
@@ -2190,55 +2189,6 @@ export const getAllMessages = query({
     });
   },
 });
-
-// How much raw transcript one clean page may walk. Most of it is tool output
-// the page throws away, so the walk is bounded in bytes read, like the
-// navigator's scan: past the soft figure it stops at the next exchange, past
-// the hard one it stops where it is. A person waits on the newest page, so it
-// stays small. An older one is asked for when that came back thin, where the
-// round trip costs more than the reading, so it walks further (a query may
-// read 16 MiB).
-export const CLEAN_NEWEST_PAGE_BYTES = { soft: 2_000_000, hard: 4_000_000 };
-export const CLEAN_OLDER_PAGE_BYTES = { soft: 5_000_000, hard: 7_000_000 };
-const CLEAN_PAGE_MAX_DRAWABLE = 60;
-
-/**
- * One page of a conversation as a clean thread draws it (cleanRowReducer),
- * newest first from `before`. `next_before` is where the older page starts,
- * null at the transcript's beginning; `until` is the newest row the page
- * accounts for, drawn or not; `drawable` says about how many rows will show,
- * so a reader whose page came back thin asks for the next at once.
- */
-export async function pageCleanRows(
-  db: { query: (table: "messages") => any },
-  conversationId: Id<"conversations">,
-  opts: { before?: number; drawable: number },
-): Promise<{ rows: any[]; next_before: number | null; until: number | null; drawable: number }> {
-  const reducer = cleanRowReducer<any>();
-  const budget = opts.before === undefined ? CLEAN_NEWEST_PAGE_BYTES : CLEAN_OLDER_PAGE_BYTES;
-  let bytes = 0;
-  let until: number | null = null;
-  let last: number | null = null;
-  let stopping = false;
-  const walk = db
-    .query("messages")
-    .withIndex("by_conversation_timestamp", (q: any) => {
-      const b = q.eq("conversation_id", conversationId);
-      return opts.before === undefined ? b : b.lt("timestamp", opts.before);
-    })
-    .order("desc");
-  for await (const m of walk) {
-    // Rows that share a timestamp stay on one page: the cursor is that timestamp.
-    if (stopping && m.timestamp !== last) return { rows: reducer.rows(), next_before: last, until, drawable: reducer.drawable };
-    until ??= m.timestamp;
-    last = m.timestamp;
-    bytes += approxMessageBytes(m);
-    reducer.push(m);
-    stopping = bytes >= budget.hard
-      || (reducer.atBoundary && (reducer.drawable >= opts.drawable || bytes >= budget.soft));
-  }
-  return { rows: reducer.rows(), next_before: null, until, drawable: reducer.drawable };
-}
 
 export const listCleanMessages = query({
   args: {

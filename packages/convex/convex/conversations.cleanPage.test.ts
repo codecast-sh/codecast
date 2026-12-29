@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pageCleanRows, CLEAN_NEWEST_PAGE_BYTES, CLEAN_OLDER_PAGE_BYTES } from "./conversations";
+import { pageCleanRows, CLEAN_NEWEST_PAGE_BYTES, CLEAN_OLDER_PAGE_BYTES } from "./lib/messageReads";
 import { makeFakeDb } from "./testDb";
 
 const CONV = "conversations_1" as any;
