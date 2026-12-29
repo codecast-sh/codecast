@@ -181,6 +181,10 @@ export const agentTaskTables = {
     last_precheck_skip_at: v.optional(v.number()),
     /** When the firing now holding the lease was claimed: a lapsed lease is judged only by a run started after it. */
     firing_claimed_at: v.optional(v.number()),
+    // Monotone across stops and retries, including claims in the same millisecond.
+    firing_generation: v.optional(v.number()),
+    // The accepted inject send for this generation; also its retry receipt.
+    firing_message_id: v.optional(v.id("pending_messages")),
     last_precheck_skip_reason: v.optional(v.string()),
     /** That skip's gate never answered (triggerPrecheckErrored): a broken gate, not a "no". */
     last_precheck_skip_errored: v.optional(v.boolean()),

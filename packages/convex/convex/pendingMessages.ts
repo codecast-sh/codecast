@@ -673,6 +673,7 @@ export const sendMessageToSession = mutation({
     // "scheduler". Self-declared, but the only effect is LESS resurfacing
     // (a hidden stash survives), so a spoofed value can't grab attention.
     origin: v.optional(v.literal("scheduler")),
+    trigger_claim: v.optional(v.object({ task_id: v.id("agent_tasks"), generation: v.number(), daemon_id: v.string() })),
     // A person wrote this (see enqueuePendingMessage.human). The daemon's own
     // calls (account-switch revives, scheduler injections) leave it unset.
     human: v.optional(v.boolean()),
@@ -706,27 +707,33 @@ export const sendMessageToSession = mutation({
       if (!autoRecoveryEnabled(primary)) return null;
     }
 
-    // A stop can invalidate the firing while its daemon is preparing this
-    // frame. Read the claim in the enqueue transaction so a late send cannot
-    // revive the cancelled firing after the trigger has been rearmed.
+    // A daemon must carry the identity it got at claim time. A fresh claim
+    // on the same task (even by the same daemon) cannot admit an older send.
     const triggerId = args.origin === "scheduler"
       ? args.content.match(/^<scheduled-task\b[^>]*\btask-id="([^"]+)"/)?.[1] : undefined;
-    if (triggerId) {
-      const id = ctx.db.normalizeId("agent_tasks", triggerId);
-      const task = id ? await ctx.db.get(id) : null;
-      if (!task || task.originating_conversation_id !== conversation._id
-        || task.status !== "running" || !task.lease_holder
-        || task.firing_claimed_at === undefined || (task.lease_expires_at ?? 0) <= Date.now()) return null;
+    const claim = args.trigger_claim;
+    let claimedTask = null;
+    if (claim || triggerId) {
+      if (!claim || args.origin !== "scheduler" || triggerId !== claim.task_id) return null;
+      claimedTask = await ctx.db.get(claim.task_id);
+      if (!claimedTask || claimedTask.originating_conversation_id !== conversation._id
+        || claimedTask.firing_generation !== claim.generation) return null;
+      // The receipt survives completion, so retries never queue a second row.
+      if (claimedTask.firing_message_id) return claimedTask.firing_message_id;
+      if (claimedTask.status !== "running" || claimedTask.lease_holder !== claim.daemon_id
+        || claimedTask.firing_claimed_at === undefined || (claimedTask.lease_expires_at ?? 0) <= Date.now()) return null;
     }
 
-    return await enqueuePendingMessage(ctx, conversation, authUserId, {
+    const messageId = await enqueuePendingMessage(ctx, conversation, authUserId, {
       content: args.content,
       image_storage_id: args.image_storage_id,
       image_storage_ids: args.image_storage_ids,
-      client_id: args.client_id,
+      client_id: claim ? `trigger:${claim.task_id}:${claim.generation}` : args.client_id,
       origin: args.origin,
       human: args.human === true && args.origin !== "scheduler",
     });
+    if (claimedTask) await ctx.db.patch(claimedTask._id, { firing_message_id: messageId });
+    return messageId;
   },
 });
 

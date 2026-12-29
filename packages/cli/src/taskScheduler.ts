@@ -411,18 +411,22 @@ export class TaskScheduler {
         // also write a system-subtype row here -- that would double-render.
         // origin "scheduler": a machine wake must not clear the user's stash —
         // a stashed session keeps running out of the active queue.
-        await this.syncService.sendMessageToSession(task.originating_conversation_id, wrappedPrompt, "scheduler");
+        const messageId = await this.syncService.sendMessageToSession(task.originating_conversation_id, wrappedPrompt, "scheduler", undefined,
+          task.firing_generation === undefined ? undefined : { task_id: task._id, generation: task.firing_generation, daemon_id: this.daemonId });
+        if (!messageId) return false;
         this.log(`Injected prompt into conversation ${task.originating_conversation_id.toString().slice(-8)} for task "${task.title}"`);
         await this.syncService.completeTaskRun(
           task._id,
           this.daemonId,
           undefined,
           task.originating_conversation_id,
+          undefined,
+          task.firing_generation,
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this.log(`Failed to inject into conversation for task "${task.title}": ${msg}`, "error");
-        await this.syncService.failTaskRun(task._id, this.daemonId, `Injection failed: ${msg}`);
+        // Leave an unanswered send to lease recovery; it may already have queued.
       }
       return false;
     }

@@ -45,6 +45,15 @@ async function session() {
   return { ...w, lead, id, trigger, get, row, cli, person, machine, patchFromWeb };
 }
 type S = Awaited<ReturnType<typeof session>>;
+async function schedulerSend(s: S, taskId: Id<"agent_tasks">, clientId?: string) {
+  const task = await s.get(taskId);
+  return s.t.mutation(api.pendingMessages.sendMessageToSession, {
+    conversation_id: s.id, api_token: TOKEN, origin: "scheduler", client_id: clientId,
+    content: `<scheduled-task title="check" task-id="${taskId}">look</scheduled-task>`,
+    trigger_claim: { task_id: taskId, generation: task.firing_generation ?? 1, daemon_id: task.lease_holder ?? "old" },
+  });
+}
+
 
 const byPerson = (s: S) => s.cli("kill");
 const bySession = (s: S) => s.cli("kill", { from_session: "s-other" });
@@ -483,10 +492,7 @@ for (const wakeFirst of [false, true]) for (const clientId of [undefined, "old-s
     expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "old" })).not.toBeNull();
     await byPerson(s);
     if (wakeFirst) await s.person();
-    const send = () => s.t.mutation(api.pendingMessages.sendMessageToSession, {
-      conversation_id: s.id, api_token: TOKEN, origin: "scheduler", client_id: clientId,
-      content: `<scheduled-task title="check" task-id="${t}">look</scheduled-task>`,
-    });
+    const send = () => schedulerSend(s, t, clientId);
     expect(await send()).toBeNull();
     expect(await s.t.run(async ctx => (await ctx.db.query("pending_messages").collect()).filter(m => m.origin === "scheduler"))).toHaveLength(0);
     if (!wakeFirst) await s.person();
@@ -505,13 +511,14 @@ test("an old daemon cannot complete an undelivered firing after wake", async () 
   const s = await session();
   const t = await s.trigger({ schedule_type: "once", interval_ms: undefined, run_at: T0 });
   expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "old" })).not.toBeNull();
-  await s.t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: s.id, api_token: TOKEN, origin: "scheduler", content: `<scheduled-task title="check" task-id="${t}">look</scheduled-task>` } as any);
+  await schedulerSend(s, t);
   await byPerson(s);
   await s.person();
   expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "old" })).toBe(false);
   later(2 * MIN);
   expect((await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).map((task) => task._id)).toContain(t);
   expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "new" })).not.toBeNull();
+  expect(await schedulerSend(s, t)).not.toBeNull();
   expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "new" })).toBe(true);
 });
 
@@ -524,7 +531,7 @@ describe("event batches interrupted by a stop", () => {
       const t = await s.trigger({ schedule_type: "event", interval_ms: undefined, run_at: T0, pending_events: [first] });
       const claim = await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "d1" });
       expect(claim).not.toBeNull();
-      await s.t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: s.id, api_token: TOKEN, origin: "scheduler", content: `<scheduled-task title="check" task-id="${t}">look</scheduled-task>` } as any);
+      await schedulerSend(s, t);
       if (delivered) await s.t.run(async (ctx) => {
         for (const m of await ctx.db.query("pending_messages").collect()) {
           if (m.origin === "scheduler") await ctx.db.patch(m._id, { status: "delivered", delivered_at: Date.now() });
@@ -547,6 +554,7 @@ describe("event batches interrupted by a stop", () => {
       expect(await s.get(t)).toEqual(row);
       if (expected.length) {
         expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "d2" })).not.toBeNull();
+        expect(await schedulerSend(s, t)).not.toBeNull();
         expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "d2" })).toBe(true);
         expect((await s.get(t)).pending_events).toBeUndefined();
         expect((await s.get(t)).run_at).toBeUndefined();
@@ -558,8 +566,8 @@ describe("event batches interrupted by a stop", () => {
 // A firing into the session is claimed, then its message is sent, then the machine reports it done. A stop can fall
 // between any two of these.
 describe("a once trigger caught mid-firing fires once at most", () => {
-  const claimed = (s: S) => s.trigger({ schedule_type: "once", interval_ms: undefined, run_at: T0 - MIN, status: "running", firing_claimed_at: T0, lease_holder: "d1", lease_expires_at: T0 + 5 * MIN });
-  const fire = (s: S, t: Id<"agent_tasks">) => s.t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: s.id, api_token: TOKEN, origin: "scheduler", content: `<scheduled-task title="check" task-id="${t}">look</scheduled-task>` } as any);
+  const claimed = (s: S) => s.trigger({ schedule_type: "once", interval_ms: undefined, run_at: T0 - MIN, status: "running", firing_generation: 1, firing_claimed_at: T0, lease_holder: "d1", lease_expires_at: T0 + 5 * MIN });
+  const fire = (s: S, t: Id<"agent_tasks">) => schedulerSend(s, t);
   const landed = (s: S, status: string, extra: Record<string, unknown> = {}) => s.t.run(async (ctx) => { for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.patch(m._id, { status, ...extra } as any); });
 
   test("only claimed: it fires after the wake", async () => {
@@ -619,7 +627,7 @@ describe("a once trigger caught mid-firing fires once at most", () => {
 
   test("a recurring one goes on at its next slot either way", async () => {
     const s = await session();
-    const t = await s.trigger({ status: "running", run_at: T0 - MIN, firing_claimed_at: T0, lease_holder: "d1", lease_expires_at: T0 + 5 * MIN });
+    const t = await s.trigger({ status: "running", firing_generation: 1, run_at: T0 - MIN, firing_claimed_at: T0, lease_holder: "d1", lease_expires_at: T0 + 5 * MIN });
     later(1000);
     await fire(s, t);
     await landed(s, "delivered", { delivered_at: T0 });
