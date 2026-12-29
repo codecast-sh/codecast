@@ -165,6 +165,8 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
   if (!ownCheckout(tree)) return "it is no checkout of its own";
   // Its links into the checkout were made from the old list, and a setup makes no links.
   if (JSON.stringify(state.manifest.setup.share) !== JSON.stringify(setup.share)) return "it was made with another list of shared folders";
+  // The step writes what the list names over what is there, and git shows no ignored file: a name new on the list may be somebody's file here.
+  if (JSON.stringify(state.manifest.setup.copy) !== JSON.stringify(setup.copy)) return "it was made with another list of files to copy";
   const left = fs.existsSync(at.headFile) ? fs.readFileSync(at.headFile, "utf8").trim() : "";
   if (!left) return "the deploy step has no record of it";
   if ((await gitClear(tree, ["status", "--porcelain", "--untracked-files=all"])) === null) return "git gives no clear answer about it";
@@ -189,8 +191,9 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
  * Where the never-touch list covers the tree (treePolicy.ts), the step removes nothing: a tree it did not leave itself,
  * clean and at the commit it recorded, stays as it is and is named, and the step takes the next name
  * (`deploy-<target>-2`, -3, …) by the same test. One it did leave moves to `at` by a checkout that gives up rather than
- * write over a file; made with another setup, it takes today's and runs it, since a new tree for each change of the
- * manifest would stay for as long as the hold does.
+ * write over a file; made with other setup commands, it takes today's and runs them, since a new tree for each change of
+ * the manifest would stay for as long as the hold does. Another list of files to copy or folders to share takes the
+ * next name.
  */
 export function keptTree(target: string, log: (line: string) => void = () => {}): (repo: string, at: string) => Promise<ScratchTree> {
   return async (repo, at) => {
