@@ -613,58 +613,71 @@ exit 1
 
   for (const target of ["mobile", "cli-finalize"]) {
     const mobile = target === "mobile";
-    const extra = mobile ? ["checkout", "legacy"] : ["expired"];
-    for (const failure of ["full", "publishing", "lockfile", "alone", "heap", "kill", ...extra]) {
-      test(`${target} runner reports a failed Send: ${failure}`, async () => {
+    const extra = mobile ? ["checkout", "legacy"] : ["expired", "before preparing: full", "before preparing: kill", "before preparing: lockfile"];
+    for (const scenario of ["full", "publishing", "lockfile", "alone", "heap", "kill", ...extra]) {
+      test(`${target} runner reports a failed Send: ${scenario}`, async () => {
+        const failure = scenario.replace(/^before preparing: /, "");
+        const early = scenario !== failure;
         const { t, dp, sweep, patchDeploy, first, second, running, inputs, job } = await sendWorld(failure, mobile);
         const before = await dp(job);
-        const post = async (path: string, body: any) => {
-          if (path === "/cli/signal/add") return {};
-          expect(path).toBe("/cli/line/deploy/report");
-          return t.mutation(api.deploys.report, { api_token: TOKEN, device_id: first, ...body });
+        const posted: unknown[] = [];
+        const attempt = async (device_id: string) => {
+          const post = async (path: string, body: any) => {
+            if (path === "/cli/signal/add") return posted.push(body);
+            expect(path).toBe("/cli/line/deploy/report");
+            return t.mutation(api.deploys.report, { api_token: TOKEN, device_id, ...body });
+          };
+          const command = mobile ? (failure === "legacy" ? "bash ota.sh" : "bash scripts/deploy-phase.sh mobile $sha") : "bun scripts/cli-release-finalize.ts $sha";
+          const step = await runDeployStep({
+            deploy: job, root: "/repo", profile: { command, target }, step: "send", read: dp, post, log: () => {},
+            checkout: async () => ({ cwd: "/repo", release: async () => {} }),
+            exec: async (_, _env, _cwd, onData) => {
+              if (!early && !["checkout", "legacy"].includes(failure)) await running(job, device_id, { send_phase: "preparing" });
+              if (failure === "publishing") await running(job, device_id, { send_phase: "publishing" });
+              if (failure === "expired") await patchDeploy({ finalize_deadline: 1 }, job);
+              const error = failure === "kill" ? "" : failure === "lockfile" ? "error: lockfile had changes, but lockfile is frozen"
+                : failure === "heap" ? "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+                : "ENOSPC: no space left on device, write";
+              // Only failures after preparing can come from the workflow log.
+              if (!early && !mobile && process.platform === "linux") return failedFinalize(inputs, job, failure, error, onData);
+              onData(early ? error : error + "\n" + "warning: more output\n".repeat(100) + "error: build failed\n");
+              return failure === "kill" ? 137 : 1;
+            },
+          });
+          if (!mobile && failure === "lockfile") expect(step.note).toContain("lockfile had changes");
+          expect((await dp(job)).sent_at).toBeTruthy();
+          if (early) expect((await dp(job)).send_phase).toBeUndefined();
+          return () => returnDeploy({ deploy: job, read: dp, post, runId: "run", note: step.note!.split("\n")[0],
+            readRun: async () => ({ node_statuses: [{ node_id: "send", status: "failed" }] }) });
         };
-        const command = mobile ? (failure === "legacy" ? "bash ota.sh" : "bash scripts/deploy-phase.sh mobile $sha") : "bun scripts/cli-release-finalize.ts $sha";
-        const step = await runDeployStep({
-          deploy: job, root: "/repo", profile: { command, target }, step: "send", read: dp, post, log: () => {},
-          checkout: async () => ({ cwd: "/repo", release: async () => {} }),
-          exec: async (_, _env, _cwd, onData) => {
-            if (!["checkout", "legacy"].includes(failure)) await running(job, first, { send_phase: "preparing" });
-            if (failure === "publishing") await running(job, first, { send_phase: "publishing" });
-            if (failure === "expired") await patchDeploy({ finalize_deadline: 1 }, job);
-            const error = failure === "kill" ? "" : failure === "lockfile" ? "error: lockfile had changes, but lockfile is frozen"
-              : failure === "heap" ? "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
-              : "ENOSPC: no space left on device, write";
-            if (!mobile && process.platform === "linux") {
-              // The workflow error lives only in the job log. Run the actual Linux wrapper.
-              return failedFinalize(inputs, job, failure, error, onData);
-            }
-            onData(error + "\n" + "warning: more output\n".repeat(100) + "error: build failed\n");
-            return failure === "kill" ? 137 : 1;
-          },
-        });
-        if (!mobile && failure === "lockfile") expect(step.note).toContain("lockfile had changes");
-        expect((await dp(job)).sent_at).toBeTruthy();
-        // lineCommand prints the exit and cause after the command output.
-        const finish = () => returnDeploy({ deploy: job, read: dp, post, runId: "run", note: step.note!.split("\n")[0],
-          readRun: async () => ({ node_statuses: [{ node_id: "send", status: "failed" }] }) });
+        const finish = await attempt(first);
         const result = await finish();
         const d = await dp(job);
         if (["full", "heap", "kill", "checkout"].includes(failure)) {
           expect(result.movedTo).toBeTruthy();
           expect(d.note).toContain(failure === "kill" ? "SIGKILL" : failure === "heap" ? "heap out of memory" : "ENOSPC");
-          expect(d.device_id).toBe(second);
-          expect(d.status).toBe("requested");
+          expect(d).toMatchObject({ device_id: second, status: "requested" });
           expect(d.sent_at).toBeUndefined();
           expect(d.send_phase).toBeUndefined();
           expect(d.finalize_deadline).toBe(before.finalize_deadline);
-          await running(job, second, { entering: "send" });
-          await running(job, second, { send_phase: "preparing" });
-          await expect(finish()).rejects.toThrow("moved");
-          await expect(running(job, first, { sent: true })).rejects.toThrow("moved");
-          await running(job, second, { send_phase: "publishing" });
+          if (early) {
+            const retry = await attempt(second);
+            expect((await retry()).movedTo).toBeFalsy();
+            expect((await dp(job)).status).toBe("failed");
+            expect((await dp()).status).toBe("failed");
+            const signals = await t.run(async ctx => (await ctx.db.system.query("_scheduled_functions").collect())
+              .filter(f => f.name.includes("ingestAs")).map(f => f.args[0]));
+            expect(posted).toHaveLength(0);
+            expect(signals).toMatchObject([{ subject: "deploy:cli:send", issue: true }]);
+          } else {
+            await running(job, second, { entering: "send" });
+            await running(job, second, { send_phase: "preparing" });
+            await expect(finish()).rejects.toThrow("moved");
+            await expect(running(job, first, { sent: true })).rejects.toThrow("moved");
+            await running(job, second, { send_phase: "publishing" });
+          }
         } else {
-          expect(d.status).toBe("failed");
-          expect(d.device_id).toBe(first);
+          expect(d).toMatchObject({ status: "failed", device_id: first });
           expect((await t.run(ctx => lastTriedDeploy(ctx, [d]))).last?.short_id).toBe(job);
         }
         expect(await sweep()).toEqual({ moved: [] });
