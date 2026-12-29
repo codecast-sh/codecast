@@ -51,7 +51,7 @@ import {
   withThreadMuted,
   MAX_VOICE_WATCH_ROOMS,
 } from "@codecast/shared/chat";
-import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, isHostedAgentType, channelRoomKey, parseRoomKey } from "@codecast/shared/contracts";
+import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, channelRoomKey, formatChatMention, isHostedAgentType, parseRoomKey } from "@codecast/shared/contracts";
 import { endCallSeats } from "./lib/callSeatEnd";
 import { RateLimitError, checkRateLimit } from "./rateLimit";
 import { matchHandle, resolveChatMentions, teamRoster } from "./lib/mentionResolve";
@@ -4322,7 +4322,7 @@ export async function wakeMentionedParties(
     // shape a mentioned session gets.
     const where = opts.channel.kind === "dm" ? "dm" : `#${opts.channel.name}`;
     const rowId = await tellRole(ctx, role._id, {
-      content: `<chat-mention channel="${where.replace(/"/g, "'")}" thread="${threadRootId}" from="${opts.senderName.replace(/"/g, "'")}">\n${text}\n</chat-mention>`,
+      content: formatChatMention({ channel: where, thread: threadRootId, from: opts.senderName, body: text }),
       client_id: chatMentionClientId(opts.message._id, role._id),
       from_user_id: opts.senderId,
       from_conversation_id: selfConversation?._id ?? undefined,
@@ -4351,7 +4351,7 @@ export async function wakeMentionedParties(
     const body = quoted(`${opts.senderName} mentioned @${shortId} in #${opts.channel.name}.`, replyTail);
     const where = opts.channel.kind === "dm" ? "dm" : `#${opts.channel.name}`;
     const wakeId = await enqueuePendingMessage(ctx, conversation, opts.senderId, {
-      content: `<chat-mention channel="${where.replace(/"/g, "'")}" thread="${threadRootId}" from="${opts.senderName.replace(/"/g, "'")}">\n${body}\n</chat-mention>`,
+      content: formatChatMention({ channel: where, thread: threadRootId, from: opts.senderName, body }),
       client_id: chatMentionClientId(opts.message._id, conversation._id),
     });
     out.sessions++;
@@ -4414,7 +4414,7 @@ async function deliverToChannelAgents(
         : "Every member hears every line people post here. Answer only when the line wants something from you, and once.",
     ],
   });
-  const content = `<chat-mention channel="${where.replace(/"/g, "'")}" thread="${threadRootId ?? opts.message._id}" from="${opts.senderName.replace(/"/g, "'")}">\n${body}\n</chat-mention>`;
+  const content = formatChatMention({ channel: where, thread: threadRootId ?? opts.message._id, from: opts.senderName, body });
   for (const row of opts.rows) {
     // One member refusing the line (a hosted session takes input from its
     // owner only) never costs the others theirs.
