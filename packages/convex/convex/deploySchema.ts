@@ -186,6 +186,8 @@ export const deployTables = {
     host: v.optional(v.string()),
     run_id: v.optional(v.string()),
     claimed_at: v.optional(v.number()),
+    // When the holder's run first recorded itself (ciVerdicts.record); absent until then, and again at each claim.
+    started_at: v.optional(v.number()),
     heartbeat_at: v.optional(v.number()),
     // How many times the sha was claimed: above 1, a host died (or gave it back) mid-run.
     attempts: v.number(),
