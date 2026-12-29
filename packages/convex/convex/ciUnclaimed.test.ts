@@ -180,6 +180,8 @@ describe("no look at main works (ct-119290)", () => {
     await w.t.run(async (ctx: any) => {
       await ctx.db.patch((await ctx.db.query("github_app_installations").first())._id, { repository_selection: "all" });
       await ctx.db.insert("github_installation_tokens", { installation_id: 1, token: "test-token", expires_at: T0 + 24 * 60 * MIN });
+      // The pool has seen main's tip already. A first look would queue it, and that schedules a second pass beside the test's own.
+      await ctx.db.patch((await ctx.db.query("ci_pools").first())._id, { seen_head: sha("1") });
     });
     const gh = { down: false };
     const calls = { started: 0 };
