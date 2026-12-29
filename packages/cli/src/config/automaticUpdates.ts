@@ -1,4 +1,5 @@
-// Whether this machine may install a release nobody asked for.
+// Whether this machine may install a release nobody asked for. A forced release (the fleet's or a team's minimum
+// version) does not read this: the daemon installs it on every machine that can replace its own binary.
 
 import * as fs from "node:fs";
 import type { Config } from "./types.js";
