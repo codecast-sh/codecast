@@ -16,7 +16,7 @@ const CARRIED = new RegExp("^(" + [
   "core\\.(repositoryformatversion|filemode|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|checkstat|trustctime)",
   "extensions\\.(objectformat|refstorage|partialclone)",
   "remote\\..+\\.(url|promisor|partialclonefilter)",
-  "blame\\.[^.]+",
+  "blame\\.[a-z]+",
 ].join("|") + ")$", "is");
 
 export function isPartialClone(folder: GitSetting[]): boolean {
@@ -29,14 +29,15 @@ export function promisor(folder: GitSetting[]): string {
   return key ? key.slice("remote.".length, key.lastIndexOf(".")) : "origin";
 }
 
-const quoted = (value: string) => `"${value.replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\n")}"`;
+const escaped = (text: string) => text.replace(/[\\"]/g, "\\$&");
 
 function configFile(folder: GitSetting[]): string {
-  return folder.filter(([key]) => CARRIED.test(key)).map(([key, value]) => {
+  // No name git reads holds a line break, and none could be written.
+  return folder.filter(([key]) => CARRIED.test(key) && !key.includes("\n")).map(([key, value]) => {
     const first = key.indexOf(".");
     const last = key.lastIndexOf(".");
-    const sub = first === last ? "" : ` ${quoted(key.slice(first + 1, last)).replace(/\\n/g, "")}`;
-    return `[${key.slice(0, first)}${sub}]\n\t${key.slice(last + 1)} = ${quoted(value)}\n`;
+    const sub = first === last ? "" : ` "${escaped(key.slice(first + 1, last))}"`;
+    return `[${key.slice(0, first)}${sub}]\n\t${key.slice(last + 1)} = "${escaped(value).replace(/\n/g, "\\n")}"\n`;
   }).join("");
 }
 
@@ -53,7 +54,10 @@ export async function throughOwnGitDir<T>(
   const own = await fs.mkdtemp(path.join(os.tmpdir(), "codecast-git-"));
   try {
     await fs.writeFile(path.join(own, "config"), configFile(folder));
-    await fs.copyFile(path.join(at.gitDir, "HEAD"), path.join(own, "HEAD"));
+    const head = path.join(at.gitDir, "HEAD");
+    // A pipe in its place would never end.
+    if (!(await fs.stat(head)).isFile()) throw new Error("HEAD is not a file");
+    await fs.copyFile(head, path.join(own, "HEAD"));
     for (const name of ["objects", "refs", "packed-refs", "reftable", "info", "shallow"]) {
       const target = path.join(at.commonDir, name);
       if (await fs.stat(target).then(() => true, () => false)) await fs.symlink(target, path.join(own, name));

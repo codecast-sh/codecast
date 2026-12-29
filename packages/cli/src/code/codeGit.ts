@@ -41,7 +41,8 @@ async function answer(cwd: string, args: string[], opts: GitRunOptions): Promise
   // Not tried without a fetch first: in a large clone git takes minutes to say what it lacks.
   // Where the repository is, is asked of the folder itself, so git's check of who owns it still counts.
   const where = await run(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"], {});
-  const [gitDir, commonDir, top] = where.toString("utf8").split("\n");
+  const [gitDir, commonDir, top, ...rest] = where.toString("utf8").split("\n");
+  if (rest.join("")) throw new Error("the folder's path holds a line break");
   return throughOwnGitDir({ gitDir, commonDir, top }, config.folder, async (env) => {
     const ask = (asked: string[], input?: string) => run(cwd, [...NO_UPKEEP, ...asked], { ...opts, input }, env);
     // Blame asks for a file's versions one by one, a connection each. A failure here is blame's to report.

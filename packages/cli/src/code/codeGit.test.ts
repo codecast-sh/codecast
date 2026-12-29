@@ -333,6 +333,25 @@ describe("a partial clone", () => {
     });
   });
 
+  test.each([
+    'a\\n"][core] sshCommand = x ;', 'a\\n\\"][core] sshCommand = x ;', '"][core] sshCommand = x ;', '"]\\n[core]\\nsshCommand = x\\n[remote "b', "ends in \\", "ends in \\n", "\\\\n", "]\t#;'",
+  ])("a remote's name is only a name: %s", async (name) => {
+    const { dir } = partial();
+    plain(dir, "config", "--remove-section", "remote.origin");
+    plain(dir, "config", `remote.${name}.url`, "ssh://example.invalid/x");
+    plain(dir, "config", `remote.${name}.promisor`, "true");
+    const listed = (await run(["config", "--local", "--list", "--name-only", "-z"], dir)).split("\0").filter((k) => k && !/^core\.(repositoryformatversion|filemode|ignorecase|precomposeunicode)$|^extensions\.partialclone$/.test(k));
+    expect(listed).toEqual([`remote.${name}.url`, `remote.${name}.promisor`]);
+  });
+
+  test("a HEAD that is no file is not waited for", async () => {
+    const { dir } = partial();
+    const gitDir = path.join(dir, ".git");
+    fs.rmSync(path.join(gitDir, "HEAD"));
+    execFileSync("mkfifo", [path.join(gitDir, "HEAD")]);
+    await expect(throughOwnGitDir({ gitDir, commonDir: gitDir, top: dir }, [], async () => "read")).rejects.toThrow("HEAD");
+  });
+
   test("the planted upload program does run in plain git", () => {
     const { dir } = partial();
     plain(dir, "config", "remote.origin.uploadpack", program("upload.sh"));
