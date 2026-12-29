@@ -20,7 +20,7 @@ import {
   teamOfWorkspace,
   vaultAccessFor,
 } from "./lib/secretAccess";
-import { VAULT_PAGE, afterAccessChange, askerKept, closesToAdmins, narrowToAdminsPage, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
+import { VAULT_PAGE, afterAccessChange, askerKept, closesToAdmins, endMemberApprovals, narrowToAdminsPage, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
 import { recordSecretEvent } from "./lib/secretApprovals";
 import { closeAsks } from "./lib/secretAccessAsks";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -453,6 +453,19 @@ export const settleMember = internalMutation({
     const detail = args.left ? `${who}: left the team` : `${who}: ${args.was_admin ? "no longer an admin" : "now an admin"}`;
     const page = await settleMemberPage(ctx, { userId: args.user_id, teamId: args.team_id, wasAdmin: args.was_admin, left: args.left, actor: args.actor, detail }, args.cursor);
     if (!page.done) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMember, { ...args, cursor: page.cursor });
+    if (page.ids.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMemberApprovals, { ids: page.ids, user_id: args.user_id, left: args.left });
+  },
+});
+
+/** Ends a person's approvals on the secrets they lost, a page of one secret at a time. */
+export const settleMemberApprovals = internalMutation({
+  args: { ids: v.array(v.id("secrets")), user_id: v.id("users"), left: v.boolean(), after: v.optional(v.id("conversations")) },
+  handler: async (ctx, args) => {
+    const [id, ...rest] = args.ids;
+    if (!id) return;
+    const after = await endMemberApprovals(ctx, id, args.user_id, args.left, args.after);
+    const ids = after ? args.ids : rest;
+    if (ids.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMemberApprovals, { ids, user_id: args.user_id, left: args.left, ...(after ? { after } : {}) });
   },
 });
 

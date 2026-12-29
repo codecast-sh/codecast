@@ -58,7 +58,7 @@ export const vaultAccessTables = {
     // What closed, who lost use of it, and how far following that through got (settleLost).
     ids: v.array(v.id("secrets")),
     lost: v.array(v.id("users")),
-    at: v.object({ secret: v.number(), person: v.number() }),
+    at: v.object({ secret: v.number(), person: v.number(), approvals: v.optional(v.union(v.id("conversations"), v.null())) }),
     // The scheduled next step: one that failed or was canceled is how the closing reads as stopped.
     job: v.optional(v.id("_scheduled_functions")),
   }).index("by_team", ["team_id"]),
