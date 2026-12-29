@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   commitToExternalEventRow,
+  pullRequestToExternalEventRow,
   DEFAULT_EXTERNAL_EVENT_STYLE,
   accentVar,
   commitPath,
@@ -350,12 +351,18 @@ describe("foldExternalEventRuns", () => {
     expect([...folded]).toEqual(["p1", "c3"]);
   });
 
-  it("leaves a lone event, a review and a failed check on rows of their own", () => {
+  it("folds checks, reviews and pull requests with the commits beside them", () => {
     const { runs, folded } = foldExternalEventRuns([
-      git("a", "commit", 1), git("r", "pr_review", 2), git("b", "push", 3), git("k", "pr_check", 4, { meta: { conclusion: "failure" } }), git("c", "commit", 5),
+      git("a", "commit", 1), git("o", "pr_opened", 2, { pr_number: 7 }), { event: pullRequestToExternalEventRow({ _id: "card", number: 7, title: "t", repository: "codecast-sh/codecast", created_at: 2 }) },
+      git("r", "pr_review", 3), git("k", "pr_check", 4, { meta: { conclusion: "failure" } }), git("m", "pr_merged", 5, { pr_number: 7 }),
     ]);
-    expect(runs.size).toBe(0);
-    expect(folded.size).toBe(0);
+    expect([...folded]).toEqual(["o", "card", "r", "k", "m"]);
+    expect(runs.get("a")!.phrases.map((p) => p.text)).toEqual(["1 check failed", "reviewed", "opened", "merged", "1 commit"]);
+  });
+
+  it("leaves a lone event and an issue's news on rows of their own", () => {
+    const { runs, folded } = foldExternalEventRuns([git("a", "commit", 1), git("i", "issue_opened", 2), git("b", "push", 3)]);
+    expect(runs.size + folded.size).toBe(0);
   });
 
   it("takes a commit from the commits lane as one more commit of the change", () => {

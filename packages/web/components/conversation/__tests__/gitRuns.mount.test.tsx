@@ -77,12 +77,13 @@ afterAll(async () => {
   restoreGlobals();
 });
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 200)); });
-const show = async (messages: unknown[], density = "full", commits: any[] = [], over: Record<string, unknown> = {}) => {
+const show = async (messages: unknown[], density = "full", commits: any[] = [], over: Record<string, unknown> = {}, prs: any[] = [], git: any[] = events) => {
   await act(async () => { root.render(null); });
   useInboxStore.setState((s: any) => ({
     currentUser: { _id: ME },
+    pullRequests: Object.fromEntries(prs.map((p) => [p._id, p])),
     commits: Object.fromEntries(commits.map((c) => [c._id, c])),
-    externalEvents: Object.fromEntries(events.map((e) => [e._id, e])),
+    externalEvents: Object.fromEntries(git.map((e) => [e._id, e])),
     sessions: { ...s.sessions, [CONV]: { _id: CONV, user_id: ME, is_own: true, status: "active", message_count: messages.length, agent_type: "claude" } },
     messages: { ...s.messages, [CONV]: messages },
   }) as any);
@@ -197,3 +198,22 @@ for (const [place, timestamp] of [["first", 150], ["later", 215]] as const) {
     expect(win.location.hash).toBe("");
   });
 }
+
+test("every kind of git row one after another draws as one line, its pull request's card inside", async () => {
+  const pr = { _id: "pr1", number: 47, title: "Hold the retry", body: "", state: "open", repository: "o/r", author_github_username: "ashot", head_ref: "ct-1-land", created_at: 250, updated_at: 250, linked_session_ids: [CONV] };
+  const more = [
+    event("e5", "pr_check", 260, { title: "CI failed: verify", pr_number: 47, meta: { conclusion: "failure" } }),
+    event("e6", "pr_review", 270, { title: "Approved", pr_number: 47 }),
+    event("e7", "pr_merged", 280, { title: "PR #47 merged", pr_number: 47 }),
+  ];
+  await show([said("m1", 100), said("m2", 300)], "full", [], {}, [pr], [...events, ...more]);
+  expect(groups()).toHaveLength(1);
+  expect(rows()).toHaveLength(0);
+  expect(host.textContent).not.toContain("Hold the retry");
+  const text = groups()[0].textContent;
+  for (const said of ["1 check failed", TITLE, "merged", "#47"]) expect(text).toContain(said);
+  await act(async () => { groups()[0].querySelector("[aria-expanded]").dispatchEvent(new win.MouseEvent("click", { bubbles: true })); });
+  await settle();
+  expect(rows()).toHaveLength(7);
+  expect(groups()[0].textContent).toContain("Hold the retry");
+});

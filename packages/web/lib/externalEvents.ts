@@ -155,6 +155,9 @@ export const EXTERNAL_EVENT_STYLE: Record<string, ExternalEventStyle> = {
   deploy: { icon: Rocket, accent: "green", verb: "deployed" },
 };
 
+/** The kinds of git activity, taken before the issue and ops sources register theirs. */
+const GIT_KINDS: ReadonlySet<string> = new Set(Object.keys(EXTERNAL_EVENT_STYLE));
+
 /**
  * Add or replace styles for kinds this file does not know about. The issue
  * events (GitHub, Linear) register their own kinds this way, so adding a
@@ -307,6 +310,21 @@ export function commitToExternalEventRow(commit: { _id: string; sha: string; mes
   };
 }
 
+/** A pull request's card, as the event of opening it: the card sits where the pull request was opened. */
+export function pullRequestToExternalEventRow(pr: { _id: string; number: number; title: string; repository: string; author_github_username?: string; head_ref?: string; created_at: number }): ExternalEventRecord {
+  return {
+    _id: pr._id,
+    source: "github",
+    kind: "pr_opened",
+    title: pr.title,
+    pr_number: pr.number,
+    repository: pr.repository,
+    branch: pr.head_ref,
+    actor_login: pr.author_github_username,
+    created_at: pr.created_at,
+  };
+}
+
 // ─── Quiet kinds and grouping ────────────────────────────────────────────────
 // A feed of raw events is a firehose: one push produces a check row per job,
 // a rebase produces a checkout and a rebase, and the shepherd narrates every
@@ -405,6 +423,12 @@ export function summarizeExternalEvents(events: ExternalEventRecord[]): External
         }
         case "pr_synchronize":
           return { kind, count: n, text: "PR updated" };
+        case "pr_opened": case "pr_merged": case "pr_closed": {
+          // The event and the card of one pull request say one thing.
+          const count = new Set(rows.map((r) => (r.pr_number === undefined ? r._id : `${r.repository}#${r.pr_number}`))).size;
+          const verb = externalEventStyle(kind).verb;
+          return { kind, count, text: count === 1 ? verb : `${verb} ×${count}` };
+        }
         case "pr_review_comment":
           return { kind, count: n, text: plural(n, "review comment"), accent: "violet" };
         case "checkout": {
@@ -458,16 +482,9 @@ export function groupExternalEvents(rows: ExternalEventRecord[]): ExternalEventG
 }
 
 /**
- * The kinds a transcript folds: a session's own movement of code. A review, a
- * check or a merged pull request says something of its own and keeps its row.
- */
-const FOLDED_IN_TRANSCRIPT: ReadonlySet<string> = new Set([
-  "commit", "push", "pr_synchronize", "amend", "rebase", "merge", "pull", "cherry_pick", "revert", "reset", "checkout",
-]);
-
-/**
  * The runs of git activity in a transcript, each drawn as one row in the place
- * of its first event. `rows` is the timeline in order: a row that draws
+ * of its first event: commits, pushes, checks, reviews and pull requests
+ * alike. `rows` is the timeline in order: a row that draws
  * nothing sits inside a run without ending it, and any other row ends it. A row
  * is asked only while a run is open, so a transcript without git costs nothing.
  * `runs` is keyed by the first event's id; `folded` holds the rest.
@@ -488,7 +505,7 @@ export function foldExternalEventRuns(rows: { event?: ExternalEventRecord; draws
     run = [];
   };
   for (const { event, drawsNothing } of rows) {
-    if (event && FOLDED_IN_TRANSCRIPT.has(event.kind ?? "")) run.push(event);
+    if (event && GIT_KINDS.has(event.kind ?? "")) run.push(event);
     else if (run.length && !drawsNothing?.()) close();
   }
   close();
