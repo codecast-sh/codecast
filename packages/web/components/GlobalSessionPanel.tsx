@@ -38,7 +38,7 @@ import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
 import { useKillWithReview } from "../hooks/useKillWithReview";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
+import { groupSharedBlockers, isClosedSession, isRecordsReservation } from "@codecast/shared/contracts";
 import { USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
 import { sessionLiveAt } from "../lib/liveness";
 import { TooltipProvider } from "./ui/tooltip";
@@ -139,10 +139,11 @@ const planLensSig = (p: PlanItem) =>
 const allPlansSig = makeCollectionSig(planLensSig);
 
 // Signature of the machine fields blockedPillSummary displays (id, name,
-// online, overload reason), so the panel wakes when a machine's display state
+// online, overload reason) and of the records reservation the banner reads, so
+// the panel wakes when a machine's display state
 // changes without waking on every heartbeat last_seen bump.
 const machineRosterWaitSig = (roster: readonly Device[]) =>
-  roster.map((d) => `${d.device_id}:${deviceDisplayName(d)}:${d.online ? 1 : 0}:${machineWaitReason(d)}`).join("|");
+  roster.map((d) => `${d.device_id}:${deviceDisplayName(d)}:${d.online ? 1 : 0}:${machineWaitReason(d)}:${isRecordsReservation(d) ? 1 : 0}`).join("|");
 
 // The folded form of the bars under a card (card_bars "strip"; the default is
 // "hidden", resolveCardBars). ONE line for every bar family the card carries:
