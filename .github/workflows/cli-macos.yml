@@ -1,0 +1,110 @@
+name: macOS tests
+
+# What only a Mac can run: the `cast computer` helper (a Swift toolchain and a signed bundle) and the cli test files
+# whose cases skip anywhere but darwin, which ci.yml's test-cli runs as empty shells.
+#
+# Apart from ci.yml, on a clock: as a job of every push it waited 15 minutes for a GitHub Mac, was cancelled, and
+# marked the push red although every check had passed (7 of main's 12 red runs on 2026-12-29). It also took Macs from
+# the CLI and desktop releases.
+#
+# It runs the ungranted half of the computer tests. The granted half needs Accessibility and Screen Recording on the
+# helper bundle, which a person grants by hand at a fixed path; `src/computer/granted.e2e.test.ts` self-skips here.
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests
+  cancel-in-progress: false
+
+jobs:
+  computer-macos:
+    name: cast computer + macOS-only cli tests
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Swift unit tests (helper core)
+        working-directory: packages/cli/native/computer-use-macos
+        run: swift test
+
+      - name: Build and sign the computer helper
+        working-directory: packages/cli
+        # No Developer ID certificate on a runner, so the helper signs ad hoc.
+        # That is the from-source case the design already describes: it runs,
+        # and its TCC grant would not survive a rebuild — which costs nothing
+        # here, because this lane never grants anything.
+        #
+        # One thing this lane therefore CANNOT catch: a signature gate that
+        # rejects Developer ID builds only. `inspectSignature` returns early on
+        # an ad-hoc signature, so ct-49662 — which failed every release build
+        # and no from-source one — was invisible from here and had to be found
+        # on a Mac holding the certificate. Anything in that class still needs
+        # `bun scripts/computer-verify.ts build` run with CODECAST_SIGN_IDENTITY
+        # set, by hand, before a release.
+        env:
+          CODECAST_SKIP_SIGN: "1"
+        run: bun scripts/computer-verify.ts build --out "$RUNNER_TEMP/helper.tar"
+
+      - name: Unit and e2e tests (cast computer, ungranted half)
+        working-directory: packages/cli
+        # Both variables point at the same build: the e2e suites take a bundle,
+        # the materialization tests take the payload it came from.
+        env:
+          CODECAST_COMPUTER_HELPER_TAR: ${{ runner.temp }}/helper.tar
+          CODECAST_COMPUTER_HELPER_APP: ${{ runner.temp }}/unpacked/codecast computer.app
+        run: bun run test:computer
+
+      # The terminal liveness case needs a tmux server as well as darwin.
+      - name: Install tmux
+        if: ${{ !cancelled() }}
+        run: brew install tmux
+
+      - name: Unit and e2e tests (cli files that only run on darwin)
+        # Its own verdict whatever the cast computer steps above did.
+        if: ${{ !cancelled() }}
+        working-directory: packages/cli
+        # Every cli test file with a case that skips anywhere but darwin, outside
+        # src/computer/ (the step above). The ci contract test finds them by
+        # their skip and fails until each is listed here. --timeout: the browser
+        # branding cases compile and copy app bundles, which overruns bun's 5s
+        # default on a loaded machine. --isolate for the same reason test-cli
+        # uses it.
+        run: >-
+          bun test --isolate --timeout=60000
+          src/antigravityLocal.test.ts
+          src/browser/appIdentity.native.test.ts
+          src/browser/bridge/host.test.ts
+          src/ccAccounts.background.test.ts
+          src/ccKeychain.callers.test.ts
+          src/cloud/reach.test.ts
+          src/config/managedPolicy.test.ts
+          src/daemon.liveness-terminal.e2e.test.ts
+          src/daemon.process-terminal.e2e.test.ts
+          src/daemon.watchdog-supervision.test.ts
+          src/desktopUpdate.test.ts
+          src/disclaim.test.ts
+          src/fs/findDirs.test.ts
+          src/heicImage.test.ts
+          src/imsg/fetch.test.ts
+          src/imsg/run.test.ts
+          src/imsg/service.test.ts
+          src/imsg/socket.test.ts
+          src/keychainLock.test.ts
+          src/psSnapshot.test.ts
+          src/remote/device.async.test.ts
+          src/resourceMonitor.parseEtime.test.ts
+          src/resourceMonitor.test.ts
+          src/sim/recovery.test.ts
+          src/sim/sim.test.ts
+          src/supervision.recovery.e2e.test.ts
+          src/syncService.uploadImageDownscale.test.ts
+          src/tmuxSessionServer.e2e.test.ts
+          src/workers/scanWatcher.test.ts

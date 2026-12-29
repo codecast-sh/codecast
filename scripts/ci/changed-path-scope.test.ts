@@ -8,8 +8,6 @@ import {
   formatScope,
   jobFlag,
   touchesPlatform,
-  touchesComputer,
-  computerScope,
   touchesInjection,
   injectionScope,
 } from "./changed-path-scope";
@@ -249,42 +247,6 @@ test("the classifier runs as a script and prints the flags", async () => {
   expect(await proc.exited).toBe(0);
   expect(stdout.split("\n")).toContain("run_test_mobile=true");
   expect(stdout.split("\n")).toContain("run_test_web=false");
-});
-
-describe("computer test scope", () => {
-  test("runs for computer source, native helpers and verification scripts", () => {
-    for (const file of [
-      "packages/cli/src/computer/client.ts",
-      "packages/cli/src/computer/__fixtures__/fakeHelper.ts",
-      "packages/cli/native/computer-use-macos/Package.swift",
-      "packages/cli/scripts/computer-verify.ts",
-    ]) expect(touchesComputer(file)).toBe(true);
-  });
-
-  test("does not run for unrelated CLI, web or documentation changes", () => {
-    for (const file of ["packages/cli/src/daemon.ts", "packages/web/index.ts", "docs/README.md", ""])
-      expect(touchesComputer(file)).toBe(false);
-  });
-
-  // Same fail-closed rule as classifyChangedPaths: an empty diff is a failed
-  // git command or a missing base, not a no-op.
-  test("an empty diff runs the helper lane, an unrelated one skips it", () => {
-    expect(computerScope([])).toBe(true);
-    expect(computerScope(["", "  "])).toBe(true);
-    expect(computerScope(["packages/cli/src/daemon.ts"])).toBe(false);
-    expect(computerScope(["packages/cli/src/daemon.ts", "packages/cli/src/computer/client.ts"])).toBe(true);
-  });
-
-  test("the script prints the fail-closed flag on empty input", async () => {
-    const proc = Bun.spawn(["bun", new URL("./changed-path-scope.ts", import.meta.url).pathname, "--computer-only"], {
-      stdin: new TextEncoder().encode("\n"),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const stdout = await new Response(proc.stdout).text();
-    expect(await proc.exited).toBe(0);
-    expect(stdout.trim()).toBe("run_test_computer=true");
-  });
 });
 
 describe("injection suite scope", () => {

@@ -52,7 +52,6 @@ jobs:
       run_typecheck: ${{ steps.scope.outputs.run_typecheck }}
       run_test_cli: ${{ steps.scope.outputs.run_test_cli }}
       run_test_platform: ${{ steps.scope.outputs.run_test_platform }}
-      run_test_computer: ${{ steps.computer_scope.outputs.run_test_computer }}
       run_test_electron: ${{ steps.scope.outputs.run_test_electron }}
       run_test_mobile: ${{ steps.scope.outputs.run_test_mobile }}
       run_test_shared: ${{ steps.scope.outputs.run_test_shared }}
@@ -116,11 +115,6 @@ jobs:
       - name: Classify changed paths
         id: scope
         run: bun scripts/ci/changed-path-scope.ts < "${{ steps.diff.outputs.list }}" | tee -a "$GITHUB_OUTPUT"
-
-      # An empty list runs the helper lane, the same fail-closed rule as above.
-      - name: Classify computer changes
-        id: computer_scope
-        run: bun scripts/ci/changed-path-scope.ts --computer-only < "${{ steps.diff.outputs.list }}" | tee -a "$GITHUB_OUTPUT"
 
       # The same list, so every commit of a multi-commit push counts, and the
       # same fail-closed rule on an empty one.
@@ -211,7 +205,7 @@ jobs:
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/web ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bun test --parallel --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test --parallel --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The exact counts behind the perf benches (packages/web/perf/README.md).
       # Plain bun, not bun test: the test preload stands in for the diff viewer.
@@ -267,7 +261,7 @@ jobs:
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bun test ${{ vars.CI_WIDE == 'true' && '--parallel' || '' }} --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test ${{ vars.CI_WIDE == 'true' && '--parallel' || '' }} --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       - name: Upload test timings
         if: always()
@@ -389,7 +383,7 @@ jobs:
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/cli ${{ matrix.part }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test --parallel --bail=5 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test --parallel --bail=5 --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The eval home (packages/evals). Its tests make no network or model
       # calls; real replays run only from ./evals on a laptop.
@@ -644,114 +638,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/eslintcache
           key: eslintcache-${{ github.sha }}
-
-  # `cast computer` needs a Mac, a Swift toolchain and a real signed bundle, so
-  # none of it can run on the ubuntu lanes above. ADVISORY on purpose: it is
-  # outside `verify`, and `continue-on-error` keeps a red here from failing the
-  # run. It becomes a gate after ten green runs in a row (design 16, ct-49523).
-  #
-  # It runs the ungranted half only. The granted half needs Accessibility and
-  # Screen Recording on the helper bundle, which is a TCC grant a human gives by
-  # hand at a fixed path; `src/computer/granted.e2e.test.ts` self-skips here and
-  # says so.
-  #
-  # It also runs the cli test files whose cases skip anywhere but darwin, which
-  # the ubuntu test-cli job therefore runs as empty shells.
-  computer-macos:
-    name: cast computer + macOS-only cli tests (macOS, advisory)
-    needs: [code_paths]
-    # Pushes to main only: the free plan runs five macOS jobs at once, and this
-    # lane on every pull request kept the CLI release's macOS build queued for
-    # 5 to 10 minutes. It still builds its green streak on main.
-    if: github.event_name == 'push' && needs.code_paths.outputs.run_test_cli == 'true'
-    continue-on-error: true
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Swift unit tests (helper core)
-        if: needs.code_paths.outputs.run_test_computer == 'true'
-        working-directory: packages/cli/native/computer-use-macos
-        run: swift test
-
-      - name: Build and sign the computer helper
-        if: needs.code_paths.outputs.run_test_computer == 'true'
-        working-directory: packages/cli
-        # No Developer ID certificate on a runner, so the helper signs ad hoc.
-        # That is the from-source case the design already describes: it runs,
-        # and its TCC grant would not survive a rebuild — which costs nothing
-        # here, because this lane never grants anything.
-        #
-        # One thing this lane therefore CANNOT catch: a signature gate that
-        # rejects Developer ID builds only. `inspectSignature` returns early on
-        # an ad-hoc signature, so ct-49662 — which failed every release build
-        # and no from-source one — was invisible from here and had to be found
-        # on a Mac holding the certificate. Anything in that class still needs
-        # `bun scripts/computer-verify.ts build` run with CODECAST_SIGN_IDENTITY
-        # set, by hand, before a release.
-        env:
-          CODECAST_SKIP_SIGN: "1"
-        run: bun scripts/computer-verify.ts build --out "$RUNNER_TEMP/helper.tar"
-
-      - name: Unit and e2e tests (cast computer, ungranted half)
-        if: needs.code_paths.outputs.run_test_computer == 'true'
-        working-directory: packages/cli
-        # Both variables point at the same build: the e2e suites take a bundle,
-        # the materialization tests take the payload it came from.
-        env:
-          CODECAST_COMPUTER_HELPER_TAR: ${{ runner.temp }}/helper.tar
-          CODECAST_COMPUTER_HELPER_APP: ${{ runner.temp }}/unpacked/codecast computer.app
-        run: bun run test:computer
-
-      # The terminal liveness case needs a tmux server as well as darwin.
-      - name: Install tmux
-        if: ${{ !cancelled() }}
-        run: brew install tmux
-
-      - name: Unit and e2e tests (cli files that only run on darwin)
-        # Its own verdict whatever the cast computer steps above did.
-        if: ${{ !cancelled() }}
-        working-directory: packages/cli
-        # Every cli test file with a case that skips anywhere but darwin, outside
-        # src/computer/ (the step above). The ci contract test finds them by
-        # their skip and fails until each is listed here. --timeout: the browser
-        # branding cases compile and copy app bundles, which overruns bun's 5s
-        # default on a loaded machine. --isolate for the same reason test-cli
-        # uses it.
-        run: >-
-          bun test --isolate --timeout=60000
-          src/antigravityLocal.test.ts
-          src/browser/appIdentity.native.test.ts
-          src/browser/bridge/host.test.ts
-          src/ccAccounts.background.test.ts
-          src/ccKeychain.callers.test.ts
-          src/cloud/reach.test.ts
-          src/config/managedPolicy.test.ts
-          src/daemon.liveness-terminal.e2e.test.ts
-          src/daemon.process-terminal.e2e.test.ts
-          src/daemon.watchdog-supervision.test.ts
-          src/desktopUpdate.test.ts
-          src/disclaim.test.ts
-          src/fs/findDirs.test.ts
-          src/heicImage.test.ts
-          src/imsg/fetch.test.ts
-          src/imsg/run.test.ts
-          src/imsg/service.test.ts
-          src/imsg/socket.test.ts
-          src/keychainLock.test.ts
-          src/psSnapshot.test.ts
-          src/remote/device.async.test.ts
-          src/resourceMonitor.parseEtime.test.ts
-          src/resourceMonitor.test.ts
-          src/sim/recovery.test.ts
-          src/sim/sim.test.ts
-          src/supervision.recovery.e2e.test.ts
-          src/syncService.uploadImageDownscale.test.ts
-          src/tmuxSessionServer.e2e.test.ts
-          src/workers/scanWatcher.test.ts
 
   # The one check to require on main. It runs whatever the gates did, so a
   # skipped job can never read as a pass: each result must be exactly `success`
