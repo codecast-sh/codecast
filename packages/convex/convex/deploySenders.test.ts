@@ -184,3 +184,65 @@ describe("a send no daemon picks up moves on (sweepUnclaimedSends)", () => {
     expect(await sweep()).toEqual({ moved: ["dp-1 to union-line-5"] });
   });
 });
+
+describe("standby before publication", () => {
+  const sweep = (ctx: any) => (sweepUnclaimedSends as any)._handler(ctx, {});
+  const phase = (ctx: any, device_id: string, send_phase: string) =>
+    (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", status: "running", device_id, send_phase });
+
+  test("offline, slow and claimed then offline use a published standby before GitHub", async () => {
+    for (const state of ["offline", "slow", "claimed", "unpublished"]) {
+      const { t, ctx } = await world();
+      const target = prod(t);
+      if (state !== "unpublished") target.fallback_workflow = "cut.yml";
+      else target.standby = [{ machine: STANDBY.slice(0, 8) }];
+      await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+      if (state !== "slow") t.devices.find(d => d.device_id === PRIMARY)!.last_seen = 1;
+      else t.deploys[0].created_at = Date.now() - 5 * 60_000;
+      if (state === "claimed") t.daemon_commands[0].claimed_at = 1;
+      await sweep(ctx);
+      expect(t.deploys[0].device_id).toBe(state === "unpublished" ? PRIMARY : STANDBY);
+      expect(t.deploys[0].dispatch).toBeUndefined();
+      await expect(phase(ctx, PRIMARY, "publishing")).rejects.toThrow();
+      expect(await sweep(ctx)).toEqual({ moved: [] });
+    }
+  });
+
+  test("a machine lost during preparation cannot publish on return, and publishing never moves", async () => {
+    for (const publishing of [false, true]) {
+      const { t, ctx } = await world();
+      await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+      const d = t.deploys[0];
+      Object.assign(d, { status: "running", entered: "send" });
+      await phase(ctx, PRIMARY, "preparing");
+      if (publishing) await phase(ctx, PRIMARY, "publishing");
+      t.devices.find(dev => dev.device_id === PRIMARY)!.last_seen = 1;
+      d.updated_at = 1;
+      await sweep(ctx);
+      expect(d.device_id).toBe(publishing ? PRIMARY : STANDBY);
+      if (!publishing) {
+        Object.assign(d, { status: "running", entered: "send" });
+        await phase(ctx, STANDBY, "preparing");
+        await expect(phase(ctx, PRIMARY, "publishing")).rejects.toThrow("moved");
+        await phase(ctx, STANDBY, "publishing");
+      }
+      await expect(phase(ctx, d.device_id, "publishing")).rejects.toThrow();
+      expect(await sweep(ctx)).toEqual({ moved: [] });
+    }
+  });
+});
+
+test("Codecast shares mobile's list only across its pinned Linux targets, each with its own publication", async () => {
+  const t = await seed();
+  const ctx = ctxFor(t);
+  const { standby, ...target } = PROD;
+  const publishAll = (device_id: string, root: string) => (publish as any)._handler(ctx, {
+    api_token: TOKEN, team_id: TEAM, repository: "codecast-sh/codecast", device_id, root,
+    targets: [{ ...target, name: "mobile", standby }, { ...target, name: "desktop" }, { ...target, name: "cli", machine: "cccc3333" }],
+  });
+  await publishAll(PRIMARY, "/primary");
+  expect(t.deploy_targets[1].standby).toEqual([{ machine: "bbbb2222" }]);
+  await publishAll(STANDBY, "/second");
+  expect(t.deploy_targets[1].standby).toEqual([{ machine: "bbbb2222", device_id: STANDBY, root: "/second" }]);
+  expect(t.deploy_targets[2].standby).toBeUndefined();
+});

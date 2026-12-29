@@ -80,7 +80,7 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
   // automatic send, a pause holder's rollback).
   const left: Doc<"daemon_commands"> | null = d.send_command ? await ctx.db.get(d.send_command) : null;
   const userId = left?.user_id ?? d.started_by?.user_id;
-  if (!d.device_id || d.sent_at || !userId || !d.repository) return null;
+  if (d.send_phase === "publishing" || !d.device_id || d.sent_at || !userId || !d.repository) return null;
   const t: Doc<"deploy_targets"> | undefined = (await ctx.db
     .query("deploy_targets")
     .withIndex("by_workspace_repository", (q: any) => q.eq("workspace", d.workspace).eq("repository", d.repository))
@@ -103,6 +103,7 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
       finished_at: undefined,
       // The step the machine it leaves said it was entering is not the new machine's (pauseMayCancel).
       entered: undefined,
+      send_phase: undefined,
       note: `Moved from ${from} to ${to}: ${why}`.slice(0, 2000),
       moves: [...(d.moves ?? []), { from: d.device_id, to: s.device_id, at: now, why: why.slice(0, 300) }],
       updated_at: now,
@@ -141,7 +142,7 @@ export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"depl
  * and the CLI commits behind them waited 74 minutes until a person sent one by hand. Returns whether it went.
  */
 async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<boolean> {
-  if (d.sent_at || (d.action ?? "deploy") !== "deploy" || !d.repository || !d.send_command || sentThroughGithub(d)) return false;
+  if (d.sent_at || d.send_phase === "publishing" || (d.action ?? "deploy") !== "deploy" || !d.repository || !d.send_command || sentThroughGithub(d)) return false;
   const t: Doc<"deploy_targets"> | undefined = (await ctx.db
     .query("deploy_targets")
     .withIndex("by_workspace_repository", (q: any) => q.eq("workspace", d.workspace).eq("repository", d.repository))
@@ -187,6 +188,10 @@ export function sentThroughGithub(d: Pick<Doc<"deploys">, "dispatch">): boolean 
   return !!d.dispatch?.workflow;
 }
 
+export function reportingDevice(reporter: { device_id?: string; api_token?: string }): string | undefined {
+  return (reporter.api_token ? splitPresentedToken(reporter.api_token).deviceId : undefined) ?? reporter.device_id;
+}
+
 /**
  * Whether a runner's exit report comes from a machine the deploy moved off. The runner there stops once its Send is
  * given away, exits non-zero (an older cast does) and reports it, and that report must not fail a deploy the standby
@@ -195,19 +200,17 @@ export function sentThroughGithub(d: Pick<Doc<"deploys">, "dispatch">): boolean 
  * runner of its current machine has started yet.
  */
 export async function exitFromMachineLeft(ctx: any, d: Doc<"deploys">, reporter: { device_id?: string; api_token?: string }): Promise<boolean> {
-  if (!d.moves?.length || d.status !== "requested") return false;
+  if (!d.moves?.length) return false;
   // A bound token is presented as `<secret>.<device>`, and authentication has checked that device against its row.
-  const device = reporter.device_id ?? (reporter.api_token ? splitPresentedToken(reporter.api_token).deviceId : undefined);
+  const device = reportingDevice(reporter);
   if (device) return device !== d.device_id;
   const command = d.send_command ? await ctx.db.get(d.send_command) : null;
-  return !pickedUp(command);
+  return d.status === "requested" && !pickedUp(command);
 }
 
 /**
- * The sweep: a requested deploy whose command no daemon has picked up goes elsewhere. A target with a
- * `fallback_workflow` sends it on GitHub once its machine is offline or FALLBACK_MS have passed, and also when its
- * machine took the send and then went offline before its run began; a target with standby machines moves an untaken
- * one to the next machine after UNCLAIMED_MS. A target with neither waits for its machine as before.
+ * Give a standby the first chance at an offline or unclaimed send. Only an explicit preparation
+ * phase lets us move a running send, since its script must claim publication before making writes.
  */
 export const sweepUnclaimedSends = internalMutation({
   args: {},
@@ -222,30 +225,31 @@ export const sweepUnclaimedSends = internalMutation({
         .order("desc")
         .take(5);
       for (const d of recent) {
-        if (d.status !== "requested" || d.repository !== t.repository || !d.send_command || d.dispatch) continue;
+        const preparing = d.status === "running" && d.send_phase === "preparing";
+        if ((d.status !== "requested" && !preparing) || d.repository !== t.repository || !d.send_command || d.dispatch || d.sent_at) continue;
         const command = await ctx.db.get(d.send_command);
         const asked = d.moves?.at(-1)?.at ?? d.created_at;
         if (!command) continue;
         const begun = !!(d.run_id || d.sent_at || d.entered);
-        // Only a deploy goes this way: the fallback cuts main's head, which is no rollback. A deploy its machine has begun
-        // (a daemon whose claim failed open runs it with no claim recorded) is that machine's: a second cut would race it.
-        if (t.fallback_workflow && (d.action ?? "deploy") === "deploy" && !begun) {
-          const device = d.device_id ? await ownDevice(ctx, command.user_id, d.device_id) : null;
-          const name = d.device_id ? nameOf(device, d.device_id) : "its machine";
-          const offline = !device || now - (device.last_seen ?? 0) > ONLINE_MS;
-          const why = pickedUp(command)
-            ? (offline && tookLongAgo(command, now) ? `${name} went offline after it took the send, before its run began` : null)
-            : offline ? `${name} is offline`
-            : now - asked >= FALLBACK_MS ? `${name} did not pick the send up in ${FALLBACK_MS / 60_000} minutes` : null;
-          if (why) {
-            await fallBackToGithub(ctx, d, t, command, why, now);
-            moved.push(`${d.short_id} to GitHub`);
-            continue;
-          }
-        }
-        if (pickedUp(command) || !t.standby?.some((s) => s.device_id) || now - asked < UNCLAIMED_MS) continue;
-        const to = await moveSend(ctx, d, `its machine did not pick the send up in ${UNCLAIMED_MS / 60_000} minutes`, now);
+        if (begun && !preparing) continue;
+        const fallback = t.fallback_workflow && (d.action ?? "deploy") === "deploy" && !begun;
+        const device = d.device_id ? await ownDevice(ctx, command.user_id, d.device_id) : null;
+        const name = d.device_id ? nameOf(device, d.device_id) : "its machine";
+        const offline = !device || now - (device.last_seen ?? 0) > ONLINE_MS;
+        const wait = fallback ? FALLBACK_MS : UNCLAIMED_MS;
+        const why = preparing
+          ? offline && now - d.updated_at > ONLINE_MS ? `${name} went offline before publishing` : null
+          : pickedUp(command)
+          ? offline && tookLongAgo(command, now) ? `${name} went offline after it took the send, before its run began` : null
+          : offline ? `${name} is offline`
+          : now - asked >= wait ? `${fallback ? name : "its machine"} did not pick the send up in ${wait / 60_000} minutes` : null;
+        if (!why) continue;
+        const to = await moveSend(ctx, d, why, now);
         if (to) moved.push(`${d.short_id} to ${to}`);
+        else if (fallback) {
+          await fallBackToGithub(ctx, d, t, command, why, now);
+          moved.push(`${d.short_id} to GitHub`);
+        }
       }
     }
     return { moved };

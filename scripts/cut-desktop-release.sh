@@ -12,6 +12,8 @@
 set -euo pipefail
 # A connection to GitHub that dies is dropped within a minute: one with no such limit held a CLI release for 77 minutes (dp-9650).
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+source "$(dirname "$0")/deploy-phase.sh"
+deploy_phase preparing
 REPO=codecast-sh/codecast
 WORKFLOW=cut-desktop-release.yml
 # Under the Send station's 5400s timeout (line-deploy.cast), which would kill this script before it says why it stopped.
@@ -57,6 +59,7 @@ else
   fi
   echo "Cutting desktop from ${source:0:10}, main's head"
 fi
+deploy_phase publishing
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 gh workflow run "$WORKFLOW" -R "$REPO" -f source_commit="$source"
 # The run this dispatch made: the first dispatch created at or after it (the list is newest first).
