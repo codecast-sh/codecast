@@ -28,7 +28,7 @@ const BUDGETS: Record<string, number> = {
   "idleSummary.ts": 150,
   "notifications.ts": 160,
   "teams.ts": 152, // 2026-12-30: main sat at 150. The two more are what removing a member ends: the seat in a running call (lib/callSeatEnd) and the rows that act as an account (lib/accountAccess), leaves that load no other convex file
-  "cloud.ts": 127, // 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
+  "cloud.ts": 130, // 2026-12-29: main sat at 126, and opening a stored GitHub token where it is sent (lib/sealed, lib/sealedPlaces, lib/keyService, leaves that reach no app module) are the three more. 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
   "devices.ts": 149, // 2026-12-29: main sat at 147, and whether a repository is the person's own (lib/ownRemote), asked before a moved session clones it, is the one more. 2026-12-29: main sat at 146, and removing a machine kept for its records releases its stopped sessions (lib/recordsHold, which loads nothing devices.ts did not load already) is the one more
