@@ -64,13 +64,13 @@ export function describeSendOutcome(outcome: SendOutcome, opts: { noun?: string;
   const what = outcome.sent_ids.length ? count(outcome.sent_ids.length, noun) : "Review";
   const where = opts.to ? ` to ${opts.to}` : " to the session";
   const waiting = "waiting" in outcome ? outcome.waiting : undefined;
-  const wait = waiting === "busy" ? ", goes in when its turn ends" : waiting === "offline" ? ", goes in when it is back online" : "";
+  const wait = waiting === "busy" ? " (waiting for its turn to end)" : waiting === "offline" ? " (waiting for it to come back online)" : "";
   switch (outcome.kind) {
     case "sent":
     case "queued":
       return `${what} sent${where}${wait}`;
     case "sent_and_resolved":
-      return `${what} sent${where}${wait} and resolved`;
+      return `${what} sent${where} and resolved${wait}`;
     case "resolve_failed":
       return `${what} sent${where}${wait}; ${count(outcome.open_ids.length, noun)} still open: ${outcome.reason}`;
   }

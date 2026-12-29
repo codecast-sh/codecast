@@ -106,7 +106,7 @@ export async function reviveBlockedSessions({
     toast.success(
       (targetLabel
         ? `Switching to ${targetLabel} — ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} will continue on it`
-        : `Queued "continue" to ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} on the current account` +
+        : `Sent "continue" to ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} on the current account` +
           (restarted > 0 ? ` (${restarted} restarted first)` : "")) +
         (res.unreachable > 0 ? ` (${res.unreachable} unreachable: daemon offline)` : "") +
         (dismissed > 0 ? ` · ${dismissed} skipped worker${dismissed === 1 ? "" : "s"} dismissed` : "") +
