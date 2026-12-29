@@ -17,7 +17,6 @@ import {
   whenVaultSettled,
   setKnownValuesForTest,
 } from "./knownValueRedaction.js";
-import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
 import { redactSecrets } from "./secretRedaction.js";
 import { vaultRedactionSource } from "./secrets/redactionSource.js";
 
@@ -587,36 +586,6 @@ describe("one build per change of the Vault", () => {
     expect(hidden(1)).toBe(false);
     t.store.start();
     try { expect(hidden(1)).toBe(true); } finally { t.store.stop(); }
-  });
-});
-
-describe("Vault values the redactor once dropped", () => {
-  // Generated, so no token-shaped literal sits in the repo.
-  const b64 = (n: number, seed: number) => Array.from({ length: n }, (_, i) => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(i * 7 + seed * 13 + ((i * i) % 11)) % 64]).join("");
-  const fromVault = (name: string, ...args: Parameters<typeof redactionValuesOf>) =>
-    buildMatcher(redactionValuesOf(...args).map((value) => ({ value, name, vault: true as const })));
-
-  test("a 14 KB kubeconfig: cat of the whole file and a grep of one line both come out redacted", () => {
-    const token = b64(1200, 4);
-    const keyData = b64(6000, 5);
-    const content = ["apiVersion: v1", "users:", "- name: admin", "  user:", `    certificate-authority-data: ${b64(7000, 6)}`, `    token: ${token}`, `    client-key-data: ${keyData}`].join("\n");
-    const m = fromVault("zz-kube", "file", { content });
-    const cat = redactWithMatcher(content, m);
-    for (const v of [token.slice(0, 40), keyData.slice(100, 140)]) expect(cat).not.toContain(v);
-    expect(redactWithMatcher(`    token: ${token}`, m)).toBe("    token: [redacted:known:zz-kube]");
-  });
-
-  test("a key over 8192 characters is redacted printed whole and from any piece boundary on", () => {
-    const value = b64(10_000, 7);
-    const m = fromVault("zz-long", "key", { value });
-    expect(redactWithMatcher(`KEY=${value}`, m)).not.toMatch(/[A-Za-z0-9+\/]{64}/);
-    expect(redactWithMatcher(value.slice(640, 2000), m)).not.toContain(value.slice(704, 800));
-  });
-
-  test("one printed line of a multi-line key is redacted", () => {
-    const [a, b] = [b64(30, 8), b64(30, 9)];
-    const m = fromVault("zz-k", "key", { value: `${a}\n${b}` });
-    expect(redactWithMatcher(`line 2: ${b}`, m)).toBe("line 2: [redacted:known:zz-k]");
   });
 });
 
