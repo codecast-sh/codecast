@@ -51,7 +51,7 @@ import { isCurrentBlock } from "./ccAccountsShared";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { safetyBlockPatch } from "./conversationSafety";
 import { stripContextTags, navPromptField, navPromptPatch } from "./userMessagesFilter";
-import { dropMirroredMessage, updateMirroredMessage } from "./searchMirror";
+import { dropMirroredMessage } from "./searchMirror";
 import { forgetNarrative, retractFromNarrative, rewritesWords } from "./lib/sessionNarrativeTrigger";
 import { countMatches, drawnText, parseSearchTerms } from "@codecast/shared/search";
 import { listConversationPages, materializeConversationPages } from "./lib/conversationPages";
@@ -1066,7 +1066,6 @@ export const addMessage = mutation({
         });
         if (patch) {
           await ctx.db.patch(existing._id, patch);
-          await updateMirroredMessage(ctx, existing, patch);
           // Same backfill watermark rule as addMessages: an edit far behind
           // the head is invisible to the live tail — bump the revision.
           const behindHead = existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS;
@@ -1793,7 +1792,6 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
         const written = finalUsage ? { ...(patch ?? {}), usage: finalUsage } : patch;
         if (written) {
           await ctx.db.patch(existing._id, written);
-          await updateMirroredMessage(ctx, existing, written);
           // An edit far behind the conversation head is a backfill (resync
           // after resume/fork), invisible to the client's live tail
           // subscription — count it so the watermark bumps below. The margin
@@ -1857,7 +1855,6 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
           }
           if (Object.keys(patch).length > 0) {
             await ctx.db.patch(dup._id, { ...patch, ...navPromptPatch(dup, patch) });
-            await updateMirroredMessage(ctx, dup, patch);
           }
           consumeEchoed();
           if (echoed.length) await settleEchoesOn(ctx, dup, echoed, matchingPending);

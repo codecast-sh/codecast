@@ -1,11 +1,9 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { publish, request, view } from "./deployTargets";
 import { recordDeployMarker, report } from "./deploys";
 import { rollback } from "./deployRollback";
 import { machineStoppedSend, sweepUnclaimedSends, UNCLAIMED_MS } from "./deploySenders";
-import { BO, BO_TOKEN, ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf, takeNow } from "./deployTargets.testkit";
-
-beforeEach(takeNow);
+import { BO, BO_TOKEN, ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
 // Union's production target as it runs on its own line host: no workflow, a rollback command the machine runs.
 const PROD = {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
 import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
@@ -15,9 +15,7 @@ import { dispatch } from "./dispatch";
 // commits on main after the live sha waiting by session with CI, and a deploy
 // of any target asked for from codecast. Synthetic data only.
 
-import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, WS, ctxFor, productionOf, published, pushMain, seed, sha, viewOf, takeNow } from "./deployTargets.testkit";
-
-beforeEach(takeNow);
+import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, WS, ctxFor, productionOf, published, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
 describe("publishing targets (DP10)", () => {
   test("a checkout's targets are stored per repository, and one it stops declaring is retired", async () => {
