@@ -68,7 +68,7 @@ const { createComposeShot } = require("./composeShot");
 const { createRendererLog } = require("./rendererLog");
 // The desktop's apps (Chat, Work): which routes live in a window of their own.
 // An ES module the web bundle imports too, so both sides read one table.
-const { appForRoute, placeRoute, isDesktopApp, DESKTOP_APPS } = require("./appWindows.mjs");
+const { appForRoute, placeRoute, isDesktopApp, DESKTOP_APPS, isShellWindowRoute } = require("./appWindows.mjs");
 const {
   shouldHideCallWindow,
   callWindowChrome,
@@ -446,7 +446,7 @@ const appsHost = createAppsHost({
   // cast.app.openInCodecast: the click came from the app's own process, so Codecast takes the foreground itself.
   openRoute: (route) => {
     const clean = sanitizeTabPath(route);
-    if (!clean) throw new Error("not a codecast path");
+    if (!clean || isShellWindowRoute(clean)) throw new Error("not a codecast path");
     routeToWindow(clean);
     if (process.platform === "darwin") app.focus({ steal: true });
   },
