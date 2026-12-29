@@ -1,5 +1,5 @@
 // The Vault redaction feed at a size Convex refuses as one array, through the route the daemon calls.
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { gunzipSync } from "node:zlib";
 import { readPart, replyBody } from "./lib/redactionPages";
 import type { FeedRef } from "./lib/secretFeed";
@@ -148,7 +148,7 @@ test("one part that fails fails the reply", async () => {
       return { text: '{"name":"n","value":"invented"}', read: args.refs.length };
     },
   };
-  await expect(redactionReply(ctx, { api_token: "x" }, new Request("https://x.test", { method: "POST" }))).rejects.toThrow("out of memory");
+  await expect(redactionReply(ctx, { api_token: "x" }, new Request("https://x.test", { method: "POST" }), "values")).rejects.toThrow("out of memory");
   expect(calls).toBe(2);
 });
 
@@ -159,11 +159,11 @@ test("a reply past what the server sends is refused, never cut", async () => {
       args.refs ? { text: `{"name":"n","value":"invented-${args.refs[0].value_enc}"}`, read: 1 } : { user_id: "u", version: "1", rows: [{ id: "s", name: "n", kind: "file", workspace: "w", values: [{ value_enc: "1" }, { value_enc: "2" }] }] },
   };
   const request = new Request("https://x.test", { method: "POST" });
-  const whole = await redactionReply(ctx, { api_token: "x" }, request);
+  const whole = await redactionReply(ctx, { api_token: "x" }, request, "values");
   const text = await (whole as Response).text();
   expect(JSON.parse(text).values).toHaveLength(2);
-  expect(await ((await redactionReply(ctx, { api_token: "x" }, request, text.length)) as Response).text()).toBe(text);
-  await expect(redactionReply(ctx, { api_token: "x" }, request, text.length - 1)).rejects.toThrow("too long to send");
+  expect(await ((await redactionReply(ctx, { api_token: "x" }, request, "values", text.length)) as Response).text()).toBe(text);
+  await expect(redactionReply(ctx, { api_token: "x" }, request, "values", text.length - 1)).rejects.toThrow("too long to send");
 });
 
 test("a long file's kept versions send each value once, however they fall across parts", async () => {
@@ -207,8 +207,51 @@ test("repeats are dropped within one entry only, across any number of parts", as
         return { text: [...lines].join("\n"), read: some.length };
       },
     };
-    const res = (await redactionReply(ctx, { api_token: "x" }, new Request("https://x.test", { method: "POST" }))) as Response;
+    const res = (await redactionReply(ctx, { api_token: "x" }, new Request("https://x.test", { method: "POST" }), "values")) as Response;
     const got = ((await res.json()) as any).values.map((v: any) => `${v.name}:${v.value}`);
     expect(got).toEqual(["name-a:x", "name-a:y", "name-a:z", "name-a:w", "name-b:x", "name-b:y", "name-b:q"]);
   }
+});
+
+describe("the feed as digests", () => {
+  const post = (t: any, route: string, token: string) => t.fetch(`/cli/vault/${route}`, { method: "POST", body: JSON.stringify({ api_token: token }) });
+
+  test("the digests find every value the plaintext feed holds, and carry none of it", async () => {
+    const { t, as, ana, acme } = await seed();
+    const { DigestMatcher } = await import("../../cli/src/digestMatcher");
+    const content = Array.from({ length: 1_500 }, (_, i) => `invented-line-${i}-${(i * 7919).toString(36)}-of-the-file`).join("\n");
+    await as(ana).action(api.secrets.create, { name: "list", kind: "file", payload: { filename: "l.md", content }, team_id: acme });
+    const bot: any = await as(ana).action(api.secrets.create, { name: "bot", kind: "login", payload: { username: "bot", password: "invented-Pw-7731" }, sites: ["bot.example.com"], team_id: acme });
+    expect(bot.error).toBeUndefined();
+    await as(ana).action(api.secrets.create, { name: "mine", kind: "key", payload: { value: "invented-personal-value" }, personal: true });
+    const plain = await daemonFeed(t, ANA_TOKEN);
+    const body = await (await post(t, "redaction-digests", ANA_TOKEN)).text();
+    const feed = JSON.parse(body);
+    expect(Object.keys(feed).sort()).toEqual(["digests", "salt", "version"]);
+    expect(feed.version).toBe(plain.version);
+    expect(body).not.toContain("invented");
+    const matcher = DigestMatcher.of(feed);
+    expect(plain.values.length).toBeGreaterThan(1_500);
+    // A daemon trimmed each value before it looked for it; the digests are of the trimmed one.
+    for (const { name, value } of plain.values) expect(matcher.find(value.trim())[0]).toEqual({ at: 0, length: value.trim().length, name });
+
+    // Someone else's personal value is not in theirs.
+    const bens = DigestMatcher.of((await (await post(t, "redaction-digests", BEN_TOKEN)).json()) as any);
+    expect(bens.find("invented-Pw-7731")).toHaveLength(1);
+    expect(bens.find("invented-personal-value")).toEqual([]);
+  });
+
+  test("closed, the plaintext feed refuses with a sentence and never a 404, and the digests go on", async () => {
+    const { t, as, ana, acme } = await seed();
+    await as(ana).action(api.secrets.create, { name: "k", kind: "key", payload: { value: "invented-value-1" }, team_id: acme });
+    process.env.VAULT_VALUES_FEED = "off";
+    try {
+      const res = await post(t, "redaction-values", ANA_TOKEN);
+      const text = await res.text();
+      expect(res.status).not.toBe(404);
+      expect(JSON.parse(text).error).toContain("cast update");
+      expect(text).not.toContain("invented");
+      expect(((await (await post(t, "redaction-digests", ANA_TOKEN)).json()) as any).digests).toHaveLength(1);
+    } finally { delete process.env.VAULT_VALUES_FEED; }
+  });
 });

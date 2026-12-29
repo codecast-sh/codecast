@@ -303,6 +303,7 @@
     "./contracts/deliveryHold": "./contracts/deliveryHold.ts",
     "./contracts/teamHosts": "./contracts/teamHosts.ts",
     "./contracts/secretRules": "./contracts/secretRules.ts",
+    "./contracts/valueDigest": "./contracts/valueDigest.ts",
     "./contracts/secretShapes": "./contracts/secretShapes.ts",
     "./contracts/textLinks": "./contracts/textLinks.ts",
     "./contracts/theme": "./contracts/theme.ts",

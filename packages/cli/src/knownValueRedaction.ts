@@ -9,6 +9,9 @@
 //
 // Rules:
 //  - Values live only in memory. Logs name sources and counts, never a value.
+//  - The Vault's arrive as digests (digestMatcher.ts): this process finds them
+//    in a text and cannot say what they are. Only a server too old to send
+//    digests sends the values themselves.
 //  - Only CREDENTIAL_FILES, codecast's config dir, and `.env` / `.env.*` in a
 //    tracked cwd (and its git root) are read.
 //  - Length floors keep words from being "secrets": 8 chars, 12 if all digits,
@@ -31,6 +34,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mapLimit } from "@codecast/shared/async";
 import { isCredentialName, parseDotenv } from "@codecast/shared/contracts/secretRules";
+import type { DigestMatcher } from "./digestMatcher.js";
 import { type KnownValue, type KnownValueMatcher, buildInPieces, buildMatcher, redactWithMatcher, scan } from "./knownValueMatcher.js";
 
 export { type KnownValue, type KnownValueMatcher, buildMatcher, qualifiesAsKnownValue, redactWithMatcher } from "./knownValueMatcher.js";
@@ -208,23 +212,25 @@ export const CREDENTIAL_FILES: Array<{ rel: string; collect: Collector }> = [
 let active: KnownValueMatcher | null = null;
 /** The values `active` does not hold yet, in force while a matcher that holds them is built. */
 let early: KnownValueMatcher | null = null;
+/** The Vault's values, as digests. */
+let digests: DigestMatcher | null = null;
 
 /** Replace exact occurrences of this machine's known secret values. A pass-through until the daemon starts the store. */
 export function redactKnownValues(text: string): string {
-  return active ? redactWithMatcher(text, active, early) : text;
+  return active ? redactWithMatcher(text, active, early, digests) : text;
 }
 
 /** The names of the known values in `text` ("" for an unnamed one), never the values. Empty until the daemon starts the store. */
 export function knownValueNames(text: string): string[] {
   const names = new Set<string>();
-  if (active) scan(text, active, early, (_, entry) => names.add(entry.name ?? ""));
+  if (active) scan(text, { matcher: active, also: early, digests }, (_at, _length, _marker, name) => names.add(name ?? ""));
   return [...names];
 }
 
 /** Test seam: install values directly (null clears). */
 export function setKnownValuesForTest(values: KnownValue[] | null): void {
   active = values ? buildMatcher(values) : null;
-  early = null;
+  early = digests = null;
 }
 
 export type KnownValueSources = {
@@ -238,6 +244,8 @@ export type KnownValueSources = {
   /** Named values held in memory and refreshed off the network: the Vault (secrets/redactionSource.ts). */
   vault?: {
     values: () => KnownValue[];
+    /** The same list as digests, from a server that sends them; `values` is empty then. */
+    digests?: () => DigestMatcher | null;
     refresh: () => Promise<boolean>;
     /** Whether a poll has said what the values are; absent counts as yes. */
     settled?: () => boolean;
@@ -496,6 +504,7 @@ export class KnownValueStore {
   rebuild(): KnownValueMatcher {
     try {
       const values = this.collect();
+      digests = this.src.vault?.digests?.() ?? null;
       if (!this.holds(values)) this.install(values, buildMatcher(values));
       // A build in pieces began with older values.
       this.era++;
@@ -527,6 +536,7 @@ export class KnownValueStore {
     }
     try {
       const values = this.collect();
+      digests = this.src.vault?.digests?.() ?? null;
       if (this.building ? this.wanted && sameValues(this.wanted, values) : this.holds(values)) {
         this.buildFailed = false;
         this.watchFiles();
@@ -629,7 +639,7 @@ export class KnownValueStore {
     this.era++;
     this.wanted = null;
     active = null;
-    early = null;
+    early = digests = null;
   }
 
   // fs.watchFile polls stat, so it works for files that do not exist yet and
