@@ -12,13 +12,17 @@
 //
 // With the landing gate on, landSplit.ts runs them on the holder's own tip before CI (red there is exit 7, the route of
 // a red CI verdict), and landBatch.ts stackMates runs them on the stack as each mate joins it, since two changes can
-// each pass alone and fail together. CI still judges whatever lands, so a test blames only when it is sure:
+// each pass alone and fail together. `cast ci judge` runs them on a change before it asks for a CI machine (quickCheck):
+// over half the changes that went red by their own fault on 2026-12-29 failed a test of this kind, and heard so only
+// after the pool's line. CI still judges whatever lands, so a test blames only when it is sure:
 //   - only a failed `expect` is a failure, read from the output by the reader CI's logs go through (ciFailures.ts). A
 //     timeout, a missing install, a file that does not load or a test that throws means the test could not run.
 //   - what fails on the default branch too is nobody's.
 //   - a test that could not run is logged and left out of the rest of the batch: with no verdict on the stack below, a
 //     failure further up could be anyone's.
-import { realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ChildProcess } from "../proc.js";
 import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
 import type { Exec } from "../lineMerge.js";
@@ -140,4 +144,23 @@ export function quickJudge(o: { exec: Exec; at: string; onto: string; tip: strin
       brief: (head) => redBrief({ runs: [{ kind: "runner", run_kind: "landing", conclusion: "failure", started_at: 0, jobs }] }, { tip: sha, onto: o.onto }, "quick tests", head, said),
     };
   };
+}
+
+/** The quick tests on `sha` alone, in a scratch checkout with nothing installed, so the caller's tree is never touched.
+ *  Null lets it go on to CI, also when no scratch checkout could be made. */
+export async function quickCheck(o: { exec: Exec; at: string; onto: string; sha: string; log: (line: string) => void }): Promise<QuickRed | null> {
+  const scratch = mkdtempSync(join(tmpdir(), "quick-tests-"));
+  const tree = join(scratch, "tree");
+  try {
+    const made = o.exec("git", ["worktree", "add", "--quiet", "--detach", tree, o.sha], o.at);
+    if (made.status !== 0) { o.log(`no quick test ran: ${lastLine(made.stderr)}`); return null; }
+    const step: QuickStep = async (_name, run) => {
+      const r = o.exec("bash", ["-c", run], tree);
+      return { code: r.status, output: `${r.stdout}\n${r.stderr}` };
+    };
+    return (await quickJudge({ exec: o.exec, at: tree, onto: o.onto, tip: o.sha, step, log: o.log })?.(o.sha)) ?? null;
+  } finally {
+    o.exec("git", ["worktree", "remove", "--force", tree], o.at);
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }

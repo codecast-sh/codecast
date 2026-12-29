@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Warns when a push updates main on codecast's GitHub remote: a change that goes
-# straight to main skips the change flow's CI and review. It never refuses a
-# push, and always exits 0. Installed by `bun install` (scripts/install-githooks.sh).
+# On a push to codecast's GitHub remote, runs the quick tests
+# (.codecast/quick-tests.toml, a few seconds): most changes that fail CI by
+# their own fault fail one of these, and hear it only after CI's line. A push
+# to main that fails one is refused, so main stays green; on a branch it is a
+# warning. It also warns that a push to main skips the change flow's CI and
+# review. Installed by `bun install` (scripts/install-githooks.sh).
 #
 # Silent for codecast's own landing machinery, which sets CODECAST_SHIP_PUSH=1
 # on the push it makes (cast ship checkout in direct mode, cast line merge's
@@ -10,17 +13,42 @@
 set -u
 
 url=$(printf '%s' "${2:-}" | tr '[:upper:]' '[:lower:]')
+head_sha=$(git rev-parse HEAD 2>/dev/null)
 to_main=""
-while read -r _local_ref _local_sha remote_ref _remote_sha; do
+pushes_head=""
+while read -r _local_ref local_sha remote_ref _remote_sha; do
   [ "$remote_ref" = "refs/heads/main" ] && to_main=1
+  [ "$local_sha" = "$head_sha" ] && pushes_head=1
 done
 
 case "$url" in
   *codecast-sh/codecast | *codecast-sh/codecast.git | *codecast-sh/codecast/) ;;
   *) exit 0 ;;
 esac
-[ -n "$to_main" ] || exit 0
 [ -n "${CODECAST_SHIP_PUSH:-}${CODECAST_ALLOW_MAIN_PUSH:-}${GITHUB_ACTIONS:-}" ] && exit 0
+
+# The tests read this checkout, so they speak for the push only when it pushes what is checked out here.
+red=""
+if [ -n "$pushes_head" ] && [ -f .codecast/quick-tests.toml ] && command -v bun >/dev/null && git diff --quiet HEAD 2>/dev/null; then
+  while IFS= read -r run; do
+    out=$(bash -c "$run" 2>&1 </dev/null) && continue
+    # No failed test named: it could not run here, which says nothing about the push.
+    failed=$(printf '%s\n' "$out" | grep '^(fail)') || continue
+    red="$red
+$run
+$failed
+"
+  done <<EOF
+$(sed -n 's/^run = "\(.*\)"$/\1/p' .codecast/quick-tests.toml)
+EOF
+fi
+[ -n "$red" ] && printf 'CI will fail on this push:\n%s\n' "$red" >&2
+
+[ -n "$to_main" ] || exit 0
+if [ -n "$red" ]; then
+  echo "Refused: main stays green. Fix it and push again, or set CODECAST_ALLOW_MAIN_PUSH=1 if main fails it too." >&2
+  exit 1
+fi
 
 cat >&2 <<'MSG'
 warning: this push goes straight to main, which skips the change flow's CI and

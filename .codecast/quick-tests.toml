@@ -1,5 +1,7 @@
 # .codecast/quick-tests.toml: tests Land runs itself on a change, and on each
 # batch as it stacks it, before it asks CI (packages/cli/src/workflow/quickTests.ts).
+# `cast ci judge` runs them on a change before it waits for a CI machine, and the
+# pre-push hook (.githooks/pre-push) on a push from a checkout.
 # A change that fails one goes back to its session at once, and one waiting
 # behind another stays out of the batch, so a change one over a fixed limit no
 # longer turns a whole batch red. Land reads this file from main.
@@ -17,3 +19,15 @@ run = "bun test ./packages/shared/ratchet/maxLines.ratchet.test.ts"
 [[test]]
 name = "convex entry closure"
 run = "bun test ./packages/convex/convex/entryClosure.test.ts"
+
+[[test]]
+name = "fast refresh boundaries"
+run = "bun test ./packages/web/lib/__tests__/fastRefreshBoundaries.guard.test.ts"
+
+[[test]]
+name = "record hold"
+run = "bun test ./packages/cli/src/workspace/recordHold.guard.test.ts"
+
+[[test]]
+name = "mobile guards"
+run = "bun test ./packages/mobile/lib/mobileCreateCallers.guard.test.ts ./packages/mobile/lib/tabNavigation.guard.test.ts"
