@@ -242,7 +242,7 @@ export function BlockedSessionsBanner({
   // Accounts belong to machines, so the banner answers per group of machines
   // that hold the same ones (lib/blockedLanes): a laptop can switch while the
   // line hosts wait for their own pool to reset.
-  const lanes = blockedLanes({ sessions: revivable, executorFor, loginMachineFor: loginMachine(devices, now), pool: accountPool, now });
+  const lanes = blockedLanes({ sessions: revivable, executorFor, loginMachineFor: loginMachine(devices, now), pool: accountPool, pickedOn: (id) => onAccount[id], now });
   const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
   // Where every session stopped on login, the sign-in is the remedy. In a mixed
   // fleet the banner leads with continue or switch, and a loud sign-in under

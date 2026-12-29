@@ -444,25 +444,52 @@ test("a lane shared by any two machines offers and does what each would alone", 
     device: { ...tried(id, 5, ["me", "one", "two"].map((name) => scoped(reading(name))), { launch_profile: "me" }), auto_switch_state: pick(undefined, { exhausted_at: NOW - 5 * 60_000 }) } as LaneDevice,
     kind: pick("limit", "limit", "connection", "auth"), model: pick("claude-fable-5-2", "claude-opus-5-6"),
   });
-  const kept: LanePoolRow = { mine: true, team_id: null, email: "kept@x.com", device_ids: [], usage: scoped(read("kept", 10, 1)).usage };
-  kept.usage!.scoped![0].percent = 100;
-  const shown = (machines: Array<ReturnType<typeof machine>>) => {
+  const kept = { mine: true, team_id: null, email: "kept@x.com", usage: scoped(read("kept", 10, 1)).usage };
+  kept.usage.scoped[0].percent = 100;
+  const shown = (machines: Array<ReturnType<typeof machine>>, device_ids: string[] | null) => {
     const on = machines.map((m) => m.device);
     const lanes = blockedLanes({
       sessions: machines.map((m) => ({ _id: m.device.device_id, owner_device_id: m.device.device_id, pending_api_error_kind: m.kind, model: m.model })),
-      executorFor: laneExecutor(on), loginMachineFor: loginMachine(on, NOW), pool: [kept], now: NOW,
+      executorFor: laneExecutor(on), loginMachineFor: loginMachine(on, NOW), pool: [{ ...kept, device_ids }], now: NOW,
     });
     return { lanes: lanes.length, by: Object.fromEntries(on.map((d) => {
       const lane = lanes.find((l) => l.sessionIds.includes(d.device_id))!;
-      return [d.device_id, { state: lane.state, cannotStay: lane.cannotStay, target: laneTarget(lane, undefined)?.email, offered: lane.accounts.map((a) => a.email).sort(), kept: lane.keptOff.map((a) => [a.email, a.measured]) }];
+      return [d.device_id, { state: lane.state, cannotStay: lane.cannotStay, target: laneTarget(lane, undefined)?.email, offered: lane.accounts.map((a) => a.email).sort(), kept: lane.keptOff.map((a) => [a.email, a.measured]), arriving: lane.arriving, signIn: lane.state === "wait" && lane.signIn?.email }];
     })) };
   };
   let shared = 0;
   for (let i = 0; i < 4000; i++) {
-    const [a, b] = [machine("a"), machine("b")];
-    const together = shown([a, b]);
+    const [a, other] = [machine("a"), machine("b")];
+    // Half the pairs hold the same readings, as machines sharing accounts mostly do.
+    const b = pick(true, false) ? other : { ...other, device: { ...other.device, profiles: a.device.profiles } };
+    const is_remote = pick(true, false);
+    for (const m of [a, b]) m.device.is_remote = is_remote;
+    const openTo = pick<string[] | null>(null, [], ["a"], ["b"]);
+    const together = shown([a, b], openTo);
     if (together.lanes === 1) shared++;
-    expect([i, a, b, together.by]).toEqual([i, a, b, { ...shown([a]).by, ...shown([b]).by }]);
+    expect([i, a, b, openTo, together.by]).toEqual([i, a, b, openTo, { ...shown([a], openTo).by, ...shown([b], openTo).by }]);
   }
   expect(shared).toBeGreaterThan(50);
+});
+
+test("a sign-in is offered only for a login with room for the model its sessions run", () => {
+  const scoped = (percent: number) => ({ ...read("spare", 30, 1), login_expired_at: NOW - H, usage: { ...read("spare", 30, 1).usage, scoped: [{ label: "Fable", percent, resets_at: NOW + 50 * H }] } });
+  const signIn = (percent: number, model: string) => {
+    const mac: LaneDevice = { ...rented, profiles: [{ ...rented.profiles[0], pool_share_id: "s1" }, scoped(percent)] };
+    const [lane] = blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", pending_api_error_kind: "limit", model }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac], NOW), pool: [], now: NOW });
+    return [lane.state, lane.signIn?.email];
+  };
+  expect(signIn(100, "claude-fable-5-2")).toEqual(["wait", undefined]);
+  expect(signIn(100, "claude-opus-5-6")).toEqual(["wait", "spare@x.com"]);
+  expect(signIn(10, "claude-fable-5-2")).toEqual(["wait", "spare@x.com"]);
+});
+
+test("machines given different accounts keep rows of their own once their readings agree", () => {
+  const machines = ["a", "b"].map((id) => ({ ...tried(id, 0, [read("current", 100, 1), read("two", 20, 1), read("three", 40, 1)]), auto_switch_state: undefined }));
+  const targets = (picks: Record<string, string>) => blockedLanes({
+    sessions: machines.map((d) => ({ _id: d.device_id, owner_device_id: d.device_id, pending_api_error_kind: "limit" })),
+    executorFor: laneExecutor(machines), pool: [], pickedOn: (id) => picks[id], now: NOW,
+  }).map((l) => [l.sessionIds, laneTarget(l, picks[l.devices[0].device_id])?.email]);
+  expect(targets({ a: "email:three@x.com", b: "email:two@x.com" })).toEqual([[["a"], "three@x.com"], [["b"], "two@x.com"]]);
+  expect(targets({ a: "email:three@x.com", b: "email:three@x.com" })).toEqual([[["a", "b"], "three@x.com"]]);
 });

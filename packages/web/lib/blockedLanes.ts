@@ -161,11 +161,14 @@ const fleetProfilesOf = (d: LaneDevice, now: number) => d.profiles.filter((p) =>
 /** Nothing can continue on a machine that runs on no account, or on one whose login is dead. */
 const signedOutOn = (d: LaneDevice, now: number) => claudeSignedOut(d, now) || fleetProfilesOf(d, now).some((p) => profileNeedsSignIn(p, now));
 
-/** The saved login to bring a signed-out machine back on, the one it names first. */
+/** The saved login to bring a signed-out machine back on, the one it names
+ *  first. It has room for the models the machine's sessions run, which
+ *  deadLoginWithRoom leaves to the caller. */
 function loginToRevive(d: LaneDevice, now: number, models?: readonly string[]): LaneProfile | undefined {
   if (!signedOutOn(d, now)) return undefined;
-  const refused = refusedAccounts(d, now, models);
-  return deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles].filter((p) => !refused.has(emailKey(p.email) || p.name)), now);
+  const spent = d.profiles.filter((p) => isUsageExhausted(p.usage, now, models)).map((p) => emailKey(p.email) || p.name);
+  const closed = new Set([...refusedAccounts(d, now, models), ...spent]);
+  return deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles].filter((p) => !closed.has(emailKey(p.email) || p.name)), now);
 }
 
 /** A machine as a switch on it is ranked: its profiles that can take its
@@ -179,12 +182,33 @@ export function switchView<D extends LaneDevice>(d: D, now: number, models?: rea
   };
 }
 
+/** Your own accounts with room that these machines lack: kept off them by the
+ *  pool, or opened to them with a copy still on its way. */
+function poolOffer(devices: readonly LaneDevice[], pool: readonly LanePoolRow[], now: number, models: readonly string[]): Pick<BlockedLane, "keptOff" | "arriving"> {
+  const keptOff: KeptOffAccount[] = [];
+  const arriving: string[] = [];
+  if (devices.some((d) => d.codex)) return { keptOff, arriving };
+  for (const r of pool) {
+    if (!r.mine || r.team_id) continue;
+    const email = emailKey(r.email);
+    const usage = r.usage ?? undefined;
+    if (isUsageExhausted(usage, now, models)) continue;
+    if (devices.some((d) => d.line_host) && r.line_refused) continue;
+    const missing = devices.filter((d) => !d.profiles.some((p) => emailKey(p.email) === email));
+    if (missing.length === 0) continue;
+    const list = r.device_ids ?? null;
+    if (list && missing.some((d) => !list.includes(d.device_id))) keptOff.push({ email, usage, deviceIds: list, measured: showsRoom(usage, now, models) });
+    else arriving.push(email);
+  }
+  return { keptOff, arriving };
+}
+
 /** Everything a lane would show and do for a machine by itself: stay or leave
  *  its account, which accounts it is offered and which first, and, when it
  *  waits, what would end that. Machines share a lane only when all of it
  *  agrees: merged, one would be continued on an account that stopped the
  *  other's sessions. */
-function decisionKey(d: LaneDevice, now: number, { models, limitOnly }: MachineLoad): string {
+function decisionKey(d: LaneDevice, now: number, { models, limitOnly }: MachineLoad, pool: readonly LanePoolRow[]): string {
   const list = (names: Iterable<string>) => [...new Set(names)].sort().join(",");
   const usage = fleetUsageOf(d, now);
   const refused = foundSpent(d, usage, now, models);
@@ -197,7 +221,8 @@ function decisionKey(d: LaneDevice, now: number, { models, limitOnly }: MachineL
   if (stays) return parts.join("|");
   if (open.length > 0) return [...parts, open[0]].join("|");
   const usable = d.profiles.some((p) => !!p.email && usableOn(d, p, now));
-  return [...parts, usable ? "spent" : "dead", list(refusedAccounts(d, now, models)), loginToRevive(d, now, models)?.email, list(models)].join("|");
+  const { keptOff, arriving } = poolOffer([d], pool, now, models);
+  return [...parts, list(keptOff.map((a) => a.email)), list(arriving), usable ? "spent" : "dead", list(refusedAccounts(d, now, models)), loginToRevive(d, now, models)?.email, list(models)].join("|");
 }
 
 /** The machine to sign in on for a session, and whether that sign-in restarts
@@ -225,6 +250,9 @@ export function blockedLanes<S extends LaneSession>(input: {
   /** Given, the lanes say where a sign-in helps (loginMachine). */
   loginMachineFor?: (session: S) => SignInMachine | undefined;
   pool: readonly LanePoolRow[];
+  /** The account the person picked for a machine ("" to stay). Machines with
+   *  different picks keep lanes of their own, or one pick would undo another. */
+  pickedOn?: (deviceId: string) => string | undefined;
   now: number;
 }): BlockedLane[] {
   const { now } = input;
@@ -245,7 +273,7 @@ export function blockedLanes<S extends LaneSession>(input: {
   });
   const modelsOn = new Map<LaneDevice, string[]>();
   for (const { sess, d, inventory, load } of placed) {
-    const key = d ? `${inventory}|${decisionKey(d, now, load)}` : inventory;
+    const key = d ? [inventory, decisionKey(d, now, load, input.pool), input.pickedOn?.(d.device_id) ?? "unpicked"].join("|") : inventory;
     if (d) modelsOn.set(d, load.models);
     const g: Group = groups.get(key) ?? { inventory, devices: new Map(), sessions: [] };
     if (d) g.devices.set(d.device_id, d);
@@ -341,24 +369,8 @@ export function blockedLanes<S extends LaneSession>(input: {
       }
     }
 
-    // Your own accounts the pool narrowed off these machines. Only a wait asks
-    // for them: anywhere else a saved account already has room.
-    const held = (d: LaneDevice, email: string) => d.profiles.some((p) => emailKey(p.email) === email);
-    const personal = input.pool.filter((r) => r.mine && !r.team_id);
-    const keptOff: KeptOffAccount[] = [];
-    const arriving: string[] = [];
-    if (state === "wait" && !devices.some((d) => d.codex)) {
-      for (const r of personal) {
-        const email = emailKey(r.email);
-        if (isUsageExhausted(r.usage ?? undefined, now, models)) continue;
-        if (devices.some((d) => d.line_host) && r.line_refused) continue;
-        const missing = devices.filter((d) => !held(d, email));
-        if (missing.length === 0) continue;
-        const list = r.device_ids ?? null;
-        if (list && missing.some((d) => !list.includes(d.device_id))) keptOff.push({ email, usage: r.usage ?? undefined, deviceIds: list, measured: showsRoom(r.usage ?? undefined, now, models) });
-        else arriving.push(email);
-      }
-    }
+    // Only a wait asks for these: anywhere else a saved account already has room.
+    const { keptOff, arriving } = state === "wait" ? poolOffer(devices, input.pool, now, models) : { keptOff: [], arriving: [] };
 
     const heldAccounts = [...new Set(devices.flatMap((d) => d.profiles.filter((p) => usableOn(d, p, now)).map((p) => emailKey(p.email) || p.name)))];
     lanes.push({
