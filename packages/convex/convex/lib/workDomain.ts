@@ -12,8 +12,9 @@ const FREE_MAIL = new Set([
   "naver.com", "hanmail.net", "privaterelay.appleid.com", "fastmail.com", "hey.com",
   "outlook.in", "rediffmail.com", "tutanota.com", "duck.com",
 ]);
-// Providers that only hand us an email they have verified.
-const VERIFYING_PROVIDERS = new Set(["github", "google", "apple", "apple-native"]);
+// Providers that only hand us an email they have verified. Google is not one: it says which kind it is, and a verified
+// one is stamped on the account row at sign-in.
+const VERIFYING_PROVIDERS = new Set(["github", "apple", "apple-native"]);
 /** The company domain of an address, or null for free mail and malformed input. */
 export function workDomain(email: string | undefined | null): string | null {
   const m = String(email ?? "").trim().toLowerCase().match(/^[^\s@]+@([a-z0-9.-]+\.[a-z]{2,})$/);
@@ -28,5 +29,6 @@ export async function emailProven(ctx: any, user: Doc<"users">): Promise<boolean
     .query("authAccounts")
     .withIndex("userIdAndProvider", (q: any) => q.eq("userId", user._id))
     .collect();
-  return accounts.some((a: any) => VERIFYING_PROVIDERS.has(a.provider));
+  const email = user.email?.trim().toLowerCase();
+  return accounts.some((a: any) => VERIFYING_PROVIDERS.has(a.provider) || (!!email && a.emailVerified?.trim().toLowerCase() === email));
 }
