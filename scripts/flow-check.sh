@@ -197,15 +197,19 @@ say_waiting() {
 }
 
 # While an ask runs: that it stands first in line, where it can wait minutes with nothing else to show, and where it went
-# from there: a pass here, or another machine once the wait here is over. It reads what cast check last said of it
+# from there: a pass here (its own, or one another ask started), or another machine once the wait here is over. It reads what cast check last said of it
 # (checkCapacity.ts, checkBun.ts, checkCommand.ts, checkElsewhere.ts). The trap gives a post
 # 5 s to finish when the ask ends meanwhile, and then stops it, so none lands after the station has ended.
 say_first() {
   [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
   local now line=""
-  now="$(grep -oE 'queued: (waiting for [0-9]+ (cold build|bun check run)|[0-9]+ asks? ahead)|starting the [A-Za-z0-9_-]+ typecheck watcher|running bun check for [A-Za-z0-9_-]+|[A-Za-z0-9_-]+ got no answer here|checking .+ on .+, since this machine gave it no verdict' "$err" | tail -1)"
+  now="$(grep -oE 'queued: (waiting for [0-9]+ (cold build|bun check run)|[0-9]+ asks? ahead|the machine has less memory)|queued for (memory|the [0-9]+ typecheck slot|typecheck memory)|(sharing|waiting for) the [A-Za-z0-9_-]+ (bun check|typecheck pass)( already running on an earlier tree)?|starting the [A-Za-z0-9_-]+ typecheck watcher|running bun check for [A-Za-z0-9_-]+|[A-Za-z0-9_-]+ got no answer here|checking .+ on .+, since this machine gave it no verdict' "$err" | tail -1)"
   case "$now" in
     "queued: waiting"*) now=first; line="First in line, waiting for the running check to finish" ;;
+    "queued for "*|"queued: the machine "*) now=first-room; line="First in line, waiting for room on this machine" ;;
+    *" already running on an earlier tree") now=earlier; line="Waiting for a check of an earlier version to finish" ;;
+    # A pass another ask started, which this one joined.
+    "sharing the "*|"waiting for the "*) now="${now#* the }"; now="${now%% *}"; line="Checking $now" ;;
     "starting the "*) now="${now#starting the }"; now="${now%% *}"; line="Checking $now" ;;
     "running bun check for "*) now="${now#running bun check for }"; line="Checking $now" ;;
     "checking "*) now="${now#checking }"; now="${now% (*}"; line="Checking $now" ;;
@@ -215,7 +219,7 @@ say_first() {
   esac
   [ "$now" = "$on_page" ] && return 0
   # Only what stood first has something to take back.
-  if [ "$now" = first ] || [ -n "$on_page" ]; then
+  if [[ "$now" == first* ]] || [ -n "$on_page" ]; then
     local post="" waits
     trap 'for waits in 1 2 3 4 5; do kill -0 "$post" 2>/dev/null || exit 0; sleep 1; done; kill "$post" 2>/dev/null; exit 0' TERM
     # shellcheck disable=SC2086
