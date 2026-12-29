@@ -5,7 +5,10 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
-import { sendersOf } from "./deploySenders";
+import { mutation } from "./functions";
+import { v } from "convex/values";
+import { requireUserOrToken } from "./lib/auth";
+import { expireFinalize, reportingDevice, sendersOf } from "./deploySenders";
 import { ownDevice } from "./lib/ownDevice";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
@@ -60,7 +63,13 @@ export async function requestTargetDeployCore(
   const notYours = (why: string) => new Error(`${name} runs on the machine that published it, ${NOT_YOUR_MACHINE}: ask its owner, or run \`cast line deploy --target ${name} --go\` there (${why})`);
   if (!args.here && !viaGithub && !(await ownDevice(ctx, sender, t.device_id!))) throw notYours("That machine is not yours: only its owner can send it commands");
   const deploys = await targetDeploys(ctx, workspace, name);
-  const open = deploys.find((d) => (d.status === "requested" || d.status === "running") && (!d.repository || d.repository === t.repository));
+  let open: Doc<"deploys"> | undefined;
+  for (const d of deploys) {
+    if ((d.status !== "requested" && d.status !== "running") || (d.repository && d.repository !== t.repository)) continue;
+    if (args.finalize && await expireFinalize(ctx, d, t)) continue;
+    open = d;
+    break;
+  }
   // A rollback queues behind what is going out instead of being refused: on GitHub's queue, or, for codecast's own
   // rollback (paused first), on the machine: the row names the open deploy (waits_for) and its Send waits until that one
   // ends, while the pause cancels it if it has not begun sending (cancelForPause).
@@ -160,3 +169,35 @@ export async function requestTargetDeployCore(
   }
   return { _id: String(id), short_id: shortId, target: name, action, sha: sha ?? null, commits: commits.length };
 }
+
+/** The signing machine hands the cut to a normal, movable Linux target. Keep the handoff and
+ * command in one transaction, so even a lost reply cannot enqueue a second finalize. */
+export const queueFinalize = mutation({
+  args: {
+    api_token: v.string(), device_id: v.string(), deploy: v.string(),
+    inputs: v.object({
+      version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
+      uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),
+    }),
+  },
+  handler: async (ctx, args) => {
+    const user = await requireUserOrToken(ctx, args.api_token);
+    const cut = await ctx.db.query("deploys").withIndex("by_short_id", q => q.eq("short_id", args.deploy)).first();
+    if (!cut?.team_id || !await workspaceGrantsAccess(ctx, user, cut.workspace) ||
+        cut.repository !== "codecast-sh/codecast" || cut.target !== "cli" || cut.status !== "running" ||
+        cut.entered !== "send" || cut.dispatch || !cut.device_id || cut.device_id !== reportingDevice(args) ||
+        cut.started_by?.user_id !== user || cut.sha !== args.inputs.source_commit) {
+      throw new Error("Only the machine sending this CLI cut can queue its finalize");
+    }
+    if (cut.finalize_deploy) return cut.finalize_deploy;
+    const inputs = args.inputs;
+    if (JSON.stringify(inputs).length > 64_000) throw new Error("Release inputs are too large");
+    const manifest = JSON.parse(inputs.artifact_manifest);
+    if (manifest.source_commit !== cut.sha || manifest.version !== inputs.version) throw new Error("Manifest does not match the cut");
+    const job = await requestTargetDeployCore(ctx, user, {
+      team_id: cut.team_id, repository: cut.repository, target: "cli-finalize", sha: cut.sha, auto: true, finalize: inputs,
+    });
+    await ctx.db.patch(cut._id, { finalize_deploy: job.short_id });
+    return job.short_id;
+  },
+});

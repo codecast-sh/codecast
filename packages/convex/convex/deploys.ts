@@ -42,7 +42,7 @@ import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver, targetBehind } from "./deployTargetsState";
 import { pauseOfMachineTarget } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { exitFromMachineLeft, reportingDevice, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
+import { exitFromMachineLeft, reportSendPhase, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -641,17 +641,8 @@ export const report = mutation({
       if (await exitFromMachineLeft(ctx, d, args)) return { short_id: d.short_id, status: d.status };
       return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
     }
-    const device = reportingDevice(args);
-    if (d.moves?.length && device && device !== d.device_id) throw new Error(`${d.short_id} moved to another machine`);
-    if (args.send_phase) {
-      // The sweep and this write serialize. Once publishing wins, no standby can take it.
-      if (d.status !== "running" || d.entered !== "send" || d.sent_at || args.status !== "running" ||
-          (d.device_id && device !== d.device_id) || d.send_phase !== (args.send_phase === "publishing" ? "preparing" : undefined)) {
-        throw new Error(`${d.short_id} cannot enter ${args.send_phase} on this machine`);
-      }
-      await ctx.db.patch(d._id, { send_phase: args.send_phase, updated_at: Date.now() });
-      return { short_id: d.short_id, status: d.status, ...(args.send_phase === "preparing" && d.finalize_inputs ? { inputs: d.finalize_inputs } : {}) };
-    }
+    const phase = await reportSendPhase(ctx, d, args);
+    if (phase) return phase;
     // A Send its machine stopped before the command ran goes to the target's next machine, or GitHub, instead of failing.
     const stopped = args.status === "failed" && OPEN.has(d.status) ? machineStoppedSend(args.note) : null;
     const movedTo = stopped ? await moveStoppedSend(ctx, d, stopped) : null;
