@@ -111,6 +111,12 @@ export function heldReason(target: string, ownFiles = false): string | null {
   return hit ? `on this host's never-touch list${hit.reason ? `: ${hit.reason}` : ""}` : null;
 }
 
+/** Is the whole host held, or its list unreadable? A held path alone does not count. */
+export function wholeHostHeld(): boolean {
+  const policy = readTreePolicy();
+  return "unreadable" in policy || !!policy.hold.host;
+}
+
 /** Throw when `target` is held, before anything of it changes. */
 export function refuseHeld(target: string): void {
   const held = heldReason(target);
