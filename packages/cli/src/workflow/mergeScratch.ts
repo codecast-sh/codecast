@@ -9,8 +9,7 @@
 // own deploy lock, under the repository's common git dir, so every worktree
 // of the checkout shares it.
 
-import type { ChildProcess } from "../proc.js";
-import { watchSteps } from "../land/stepProgress.js";
+import { stepGroups, STOP_GRACE_MS, alive } from "../land/stepGroups.js";
 export type { StepTiming } from "../land/stepProgress.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -29,14 +28,9 @@ const SCRATCH_PREFIX = "merge-scratch-";
 /** Older than any Merge station may run (change.cast gives it 3600s, and a deploy it started may outlive it): a
  *  scratch tree this old has no step running in it, so the sweep may remove it. */
 export const SCRATCH_STALE_MS = 3 * 3_600_000;
-/** How long a step gets to stop after SIGTERM before its tree is left for the sweep instead. */
-const STOP_GRACE_MS = 60_000;
 /** How many times a tree is asked for, and the pause between tries. */
 const TREE_ATTEMPTS = 3;
 const TREE_RETRY_MS = 10_000;
-
-// EPERM: the process lives but belongs to someone else; only "no such process" is dead.
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err: any) { return err?.code === "EPERM"; } };
 
 const commonDir = (cwd: string) => defaultExec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd).stdout.trim() || path.join(cwd, ".git");
 
@@ -126,39 +120,8 @@ export async function sweepScratchTrees(repo: string, now = Date.now()): Promise
   }
 }
 
-/** The steps running now, each in a process group of its own (runShell's onChild). */
-const running = new Set<ChildProcess>();
-
-export function trackStep(child: ChildProcess): void {
-  running.add(child);
-  child.once("close", () => running.delete(child));
-}
-
-/** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it), or
- *  `signal`, and wait until each group is gone. False when one is still running after the grace: its tree must stay. */
-/** A station's watch over its steps under the lease: a step's progress rides the lease's renewals, and one stalled past
- *  the bound is stopped (killed if it ignores SIGTERM) before the lease goes to the line (a deploy.sh sat 48 minutes
- *  idle on 2026-12-14); a lease lost any other way stops the running step too. */
-export const watchStationSteps = (dir: string) => watchSteps(dir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
-
-export async function stopSteps(graceMs = STOP_GRACE_MS, signal: NodeJS.Signals = "SIGTERM"): Promise<boolean> {
-  const live = [...running].filter((c) => c.exitCode === null && c.signalCode === null && c.pid);
-  for (const c of live) { try { process.kill(-c.pid!, signal); } catch {} }
-  const until = Date.now() + graceMs;
-  const ended = await Promise.all(live.map((c) => new Promise<boolean>((resolve) => {
-    if (c.exitCode !== null || c.signalCode !== null) return resolve(true);
-    const timer = setTimeout(() => resolve(false), graceMs);
-    c.once("close", () => { clearTimeout(timer); resolve(true); });
-  })));
-  if (!ended.every(Boolean)) return false;
-  // `close` says only that nothing writes to the step's output any more: a member writing elsewhere may still run,
-  // and one that has exited stays in the group until whatever adopted it reaps it.
-  while (live.some((c) => alive(-c.pid!))) {
-    if (Date.now() >= until) return false;
-    await new Promise((res) => setTimeout(res, 20));
-  }
-  return true;
-}
+// A station's signal handlers and its lease watcher stop the same steps.
+export const { trackStep, stopSteps, watch: watchStationSteps } = stepGroups();
 
 /** The sha the merge landed as, once it has (merge.json is written first): a station stopped after that point still
  *  merged, and says so with exit 0, so the graph does not call a merged change "not merged". */

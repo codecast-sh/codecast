@@ -33,6 +33,7 @@ import { buildCommits, freezeWorktree, frozenChanges, type Frozen } from "./comm
 import { levelCheckout, treeDiff, type LevelResult } from "./level.js";
 import { isAncestor, linearCommits, replayOnto } from "./replay.js";
 import { readBlobs, type RosterRow } from "./scan.js";
+import { stepGroups } from "./stepGroups.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { findStaleCopies, type StaleFile } from "./staleCopy.js";
 
@@ -360,10 +361,10 @@ export interface RunOptions {
   noDeploy?: boolean;
   log?: Log;
   /** Overridable for tests. */
-  exec?: (command: string, cwd: string, log: Log, env?: Record<string, string>) => Promise<{ code: number; output: string }>;
+  exec?: typeof runShell;
   /** The repository's lease (land/repoLease.ts), held from the first before-push deploy through the push, so a Merge
    *  station's deploy and merge, on any machine, never land between them; returns its release. */
-  lease?: (log: Log) => Promise<() => Promise<void>>;
+  lease?: (log: Log, onLost: (why: string) => void) => Promise<() => Promise<void>>;
   /** The CLI's authenticated call: with it, the roles [[ship.notify]] names hear about each landed commit on their paths. */
   post?: (route: string, body: Record<string, unknown>) => Promise<any>;
 }
@@ -670,14 +671,34 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
 
     // 6. Deploys that must precede the push (a backend the pushed client calls).
     const steps = opts.noDeploy ? [] : deploysFor(spec.deploy, shippedPaths);
-    if (opts.lease && steps.some((s) => s.stage === "before_push")) leased = await opts.lease(log);
-    for (const step of steps.filter((s) => s.stage === "before_push")) {
+    const beforePush = steps.filter((s) => s.stage === "before_push");
+    const watch = opts.lease && beforePush.length ? stepGroups().watch(gitDir) : null;
+    let lost = "";
+    if (watch && opts.lease) {
+      leased = await opts.lease(log, (why) => {
+        lost = `The repository lease was lost (${why}).`;
+        watch.onLost(why);
+      });
+    }
+    for (const step of beforePush) {
       out.stage = "deploy";
       log(`deploying ${step.name}: ${step.run}`);
       const dirty = step.target ? await dirtyUnder(root, step.when) : 0;
-      const r = await runDeployStep((env) => exec(step.run, root, log, { ...shipEnv, CAST_SHIP_TIP: tip, ...env }));
-      out.deploys.push({ name: step.name, stage: step.stage, ok: r.code === 0, ...(step.target ? { target: step.target } : {}), ...(dirty ? { dirty } : {}), ...(r.code === 0 ? r.changes : {}), ...(r.code ? { output: r.output.slice(-6000) } : {}) });
-      if (r.code !== 0) return fail("deploy", `${step.name} failed before the push; nothing was pushed`);
+      if (lost) return fail("deploy", lost);
+      const r = await runDeployStep((env) => {
+        const run = (progress: Record<string, string>, onChild?: (child: ChildProcess) => void) =>
+          exec(step.run, root, log, { ...shipEnv, ...env, ...progress }, onChild);
+        return watch ? watch.run(step.name, run) : run({});
+      });
+      // A shell can trap TERM and exit successfully even when its deploy was stopped.
+      const failure = lost || (r.code !== 0 ? `${step.name} failed before the push; nothing was pushed` : "");
+      out.deploys.push({
+        name: step.name, stage: step.stage, ok: !failure,
+        ...(step.target ? { target: step.target } : {}),
+        ...(dirty ? { dirty } : {}),
+        ...(failure ? { output: (lost || r.output).slice(-6000) } : r.changes),
+      });
+      if (failure) return fail("deploy", failure);
     }
 
     // 7. Push; when upstream moved, replay onto it and level again.
@@ -685,6 +706,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     const [remote, branch] = [upstream.split("/")[0], upstream.split("/").slice(1).join("/")];
     let landedFrom = upstreamSha;  // what this push lands is landedFrom..tip; a push moves the tracking ref, so not read after
     for (let attempt = 0; ; attempt++) {
+      if (lost) return fail("push", lost);
       const pushed = await gitPush(root, remote, `${tip}:refs/heads/${branch}`);
       if (pushed.ok) break;
       if (attempt >= 4) return fail("push", `push to ${upstream} kept failing (${pushed.error}); the commits are on the local branch and ship next time`);

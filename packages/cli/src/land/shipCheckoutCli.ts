@@ -14,12 +14,12 @@ import { holdRepoLease, leaseHolder, leaseRouteMissing, type LeasePost } from ".
 /** The repository's lease for the ship's before-push deploys and push. A server that cannot be asked about it (one older
  *  than the lease, with no route for it) does not stop a person's ship: it says so and goes on, as the ship did before
  *  there was a lease. Any other failure stops the ship rather than deploy beside another holder. */
-async function checkoutLease(root: string, post: LeasePost, log: Log): Promise<() => Promise<void>> {
+async function checkoutLease(root: string, post: LeasePost, log: Log, onLost: (why: string) => void): Promise<() => Promise<void>> {
   const { readLocalGitContext } = await import("../prCommand.js");
   const repository = readLocalGitContext(root).repository;
   if (!repository) return async () => {};
   try {
-    return (await holdRepoLease(post, { repository, holder: leaseHolder("cast ship checkout"), log })).release;
+    return (await holdRepoLease(post, { repository, holder: leaseHolder("cast ship checkout"), log, onLost })).release;
   } catch (err) {
     if (!leaseRouteMissing(err)) throw err;
     log(`warning: this server has no lease on ${repository}'s deploys (it needs a newer deployment); a Merge station elsewhere may deploy between this deploy and its push`);
@@ -229,7 +229,7 @@ export async function runCheckoutCommand(opts: CheckoutOptions, record?: (body: 
     return;
   }
 
-  const result = await runPlan(plan, { noCheck: opts.check === false, noPush: opts.push === false, noDeploy: opts.deploy === false, log, ...(post ? { lease: (l: Log) => checkoutLease(root, post, l), post } : {}) });
+  const result = await runPlan(plan, { noCheck: opts.check === false, noPush: opts.push === false, noDeploy: opts.deploy === false, log, ...(post ? { lease: (l, onLost) => checkoutLease(root, post, l, onLost), post } : {}) });
   // Recorded whatever the outcome, so a stopped ship is as visible as a shipped one; a record that fails warns and never fails the ship.
   if (record && (result.commits.length || result.deploys.length || !result.ok)) {
     try {
