@@ -120,9 +120,9 @@ test("a push whose head came with a later delivery is still told, and leaves the
 });
 
 /** CI's own way in: a check run on `n`, folded by the drain. */
-const ci = async (w: World, n: number, id: number, conclusion = "success", name = `job ${id}`) => {
+const ci = async (w: World, n: number, id: number, conclusion = "success", name = `job ${id}`, pull_requests: { number: number }[] = [{ number: 12 }]) => {
   await w.deliver("check_run", "completed", { check_run: {
-    id, name, status: "completed", conclusion, head_sha: sha(n), html_url: `https://ci/${id}`, pull_requests: [{ number: 12 }], app: { slug: "other-ci" }, check_suite: { id: 900 + n },
+    id, name, status: "completed", conclusion, head_sha: sha(n), html_url: `https://ci/${id}`, pull_requests, app: { slug: "other-ci" }, check_suite: { id: 900 + n },
   } });
   // The drain leaves a delivery to settle for a second.
   setSystemTime(new Date(Date.now() + 2_000));
@@ -229,6 +229,37 @@ test("a failure on a commit pushed over is not told, and one on a commit whose p
   await ci(e, 2, 20, "failure", "test");
   await e.sweep();
   expect([await told(e), await said(e)]).toEqual([["pr_check_failed"], [["CI failed: test", sha(2)]]]);
+});
+
+test("a check that names no pull request, heard before the push of its commit, is there and told once that is worked off", async () => {
+  const w = await world();
+  await watch(w, "pr_check_failed", "pr_checks_green");
+  await w.pull("synchronize", 1, head(2), { before: sha(1) });
+  await ci(w, 2, 20, "failure", "test", []);
+  await w.deliver("check_suite", "completed", { check_suite: { id: 77, status: "completed", conclusion: "failure", head_sha: sha(3), pull_requests: [], app: { name: "Scan" } } });
+  await ci(w, 2, 21, "success", "build");
+  await w.sweep();
+  const row = await w.row();
+  expect([row.head_sha, names(row).sort(), row.checks_state, await said(w)]).toEqual([sha(2), ["build", "test"], "failure", [["CI failed: test", sha(2)]]]);
+  // The suite of the next commit too.
+  await w.job(await w.pull("synchronize", 300, head(3), { before: sha(2) }));
+  expect([names(await w.row()), (await said(w)).at(-1)]).toEqual([["Scan checks"], ["CI failed: Scan checks", sha(3)]]);
+});
+
+test("a commit made the head again has all its checks, those heard while another was the head included", async () => {
+  const w = await world();
+  await watch(w, "pr_check_failed", "pr_checks_green");
+  await ci(w, 1, 9, "failure", "lint");
+  await w.job(await w.pull("synchronize", 1, head(2), { before: sha(1) }));
+  await w.pull("synchronize", 2, head(1), { before: sha(2) });
+  await ci(w, 1, 10, "failure", "test");
+  await ci(w, 1, 11, "success", "build");
+  expect(await w.row()).toMatchObject({ head_sha: sha(2), checks: [] });
+  await w.sweep();
+  const row = await w.row();
+  expect([row.head_sha, names(row).sort(), row.checks_state]).toEqual([sha(1), ["build", "lint", "test"], "failure"]);
+  // What was told of it before is not told again.
+  expect(await said(w)).toEqual([["CI failed: lint", sha(1)], ["CI failed: test", sha(1)]]);
 });
 
 test("a read that finds the head as it is keeps an older push or edit left over from taking the head or the base back", async () => {
@@ -500,6 +531,18 @@ test("news is forgotten a week after the last of it", async () => {
   expect(await w.all("github_news")).toHaveLength(1);
   at(8 * 24 * 60);
   await w.t.mutation(internal.githubWebhooks.pruneWebhookEvents, {});
+  expect(await w.all("github_news")).toHaveLength(0);
+});
+
+test("more news than one page holds is forgotten in one chain, without a delivery left to forget", async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => { for (let i = 0; i < 250; i++) await ctx.db.insert("github_news", { about: `check:x:${i}`, said_at: 1, arrived: 0, heard_at: T0 + i }); });
+  at(8 * 24 * 60);
+  await w.t.mutation(internal.githubWebhooks.pruneWebhookEvents, {});
+  expect(await w.all("github_news")).toHaveLength(50);
+  const next = ((await w.t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect())) as any[]).filter((j) => j.name.endsWith(":pruneWebhookEvents"));
+  expect(next).toHaveLength(1);
+  await w.t.mutation(internal.githubWebhooks.pruneWebhookEvents, next[0].args[0]);
   expect(await w.all("github_news")).toHaveLength(0);
 });
 
