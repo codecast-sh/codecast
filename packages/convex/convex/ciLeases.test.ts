@@ -527,6 +527,7 @@ describe("a host of a pool that holds its hosts to their runs", () => {
       claim: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.claim, lease(repository, sha, host)),
       beat: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.heartbeat, lease(repository, sha, host)),
       show: (sha: string, host: string) => me.mutation(api.ciVerdicts.record, { repository: OURS, sha, name: "ci", run_kind: "landing", host, run_id: `castci-${sha.slice(0, 12)}-${host}`, started_at: Date.now(), status: "in_progress", jobs: [] }),
+      release: (sha: string, host: string, unstarted: boolean) => me.mutation(api.ciLeases.release, { ...lease(OURS, sha, host), unstarted }),
       finish: (sha: string, host: string) => me.mutation(api.ciLeases.finish, { ...lease(OURS, sha, host), conclusion: "success" }),
       age: (sha: string, ms: number, beat = false) => w.t.run(async (ctx) => { const r = (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!; await ctx.db.patch(r._id, { claimed_at: Date.now() - ms, ...(beat ? { heartbeat_at: Date.now() - ms } : {}) }); }),
       row: (sha: string) => w.t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!),
@@ -587,6 +588,39 @@ describe("a host of a pool that holds its hosts to their runs", () => {
     await w.age(SHA, LEASE_TTL_MS + 20_000, true);
     expect(await w.benched()).toEqual([]);
     expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: true });
+  });
+
+  test("its last allowed attempt ends the job, and the run it had speaks for it no more", async () => {
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    for (const h of ["h1", "h2", "h3"]) {
+      expect(await w.claim(SHA, h)).toMatchObject({ claimed: true });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect(await w.beat(SHA, h)).toMatchObject({ held: false });
+    }
+    expect(await w.row(SHA)).toMatchObject({ status: "done", conclusion: "infra", taken_from: { host: "h3" } });
+    expect(await w.show(SHA, "h3")).toMatchObject({ written: false });
+    expect(await w.finish(SHA, "h3")).toMatchObject({ finished: false });
+    expect(await w.row(SHA)).toMatchObject({ conclusion: "infra" });
+    expect(await w.claim(SHA2, "h3")).toMatchObject({ claimed: false, reason: "host_benched" });
+  });
+
+  test("stays benched when the pool stops it, or when it says that it could not start the run; not when it hands a job on", async () => {
+    const stopped = await world();
+    await stopped.ask(OURS, SHA);
+    await stopped.claim(SHA, "h1");
+    await stopped.age(SHA, LEASE_TTL_MS + 20_000, true);
+    await stopped.t.mutation(internal.ciLeases.requeueHostLeases, { repository: OURS, hosts: ["h1"] });
+    expect(await stopped.row(SHA)).toMatchObject({ status: "queued" });
+    expect(await stopped.claim(SHA, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+    for (const unstarted of [true, false]) {
+      const w = await world();
+      for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+      await w.claim(SHA, "h1");
+      expect(await w.release(SHA, "h1", unstarted)).toEqual({ released: true });
+      expect(await w.row(SHA)).toMatchObject({ status: "queued" });
+      expect((await w.claim(SHA2, "h1")).claimed).toBe(!unstarted);
+    }
   });
 
   test("two jobs from before the limit: the one whose run starts lifts the bench the other brought", async () => {
