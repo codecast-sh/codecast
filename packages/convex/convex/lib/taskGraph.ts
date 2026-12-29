@@ -17,6 +17,7 @@ import {
   parseBlockerRef,
   readinessOf,
   statusLookup,
+  topologicalOrder,
   type DepNode,
   type GraphRefStatus,
   type NotReadyReason,
@@ -382,4 +383,55 @@ export async function assertDependencyEdges(
     const err = loopError(dependent, task.short_id);
     if (err) throw new Error(err);
   }
+}
+
+type TaskNode = { short_id: string; blocked_by?: string[]; status?: string };
+
+/** The longest chain of tasks that wait on each other, first to last. Empty when the tasks form a loop. */
+export function getCriticalPath(tasks: TaskNode[]): string[] {
+  const taskMap = new Map<string, TaskNode>();
+  for (const t of tasks) taskMap.set(t.short_id, t);
+
+  const { sorted, cycles } = topologicalOrder(tasks);
+  if (cycles.length > 0) return [];
+
+  const dist = new Map<string, number>();
+  const prev = new Map<string, string | null>();
+  for (const id of sorted) {
+    dist.set(id, 0);
+    prev.set(id, null);
+  }
+
+  for (const id of sorted) {
+    const node = taskMap.get(id);
+    if (node?.blocked_by) {
+      for (const dep of node.blocked_by) {
+        if (taskMap.has(dep)) {
+          const newDist = (dist.get(dep) || 0) + 1;
+          if (newDist > (dist.get(id) || 0)) {
+            dist.set(id, newDist);
+            prev.set(id, dep);
+          }
+        }
+      }
+    }
+  }
+
+  let maxId = sorted[0];
+  let maxDist = 0;
+  for (const [id, d] of dist) {
+    if (d > maxDist) {
+      maxDist = d;
+      maxId = id;
+    }
+  }
+
+  const path: string[] = [];
+  let cur: string | null | undefined = maxId;
+  while (cur) {
+    path.unshift(cur);
+    cur = prev.get(cur);
+  }
+
+  return path;
 }

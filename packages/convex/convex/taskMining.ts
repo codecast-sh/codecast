@@ -239,6 +239,23 @@ async function directSubtasks(ctx: any, userId: Id<"users">, taskId: Id<"tasks">
   return out.sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
 }
 
+/**
+ * The fields a synced task's tracker has that a task does not (shared/contracts/trackerFields, issue-sync.md S14),
+ * for the task page. Read through the task's own access rule, so whoever cannot open the task gets nothing at all,
+ * not an empty row. A task with no row (not synced, or not read since the fields existed) answers with no fields.
+ */
+export const webTrackerFields = query({
+  args: { task_id: v.id("tasks") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const task = await ctx.db.get(args.task_id);
+    if (!task || !(await canAccessTask(ctx, userId, task))) return null;
+    const row = await ctx.db.query("task_tracker_fields").withIndex("by_task_id", (q) => q.eq("task_id", task._id)).first();
+    return { _id: String(task._id), fields: row?.fields ?? [] };
+  },
+});
+
 export const webGetTaskDetail = query({
   args: {
     id: v.string(),
