@@ -10,9 +10,17 @@
 # Order: $CONVEX_FRESHNESS_REMOTE when set (a self-hosted deployment whose
 # source of truth is your own repo), else the remote that fetches
 # codecast-sh/codecast, else origin.
+#
+# With --repository it prints codecast-sh/codecast when that remote is it, in any
+# spelling GitHub takes (case, .git, trailing slashes), and nothing otherwise:
+# deploy.sh waits in that repository's line, so both ask this one question here.
 cd "$(dirname "$0")" || exit 1
-if [ -n "${CONVEX_FRESHNESS_REMOTE:-}" ]; then
-    echo "$CONVEX_FRESHNESS_REMOTE"
+# Reads "<name> <url>" lines and prints the name of the first that is codecast-sh/codecast.
+codecast_remote() { awk 'tolower($2) ~ /[:\/]codecast-sh\/codecast(\.git)?\/*$/ { print $1; exit }'; }
+REMOTE="${CONVEX_FRESHNESS_REMOTE:-$(git remote -v 2>/dev/null | grep '(fetch)$' | codecast_remote)}"
+REMOTE="${REMOTE:-origin}"
+if [ "${1:-}" = "--repository" ]; then
+    [ -z "$(echo "$REMOTE $(git remote get-url "$REMOTE" 2>/dev/null)" | codecast_remote)" ] || echo "codecast-sh/codecast"
     exit 0
 fi
-git remote -v 2>/dev/null | awk '$3 == "(fetch)" && $2 ~ /[:\/]codecast-sh\/codecast(\.git)?$/ { print $1; found = 1; exit } END { if (!found) print "origin" }'
+echo "$REMOTE"
