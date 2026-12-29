@@ -298,6 +298,40 @@ describe("env and redaction", () => {
     for (const v of ["manager", "settings"]) expect(got).not.toContain(v);
   });
 
+  test("a markdown divider or rule is layout, not a secret; any other line of symbols still is one", () => {
+    const dividers = ["|---|---|---|---|---|", "|:--------|--------:|", "---: |---|---|---|---|", `|${"-".repeat(90)}|${"-".repeat(90)}:|`, "=".repeat(200), "_".repeat(20), "*".repeat(20)];
+    const symbols = "#%&!?*+~";
+    const bare = symbols.repeat(2);
+    const token = b64(40, 5);
+    const secrets = `${bare}\n${token}\nPASSWORD=${symbols}\nDB_PASSWORD=${"-=".repeat(8)}\n`;
+    const without = redactionValuesOf("file", { content: secrets });
+    for (const v of [bare, token, symbols, "-=".repeat(8)]) expect(without).toContain(v);
+    for (const filler of ["", "some words here\n".repeat(700)]) {
+      const got = redactionValuesOf("file", { content: `| a | b |\n${dividers.join("\n")}\n${secrets}${filler}` });
+      for (const v of dividers) expect(got).not.toContain(v);
+      expect(got.filter((v) => /^[\s|:=_*-]+$/.test(v))).toEqual(["-=".repeat(8)]);
+      for (const v of without.slice(1)) expect(got).toContain(v);
+    }
+    // Alone on its line, a mix of the same characters is no divider.
+    const mixed = "*-_==:||**:_-:|=";
+    expect(redactionValuesOf("file", { content: `first line\n${mixed}\nlast line\n` })).toContain(mixed);
+    // A long value of them is redacted piece by piece, as a key and under a name.
+    for (const long of ["_-*|:-".repeat(1500), "---|".repeat(2250)]) {
+      const pieces = Array.from({ length: 140 }, (_, i) => long.slice(i * 64, i * 64 + 64));
+      for (const got of [redactionValuesOf("key", { value: long }), redactionValuesOf("file", { content: `A=1\nPASSWORD=${long}\n` })]) {
+        for (const v of pieces) expect(got).toContain(v);
+      }
+    }
+    // Under a name, even one of underscores or dashes, such a value is still a secret.
+    const named = ["*-_==:||**:_-:|=", "=-:_*|=-:_*|=-:_*", "_-==:*__-==:_*-_=="];
+    const underscored = redactionValuesOf("file", { content: `OTHER=example1234\n__=${named[0]}\n_: ${named[1]}\n--: ${named[2]}\n` });
+    for (const v of named) expect(underscored).toContain(v);
+    for (const v of [symbols, "=".repeat(16)]) {
+      expect(redactionValuesOf("key", { value: v })).toEqual([v]);
+      expect(redactionValuesOf("login", { username: "ana", password: v })).toEqual([v]);
+    }
+  });
+
   test("a sign-in redacts its session cookies, never consent or preference words", () => {
     const cookie = (name: string, value: string, httpOnly = false) => ({ name, value, domain: ".acme.dev", path: "/", secure: true, httpOnly });
     const cookies = [
