@@ -211,3 +211,11 @@ describe("how the CLI shows a read card", () => {
     expect(pickDecisionTarget([row({})])).toEqual({ id: "sd-42" });
   });
 });
+
+test("only the record reader gets the recipients, even when an older server cannot supply them", () => {
+  for (const recipients of ["Ana (Founder), Ben", undefined]) {
+    const shown = cardToRead({ decision: { question: card.question, recipients } }, card.handle);
+    expect(readerBrief("record", shown, null)).toContain(`It goes to: ${recipients ?? "could not be read"}\n`);
+    expect(readerBrief("cold", shown, null)).not.toContain("It goes to:");
+  }
+});
