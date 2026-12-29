@@ -82,7 +82,7 @@ import { docTypeChangeAllowed } from "@codecast/shared/docs";
 import { startHostedConversationFor } from "./assistant/start";
 import { castMachinesEnabledFor, startOnCastMachine } from "./castMachines";
 import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesSent } from "./quoteDrafts";
-import { canSendProductMessage, personSendContent, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
+import { canSendProductMessage, parkForAttendingOwner, personSendContent, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { composerChannel } from "./pendingMessageWrites";
 import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
@@ -445,7 +445,7 @@ export async function applyPatches(
         // rename it, the bar `cast rename` holds (conversations.cliRenameSession).
         // Only the name: anything else in the patch stays the owner's.
         if (!permitted && doc && table === "conversations" && typeof safe.title === "string" && safe.title.trim()
-          && await checkConversationAccess(ctx, userId, doc as Doc<"conversations">) === "team") {
+          && await checkConversationAccess(ctx, userId, doc as any) === "team") {
           for (const k of Object.keys(safe)) if (k !== "title" && k !== "title_is_custom") delete safe[k];
           permitted = true;
         }
@@ -1555,7 +1555,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const conversation = await ctx.db.get(convId as Id<"conversations">);
     if (!conversation) throw new Error("conversation_deleted");
     if (!(await canSendProductMessage(ctx, userId, conversation))) throw new Error("Unauthorized");
-    return await enqueuePendingMessage(ctx, conversation, userId, { content: await personSendContent(ctx, conversation, userId, content), client_id: clientId, human: true, ...composerChannel(typed), queue: true });
+    return (await parkForAttendingOwner(ctx, conversation, userId, { content, clientId, queued: true })) ?? await enqueuePendingMessage(ctx, conversation, userId, { content: await personSendContent(ctx, conversation, userId, content), client_id: clientId, human: true, ...composerChannel(typed), queue: true });
   },
   releaseQueued: async (ctx, userId, [convId]: [string]) =>
     releaseQueuedForUser(ctx, userId, convId as Id<"conversations">),
@@ -1599,7 +1599,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // delivery poll, and wakes the conversation (un-dismiss, completed→active).
     const stampQuotes = quoteClientIds && clientId ? quoteClientIds : undefined;
     const waiting = await quotesWaiting(ctx, conversation._id, stampQuotes);
-    const queued = await enqueuePendingMessage(ctx, conversation, userId, {
+    const queued = (await parkForAttendingOwner(ctx, conversation, userId, { content, clientId, images: imageIds })) ?? await enqueuePendingMessage(ctx, conversation, userId, {
       content: await withTaskBrief(ctx, conversation, await personSendContent(ctx, conversation, userId, content), clientId),
       image_storage_ids: imageIds?.length ? (imageIds as any) : undefined,
       client_id: clientId,

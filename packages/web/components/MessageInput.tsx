@@ -12,7 +12,7 @@ import { RevealInBandCtx } from "../lib/revealHost";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { isMac, hasOpenModal, altChordDirection } from "../shortcuts";
-import { armJointSend, disarmJointSend, jointSendReady, foldJointSend, takeJointSend } from "../lib/jointSend";
+import { armJointSend, disarmJointSend, jointSendReady, takeJointSend } from "../lib/jointSend";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { createPortal } from "react-dom";
 import { compressImage } from "../lib/compressImage";
@@ -203,7 +203,7 @@ function commitDraftText(conversationId: string, text: string) {
   else store.setDraft(conversationId, { ...existing, draft_message: text || null });
 }
 
-export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, onTeammateSend, imageRefusal, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, sharedDraftSeed = true, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** A teammate's words in someone else's session: the server decides whether they go in or wait for its owner, so every send of text goes here. `mine` is the sender's own part of a joint turn, given when others' drafts are folded in. Resolves false when nothing was sent (the host has put the words back). A fork, and a send with pictures while they are allowed, go the ordinary way. */ onTeammateSend?: (content: string, mine?: string) => Promise<boolean>; /** Why this box takes no pictures; set, a send holding one is refused with it and nothing leaves the box. */ imageRefusal?: string; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** Whether this box's words replace a leftover shared draft nobody is in (the owner's do, a teammate's do not). */ sharedDraftSeed?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
+export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, sendsNow, imageRefusal, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, sharedDraftSeed = true, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Someone else's session: no chord holds words for the end of the turn, so the queue chord sends as Enter does. */ sendsNow?: boolean; /** Why this box takes no pictures; set, a send holding one is refused with it and nothing leaves the box. */ imageRefusal?: string; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** Whether this box's words replace a leftover shared draft nobody is in (the owner's do, a teammate's do not). */ sharedDraftSeed?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
   const t = useT();
   const sacredKey = sessionId || conversationId;
   const sacredKeyRef = useRef(sacredKey);
@@ -1526,12 +1526,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // What the person typed, before quotes and joint parts fold in: the
     // suggestion outcome is reported against it once the send is committed.
     const typed = message;
-    // A fork is the sender's own session, so its words never go to this one's owner.
-    const forksInstead = !!(isSelectionActive && selectedMessageUuid && onForkFromMessage) || (forkTail && !!onForkTail);
-    const holdsPictures = () => pastedImagesRef.current.some(img => img.storageId || img.uploading)
-      || restoreDraftImages(useInboxStore.getState().drafts[conversationId] ?? undefined).some(row => row.storageId);
-    const teammateSend = onTeammateSend && !onGateSend && !forksInstead && (!!imageRefusal || !holdsPictures()) ? onTeammateSend : undefined;
-    if (onGateSend || teammateSend) {
+    if (onGateSend) {
       // The pending batch rides a gate send the way it rides the main one:
       // the quotes, and a proposal's answers (org-staffing.md S39), lead the
       // text and are taken here, so a bare Enter with answers waiting is a
@@ -1545,13 +1540,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       ) as typeof gateMemory;
       const gatePictures = [...gateMemory, ...gateDraftOnly];
       // Refused before anything is taken: the words, quotes, files and pictures all stay.
-      if (refuseImages(gatePictures.length)) { disarmJointSend(conversationId); return false; }
+      if (refuseImages(gatePictures.length)) return false;
       // Notes pinned on these pictures name them by place, and each pinned
       // picture goes as its marked copy, as on the main send.
       const gateMarked = composerMarkers(conversationId, gatePictures);
-      const mine = fileAttach.take(attachReviewToMessage(conversationId, message, { composer: gatePictures })).trim();
-      const joint = teammateSend ? foldJointSend(conversationId, mine) : { text: mine };
-      const text = joint.text;
+      const text = fileAttach.take(attachReviewToMessage(conversationId, message, { composer: gatePictures })).trim();
       const gateImages = gatePictures.map(img => ({
         storageId: img.storageId as string | undefined,
         previewUrl: img.previewUrl,
@@ -1578,17 +1571,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       });
       clearAllImages(false);
       useInboxStore.getState().clearDraftFinal(conversationId);
-      if (composeMode) { composeRef.current?.clear(); setComposeMode(false); setComposeHasContent(false); }
       sendingRef.current = false;
-      if (teammateSend) {
-        soundSend();
-        onMessageSent?.();
-        if (await teammateSend(text, joint.sent ? mine : undefined)) {
-          joint.sent?.();
-          suggestionRef.current?.settleSend(typed);
-        }
-        return;
-      }
       // Each pinned picture is settled here and swapped for its marked copy
       // (the original when its upload failed), so the receiver gets a stored
       // picture with nothing left for it to release.
@@ -1603,7 +1586,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         URL.revokeObjectURL(img.previewUrl);
         return { storageId: marked, previewUrl: img.previewUrl, mime: "image/png", uploading: false };
       }));
-      await onGateSend!(text, sentImages);
+      await onGateSend(text, sentImages);
       suggestionRef.current?.settleSend(typed);
       return;
     }
@@ -2267,8 +2250,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // GitHub presses.
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      // A teammate's words are never held for the end of the turn either.
-      if (onGateSend || onTeammateSend) { void handleSubmit(e); return; }
+      if (onGateSend || sendsNow) { void handleSubmit(e); return; }
       queueFromComposer();
       return;
     }
@@ -2335,7 +2317,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // (the shared queue, the same as its chord) rather than send it into the turn now. A session
   // the server queues for; a hosted one keeps its queue in this window.
   // The queue holds words only, so it is offered for words only.
-  const queueSend = stopAndSend && canSubmit && canQueryServer && !hostedConversation && !!message.trim() && pastedImages.length === 0 ? {
+  const queueSend = !sendsNow && stopAndSend && canSubmit && canQueryServer && !hostedConversation && !!message.trim() && pastedImages.length === 0 ? {
     onQueue: queueFromComposer,
     wrap: (button: ReactElement) => <ShortcutTooltip label={t("Send when this turn ends")} accel={QUEUE_CHORD} side="top">{button}</ShortcutTooltip>,
   } : undefined;

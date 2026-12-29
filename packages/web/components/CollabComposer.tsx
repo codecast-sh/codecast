@@ -21,7 +21,7 @@ import { ReaderFace } from "./conversation/ReadingMarks";
 import { KeyCap } from "./KeyCap";
 import { isMac } from "../shortcuts";
 import { useJointComposer } from "../hooks/useJointComposer";
-import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
+import { useComposerAutocomplete, useComposerMentionScope } from "../hooks/useComposerAutocomplete";
 import { armJointSend } from "../lib/jointSend";
 import { parseSideQuestion } from "../lib/builtinCommands";
 import { toast } from "sonner";
@@ -44,11 +44,9 @@ import { useGuestSuggestions, useSessionSuggestions, useSyncMyTeamSuggestions } 
 import { attendingOwnerId } from "../lib/steering";
 import { compactDuration, memberDisplayName } from "./presence/memberPresence";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { serverErrorText } from "../lib/errorCause";
 import { useIdentityPrefs } from "../hooks/useIdentityPrefs";
 import { ReviewBar } from "./ReviewBar";
 import { appendToDraft } from "../lib/quoteFormat";
-import { writeSacred } from "../lib/composerSacredInput";
 import { attachReviewToMessage } from "../lib/reviewActions";
 import { teamMembersOf } from "../lib/activeTeam";
 // ── Live composer co-presence ────────────────────────────────────────────────
@@ -266,8 +264,6 @@ export type TeammateBox = {
   /** Above the field: the queue, who else is in the box, what waits. */
   node: ReactNode;
   placeholder: string;
-  /** Set for a teammate: the server decides whether their words go in or wait for an owner who is in the session (MessageInput onTeammateSend). */
-  onSend?: (content: string, mine?: string) => Promise<boolean>;
   /** Set while the owner is in the session: what waits for them holds words only. */
   imageRefusal?: string;
   onSideQuestion: (question: string) => Promise<string | null>;
@@ -304,22 +300,10 @@ export const CollabComposer = memo(function CollabComposer(props: CollabProps) {
     : <RequestComposer {...props} level={level} />;
 });
 
-/** Words whose send failed after the reader went to another session: into this session's draft, for when they are back. */
-function returnToDraft(conversation: ConversationData, text: string): void {
-  const id = conversation._id.toString();
-  const store = useInboxStore.getState();
-  const existing = store.getDraft(id);
-  const draft = appendToDraft(existing?.draft_message ?? "", text);
-  writeSacred([id, ...(conversation.session_id ? [conversation.session_id] : [])], draft);
-  store.setDraft(id, { ...existing, draft_message: draft });
-}
-
 // A viewer who may send: the same box the owner has, plus what is true only of
 // someone else's session (it waits for the owner, or for the owner's machine).
 function TeammateComposer({ conversation, onPopulateInput, renderInput, level }: CollabProps & { level: SendLevel }) {
   const convKey = conversation._id.toString();
-  const sendToSession = useMutation(api.pendingMessages.sendSessionMessage);
-  const expandMentions = useExpandMentions();
   const owner = ownerLabel(conversation);
   // A role's standing session is addressed as the role ("Message Hazel…");
   // the access lines keep naming the person who owns it.
@@ -333,8 +317,9 @@ function TeammateComposer({ conversation, onPopulateInput, renderInput, level }:
   // in the queue until that machine is back, so the strip says where it waits.
   const runnerSilence = useRunnerSilence(convKey, isConvexId(convKey));
   // An owner in the session now: what I send waits for them as a suggestion
-  // (convex teamSuggestions.ts). The roster says so before the press; the
-  // server decides at send time.
+  // (convex teamSuggestions.ts). The roster only words the box: the server
+  // decides at send time, and the bubble leaves when it says they wait
+  // (lib/dispatchBinding).
   const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   // An assigned owner steers with owner rights: their words go straight in.
   const steeringOwnerId = useInboxStore((s) => (level === "team" ? attendingOwnerId(teamMembersOf(s), conversation as any, meId) : null));
@@ -350,60 +335,11 @@ function TeammateComposer({ conversation, onPopulateInput, renderInput, level }:
   // (it waits again if they came back meanwhile).
   const sendSuggestionNow = useInboxStore((s) => s.sendTeamSuggestionNow);
 
-  // Words on their way: the box emptied on the press, so they show here until
-  // the server says where they went.
-  const [sending, setSending] = useState<Array<{ id: number; conv: string; text: string }>>([]);
-  const nextId = useRef(0);
-  const shownRef = useRef<string | null>(null);
-  useWatchEffect(() => {
-    shownRef.current = convKey;
-    return () => { shownRef.current = null; };
-  }, [convKey]);
-
-  // The roster above only words the box. Whether an owner is here is the
-  // server's to say at send time (performSessionSend), since this window's
-  // roster can still be loading, or be behind.
-  async function send(content: string, mine?: string): Promise<boolean> {
-    const id = nextId.current++;
-    setSending((rows) => [...rows, { id, conv: convKey, text: content }]);
-    try {
-      // direct: a person typed this, not a session. A joint turn goes as typed:
-      // the server checks each part against its author's draft.
-      await sendToSession({
-        to: conversation._id as Id<"conversations">,
-        body: mine === undefined ? await expandMentions(content) : content,
-        direct: true,
-        ...(mine === undefined ? { typed: content } : {}),
-      });
-      return true;
-    } catch (e) {
-      const back = mine ?? content;
-      if (back) {
-        if (shownRef.current === convKey) onPopulateInput?.current?.(back, { append: true });
-        else returnToDraft(conversation, back);
-      }
-      toast.error(serverErrorText(e));
-      return false;
-    } finally {
-      setSending((rows) => rows.filter((r) => r.id !== id));
-    }
-  }
-
   const node = (
     <>
       {isConvexId(convKey) && <SharedQueue conversationId={convKey} canSteerQueue />}
       <TaggedWaiting conversationId={convKey} avatar={(r) => <Avatar name={r.grantee_name} image={r.grantee_image} />} />
       <MySuggestions rows={mySuggestions} ownerName={steeringName ?? owner} ownerHere={steering} onSendNow={(row) => sendSuggestionNow(row._id, convKey)} />
-      {sending.some((r) => r.conv === convKey) && (
-        <div data-teammate-sending className="mx-auto conv-col px-2 sm:px-4 pt-1.5 space-y-1">
-          {sending.filter((r) => r.conv === convKey).map((r) => (
-            <div key={r.id} className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-sol-border/40 bg-sol-bg-alt/50 text-meta text-sol-text-muted">
-              <Loader2 aria-label="Sending" className="w-3 h-3 shrink-0 animate-spin text-sol-text-dim" />
-              <span className="flex-1 min-w-0 truncate" title={r.text}>{r.text}</span>
-            </div>
-          ))}
-        </div>
-      )}
       {composerPresenceEnabled(conversation) && (
         <OwnerComposerPresence conversationId={convKey} announce showHere={!!conversation.share_token} joint={!steering} onPopulate={(t) => onPopulateInput?.current?.(t)} />
       )}
@@ -424,7 +360,6 @@ function TeammateComposer({ conversation, onPopulateInput, renderInput, level }:
   return <>{renderInput({
     node,
     placeholder: steering ? `Suggest to ${steeringName}…` : `Message ${roleName ?? `${owner}'s session`}…`,
-    onSend: level === "team" ? send : undefined,
     imageRefusal: steering ? `A suggestion holds words only. Remove the picture, or send it once ${steeringName} has left the session.` : undefined,
     // `/btw` may be the owner's words from a shared draft; it is never a turn here.
     onSideQuestion: async () => { toast.error(SIDE_QUESTION_REFUSAL); return SIDE_QUESTION_REFUSAL; },

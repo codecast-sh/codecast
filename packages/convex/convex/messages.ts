@@ -31,6 +31,7 @@ import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
 import { canSendProductMessage, failBypassedInjectedMessages } from "./pendingMessages";
+import { suggestedSends } from "./teamSuggestions";
 import { isOwnRow, legacyEchoRows, pendingRowsForEcho, settleEchoedPending, settleEchoesOn, stampedEchoRows } from "./lib/echoSettle";
 import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
 import { personTurnAnswersPinPatch, personTurnStampPatch, isPersonCommand, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
@@ -262,18 +263,23 @@ export const getMessageCoverageV2 = query({
         .first();
       return message ? { commandId, status: message.status, merged: !!message.merged_into } : null;
     }));
+    // Waiting for the session's owner instead (teamSuggestions.ts): no turn of
+    // this id will come, and the suggestion shows the words, so the bubble goes.
+    const missing = String(conversation.user_id) === String(userId) ? [] : commandIds.filter((id, index) => !matches[index] && !deliveries.some(d => d?.commandId === id));
+    const suggested = missing.length ? await suggestedSends(ctx, userId, args.conversation_id) : null;
+    const parked = missing.filter((id) => suggested!.has(id));
     const settled = deliveries.filter(message => message?.status === "delivered" || message?.status === "cancelled")
-      .map(message => message!.commandId);
+      .map(message => message!.commandId).concat(parked);
     // Cancelled outright (not folded into another row's turn): no echo will
     // ever come, so the sender's bubble goes rather than waiting for one.
     const cancelled = deliveries.filter(message => message?.status === "cancelled" && !message.merged)
-      .map(message => message!.commandId);
+      .map(message => message!.commandId).concat(parked);
     const failed = deliveries.filter(message => message?.status === "failed" || message?.status === "undeliverable")
       .map(message => message!.commandId);
     // Neither a transcript row nor a queue row: the server never received
     // this send. The client decides whether it is still on its way (its
     // outbox holds it) or was lost.
-    const unknown = commandIds.filter((id, index) => !matches[index] && !deliveries.some(d => d?.commandId === id));
+    const unknown = commandIds.filter((id, index) => !matches[index] && !parked.includes(id) && !deliveries.some(d => d?.commandId === id));
     // Command-id coverage, not a revision-covered row set — outside grantedView.
     return {
       ...identity,

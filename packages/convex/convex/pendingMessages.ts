@@ -3,7 +3,7 @@ import { isClosedSession } from "@codecast/shared/contracts";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
-import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
+import { steeringOwnerFor, suggestFromTeammate, suggestedSends } from "./teamSuggestions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
 import { unreachableTerminalOf } from "@codecast/shared/contracts/deliveryHold";
@@ -94,6 +94,43 @@ export async function personSendContent(ctx: { db: any }, conversation: any, use
   if (!content.trim() || isPollResponsePayload(content) || parseDecisionAnswer(content) || isUserMessage(stored)) return stored;
   if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return stored;
   return formatUserMessage(publicPersonName(await ctx.db.get(userId)) ?? "a teammate", content);
+}
+
+/**
+ * A composer send into a session whose owner is in it: the words wait as a
+ * suggestion for them (teamSuggestions.ts) instead of being queued. Null means
+ * the send goes in the ordinary way. Every composer rail asks this, at send
+ * time: a window's own roster can be loading, or behind. A replay of a send
+ * already decided keeps that decision, whoever is in the session by then. A
+ * press on a card is an answer, not a message, and is never held. Throws, with
+ * nothing written, when the words cannot wait (a picture, too many waiting).
+ */
+export async function parkForAttendingOwner(
+  ctx: { db: any },
+  conversation: any,
+  userId: Id<"users">,
+  send: { content: string; clientId?: string; images?: readonly unknown[]; queued?: boolean },
+): Promise<{ suggestion_id: Id<"guest_suggestions"> } | null> {
+  if (String(conversation.user_id) === String(userId) || isPollResponsePayload(send.content) || parseDecisionAnswer(send.content)) return null;
+  if ((await checkConversationAccess(ctx, userId, conversation)) !== "team") return null;
+  if (send.clientId) {
+    const parked = (await suggestedSends(ctx, userId, conversation._id)).get(send.clientId);
+    if (parked) return { suggestion_id: parked };
+    for (const table of ["pending_messages", "messages"]) {
+      const sent = await ctx.db.query(table)
+        .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", send.clientId))
+        .first();
+      if (sent) return null;
+    }
+  }
+  const sender = await ctx.db.get(userId);
+  if (!sender || sender.is_bot) return null;
+  const owner = await steeringOwnerFor(ctx, conversation, userId, Date.now());
+  if (!owner) return null;
+  if (send.images?.length) {
+    throw new Error("The owner is in this session, so your message waits for them, and what waits holds words only. Remove the picture, or try again once they have left");
+  }
+  return { suggestion_id: await suggestFromTeammate(ctx, conversation, sender, owner, send.content, !!send.queued, send.clientId) };
 }
 
 function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | undefined): boolean {
@@ -861,8 +898,15 @@ export const sendMessageV2 = mutation({
         };
       }
 
+      let parked: Awaited<ReturnType<typeof parkForAttendingOwner>> = null;
+      try {
+        if (!existing) parked = await parkForAttendingOwner(ctx, conversation, userId, { content: args.content, clientId: args.client_id, images: imageStorageIds });
+      } catch (error) {
+        return { status: "rejected" as const, code: "OWNER_ATTENDING", message: error instanceof Error ? error.message : String(error) };
+      }
+
       const waiting = await quotesWaiting(ctx, conversation._id, quoteClientIds);
-      if (!existing) {
+      if (!existing && !parked) {
         // Session login only (requireUser).
         await enqueuePendingMessage(ctx, conversation, userId, {
           content: await withTaskBrief(ctx, conversation, content, args.client_id),
@@ -878,7 +922,7 @@ export const sendMessageV2 = mutation({
         status: "acknowledged" as const,
         coverageViews: [],
         coverageCommandIds: [messagesCommandCoverageTarget(conversation._id)],
-        ...(quotes ? { result: { quotes } } : {}),
+        ...(quotes || parked ? { result: { ...(quotes ? { quotes } : {}), ...parked } } : {}),
       };
     });
   },

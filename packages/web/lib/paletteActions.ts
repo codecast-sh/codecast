@@ -57,9 +57,9 @@ function isPersonified(target: { _id: string; character_avatar?: string | null; 
   return sessionIdentity(target as never).kind !== "plain";
 }
 
-/** `prefs` are the viewer's: with characters off no verb gives a session one. `sidebarPinned` says whether a session
- *  outside the viewer's inbox is pinned to their sidebar (lib/sessionPins). */
-export function paletteActions(type: PaletteTargetType | null, targets: any[], userId?: string, chatOn = false, prefs: IdentityPrefs = DEFAULT_IDENTITY_PREFS, sidebarPinned: (id: string) => boolean = () => false): PaletteAction[] {
+/** `prefs` are the viewer's: with characters off no verb gives a session one. `sessionPinned` is the lookup the press
+ *  itself reads (lib/sessionPins), so the label names what it will do: a selection goes the way its first row goes. */
+export function paletteActions(type: PaletteTargetType | null, targets: any[], userId?: string, chatOn = false, prefs: IdentityPrefs = DEFAULT_IDENTITY_PREFS, sessionPinned?: (id: string) => boolean): PaletteAction[] {
   const target = targets[0];
   if (!type || !target) return [];
   // A decision selection's verbs are DecisionPalette's own.
@@ -104,7 +104,7 @@ export function paletteActions(type: PaletteTargetType | null, targets: any[], u
     const verbs = sessionMoveVerbs(target.agent_type, target.session_id, target.model);
     const noun = "session";
     const nouns = "sessions";
-    const pinned = own ? !!target.is_pinned : sidebarPinned(target._id);
+    const pinned = sessionPinned ? sessionPinned(target._id) : !!target.is_pinned;
     return [
       ...(single && control ? [
         ...(verbs.includes("switch") ? [row("agent_switch", "Switch agent…", Bot, "a")] : []),

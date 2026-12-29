@@ -7226,6 +7226,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   markOptimisticAsFailed: (convId: string, clientId: string) => void;
   markOptimisticAsRetrying: (convId: string, clientId: string) => void;
   removeOptimisticMessage: (convId: string, clientId: string) => void;
+  retireSuggestedSend: (convId: string, clientId: string) => void;
   settleOptimisticMessage: (convId: string, clientId: string) => void;
   // Swap an optimistic message's still-uploading images for their resolved
   // server records (drops the spinner) once a backgrounded upload completes.
@@ -14281,6 +14282,16 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (kept.length === pending.length) return;
     if (kept.length === 0) delete this.pendingMessages[convId];
     else this.pendingMessages[convId] = kept;
+  }),
+
+  // The send waits for the session's owner as a suggestion, so it is no turn
+  // and answered nothing: the bubble goes, and the question it was taken to
+  // answer (sendMessage) is open again.
+  retireSuggestedSend: sync(function (this: Draft, convId: string, clientId: string) {
+    delete this.questionResolutions[convId];
+    const kept = (this.pendingMessages[convId] ?? []).filter((m) => m._clientId !== clientId && m._id !== clientId);
+    if (kept.length === 0) delete this.pendingMessages[convId];
+    else if (kept.length !== this.pendingMessages[convId]!.length) this.pendingMessages[convId] = kept;
   }),
 
   // The server confirmed this send (its transcript row exists). The bubble is

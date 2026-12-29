@@ -40,6 +40,7 @@ function createDb(seed: Record<string, Rec[]>) {
       const chain = {
         withIndex(_name: string, builder: (q: any) => unknown) { builder(q); return chain; },
         filter(_fn: any) { return chain; },
+        order(_dir: string) { return chain; },
         async collect() { return run(); },
         async first() { return run()[0] ?? null; },
         async take(n: number) { return run().slice(0, n); },
