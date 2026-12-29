@@ -524,3 +524,36 @@ test("a status read by the deploy backfill does not keep the same status off the
   expect(await w.row()).toMatchObject({ checks_state: "success", checks: [{ name: "app - web", conclusion: "success" }] });
   expect(await w.all("deploys")).toHaveLength(1);
 });
+
+test("commit statuses and a suite heard before the push of their commit are there once it is worked off, and green is told", async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => { await ctx.db.insert("agent_tasks", { user_id: w.user, team_id: w.team, title: "Watch", prompt: "Watch", status: "scheduled", schedule_type: "event", event_filter: { event_type: "pr_checks_green", repository: REPO }, created_at: 1, updated_at: 1 }); });
+  await ci(w, 1, 10, "failure", "test");
+  await w.pull("synchronize", 1, head(2), { before: sha(1) });
+  await w.pull("synchronize", 2, head(3), { before: sha(2) });
+  await w.job(await w.deliver("status", undefined, { sha: sha(3), context: "lint", state: "success", branches: [], created_at: time(3), updated_at: time(3) }));
+  await w.deliver("check_suite", "completed", { check_suite: { id: 77, status: "completed", conclusion: "success", head_sha: sha(3), pull_requests: [{ number: 12 }], app: { name: "Scan" } } });
+  setSystemTime(new Date(Date.now() + 2_000));
+  await w.t.mutation(internal.githubWebhooks.drainCiEvents, { repository: REPO });
+  expect(names(await w.row())).toEqual(["test"]);
+  expect(await w.triggers()).not.toContain("pr_checks_green");
+  await w.sweep();
+  const row = await w.row();
+  expect([row.head_sha, names(row).sort(), row.checks_state]).toEqual([sha(3), ["Scan checks", "lint"], "success"]);
+  expect((await w.triggers()).filter((t) => t === "pr_checks_green")).toHaveLength(1);
+});
+
+test("a ready mark or a review request left over is not told when a read from GitHub since says it no longer holds", async () => {
+  const w = await world();
+  await w.pull("ready_for_review", 1);
+  await w.pull("review_requested", 2, { requested_reviewers: [{ login: "bob" }] }, { requested_reviewer: { login: "bob" } });
+  await w.t.mutation(internal.prShepherd.applyMergeState, { pr_id: w.pr, mergeable: true, head_sha: sha(1), base_sha: sha(9), draft: true, requested_reviewers: [], said_at: Date.parse(time(5)), read_at: Date.now() + 1_000 });
+  expect(await w.sweep()).toBe(2);
+  expect(await w.row()).toMatchObject({ draft: true, requested_reviewers: [] });
+  expect(await w.triggers()).not.toContain("pr_ready");
+  expect(await w.triggers()).not.toContain("pr_review_requested");
+  // A team is not on the row, so nothing there says the request is over.
+  await w.pull("review_requested", 3, {}, { requested_team: { name: "core" } });
+  await w.sweep();
+  expect(await w.triggers()).toContain("pr_review_requested");
+});

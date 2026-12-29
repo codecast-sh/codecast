@@ -3764,12 +3764,14 @@ export default defineSchema({
   // "commits". A write rewrites only the part it changes, never the PR row.
   pull_request_parts: defineTable({
     pr_id: v.id("pull_requests"),
-    part: v.union(v.literal("merge"), v.literal("checks"), v.literal("files"), v.literal("commits")),
+    part: v.union(v.literal("merge"), v.literal("checks"), v.literal("files"), v.literal("commits"), v.literal("heads")),
     behind_by: v.optional(v.number()),
     base_sha: v.optional(v.string()),
     checks: v.optional(v.array(prCheckValidator)),
     files: v.optional(v.array(prFileValidator)),
     commits: v.optional(v.array(prCommitValidator)),
+    checks_aside: v.optional(v.array(prCheckValidator)),
+    passed_heads: v.optional(v.array(v.string())),
   }).index("by_pr_part", ["pr_id", "part"]),
 
   // A person's approval of a change to judged paths (ct-100350, changeApprovals.ts): a Ship press in codecast that
@@ -5989,6 +5991,8 @@ export default defineSchema({
     arrived: v.number(),
     // A pull request's state as that news had it: "open" or "closed".
     state: v.optional(v.string()),
+    // A commit status, as the check it is on a pull request whose head is that commit.
+    check: v.optional(prCheckValidator),
     heard_at: v.number(),
   })
     .index("by_about", ["about"])
