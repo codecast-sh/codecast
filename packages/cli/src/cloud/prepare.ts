@@ -191,6 +191,17 @@ export async function learnHostDeviceId(cloud: CloudHost, host: RemoteHost): Pro
   return deviceId;
 }
 
+/**
+ * The device id a reached host gives for itself, for a caller that must know which machine it is before it writes there.
+ * The registry can keep an id the host has since left, so its own answer wins and is remembered; the registry's stands
+ * in only when the host cannot say.
+ */
+export async function confirmHostDeviceId(cloud: CloudHost, host: RemoteHost): Promise<string | undefined> {
+  const said = readHostDeviceId(host);
+  if (said && said !== cloud.deviceId) patchHost(cloud.id, { deviceId: said });
+  return said ?? cloud.deviceId;
+}
+
 export interface MirrorForPrepareOptions {
   /** Push even when the local stamp says the host is in step (provisioning). */
   force?: boolean;
@@ -644,6 +655,8 @@ export interface PrepareCloudHostOptions {
   onProgress?: Progress;
   /** Each placement step as it begins (contracts/cloudPlacementProgress). */
   onStep?: (step: CloudPlacementStep) => void;
+  /** Called with the host's own device id once it is reached and before anything is written there; a throw leaves it as it was. */
+  onReached?: (deviceId: string) => Promise<void>;
   /** Injection for tests: the host cast step (readyHostHome's castStep). */
   castStep?: ReadyHostHomeOptions["castStep"];
   session?: ReadyHostHomeOptions["session"];
@@ -667,10 +680,11 @@ export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<Prep
   opts.onStep?.("wake");
   const up = await ensureUp(cloud, log);
   const host = toRemoteHost(up);
-  const deviceId = await learnHostDeviceId(up, host);
+  const deviceId = await (opts.onReached ? confirmHostDeviceId : learnHostDeviceId)(up, host);
   if (!deviceId) {
     throw new Error(`${up.id} runs no codecast daemon — provision it first: cast hosts provision ${up.id}`);
   }
+  await opts.onReached?.(deviceId);
   const repoPath = remoteRepoPath(host, opts.repoRoot);
   // Host-home steps BEFORE the checkout: the known_hosts pin and the device
   // key are what let the host's own clone/fetch succeed.

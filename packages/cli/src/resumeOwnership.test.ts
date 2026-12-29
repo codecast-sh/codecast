@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { adoptConversationForResume, describeResumeOwnership, resumeHere, type ResumeServer } from "./resumeOwnership.js";
+import { deviceId } from "./remote/device.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { QUEUED_RESUME_REFUSAL } from "@codecast/shared/contracts";
 
@@ -126,10 +127,18 @@ describe("resumeHere", () => {
     expect(r).toMatchObject({ outcome: "exit 1", did: ["prepare"], said: expect.stringContaining("Nothing was started here") });
   });
 
-  it("prepares, then takes the session over; a server that cannot be asked stops neither", async () => {
+  it("without the server's word on a session that may be elsewhere, writes and starts nothing", async () => {
+    const down = async () => { throw new Error("fetch failed"); };
+    const nothing = { outcome: "exit 1", did: [], files: [], said: expect.stringContaining("(fetch failed), so nothing was started here") };
+    expect(await resume({ refusal: down })).toEqual(nothing);
+    expect(await resume({ refusal: down, getOwnerDeviceId: down })).toEqual(nothing);
+    expect(await resume(new Error("fetch failed"))).toEqual(nothing);
+    // One that is on this machine moves nowhere, so there is nothing to ask.
+    expect(await resume({ refusal: down, getOwnerDeviceId: async () => deviceId() })).toMatchObject({ outcome: "s1", did: ["prepare"] });
+  });
+
+  it("prepares, then takes the session over", async () => {
     expect(await resume({})).toMatchObject({ outcome: "s1", did: ["prepare", "move"], files: ["conversations.json", "s1.jsonl"] });
-    expect(await resume({ refusal: async () => { throw new Error("fetch failed"); } })).toMatchObject({ outcome: "s1", did: ["prepare", "move"] });
-    expect(await resume(new Error("no config"))).toMatchObject({ outcome: "s1", did: ["prepare"], said: expect.stringContaining("no config") });
   });
 
   it("a foreground resume writes its transcript and mapping only as that preparation", () => {

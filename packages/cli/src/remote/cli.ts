@@ -30,7 +30,7 @@ import { reorientationNotice, type ReorientationFacts } from "../sessionMoveNoti
 import { deviceInfo, deviceId } from "./device.js";
 import { ensureUp, hostState, isEc2Host, openCloudHosts, readHosts as readCloudHosts, toRemoteHost } from "../browser/cloudHost.js";
 import { sshTmuxAttachCommand } from "@codecast/shared/contracts";
-import { learnHostDeviceId, readHostDeviceId } from "../cloud/prepare.js";
+import { confirmHostDeviceId, readHostDeviceId } from "../cloud/prepare.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { defaultConfigDir } from "../config/configDir.js";
 
@@ -56,7 +56,7 @@ async function resolveTransferHost(hostId?: string): Promise<{ host: RemoteHost;
     // still listed a retired Mac whose daemon kept heartbeating, and the
     // ownership flip would have sent the session there while the worktree
     // landed here. Remembered in the registry so wake requests can find it.
-    const deviceId = await learnHostDeviceId(up, host);
+    const deviceId = await confirmHostDeviceId(up, host);
     return { host, cloudId: up.id, deviceId };
   }
   return { host: loadRemoteHost(hostId) };

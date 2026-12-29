@@ -34,6 +34,8 @@ export type ResumeOwnershipResult =
   | { kind: "queued" }
   // The server keeps it where it is (a machine kept for its records or switched off, a role's own machine): running it here would be a second copy.
   | { kind: "held"; why: string }
+  // The server could not say whether the session may leave its machine.
+  | { kind: "unchecked"; error: string }
   | { kind: "failed"; error: string };
 
 /** The owner lookup's or the move's refusal of a session still waiting in the work queue. */
@@ -72,6 +74,8 @@ export function describeResumeOwnership(result: ResumeOwnershipResult, sessionRe
       return QUEUED_RESUME_REFUSAL;
     case "held":
       return `${result.why}. Nothing was started here.`;
+    case "unchecked":
+      return `Couldn't check whether this session may run on this machine (${result.error}), so nothing was started here. Try again in a moment.`;
     case "adopted":
       return result.from
         ? "Moved this session to this machine: messages sent from codecast now come here, and the other machine stops its copy."
@@ -109,10 +113,28 @@ async function resumeServer(conversationId: string): Promise<ResumeServer> {
   };
 }
 
+/** The server once it has said the session may run here, or why this resume stops before it writes anything. */
+async function askToResume(connect: () => Promise<ResumeServer>): Promise<ResumeServer | ResumeOwnershipResult> {
+  try {
+    const server = await connect();
+    let owner: string | null = null;
+    try {
+      owner = await server.getOwnerDeviceId();
+    } catch (err) {
+      if (isQueuedRefusal(err)) return { kind: "queued" };
+      // An owner it could not name is asked about as if it were elsewhere.
+    }
+    const why = owner === deviceId() ? null : await server.refusal();
+    return why ? { kind: "held", why: `${STAYS}${why}` } : server;
+  } catch (err) {
+    return { kind: "unchecked", error: errorText(err) };
+  }
+}
+
 /**
  * Get a session ready to run here (`prepare`: its transcript placed or rebuilt, its mapping written), then make this
  * machine its owner and say what happened. The server is asked first, so a session it keeps where it is, or in the
- * work queue, leaves nothing written here. An answer that cannot be had stops nothing: the change of owner asks again.
+ * work queue, leaves nothing written here. Without its answer only a session known to be on this machine goes on.
  * `projectPath`: where it will run (this directory, when that path is not on this machine).
  */
 export async function resumeHere<T>(
@@ -122,30 +144,17 @@ export async function resumeHere<T>(
   connect: (conversationId: string) => Promise<ResumeServer> = resumeServer,
 ): Promise<T> {
   // An agent beside the one the queue starts, or beside the one on the machine that keeps it, would be a second copy.
-  const stop = (result: ResumeOwnershipResult) => {
+  const stop = (result: ResumeOwnershipResult): never => {
     console.error(describeResumeOwnership(result, conversationId));
     process.exit(1);
   };
-  let server: ResumeServer | undefined;
-  let unreachable: unknown;
-  let early: ResumeOwnershipResult | undefined;
-  try {
-    server = await connect(conversationId);
-    await server.getOwnerDeviceId();
-    const why = await server.refusal();
-    if (why) early = { kind: "held", why: `${STAYS}${why}` };
-  } catch (err) {
-    if (isQueuedRefusal(err)) early = { kind: "queued" };
-    else unreachable = err;
-  }
-  if (early) stop(early);
+  const asked = await askToResume(() => connect(conversationId));
+  if ("kind" in asked) return stop(asked);
 
   const prepared = await prepare();
   const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : process.cwd();
-  const result: ResumeOwnershipResult = server
-    ? await adoptConversationForResume({ thisDeviceId: deviceId(), getOwnerDeviceId: server.getOwnerDeviceId, moveHere: server.moveHere }, cwd)
-    : { kind: "failed", error: errorText(unreachable) };
-  if (result.kind === "queued" || result.kind === "held") stop(result);
+  const result = await adoptConversationForResume({ thisDeviceId: deviceId(), getOwnerDeviceId: asked.getOwnerDeviceId, moveHere: asked.moveHere }, cwd);
+  if (result.kind === "queued" || result.kind === "held") return stop(result);
   const line = describeResumeOwnership(result, conversationId);
   if (line) console.log(result.kind === "failed" ? `! ${line}` : line);
   return prepared;

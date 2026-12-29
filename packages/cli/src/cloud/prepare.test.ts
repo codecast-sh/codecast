@@ -299,6 +299,9 @@ describe("shared checkout helpers (ct-49428)", () => {
     expect(body).not.toContain("moveHead: true");
     const cli = fs.readFileSync(path.join(import.meta.dir, "cli.ts"), "utf-8");
     const shared = cli.slice(cli.indexOf('if (mode === "shared") {'), cli.indexOf("const prepared = await prepareCloudHost("));
+    // Both modes check which machine was reached before anything is written there.
+    for (const call of ["wakeCloudHost({", "prepareCloudHost({"]) expect(cli).toContain(`await ${call} hostArg, onReached,`);
+    expect(cli.slice(cli.indexOf("const onReached = "), cli.indexOf('if (mode === "shared") {'))).toContain("await refuseHeld([...await devicesOf(hostArg), reached])");
     // Claim before any checkout mutation, then the HEAD move, then the root record.
     expect(shared.indexOf("api.cloud.claimSharedCheckout")).toBeGreaterThan(shared.indexOf("await wakeCloudHost("));
     expect(shared.indexOf("refreshCloudCheckout(prepared, { moveHead: true }, say)")).toBeGreaterThan(shared.indexOf("api.cloud.claimSharedCheckout"));

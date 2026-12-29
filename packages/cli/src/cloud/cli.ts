@@ -410,6 +410,14 @@ export function registerCloudCommand(program: Command): void {
       const deviceId = chosen.moved ? chosen.host.deviceId : parkedDevice;
       progress.host(hostArg, chosen.host.deviceId, chosen.moved && chosen.from ? { host_id: chosen.from.id, ...(chosen.from.deviceId ? { host_device_id: chosen.from.deviceId } : {}), why: chosen.why ?? "no room" } : undefined);
       await refuseHeld([...await devicesOf(hostArg), chosen.host.deviceId]);
+      // Which machine it is, by its own word, before anything is written there.
+      const onReached = async (reached: string) => {
+        if (deviceId && deviceId !== reached) {
+          console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${hostArg} is device ${reached.slice(0, 8)}`);
+          process.exit(1);
+        }
+        await refuseHeld([...await devicesOf(hostArg), reached]);
+      };
       // Every step below reports as it begins; a throw lands its message as
       // the last log line before the daemon records the failure.
       const onStep = (step: Parameters<typeof progress.step>[0]) => progress.step(step);
@@ -443,11 +451,7 @@ export function registerCloudCommand(program: Command): void {
           // was. A throw here prints the server's message and exits 1 — the
           // daemon stamps it on the row as session_error, which by the
           // occupancy rule frees the checkout for the next claimant.
-          const prepared = await wakeCloudHost({ hostArg, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
-          if (deviceId && deviceId !== prepared.deviceId) {
-            console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${prepared.cloud.id} is device ${prepared.deviceId.slice(0, 8)}`);
-            process.exit(1);
-          }
+          const prepared = await wakeCloudHost({ hostArg, onReached, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
           await refuseHeld([prepared.deviceId]);
           const claim = await client.mutation(api.cloud.claimSharedCheckout, {
             api_token: token, conversation_id: conversationId, device_id: prepared.deviceId,
@@ -486,11 +490,7 @@ export function registerCloudCommand(program: Command): void {
           return;
         }
 
-        const prepared = await prepareCloudHost({ hostArg, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
-        if (deviceId && deviceId !== prepared.deviceId) {
-          console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${prepared.cloud.id} is device ${prepared.deviceId.slice(0, 8)}`);
-          process.exit(1);
-        }
+        const prepared = await prepareCloudHost({ hostArg, onReached, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
         await refuseHeld([prepared.deviceId]);
         await waitForDeviceOnline(client, api, token, prepared.deviceId, say);
         onStep("seed");

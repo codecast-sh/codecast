@@ -106,9 +106,12 @@ test("a cloud start asks about the machine the session is on and the host it wou
   } } };
   expect(await placementRefusal(server, "conv", LAPTOP, [BOX, undefined])).toBe("held");
   expect(asked).toEqual([{ from: [LAPTOP], to: [BOX] }]);
+  // A registry id its host has left does not hide the machine that reports the same instance.
+  expect(await placementRefusal(server, "conv", LAPTOP, [LAPTOP, BOX])).toBe("held");
+  expect(asked[1]).toEqual({ from: [LAPTOP], to: [BOX] });
   // A new session named for a machine, one already parked on it, and a host nobody can name before it is reached.
   expect(await placementRefusal(server, "conv", undefined, [BOX])).toBeNull();
-  expect(await placementRefusal(server, "conv", BOX, ["older-id", BOX])).toBeNull();
+  expect(await placementRefusal(server, "conv", BOX, [BOX, BOX])).toBeNull();
   expect(await placementRefusal(server, "conv", LAPTOP, [undefined])).toBeNull();
-  expect(asked).toHaveLength(1);
+  expect(asked).toHaveLength(2);
 });
