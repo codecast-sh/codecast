@@ -32,6 +32,8 @@ export const sessionRecapTables = {
       line: v.optional(v.number()),
     }))),
     error_code: v.optional(v.string()),
+    // A clipped reason beside error_code (the model call's own words, with no key, header or request body). Written for whoever looks into a failure: forVisit never returns it.
+    error_detail: v.optional(v.string()),
     // The newest message the note read: the next open asks again once enough
     // messages have come after it, so a note never sits beside a count it no
     // longer matches.
