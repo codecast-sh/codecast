@@ -122,6 +122,12 @@ describe('the Decisions section', () => {
     expect(kinds(draw([decision('p1', 'a', { source: 'permission' })], [session('a')]))).toEqual(['header:1', 'row:a']);
   });
 
+  test('a prompt whose session the inbox files elsewhere is drawn as its own line, so the count never heads an empty section', () => {
+    const queue = [decision('p1', 'a', { source: 'permission' }), decision('q1', 'b', { source: 'ask' }), decision('d1', 'c')];
+    expect(kinds(draw(queue, [session('b')]))).toEqual(['header:3', 'decision:d1', 'decision:p1', 'row:b']);
+    expect(draw([queue[0]], [], true)[0]).toMatchObject({ count: 1, peek: 'p1?' });
+  });
+
   test("a decision a role's lead holds comes after the person's own, and still stands for its session", () => {
     expect(kinds(draw([decision('d2', 'b', { heldByRole: true }), decision('d1', 'a')], [session('a'), session('b')]))).toEqual(['header:2', 'decision:d1', 'decision:d2']);
   });
