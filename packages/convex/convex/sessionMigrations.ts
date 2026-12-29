@@ -208,7 +208,7 @@ export function matchesProject(projectPath: string | undefined, project: string)
 export async function resolveSelector(
   ctx: { db: any },
   userId: Id<"users">,
-  devices: Array<{ device_id: string }>,
+  devices: Array<{ device_id: string; last_seen?: number }>,
   selector: MigrationSelector,
 ): Promise<{ conversations: any[]; unchecked?: any[] } | { error: string }> {
   const hasTerm = !!(selector.label || selector.from_device_id || selector.project || selector.all);

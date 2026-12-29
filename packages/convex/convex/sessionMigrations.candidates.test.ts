@@ -68,6 +68,36 @@ describe("collectMigrationCandidates", () => {
     expect(heldReason({ ...child, _id: "conversations_task", session_id: "5f0d", runs_in_parent: true }, nothingLive)).toContain("moves with its parent");
   });
 
+  // Its workers are then found by their own rows: no heartbeat of theirs is left to find them by.
+  test("a bulk move off an offline machine takes the workers that were at work there, with no heartbeat left", async () => {
+    const now = Date.now(), HOUR = 3_600_000;
+    const HOST = "down-host", UP = "up-host";
+    const wentDown = now - 12 * 24 * HOUR;
+    const row = (id: string, owner_device_id: string, updated_at: number, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, session_id: `s-${id}`, user_id: USER, owner_device_id, agent_type: "claude_code", status: "active", updated_at, ...more });
+    const worker = { is_subagent: true, runs_in_parent: false, parent_conversation_id: "conversations_lead" };
+    const conversations = [
+      row("lead", HOST, wentDown),
+      row("worker", HOST, wentDown - HOUR, worker),
+      row("inside", HOST, wentDown - HOUR, { ...worker, runs_in_parent: true }),
+      row("done", HOST, wentDown - 48 * HOUR, worker),
+      row("killed", HOST, wentDown - HOUR, { ...worker, inbox_killed_at: 5 }),
+      // Its machine is up and reports no process for it: it is at rest there.
+      row("resting", UP, now - HOUR, worker),
+    ];
+    const devices = [
+      { _id: "devices_1", user_id: USER, device_id: LAPTOP, label: "Mac", last_seen: now },
+      { _id: "devices_2", user_id: USER, device_id: HOST, label: "Down", is_remote: true, last_seen: wentDown },
+      { _id: "devices_3", user_id: USER, device_id: UP, label: "Up", is_remote: true, last_seen: now },
+    ];
+    const ctx = { db: makeFakeDb({ conversations, devices, managed_sessions: [], workflow_runs: [], org_template_instances: [], daemon_commands: [], migration_batches: [], session_migrations: [], pending_messages: [] }) } as any;
+    const listed = (await collectMigrationCandidates(ctx, USER, devices)).map((c) => String(c._id)).sort();
+    expect(listed).toEqual(["conversations_lead", "conversations_worker"]);
+    const moved = async (what: object) => (await performCreateBatch(ctx, USER, { to_device_id: LAPTOP, dry_run: true, ...what }, now)).rows.map((r) => r.conversation_id).sort();
+    expect(await moved({ selector: { all: true } })).toEqual(["conversations_lead", "conversations_worker"]);
+    expect(await moved({ selector: { from_device_id: HOST } })).toEqual(["conversations_lead", "conversations_worker"]);
+    expect(await moved({ conversation_ids: ["conversations_done", "conversations_resting"] })).toEqual(["conversations_done", "conversations_resting"]);
+  });
+
   // What a machine kept for its records, or switched off on purpose, holds stays there, and nothing new lands on it.
   test("no session leaves or joins a held machine, live or not, by name or by selector", async () => {
     const now = Date.now();
