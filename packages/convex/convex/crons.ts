@@ -60,6 +60,8 @@ crons.interval("close quiet problems under a live flow bar", { hours: 6 }, inter
 // A card every queue hides while its run still waits on it, or one still pending on a done or dropped task, tells the
 // session that can act on it, once per card and reason (hiddenCards.ts).
 crons.interval("tell sessions their card is hidden or its task closed", { minutes: 15 }, (internal as any).hiddenCards.tellHiddenCards, {});
+// A card a role heard and cannot answer, past its window and in nobody's queue, goes to its people (handUpStranded).
+crons.interval("hand up cards no role can answer", { hours: 1 }, (internal as any).sessionDecisions.handUpStranded, {});
 
 crons.interval("summarize long assistant conversations", { minutes: 10 }, internal.assistant.longHistory.compress, {});
 
