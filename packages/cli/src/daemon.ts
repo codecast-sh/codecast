@@ -351,7 +351,7 @@ import { ensureGrokFolderTrusted } from "./grokFolderTrust.js";
 import { SyncService, AuthExpiredError, isAuthError, withTimeout, type ConversationLifecycle, type CreateConversationParams } from "./syncService.js";
 import { subagentPromptParent } from "./agentPromptOrigin.js";
 import { declaredSpawnParent } from "./spawnParents.js";
-import { redactSecrets, maskToken } from "./redact.js";
+import { redactSecrets, redactSecretsDeep, maskToken } from "./redact.js";
 import { SECRET_PAYLOAD_MAX } from "@codecast/shared/contracts/secrets";
 import { localTailnetAsync, selfTailnet } from "./cloud/tailnet.js";
 import { RUN_TIMEOUT_MS } from "@codecast/shared/contracts/commandRun";
@@ -2107,6 +2107,9 @@ async function flushRemoteLogsViaHttp(): Promise<void> {
   const logsToSend = (await import("./servers/boot.js")).uploadableLogs(remoteLogQueue.splice(0, 100));
   const logsWithMeta = logsToSend.map(l => ({
     ...l,
+    // Again: a queue an older version left on disk was not redacted.
+    message: redactSecrets(l.message),
+    metadata: redactSecretsDeep(l.metadata),
     daemon_version: daemonVersion,
     platform,
   }));
@@ -2142,8 +2145,8 @@ function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog
     body: JSON.stringify({
       api_token: token,
       level,
-      message: message.slice(0, 2000),
-      metadata,
+      message: redactSecrets(message).slice(0, 2000),
+      metadata: redactSecretsDeep(metadata),
       cli_version: daemonVersion,
       platform,
     }),
@@ -3695,8 +3698,10 @@ function shouldUploadLog(level: LogLevel): boolean {
 
 function enqueueRemoteLog(entry: RemoteLog): void {
   if (!shouldUploadLog(entry.level)) return;
-  if (entry.metadata?.stack) entry.metadata = { ...entry.metadata, stack: redactClaudeProfileDirs(entry.metadata.stack) };
-  remoteLogQueue.push({ ...entry, message: redactClaudeProfileDirs(entry.message) });
+  // Redacted like a transcript, and cut only then: half a secret has no shape to recognise.
+  const metadata = redactSecretsDeep(entry.metadata);
+  if (metadata?.stack) metadata.stack = redactClaudeProfileDirs(metadata.stack).slice(0, 1000);
+  remoteLogQueue.push({ ...entry, metadata, message: redactSecrets(redactClaudeProfileDirs(entry.message)).slice(0, 2000) });
   if (remoteLogQueue.length > MAX_LOG_QUEUE_SIZE) {
     remoteLogQueue.shift();
   }
@@ -3750,7 +3755,7 @@ function log(message: string, level: LogLevel = "info", metadata?: RemoteLog["me
 
   enqueueRemoteLog({
     level,
-    message: message.slice(0, 2000),
+    message,
     metadata,
     timestamp: Date.now(),
   });
@@ -3762,7 +3767,7 @@ function logError(message: string, error?: Error, sessionId?: string): void {
   log(errMsg, "error", {
     session_id: sessionId,
     error_code: error?.name,
-    stack: error?.stack?.slice(0, 1000),
+    stack: error?.stack,
   });
 }
 
