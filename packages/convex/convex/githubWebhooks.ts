@@ -72,9 +72,10 @@ import { newestRows } from "./lib/prWakeContext";
 import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
+import { greenWasTold, tellGreen } from "./lib/checksGreen";
 import { githubProcessorOf } from "./lib/githubProcessors";
 import { headReadSince, hearNews, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
-import { checksOn, isSyntheticSuite, upsertCheck } from "./lib/checkEntries";
+import { foldCheck, type HeldChecks, isSyntheticSuite, setAside } from "./lib/checkEntries";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -191,7 +192,7 @@ async function prsForSha(
     const pr = await prByNumber(ctx, repository, ref.number);
     if (pr) found.push(pr);
   }
-  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks"])));
+  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks", "heads"])));
   if (found.length) return await withChecks(found);
   if (!headSha) return [];
 
@@ -578,12 +579,15 @@ export const applyPRSynchronize = internalMutation({
     const event = args.event_id ? await ctx.db.get(args.event_id) : null;
     if (event?.processed) return { ok: false, taken: true };
     if (event) await ctx.db.patch(event._id, { processed: true });
-    const held = await withPrParts(ctx, await ctx.db.get(args.pr_id), ["checks"]);
+    const held = await ctx.db.get(args.pr_id);
     if (!held) return { ok: false };
-    const said = event && (await hearPull(ctx, event, parsePayload(event), held));
-    const headStands = !!said && (said.old || said.headKnown);
-    if (headStands && held.head_sha !== args.head_sha) {
-      const kept = await patchPullRequest(ctx, args.pr_id, said.fields);
+    const payload = event && parsePayload(event);
+    const said = event && (await hearPull(ctx, event, payload, held));
+    const passedOver = !!said && (said.old || said.headKnown) && held.head_sha !== args.head_sha;
+    // A push names the head it replaced. That one is passed over, and so is its own when a newer is known.
+    const passed_heads = [payload?.before, ...(passedOver ? [args.head_sha] : [])].filter((s) => typeof s === "string");
+    if (passedOver) {
+      const kept = await patchPullRequest(ctx, args.pr_id, { ...said.fields, passed_heads });
       if (kept) await releaseDropped(ctx, held, kept.pr);
       // Pushed over since. GitHub is asked for the head all the same, should its times ever mislead.
       await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, { pr_id: args.pr_id, attempt: 0 });
@@ -597,8 +601,7 @@ export const applyPRSynchronize = internalMutation({
         draft: args.draft,
         ...(args.author_github_username && args.author_github_id ? { author_github_username: args.author_github_username, author_github_id: args.author_github_id } : {}),
       }),
-      // CI's deliveries come by a way of their own, so checks of this head may be here before its push.
-      ...(headStands ? {} : { checks: checksOn(held.checks, args.head_sha) }),
+      passed_heads,
     });
     if (!result) return { ok: false };
     const pr = result.pr;
@@ -625,6 +628,8 @@ export const applyPRSynchronize = internalMutation({
     });
 
     await fireTrigger(ctx, "pr_synchronize", pr);
+    // Its checks had all passed before this push was worked off, and no one was told of this head.
+    if (pr.state === "open" && pr.checks_state === "success" && !(await greenWasTold(ctx, pr))) await tellGreen(ctx, pr);
     // GitHub recomputes mergeability lazily after a push, so ask a little later.
     await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, {
       pr_id: pr._id,
@@ -791,8 +796,10 @@ export const processPRMetaEvent = internalMutation({
     await releaseHeld(ctx, [...(existing.task_ids ?? []), ...(pr.task_ids ?? [])]);
 
     if (action === "reopened") await fireTrigger(ctx, "pr_opened", pr);
-    if (action === "ready_for_review" && !(news.old && pr.draft)) await fireTrigger(ctx, "pr_ready", pr);
-    if (action === "review_requested" && !(news.old && !pr.requested_reviewers?.includes(requestedLogin))) {
+    // Told only while it holds, when newer news or a read from GitHub since says how things stand. The row holds no teams.
+    const known = news.old || news.headKnown;
+    if (action === "ready_for_review" && !(known && pr.draft)) await fireTrigger(ctx, "pr_ready", pr);
+    if (action === "review_requested" && !(known && payload.requested_reviewer && !pr.requested_reviewers?.includes(requestedLogin))) {
       await fireTrigger(ctx, "pr_review_requested", pr);
       await wakeShepherd(ctx, pr._id, "review_requested", requestedLogin ? `requested from ${requestedLogin}` : undefined);
     }
@@ -1142,9 +1149,9 @@ async function applyChecksToPR(
   settled?: Set<Id<"pull_requests">>,
 ): Promise<void> {
   const before = pr.checks_state;
-  let checks = pr.checks;
-  for (const { entry, sha } of items) checks = upsertCheck(checks, sha ? { ...entry, sha } : entry);
-  const result = await patchPullRequest(ctx, pr._id, { checks });
+  let held = pr as HeldChecks;
+  for (const { entry, sha } of items) held = foldCheck(held, sha ? { ...entry, sha } : entry);
+  const result = await patchPullRequest(ctx, pr._id, { checks: held.checks ?? [], ...(held.checks_aside?.length ? { checks_aside: held.checks_aside } : {}) });
   if (!result) return;
   const updated = result.pr;
 
@@ -1186,27 +1193,7 @@ async function applyChecksToPR(
   }
   if (failing.length) return;
 
-  if (updated.checks_state === "success" && before !== "success") {
-    await recordExternalEvent(ctx, {
-      source: "github",
-      team_id: updated.team_id,
-      repository: updated.repository,
-      kind: "pr_check",
-      ...items[items.length - 1].actor,
-      title: `CI passed on PR #${updated.number}`,
-      url: prUrl(updated.repository, updated.number),
-      sha: updated.head_sha,
-      branch: updated.head_ref,
-      pr_id: updated._id,
-      pr_number: updated.number,
-      conversation_id: updated.shepherd_conversation_id,
-      task_ids: updated.task_ids,
-      meta: { status: "completed", conclusion: "success" },
-      dedupe_key: `pr_checks_green:${updated._id}:${updated.head_sha ?? ""}`,
-    });
-    await fireTrigger(ctx, "pr_checks_green", updated);
-    await wakeShepherd(ctx, updated._id, "checks_green");
-  }
+  if (updated.checks_state === "success" && before !== "success") await tellGreen(ctx, updated, items[items.length - 1].actor);
 }
 
 /** A check_run delivery as the check entry it adds and the PRs it belongs to. */
@@ -1305,13 +1292,11 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
   const prs = await prsForSha(ctx, repository, suite.pull_requests, suite.head_sha);
   let applied = 0;
   for (const pr of prs) {
-    // A PR's checks belong to its current head (synchronize clears them), so a
-    // suite for an older head is stale and must not speak for the new one.
-    if (suite.head_sha && pr.head_sha && suite.head_sha !== pr.head_sha) continue;
     // Webhook order is not guaranteed. Standing aside means standing aside for
     // REAL per-run detail, whether it arrived before this suite or after: a
     // previous synthetic entry of our own is no reason to stay quiet.
-    if ((pr.checks ?? []).some((c) => !isSyntheticSuite(c))) continue;
+    const known = [...(pr.checks ?? []), ...((pr as HeldChecks).checks_aside ?? [])];
+    if (known.some((c) => !isSyntheticSuite(c) && (!c.sha || c.sha === (suite.head_sha ?? pr.head_sha)))) continue;
     const entry: CheckEntry = {
       name: suite.app?.name ? `${suite.app.name} checks` : "checks",
       status: "completed",
@@ -1320,6 +1305,11 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
       updated_at: Date.now(),
       external_id: `suite:${suite.id}`,
     };
+    // A suite of another commit must not speak for this head: it waits for its push, or is let go when that is passed over.
+    if (suite.head_sha && pr.head_sha && suite.head_sha !== pr.head_sha) {
+      await patchPullRequest(ctx, pr._id, { checks_aside: setAside(pr as HeldChecks, [{ ...entry, sha: suite.head_sha }]) });
+      continue;
+    }
     await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload), sha: suite.head_sha ?? undefined }], settled);
     applied++;
   }
@@ -1496,9 +1486,6 @@ export const processStatusEvent = internalMutation({
     const sha: string | undefined = payload.sha;
     const context: string | undefined = payload.context;
     if (!repository || !sha || !context) return { success: false };
-    // The checks and the deploy are told apart: this one's deploy may be the last recorded though a newer status is known.
-    const stands = !(await hearNews(ctx, event, payload)).old;
-
     const state: string = payload.state;
     const entry: CheckEntry = {
       name: context,
@@ -1509,6 +1496,8 @@ export const processStatusEvent = internalMutation({
       external_id: `status:${context}`,
     };
 
+    // The checks and the deploy are told apart: this one's deploy may be the last recorded though a newer status is known.
+    const stands = !(await hearNews(ctx, event, payload, { ...entry, sha })).old;
     const prs = stands ? await prsForSha(ctx, repository, undefined, sha) : [];
     for (const pr of prs) {
       await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload), sha }]);
@@ -1972,8 +1961,9 @@ export const matchPRToConversation = internalMutation({
     const linkedIds = [...new Map([...conversations, ...committed].map((c) => [String(c._id), c._id])).values()];
 
     // A row written since this `opened` was sent knows better: it may be merged, renamed, or on a later head.
-    const newer = !!existing && (existing.state !== "open" || existing.updated_at > args.updated_at);
-    if (!newer) await noteNews(ctx, { about: pullNews(args.github_pr_id), said_at: args.updated_at, state: args.ended ? "closed" : "open" });
+    const moved = !!existing && (existing.state !== "open" || existing.updated_at > args.updated_at);
+    const overtaken = moved || (await noteNews(ctx, { about: pullNews(args.github_pr_id), said_at: args.updated_at, state: args.ended ? "closed" : "open" })).old;
+    const newer = !!existing && overtaken;
     const said = newer ? existing : args;
     const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId }, said.title, said.body, said.head_ref);
     const shepherd = chooseShepherdConversation(conversations, args.repository, args.head_ref, committed);
@@ -2003,15 +1993,11 @@ export const matchPRToConversation = internalMutation({
       updated_at: args.updated_at,
     };
 
-    // This write brings another head than the row had: only that head's checks stay.
-    const moved = existing && !newer && existing.head_sha && args.head_sha && existing.head_sha !== args.head_sha
-      ? { checks: checksOn((await withPrParts(ctx, existing, ["checks"])).checks, args.head_sha) } : {};
-
     let prId: Id<"pull_requests">;
     if (existing) {
       prId = existing._id;
       await ctx.db.patch(prId, {
-        ...(newer ? { linked_session_ids: linkedIds, task_ids: existing.task_ids ?? fields.task_ids } : fields),
+        ...(newer ? { linked_session_ids: linkedIds, task_ids: existing.task_ids ?? fields.task_ids } : { ...fields, head_sha: existing.head_sha }),
         ...author,
         shepherd_conversation_id: existing.shepherd_conversation_id ?? shepherd?._id,
         shepherd_enabled: existing.shepherd_enabled ?? false,
@@ -2019,6 +2005,7 @@ export const matchPRToConversation = internalMutation({
     } else {
       prId = await ctx.db.insert("pull_requests", {
         ...fields,
+        head_sha: undefined,
         author_github_username: args.author_username,
         ...author,
         pr_comment_posted: false,
@@ -2029,8 +2016,9 @@ export const matchPRToConversation = internalMutation({
       });
     }
 
+    // The head is written with patchPullRequest, which brings the checks heard of it.
     const offMain = (newer ? existing.state : fields.state) === "merged" && !!args.default_branch && said.base_ref !== args.default_branch;
-    const result = await patchPullRequest(ctx, prId, { ...moved, ...(newer ? {} : { base_sha: args.base_sha }), ...(offMain ? { merged_off_main: true } : {}) });
+    const result = await patchPullRequest(ctx, prId, { ...(newer ? {} : { base_sha: args.base_sha, updated_at: args.updated_at, ...(args.head_sha ? { head_sha: args.head_sha } : {}) }), ...(offMain ? { merged_off_main: true } : {}) });
     const pr = result!.pr;
     const open = pr.state === "open";
 

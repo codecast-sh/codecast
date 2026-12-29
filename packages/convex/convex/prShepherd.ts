@@ -17,8 +17,8 @@ import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { holdsUnread } from "./lib/prWakeUnread";
 import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wakeRetryDelay } from "./lib/prWakeRetry";
 import { syncPullRequestSessions } from "./lib/prSessions";
-import { checksOn } from "./lib/checkEntries";
-import { headNews, knownSince, noteNews, pullNews } from "./lib/githubNews";
+import { settleChecks } from "./lib/checkEntries";
+import { headNews, knownSince, noteNews, pullNews, statusChecksOf } from "./lib/githubNews";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
 import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
@@ -79,9 +79,15 @@ export async function patchPullRequest(
 
   const patch: Record<string, any> = { ...updates };
   const merged: any = { ...before, ...patch };
-  // Whatever brings another head (a push, an edit, a read from GitHub), only the checks that ran on it stay.
-  if (patch.head_sha && before.head_sha && patch.head_sha !== before.head_sha && before.checks?.length && !("checks" in patch)) {
-    patch.checks = merged.checks = checksOn(before.checks, patch.head_sha);
+  // Whatever brings another head (a push, an edit, a read from GitHub), the checks follow it here and nowhere else.
+  const head = patch.head_sha ?? before.head_sha;
+  // A commit status finds only an open pull request at its commit, so those heard before are read then.
+  const opens = head !== before.head_sha || (patch.state === "open" && before.state !== "open");
+  if (head && (opens || patch.passed_heads)) {
+    const held = await withPrParts(ctx, row, ["checks", "heads"]);
+    const settled = settleChecks(held as any, head, patch.passed_heads ?? [], opens ? await statusChecksOf(ctx, before.repository, head) : []);
+    Object.assign(patch, settled);
+    merged.checks = settled.checks;
   }
   if ("checks" in patch) {
     merged.checks_state = foldChecksState(merged.checks);
@@ -574,10 +580,12 @@ export const applyMergeState = internalMutation({
     if (args.mergeable_state !== undefined && args.mergeable_state !== "unknown") {
       patch.mergeable_state = args.mergeable_state;
     }
-    // GitHub can answer a read with how things stood before a delivery we have worked off already.
+    // GitHub can answer a read with how things stood before a delivery we have worked off already, and two reads can be
+    // written in the other order than they were asked.
     const read_at = args.read_at ?? Date.now();
     const said_at = args.said_at ?? read_at;
-    if (!(await knownSince(ctx, pullNews(before.github_pr_id), said_at, read_at))) {
+    const isOld = (about: string) => knownSince(ctx, about, said_at, read_at);
+    if (!(await isOld(pullNews(before.github_pr_id))) && !(await isOld(headNews(before.github_pr_id)))) {
       if (args.head_sha) patch.head_sha = args.head_sha;
       if (args.base_sha) patch.base_sha = args.base_sha;
       if (args.draft !== undefined) patch.draft = args.draft;
