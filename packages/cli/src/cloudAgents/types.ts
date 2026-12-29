@@ -215,7 +215,7 @@ export interface CloudAgentLoginState {
   /** The account the provider named (signed in), else the one the local sign-in names. */
   account?: string;
   plan?: string;
-  /** The provider's reason (signed out, expired, disabled, unreachable). */
+  /** The provider's reason (expired, disabled, unreachable). Signed out: what its CLI runs on instead (an API key), which a sign-in replaces; absent when it has no credential. */
   detail?: string;
   /** The setup problem the provider's answer named (not one found on the machine): what the machine reports until it answers otherwise. */
   setup?: CloudAgentSetupError;
