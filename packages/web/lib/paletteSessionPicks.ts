@@ -1,9 +1,12 @@
 // The command menu's pick lists for one session that a session menu shows as a
 // submenu: which workspace, which priority, how loudly it notifies, and when
 // "Since you looked" shows. Each reads the store once when the list opens and
-// writes through the action its submenu uses.
+// writes through the action its submenu uses. Press a row through
+// useReviewedPick: one that shares the session carries the review to show first.
 import type { ComponentType } from "react";
 import { Bell, ListRestart, Lock, Target, Users, X } from "lucide-react";
+import type { SwitchLedger } from "../components/consequential/ConsequentialSwitch";
+import { workspaceMoveLedger } from "../components/consequential/workspaceMoveLedger";
 import { useInboxStore } from "../store/inboxStore";
 import { gestureToast } from "../store/undoStack";
 import { sessionNotifyKey } from "../store/sessionNotifyTypes";
@@ -15,7 +18,7 @@ import { workspaceChoices } from "./sessionWorkspace";
 import { workspaceKeyHasFeatureIn } from "./teamFeatureRule";
 
 export type SessionPickMode = "session_workspace" | "session_priority" | "session_notify" | "session_recap";
-type Pick = { key: string; label: string; active?: boolean; section?: string; icon?: ComponentType<{ className?: string }>; run: () => void };
+type Pick = { key: string; label: string; active?: boolean; section?: string; icon?: ComponentType<{ className?: string }>; review?: SwitchLedger | null; run: () => void };
 
 const TITLE: Record<SessionPickMode, string> = {
   session_workspace: "Move to workspace…",
@@ -39,8 +42,10 @@ export function sessionPicks(mode: SessionPickMode, session: any): Pick[] {
   if (mode === "session_workspace") {
     const choices = workspaceChoices(session, s.teams as any, s.currentUser?._id) ?? [];
     if (choices.length < 2) return [];
+    const from = choices.find((c) => c.current);
     return choices.map((c) => ({
       key: c.teamId ?? "personal", label: c.name, active: c.current, icon: c.teamId ? Users : Lock,
+      review: workspaceMoveLedger(session, from, c),
       run: () => { if (!c.current) gestureToast(`Moved to ${c.name}`, () => useInboxStore.getState().moveSessionToWorkspace(id, c.teamId)); },
     }));
   }
