@@ -4683,7 +4683,7 @@ accountsCmd
       const count = probe.conversations ?? 0;
       // A named session that needs no revive leaves the account as it is too (requestAccountSwitch).
       const notStopped = () => {
-        console.error(`${options.session} is not stopped on a usage limit or a sign-in, so nothing was switched or restarted.${options.includeSubagents ? "" : " If it is a subagent worker, add --include-subagents."}`);
+        console.error(`${options.session} is not stopped on a usage limit or a sign-in, so nothing was switched or restarted.`);
         process.exit(1);
       };
       if (options.session && count === 0) notStopped();
@@ -4697,7 +4697,16 @@ accountsCmd
       }
       const result = await post(reviveArgs);
       const n = result.conversations ?? 0;
-      if (options.session && n === 0) notStopped();
+      if (options.session && n === 0) {
+        const devices = result.devices ?? 0;
+        if (!devices && !result.unreachable && !result.unswitchable) notStopped();
+        // Nothing went to its machine; the account may have changed on another one all the same.
+        const why = result.unswitchable ? `${result.unswitchable_devices.join(", ")} does not have ${pick.shown} saved`
+          : result.waiting_on_primary_devices?.length ? "its machine runs on the primary's login and waits for that machine"
+          : "its machine is offline";
+        console.error(`${options.session} stays stopped: ${why}.${devices ? ` The switch to ${pick.shown} was sent to ${devices} other device(s).` : " Nothing was switched."}`);
+        process.exit(1);
+      }
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +

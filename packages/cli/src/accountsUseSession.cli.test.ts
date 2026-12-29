@@ -7,8 +7,9 @@ import { loadScaledMs } from "./test-helpers/machineLoad.js";
 const bootMs = Math.max(20_000, loadScaledMs(10_000));
 const full = "jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-/** `cast accounts use spare --continue …` against a server where `blocked` of the asked sessions are stopped on a limit. */
-async function use(blocked: number, args: string[]) {
+/** `cast accounts use spare --continue …` against a server where `blocked` of the asked sessions are stopped on a limit.
+ *  `answer` is what the request itself gets where that differs from its dry run. */
+async function use(blocked: number, args: string[], answer: Record<string, unknown> = {}) {
   const switches: any[] = [];
   const server = Bun.serve({
     port: 0,
@@ -18,7 +19,7 @@ async function use(blocked: number, args: string[]) {
       if (path === "/cli/read") return Response.json(full.startsWith(body.conversation_id) ? { conversation: { id: full }, messages: [] } : { error: "Conversation not found" });
       if (path !== "/cli/accounts/switch") return Response.json({});
       switches.push(body);
-      return Response.json({ devices: blocked && !body.dry_run ? 1 : 0, conversations: blocked });
+      return Response.json({ devices: blocked && !body.dry_run ? 1 : 0, conversations: blocked, unreachable: 0, ...(body.dry_run ? {} : answer) });
     },
   });
   const home = mkdtempSync(join(tmpdir(), "accounts-use-"));
@@ -58,4 +59,24 @@ test("an id that names no session stops before any switch", async () => {
   expect(r.err).toContain("Conversation not found");
   expect(r.code).toBe(1);
   expect(r.switches).toEqual([]);
+}, bootMs + 5_000);
+
+test("one the switch could not reach stays stopped, and the answer says why and whether an account changed elsewhere", async () => {
+  const named = ["--continue", "--session", "jx7aaaa"];
+  const [elsewhere, nowhere, unsaved, waiting, recovered] = await Promise.all([
+    use(1, named, { devices: 1, conversations: 0, unreachable: 1 }),
+    use(1, named, { devices: 0, conversations: 0, unreachable: 1 }),
+    use(1, named, { devices: 1, conversations: 0, unreachable: 0, unswitchable: 1, unswitchable_devices: ["Mini"] }),
+    use(1, named, { devices: 1, conversations: 0, unreachable: 1, waiting_on_primary_devices: ["Cloud"] }),
+    use(1, named, { devices: 0, conversations: 0, unreachable: 0 }),
+  ]);
+  expect(elsewhere.err).toContain("jx7aaaa stays stopped: its machine is offline. The switch to spare was sent to 1 other device(s).");
+  expect(nowhere.err).toContain("jx7aaaa stays stopped: its machine is offline. Nothing was switched.");
+  expect(unsaved.err).toContain("jx7aaaa stays stopped: Mini does not have spare saved.");
+  expect(waiting.err).toContain("jx7aaaa stays stopped: its machine runs on the primary's login and waits for that machine.");
+  expect(recovered.err).toContain("is not stopped on a usage limit or a sign-in");
+  for (const r of [elsewhere, nowhere, unsaved, waiting, recovered]) {
+    expect(r.code).toBe(1);
+    expect(r.out).not.toContain("✓");
+  }
 }, bootMs + 5_000);
