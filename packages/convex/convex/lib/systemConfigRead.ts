@@ -14,8 +14,8 @@ export async function getSystemConfig(ctx: any, key: string): Promise<string | n
   return config?.value ?? null;
 }
 
-/** system_config key: "off" stops the two checks on the queue of scheduled jobs, the CI statuses posted again
- *  (ciStatus.takeDueMarks) and the lateness probe (jobLag.take). Absent or anything else = on. Written by
+/** system_config key: "off" stops the checks on the queue of scheduled jobs: the CI statuses posted again
+ *  (ciStatus.takeDueMarks), the late GitHub deliveries worked off (lateWebhooks.late) and the lateness probe (jobLag.take). Absent or anything else = on. Written by
  *  systemConfig.setJobQueueChecks. */
 export const JOB_QUEUE_CHECKS_KEY = "job_queue_checks";
 
