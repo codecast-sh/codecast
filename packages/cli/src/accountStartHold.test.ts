@@ -54,11 +54,11 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
   const cut = await cutDaemon([
     "startFreshSessionForDelivery", "missingPaneAgent", "launchBlankAgentPane", "blankLaunchAccount", "executeCommandBatch", "executeRemoteCommand",
     "forgetProcessedCommand", "primeCommandClaims", "takePrimedClaim", "agentSwitchConversationId", "sessionStartConversationId",
-    "refusedStartRun", "SAFE_ARG_RE", "buildBlankLaunchArgs", "sanitizeBinaryArgs", "validatePath", "getInitialManagedSessionId", "startedSessionGuard",
+    "refusedStartRun", "SAFE_ARG_RE", "buildBlankLaunchArgs", "sanitizeBinaryArgs", "validatePath", "getInitialManagedSessionId", "startedSessionGuard", "noteStartedSession",
   ], {
     processedCommandIds: new Set(), processedPollCommandIds: new Set(), DETACHED_COMMANDS: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     primedClaims: new Map(), pendingAgentSwitches: new Map(), pendingSessionStarts: new Map(), startedSessionTmux: new Map(),
-    CONFIG_DIR: codecastPath("."), TMUX_SIZE_ARGS: [], activeConfig: null,
+    CONFIG_DIR: codecastPath("."), TMUX_SIZE_ARGS: [], activeConfig: null, trackKnownValueCwd: () => {},
     claudeSdkBackend: opts.sdk ? { owns: () => hosts.length > 0, stop: async () => {} } : null, sdkBackendRefusal: async () => null,
     turnClaims: () => ({ releaseConversation: () => {} }), startClaudeSdkSession: async ({ cwd }: { cwd: string }) => { hosts.push(cwd); },
     ownedByAnotherDevice: () => opts.elsewhere === true, deviceId: () => "device-1", killLocalPanesForConversation: async () => 0, discardPrimedClaim: () => {},
