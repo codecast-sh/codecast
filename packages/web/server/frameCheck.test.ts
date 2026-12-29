@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createServer } from "node:http";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
-import { checkFraming, framingVerdict, headersAt, publicAddresses } from "./frameCheck";
+import { ASKS_AT_ONCE, ASKS_PER_CALLER, checkFraming, createFrameCheck, framingVerdict, headersAt, publicAddresses } from "./frameCheck";
 
 const APP = "https://codecast.sh";
 const v = (h: Record<string, string>, page = "https://example.com/x", app = APP) => framingVerdict(new Headers(h), page, app);
@@ -88,5 +88,33 @@ describe("only public addresses are asked", () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe("how much one caller may have asked", () => {
+  const ask = (n: number) => new URLSearchParams({ u: `https://s${n}.example/`, o: APP });
+
+  test("a caller past the limit gets unknown with no request, a held answer still answers, and others are not held up", async () => {
+    let time = 0;
+    let sent = 0;
+    const answer = createFrameCheck(async () => (sent++, "allows"), () => time);
+    for (let n = 0; n < ASKS_PER_CALLER; n++) expect((await answer(ask(n), "a")).verdict).toBe("allows");
+    expect((await answer(ask(999), "a")).verdict).toBe("unknown");
+    expect(sent).toBe(ASKS_PER_CALLER);
+    expect((await answer(ask(0), "a")).verdict).toBe("allows");
+    expect((await answer(ask(999), "b")).verdict).toBe("allows");
+    time += 10 * 60_000;
+    expect((await answer(ask(1000), "a")).verdict).toBe("allows");
+  });
+
+  test("only so many sites are asked at once", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((ok) => (release = ok));
+    const answer = createFrameCheck(async () => (await gate, "allows"));
+    const held = Array.from({ length: ASKS_AT_ONCE }, (_, n) => answer(ask(n), `c${n}`));
+    expect((await answer(ask(500), "late")).verdict).toBe("unknown");
+    release();
+    expect((await Promise.all(held)).every((r) => r.verdict === "allows")).toBe(true);
+    expect((await answer(ask(500), "late")).verdict).toBe("allows");
   });
 });

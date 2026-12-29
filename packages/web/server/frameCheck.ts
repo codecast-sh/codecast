@@ -145,19 +145,47 @@ export async function checkFraming(url: string, appOrigin: string): Promise<Fram
   return "unknown";
 }
 
-const cache = new Map<string, { verdict: FramingVerdict; at: number }>();
 const CACHE_MS = 10 * 60_000;
+/** Sites one caller may have asked for in a window, and sites asked at once for everybody. The route takes no sign-in
+ *  (signed out share pages use the pane), so these are what keep it from being anyone's free request sender. */
+export const ASKS_PER_CALLER = 60;
+const ASK_WINDOW_MS = 10 * 60_000;
+export const ASKS_AT_ONCE = 32;
 
-/** The /api/frame-check handler body, shared by prod and dev: `u` the page,
- *  `o` the app origin that will frame it. */
-export async function frameCheckResponse(search: URLSearchParams): Promise<{ verdict: FramingVerdict }> {
-  const u = search.get("u") ?? "";
-  const o = search.get("o") ?? "";
-  const key = `${o} ${u}`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return { verdict: hit.verdict };
-  const verdict = await checkFraming(u, o);
-  if (cache.size > 2000) cache.clear();
-  cache.set(key, { verdict, at: Date.now() });
-  return { verdict };
+/**
+ * The /api/frame-check handler body: `u` the page, `o` the app origin that will frame it, `caller` who asks (their
+ * address, when a proxy we trust says it). An answer held for the page costs nothing; past a limit the verdict is
+ * `unknown`, which the pane already handles as a site it could not ask.
+ */
+export function createFrameCheck(check: typeof checkFraming = checkFraming, now: () => number = Date.now) {
+  const cache = new Map<string, { verdict: FramingVerdict; at: number }>();
+  let asks = new Map<string, number>();
+  let windowStart = now();
+  let running = 0;
+  return async (search: URLSearchParams, caller = "unknown"): Promise<{ verdict: FramingVerdict }> => {
+    const u = search.get("u") ?? "";
+    const o = search.get("o") ?? "";
+    const key = `${o} ${u}`;
+    const hit = cache.get(key);
+    if (hit && now() - hit.at < CACHE_MS) return { verdict: hit.verdict };
+    if (now() - windowStart >= ASK_WINDOW_MS) {
+      asks = new Map();
+      windowStart = now();
+    }
+    const asked = asks.get(caller) ?? 0;
+    if (asked >= ASKS_PER_CALLER || running >= ASKS_AT_ONCE) return { verdict: "unknown" };
+    asks.set(caller, asked + 1);
+    running++;
+    try {
+      const verdict = await check(u, o);
+      if (cache.size > 2000) cache.clear();
+      cache.set(key, { verdict, at: now() });
+      return { verdict };
+    } finally {
+      running--;
+    }
+  };
 }
+
+/** The one handler prod and dev share. */
+export const frameCheckResponse = createFrameCheck();
