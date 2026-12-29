@@ -17,7 +17,7 @@ export type AccountChoice = {
 /** What an account's row says about the machine choosing: how many other
  *  machines are on it, and whether it is kept for this one. The server puts it
  *  on the profiles it sends, so a card orders them as the server does. */
-export type Placement = { on_machines?: number; kept?: boolean };
+export type AccountPlacement = { on_machines?: number; kept?: boolean };
 
 /**
  * Orders the accounts a machine may move to (fallbackProfiles, roomiest
@@ -25,7 +25,7 @@ export type Placement = { on_machines?: number; kept?: boolean };
  * how few machines are on them, then the nearly spent, then the unmeasured.
  * Ties keep the order they came in.
  */
-export function rankPlaced<P extends Placement & { usage?: CcUsage | null }>(profiles: readonly P[], now: number): P[] {
+export function rankPlaced<P extends AccountPlacement & { usage?: CcUsage | null }>(profiles: readonly P[], now: number): P[] {
   const tier = (p: P) => {
     const used = headroomScore(p.usage, now);
     if (used < ROOMY_PERCENT) return p.kept ? 0 : 1;

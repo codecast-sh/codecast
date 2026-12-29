@@ -1159,7 +1159,7 @@ export async function listOnlineDevices(
   ctx: { db: any },
   userId: string,
   now: number,
-): Promise<{ online: Doc<"devices">[]; primary: Doc<"devices"> | undefined }> {
+): Promise<{ devices: Doc<"devices">[]; online: Doc<"devices">[]; primary: Doc<"devices"> | undefined }> {
   const devices: Doc<"devices">[] = await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
@@ -1179,7 +1179,7 @@ export async function listOnlineDevices(
   const primary = online
     .filter((d) => !d.is_remote && !isCiReservation(d) && !isRecordsReservation(d))
     .sort((a, b) => rank(a) - rank(b) || b.last_seen - a.last_seen)[0];
-  return { online, primary };
+  return { devices, online, primary };
 }
 
 // The named device, if its daemon can still take a sign-in or mint flow. Both
