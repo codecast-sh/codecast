@@ -126,7 +126,7 @@ export function formatReadResult(result: ReadResult, options: FormatOptions = {}
 
     const isTarget = targetLine !== undefined && msg.line === targetLine;
     const lineNum = String(msg.line).padStart(4);
-    const role = formatRole(msg.role) + (msg.codecast_resume ? ` ${fmt.muted("(sent by codecast after an account limit)")}` : "");
+    const role = formatRole(msg.role) + (msg.codecast_resume ? ` ${fmt.muted("(codecast's own continue to a stopped session)")}` : "");
     // The marker takes the pad's space, never a digit of a long line's number.
     block.push(isTarget ? `${fmt.accent("►")}${lineNum.startsWith(" ") ? lineNum.slice(1) : lineNum}: ${role} ${fmt.accent("← linked")}` : `${lineNum}: ${role}`);
 

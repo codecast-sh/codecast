@@ -49,13 +49,17 @@ async function setup() {
     await ctx.db.patch(row._id, { status: "delivered", echo_message_id: id });
     return id;
   });
+  /** What a machine reports once it ran a switch: the sessions it took on to continue. */
+  const report = (cmd: any, continues: any[] | undefined, over: Record<string, unknown> = {}) => t.run((ctx) => ctx.db.patch(cmd, {
+    executed_at: Date.now(), result: JSON.stringify({ killed: 0, continued: 0, queued: continues?.length ?? 0, ...(continues ? { continues } : {}), admission: "room" }), ...over,
+  } as any));
   const read = async (...messageIds: any[]) => {
     const page: any = await t.query(internal.conversations.readConversationLines, {
       api_token: TOKEN, conversation_id: String(ids.conv), ids: messageIds.map(String), first_line: 1,
     });
     return page.messages as any[];
   };
-  return { t, now, ids, command, send, rows, echo, read };
+  return { t, now, ids, command, send, rows, echo, report, read };
 }
 
 describe("codecast's own continue is marked", () => {
@@ -64,16 +68,19 @@ describe("codecast's own continue is marked", () => {
     const cmd = await s.command({ profile: "pool-b", conversation_ids: [s.ids.conv], continue_blocked: true });
     await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
     const [row] = await s.rows();
-    expect(row.codecast_resume).toBe(true);
-    const [line] = await s.read(await s.echo(row));
-    expect(line).toMatchObject({ role: "user", content: "continue", codecast_resume: true });
+    const line = await s.echo(row);
+    // The first continue goes out before the machine reports, so the mark shows with the report.
+    expect((await s.read(line))[0].codecast_resume).toBeUndefined();
+    await s.report(cmd, [s.ids.conv]);
+    expect((await s.read(line))[0]).toMatchObject({ role: "user", content: "continue", codecast_resume: true });
   });
 
   test("the one a machine sends to a session the switch only follows up on", async () => {
     const s = await setup();
     const cmd = await s.command({ conversation_ids: [], follow_ids: [s.ids.conv] });
     await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
-    expect((await s.rows())[0].codecast_resume).toBe(true);
+    await s.report(cmd, [s.ids.conv]);
+    expect((await s.read(await s.echo((await s.rows())[0])))[0].codecast_resume).toBe(true);
   });
 
   test("the server's backup for a switch", async () => {
@@ -115,19 +122,51 @@ describe("codecast's own continue is marked", () => {
     const [cmd] = await s.t.run((ctx) => ctx.db.query("daemon_commands").collect()) as any[];
     expect(JSON.parse(cmd.args).client_ids).toBeUndefined();
     await s.send(`acct-switch-${cmd._id}-${s.ids.conv}`);
-    expect((await s.rows())[0].codecast_resume).toBe(true);
+    await s.report(cmd._id, [s.ids.conv]);
+    expect((await s.read(await s.echo((await s.rows())[0])))[0].codecast_resume).toBe(true);
   });
 });
 
 describe("nothing else is marked", () => {
+  test("a send under the id of a switch whose machine did not report the session as taken on", async () => {
+    const s0 = await setup();
+    const reports: Array<[string, any[] | undefined, Record<string, unknown>]> = [
+      ["passed over: it had finished", [], {}],
+      ["only another session taken on", [s0.ids.sibling], {}],
+      ["a cast that names none", undefined, {}],
+      ["the switch failed", undefined, { result: undefined, error: "Account switch failed" }],
+      ["a result that is no JSON", undefined, { result: "done" }],
+    ];
+    for (const [what, continues, over] of reports) {
+      const s = await setup();
+      const cmd = await s.command({ profile: "pool-b", conversation_ids: [s.ids.conv] });
+      await s.report(cmd, continues, over);
+      await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
+      const [line] = await s.read(await s.echo((await s.rows())[0]));
+      expect([what, line.content, line.codecast_resume]).toEqual([what, "continue", undefined]);
+    }
+  });
+
+  test("a person's continue, even under the id of a switch that took the session on", async () => {
+    const s = await setup();
+    const cmd = await s.command({ conversation_ids: [s.ids.conv] });
+    await s.report(cmd, [s.ids.conv]);
+    await s.send(`acct-switch-${cmd}-${s.ids.conv}`, { human: true });
+    const [row] = await s.rows();
+    expect(row).toMatchObject({ human: true });
+    expect(row.codecast_resume).toBeUndefined();
+    expect((await s.read(await s.echo(row)))[0].codecast_resume).toBeUndefined();
+  });
+
   test("an ordinary continue, from a session, a person or beside a marked one", async () => {
     const s = await setup();
     const cmd = await s.command({ conversation_ids: [s.ids.conv] });
     await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
     await s.send(undefined);
     await s.send("typed-1", { human: true });
+    await s.report(cmd, [s.ids.conv]);
     const rows = await s.rows();
-    expect(rows.map((r) => r.codecast_resume)).toEqual([true, undefined, undefined]);
+    expect(rows.map((r) => r.codecast_resume)).toEqual([cmd, undefined, undefined]);
     const lines = await s.read(...await Promise.all(rows.map((r) => s.echo(r))));
     expect(lines.map((l) => l.codecast_resume)).toEqual([true, undefined, undefined]);
     expect("codecast_resume" in lines[1]).toBe(false);
@@ -207,6 +246,7 @@ describe("nothing else is marked", () => {
     const s = await setup();
     const cmd = await s.command({ conversation_ids: [s.ids.conv] });
     await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
+    await s.report(cmd, [s.ids.conv]);
     const [row] = await s.rows();
     const real = await s.echo(row);
     const line = (over: Record<string, unknown>) => s.t.run((ctx) => ctx.db.insert("messages", {

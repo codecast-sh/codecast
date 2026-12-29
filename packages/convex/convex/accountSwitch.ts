@@ -679,7 +679,7 @@ export const enqueueSwitchContinue = internalMutation({
       await enqueuePendingMessage(ctx, conv, args.user_id, {
         content: RESUME_TEXT,
         client_id: clientId,
-        codecast_resume: switchOwesResume(command, args.user_id, conversationId, Date.now()),
+        codecast_resume: switchOwesResume(command, args.user_id, conversationId, Date.now()) || undefined,
       });
     }
     if (args.index + 1 >= args.conversation_ids.length) return;

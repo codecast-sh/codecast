@@ -165,7 +165,7 @@ export async function insertSwitchCommands(
       content: RESUME_TEXT,
       client_id: painted ?? opts.loopContinueIds?.[conv._id] ?? blockedContinueClientId(conv._id, opts.now),
       // A painted id is a person's press in the app: that continue is theirs.
-      codecast_resume: !painted,
+      codecast_resume: !painted || undefined,
     });
     sentIds.push(conv._id);
     messaged++;
