@@ -70,3 +70,21 @@ test.each([
   expect(box.textContent).toContain(TOLD);
   await act(async () => root.unmount());
 });
+
+test("a language change repaints the deadline copy and date in the device's zone", async () => {
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  const root = createRoot(box);
+  const decision = { status: "pending", until: { at: Date.UTC(2030, 0, 7, 22), then: "The booking lapses." } } as any;
+  try {
+    await act(async () => root.render(<CardUntil decision={decision} />));
+    expect(box.textContent).toContain("Answer by");
+    await act(async () => useInboxStore.setState({ clientState: { ui: { locale: "zh-CN" } } } as any));
+    expect(box.textContent).toContain("答复");
+    expect(box.textContent).toContain("1月");
+    expect(box.textContent).not.toContain("Jan");
+  } finally {
+    await act(async () => root.unmount());
+    await act(async () => useInboxStore.setState({ clientState: { ui: { locale: "en" } } } as any));
+  }
+});
