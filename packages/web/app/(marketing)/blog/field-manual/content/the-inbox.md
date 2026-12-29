@@ -49,7 +49,7 @@ Each state line also carries the agent's answer to who acts next: still moving, 
 
 ## Answering without leaving the inbox
 
-Most of the time you clear a card by replying to it. The composer at the bottom of a conversation types into the agent's real terminal as its next turn, so a reply flips the session from Needs You back to Working. `Alt+Enter` sends and opens the next card, `Alt+Shift+Enter` sends and stashes, and `Ctrl+Enter` queues the message behind the current turn. On a permission prompt, `y` approves and `n` denies.
+Most of the time you clear a card by replying to it. The composer at the bottom of a conversation types into the agent's real terminal as its next turn, so a reply flips the session from Needs You back to Working. `Alt+Enter` sends and opens the next card, and `Alt+Shift+Enter` sends and stashes. On a permission prompt, `y` approves and `n` denies.
 
 When an agent needs a choice only you can make, it posts a decision card: one question, options with their cost and risk, and its reasoning. The card drops over the conversation, the session moves to Questions, and the left nav grows a Questions count.
 

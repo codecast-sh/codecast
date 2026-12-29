@@ -118,8 +118,6 @@ export const TIPS: TipDef[] = [
     content: 'Cycle message density' },
   { id: 'w-defer', type: 'whisper', shortcutAction: 'session.deferAdvance', phase: 4,
     content: 'Defer and advance' },
-  { id: 'w-queue-msg', type: 'whisper', shortcutAction: 'msg.queue', phase: 4,
-    content: 'Queue message for later' },
   { id: 'w-send-advance', type: 'whisper', shortcutAction: 'msg.sendAdvance', phase: 4,
     content: 'Send and advance to next' },
 

@@ -66,7 +66,7 @@ describe("parked convCommand caller policy", () => {
     expect(conversationView).toMatch(/sendEscape\(conversationId\)\.catch\(\(err\)/);
     expect(await source("../inboxStore.ts")).toMatch(/sendEscape: \(convId: string\) => get\(\)\.convCommand\(convId, "sendEscapeToSession"/);
     expect(conversationView).toContain(
-      "Escape queued — it will send when the connection recovers",
+      "Escape not sent yet. It goes when the connection recovers",
     );
     expect(conversationView).toContain("if (isParkedDispatchError(err)) return;");
     expect(conversationView).toContain('toast.error(err instanceof Error ? err.message : "Failed to send Escape")');

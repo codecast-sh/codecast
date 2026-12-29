@@ -24,11 +24,11 @@ A turn written by several people is consecutive `<user-message from="Name">` par
 
 ## Waiting messages: `pending_messages`
 
-`getConversationPendingMessage.inflight` lists every message that has not reached the session, from every sender, in the order the session takes them (`queue_at ?? created_at`, `convex/lib/sessionQueue.ts`), with the author's name and face, for anyone who can read the session. The web reads it from `pendingMessageStatus[conv].inflight` (registered with `deepFields: ["inflight"]`: the engine skips nested arrays otherwise and a new row behind the same head never landed). Each is a transcript bubble, marked Sending until the daemon types it in and Sent until the agent takes it.
+`getConversationPendingMessage.inflight` lists every message that has not reached the session, from every sender, in the order the session takes them (`queue_at ?? created_at`, `convex/lib/sessionQueue.ts`), with the author's name and face, for anyone who can read the session. The web reads it from `pendingMessageStatus[conv].inflight` (registered with `deepFields: ["inflight"]`: the engine skips nested arrays otherwise and a new row behind the same head never landed). Each is a transcript bubble with no line under it while it is on its way (ct-120649).
 
 - **Nothing waits for the end of a turn.** Every send, Enter or ⌘↵, goes in at once, and Claude takes it at the next tool step. "Queue for later" and the line above the composer (sd-462) were removed at Ashot's request on 2026-12-27.
 - **Stop and send** (⇧Esc) is the one message held on purpose: a row with `status: "held", queued: true` that goes in once the turn has stopped (`stopAndSendForUser`, released by `releaseQueuedRows`). Held rows never count as late: the primary row skips them and `inFlightPending` ignores them, so no "unresponsive" banner or auto-resume.
-- `queueMessage`, `reorderQueued`, `mergeQueued` and `releaseQueued` stay in `dispatch.ts` for tabs opened before the removal; delete them once no client calls them.
+- `queueMessage`, `reorderQueued`, `mergeQueued` and `releaseQueued` stay in `dispatch.ts` for tabs opened before the removal; delete them once no client calls them (ct-121696).
 
 ## Testing with two people
 
