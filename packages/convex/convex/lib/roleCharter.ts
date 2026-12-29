@@ -3,7 +3,7 @@ import type { MutationCtx } from "../_generated/server";
 import { resolveSessionConversation } from "./access";
 import { computeWorkspaceKey } from "./accessKeys";
 import { cliDocWriter, writeDocBody } from "./docBody";
-import { openRoleDoc, readRoleDoc, roleDocToWrite, shownRoleDoc, type RoleDocViewer } from "./roleDocs";
+import { openRoleDoc, readRoleDoc, roleDocLimited, roleDocToWrite, shownRoleDoc, type RoleDocViewer } from "./roleDocs";
 
 // A role's charter has one home: its charter doc (org-roles-standing.md T2).
 // The role row holds only `charter_doc_id`. Every surface that shows the
@@ -94,4 +94,9 @@ export async function writeRoleCharter(ctx: MutationCtx, userId: Id<"users">, ro
     reread: "open the role's charter again",
   });
   return null;
+}
+
+/** The charter as an analyzer reads it. What it writes from it is a proposal the team reads, so a team role's limited charter gives nothing, to its owner too. */
+export async function charterForProposals(ctx: { db: any }, role: any, viewer: Id<"users">): Promise<string> {
+  return role.team_id && (await roleDocLimited(ctx, role, "charter")) ? "" : roleCharterOf(ctx, role, viewer);
 }

@@ -20,7 +20,7 @@ import {
 } from "@codecast/shared/contracts/pageData";
 import { PAGE_READERS, queryText, type ReaderScope, type FetchDeps, type Table } from "./lib/pageReaders";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
-import { withoutClosedCells } from "./lib/limitedDoc";
+import { holdsItsCells, withoutClosedCells } from "./lib/limitedDoc";
 import { createWorkContext } from "./data";
 import { verifyApiToken } from "./apiTokens";
 import { runHogql } from "./sources/posthog";
@@ -225,6 +225,7 @@ async function claimStale(ctx: any, artifactId: Id<"artifacts">, queryId: string
   for (const row of rows) {
     if (dueAt(row) > now) continue;
     if (row.lease_until && row.lease_until > now) continue;
+    if (await holdsItsCells(ctx, row)) continue;
     await ctx.db.patch(row._id, { lease_until: now + PAGE_DATA_LIMITS.lease_ms });
     await ctx.scheduler.runAfter(0, internal.pageData.refresh, { id: row._id });
     claimed.push(row.query_id);
@@ -371,6 +372,8 @@ export const storeResult = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.id);
     if (!row || row.args_json !== args.args_json) return;
+    // A read under way when the sheet was limited, or one its owner asked for by hand.
+    if (await holdsItsCells(ctx, row)) return void (await ctx.db.patch(args.id, { lease_until: undefined }));
     if (args.result_json !== undefined) {
       await ctx.db.patch(args.id, { result_json: args.result_json, truncated: args.truncated, refreshed_at: args.at, attempted_at: args.at, error: undefined, lease_until: undefined, updated_at: args.at });
     } else {

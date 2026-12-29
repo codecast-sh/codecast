@@ -31,6 +31,26 @@ export function syncDecisionDetails(rows: DecisionDetailItem[]): void {
   if (held.length) s.syncTable("sessionDecisions", held, { isDelta: true });
 }
 
+/**
+ * Docs the server stopped showing this person: the store has closed their words
+ * on every decision that carries one (closeDecisionDocInDraft). Somebody who is
+ * asked may still read the doc through its decision, and only the server knows,
+ * so each of those decisions is asked for once and its answer stored: the text
+ * and the person's own rewrite again, or the fixed words. No answer leaves the
+ * words closed.
+ */
+export async function refetchDecisionsOfDocs(convex: { query: (fn: any, args: any) => Promise<any> }, docIds: string[]): Promise<void> {
+  const gone = new Set(docIds);
+  const ids = Object.values(useInboxStore.getState().decisionDetails).flatMap((d) => (d.doc && gone.has(d.doc._id) ? [d._id] : []));
+  for (let i = 0; i < ids.length; i += OPEN_DETAIL_CAP) {
+    const payload = await convex.query(api.sessionDecisions.getWithDocMany, { decision_ids: ids.slice(i, i + OPEN_DETAIL_CAP) }).catch(() => null);
+    if (!Array.isArray(payload) || !payload.length) continue;
+    const rows: DecisionDetailItem[] = payload.map((p: any) => ({ _id: p.decision._id, ...p }));
+    syncDecisionDetails(rows);
+    useInboxStore.getState().reopenDecisionDocs(rows.map((r) => r._id));
+  }
+}
+
 // The decision document page's per-view feeder (D4): getWithDoc by short id
 // ("sd-N") or Convex id, stored under the decision's Convex id so the page
 // paints from cache on the next visit. Returns readiness only; the page reads

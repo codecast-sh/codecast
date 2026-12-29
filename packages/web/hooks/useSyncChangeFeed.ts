@@ -6,6 +6,7 @@ import { admitUnheldSessions } from "../store/cacheRetention";
 import { planCargoApply } from "../lib/syncLogCargo";
 import { track } from "../lib/analytics";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { refetchDecisionsOfDocs } from "./useSyncDecisionDetail";
 import { onSyncWake } from "./syncWake";
 import { beginSyncInflight } from "../store/syncActivity";
 
@@ -233,6 +234,7 @@ export async function applyEntityIds(
     // `delete` action never prunes by itself (it is scope-local).
     const missing = ids.filter((id) => !present.has(id));
     if (missing.length) store.pruneFeedEntities(coll, missing);
+    if (missing.length && coll === "docs") await refetchDecisionsOfDocs(convex, missing);
   }
   return applied;
 }

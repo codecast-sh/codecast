@@ -7127,6 +7127,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // access was revoked — drop the cached body so the page shows "not found"
   // instead of stale content forever.
   dropDocDetail: (id: string) => void;
+  /** The server has answered for these decisions again: their cards take the document's words from it. */
+  reopenDecisionDocs: (decisionIds: string[]) => void;
   // Local-first clear of a row's "assigned to you" ping; its dispatch runs
   // the ackSessionAssignment mutation.
   clearAssignedPing: (conversationId: string) => void;
@@ -10458,7 +10460,8 @@ function forgetDocBodyInDraft(draft: Draft, id: string, now: number): void {
 }
 
 // A decision it is attached to stays, with the server's fixed words where the
-// document stood (convex lib/limitedDoc), until the decision is fetched again.
+// document stood (convex lib/limitedDoc), until the server has answered for it
+// again, which the caller asks at once (refetchDecisionsOfDocs).
 // The reader's own rewrite of the card was made from the text, so it goes too.
 function closeDecisionDocInDraft(draft: Draft, docId: string): void {
   for (const detail of Object.values(draft.decisionDetails)) {
@@ -13724,6 +13727,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   dropDocDetail: sync(function (this: Draft, id: string) {
     forgetDocBodyInDraft(this, id, Date.now());
+  }),
+
+  reopenDecisionDocs: sync(function (this: Draft, decisionIds: string[]) {
+    for (const card of Object.values(this.trialCards)) {
+      const text = card.decision && decisionIds.includes(card.decision._id) ? this.decisionDetails[card.decision._id]?.doc?.content : undefined;
+      if (text && card.doc_md === CLOSED_DECISION_DOC) card.doc_md = text;
+    }
   }),
 
   // Local-first retire of the "assigned to you" ping: the UI clears it the
