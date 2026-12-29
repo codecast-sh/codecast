@@ -64,7 +64,14 @@ async function openPicker() {
     });
     await act(async () => { await new Promise((r) => setTimeout(r, ms)); });
   };
-  return { container, root, type };
+  const enter = async () => {
+    await act(async () => {
+      const props = input[Object.keys(input).find((k) => k.startsWith("__reactProps$"))!];
+      props.onKeyDown({ key: "Enter", preventDefault: () => {}, stopPropagation: () => {} });
+    });
+  };
+  const path = () => (useInboxStore.getState().sessions as any)[stubId]?.project_path;
+  return { container, root, type, enter, path };
 }
 
 test("the folders of the routed machine are listed in the picker, with a sign while they are asked", async () => {
@@ -88,4 +95,33 @@ test("the folders of the routed machine are listed in the picker, with a sign wh
   expect(text).toContain("remote-proj");
   expect(text).not.toContain("Can't list folders");
   expect(container.querySelector("[data-cc-folders-asking]")).toBeNull();
+});
+
+test("a folder the routed machine does not list is opened, never created from here; one it lists is picked", async () => {
+  mode = "answer";
+  const realFetch = globalThis.fetch;
+  const fetched: string[] = [];
+  globalThis.fetch = (async (url: any) => { fetched.push(String(url)); throw new Error("no loopback"); }) as any;
+  try {
+    const { container, root, type, enter, path } = await openPicker();
+    const shown = async (word: string) => {
+      for (let waited = 0; waited < 4_000 && !(container.textContent ?? "").includes(word); waited += 100) await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+      return container.textContent ?? "";
+    };
+    await type("/home/me/code/", 100);
+    expect(await shown("remote-proj")).toContain("remote-proj");
+    await type("/home/me/code/new", 400);
+    const absent = await shown("open ");
+    expect(absent).toContain("open ~/code/new");
+    expect(absent).not.toContain("create");
+    await type("/home/me/code/remote", 100);
+    await shown("remote-proj");
+    await enter();
+    expect(path()).toBe("/home/me/code/remote-proj");
+    expect(fetched.filter((u) => u.includes("/fs/mkdir"))).toEqual([]);
+    await act(async () => { root.unmount(); });
+    container.remove();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

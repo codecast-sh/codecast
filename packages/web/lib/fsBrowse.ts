@@ -10,9 +10,10 @@
 //
 // The picker's two listings (folders in a directory, folders by name) have a
 // second way in for a session routed at ANOTHER of the person's machines, or
-// when no loopback daemon answers: the `browse_folders` daemon command
-// (lib/remoteFolders.ts). The loopback stays first and unchanged, and nothing
-// else here takes that way: sessions per folder, the @ file completion, the
+// when no loopback daemon is found: the `browse_folders` daemon command
+// (lib/remoteFolders.ts). Which of the two it is gets settled first (isHere),
+// so the folders of the machine the person sits at stay on the loopback, and
+// nothing else here takes the second way: sessions per folder, the @ file completion, the
 // "Sharing" check and folder creation stay on the loopback, because they
 // never leave the machine. A remote listing passes the typed path and the folder
 // names through the backend for up to a minute. Cached listings are keyed by
@@ -22,6 +23,8 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useMemo, useState } from "react";
 import type { ConvexReactClient } from "convex/react";
 import { getTerminalEndpoint, isOverrideEndpoint, termHttpBase, type TerminalEndpoint } from "./terminal/endpoint";
+import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
+import { useInboxStore } from "../store/inboxStore";
 import { splitDirQuery, type DiskDir, type DiskListing } from "./utils";
 import { readBrowseFound, readBrowseListing, type BrowseFoldersArgs } from "@codecast/shared/contracts/browseFolders";
 import { askMachine } from "./remoteFolders";
@@ -35,15 +38,13 @@ const ENDPOINT_MISS_TTL_MS = 30_000;
 const DEBOUNCE_MS = 90;
 // Asking another machine goes through the backend: type a little further before it is sent.
 const REMOTE_DEBOUNCE_MS = 250;
-// A loopback that has not answered by now may be a discovery that will not find the machine: the remote ask starts beside it.
-const HEDGE_MS = 700;
 // The quiet sign that a listing is being asked for shows only when the answer is not instant.
 const ASKING_SIGN_MS = 400;
 
 const listings = new Map<string, { at: number; listing: DiskListing }>();
 // What each machine said its home is: "~" and a bare folder resolve there, never against another machine's home.
 const homes = new Map<string, string>();
-// Machines whose daemon has answered on the loopback, so the one the person sits at: asked there only, after the short debounce.
+// Machines whose loopback endpoint this browser holds, so the one the person sits at: asked there only, after the short debounce.
 const loopbackDevices = new Set<string>();
 let endpointMissAt = 0;
 
@@ -51,16 +52,19 @@ let endpointMissAt = 0;
 // failed request pays for discovery. Revalidating first cost a /term/sessions
 // round trip per listing (a second or more on a busy daemon), long enough that
 // the picker settled on its fallback row before the folders arrived.
-async function endpointFor(convex: ConvexReactClient, deviceId: string | null | undefined, force: boolean): Promise<TerminalEndpoint | null> {
+async function findEndpoint(convex: ConvexReactClient, force: boolean): Promise<TerminalEndpoint | null> {
   if (Date.now() - endpointMissAt < ENDPOINT_MISS_TTL_MS) return null;
   const ep = await getTerminalEndpoint(convex, force ? { force: true } : { trustCache: true }).catch(() => null);
-  if (!ep) {
-    endpointMissAt = Date.now();
-    return null;
-  }
+  endpointMissAt = ep ? 0 : Date.now();
+  return ep;
+}
+
+/** This machine's endpoint, or null when `deviceId` names another one. */
+async function endpointFor(convex: ConvexReactClient, deviceId: string | null | undefined, force: boolean): Promise<TerminalEndpoint | null> {
+  const ep = await findEndpoint(convex, force);
   // The picker may be routing the session at another machine; that machine's
   // disk is not this one's.
-  if (deviceId && ep.deviceId !== deviceId && !isOverrideEndpoint(ep)) return null;
+  if (ep && deviceId && ep.deviceId !== deviceId && !isOverrideEndpoint(ep)) return null;
   return ep;
 }
 
@@ -125,22 +129,32 @@ function peekDirListing(deviceId: string | null | undefined, dir: string, hidden
 
 type Asked<T> = { reached: boolean; body: T | null };
 
-/** The first of the asks that reached a machine; the last one's miss when none did. */
-function firstReached<T>(asks: Promise<Asked<T>>[]): Promise<Asked<T>> {
-  return new Promise((resolve) => {
-    let left = asks.length;
-    for (const ask of asks) {
-      void ask.then((a) => {
-        if (a.reached || --left === 0) resolve(a);
-      });
-    }
-  });
+/** Whether `deviceId` is already known to be the machine this browser runs on. */
+function knownHere(deviceId: string): boolean {
+  return loopbackDevices.has(deviceId) || localDeviceIdOf(useInboxStore.getState()) === deviceId;
 }
 
 /**
- * One listing of one machine: the loopback first (when the daemon there is that machine's, it answers in
- * milliseconds and nothing leaves the machine), then, when it is not or does not answer, the machine itself through
- * the backend. `wanted` turns false when a newer text took over, which stops the wait.
+ * Whether `deviceId` is the machine this browser runs on, settled before a folder's name may leave it. The endpoint says
+ * so by itself, without waiting for a listing: one is only ever held for a daemon that answered on the loopback. The
+ * first look is waited out, however long it takes. After a look that found no daemon here, the machine is asked through
+ * the backend at once, and the look is repeated beside it for the next ask.
+ */
+async function isHere(convex: ConvexReactClient, deviceId: string): Promise<boolean> {
+  if (knownHere(deviceId)) return true;
+  if (localDeviceIdOf(useInboxStore.getState())) return false;
+  const missedBefore = endpointMissAt > 0;
+  const look = findEndpoint(convex, false).then((ep) => {
+    const here = !!ep && (ep.deviceId === deviceId || isOverrideEndpoint(ep));
+    if (here) loopbackDevices.add(deviceId);
+    return here;
+  });
+  return missedBefore ? knownHere(deviceId) : look;
+}
+
+/**
+ * One listing of one machine: over the loopback when it is the machine the browser runs on, and only there, however slow
+ * its daemon is; through the backend when it is another. `wanted` turns false when a newer text took over, which stops the wait.
  */
 async function askDevice<T>(
   convex: ConvexReactClient,
@@ -150,24 +164,16 @@ async function askDevice<T>(
   read: (raw: string) => T | null,
   wanted: () => boolean,
 ): Promise<Asked<T>> {
-  let answeredHere = false;
-  const local = daemonAsk<T>(convex, pathAndQuery, { deviceId }).then((a) => {
-    if (a.reached && deviceId) {
-      answeredHere = true;
-      loopbackDevices.add(deviceId);
-    }
-    return a;
-  });
-  // A machine that has answered on the loopback is the one the person sits at: its folders are never asked for elsewhere.
-  if (!deviceId || loopbackDevices.has(deviceId)) return local;
-  const remote = async (): Promise<Asked<T>> => {
-    const answer = await askMachine(convex, deviceId, request, () => wanted() && !answeredHere);
-    if (answer.kind === "none") return { reached: false, body: null };
-    return { reached: true, body: answer.kind === "answer" ? read(answer.raw) : null };
-  };
-  const quick = await Promise.race([local, new Promise<null>((r) => setTimeout(() => r(null), HEDGE_MS))]);
-  if (quick?.reached) return quick;
-  return quick ? remote() : firstReached([local, remote()]);
+  if (!deviceId || (await isHere(convex, deviceId))) return daemonAsk<T>(convex, pathAndQuery, { deviceId });
+  const answer = await askMachine(convex, deviceId, request, wanted);
+  if (answer.kind === "none") return { reached: false, body: null };
+  return { reached: true, body: answer.kind === "answer" ? read(answer.raw) : null };
+}
+
+/** Another machine's listing, which can only be read: nothing here can create a folder there. */
+function readRemoteListing(raw: string): DiskListing | null {
+  const listing = readBrowseListing(raw);
+  return listing && { ...listing, readOnly: true };
 }
 
 /** Directories inside `dir` on this machine; `reached` is false when its
@@ -186,7 +192,7 @@ async function fetchDirListing(
     deviceId,
     `/fs/dirs?path=${encodeURIComponent(dir)}${hidden ? "&hidden=1" : ""}`,
     { op: "dirs", folder: dir, ...(hidden ? { hidden: true as const } : {}) },
-    readBrowseListing,
+    readRemoteListing,
     wanted,
   );
   if (listing) {
@@ -257,9 +263,9 @@ export async function createProjectFolder(
   return made.path;
 }
 
-/** The debounce for a machine: the loopback's, unless this one has not answered there (another machine, or no daemon here). */
+/** The debounce for a machine: the loopback's, unless it is not known to be this one. */
 function debounceFor(deviceId: string | null | undefined): number {
-  return deviceId && !loopbackDevices.has(deviceId) ? REMOTE_DEBOUNCE_MS : DEBOUNCE_MS;
+  return deviceId && !knownHere(deviceId) ? REMOTE_DEBOUNCE_MS : DEBOUNCE_MS;
 }
 
 /** True once a listing or search has been in flight past ASKING_SIGN_MS: the picker's quiet "asking" sign. */
@@ -298,7 +304,7 @@ export function useDirListing(
   const knownHome = deviceId ? homes.get(deviceId) : undefined;
   const useHome = deviceId ? knownHome : home;
   // The base a bare name resolves under comes from the caller's recents, which can be another machine's: outside this one's home it names nothing here.
-  const useBase = knownHome && !loopbackDevices.has(deviceId!) && base !== knownHome && !base?.startsWith(`${knownHome}/`) ? undefined : base;
+  const useBase = knownHome && !knownHere(deviceId!) && base !== knownHome && !base?.startsWith(`${knownHome}/`) ? undefined : base;
   const split = useMemo(() => (opts.enabled ? splitDirQuery(query, useHome, useBase) : undefined), [opts.enabled, query, useHome, useBase]);
   const dir = split?.dir;
   const hidden = split?.hidden ?? false;
