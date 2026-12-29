@@ -44,10 +44,9 @@ import { BrowserPaneOfferChip } from "./browser/BrowserPaneOfferChip";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
 import { BrowserSessionContext } from "../hooks/useBrowserTabActions";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { isCommandMessage, cleanContent, cleanTitle, extractFilePaths, isHiddenSystemNotice, isLimitNoticeSuperseded, isContextOnlyUserMessage, initialSubagentPromptId } from "../lib/conversationProcessor";
-import { foldHostedRetries, type RetryFoldRow } from "../lib/hostedNotice";
-import { ApprovalAnswerLine, HostedNotice, MailConnectChip, RoutineOfferChip, approvalAnswerAddsToReceipt, hostedNoticeKind, offersMailConnect, routineOffer } from "./conversation/HostedNotice";
-import { sessionRoomKey, agentSupportsFork, agentForksFromAnyMessage, isHostedAgentType, isModelSwitchStdout, isForkSeedClientId, isRecoveryContinueClientId, isMidWorkReviveNotice, isMoveInterruptNotice } from "@codecast/shared/contracts";
+import { isCommandMessage, cleanContent, cleanTitle, extractFilePaths, isHiddenSystemNotice, isContextOnlyUserMessage, initialSubagentPromptId } from "../lib/conversationProcessor";
+import { ApprovalAnswerLine, HostedNotice, MailConnectChip, RoutineOfferChip, hostedNoticeKind, offersMailConnect, routineOffer } from "./conversation/HostedNotice";
+import { sessionRoomKey, agentSupportsFork, agentForksFromAnyMessage, isHostedAgentType, isModelSwitchStdout, isForkSeedClientId, isMidWorkReviveNotice, isMoveInterruptNotice } from "@codecast/shared/contracts";
 import { hostedApprovalAnswer, hostedApprovalState, hostedAsks, type HostedApprovalState } from "../lib/hostedApproval";
 import { GROUP_WINDOW_MS } from "@codecast/shared/chat";
 import { useNowWhen } from "../hooks/useCoarseNow";
@@ -86,7 +85,7 @@ import { useSyncQuoteDrafts } from "../hooks/useSyncQuoteDrafts";
 import { useSyncConversationExternalEvents, useExternalEvents, externalEventsOldestFirst } from "../hooks/useSyncExternalEvents";
 import { ExternalEventRow } from "./feed/ExternalEventRow";
 import { ExternalEventGroupRow } from "./feed/ExternalEventGroupRow";
-import { externalEventRowToExternalEvent, foldExternalEventRuns, isQuietExternalEvent, type ExternalEventRecord } from "../lib/externalEvents";
+import { externalEventRowToExternalEvent, isQuietExternalEvent, type ExternalEventRecord } from "../lib/externalEvents";
 import { extractFileChanges } from "../lib/fileChangeExtractor";
 import { CommitCard } from "./CommitCard";
 import { PRCard } from "./PRCard";
@@ -231,6 +230,8 @@ import { useWorkflowLaunch } from "../hooks/useWorkflowLaunch";
 import { usePermissionModeSwitch } from "../hooks/usePermissionModeSwitch";
 import { useForkActions } from "../hooks/useForkActions";
 import { useTimelineTurns } from "../hooks/useTimelineTurns";
+import { useRowVisibility } from "../hooks/useRowVisibility";
+import { assistantParts } from "../lib/assistantParts";
 import { useSessionMentions } from "../hooks/useSessionMentions";
 import { useNavigatorIndex } from "../hooks/useNavigatorIndex";
 import { useToolResultMaps } from "../hooks/useToolResultMaps";
@@ -1243,22 +1244,6 @@ const ConversationViewInner = (
   timelineRef.current = timeline;
   scrollCtxRef.current = { messageCount: conversation?.message_count || messages.length, messagesLen: messages.length, timelineLen: timeline.length, loadedStartIndex: conversation?.loaded_start_index ?? 0 };
 
-  // One card per workflow run: fork copies and transcript round-trips can leave
-  // several messages carrying the same run anchor (with or without the
-  // workflow_event subtype). The first occurrence owns the card; the rest
-  // render nothing.
-  const wfRunCardOwner = useMemo(() => {
-    const owner = new Map<string, string>();
-    for (const item of timeline) {
-      if (item.type !== 'message') continue;
-      const m = item.data as Message;
-      if (m.role !== 'assistant') continue;
-      const ev = parseWorkflowEventContent(m.content);
-      if (ev?.__wf === 'workflow_run' && ev.run_id && !owner.has(ev.run_id)) owner.set(ev.run_id, m._id);
-    }
-    return owner;
-  }, [timeline]);
-
   // Index of the first timeline item that arrived while you were away — newer
   // than your last leave (`unreadAnchorAt`) but no newer than your last focus
   // (`enteredAt`). The "New" divider renders above this row; -1 = nothing new
@@ -1414,85 +1399,9 @@ const ConversationViewInner = (
     }
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
   const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
-  const getPreviousNonToolResultMessage = (index: number): Message | null => {
-    for (let i = index - 1; i >= 0; i--) {
-      const prevItem = timeline[i];
-      if (!prevItem || prevItem.type !== "message") continue;
-      const prevMsg = prevItem.data as Message;
-      if (prevMsg.role === "user") {
-        const kind = userMsgKindMap.get(prevMsg._id);
-        if (kind?.kind === 'tool_results_only' || kind?.kind === 'command' || kind?.kind === 'bash_input' || kind?.kind === 'bash_output') continue;
-      }
-      return prevMsg;
-    }
-    return null;
-  };
-
-  const nextMessage = (index: number): Message | null => {
-    for (let i = index + 1; i < timeline.length; i++) {
-      if (timeline[i]?.type === "message") return timeline[i].data as Message;
-    }
-    return null;
-  };
-  // A hosted turn that failed and was tried again (the person's Try again, or
-  // the engine retrying) reads as one turn: the earlier notices and the
-  // repeated request fold away and the shown notice counts the attempts
-  // (lib/hostedNotice foldHostedRetries, one pass so the two always agree).
-  const retryFold = useMemo(() => {
-    if (!isHostedAgentType(conversation?.agent_type)) return null;
-    const rows: RetryFoldRow[] = [];
-    for (const item of timeline) {
-      if (item?.type !== "message") continue;
-      const m = item.data as Message;
-      const kind = m.role === "user" ? (userMsgKindMap.get(m._id)?.kind ?? "normal") : null;
-      rows.push({ ...m, person: kind === "normal" || kind === "direct_user" });
-    }
-    return { ...foldHostedRetries(rows), personTurns: rows.filter((r) => r.person).length };
-  }, [timeline, userMsgKindMap, conversation?.agent_type]);
-  // A "continue" account recovery sent after a usage limit (not the person).
-  const isRecoveryContinue = (m: Message | null | undefined): boolean =>
-    !!m && m.role === "user" && (isRecoveryContinueClientId(m.client_id) || !!(m as any)._recoveryContinue);
-  // Whether a message's row draws nothing here. renderItem asks this first and
-  // the git runs reach across the rows it names, so the two always agree.
-  const drawsNothing = (msg: Message, index: number): boolean => {
-    if (msg.role === "system") {
-      return hiddenRows.has(msg._id)
-        || (foldWorkingTurns && !cleanKeepsSystemRow(msg.content, msg.subtype))
-        || isLimitNoticeSuperseded(msg.content, msg.subtype, getPreviousNonToolResultMessage(index), isRecoveryContinue(nextMessage(index)));
-    }
-    if (msg.role === "user") {
-      if (hiddenRows.has(msg._id) || nudgeRuns.folded.has(msg._id)) return true;
-      if (!isRecoveryContinue(msg) && retryFold?.hidden.has(msg._id)) return true;
-      const kind = userMsgKindMap.get(msg._id);
-      return kind?.kind === "decision_answer" && isHostedAgentType(conversation?.agent_type) && !approvalAnswerAddsToReceipt(kind.decision.answer);
-    }
-    const wfEvent = parseWorkflowEventContent(msg.content);
-    if (msg.subtype === "workflow_event" || wfEvent) return wfEvent?.__wf === "workflow_run" && !!wfEvent.run_id && wfRunCardOwner.get(wfEvent.run_id) !== msg._id;
-    if (hostedNoticeKind(msg)) return !!retryFold?.hidden.has(msg._id);
-    // Fold mode draws only what the agent said and the cards waiting on the
-    // person; the rest of the turn draws nothing.
-    if (cleanRows && !cleanRows.has(msg._id)) return true;
-    const prev = getPreviousNonToolResultMessage(index);
-    if (prev?.role === "user" && userMsgKindMap.get(prev._id)?.kind === "compaction_prompt") return !extractCompactionSummaryContent(msg.content || "");
-    if (hiddenRows.has(msg._id)) return true;
-    // Condensed: a tool-only message folded into an earlier segment's receipt
-    // never renders on its own: its tools show inside the owner's group.
-    if (feedDensity === "condensed") return turnAggregates.absorbed.has(msg._id);
-    // Compact: a collapsed turn is its last reply, or one card when it said nothing.
-    const turnKey = foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : undefined;
-    if (!turnKey || expandedGroups.has(turnKey)) return false;
-    return msg._id !== (turnAggregates.lastTextOf.get(turnKey) ?? turnAggregates.firstAssistOf.get(turnKey));
-  };
-  // Commits, pushes and the rest of a session's git activity draw as one row
-  // when nothing the reader sees sits between them.
-  const gitRuns = useMemo(
-    () => foldExternalEventRuns(timeline.map((item, index) =>
-      item.type === "external_event" ? { event: item.data }
-        : item.type === "message" ? { drawsNothing: () => drawsNothing(item.data as Message, index) }
-        : {})),
-    // What drawsNothing reads.
-    [timeline, hiddenRows, nudgeRuns, retryFold, userMsgKindMap, wfRunCardOwner, conversation?.agent_type, foldWorkingTurns, cleanRows, feedDensity, foldTurns, turnAggregates, expandedGroups],
-  );
+  const { getPreviousNonToolResultMessage, nextMessage, retryFold, isRecoveryContinue, drawsNothing, gitRuns } = useRowVisibility({
+    timeline, agentType: conversation?.agent_type, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking,
+  });
   // The fork chips' origin line: named by its next prompt after the fork point
   // and sized by its messages since, or, in a clean thread, by what that
   // thread draws there (cleanMainLines).
@@ -3958,11 +3867,7 @@ const ConversationViewInner = (
       if (checkItem.type !== 'message') break;
       const checkMsg = checkItem.data as Message;
       if (checkMsg.role !== 'assistant') break;
-      const hasVisibleContent = (checkMsg.content && stripSystemTags(checkMsg.content).trim().length > 0)
-        || (checkMsg.tool_calls && checkMsg.tool_calls.length > 0)
-        || (showThinking && checkMsg.thinking && checkMsg.thinking.trim().length > 0)
-        || (checkMsg.images && checkMsg.images.length > 0);
-      if (hasVisibleContent) break;
+      if (assistantParts({ ...checkMsg, toolCalls: checkMsg.tool_calls }, showThinking).visible) break;
       prevIdx--;
     }
     const prevItem = prevIdx >= 0 ? timeline[prevIdx] : null;
