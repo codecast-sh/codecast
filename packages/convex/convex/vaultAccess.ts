@@ -20,7 +20,7 @@ import {
   teamOfWorkspace,
   vaultAccessFor,
 } from "./lib/secretAccess";
-import { afterAccessChange, narrowToAdminsPage, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
+import { afterAccessChange, narrowToAdminsPage, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
 import { recordSecretEvent } from "./lib/secretApprovals";
 import { closeAsks } from "./lib/secretAccessAsks";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -395,6 +395,16 @@ export const narrowToAdmins = internalMutation({
     if (!access) return;
     const page = await narrowToAdminsPage(ctx, args.team_id, access, args.actor, args.cursor);
     if (!page.done) await ctx.scheduler.runAfter(0, internal.vaultAccess.narrowToAdmins, { ...args, cursor: page.cursor });
+    if (page.lost.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleNarrowed, { ids: page.ids, lost: page.lost, at: { secret: 0, person: 0 } });
+  },
+});
+
+/** What follows a page of narrowing for the people who lost use, as far as one transaction goes, then on from there. */
+export const settleNarrowed = internalMutation({
+  args: { ids: v.array(v.id("secrets")), lost: v.array(v.id("users")), at: v.object({ secret: v.number(), person: v.number() }) },
+  handler: async (ctx, args) => {
+    const at = await settleLost(ctx, args, args.at);
+    if (at) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleNarrowed, { ...args, at });
   },
 });
 

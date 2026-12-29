@@ -3,7 +3,8 @@
 // admin, stopping or leaving is followed through on every secret they reach.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { ANA_TOKEN, BEN_TOKEN, api, daemonFeed, read, seed, useVaultTestEnv } from "./secrets.testkit";
-import { VAULT_PAGE } from "./lib/secretAccessWrites";
+import { VAULT_PAGE, narrowToAdminsPage, settleLost, type LostAt } from "./lib/secretAccessWrites";
+import { adminsOnlyAccess } from "@codecast/shared/contracts/secretAccess";
 
 setDefaultTimeout(60_000);
 useVaultTestEnv();
@@ -142,8 +143,10 @@ test("removing someone settles every secret, past one page: an admin who read on
   await settle(s);
   expect((await show(s, s.ana, "last")).exposed).toBe(true);
   expect((await benRead(s, "last")).error).toBeTruthy();
-  // What he read stays in his redaction list, so it never reaches a transcript of his.
+  // A secret added after he left never reaches his daemon.
   await add(s, s.ana, "after-he-left", { payload: { value: "value-he-never-had-222" } });
+  expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).not.toContain("value-he-never-had-222");
+});
   expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).not.toContain("value-he-never-had-222");
 });
 
@@ -157,4 +160,71 @@ test("the admins are a grant like any other: added and taken off one secret, and
   // Ben steps down with the admins managing it.
   expect(await s.as(s.ben).mutation(api.vaultAccess.setAccess, { ref: "k", access: { team: "none", grants: [{ to: { admins: true }, role: "manage" }, { to: { user: String(s.ben) }, role: "use" }] } })).toMatchObject({ changed: true });
   expect((await show(s, s.ben, "k")).role).toBe("use");
+});
+
+/** ctx with its database reads counted: each query and each get is one of the 4,096 a transaction may make. */
+const counted = (ctx: any) => {
+  const reads = { n: 0 };
+  const db = new Proxy(ctx.db, {
+    get: (d, k) => (k === "query" || k === "get" ? (...a: any[]) => { reads.n++; return d[k](...a); } : typeof d[k] === "function" ? d[k].bind(d) : d[k]),
+  });
+  return { ctx: { ...ctx, db }, reads };
+};
+
+test("in a team of 120 with kept versions, no transaction nears the read limit, and the last person's copies are still marked out", async () => {
+  const s = await setup();
+  const { last, ids } = await s.t.run(async (ctx: any) => {
+    let last: any;
+    for (let i = 0; i < 118; i++) {
+      last = await ctx.db.insert("users", { name: `P${i}` });
+      await ctx.db.insert("team_memberships", { user_id: last, team_id: s.acme, role: "member", joined_at: 1 });
+    }
+    const ids: any[] = [];
+    for (let i = 0; i < VAULT_PAGE; i++) {
+      const id = await ctx.db.insert("secrets", {
+        workspace: `team:${s.acme}`, team_id: s.acme, short_id: `sec-8${i}`, name: `big-${i}`, kind: "key", status: "ready",
+        created_by: s.ana, created_at: 1, updated_by: s.ana, updated_at: 1, value_updated_at: 400,
+      });
+      for (const from of [100, 200, 300]) {
+        await ctx.db.insert("secret_versions", { secret_id: id, workspace: `team:${s.acme}`, current_from: from, rotated_at: from + 100, rotated_by: s.ana, expires_at: Date.now() + 1e9 });
+      }
+      ids.push(id);
+    }
+    // On the last secret, the last person loaded the second kept value and the current one.
+    for (const at of [250, 450]) {
+      await ctx.db.insert("secret_events", { secret_id: ids.at(-1), workspace: `team:${s.acme}`, kind: "redaction_sync", actor_user_id: last, at });
+    }
+    return { last, ids };
+  });
+
+  const page = await s.t.run(async (raw: any) => {
+    const { ctx, reads } = counted(raw);
+    const done = await narrowToAdminsPage(ctx, s.acme, adminsOnlyAccess(), s.ana, null);
+    return { ids: done.ids, lost: done.lost, reads: reads.n };
+  });
+  expect(page.reads).toBeLessThan(1000);
+  expect(page.ids).toHaveLength(VAULT_PAGE);
+  expect(page.lost).toHaveLength(119);
+  expect(page.lost).toContain(last);
+
+  let at: LostAt | null = { secret: 0, person: 0 };
+  let steps = 0;
+  while (at) {
+    const from: LostAt = at;
+    const step: { at: LostAt | null; reads: number } = await s.t.run(async (raw: any) => {
+      const { ctx, reads } = counted(raw);
+      return { at: await settleLost(ctx, page, from), reads: reads.n };
+    });
+    expect(step.reads).toBeLessThan(2000);
+    at = step.at;
+    expect(++steps).toBeLessThan(100);
+  }
+  expect(steps).toBeGreaterThan(1);
+  const after = await s.t.run(async (ctx: any) => ({
+    secrets: await Promise.all(ids.map((id: any) => ctx.db.get(id))),
+    versions: await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", ids.at(-1))).collect(),
+  }));
+  expect(after.secrets.every((r: any) => r.access.team === "none")).toBe(true);
+  expect(after.secrets.map((r: any) => !!r.exposed_at)).toEqual([...Array(VAULT_PAGE - 1).fill(false), true]);
+  expect(after.versions.map((v: any) => !!v.exposed_at)).toEqual([false, true, false]);
 });

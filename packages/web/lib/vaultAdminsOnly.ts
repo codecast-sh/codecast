@@ -13,7 +13,7 @@ export function vaultAdminsOnlyLedger(team: string, p: AdminsOnlyPreview | null 
     subject: team,
     figures: p
       ? [
-          { value: String(p.open), label: tActive("{count, plural, one {secret closes to the team} other {secrets close to the team}}", { count: p.open }), tone: "warn" },
+          { value: String(p.open), label: tActive("{count, plural, one {secret becomes admins only} other {secrets become admins only}}", { count: p.open }), tone: "warn" },
           { value: String(p.loses.length), label: tActive("{count, plural, one {person loses use} other {people lose use}}", { count: p.loses.length }) },
         ]
       : [],
@@ -26,7 +26,7 @@ export function vaultAdminsOnlyLedger(team: string, p: AdminsOnlyPreview | null 
       { k: tActive("Replace a value"), v: tActive("A person, on the Vault page") },
     ],
     stop: tActive("Turn off here · closed secrets stay closed"),
-    confirm: tActive("Close to the team"),
+    confirm: tActive("Make admins only"),
     ...(p ? {} : { blocked: tActive("Working it out") }),
   };
 }
