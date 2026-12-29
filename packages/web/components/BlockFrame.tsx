@@ -43,10 +43,11 @@ export function BlockFrame({
   wide?: boolean;
   /** Changes when the content does, so the fold is measured again. */
   measureKey?: unknown;
-  /** The block, as it reads inline. */
-  children: ReactNode;
-  /** The block in the fullscreen view, given the way out of it; inline content when omitted. */
-  fullscreen?: (close: () => void) => ReactNode;
+  /** The block, as it reads inline. A function draws a block that cannot be drawn twice: told the way out of
+   *  fullscreen while that is open (null otherwise), it lifts itself over the fullscreen view. */
+  children: ReactNode | ((closeFullscreen: (() => void) | null) => ReactNode);
+  /** The block in the fullscreen view; inline content when omitted. */
+  fullscreen?: () => ReactNode;
 }) {
   const [fullscreen, setFullscreen] = useState(false);
   const [showSource, setShowSource] = useState(false);
@@ -90,6 +91,8 @@ export function BlockFrame({
   // row by thousands of px on every mount, and the virtualized transcript
   // chased each swing with a scroll jump (blank panes, rows drawn over rows).
   // `overflowing` only decides the fade and the control.
+  const lifts = typeof children === "function";
+  const inline = lifts ? children(fullscreen ? () => setFullscreen(false) : null) : children;
   const capped = !expanded;
   const collapsed = overflowing && !expanded;
   const copyButton = (size: number) => copyText !== undefined && (
@@ -115,7 +118,7 @@ export function BlockFrame({
             </button>
           )}
           {copyButton(14)}
-          <button onClick={() => setFullscreen(true)} className={headerBtn} title="Fullscreen">
+          <button onClick={() => { if (lifts) setShowSource(false); setFullscreen(true); }} className={headerBtn} title="Fullscreen">
             <Maximize2 size={14} />
           </button>
         </div>
@@ -126,7 +129,7 @@ export function BlockFrame({
       ) : (
         <>
           <div ref={clipRef} className="relative overflow-hidden" style={capped ? { maxHeight: COLLAPSE_PX } : undefined}>
-            {children}
+            {inline}
             {collapsed && (
               <div
                 className="pointer-events-none absolute inset-x-0 bottom-0 h-16"
@@ -162,7 +165,7 @@ export function BlockFrame({
               </button>
             </div>
             <div className="flex min-h-full items-center justify-center p-8">
-              <div className={`w-full ${wide ? "max-w-none" : "max-w-5xl"}`}>{renderFullscreen ? renderFullscreen(() => setFullscreen(false)) : children}</div>
+              <div className={`w-full ${wide ? "max-w-none" : "max-w-5xl"}`}>{lifts ? null : renderFullscreen ? renderFullscreen() : children}</div>
             </div>
           </div>,
           document.body,

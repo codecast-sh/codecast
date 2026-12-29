@@ -102,12 +102,15 @@ export function CastCanvas({ code, live = false }: { code: string; live?: boolea
   const [copied, setCopied] = useState(false);
   const insets = useSafeAreaInsets();
 
-  const title = useMemo(() => extractCanvasTitle(code), [code]);
-  const excerpt = useMemo(() => extractExcerpt(code), [code]);
+  const runs = live && isLiveCanvas(code);
+  // The card cannot run a script, and the text in the code is from before one
+  // ran ("loading", a counter at 0), so a canvas with a script shows its name only.
+  const named = useMemo(() => extractCanvasTitle(code), [code]);
+  const title = named ?? (runs ? 'Interactive' : null);
+  const excerpt = useMemo(() => (runs ? '' : extractExcerpt(code)), [runs, code]);
   // The canvas document may load nothing but inline and stored images, so a
   // closed picture goes in as the bytes fetched with the reader's sign-in.
   // One with a script gets none: its code could read them and carry them out in a link.
-  const runs = live && isLiveCanvas(code);
   const closed = useMemo(() => (fullscreen && !runs ? closedPicturesDrawn(code) : []), [fullscreen, runs, code]);
   const pictures = useClosedPictures(closed);
   const drawn = fillClosedPictures(code, closed, pictures, { surface: Theme.bgAlt, text: Theme.textMuted });

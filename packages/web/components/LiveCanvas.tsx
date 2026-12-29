@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import { useEventListener } from "../hooks/useEventListener";
 import { liveTokens, useFrameTheme } from "../hooks/useFrameTheme";
@@ -7,6 +7,7 @@ import { coverClosedPictures } from "../lib/canvasClosedPictures";
 import { canvasHrefToRoute } from "../lib/canvasLinks";
 import type { PageHeight } from "../lib/pageFramePool";
 import { getTrustedImageOrigins } from "../lib/trustedImageOrigins";
+import { hash53 } from "../../shared/contracts/inboxSplit";
 import { buildLiveCanvas, CANVAS_FOCUS_MESSAGE, CANVAS_LINK_MESSAGE } from "../../shared/render/liveCanvas";
 import { PAGE_ESCAPE_MESSAGE, PAGE_HEIGHT_MESSAGE } from "../../shared/render/pageTheme";
 import { PooledFrame } from "./PooledFrame";
@@ -16,12 +17,32 @@ const MAX_HEIGHT = 6000;
 
 // The height each canvas last settled at, so a row scrolled back into the
 // virtualized transcript mounts at its real size and nothing under it jumps.
+// Kept by a hash, for the newest few: a canvas can be large, and one still
+// being written passes through here once per version.
 const heights = new Map<string, number>();
+const MAX_HEIGHTS = 200;
+
+export function keepHeight(code: string, height: number) {
+  const key = hash53(code);
+  heights.delete(key);
+  heights.set(key, height);
+  if (heights.size > MAX_HEIGHTS) heights.delete(heights.keys().next().value!);
+}
+
+export const keptHeight = (code: string) => heights.get(hash53(code));
+
+// Fullscreen lifts the canvas into the browser's top layer, over the block's
+// fullscreen view and under its header. The frame stays where it is in the
+// page, so the canvas keeps running: moved or drawn again, it would start over.
+const LIFTED: CSSProperties = { position: "fixed", inset: "64px 0 0", width: "auto", height: "auto", maxWidth: "none", maxHeight: "none", margin: 0, padding: "0 32px 32px", border: 0, overflow: "auto", background: "transparent" };
 
 /** A canvas that runs its own script, in a sandboxed frame (shared/render/liveCanvas.ts). It starts when it comes near
- *  the screen and is kept running for a while after it scrolls away, so coming back finds it as it was left. `fill`
- *  gives it at least the height of the window. Keyed by `code` by its parent. */
-export default function LiveCanvas({ code, title, fill = false, onEscape }: { code: string; title: string | null; fill?: boolean; onEscape?: () => void }) {
+ *  the screen and is kept running for a while after it scrolls away, so coming back finds it as it was left. `closeFullscreen`
+ *  is set while it shows fullscreen, `wide` lets it run the width of the screen there. Keyed by `code` by its parent. */
+export default function LiveCanvas({ code, title, wide = false, closeFullscreen = null }: { code: string; title: string | null; wide?: boolean; closeFullscreen?: (() => void) | null }) {
+  const full = !!closeFullscreen;
+  const stage = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (full) stage.current?.showPopover?.(); }, [full]);
   const [near, watch] = useOnScreen();
   const router = useRouter();
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -34,20 +55,23 @@ export default function LiveCanvas({ code, title, fill = false, onEscape }: { co
     [code, near],
   );
 
-  const [height, setHeight] = useState(() => heights.get(code) ?? FIRST_HEIGHT);
+  const [height, setHeight] = useState(() => keptHeight(code) ?? FIRST_HEIGHT);
+  // Its height at the width of the screen. The inline one holds its place in the thread meanwhile.
+  const [fullHeight, setFullHeight] = useState(0);
   const take = useCallback((h: PageHeight) => {
     if (!Number.isFinite(h.height) || h.height < 1) return;
     const next = Math.min(MAX_HEIGHT, Math.round(h.height));
-    if (!fill) heights.set(code, next);
+    if (full) return setFullHeight(next);
+    keepHeight(code, next);
     setHeight(next);
-  }, [code, fill]);
+  }, [code, full]);
 
   useEventListener("message", (e: MessageEvent) => {
     const frame = frameRef.current;
     if (!frame || e.source !== frame.contentWindow || !e.data || typeof e.data !== "object") return;
     const m = e.data as { type?: unknown; height?: unknown; href?: unknown; pressed?: unknown };
     if (m.type === PAGE_HEIGHT_MESSAGE && typeof m.height === "number") take({ height: m.height, preferred: null });
-    else if (m.type === PAGE_ESCAPE_MESSAGE) onEscape?.();
+    else if (m.type === PAGE_ESCAPE_MESSAGE) closeFullscreen?.();
     // The frame's outer page, which is ours, passes a link on only for a press inside it.
     else if (m.type === CANVAS_LINK_MESSAGE && typeof m.href === "string") {
       const route = canvasHrefToRoute(m.href);
@@ -73,13 +97,13 @@ export default function LiveCanvas({ code, title, fill = false, onEscape }: { co
   });
 
   return (
-    <div
-      ref={watch}
-      data-live-canvas=""
-      // The frame's document paints no backdrop only while both sides name the same scheme.
-      style={{ colorScheme: "light", height: fill ? `max(${height}px, calc(100vh - 64px))` : height }}
-    >
-      {doc && <PooledFrame key={doc} content={{ srcDoc: doc }} poolKey={`canvas${fill ? ":full" : ""}:${code}`} title={title ?? "Canvas"} frameRef={frameRef} onLoad={onLoad} onHeight={take} />}
+    // The frame's document paints no backdrop only while both sides name the same scheme.
+    <div ref={watch} data-live-canvas="" style={{ colorScheme: "light", height }}>
+      <div ref={stage} popover={full ? "manual" : undefined} style={full ? LIFTED : { height: "100%" }}>
+        <div style={full ? { height: `max(${fullHeight}px, 100%)`, maxWidth: wide ? undefined : "64rem", margin: "0 auto" } : { height: "100%" }}>
+          {doc && <PooledFrame key={doc} content={{ srcDoc: doc }} poolKey={`canvas:${code}`} title={title ?? "Canvas"} frameRef={frameRef} onLoad={onLoad} onHeight={take} />}
+        </div>
+      </div>
     </div>
   );
 }
