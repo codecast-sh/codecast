@@ -125,6 +125,7 @@ export const setIdleSummary = internalMutation({
   args: {
     conversation_id: v.id("conversations"),
     revision: v.optional(v.string()),
+    idle_push_id: v.optional(v.id("_scheduled_functions")),
     status_ts: v.optional(v.number()),
     idle_summary: v.optional(v.string()),
     settle_verdict: v.optional(v.union(...SETTLE_VERDICTS.map((s) => v.literal(s)))),
@@ -198,17 +199,26 @@ function settleAskOf(args: { settle_verdict?: SettleVerdict; settle_need?: strin
   return { ...(need ? { need } : {}), text: args.idle_summary };
 }
 
-export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; status_ts?: number; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; silent?: boolean }): Promise<void> {
+export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; status_ts?: number; idle_push_id?: Id<"_scheduled_functions">; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; silent?: boolean }): Promise<void> {
   {
     let recovery: Recovery = "unavailable";
     if (args.revision) {
       const current = await ctx.db.get(args.conversation_id);
       if (!current || revisionOf(current) !== args.revision || current.inbox_killed_at || isClosedSession(current)) return;
       if (args.status_ts !== undefined && !await liveCheckStillApplies(ctx, current, args.status_ts)) return;
+      // The fallback and recovery compete in one transaction. Once the push
+      // has fired, a late model answer must not also start a turn.
+      const pushPending = args.idle_push_id && (await ctx.db.system.get(args.idle_push_id))?.state.kind === "pending";
       // Only a live status transition owns a wake. Summary refreshes and
       // historical backfills must never restart old conversations.
-      if (args.status_ts !== undefined && !args.silent && (args.settle_verdict === "stalled" || args.settle_verdict === "machine_wait")) {
+      if ((!args.idle_push_id || pushPending) && args.status_ts !== undefined && !args.silent && (args.settle_verdict === "stalled" || args.settle_verdict === "machine_wait")) {
         recovery = await recoverQuietTurn(ctx, current, args.status_ts, args.settle_verdict);
+      }
+      if (pushPending) {
+        await ctx.scheduler.cancel(args.idle_push_id);
+        if (recovery !== "continued") await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, {
+          conversation_id: args.conversation_id, status_ts: args.status_ts,
+        });
       }
     }
     const verdict = args.settle_verdict && (await storedVerdict(ctx, args.conversation_id, args.settle_verdict, recovery));
@@ -436,7 +446,7 @@ async function askSettle(ctx: any, conversationId: any, messages: SettleTailMess
   return { ...pass, verdict: verdict ?? undefined, need: need ?? undefined, summary: summary && isUsableIdleSummary(summary) ? summary : undefined };
 }
 
-async function classifySettledTail(ctx: any, conversationId: any, opts: { status_ts?: number; silent?: boolean }): Promise<void> {
+async function classifySettledTail(ctx: any, conversationId: any, opts: { status_ts?: number; silent?: boolean; idle_push_id?: Id<"_scheduled_functions"> }): Promise<void> {
   const job_ends_at = Date.now() + MODEL_JOB_MS;
   const snapshot = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
     conversation_id: conversationId, status_ts: opts.status_ts,
@@ -453,6 +463,7 @@ async function classifySettledTail(ctx: any, conversationId: any, opts: { status
       await ctx.runMutation(internal.idleSummary.setIdleSummary, {
         conversation_id: conversationId,
         revision: snapshot.revision,
+        idle_push_id: opts.idle_push_id,
         status_ts: opts.status_ts,
         idle_summary: summary,
         settle_verdict: verdict,
@@ -474,6 +485,7 @@ async function classifySettledTail(ctx: any, conversationId: any, opts: { status
 
 export const generateIdleSummary = internalAction({
   args: {
+    idle_push_id: v.optional(v.id("_scheduled_functions")),
     status_ts: v.optional(v.number()),
     conversation_id: v.id("conversations"),
     silent: v.optional(v.boolean()),
@@ -481,7 +493,7 @@ export const generateIdleSummary = internalAction({
   handler: async (ctx, args): Promise<void> => {
     if (!process.env.ANTHROPIC_API_KEY) return;
 
-    await classifySettledTail(ctx, args.conversation_id, { status_ts: args.status_ts, silent: args.silent });
+    await classifySettledTail(ctx, args.conversation_id, args);
   },
 });
 
@@ -542,7 +554,7 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
 }
 
 export const classifySettle = internalMutation({
-  args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()) },
+  args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()), idle_push_id: v.optional(v.id("_scheduled_functions")) },
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
     const refusal = await settleCheckRefusal(ctx, conv, args);
@@ -553,7 +565,7 @@ export const classifySettle = internalMutation({
       }
       return refusal;
     }
-    await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, { conversation_id: args.conversation_id, status_ts: args.status_ts });
+    await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, args);
     return { scheduled: true };
   },
 });

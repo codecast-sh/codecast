@@ -7,6 +7,7 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import type { SettleVerdict } from "./idleSummary";
 import schema from "./schema";
+import { scheduleNeedsInputCheck } from "./managedSessions";
 import { scheduleParkCheck } from "./lib/parkCheck";
 import { enqueuePendingMessage } from "./pendingMessages";
 
@@ -234,6 +235,71 @@ test("Stop withdraws an undelivered continuation", async () => {
   expect(await w.queued()).toHaveLength(1);
   await pressStop(w);
   expect((await w.queued())[0]?.status).toBe("cancelled");
+});
+
+for (const delivery_status of ["claimed", "delivery-started", "ambiguous"] as const) {
+  test(`Stop still sends Escape when recovery delivery is ${delivery_status}`, async () => {
+    const w = await quiet("idle");
+    await w.settle("stalled");
+    const [message] = await w.queued();
+    await w.t.run(ctx => ctx.db.patch(message!._id, { delivery_protocol_version: 1, delivery_status }));
+    await pressStop(w);
+    expect((await w.row()).quiet_turn_stopped).toBe(true);
+    expect((await w.queued())[0]?.delivery_status).toBe(delivery_status);
+    const commands = await w.t.run(ctx => ctx.db.query("daemon_commands").collect());
+    expect(commands.filter(c => c.command === "escape")).toHaveLength(1);
+  });
+}
+
+for (const result of ["stalled", "needs_input", "timeout"] as const) {
+  test(`the idle push waits for recovery and handles ${result}`, async () => {
+    const w = await quiet("idle");
+    await w.t.run(async ctx => {
+      const conv = (await ctx.db.get(w.id))!;
+      await ctx.db.patch(conv.user_id, { notification_preferences: { session_idle: true, session_idle_digest: false } } as any);
+      await scheduleNeedsInputCheck(ctx, w.id, "idle", w.at);
+    });
+    const [check] = await w.jobs("classifySettle");
+    await w.t.mutation(internal.idleSummary.classifySettle, check.args[0]);
+    const [model] = await w.jobs("generateIdleSummary");
+    const pending = async () => (await w.jobs("checkNeedsInput")).filter(job => job.state.kind === "pending");
+    const [fallback] = await pending();
+    expect(fallback.scheduledTime).toBeGreaterThan(check.scheduledTime);
+    expect(model.args[0].idle_push_id).toBe(fallback._id);
+    if (result !== "timeout") {
+      await w.t.mutation(internal.idleSummary.setIdleSummary, {
+        ...model.args[0], revision: (await w.tail()).revision, settle_verdict: result,
+      });
+    }
+    const pushes = await pending();
+    expect(await w.queued()).toHaveLength(result === "stalled" ? 1 : 0);
+    if (result === "stalled") {
+      expect(pushes).toHaveLength(0);
+      return;
+    }
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0]._id === fallback._id).toBe(result === "timeout");
+    expect((await w.t.mutation(internal.notifications.checkNeedsInput, pushes[0].args[0])).notified).toBe(true);
+    if (result === "timeout") {
+      // Retire the manually fired fallback before the late answer arrives.
+      await w.t.run(ctx => ctx.scheduler.cancel(fallback._id));
+      await w.t.mutation(internal.idleSummary.setIdleSummary, {
+        ...model.args[0], revision: (await w.tail()).revision, settle_verdict: "stalled",
+      });
+      expect(await w.queued()).toHaveLength(0);
+    }
+  }, 30_000);
+}
+
+test("without recovery the idle push keeps its original grace period", async () => {
+  const w = await quiet("idle");
+  await w.t.run(async ctx => {
+    await ctx.db.delete((await ctx.db.query("system_config").unique())!._id);
+    await scheduleNeedsInputCheck(ctx, w.id, "idle", w.at);
+  });
+  const [check] = await w.jobs("classifySettle");
+  const [push] = await w.jobs("checkNeedsInput");
+  expect(push.scheduledTime).toBeLessThanOrEqual(check.scheduledTime);
 });
 
 test("only a new human send releases Stop, and replaying the old click is harmless", async () => {

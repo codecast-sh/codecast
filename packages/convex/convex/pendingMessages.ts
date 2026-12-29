@@ -1405,6 +1405,7 @@ export async function cancelPendingMessageForUser(
   userId: Id<"users">,
   conversationId: Id<"conversations">,
   ref: { messageId?: string; clientId?: string },
+  inFlight: "throw" | "leave" = "throw",
 ): Promise<string> {
   if (!ref.messageId && !ref.clientId) throw new Error("Message identity required");
   const message = ref.messageId
@@ -1425,6 +1426,7 @@ export async function cancelPendingMessageForUser(
       message.delivery_status === "ambiguous" ||
       message.delivery_status === "claimed"
     ) {
+      if (inFlight === "leave") return message.delivery_status;
       throw new Error("This message is already being delivered to the session");
     }
     await ctx.db.patch(message._id, {

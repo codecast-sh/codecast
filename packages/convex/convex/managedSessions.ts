@@ -19,7 +19,8 @@ import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { scheduleFedSessionSettle, scheduleScribeFold } from "./callChat";
-import { scheduleParkCheck } from "./lib/parkCheck";
+import { MODEL_JOB_MS } from "./lib/anthropic";
+import { recoveryFor, scheduleParkCheck } from "./lib/parkCheck";
 import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
@@ -34,7 +35,7 @@ import { releaseDecisionPushes } from "./lib/decisionPush";
 // own push) lands asynchronously right after this write — the short delay lets
 // the check see it and stand down. Any newer status change makes a scheduled
 // check a no-op: it re-validates agent_status_updated_at at fire time.
-async function scheduleNeedsInputCheck(
+export async function scheduleNeedsInputCheck(
   ctx: any,
   conversationId: Id<"conversations">,
   agentStatus: string,
@@ -63,18 +64,19 @@ async function scheduleNeedsInputCheck(
           ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
           : null;
   if (delay === null) return;
-  if (agentStatus !== "done") await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, { // a done claim's refuting verdict pushes itself (idleSummary)
-    conversation_id: conversationId,
-    status_ts: statusTs,
-  });
-  // The settle classifier rides the same idle or done transition (it checks a
-  // done claim) under its OWN gate (idleSummary.classifySettle): the push check
-  // stands down for pinned, agent-spawned and schedule-run rows, which still need a verdict.
+  const turn = { conversation_id: conversationId, status_ts: statusTs };
+  // A done claim only pushes if the classifier refutes it. For idle, keep an
+  // independent check even if classification fails. Only enabled recovery
+  // needs extra time to withdraw that push before it reaches the person.
+  let idle_push_id: Id<"_scheduled_functions"> | undefined;
+  if (agentStatus !== "done") {
+    const conv = agentStatus === "idle" && await ctx.db.get(conversationId);
+    const defer = conv && await recoveryFor(ctx, conv.user_id);
+    const push = await ctx.scheduler.runAfter(delay + (defer ? MODEL_JOB_MS : 0), internal.notifications.checkNeedsInput, turn);
+    if (agentStatus === "idle") idle_push_id = push;
+  }
   if (agentStatus === "idle" || agentStatus === "done") {
-    await ctx.scheduler.runAfter(delay, internal.idleSummary.classifySettle, {
-      conversation_id: conversationId,
-      status_ts: statusTs,
-    });
+    await ctx.scheduler.runAfter(delay, internal.idleSummary.classifySettle, { ...turn, idle_push_id });
   }
 }
 

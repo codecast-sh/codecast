@@ -290,7 +290,7 @@ export async function insertEscapeCommand(
     if (conv.last_person_turn_at && conv.has_pending_messages) {
       await cancelPendingMessageForUser(ctx, conv.user_id, conv._id, {
         clientId: quietTurnClientId(conv.last_person_turn_at),
-      });
+      }, "leave"); // Escape must reach the daemon even if delivery has begun.
     }
   }
   await ctx.db.insert("daemon_commands", {
