@@ -65,6 +65,7 @@ import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
 import { waitFactsOf } from "./lib/shipPulse";
 import { followUpFailure, prUnseen, type WithScheduler } from "./flowStops";
 import { runRepository } from "./runRepository";
+import type { CancelThen } from "./lib/owedRules";
 
 export { withAgentSessions };
 
@@ -1813,6 +1814,7 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
     await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - run.updated_at) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
     await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
     await scheduleFailedTell(ctx, run._id, now);
+    await ctx.scheduler.runAfter(0, internal.owedChanges.note, { run_id: run._id, at: now });
     failed.push(String(run._id));
   }
   return failed;
@@ -1834,7 +1836,7 @@ export async function resumeRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
 }
 /**
  * A run goes back to `node` and its machine's daemon drives it from there, keeping what it made. Nothing it asked
- * stays on the row (except an answer it already went on from, gateKeptOn), nor its graph's clearance to land (merge_cleared), a problem its failure blocked is unblocked, and `fresh_branch` has the machine read the line's
+ * stays on the row (except an answer it already went on from, gateKeptOn), nor what its last cancel said, nor its graph's clearance to land (merge_cleared), a problem its failure blocked is unblocked, and `fresh_branch` has the machine read the line's
  * graph as it is now. A decision the run waited on is the caller's to settle after, once the run no longer waits on it.
  * A run no runner took past its start made nothing to keep, and no runner continues it (runStart.ts): it goes back to
  * pending, as a new run is, a new attempt its machine starts from the top. `from_start` says it did.
@@ -1846,7 +1848,7 @@ export async function resumeRunAt(ctx: Ctx, _by: Id<"users">, run: Doc<"workflow
   // longer goes on from never will, so it goes back to pending (ct-97276: Hold read running beside the resumed Guard).
   const node_statuses = (run.node_statuses ?? []).map((n) => (n.status === "running" && (fromStart || n.node_id !== node) ? { ...n, status: "pending" as const, started_at: undefined, activity: undefined } : n));
   const gate = (await gateKeptOn(ctx, run, node)) ?? { gate_node_id: undefined, gate_prompt: undefined, gate_choices: undefined, gate_response: undefined, gate_decision_id: undefined };
-  await ctx.db.patch(run._id, { ...at, node_statuses, fail_reason: undefined, fresh_branch: true, ...gate, resume_queued: undefined, merge_cleared: undefined, ...(opts.newAttempt || fromStart ? { visits_reset_at: now } : {}), updated_at: now });
+  await ctx.db.patch(run._id, { ...at, node_statuses, fail_reason: undefined, fresh_branch: true, ...gate, resume_queued: undefined, cancel_then: undefined, merge_cleared: undefined, ...(opts.newAttempt || fromStart ? { visits_reset_at: now } : {}), updated_at: now });
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task?.execution_status === "blocked") await patchTask(ctx, task, { execution_status: undefined, execution_concerns: undefined });
   // The machine's daemon takes commands for its own account: the run's, whoever asked for the resume.
@@ -1946,7 +1948,7 @@ export const cancel = mutation({
 // The stop names the session that ran it and the reason it gave, so a week's cancels can be told apart (superseded,
 // stuck, a wrong start) from the run alone (ct-114124): nearly every cancel is an agent's, never a person's button.
 export const cancelFromCli = mutation({
-  args: { api_token: v.string(), run_id: v.id("workflow_runs"), from_session: v.optional(v.string()), reason: v.optional(v.string()) },
+  args: { api_token: v.string(), run_id: v.id("workflow_runs"), from_session: v.optional(v.string()), reason: v.optional(v.string()), then: v.optional(v.union(v.literal("requeue"), v.literal("replaced"))) },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
@@ -1955,21 +1957,25 @@ export const cancelFromCli = mutation({
     const by = args.from_session ? await findConversationByAnyRef(ctx, args.from_session, auth.userId).catch(() => null) : null;
     const who = by?.short_id ? ` (session ${by.short_id})` : "";
     const why = args.reason?.trim().slice(0, 300);
-    await cancelRunByPerson(ctx, auth.userId, args.run_id, Date.now(), `Cancelled by user${who}${why ? `: ${why}` : ""}`);
+    await cancelRunByPerson(ctx, auth.userId, args.run_id, Date.now(), `Cancelled by user${who}${why ? `: ${why}` : ""}`, args.then ?? (args.from_session ? "unsaid" : "person"));
     return { run_id: args.run_id, was, cancelled: was !== "completed" && was !== "failed" };
   },
 });
 
 /** A person stops a run: it ends naming them (or in `said`), and its task says so, as when a run fails, instead of
  *  reading in progress with nothing running and nothing to restart it. */
-export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">, now = Date.now(), said?: string): Promise<void> {
+export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">, now = Date.now(), said?: string, then: CancelThen = "person"): Promise<void> {
   const run = await ctx.db.get(runId);
   if (!run || !(await canReadRun(ctx, userId, run))) throw new Error("Not found");
   if (!(await canCancelRun(ctx, userId, run))) throw new Error("Unauthorized: not your run");
   const live = run.status !== "completed" && run.status !== "failed", name = (await ctx.db.get(userId))?.name;
   const reason = said ?? (name ? `Cancelled by user (${name})` : "Cancelled by user");
   await cancelCore(ctx, run, now, reason);
-  if (live && run.task_id) await settleRunTask(ctx, run, "failed", reason, now);
+  if (!live) return;
+  await ctx.db.patch(run._id, { cancel_then: then });
+  if (run.task_id) await settleRunTask(ctx, run, "failed", reason, now);
+  // A session's cancel leaves the change owed (owedChanges.ts note); a person's own stop stands, and ends what was owed.
+  await (ctx as Ctx & WithScheduler).scheduler.runAfter(0, internal.owedChanges.note, { run_id: run._id, at: now });
 }
 
 // ── the-line.md L8: the one run list ─────────────────────────────────────────
@@ -2213,6 +2219,7 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
       pr: run.pr ?? null,
       fail_reason: run.fail_reason ?? null,
       ...(await waitFactsOf(ctx, userId, run, task, links)),
+      owed: run.owed && run.owed_look_at ? { why: run.owed.why, since: run.owed.since } : null,
       // The stations' own verdicts, which the stepper reads before the station statuses.
       ci_verdict: run.ci_verdict ? { green: run.ci_verdict.green, head_sha: run.ci_verdict.head_sha, at: run.ci_verdict.at } : null,
       review_verdict: run.review_verdict ? { verdict: run.review_verdict.verdict, at: run.review_verdict.at, head_sha: run.review_verdict.head_sha } : null,

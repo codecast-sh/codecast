@@ -293,6 +293,7 @@ describe("cancelRunByPerson", () => {
     const { ctx, tables } = await seed({ task_id: "tasks_cause" });
     tables.tasks = [{ _id: "tasks_cause", short_id: "ct-9", title: "A problem", status: "in_progress", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, created_at: NOW, updated_at: NOW }];
     tables.task_history = [];
+    ctx.scheduler = { runAfter: async () => {} };
     const { cancelRunByPerson } = await import("./workflow_runs");
     await cancelRunByPerson(ctx, HOST, RUN, NOW + 1);
     expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user (Host)" });
