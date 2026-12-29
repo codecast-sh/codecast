@@ -152,6 +152,19 @@ describe("session overview", () => {
     expect(prompts).toHaveLength(2);
   });
 
+  test("an earlier overview without any steps is written again once, though the new one has none either", async () => {
+    const s = await seed();
+    await s.touch(s.owner);
+    const { narrative } = await s.settled();
+    await s.patchRow({ narrative: { ...narrative, left: undefined, steps: [] } });
+    overview = { ...OVERVIEW, steps: [], left: [] };
+    await s.touch(s.owner);
+    expect((await s.settled()).narrative).toMatchObject({ steps: [], left: [] });
+    await s.touch(s.owner);
+    await s.refresh();
+    expect(prompts).toHaveLength(2);
+  });
+
   test("a session nobody has open any more is left alone", async () => {
     const s = await seed();
     await s.touch(s.owner);

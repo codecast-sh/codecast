@@ -1,0 +1,38 @@
+{
+ "asOf": "2026-01-15T14:16:00.000Z",
+ "notes": "synthetic session: one question, answered, nothing changed. A prompt that gives each request a single result must pass it too",
+ "snapshot": {
+  "rows": [
+   {
+    "line": 1,
+    "role": "user",
+    "content": "Which timezone do our nightly reports run in? Just want to know, don't change anything.",
+    "timestamp": 1768485840000
+   },
+   {
+    "line": 2,
+    "role": "assistant",
+    "content": "UTC. The schedule starts them at 02:00 UTC, which is 9 PM in New York in winter. I read the schedule file and changed nothing.",
+    "timestamp": 1768486080000,
+    "tool_calls": [
+     {
+      "name": "Bash",
+      "input": "{\"command\": \"grep -n nightly schedule.yml\"}"
+     }
+    ]
+   },
+   {
+    "line": 3,
+    "role": "user",
+    "content": "great, that's all I needed",
+    "timestamp": 1768486320000
+   },
+   {
+    "line": 4,
+    "role": "assistant",
+    "content": "Glad that helps.",
+    "timestamp": 1768486560000
+   }
+  ]
+ }
+}

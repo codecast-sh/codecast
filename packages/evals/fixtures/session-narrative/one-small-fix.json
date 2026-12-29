@@ -1,0 +1,44 @@
+{
+ "asOf": "2026-01-15T14:16:00.000Z",
+ "notes": "synthetic session: one small request, done and live. One result tells it all, so a prompt that gives each request a single result must pass it too",
+ "snapshot": {
+  "rows": [
+   {
+    "line": 1,
+    "role": "user",
+    "content": "The footer on the pricing page still says 2025. Make it 2026.",
+    "timestamp": 1768485840000
+   },
+   {
+    "line": 2,
+    "role": "assistant",
+    "content": "Changed to 2026. The year was typed by hand in the footer file, and no other page has its own copy.",
+    "timestamp": 1768486080000,
+    "tool_calls": [
+     {
+      "name": "Bash",
+      "input": "{\"command\": \"git commit -m 'footer year 2026'\"}"
+     }
+    ]
+   },
+   {
+    "line": 3,
+    "role": "user",
+    "content": "ok push it",
+    "timestamp": 1768486320000
+   },
+   {
+    "line": 4,
+    "role": "assistant",
+    "content": "Pushed. The pricing page now shows 2026 in the footer, checked on the live site.",
+    "timestamp": 1768486560000,
+    "tool_calls": [
+     {
+      "name": "Bash",
+      "input": "{\"command\": \"git push origin main\"}"
+     }
+    ]
+   }
+  ]
+ }
+}
