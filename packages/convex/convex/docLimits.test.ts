@@ -110,14 +110,11 @@ describe("a linked session that changes who sees it", () => {
     expect(says(await w.as("member").query(api.docs.webGet, { id: w.ids.note }))).toBe(true);
   });
 
-  test("the workspace sweep leaves a limit alone, reports none, and repairs the kept key", async () => {
+  test("the workspace sweep leaves a limit alone and reports none", async () => {
     const { internal } = await import("./_generated/api");
     const w = await world({ linked: true });
     await w.limit("owner", w.ids.note);
     expect((await w.t.mutation(internal.teamScopeSweep.sweepPage, { table: "docs", apply: true })).findings).toEqual([]);
-    expect(await w.get(w.ids.note)).toMatchObject({ workspace: own(w), owner_limit: { workspace: team(w) } });
-    await w.patch(w.ids.note, { owner_limit: { workspace: own(w) } });
-    expect((await w.t.mutation(internal.teamScopeSweep.sweepPage, { table: "docs", apply: true })).findings).toHaveLength(1);
     expect(await w.get(w.ids.note)).toMatchObject({ workspace: own(w), owner_limit: { workspace: team(w) } });
   });
 });

@@ -100,6 +100,7 @@ type Ctx = { db: any };
 
 import { ANALYSIS_WINDOW_MS, IDLE_ROLE_DAYS, WAKE_HISTORY_DAYS, ANALYSIS_CAPS, LANDING_WINDOW_MS, LONG_RUNNING_MIN_AGE_MS } from "./lib/orgAnalysisCaps";
 import { charterToEdit, roleCharterOf } from "./lib/roleCharter";
+import { roleDocLimited } from "./lib/roleDocs";
 import { isPriorityCard } from "./lib/priorityCardAccess";
 import { SESSION_USE_DAYS, sessionUseOf, type SessionUse } from "./lib/sessionUse";
 export { ANALYSIS_WINDOW_MS, IDLE_ROLE_DAYS, WAKE_HISTORY_DAYS, ANALYSIS_CAPS, LANDING_WINDOW_MS, LONG_RUNNING_MIN_AGE_MS } from "./lib/orgAnalysisCaps";
@@ -322,7 +323,8 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
       reports_to: parent,
       scope: scopeNames,
       whole_workspace: isWholeWorkspaceRole(role),
-      charter: (await roleCharterOf(ctx, role, userId)).slice(0, 400) || undefined,
+      // Whoever reads this writes a proposal the team reads.
+      charter: (role.team_id && (await roleDocLimited(ctx, role, "charter")) ? "" : await roleCharterOf(ctx, role, userId)).slice(0, 400) || undefined,
       standing: !!role.anchor_id,
       checked_at: role.checked_at ?? null,
       hands,

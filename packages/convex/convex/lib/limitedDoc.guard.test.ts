@@ -45,13 +45,12 @@ describe("who looks at whether a document is limited", () => {
     HELPER,
     "callStage.ts", // grants on a board go into the kept readers
     "docLimits.ts", // limits and opens
-    "docs.ts", // makes no plan out of a limited document
+    "docs.ts", // copies nothing onto a plan, and makes none from it
     "lib/docLimit.ts", // the field's own module
     "lib/orgChangeLog.ts", // writes no text of it to the log
     "lib/shareToken.ts", // makes no link to it
-    "orgRoles.ts", // copies no line of a limited brief onto a session
     "schema.ts",
-    "teamScopeSweep.ts", // recomputes the kept key
+    "teamScopeSweep.ts", // leaves a limited document alone
   ];
 
   test("only the named places, and each of them still does", () => {

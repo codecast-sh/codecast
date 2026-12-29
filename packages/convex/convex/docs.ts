@@ -7,7 +7,7 @@ import { FOREIGN_PLAN_CAPS, foreignProse, referenceGuidance, foreignTaskSource }
 import type { RegisteredQuery } from "convex/server";
 import { resolveActor } from "./lib/actor";
 import { afterRoleDocWrite } from "./orgRoles";
-import { isLimitedToOwner, mayCopyToPlan } from "./lib/docLimit";
+import { isLimitedToOwner } from "./lib/docLimit";
 import { v, type ObjectType } from "convex/values";
 import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } from "./functions";
 import { Id, type Doc } from "./_generated/dataModel";
@@ -460,7 +460,7 @@ async function syncDocToPlanEntity(
   if (doc?.plan_id) {
     const plan = await ctx.db.get(doc.plan_id);
     if (plan) {
-      if (mayCopyToPlan(doc, plan)) await ctx.db.patch(plan._id, { title, goal, updated_at: now });
+      if (!isLimitedToOwner(doc)) await ctx.db.patch(plan._id, { title, goal, updated_at: now });
       if (conversationId && !plan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
         await makePermanent(ctx, conversationId, "plan");
         await ctx.db.patch(plan._id, { session_ids: [...(plan.session_ids || []), conversationId] });
@@ -484,7 +484,7 @@ async function syncDocToPlanEntity(
     .withIndex("by_doc_id", (q: any) => q.eq("doc_id", docId))
     .first();
   if (existingPlan) {
-    if (mayCopyToPlan(doc, existingPlan)) await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
+    if (!isLimitedToOwner(doc)) await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
     if (!doc?.plan_id) await ctx.db.patch(docId, { plan_id: existingPlan._id });
     if (conversationId && !existingPlan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
       await makePermanent(ctx, conversationId, "plan");
@@ -785,7 +785,7 @@ export const patch = mutation({
       const plan = await ctx.db.get(doc.plan_id);
       if (plan) {
         const { title, goal } = extractPlanInfo(newContent);
-        if (title && mayCopyToPlan(doc, plan as any)) await ctx.db.patch(plan._id, { title, goal, updated_at: Date.now() });
+        if (title && !isLimitedToOwner(doc)) await ctx.db.patch(plan._id, { title, goal, updated_at: Date.now() });
       }
     }
 
@@ -2365,6 +2365,9 @@ export const webPromoteToPlan = mutation({
       }
       notFound("Plan not found");
     }
+
+    // Its title would stand on the plan, which is a row of its own with readers of its own.
+    if (isLimitedToOwner(doc)) throw new Error("This doc is limited to its owner, so no plan can be made from it. Open it again first: cast doc limit <doc> --off");
 
     const { nextShortId } = await import("./counters");
     const short_id = await nextShortId(ctx.db, "pl");
