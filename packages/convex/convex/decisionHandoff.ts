@@ -1,7 +1,8 @@
 // Handing an open decision to someone else, and taking it back.
 //
 // Pass: a person gives the decision to a teammate (it leaves the current
-// people's queues and enters theirs) or to a role (the role is woken on it and
+// people's queues and enters theirs; on a card that can Ship, a reader who did
+// not hold it only joins them) or to a role (the role is woken on it and
 // may answer it; its people keep the card, held by the role). A note rides on
 // `passed_to` and reaches the teammate as a notification.
 //
@@ -35,7 +36,7 @@ import { escalationTargetIds } from "@codecast/shared/contracts/decisionEscalati
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { userCanAccessRole } from "./lib/orgAccess";
-import { answerOwners, canShip, findDecision, markedHops, mayHandOn, userMayRead } from "./lib/decisionAccess";
+import { answerOwners, askedAfter, canShip, findDecision, markedHops, mayHandOn, userMayRead } from "./lib/decisionAccess";
 import { heldToAnswer } from "./lib/stackAuthority";
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { recordHandoffEntry } from "./decisionThread";
@@ -111,7 +112,8 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
   // A trial's question may be given to a teammate (the team's decision inbox assigns it); it never climbs a role's line.
   if (row.trial && to.kind === "role") return { error: "A trial run's question stays with its trial" };
   const by_holder = await mayHandOn(ctx, userId, row, teamId);
-  if (row.holder?.kind === to.kind && row.holder.id === to.id && (to.kind === "role" || row.asked_user_ids?.length === 1)) {
+  const alone = row.asked_user_ids?.length === 1 || row.passed_to?.by_holder === false;
+  if (row.holder?.kind === to.kind && row.holder.id === to.id && (to.kind === "role" || alone)) {
     // Theirs by a reader's pass alone, or a role's under nothing it can answer by: whoever has the card to give still
     // makes it theirs to answer.
     const gives = by_holder && (to.kind === "role" ? !(await heldToAnswer(ctx, row)) : canShip(row) && !answerOwners(row).some((id) => String(id) === to.id));
@@ -128,8 +130,9 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
     if (String(target._id) !== String(userId) && !(teamId && (await isTeamMember(ctx, target._id, teamId)))) {
       return { error: `${target.name ?? "They"} is not on this decision's team` };
     }
-    await ctx.db.patch(row._id, { passed_to, escalated: undefined, covering_for: undefined, holder: { kind: "user", id: to.id }, holder_key: `user:${to.id}`, asked_user_ids: [target._id], ...(row.hops ? { hops: markedHops(row) } : {}), updated_at: now });
-    await syncDecisionInbox(ctx, row._id, [target._id], now, true, { announce: false });
+    const asked_user_ids = askedAfter(row, [target._id], by_holder);
+    await ctx.db.patch(row._id, { passed_to, escalated: undefined, covering_for: undefined, holder: { kind: "user", id: to.id }, holder_key: `user:${to.id}`, asked_user_ids, ...(row.hops ? { hops: markedHops(row) } : {}), updated_at: now });
+    await syncDecisionInbox(ctx, row._id, asked_user_ids, now, true, { announce: false });
     await noticeHandoff(ctx, row, "decision_passed", userId, [target._id], note);
     await recordHandoffEntry(ctx, row, { event: "passed", by: userId, to: { kind: "user", ids: [String(target._id)] }, note, at: now });
     return { passed: true };
@@ -238,17 +241,18 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   const by_holder = answerOwners(row).some((id) => String(id) === String(ownerId)) || (await mayHandOn(ctx, userId, row, teamId));
   // A pass to the first of them, so ownership moves and re-asks keep it where it was sent; the others share the card.
   const passed_to = { kind: "user" as const, id: String(to[0]), by: userId, at: now, note, by_holder, ...handedOn(row, by_holder) };
+  const asked_user_ids = askedAfter(row, to, by_holder);
   await ctx.db.patch(row._id, {
     passed_to,
     escalated: { by: userId, at: now, note, to },
     covering_for: undefined,
     holder: { kind: "user", id: String(to[0]) },
     holder_key: `user:${to[0]}`,
-    asked_user_ids: to,
+    asked_user_ids,
     ...(row.hops ? { hops: markedHops(row) } : {}),
     updated_at: now,
   });
-  await syncDecisionInbox(ctx, row._id, to, now, true, { announce: false });
+  await syncDecisionInbox(ctx, row._id, asked_user_ids, now, true, { announce: false });
   await noticeHandoff(ctx, row, "decision_escalated", userId, to, note);
   await recordHandoffEntry(ctx, row, { event: "escalated", by: userId, to: { kind: "user", ids: to.map(String) }, note, at: now });
   // Each role among several equal managers hears it and may recommend; the
