@@ -30,6 +30,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { apiTokenEvents, hashToken } from "./apiTokens";
 import { requireTeamAdmin } from "./lib/access";
 import { addTeamMember } from "./teams";
+import { removedSince } from "./lib/teamInvites";
+import { isTeamMember } from "./privacy";
 import { teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { MDM_VENDORS, mdmEmailVariable } from "./lib/mdmVendors";
 import { personNamer } from "./lib/personNaming";
@@ -365,6 +367,11 @@ export const completeEnrollment = mutation({
     const user = await ctx.db.get(userId);
     if (!enrollmentEmailMatches(row.email, user?.email)) {
       throw accessError("FORBIDDEN", `This device is enrolled for ${row.email}. Sign in as ${row.email} to finish (you are signed in as ${user?.email ?? "another account"}).`);
+    }
+    // The profile keeps its token after its person is removed: it is no way back in.
+    const member = await isTeamMember(ctx, userId, row.team_id);
+    if (!member && (await removedSince(ctx, row.team_id, token.created_at, user))) {
+      throw accessError("FORBIDDEN", `${team.name}'s admins removed this account from the team. Ask them to invite you again.`);
     }
     await addTeamMember(ctx, userId, team, "Enrolled a managed device", token.created_by);
     const now = Date.now();

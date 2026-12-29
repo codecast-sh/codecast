@@ -19,10 +19,11 @@ export function inviteIsPending(invite: { accepted_at?: number; invite_code: str
 }
 
 // An admin removal is recorded on the person's invite row for the team
-// (team_invites, by their address and their account), so the link they still
-// hold does not let them straight back in. Everyone else's link keeps working:
-// it refuses only a code generated before the removal, and only until an admin
-// invites them again (a fresh invite email, or a new code).
+// (team_invites, by their address and their account), so the link or the
+// enrollment profile they still hold does not let them straight back in.
+// Everyone else's keeps working: it refuses only a credential issued before the
+// removal, and only until an admin invites them again (a fresh invite email, a
+// new code or a new enrollment token).
 export async function recordAdminRemoval(
   ctx: { db: any },
   team: { _id: Id<"teams">; invite_code?: string },
@@ -43,23 +44,30 @@ export async function recordAdminRemoval(
   });
 }
 
-/** Whether an admin removed this person after the team's code was made, and no admin has invited them since. */
-export async function removedSinceCodeIssued(
+/** Whether an admin removed this person after `issuedAt`, when the credential they bring was made, and no admin has invited them since. */
+export async function removedSince(
   ctx: { db: any },
-  team: { _id: Id<"teams">; invite_code_expires_at?: number },
+  teamId: Id<"teams">,
+  issuedAt: number,
   person: { _id?: Id<"users">; email?: string } | null,
 ): Promise<boolean> {
   const email = person?.email?.trim().toLowerCase();
-  const invite = email ? await inviteRowFor(ctx, team._id, email) : null;
+  const invite = email ? await inviteRowFor(ctx, teamId, email) : null;
   const byAccount: any[] = person?._id
     ? await ctx.db
         .query("team_invites")
-        .withIndex("by_team_removed_user", (q: any) => q.eq("team_id", team._id).eq("removed_user_id", person._id))
+        .withIndex("by_team_removed_user", (q: any) => q.eq("team_id", teamId).eq("removed_user_id", person._id))
         .collect()
     : [];
   const removedAt = Math.max(0, ...[invite, ...byAccount].map((r) => r?.removed_at ?? 0));
   if (!removedAt) return false;
-  if (invite && invite.created_at > removedAt && (await isTeamAdmin(ctx, invite.invited_by, team._id))) return false;
-  const issuedAt = team.invite_code_expires_at ? team.invite_code_expires_at - INVITE_CODE_TTL_MS : 0;
+  if (invite && invite.created_at > removedAt && (await isTeamAdmin(ctx, invite.invited_by, teamId))) return false;
   return issuedAt <= removedAt;
 }
+
+/** The same, for the team's current invite code. */
+export const removedSinceCodeIssued = (
+  ctx: { db: any },
+  team: { _id: Id<"teams">; invite_code_expires_at?: number },
+  person: { _id?: Id<"users">; email?: string } | null,
+): Promise<boolean> => removedSince(ctx, team._id, team.invite_code_expires_at ? team.invite_code_expires_at - INVITE_CODE_TTL_MS : 0, person);
