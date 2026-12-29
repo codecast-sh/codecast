@@ -218,7 +218,8 @@ import { buildDisclaimShellPrefix } from "./disclaim.js";
 import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { runCastCommand } from "./runCastCommand.js";
-import { dropResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, noteSessionRenamed, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, sessionIdsOf, SessionMap, stopWatch, type ResumeClaim } from "./resumeClaim.js";
+import { transcriptRebuild, type TranscriptRebuild } from "./transcriptRebuild.js";
+import { dropResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, noteSessionRenamed, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, resumeStallsForTests, sessionIdsOf, SessionMap, stopWatch, type ResumeClaim } from "./resumeClaim.js";
 export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair, resumeReadinessPollMs } from "./resumeClaim.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
@@ -506,7 +507,7 @@ import {
   removeForkArtifactJsonl,
   resolveResumeAgentType,
   resumeShortId,
-  resumeTmuxName,
+  resumeTmuxName, resumeTmuxPrefix,
   rewriteSubagentJsonlToUuid,
   upgradedLegacyResumeTmuxName,
   grokStableRulesFragment,
@@ -603,12 +604,16 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 }
 
 /** Type a launch line (typedLaunchLine) once the shell shows it whole, then Enter (typeLineIntoShell); a pane that never takes it closes. */
-async function typeIntoPane(target: string, command: string, conversationId?: string): Promise<void> {
+async function typeIntoPane(target: string, command: string, conversationId?: string, stopped?: () => boolean): Promise<void> {
   await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (message, agentAlive) => {
     log(message, "warn");
     if (conversationId && syncServiceRef) reportMemoryKill(ownLines(syncServiceRef), conversationId, message, agentAlive).catch(logConvexFailure);
   });
-  await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
+  await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => {
+    if (stopped?.() && args[0] === "send-keys") throw new Error("the session was stopped");
+    return (await tmuxExec(args)).stdout;
+  } }).catch(async (err) => {
+    if (stopped?.()) throw err; // the caller closes the pane it made: this name may be a later one's by now
     log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
     await killTmuxSessionAndTree(target.split(":")[0], "continues", "launch-not-taken").catch(() => {});
     throw err;
@@ -9062,6 +9067,7 @@ async function executeRemoteCommand(
           // conversation (ct-51691).
           await teardownConversationBackendsLive(conversationId, "continues", { interruptActiveTurn: true });
           restartingSessionIds.set(sessionId, Date.now());
+          const stopped = stopWatch(sessionId);
           try {
             const cwd = projectPath
               ? await resolveResumeCwdOrRefuse({ recordedCwd: projectPath, cwdOverride: projectPath, conversationId })
@@ -9095,10 +9101,13 @@ async function executeRemoteCommand(
                     reconFilePath = "";
                   } else {
                     let reconJsonl: string;
+                    const projectsDir = await claudeProfileProjectsDir(syncServiceRef, conversationId);
+                    if (stopped()) throw new Error("the session was stopped meanwhile");
                     ({ jsonl: reconJsonl, sessionId: newSessionId } = generateClaudeCodeJsonl(exportData, { tailMessages, cwd }));
-                    ({ filePath: reconFilePath } = writeClaudeCodeSession(reconJsonl, newSessionId, cwd, await claudeProfileProjectsDir(syncServiceRef, conversationId)));
+                    ({ filePath: reconFilePath } = writeClaudeCodeSession(reconJsonl, newSessionId, cwd, projectsDir));
                   }
                   if (reconFilePath) setPosition(reconFilePath, fs.statSync(reconFilePath).size);
+                  if (stopped()) throw new Error("the session was stopped meanwhile");
                   rebindConversationSession(sessionId, newSessionId, conversationId, cwd);
                   dropResumeInFlight(newSessionId); // one that began since is of the old agent: joining it would undo the switch
                   const resumed = await autoResumeSession(
@@ -9242,6 +9251,9 @@ async function executeRemoteCommand(
           }
         }
         restartingSessionIds.set(sessionId, Date.now());
+        // A kill or a move from here on ends the whole command: no step below, resume, rebuild or blank start, may follow it.
+        const stopped = stopWatch(sessionId);
+        resumeOptions.stopped = stopped;
         // Reparented onto this machine: ensure the repo is checked out locally
         // (clone if missing) BEFORE resolving the resume cwd, so the resume and
         // its reconstruct-from-Convex JSONL write have a real directory. If no
@@ -9403,27 +9415,24 @@ async function executeRemoteCommand(
           }
           break;
         }
-        let resumed = false;
-        if (forceReconstitute) {
-          log(`[REMOTE] Force-reconstituting session ${sessionId.slice(0, 8)} from DB${projectPath ? ` in ${projectPath}` : ""}`);
-          resumed = await repairAndResumeSession(sessionId, "", readTitleCache(), projectPath, conversationId, resumeAgentType, resumeOptions);
-        } else {
-          log(`[REMOTE] Force-resuming session ${sessionId.slice(0, 8)}${projectPath ? ` in ${projectPath}` : ""}`);
-          const outcome = await resumeOrRepair(
-            sessionId,
-            () => autoResumeSession(sessionId, "", readTitleCache(), projectPath, conversationId, resumeAgentType, resumeOptions),
-            () => {
-              log(`[REMOTE] Auto-resume failed for ${sessionId.slice(0, 8)}, attempting repair...`);
-              return repairAndResumeSession(sessionId, "", readTitleCache(), projectPath, conversationId, resumeAgentType, resumeOptions);
-            },
-          );
-          if (outcome === "cancelled") {
-            log(`[REMOTE] Not resuming ${sessionId.slice(0, 8)}: it was stopped, or its transcript transfer was cancelled`);
-            restartingSessionIds.delete(sessionId);
-            result = JSON.stringify({ skipped: true, reason: "transfer_cancelled" });
-            break;
-          }
-          resumed = outcome !== null;
+        log(`[REMOTE] Force-${forceReconstitute ? "reconstituting" : "resuming"} session ${sessionId.slice(0, 8)}${forceReconstitute ? " from DB" : ""}${projectPath ? ` in ${projectPath}` : ""}`);
+        const outcome = await resumeOrRepair(
+          sessionId,
+          async () => !forceReconstitute && await autoResumeSession(sessionId, "", readTitleCache(), projectPath, conversationId, resumeAgentType, resumeOptions),
+          () => {
+            if (!forceReconstitute) log(`[REMOTE] Auto-resume failed for ${sessionId.slice(0, 8)}, attempting repair...`);
+            return repairAndResumeSession(sessionId, "", readTitleCache(), projectPath, conversationId, resumeAgentType, resumeOptions);
+          },
+        );
+        const resumed = outcome === "resumed" || outcome === "repaired";
+        const endStopped = () => {
+          log(`[REMOTE] Not resuming ${sessionId.slice(0, 8)}: it was stopped, or its transcript transfer was cancelled`);
+          restartingSessionIds.delete(sessionId);
+          result = JSON.stringify({ skipped: true, reason: "transfer_cancelled" });
+        };
+        if (outcome === "cancelled" || (!resumed && stopped())) {
+          endStopped();
+          break;
         }
         if (resumed) {
           if (conversationId) {
@@ -9474,6 +9483,7 @@ async function executeRemoteCommand(
           }
           log(`[REMOTE] Resume failed for ${sessionId.slice(0, 8)}, reconstituting session from DB in ${cwd}...`);
           let reconstituted = false;
+          const rebuild = transcriptRebuild(sessionId);
 
           // cursor-agent and opencode own their session stores (SQLite), and
           // pi/grok own their JSONL trees under ~/.pi and ~/.grok — none of them
@@ -9490,9 +9500,12 @@ async function executeRemoteCommand(
                 let reconJsonl: string;
                 let newSessionId: string;
                 let reconFilePath: string;
+                const modelProvider = reconAgent === "codex" ? await (await import("./codexDefaultModel.js")).codexProviderIn() : undefined;
+                const projectsDir = await claudeProfileProjectsDir(syncServiceRef, conversationId);
+                if (stopped()) { endStopped(); break; } // nothing waits between here and the write
                 if (reconAgent === "codex") {
-                  ({ jsonl: reconJsonl, sessionId: newSessionId } = generateCodexJsonl(exportData, { sessionId, cwd, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
-                  ({ filePath: reconFilePath } = writeCodexSession(reconJsonl, newSessionId));
+                  ({ jsonl: reconJsonl, sessionId: newSessionId } = generateCodexJsonl(exportData, { sessionId, cwd, modelProvider }));
+                  ({ filePath: reconFilePath } = writeCodexSession(reconJsonl, newSessionId, undefined, undefined, rebuild.write));
                 } else if (reconAgent === "grok") {
                   const files = generateGrokSession(exportData, { tailMessages: chooseClaudeAutoTrim(exportData), cwd });
                   ({ sessionId: newSessionId, filePath: reconFilePath } = writeGrokSession(files));
@@ -9510,7 +9523,7 @@ async function executeRemoteCommand(
                   const TOKEN_BUDGET = CLAUDE_AUTO_TRIM_TARGET_TOKENS;
                   const tailMessages = chooseClaudeTailMessagesForTokenBudget(exportData, TOKEN_BUDGET);
                   ({ jsonl: reconJsonl, sessionId: newSessionId } = generateClaudeCodeJsonl(exportData, { tailMessages, sessionId, cwd }));
-                  ({ filePath: reconFilePath } = writeClaudeCodeSession(reconJsonl, newSessionId, cwd, await claudeProfileProjectsDir(syncServiceRef, conversationId)));
+                  ({ filePath: reconFilePath } = writeClaudeCodeSession(reconJsonl, newSessionId, cwd, projectsDir, rebuild.write));
                 }
                 if (reconFilePath) setPosition(reconFilePath, fs.statSync(reconFilePath).size);
                 log(`[REMOTE] Reconstituted ${reconAgent} JSONL for ${sessionId.slice(0, 8)} (${exportData.messages.length} msgs)`);
@@ -9547,7 +9560,11 @@ async function executeRemoteCommand(
               }
             } catch (reconErr) {
               log(`[REMOTE] Reconstitution failed for ${sessionId.slice(0, 8)}: ${reconErr instanceof Error ? reconErr.message : String(reconErr)}`);
-            }
+            } finally { rebuild.settle(); }
+          }
+          if (!reconstituted && stopped()) {
+            endStopped();
+            break;
           }
 
           // resume_session is only triggered by explicit user actions (kill & restart, repair): never give up silently.
@@ -9571,7 +9588,7 @@ async function executeRemoteCommand(
             const blankAgentType = resumeAgentType || "claude";
             log(`[REMOTE] Starting blank ${blankAgentType} session in ${cwd}`);
             try {
-              const { entry: { tmuxSession, sessionId: blankSessionId } } = await launchBlankAgentPane({ conversationId, agentType: blankAgentType, cwd, config });
+              const { entry: { tmuxSession, sessionId: blankSessionId } } = await launchBlankAgentPane({ conversationId, agentType: blankAgentType, cwd, config, stopped });
               // Same redelivery contract as the resume branches above: a first message that
               // exhausted its budget against the old pane, or on the previous owner, has to reach this one.
               await clearConversationDeliveryAndResumeState(conversationId, undefined, "resume_session_blank");
@@ -9580,6 +9597,10 @@ async function executeRemoteCommand(
               // line names the new session so a pane that never links can be traced back to here.
               log(`[REMOTE] Started fresh session ${tmuxSession} for conversation ${conversationId.slice(0, 12)} newSid=${blankSessionId?.slice(0, 8) ?? "-"} (the old session could not be resumed)`, "warn");
             } catch (spawnErr) {
+              if (stopped()) {
+                endStopped();
+                break;
+              }
               error = `Failed to start fresh session: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`;
             }
           }
@@ -24660,6 +24681,10 @@ export type ResumeOptions = {
   onProcessSpawned?: () => void;
   /** This resume's hold on the session (resumeClaim.ts). */
   claim?: ResumeClaim;
+  /** Writes the transcript this resume rebuilds; a stop puts back what was there. */
+  rebuild?: TranscriptRebuild;
+  /** Set by longer work this resume is part of: whether the session was stopped since that work began. */
+  stopped?: () => boolean;
   /**
    * Runs a transcript transfer without the account-switch hold, keeping the
    * in-flight guard fresh while it runs; "superseded" when another resume
@@ -26063,6 +26088,11 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     logDelivery(`Not resuming ${sessionId.slice(0, 8)}: a herdr take is swapping its agent`);
     return false;
   }
+  sessionId = runningIdOf(sessionId);
+  if (opts?.stopped?.()) {
+    noteResumeCancelled(sessionId);
+    return false;
+  }
   const existing = resumeInFlight.get(sessionId);
   if (existing) {
     const ageOf = () => Date.now() - (resumeInFlightStarted.get(sessionId) ?? 0);
@@ -26091,7 +26121,8 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
   }
   let releaseAccountResume: (() => void) | undefined;
-  const claim: ResumeClaim = resumeClaim(sessionId, resumeInFlight, resumeInFlightStarted, () => promise, () => resumeTransferTouchMs, () => resumeAllowed(sessionId, conversationId, opts));
+  const rebuild = transcriptRebuild(sessionId);
+  const claim: ResumeClaim = resumeClaim(sessionId, resumeInFlight, resumeInFlightStarted, () => promise, () => resumeTransferTouchMs, () => resumeAllowed(sessionId, conversationId, opts), opts?.stopped);
   const promise = Promise.resolve().then(async () => {
     const canResume = (): Promise<boolean> => resumeAllowed(sessionId, conversationId, opts);
     if (!(await canResume()) || resumeInFlight.get(sessionId) !== promise) return false;
@@ -26115,6 +26146,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
         releaseAccountResume = undefined;
       },
       claim,
+      rebuild,
       duringTransfer: async (run) => {
         const held = !!releaseAccountResume;
         releaseAccountResume?.();
@@ -26140,6 +26172,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     return await promise;
   } finally {
     claim.release();
+    rebuild.settle();
     if (resumeInFlight.get(sessionId) === promise) {
       lastResumeAt.set(resumedAs(sessionId, conversationId), Date.now());
       resumeInFlight.delete(sessionId);
@@ -26242,7 +26275,7 @@ export const executeRemoteCommandForTests = executeRemoteCommand;
 export const hibernationConcurrencyForTests = {
   sendAgentStatus, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,
   pendingHibernationStamps, hibernationStampWrites, hibernationStampCleared,
-  pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, autoResumeSession, accountLifecycleGate,
+  pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, autoResumeSession, heartbeatHealthCheck, accountLifecycleGate,
   hibernationInFlight, hibernationEvidenceJobs, abandonedEvidenceJobs, subagentActivityByParent, tmuxTargetLocks,
   freshClaims: (pid: number, registryDir: string) => hookClaimsForPid(pid, { fresh: true, registryDir }),
   setResumeInner: (fn: typeof autoResumeSessionInner | null) => { resumeInnerForTests = fn; },
@@ -26487,6 +26520,16 @@ function resumeLaunchLine(a: {
   return `${a.resumeAccountPrefix}${a.profiled ? "" : providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${a.resumeCmd}`;
 }
 
+/**
+ * The id to resume a session by. One whose first resume ran a copy under a new
+ * id goes on there: rebuilding the old id's transcript would make a second copy,
+ * and a second agent. An id with a transcript of its own that can run stays.
+ */
+function runningIdOf(sessionId: string): string {
+  const now = sessionIdsOf(sessionId).at(-1) ?? sessionId;
+  return now === sessionId || (CLAUDE_UUID_RE.test(sessionId) && findSessionFile(sessionId)) ? sessionId : now;
+}
+
 /** The id a finished resume runs under: a forked session's runs a UUID copy of its transcript. */
 function resumedAs(sessionId: string, conversationId: string | undefined): string {
   if (!conversationId || CLAUDE_UUID_RE.test(sessionId) || resumeSessionCache.has(sessionId)) return sessionId;
@@ -26526,6 +26569,11 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       ensureManagedSessionHeartbeat(sessionId);
     }
     return true;
+  };
+  const standDown = () => {
+    logDelivery(`Not resuming ${resumeShortId(sessionId)}: it was stopped or moved away meanwhile`);
+    noteResumeCancelled(requestedId); // resumeOrRepair neither repairs nor rebuilds it
+    return false;
   };
   const refuseSecondCopy = (live: ResolvedLiveSession): boolean => {
     if (!liveOutsideTmux(live)) return false;
@@ -26658,9 +26706,12 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       let jsonl = "";
       let reconId: string;
       let result: { sessionId: string; filePath: string };
+      const modelProvider = reconAgentType === "codex" ? await (await import("./codexDefaultModel.js")).codexProviderIn() : undefined;
+      const projectsDir = await claudeProfileProjectsDir(syncServiceRef, conversationId);
+      if (opts?.claim?.stopped()) return standDown(); // the last wait before the write
       if (reconAgentType === "codex") {
-        ({ jsonl, sessionId: reconId } = generateCodexJsonl(data, { sessionId, cwd: reconCwd, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
-        result = writeCodexSession(jsonl, reconId);
+        ({ jsonl, sessionId: reconId } = generateCodexJsonl(data, { sessionId, cwd: reconCwd, modelProvider }));
+        result = writeCodexSession(jsonl, reconId, undefined, undefined, opts?.rebuild?.write);
       } else if (reconAgentType === "grok") {
         // grok's bundle lives under the cwd's own directory; a synthetic
         // `forked-…` key is not a UUID grok accepts, so the writer mints one.
@@ -26684,7 +26735,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       } else {
         const tailMessages = chooseClaudeAutoTrim(data);
         ({ jsonl, sessionId: reconId } = generateClaudeCodeJsonl(data, { tailMessages, sessionId, cwd: reconCwd }));
-        result = writeClaudeCodeSession(jsonl, reconId, reconCwd, await claudeProfileProjectsDir(syncServiceRef, conversationId));
+        result = writeClaudeCodeSession(jsonl, reconId, reconCwd, projectsDir, opts?.rebuild?.write);
       }
       logDelivery(`Reconstituted ${sessionId.slice(0, 8)} (${data.messages.length} msgs)`);
       if (conversationId && reconId !== sessionId) {
@@ -26844,28 +26895,49 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // an already-live started session from spawning a parallel cc-resume- tmux and splitting
   // delivery across two panes.
   const live = await lookThenClaim(
-    () => resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession),
+    async () => {
+      const own = await resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession);
+      if (own.tmuxTarget || liveOutsideTmux(own)) return own;
+      // Another resume may have started this session under another of its ids. Only an id that can run
+      // counts: a subagent's resolves to its parent's pane, and one from before an agent switch to the old agent's.
+      for (const id of [...sessionIdsOf(sessionId)].reverse()) {
+        if (id === sessionId || (agentType === "claude" && !CLAUDE_UUID_RE.test(id))) continue;
+        const other = await resolveLiveTmuxTarget(conversationId, id, agentType, resumeTmuxName(agentType, id));
+        const sameAgent = !other.tmuxTarget?.includes("-resume-") || other.tmuxTarget.startsWith(`${resumeTmuxPrefix(agentType)}-resume-`);
+        if (sameAgent && (other.tmuxTarget || liveOutsideTmux(other))) return { ...other, runsAs: id };
+      }
+      return own;
+    },
     (l) => !!l.tmuxTarget || liveOutsideTmux(l),
     opts?.claim,
   );
-  const standDown = () => {
-    logDelivery(`Not resuming ${resumeShortId(sessionId)}: it was stopped or moved away meanwhile`);
-    noteResumeCancelled(requestedId); // resumeOrRepair neither repairs nor rebuilds it
-    return false;
-  };
   if (live === "closed") return standDown();
+  if ("runsAs" in live && live.runsAs) {
+    if (conversationId) rebindConversationSession(sessionId, live.runsAs, conversationId);
+    sessionId = live.runsAs;
+  }
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing
 
+  // The pane this resume made, by its shell's pid: another resume can reuse the name.
+  let panePid = "";
+  const stopped = () => !!opts?.claim?.stopped();
+  const closeOwnPane = async () => {
+    // Registered under this name after the stop: a later resume found the pane and took it over.
+    if (!panePid || sessionIdsOf(sessionId).some((id) => resumeSessionCache.get(id) === tmuxSession)) return;
+    const now = await tmuxExec(["display-message", "-p", "-t", tmuxSession, "#{pane_pid}"]).then((r) => r.stdout.trim(), () => "");
+    if (now === panePid) await killTmuxSessionAndTree(tmuxSession, "continues", "resume-stopped").catch(() => {});
+  };
+  const abandon = async () => { await closeOwnPane(); return standDown(); };
   try {
     await relocateForeignOccupant(tmuxSession, sessionId, agentType);
     await assertResumePaneReplaceable(tmuxSession);
     try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
-    if (opts?.claim?.stopped()) return standDown();
+    if (stopped()) return standDown();
 
     try {
-      await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd]);
+      panePid = (await tmuxExec(["new-session", "-d", "-P", "-F", "#{pane_pid}", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd])).stdout.trim();
     } catch (createErr) {
       // The kill above just removed this name, so "duplicate session" can only mean
       // a CONCURRENT resume recreated it between the two calls. Typing our command
@@ -26875,10 +26947,12 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       // resume instead: it owns the pane and reports its own readiness.
       const msg = createErr instanceof Error ? createErr.message : String(createErr);
       if (!msg.includes("duplicate session")) throw createErr;
+      if (stopped()) return standDown();
       logDelivery(`Resume of ${shortId} yielding: tmux ${tmuxSession} was recreated by a concurrent resume`);
       resumeSessionCache.set(sessionId, tmuxSession);
       return true;
     }
+    await resumeStallsForTests.paneSetup?.();
     await setTmuxSessionOption(tmuxSession, "@codecast_session_id", sessionId);
     await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", agentType); await setTmuxSessionOption(tmuxSession, "@codecast_project_path", cwd).catch(() => {});
     if (conversationId) await setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId);
@@ -26897,7 +26971,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     const launchLine = resumeLaunchLine({ agentType, cwd, pane: tmuxSession, sessionId, resumeAccountPrefix, resumeCmd, profiled: !!opencodeProfile });
     const releaseSpawn = await accountLifecycleGate.acquireResume(agentType);
     try {
-      await typeIntoPane(tmuxSession, launchLine, conversationId);
+      if (stopped()) return await abandon();
+      await typeIntoPane(tmuxSession, launchLine, conversationId, stopped);
+      if (stopped()) return await abandon();
       if (agentType === "claude") {
         await new Promise(resolve => setTimeout(resolve, CLAUDE_SPAWN_CREDENTIAL_GRACE_MS));
       }
@@ -26907,11 +26983,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
 
     logDelivery(`Auto-resumed ${agentType} ${shortId} in tmux=${tmuxSession} cwd=${cwd} cmd=${resumeCmd}`);
 
-    if (opts?.claim?.stopped()) {
-      // A resume from after the stop reuses this pane's name: the pane is that one's then.
-      if (!opts.claim.successor() && !resumeSessionCache.has(sessionId)) await tmuxExec(["kill-session", "-t", tmuxSession]).catch(() => {});
-      return standDown();
-    }
+    if (stopped()) return await abandon();
     // Register managed session early with "resuming" status — will transition to "connected" once prompt is visible
     resumeSessionCache.set(sessionId, tmuxSession);
     opts?.claim?.release();
@@ -26956,7 +27028,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     // resume collide with this one.
     while (Date.now() - startTime < maxPollMs) {
         await new Promise(resolve => setTimeout(resolve, 250));
-        if (opts?.claim?.stopped()) return standDown();
+        if (opts?.claim?.stopped()) return await abandon();
         try {
           const { stdout: paneContent } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-20"]);
           if (isCodexUpdateDialog(paneContent)) { await tmuxExec(["send-keys", "-t", tmuxSession, "Escape"]); continue; }
@@ -27088,6 +27160,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
 
     return true;
   } catch (err) {
+    if (opts?.claim?.stopped()) return await abandon();
     if (isDeliveryVerdict(err)) throw err;
     logDelivery(`Auto-resume EXCEPTION ${agentType} ${shortId}: ${err instanceof Error ? err.message : String(err)}`);
     return false;
@@ -27200,8 +27273,11 @@ export async function repairAndResumeSession(
   if (backendSwitchHeld(sessionId, conversationId)) return false;
   const existing = repairInFlight.get(sessionId);
   if (existing) return existing;
+  sessionId = runningIdOf(sessionId);
   // A stop voids the repair too: it neither rewrites a transcript that may be moving nor launches.
-  const stopped = stopWatch(sessionId);
+  const sinceHere = stopWatch(sessionId);
+  const stopped = () => sinceHere() || !!opts?.stopped?.();
+  const rebuild = transcriptRebuild(sessionId);
   const resume: typeof autoResumeSession = async (...args) => !stopped() && autoResumeSession(...args);
 
   const cooldownKey = conversationId || sessionId;
@@ -27301,9 +27377,10 @@ export async function repairAndResumeSession(
           }
         }
 
-        if (stopped()) return false;
+        const projectsDir = await claudeProfileProjectsDir(syncServiceRef, convId);
+        if (stopped()) return false; // nothing waits between here and the write
         if (targetSessionId !== sessionId) {
-          const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, targetSessionId, projectPath, await claudeProfileProjectsDir(syncServiceRef, convId));
+          const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, targetSessionId, projectPath, projectsDir);
           setPosition(repairFilePath, fs.statSync(repairFilePath).size);
           rebindConversationSession(sessionId, targetSessionId, convId);
           if (titleCache[sessionId] && !titleCache[targetSessionId]) {
@@ -27323,17 +27400,17 @@ export async function repairAndResumeSession(
           if (!fs.existsSync(bakPath)) {
             fs.copyFileSync(sessionFile.path, bakPath);
           }
-          fs.writeFileSync(sessionFile.path, jsonl);
+          rebuild.write(sessionFile.path, jsonl);
           if (isCodexSession) {
             log(`Repaired Codex JSONL for ${sessionId.slice(0, 8)} (${exportData.messages.length} messages)`);
           } else {
             log(`Repaired JSONL for ${sessionId.slice(0, 8)} (${exportData.messages.length} messages, tail=${tailMessages})`);
           }
         } else if (isCodexSession) {
-          writeCodexSession(jsonl, sessionId);
+          writeCodexSession(jsonl, sessionId, undefined, undefined, rebuild.write);
           log(`Wrote new Codex session file for ${sessionId.slice(0, 8)}`);
         } else {
-          const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, sessionId, projectPath, await claudeProfileProjectsDir(syncServiceRef, convId));
+          const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, sessionId, projectPath, projectsDir, rebuild.write);
           setPosition(repairFilePath, fs.statSync(repairFilePath).size);
           log(`Wrote new session file for ${sessionId.slice(0, 8)}`);
         }
@@ -27383,7 +27460,7 @@ export async function repairAndResumeSession(
           if (!fs.existsSync(bakPath)) {
             fs.copyFileSync(sessionFile.path, bakPath);
           }
-          fs.writeFileSync(sessionFile.path, cleanLines.join("\n") + "\n");
+          rebuild.write(sessionFile.path, cleanLines.join("\n") + "\n");
           log(`Surgical cleanup: removed ${removed} corrupt entries from ${sessionId.slice(0, 8)}`);
 
           const resumed = await resume(sessionId, content, titleCache, cwdOverride, convId, agentTypeHint, opts);
@@ -27399,6 +27476,7 @@ export async function repairAndResumeSession(
 
       return false;
     } finally {
+      rebuild.settle();
       repairInFlight.delete(sessionId);
       const now = Date.now();
       if (success) {
@@ -27631,6 +27709,8 @@ async function launchBlankAgentPane(opts: {
   cwd: string;
   config: Config | null | undefined;
   beforeSpawn?: () => StartedSessionInfo | undefined;
+  /** Whether the session was stopped since the launch was decided: it then throws, leaving no pane. */
+  stopped?: () => boolean;
 }): Promise<{ entry: StartedSessionInfo; started: boolean }> {
   const { conversationId, agentType, cwd, config } = opts;
   const tmuxSession = `cc-${agentType}-${Math.random().toString(36).slice(2, 8)}`;
@@ -27651,6 +27731,12 @@ async function launchBlankAgentPane(opts: {
   const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))} ${[binary, ...(account.launchArgs?.(args) ?? args), ...claudeProfileModelArgs(undefined, account.model)].join(" ")}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
   const raced = opts.beforeSpawn?.();
   if (raced) return { entry: raced, started: false };
+  const endIfStopped = async () => {
+    if (!opts.stopped?.()) return;
+    await killTmuxSessionAndTree(tmuxSession, "continues", "blank-start-stopped").catch(() => {}); // the name is this launch's alone
+    throw new Error("the session was stopped before it started");
+  };
+  if (opts.stopped?.()) throw new Error("the session was stopped before it started");
 
   await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
   (await import("./accountStartHold.js")).recordAccountStart(conversationId, null);
@@ -27664,7 +27750,9 @@ async function launchBlankAgentPane(opts: {
     markClaudeSessionLive(tmuxSession, account.account); await setTmuxSessionOption(tmuxSession, FLEET_STORE_OPTION, fleetStoreStamp(account.prefix)).catch(() => {});
   }
   await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
-  await typeIntoPane(tmuxSession, cmdText, conversationId);
+  await endIfStopped();
+  await typeIntoPane(tmuxSession, cmdText, conversationId, opts.stopped).catch(async (err) => { await endIfStopped(); throw err; });
+  await endIfStopped();
   const entry: StartedSessionInfo = { tmuxSession, projectPath: cwd, startedAt: Date.now(), agentType, sessionId, ...(account.opencodeProfile ? { opencodeProfile: account.opencodeProfile } : {}) };
   startedSessionTmux.set(conversationId, entry);
   discoverAndLinkSession(conversationId, tmuxSession, cwd).catch(err => {

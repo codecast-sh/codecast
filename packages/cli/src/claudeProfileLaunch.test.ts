@@ -785,6 +785,10 @@ describe("every daemon launch site goes through the profile", () => {
     expect(blank).toContain("(await syncServiceRef.pinForResume(conversationId).catch(() => null)) ?? info ?? null");
     const writes = source.split("\n").filter((line) => line.includes("writeClaudeCodeSession("));
     expect(writes.length).toBeGreaterThan(0);
-    for (const line of writes) expect(line).toContain("claudeProfileProjectsDir(syncServiceRef, ");
+    // Looked up on the line itself, or just before a last look for a stop.
+    for (const line of writes) expect(line).toMatch(/claudeProfileProjectsDir\(syncServiceRef, |, projectsDir[,)]/);
+    const lookups = source.match(/const projectsDir = await .*/g) ?? [];
+    expect(lookups.length).toBeGreaterThan(0);
+    for (const lookup of lookups) expect(lookup).toContain("claudeProfileProjectsDir(syncServiceRef, ");
   });
 });

@@ -1,3 +1,5 @@
+import { undoRebuilds } from "./transcriptRebuild.js";
+
 /**
  * One resume's hold on its session. A resume that outlives the in-flight guard
  * is taken for dead and a later one takes over, so two can be running at once
@@ -21,7 +23,7 @@ export type ResumeClaim = {
 const renamed = new Map<string, string[]>();
 const sessionMaps: SessionMap<unknown>[] = [];
 
-/** Every id this session has run under since the daemon started, the given one included. */
+/** Every id this session has run under since the daemon started, the given one included, the one it runs under now last. */
 export function sessionIdsOf(sessionId: string | null | undefined): string[] {
   return sessionId ? renamed.get(sessionId) ?? [sessionId] : [];
 }
@@ -42,7 +44,7 @@ export class SessionMap<V> extends Map<string, V> {
  * it there and waits for it.
  */
 export function noteSessionRenamed(from: string, to: string): void {
-  if (sessionIdsOf(from).includes(to)) return;
+  if (sessionIdsOf(from).at(-1) === to) return;
   const entries = sessionMaps.map((map) => {
     const value = map.has(to) ? map.get(to) : map.get(from);
     const had = map.has(to) || map.has(from);
@@ -50,7 +52,7 @@ export function noteSessionRenamed(from: string, to: string): void {
     map.delete(to);
     return { map, value, had };
   });
-  const ids = [...sessionIdsOf(from), ...sessionIdsOf(to)];
+  const ids = [...new Set([...sessionIdsOf(from), ...sessionIdsOf(to)])].filter((id) => id !== to).concat(to);
   for (const id of ids) renamed.set(id, ids);
   for (const { map, value, had } of entries) if (had) map.set(to, value);
 }
@@ -91,9 +93,10 @@ export const RESUME_IN_FLIGHT_TIMEOUT_MS = MAX_RESUME_READINESS_POLL_MS + 60_000
 
 const stopsOf = new Map<string, number>();
 
-/** A kill, a move away or a backend switch sweeps this session's agents: a resume from before it must not start one after it. */
+/** A kill, a move away or a backend switch sweeps this session's agents: a resume from before it must not start one after it, and a rebuild under way puts the transcript back. */
 export function noteResumeStopped(sessionId: string | null | undefined): void {
   for (const id of sessionIdsOf(sessionId)) stopsOf.set(id, (stopsOf.get(id) ?? 0) + 1);
+  undoRebuilds(sessionIdsOf(sessionId));
 }
 
 /** Whether the session was stopped since this call. Taken when work begins that would start its agent. */
@@ -116,7 +119,10 @@ export function resumeClaim(
   own: () => Promise<boolean>,
   touchMs: () => number,
   mayStart: () => Promise<boolean>,
+  /** The stop watch of the longer work this resume is part of. */
+  outer?: () => boolean,
 ): ResumeClaim {
+  const stopped = stopWatch(sessionId);
   let timer: ReturnType<typeof setInterval> | undefined;
   const touch = () => { if (inFlight.get(sessionId) === own()) startedAt.set(sessionId, Date.now()); };
   const release = () => { if (timer) { clearInterval(timer); timer = undefined; touch(); } };
@@ -126,7 +132,7 @@ export function resumeClaim(
     take: () => { inFlight.set(sessionId, own()); hold(); },
     hold,
     release,
-    stopped: stopWatch(sessionId),
+    stopped: () => stopped() || !!outer?.(),
     mayStart,
   };
 }
@@ -156,8 +162,8 @@ export async function resumeOrRepair(
   return cancelled() ? "cancelled" : null;
 }
 
-/** Test seam: stalls a resume on either side of its last look. */
-export const resumeStallsForTests: { beforeLook?: () => Promise<void>; afterLook?: () => Promise<void> } = {};
+/** Test seam: stalls a resume on either side of its last look, or once its pane exists and is not tagged yet. */
+export const resumeStallsForTests: { beforeLook?: () => Promise<void>; afterLook?: () => Promise<void>; paneSetup?: () => Promise<void> } = {};
 
 /**
  * The last look for a live agent before a resume launches one. When a later

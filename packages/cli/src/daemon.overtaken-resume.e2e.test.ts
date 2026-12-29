@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { executeRemoteCommandForTests, hibernationConcurrencyForTests as h, killLocalPanesForConversation, repairAndResumeSession, resumeOrRepair, RESUME_IN_FLIGHT_TIMEOUT_MS, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
 import { deviceId } from "./remote/device.js";
-import { resumeStallsForTests as stalls } from "./resumeClaim.js";
+import { noteSessionRenamed, resumeStallsForTests as stalls } from "./resumeClaim.js";
 import { cleanupShimScript, installNamedClaude, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 import { hasTmux, tmuxRun } from "./tmux.js";
@@ -122,13 +122,20 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
 
   // How `cast migrate` stops a session: this machine still owns it, so only the counted stop says it is leaving.
   const panes = (id: string) => (tmuxRun(["list-sessions", "-F", "#{session_name} #{@codecast_session_id}"]).stdout?.toString() ?? "").split("\n").filter((l) => l.includes(` ${id}`));
-  type Move = { quiesce: (id: string, named?: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; command: (name: string, args: object) => Promise<unknown>; onExport: (hook: () => Promise<void>) => void };
+  // Every agent and pane a conversation got, under whatever id: a second copy of a forked session runs under an id of its own.
+  const allLaunches = () => (fs.existsSync(argsFile) ? fs.readFileSync(argsFile, "utf-8").split("\n") : []).filter((l) => /--resume|--session-id/.test(l)).length;
+  const allPanes = () => (tmuxRun(["list-sessions", "-F", "#{session_name}"]).stdout?.toString() ?? "").split("\n").filter((l) => l && l !== KEEPALIVE).sort();
+  const counting = () => {
+    const launched = allLaunches(), standing = new Set(allPanes());
+    return () => ({ launches: allLaunches() - launched, panes: allPanes().filter((p) => !standing.has(p)).length });
+  };
+  type Move = { ownedBy: (device: string) => void; quiesce: (id: string, named?: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; command: (name: string, args: object) => Promise<unknown>; onExport: (hook: () => Promise<void | "fail">) => void };
   const quiesced = async (run: (move: Move) => Promise<void>) => {
     const reports: string[] = [], at = new Date().toISOString();
-    let repairs = 0, exporting = async () => {};
+    let repairs = 0, exporting: () => Promise<void | "fail"> = async () => {}, owner = deviceId();
     const server = Bun.serve({ port: 0, fetch: async (r) => {
       if (new URL(r.url).pathname === "/cli/export") {
-        await exporting();
+        if (await exporting() === "fail") return Response.json({ error: "export failed" });
         return Response.json({ conversation: { id: "c", title: "t", session_id: "s", agent_type: "claude_code", project_path: cwd, model: null, message_count: 1, started_at: at, updated_at: at },
           messages: [{ role: "user", content: "from the server", timestamp: at }], done: true });
       }
@@ -139,11 +146,12 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     const configPath = path.join(process.env.CODECAST_DIR!, "config.json");
     fs.writeFileSync(configPath, JSON.stringify({ convex_url: url, site_url: url, auth_token: "t", user_id: "u" }));
     setSyncServiceForTests(new Proxy({}, { get: (_t, k) => k === "then" ? undefined : async () =>
-      k === "getConversationOwnerInfo" ? { ownerDeviceId: deviceId(), ownerIsRemote: false } : null }) as any);
+      k === "getConversationOwnerInfo" ? { ownerDeviceId: owner, ownerIsRemote: false } : null }) as any);
     const command: Move["command"] = (name, args) => executeRemoteCommandForTests(`cmd-${name}`, name, { convex_url: url, site_url: url, auth_token: "t" } as any, JSON.stringify(args));
     try {
       await run({
         command,
+        ownedBy: (device) => { owner = device; },
         quiesce: async (id, named = id) => {
           await command("quiesce_session", { conversation_id: `conv-${id}`, session_id: named, mode: "force" });
           expect(reports.join()).toContain("quiesced");
@@ -252,6 +260,123 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
       expect(panes(copy).length).toBe(1);
     }), 90_000);
   }
+
+  test("a forked session asked for again by its first id after its copy was made: one agent, whichever copy", () => quiesced(async ({ deliver }) => {
+    const id = newSession(`forked-${crypto.randomUUID()}-${crypto.randomUUID()}`), stall = stallFirst("beforeLook"), started = counting();
+    const first = deliver(id, "Hostname check waiting");
+    await waitFor(stall.reached, { timeoutMs: 20_000 });
+    ids.push(copyId(id)!);
+    expireGuard(id);
+    expect(await deliver(id)).toBe("resumed"); // over before the first one looks
+    stall.open();
+    expect(await first).toBe("resumed");
+    expect(started()).toEqual({ launches: 1, panes: 1 });
+  }), 120_000);
+
+  test("a session already running under an earlier id: a resume by its new id reuses that agent", async () => {
+    const id = newSession(), next = newSession(), started = counting();
+    expect(await resume(id)).toBe(true);
+    noteSessionRenamed(id, next);
+    expect(await h.autoResumeSession(next, "", { [next]: "Hostname check waiting" }, cwd, `conv-${id}`, "claude", { userInitiated: true })).toBe(true);
+    expect(started()).toEqual({ launches: 1, panes: 1 });
+  }, 90_000);
+
+  const rebuildCommand = (id: string) => ({ conversation_id: `conv-${id}`, session_id: id, project_path: cwd, agent_type: "claude", user_initiated: true, force_reconstitute: true });
+  for (const [when, failures] of [["its repair's export", 0], ["the export after a failed repair", 1]] as const) {
+    test(`quiesced for a move during ${when}: a forced rebuild ends there`, () => quiesced(async ({ quiesce, onExport, command }) => {
+      const id = newSession(), transcript = path.join(projectDir, `${id}.jsonl`), before = fs.readFileSync(transcript, "utf-8"), started = counting();
+      let exports = 0;
+      onExport(async () => { if (++exports <= failures) return "fail"; await quiesce(id); });
+      await command("resume_session", rebuildCommand(id));
+      expect(exports).toBe(failures + 1);
+      expect(fs.readFileSync(transcript, "utf-8")).toBe(before);
+      expect(started()).toEqual({ launches: 0, panes: 0 });
+    }), 90_000);
+  }
+
+  test("quiesced for a move while a forced rebuild falls back to a blank session: none starts", () => quiesced(async ({ quiesce, onExport, command }) => {
+    const id = newSession(), started = counting();
+    let exports = 0;
+    onExport(async () => { if (++exports > 1) await quiesce(id); return "fail"; });
+    await command("resume_session", rebuildCommand(id));
+    expect(started()).toEqual({ launches: 0, panes: 0 });
+  }), 90_000);
+
+  for (const wrote of [false, true]) {
+    test(`quiesced for a move while a repair launches: the transcript ${wrote ? "keeps what was written since" : "is back as it was before the move reads it"}`, () => quiesced(async ({ quiesce }) => {
+      const id = newSession(), transcript = path.join(projectDir, `${id}.jsonl`), started = counting(), stall = stallFirst("afterLook");
+      fs.appendFileSync(transcript, `${JSON.stringify({ type: "user", sessionId: id, message: { role: "user", content: "only here" } })}\n`);
+      fs.writeFileSync(`${transcript}.bak`, "an older backup");
+      let expected = fs.readFileSync(transcript, "utf-8");
+      const repair = repairAndResumeSession(id, "", {}, cwd, `conv-${id}`, "claude", { userInitiated: true });
+      await waitFor(stall.reached, { timeoutMs: 20_000 });
+      expect(fs.readFileSync(transcript, "utf-8")).toContain("from the server");
+      if (wrote) {
+        fs.appendFileSync(transcript, "a later line\n");
+        expected = fs.readFileSync(transcript, "utf-8");
+      }
+      await quiesce(id);
+      expect(fs.readFileSync(transcript, "utf-8")).toBe(expected);
+      stall.open();
+      expect(await repair).toBe(false);
+      expect(fs.readFileSync(transcript, "utf-8")).toBe(expected);
+      expect(started()).toEqual({ launches: 0, panes: 0 });
+    }), 90_000);
+  }
+
+  for (const again of [false, true]) {
+    test(`quiesced for a move while its pane is set up${again ? ", then resumed again" : ""}: it types nothing and closes its own pane`, () => quiesced(async ({ quiesce, deliver }) => {
+      const id = newSession(), started = counting(), stall = stallFirst("paneSetup");
+      const first = deliver(id);
+      await waitFor(stall.reached, { timeoutMs: 20_000 });
+      expect(started().panes).toBe(1);
+      await quiesce(id);
+      // The title names this one's pane differently, so tmux cannot stand in for the check.
+      if (again) expect(await deliver(id, "Hostname check waiting")).toBe("resumed");
+      stall.open();
+      expect(await first).toBe("cancelled");
+      const after = again ? 1 : 0;
+      expect(started()).toEqual({ launches: after, panes: after });
+    }), 120_000);
+  }
+
+  test("released to another machine while it launches: it starts nothing", () => quiesced(async ({ ownedBy, command, deliver, repairs }) => {
+    const id = newSession(), started = counting(), stall = stallFirst("afterLook");
+    const only = deliver(id);
+    await waitFor(stall.reached, { timeoutMs: 20_000 });
+    ownedBy("another-machine");
+    await command("release_session", { conversation_id: `conv-${id}`, session_id: id });
+    stall.open();
+    expect(await only).toBe("cancelled");
+    expect(repairs()).toBe(0);
+    expect(started()).toEqual({ launches: 0, panes: 0 });
+  }), 90_000);
+
+  test("switched to another agent while the old one launches: only the new one starts", () => quiesced(async ({ command, deliver, repairs }) => {
+    const id = newSession(), started = counting(), stall = stallFirst("afterLook");
+    const old = deliver(id);
+    await waitFor(stall.reached, { timeoutMs: 20_000 });
+    await command("resume_session", { ...rebuildCommand(id), force_reconstitute: false, switch_agent: true });
+    ids.push(copyId(id)!);
+    stall.open();
+    expect(await old).toBe("cancelled");
+    expect(repairs()).toBe(0);
+    expect(launches(id)).toBe(0);
+    expect(started()).toEqual({ launches: 1, panes: 1 });
+  }), 90_000);
+
+  test("quiesced for a move while a heartbeat check rebuilds it: it starts nothing and the transcript stays", () => quiesced(async ({ quiesce, onExport }) => {
+    const id = newSession(), transcript = path.join(projectDir, `${id}.jsonl`), before = fs.readFileSync(transcript, "utf-8"), started = counting();
+    const cacheFile = path.join(process.env.CODECAST_DIR!, "conversations.json");
+    fs.writeFileSync(cacheFile, JSON.stringify({ ...(fs.existsSync(cacheFile) ? JSON.parse(fs.readFileSync(cacheFile, "utf-8")) : {}), [id]: `conv-${id}` }));
+    trackSessionPaneForTests(id, `cc-resume-gone-${id.slice(0, 8)}`);
+    let exports = 0;
+    onExport(async () => { exports++; await quiesce(id); });
+    await h.heartbeatHealthCheck(id);
+    expect(exports).toBe(1);
+    expect(fs.readFileSync(transcript, "utf-8")).toBe(before);
+    expect(started()).toEqual({ launches: 0, panes: 0 });
+  }), 90_000);
 
   test("after its last look: the guard is held through the launch, so the later one waits", async () => {
     h.setTransferTouchMs(10);
