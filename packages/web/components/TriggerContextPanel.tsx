@@ -785,7 +785,7 @@ function TriggerDetail({
         )}
         {canManage && ARMED_STATUSES.has(primary.status) && (
           <>
-            <ShortcutTooltip label="Queue a run immediately — doesn't shift the regular cadence">
+            <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
               <button
                 onClick={() => act("runNow")}
                 className={`${actionBtn} border-sol-cyan/40 text-sol-cyan bg-sol-cyan/10 hover:bg-sol-cyan/20`}
