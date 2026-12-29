@@ -2,7 +2,7 @@
 // A `cast flow` command in a transcript (docs/architecture/flows.md FL6). A
 // run draws the run it started, live: which flow, where the change is, and
 // the path it took. `show` and `validate` draw the flow itself, a flow the
-// session wrote on stdin included; a dry run draws it with what it would run on. Anything else
+// session wrote on stdin included; a dry run draws it with the output behind a click. Anything else
 // (`ls`, `import`, a failed start) keeps the one-line row with its output
 // behind a click.
 import { Suspense, useState } from "react";
@@ -47,10 +47,6 @@ export function CastFlowBlock({ subcommand, args, rawCmd, output, isError, conve
         <Suspense fallback={<Cold />}><FlowRunCard runId={target.runId} /></Suspense>
       ) : target.flow && !isError && (subcommand === "show" || subcommand === "validate" || target.dryRun) ? (
         <Suspense fallback={<Cold />}><FlowCard slug={target.flow} conversationId={conversationId} /></Suspense>
-      ) : null}
-      {/* A dry run started nothing: what it would have run on is its whole message. */}
-      {target.dryRun && !expanded && !made ? (
-        <pre className="mt-1 max-w-[860px] overflow-x-auto rounded-md bg-sol-bg-alt/50 p-2 text-meta text-sol-text-muted whitespace-pre-wrap">{stripAnsi(output).trim()}</pre>
       ) : null}
       {expanded ? (
         <pre data-cc-row-detail={modern ? "" : undefined} className="mt-1 max-w-[860px] overflow-x-auto rounded-md bg-sol-bg-alt/50 p-2 text-meta text-sol-text-muted whitespace-pre-wrap">{`$ ${rawCmd}\n${stripAnsi(output)}`}</pre>
