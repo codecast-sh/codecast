@@ -19,8 +19,10 @@ const shown = spawnSync('cast', ['decide', 'show', handle, '--json'], { encoding
 if (shown.status !== 0) throw new Error(`cast decide show failed: ${shown.stderr.trim()}`);
 const live = JSON.parse(shown.stdout) as { decision?: Record<string, unknown>; task?: { short_id?: string } };
 if (live.decision?.short_id !== handle || live.decision.asked_in !== session) throw new Error('card and asking session do not match');
-const card = { ...live.decision, _id: `frozen:${handle}`, conversation_id: `frozen:${session}`, until: { at: old, then: consequence.trim() }, status: 'pending' };
-const current = { ...live.decision, status: moved ? 'pending' : 'answered', until: moved ? { at: next, then: consequence.trim() } : { at: old, then: consequence.trim() } };
+const pending = { ...live.decision };
+for (const key of ['answer_index', 'answer_label', 'answer_verdict', 'answered_by', 'resolved_at']) delete pending[key];
+const card = { ...pending, _id: `frozen:${handle}`, conversation_id: `frozen:${session}`, until: { at: old, then: consequence.trim() }, status: 'pending' };
+const current = { ...(moved ? pending : live.decision), status: moved ? 'pending' : 'answered', until: moved ? { at: next, then: consequence.trim() } : { at: old, then: consequence.trim() } };
 const currentText = `${JSON.stringify({ decision: current, task: live.task ?? null }, null, 2)}\n`;
 const captured_at = new Date().toISOString();
 const source = {
