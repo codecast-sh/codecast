@@ -318,9 +318,11 @@ still manages it.
 **Admins only.** An admin switches a team's Vault to its admins alone in
 Settings > Vault access (`teams.vault_admins_only`, `vaultAccess.setAdminsOnly`,
 a person signed in). Every secret open to the whole team narrows to
-`{ team: none, admins: manage }` in pages (`narrowToAdminsPage`), each settled
-as any narrowing is, so a value someone losing use held is marked exposed. A
-secret already restricted keeps the people it names. From then on a secret
+`{ team: none, admins: manage }` in pages (`narrowToAdminsPage`), then
+settled as any narrowing is, so a value someone losing use held is marked
+exposed. Settling reads per person and per kept value, so it runs apart from the
+narrowing and in steps of its own (`settleLost`), and a large team cannot stop
+the secrets from closing. A secret already restricted keeps the people it names. From then on a secret
 that names nobody lands the same way (`defaultAccessFor`, at create and at
 request); its author keeps manage, and a request's asker keeps use. Turning it
 off changes only what lands next. Becoming an admin, stopping, or leaving is

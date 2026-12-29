@@ -441,6 +441,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["users.ts:removeAlternateEmail", self(2)],
   ["users.ts:unlinkGitHub", self(1)],
   ["vaultAccess.ts:accessPreview", named(1)],
+  ["vaultAccess.ts:adminsOnlyPreview", named(1)],
   ["vaultAccess.ts:gives", named(2)],
   ["verification.ts:findUser", server(5, "an internal query for the sign-in flow")],
   ["verification.ts:mintSession", self(1)],
