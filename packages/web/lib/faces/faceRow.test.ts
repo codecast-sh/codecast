@@ -589,6 +589,8 @@ describe("the card", () => {
     const reports = [
       { occupancy: { [DM_ANN]: [seat(ANN)] } },
       { liveRooms: [{ room_key: DM_ANN, members: [seat(ANN)] }] },
+      // The feeds push apart: occupancy has only me yet, the list has us both.
+      { occupancy: { [DM_ANN]: [seat(ME)] }, liveRooms: [{ room_key: DM_ANN, members: [seat(ME), seat(ANN)] }] },
       { roster: [member(ME, "Me"), member(ANN, "Ann", { in_room_key: DM_ANN })] },
     ];
     for (const phase of ["ringing_out", "connecting", "connected"]) {
