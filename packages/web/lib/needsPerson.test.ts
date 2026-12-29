@@ -156,3 +156,13 @@ test("a kept-off account asks only once the model its sessions run has a current
   expect(asked(rows("claude-opus-5-6"), [mac, host], [rolled])).toEqual(["there"]);
   expect(asked(rows("claude-fable-5-2"), [mac, host], [kept(now + 3_600_000)])).toEqual(["there"]);
 });
+
+test("a sign-in asks only for the sessions whose model it brings back", () => {
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const rented = machine("rented", { current: 100, other: 100 }, {
+    fleet_store: undefined, launch_profile: undefined, active_email: undefined,
+    profiles: [{ name: "me", email: "me@example.com", login_expired_at: now - 1000, usage: { ...usage(10), scoped: [{ label: "Fable", percent: 100, resets_at: now + 3_600_000 }] } }],
+  });
+  const rows = ["limit", "auth", "context"].flatMap((kind) => ["fable", "opus"].map((model) => ({ ...parked(`${kind}-${model}`, kind, 1, "rented"), model: `claude-${model}-5` })));
+  expect(asked(rows, [mac, rented])).toEqual(["limit-opus", "auth-opus", "context-opus"]);
+});

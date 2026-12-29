@@ -85,8 +85,10 @@ export type BlockedLane = {
    *  wait whatever stopped the sessions, so none of them need have stopped on it.
    *  A switch needs none.
    *  `email` is the saved login to sign in as, which need not be the one the
-   *  machine names; unset, it is that one. */
-  signIn?: { device: LaneDevice; sessionIds: string[]; email?: string };
+   *  machine names; unset, it is that one.
+   *  `ends`: the sessions that can run once it is done. The others' model has no
+   *  room on that login, so for them it is worth offering and not worth asking. */
+  signIn?: { device: LaneDevice; sessionIds: string[]; email?: string; ends: string[] };
   /** Accounts to move to, ranked by room; `missingOn` names lane machines without it. */
   accounts: LaneAccount[];
   /** Saved accounts that cannot take the sessions, with why. */
@@ -162,14 +164,19 @@ const fleetProfilesOf = (d: LaneDevice, now: number) => d.profiles.filter((p) =>
 /** Nothing can continue on a machine that runs on no account, or on one whose login is dead. */
 const signedOutOn = (d: LaneDevice, now: number) => claudeSignedOut(d, now) || fleetProfilesOf(d, now).some((p) => profileNeedsSignIn(p, now));
 
+/** The accounts here that sessions on these models cannot run on now. */
+const closedAccounts = (d: LaneDevice, now: number, models?: readonly string[]) =>
+  new Set([...refusedAccounts(d, now, models), ...d.profiles.filter((p) => isUsageExhausted(p.usage, now, models)).map((p) => emailKey(p.email) || p.name)]);
+
 /** The saved login to bring a signed-out machine back on, the one it names
- *  first. It has room for the models the machine's sessions run, which
- *  deadLoginWithRoom leaves to the caller. */
+ *  first. One with room for the models its sessions run comes before one with
+ *  room for others only: the daemon keeps the machine off the pool while any
+ *  login there has room, so that sign-in is still what gets it running. */
 function loginToRevive(d: LaneDevice, now: number, models?: readonly string[]): LaneProfile | undefined {
   if (!signedOutOn(d, now)) return undefined;
-  const spent = d.profiles.filter((p) => isUsageExhausted(p.usage, now, models)).map((p) => emailKey(p.email) || p.name);
-  const closed = new Set([...refusedAccounts(d, now, models), ...spent]);
-  return deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles].filter((p) => !closed.has(emailKey(p.email) || p.name)), now);
+  const logins = [...fleetProfilesOf(d, now), ...d.profiles];
+  const withRoom = (closed: Set<string>) => deadLoginWithRoom(logins.filter((p) => !closed.has(emailKey(p.email) || p.name)), now);
+  return withRoom(closedAccounts(d, now, models)) ?? withRoom(closedAccounts(d, now));
 }
 
 /** A signed-out machine whose own login is spent for the models its sessions
@@ -375,10 +382,12 @@ export function blockedLanes<S extends LaneSession>(input: {
     const signInHelps = (d: LaneDevice) =>
       state === "continue" ? !fleetProfilesOf(d, now).some((p) => profileHasSetupToken(p, now)) : state === "wait" && signInRevives(d, now, modelsOn.get(d));
     const signInDevice = (state === "wait" ? g.sessions : stoppedOnLogin).map((s) => loginOf(s)?.device).find((d) => !!d && signInHelps(d));
+    const revived = signInDevice && loginToRevive(signInDevice, now, modelsOn.get(signInDevice));
     const signIn = signInDevice && {
       device: signInDevice,
       sessionIds: stoppedOnLogin.filter((s) => { const on = loginOf(s); return on?.restarts && on.device.device_id === signInDevice.device_id; }).map((s) => s._id),
-      email: loginToRevive(signInDevice, now, modelsOn.get(signInDevice))?.email,
+      email: revived?.email,
+      ends: g.sessions.filter((s) => !revived || !closedAccounts(signInDevice, now, s.model ? [s.model] : []).has(emailKey(revived.email) || revived.name)).map((s) => s._id),
     };
 
     // The wait ends at the first reset of any account these machines can run.

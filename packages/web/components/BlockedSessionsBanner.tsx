@@ -605,7 +605,7 @@ export function BlockedSessionsBanner({
 
       {signInDevice && (
         <div className="border-t border-sol-border/35 px-2.5 py-2">
-          <SignInCta device={signInDevice} signInAs={signIn?.email} authSessionIds={signInIds} disabled={busy} />
+          <SignInCta device={signInDevice} signInAs={signIn?.email} authSessionIds={signInIds} endsNone={signIn?.ends.length === 0} disabled={busy} />
         </div>
       )}
 
