@@ -113,12 +113,7 @@ export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_ki
   }
 }
 
-// How much later than the pin a person's message must be to take the pin down
-// (convex lib/userSend personTurnAnswersPinPatch): the message's time is the
-// machine's clock and the pin's the server's, and a daemon can sync the message
-// the agent answered by pinning after the pin. Taking the pin down is not
-// trusting it: the classifier compares strictly (rowPinPredatesTurn).
-export const PIN_TURN_SLACK_MS = 10_000;
+export { PIN_TURN_SLACK_MS } from "./finishedChild";
 
 // A turn opened after the pin was written (WorkStateInput.pinPredatesTurn).
 // Strict, as the daemon compares: a send delivered seconds after a done pin
