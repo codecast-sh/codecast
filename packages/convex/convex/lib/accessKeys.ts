@@ -213,21 +213,26 @@ export function computeWorkspaceKey(
   return record.team_id ? `team:${record.team_id}` : `user:${record.user_id}`;
 }
 
-/** Whether a doc only lists sessions and was made in none: they never decide its key. */
-function onlyListsSessions(record: any): boolean {
-  const { related_conversation_ids, ...made } = record;
-  return !!related_conversation_ids?.[0] && !linkedConversationId(made);
+/** Whether a row only lists sessions in `field` and was made in none. */
+function onlyListsSessions(record: any, field: "related_conversation_ids" | "conversation_ids"): boolean {
+  const { related_conversation_ids, conversation_ids, ...made } = record;
+  return !!record[field]?.[0] && !linkedConversationId(made);
+}
+
+/** Whether a key names another team than the row's own team_id, or any team when it has none. */
+function namesAnotherTeam(record: { team_id?: Id<"teams"> }, key: string | undefined): boolean {
+  const held = parseWorkspaceKey(key);
+  return held?.type === "team" && String(held.teamId) !== String(record.team_id ?? "");
 }
 
 /**
- * A stored team key that can only have come from a session listed on the doc:
- * it names another team than the doc's own team_id, or any team when it has
- * none. Every doc is made with both from one workspace.
+ * A stored team key a row has only through a listed session: it names another
+ * team than the row's own, and every row is made with both from one workspace.
+ * Whatever replaces it, it is kept (rewriteWorkspaceKey).
  */
 export function strayWorkspaceKey(record: { team_id?: Id<"teams">; workspace?: string }): string | null {
-  const held = parseWorkspaceKey(record.workspace);
-  if (held?.type !== "team" || String(held.teamId) === String(record.team_id ?? "")) return null;
-  return onlyListsSessions(record) ? record.workspace! : null;
+  const listed = onlyListsSessions(record, "related_conversation_ids") || onlyListsSessions(record, "conversation_ids");
+  return listed && namesAnotherTeam(record, record.workspace) ? record.workspace! : null;
 }
 
 /**
@@ -235,16 +240,21 @@ export function strayWorkspaceKey(record: { team_id?: Id<"teams">; workspace?: s
  * (recomputeWorkspaceForConversation, teamScopeSweep). A conversation the row
  * was made in keeps deciding. One listed on a doc afterwards never does: the
  * doc's workspace was settled when it was made, so its key stays as stored,
- * whatever that session's visibility becomes. Only a stray key goes back to
- * the owner.
+ * whatever that session's visibility becomes. A task follows a session listed
+ * on it, but never into a team that is not its own. A stray key goes back to
+ * the owner; only a task without a team keeps one, for as long as its session
+ * is in that very team.
  */
 export function currentWorkspaceKey(
   record: { user_id: Id<"users">; team_id?: Id<"teams">; workspace?: string },
   linkedConv: Parameters<typeof computeWorkspaceKey>[1],
 ): WorkspaceKey {
-  if (strayWorkspaceKey(record)) return `user:${record.user_id}`;
-  if (record.workspace && onlyListsSessions(record)) return record.workspace;
-  return computeWorkspaceKey(record, linkedConv);
+  const computed = computeWorkspaceKey(record, linkedConv);
+  const listsOnTask = onlyListsSessions(record, "conversation_ids");
+  const stays = onlyListsSessions(record, "related_conversation_ids") || (listsOnTask && namesAnotherTeam(record, computed));
+  if (!record.workspace || !stays) return computed;
+  if (!strayWorkspaceKey(record)) return record.workspace;
+  return listsOnTask && !record.team_id && computed === record.workspace ? computed : `user:${record.user_id}`;
 }
 
 /** computeWorkspaceKey with the linked conversation fetched from the db. */

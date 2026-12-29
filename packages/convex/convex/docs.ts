@@ -42,6 +42,7 @@ import {
   makePermanent,
   nameOutside,
 } from "./lib/access";
+import { planReadersReadDoc } from "./lib/planDoc";
 import { notFound } from "./lib/auth";
 import { claimShareToken } from "./lib/shareToken";
 import { cliDocWriter, docLiveState, docRevision, markdownToDoc, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
@@ -1987,7 +1988,7 @@ export const expandMentions = query({
               const doc: any = await ctx.db.get((plan as any).doc_id);
               if (
                 doc
-                && isSameWorkspace(doc, workspaceForResource(plan))
+                && planReadersReadDoc(plan, doc)
                 && (await canAccessDoc(ctx, userId, doc))
                 && (doc as any).content
               ) {
