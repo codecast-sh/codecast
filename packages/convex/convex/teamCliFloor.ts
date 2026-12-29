@@ -249,6 +249,7 @@ export type FleetDevice = { id: Id<"devices">; device_id: string; label: string;
  * the last day, split into those that took it, those online and still below
  * it (laggards), those below it and offline (they update when they wake), and
  * those that cannot update themselves (a source checkout, a managed install).
+ * One with automatic updates off takes a forced release like any other.
  */
 export const fleet = query({
   args: { api_token: v.optional(v.string()), team_id: v.id("teams"), version: v.string(), from_session: v.optional(v.string()) },
@@ -271,8 +272,7 @@ export async function teamFleet(ctx: any, team: Doc<"teams">, version: string, n
       if (!d.cli_version || now - d.last_seen > FLEET_WINDOW_MS) continue;
       const row: FleetDevice = { id: d._id, device_id: d.device_id, label: d.display_name ?? d.label, owner, user_id: m.user_id, cli_version: d.cli_version, online: now - d.last_seen < DEVICE_ONLINE_MS, error: d.update_error ?? null };
       if (!isBelowMinimum(d.cli_version, version)) out.took.push(row);
-      // Automatic update off: it waits for someone to press Update, so it is not lagging.
-      else if (d.can_self_update === false || d.distribution === "source" || d.settings?.auto_update === false) out.cannot_update.push(row);
+      else if (d.can_self_update === false || d.distribution === "source") out.cannot_update.push(row);
       else if (row.online) out.lagging.push(row);
       else out.offline.push(row);
     }
