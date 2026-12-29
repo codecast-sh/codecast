@@ -261,6 +261,8 @@ export const orgTables = {
       to: v.optional(v.object({ device_id: v.string(), label: v.string(), user_id: v.id("users") })),
       // The move changed the account it runs and bills under.
       cross_user: v.optional(v.boolean()),
+      // Why the session may not leave its host, when a hold on that machine is what kept it there.
+      stays: v.optional(v.string()),
     })),
     // When the failover sweep last moved this role's standing session. It stays
     // when `failover` is cleared, so the pause between two moves also holds

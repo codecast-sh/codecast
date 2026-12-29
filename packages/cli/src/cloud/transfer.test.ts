@@ -12,6 +12,7 @@ import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
+import { HOST_DEPS, hostResolver } from "../migrate/hosts";
 import { git, snapshotRealHome, write } from "./transfer.testkit";
 
 // Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
@@ -71,7 +72,7 @@ let command = args.at(-1);
 fs.appendFileSync(process.env.CLOUD_TEST_LOG, JSON.stringify(command) + "\\n");
 if (process.env.CLOUD_TEST_UNCONFIRMED && command.includes("bun -e")) process.exit(0);
 // The host's daemon answering "cast remote hosts" (learnHostDeviceId).
-if (command.includes("cast remote hosts")) { process.stdout.write("test host (0123456789abcdef)\\n"); process.exit(0); }
+if (command.includes("cast remote hosts")) { if (process.env.CLOUD_TEST_NO_IDENTITY) process.exit(255); process.stdout.write("test host (0123456789abcdef)\\n"); process.exit(0); }
 // The host git setup (cloud/hostGit.ts): a transport failure when asked for, else the
 // script runs for real against the redirected HOME below.
 if (command === 'bash -c "$(cat)"' && process.env.CLOUD_TEST_FAIL_HOSTGIT) { fs.readFileSync(0); process.stderr.write("ssh: connect to host: Connection refused\\n"); process.exit(255); }
@@ -402,6 +403,45 @@ await program.parseAsync(process.argv);
       expect(entry.gitAccess).toMatchObject({ origin, read: true, write: true });
       expect(lines.some((l) => l.startsWith("host git: push access to"))).toBe(true);
       expect(lines.some((l) => l.includes("cast hosts key"))).toBe(false);
+    }, 30_000);
+
+    test("a host is asked which machine it is, over a stale or missing registry id, and a refusal then has written nothing there", async () => {
+      const SELF = "0123456789abcdef";
+      for (const deviceId of [undefined, "deadbeefdeadbeef"]) {
+        fs.rmSync(process.env.CLOUD_TEST_LOG!, { force: true });
+        writeHosts([{ ...readHosts()[0]!, deviceId }]);
+        const reached: string[] = [];
+        const steps: string[] = [];
+        await expect(prepareCloudHost({
+          hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onStep: (s) => { steps.push(s); },
+          castStep: () => { steps.push("cast"); return "cast current"; },
+          onReached: async (id) => { reached.push(id); throw new Error("held"); },
+        })).rejects.toThrow("held");
+        expect(reached).toEqual([SELF]);
+        expect(steps).toEqual(["wake"]);
+        const log = sshLog();
+        expect(log).toHaveLength(1);
+        expect(log[0]).toContain("cast remote hosts");
+        expect(fs.existsSync(work)).toBe(false);
+        expect(readHosts()[0]!.deviceId).toBe(SELF);
+      }
+    }, 30_000);
+
+    test("a move does not take a host for the machine a stale registry id names", async () => {
+      writeHosts([{ ...readHosts()[0]!, deviceId: "deadbeefdeadbeef" }]);
+      await expect(hostResolver(() => {}, { ...HOST_DEPS, devices: async () => [] })("deadbeefdeadbeef")).rejects.toThrow("reports device 01234567, not deadbeef");
+      expect((await hostResolver(() => {}, { ...HOST_DEPS, devices: async () => [] })("0123456789abcdef")).cloud.id).toBe(hostId);
+    }, 30_000);
+
+    test("a host that cannot say which machine it is gets nothing written, whatever id the registry has", async () => {
+      process.env.CLOUD_TEST_NO_IDENTITY = "1";
+      writeHosts([{ ...readHosts()[0]!, deviceId: "deadbeefdeadbeef" }]);
+      const reached: string[] = [];
+      await expect(prepareCloudHost({ hostArg: hostId, seedCwd: laptop, repoRoot: laptop, castStep: currentCast, onReached: async (id) => { reached.push(id); } })).rejects.toThrow("did not say which codecast machine it is");
+      await expect(hostResolver(() => {}, { ...HOST_DEPS, devices: async () => [] })("deadbeefdeadbeef")).rejects.toThrow("did not say which codecast machine it is");
+      expect(reached).toEqual([]);
+      expect(sshLog().every((l) => l.includes("cast remote hosts"))).toBe(true);
+      expect(fs.existsSync(work)).toBe(false);
     }, 30_000);
 
     test("a host whose reservation was never read gets the checkout and no git setup", async () => {

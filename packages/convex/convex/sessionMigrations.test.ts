@@ -70,6 +70,21 @@ describe("planMigration", () => {
   ];
   const base = { session_id: "s", agent_type: "claude_code", status: "active" };
 
+  test("a session no machine owns is sent by the freshest laptop that is not held", () => {
+    const plan = (reserved_for: string | undefined, others: any[]) => planMigration({
+      conversations: [{ ...base, _id: "legacy" }], targetDeviceId: BOX, now: NOW,
+      devices: [{ ...devices[0], last_seen: NOW, reserved_for }, ...others, devices[2]],
+    });
+    const free = { ...devices[1], last_seen: NOW - 1000 };
+    expect(plan(undefined, [free]).rows[0].executor_device_id).toBe(LAPTOP);
+    for (const held of ["records, until lifted", "off: account blocked"]) {
+      expect(plan(held, [free]).rows[0].executor_device_id).toBe(LAPTOP2);
+      const none = plan(held, []);
+      expect(none.rows).toEqual([]);
+      expect(none.skipped[0].reason).toContain("no online local machine");
+    }
+  });
+
   test("laptop → cloud: the owner executes (it holds the files), an offline owner's row waits for it, and an unowned row goes to the freshest online laptop", () => {
     const { rows, skipped } = planMigration({
       conversations: [
@@ -356,6 +371,18 @@ describe("beginSession — the fence", () => {
     expect(r).toEqual({ ok: false, reason: "the session was closed" });
     expect(conv(db, "c1").migration).toBeUndefined();
     expect(rowsOf(db)[0]).toMatchObject({ status: "failed", error: "the session was closed" });
+  });
+
+  test("so does one closed in the middle of a turn, and a fire-and-forget session's birth hide is no close", async () => {
+    const hide = { inbox_closed_at: 7, inbox_stashed_at: 7, inbox_stash_hidden: true };
+    for (const [more, ok] of [[{ started_at: 5 }, false], [{ started_at: 5, fire_and_forget: true }, false], [{ started_at: 7, fire_and_forget: true }, true]] as const) {
+      const db = fixtures();
+      const { rows } = await startedBatch(db, ["c1"]);
+      Object.assign(conv(db, "c1"), hide, more);
+      const r = await performBeginSession({ db }, ME as any, { migration_id: rows[0].migration_id as any, device_id: LAPTOP }, NOW + 1);
+      expect(r.ok).toBe(ok);
+      if (!r.ok) expect(r.reason).toBe("the session was closed");
+    }
   });
 
   test("only the executor may begin a row, and only once", async () => {

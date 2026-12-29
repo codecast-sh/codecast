@@ -6,7 +6,7 @@ import { mutation, query, internalQuery } from "./functions";
 import { requestedRelease, selfUpdateBlocked } from "./lib/deviceUpdate";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
+import { isClosedSession, isReservedDevice, isReservedMachine, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
 import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -48,6 +48,7 @@ import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
 import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
+import { arriveRefusal, copyRefusalBetween, holdRowOf, leaveRefusal, machineHold, moveRefusalTo, takeRefusal } from "./lib/machineChange";
 import { ownDevice } from "./lib/startQueue";
 
 export { sanitizeSshHost };
@@ -198,6 +199,61 @@ export const resolveConversationBySession = query({
   },
 });
 
+/** Why `cast remote` may not copy this session's files between these machines, or null. Asked before the copy; the change of owner checks again. */
+export const copyRefusal = query({
+  args: { api_token: v.optional(v.string()), session_id: v.string(), from_device_ids: v.array(v.string()), to_device_ids: v.array(v.string()) },
+  handler: async (ctx, args): Promise<string | null> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const conv = await ctx.db
+      .query("conversations")
+      .withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id))
+      .filter((q: any) => q.eq(q.field("user_id"), userId))
+      .first();
+    return await copyRefusalBetween(ctx, userId, conv, args.from_device_ids, args.to_device_ids);
+  },
+});
+
+/** Why `cast cloud start` may not place this session on one of these machines, or null: takeRefusal, which the placement
+ *  asks again at its end, for the session as it is now. A host known by several ids may be any of them. `from_device_id`
+ *  is the machine that runs the start and sends its checkout there. */
+export const placementRefusal = query({
+  args: { api_token: v.optional(v.string()), conversation_id: v.id("conversations"), device_ids: v.array(v.string()), from_device_id: v.string() },
+  handler: async (ctx, args): Promise<string | null> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const conv = await ctx.db.get(args.conversation_id);
+    if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
+    const sender = leaveRefusal(await machineHold(ctx, userId, args.from_device_id));
+    if (sender) return sender;
+    for (const id of new Set(args.device_ids)) {
+      const refusal = await takeRefusal(ctx, conv, id);
+      if (refusal) return refusal;
+    }
+    return null;
+  },
+});
+
+/** Why `cast resume` may not run this session on that machine, or null. Asked before it writes a transcript there; the
+ *  change of owner (moveSessionToDevice) gives the same two answers again, but only for a session the caller runs. One
+ *  another account runs (assigned to the caller, say) can be resumed without changing owner, so this is where its hold is
+ *  read: the machine it is on under the account that runs it, the other under the caller's. A caller who may not read
+ *  the session is not told that machine's name. */
+export const resumeRefusal = query({
+  args: { api_token: v.optional(v.string()), conversation_id: v.id("conversations"), device_id: v.string() },
+  handler: async (ctx, args): Promise<string | null> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const conv = await ctx.db.get(args.conversation_id);
+    if (!conv || conv.owner_device_id === args.device_id) return null;
+    const here = await ownDevice(ctx, userId, args.device_id);
+    if (conv.user_id.toString() === userId.toString()) return await templateMoveRefusal(ctx, conv, args.device_id) ?? await moveRefusalTo(ctx, conv, here);
+    if ((await checkConversationAccess(ctx, userId, conv as any)) !== "denied") return await moveRefusalTo(ctx, conv, here);
+    const there = await machineHold(ctx, conv.user_id, conv.owner_device_id);
+    return leaveRefusal(there && { reserved_for: there.reserved_for }) ?? arriveRefusal(await holdRowOf(ctx, here));
+  },
+});
+
 /**
  * Transcript divider for a box switch, inserted the moment the picker fires —
  * same shape as switchSessionAgent's agent-switch notice. Blank sessions skip
@@ -253,6 +309,7 @@ export async function performMoveSessionToDevice(
   // own, refuses it. The authoritative check — the CLI's own pre-flight cannot
   // close the race.
   const dest = await ownDevice(ctx, userId, args.owner_device_id);
+  await requireMovable(ctx, conv, dest);
   if (dest?.is_remote) {
     const occupant = await findSharedCheckoutOccupant(ctx, userId, args.owner_device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString(), sharedWith: args.shared_with, merging: true });
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
@@ -356,9 +413,10 @@ export const moveToRemote = mutation({
     const mostRecent = (a: any, b: any) => b.last_seen - a.last_seen;
     const dest = args.to_device_id
       ? devices.find((d: any) => d.device_id === args.to_device_id)
-      : online.find((d: any) => d.is_remote && !isReservedDevice(d)) ??
-        [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedDevice(d));
+      : online.find((d: any) => d.is_remote && !isReservedMachine(d, devices)) ??
+        [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedMachine(d, devices));
     if (!dest) throw new Error("No destination device (provision one: cast browser hosts provision)");
+    await requireMovable(ctx, conv, dest);
     requireClaudeProfileOn(conv, dest);
     // Early refusal, before a command is queued: the move would land in the
     // destination's main checkout of this repo, which a shared session may hold.
@@ -373,7 +431,7 @@ export const moveToRemote = mutation({
     if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
 
     const ownerOnline = (conv as any).owner_device_id && online.some((d: any) => d.device_id === (conv as any).owner_device_id);
-    const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote)?.device_id ?? null);
+    const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote && !leaveRefusal(d))?.device_id ?? null); // a held laptop sends nothing
     if (!source) throw new Error("No online source device to perform the move");
     if (source === dest.device_id) throw new Error("Session is already on that device");
 
@@ -390,6 +448,14 @@ export const moveToRemote = mutation({
     return { command_id: commandId, source, dest: dest.device_id };
   },
 });
+
+/** Refuses a move the planner would refuse for the machine's sake: off or onto one that is held. Every function that changes a
+ *  session's machine asks it, so a caller of its own (a role's move, a transfer's last step) cannot go round the planner.
+ *  Asking for the machine it is on already moves nothing. */
+async function requireMovable(ctx: { db: any }, conv: any, dest: any): Promise<void> {
+  const refusal = await moveRefusalTo(ctx, conv, dest);
+  if (refusal) throw new Error(`This session can't move: ${refusal}`);
+}
 
 /**
  * Explicitly (re)assign which device runs a conversation, then resume it there.
@@ -431,6 +497,7 @@ export async function performReassignToDevice(
     });
   }
 
+  await requireMovable(ctx, conv, device);
   requireClaudeProfileOn(conv, device);
   const queued = await startQueuedOn(ctx, args.conversation_id, args.device_id, { requestId: args.request_id });
   if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
@@ -606,6 +673,7 @@ export async function performReparentSessionToDevice(
   assertNotRegisterOnly(conv);
   const device = await resolveSessionLaunchDevice(ctx, userId, args.device_id);
   if (!device) throw new Error("Unknown device: choose one of your machines or one your team shares");
+  await requireMovable(ctx, conv, device);
   requireClaudeProfileOn(conv, device);
   const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);
@@ -1731,6 +1799,7 @@ export const claimConversation = mutation({
     if (!convId) return;
     const conv = await ctx.db.get(convId);
     if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) return;
+    if (await takeRefusal(ctx, conv, args.device_id)) return { ok: false, owner: conv.owner_device_id };
     const device = await ownDevice(ctx, userId, args.device_id);
     await ctx.db.patch(convId, {
       owner_device_id: args.device_id,
@@ -1779,6 +1848,7 @@ export const claimConversationForStart = mutation({
       const ownerOnline =
         ownerDevice && !ownerDevice.is_remote && Date.now() - ownerDevice.last_seen < DEVICE_ONLINE_MS;
       if (ownerOnline) return { won: false as const, owner }; // another live daemon owns it
+      if (leaveRefusal(await holdRowOf(ctx, ownerDevice))) return { won: false as const, owner }; // a held machine keeps its sessions, online or not
       // Owner offline, or owner is a remote box → reclaim.
     }
     // A REMOTE device may never auto-claim a session it doesn't already own — the
@@ -1820,6 +1890,7 @@ export const setConversationOwner = mutation({
     const device = args.owner_device_id
       ? await ownDevice(ctx, userId, args.owner_device_id)
       : null;
+    await requireMovable(ctx, conv, device);
     if (args.owner_device_id) requireClaudeProfileOn(conv, device);
     await ctx.db.patch(args.conversation_id, {
       owner_device_id: args.owner_device_id,
