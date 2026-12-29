@@ -812,7 +812,7 @@ export function EntityObjectCard({ refId, count, to, unresolved }: {
    *  named by URL passes the certain pill, whose hover says where it lives. */
   unresolved?: React.ReactNode;
 }) {
-  const { rawId, type, entity, served, label, href: objectHref, changeSeq } = useEntityResolution(refId);
+  const { rawId, type, entity, served, pendingTitle, label, href: objectHref, changeSeq } = useEntityResolution(refId);
   const href = to ?? objectHref;
   const openLinkedSession = useOpenLinkedSession();
 
@@ -868,7 +868,7 @@ export function EntityObjectCard({ refId, count, to, unresolved }: {
   const openLabel = `Open ${TYPE_LABEL[type].toLowerCase()}`;
   const title = entity
     ? (type === "trigger" ? entity.display_title : undefined) || (isRepoObject ? repoObjectTitle(type, entity) : undefined) || entity.title || entity.display_title || entity.name || label
-    : null;
+    : pendingTitle ?? null;
 
   return (
     <ObjectCardFrame
