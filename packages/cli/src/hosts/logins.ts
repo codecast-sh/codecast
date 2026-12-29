@@ -8,7 +8,7 @@ import type { Command } from "commander";
 import { fmt, icons } from "../colors.js";
 import { hostReservations, patchHost, reachableRemoteHosts, resolveCloudHost, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import { execFileAsync } from "../proc.js";
-import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, OPT_IN_LOGINS, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
+import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, OPT_IN_LOGINS, OPT_IN_RISK, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
 import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileSetting } from "../remote/awsProfiles.js";
 import { convexUrlOf } from "../remote/convexClient.js";
 import { copiesToEntry } from "../remote/recordsHost.js";
@@ -106,7 +106,7 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
     .option("--aws-profile <name>", "Of the aws login, only this profile (repeat for more; the first is also the host's default)", (v: string, prev: string[] | false | undefined) => [...(prev || []), v])
     .option("--no-aws-profile", "Undo --aws-profile: the aws login is every profile again")
     .option("--yes", "Make the --aws-profile change; without it, only say what the host would lose")
-    .addHelpText("after", `\nLogins: ${HOST_LOGIN_NAMES.join(", ")}\n${[...OPT_IN_LOGINS].join(", ")} travels only to a host you turn it on for (--on), never to one open to a team. Turning it off, or opening the host to a team later, leaves the copy that is already there.\nA host added from now on starts with aws, kube, pgpass, netrc and git-credentials off.\n--aws-profile holds against your other machines too, once they run this version: the newest change wins, whichever machine it was made on.`)
+    .addHelpText("after", `\nLogins: ${HOST_LOGIN_NAMES.join(", ")}\n${[...OPT_IN_LOGINS].join(", ")} travels only to a host you turn it on for (--on), never to one open to a team. Turning it off, or opening the host to a team later, leaves the copy that is already there. ${OPT_IN_RISK}\nA host added from now on starts with aws, kube, pgpass, netrc and git-credentials off.\n--aws-profile holds against your other machines too, once they run this version: the newest change wins, whichever machine it was made on.`)
     .action(async (id: string, o: LoginsOptions) => {
       try {
         const h = resolveCloudHost(id);
@@ -130,6 +130,7 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
           return;
         }
         patchHost(h.id, { logins: next });
+        if ([...OPT_IN_LOGINS].some((n) => hostLoginTravels(next, n) && !hostLoginTravels(h.logins, n))) console.log(`${fmt.warning("Risk:")} ${OPT_IN_RISK}`);
         if (why) {
           console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)}`);
           sayHeldBack(next);
