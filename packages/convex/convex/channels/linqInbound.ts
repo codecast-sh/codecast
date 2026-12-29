@@ -43,7 +43,8 @@ import {
 import { memberHandle } from "@codecast/shared/chat";
 import { formatAnchorText, formatTextReply } from "@codecast/shared/contracts/textArrival";
 import { PERSONAL_DATA_BLOCK_WORDS, personalDataAccess, type PersonalDataBlock } from "../lib/personalData";
-import { changePhoneConsent, deletePhoneLink, phoneOptOut, sendTextNow } from "../lib/textRail";
+import { changePhoneConsent, deletePhoneLink, phoneOptOut } from "../accountDelete";
+import { sendTextNow } from "../lib/textRail";
 import { findExistingAnchor } from "../anchors";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { answerCore } from "../sessionDecisions";

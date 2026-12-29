@@ -12,7 +12,7 @@
 // rather than opening one. openChat exists for the link rule (a chat's first
 // message may carry no link, Linq error 1005) and is pinned to our line.
 import { v } from "convex/values";
-import { phoneOptOut } from "../lib/textRail";
+import { phoneOptOut } from "../accountDelete";
 import { internalAction, internalMutation, internalQuery } from "../functions";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
