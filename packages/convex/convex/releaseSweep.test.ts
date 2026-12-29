@@ -4,7 +4,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 
@@ -104,6 +104,15 @@ describe("cast release sweep's read", () => {
     await w.run(await w.task("ct-514"), { incident_task_id: open, fail_reason: "Runner exited: the machine went to sleep" });
     const s: any = await w.sweep();
     expect(s.failed_runs.map((r: any) => r.task_short_id).sort()).toEqual(["ct-513", "ct-514"]);
+  });
+
+  test("the sweep never starts a main history scan for a job queued only by a signing cut", async () => {
+    const w = await world();
+    await w.target("cli-finalize", [], ["**"]);
+    await w.commit(1, ["cli/index.ts"], NOW - 5 * HOUR);
+    await w.live("cli-finalize", 1);
+    await w.commit(2, ["docs/readme.md"], NOW - 3 * HOUR);
+    expect(await w.t.query(internal.releaseSweep.lateStarts, { workspace: w.ids.ws, now: NOW })).toEqual([]);
   });
 
   test("a target holding a commit merged past its deadline is late; one inside it, or touching other paths, is not; a dormant target is skipped", async () => {

@@ -110,6 +110,8 @@ export const lateStarts = internalQuery({
   handler: async (ctx, { workspace, now }): Promise<LateStart[]> => {
     const out: LateStart[] = [];
     for (const t of await targetRows(ctx, workspace)) {
+      // A manifest-only job has no commits to fall behind, even after a GitHub cut.
+      if (!commitTouchesTarget(t, null)) continue;
       const deploys: Doc<"deploys">[] = (await targetDeploys(ctx, workspace, t.name)).filter((d) => !d.repository || d.repository === t.repository);
       const open = deploys.find((d) => d.status === "requested" || d.status === "running") ?? null;
       if (!open && !deploys.some((d) => now - d.created_at < DORMANT_MS)) continue;

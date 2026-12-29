@@ -112,7 +112,7 @@ export async function requestTargetDeployCore(
   // What it will send: the commits on main after the live sha that touch the target, up to the sha it makes live, less
   // the live release's own version bump, which carries nothing (isLiveVersionBump, as the targets view's queue).
   let commits: Doc<"deploys">["commits"] & {} = [];
-  if (action === "deploy") {
+  if (action === "deploy" && commitTouchesTarget(t, null)) {
     const after = await mainCommitsAfter(ctx, t.repository, live?.sha ?? null, sha ?? null);
     commits = await deployCommitsOf(ctx, after.commits
       .filter((c) => commitTouchesTarget(t, commitRowFiles(c)) && !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, live?.version))

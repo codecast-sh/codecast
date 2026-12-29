@@ -360,7 +360,9 @@ async function rollbackWays(ctx: any, t: Doc<"deploy_targets">, viewer: Id<"user
  * after its cut. The targets view and the line's stage (targetBehind) both count by this, so they cannot disagree.
  */
 export async function waitingOn(ctx: any, t: Doc<"deploy_targets">, sha: string | null, version: string | null | undefined) {
-  const after = await mainCommitsAfter(ctx, t.repository, sha);
+  // No history scan for jobs that exempt every path. Their input comes from another deploy.
+  const after = commitTouchesTarget(t, null) ? await mainCommitsAfter(ctx, t.repository, sha)
+    : { commits: [], known: true, truncated: false };
   const touching = after.commits.filter((c) => commitTouchesTarget(t, commitRowFiles(c)));
   const waiting = touching.filter((c) => !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, version ?? undefined));
   return { after, touching, waiting };
