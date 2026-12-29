@@ -6,6 +6,7 @@ import { BlockFrame } from "./BlockFrame";
 import { hasCharts, hydrateCharts } from "../lib/castChart";
 import { closedPictureAddresses } from "@codecast/shared/contracts/closedPictures";
 import { usePictureSignIn } from "../hooks/useClosedPicture";
+import { closedPicturesDrawn } from "../lib/canvasClosedPictures";
 import { hydrateClosedPictures } from "../lib/closedPictureDom";
 import { webOrigin } from "../lib/closedPictures";
 import { hydrateWidgets } from "../lib/castWidgets";
@@ -22,7 +23,7 @@ import { CANVAS_HOST_CLASS } from "../lib/quoteUnits";
 //    third-party loads) and put in a Shadow DOM here. Plain DOM nodes are cheap
 //    in the virtualized message list, inherit the app's fonts and --sol-* tokens,
 //    and keep the agent's <style> from leaking out.
-//  - Markup with a script, or a whole HTML page, runs in a sandboxed frame (LiveCanvas), whose document
+//  - Markup with a script, or a whole HTML page with no closed picture, runs in a sandboxed frame (LiveCanvas), whose document
 //    and the limits on it are built by shared/render/liveCanvas.ts.
 //
 // Security: conversations sync across a team, so both treat a canvas as untrusted.
@@ -201,7 +202,7 @@ export function HtmlSnippet({ code, live = false, at }: { code: string; live?: b
   const debounced = useDebounced(code, 150);
   const clean = useMemo(() => sanitizeCanvasHtml(debounced), [debounced]);
   const { title, wide } = useMemo(() => extractMeta(clean), [clean]);
-  const runs = live && isLiveCanvas(debounced);
+  const runs = useMemo(() => live && isLiveCanvas(debounced, closedPicturesDrawn), [live, debounced]);
   if (!code.trim()) return null;
   return (
     <BlockFrame

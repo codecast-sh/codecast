@@ -102,7 +102,7 @@ export function CastCanvas({ code, live = false }: { code: string; live?: boolea
   const [copied, setCopied] = useState(false);
   const insets = useSafeAreaInsets();
 
-  const runs = live && isLiveCanvas(code);
+  const runs = useMemo(() => live && isLiveCanvas(code, closedPicturesDrawn), [live, code]);
   // The card cannot run a script, and the text in the code is from before one
   // ran ("loading", a counter at 0), so a canvas with a script shows its name only.
   const named = useMemo(() => extractCanvasTitle(code), [code]);

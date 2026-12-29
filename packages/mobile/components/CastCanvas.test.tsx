@@ -46,9 +46,12 @@ async function webViewOf(code: string): Promise<any> {
 }
 const documentOf = async (code: string): Promise<string> => (await webViewOf(code)).source.html;
 
-test('a canvas without a script draws a closed picture with the bytes its reader may open', async () => {
-  expect(await documentOf(`<img src="https://codecast.sh/i/${TOKEN}">`)).toContain(BYTES);
-  expect(asked.at(-1)).toEqual([TOKEN]);
+test('a canvas without a script draws a closed picture with the bytes its reader may open, as a whole page too', async () => {
+  const img = `<img src="https://codecast.sh/i/${TOKEN}">`;
+  for (const code of [img, `<!doctype html><html><body>${img}</body></html>`]) {
+    expect(await documentOf(code)).toContain(BYTES);
+    expect(asked.at(-1)).toEqual([TOKEN]);
+  }
 });
 
 test('a canvas with a script never gets one: a grey box says why, and nothing is asked for', async () => {
