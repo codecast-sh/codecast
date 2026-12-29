@@ -85,6 +85,19 @@ describe('ota.sh on a network that fails', () => {
   const NETWORK = '✖ Failed to upload\\n\\nrequest to https://api.expo.dev/graphql failed, reason: \\n    Error: GraphQL request failed.';
   const steps = (log: string[]) => log.filter((l) => l.startsWith('sleep ') || /^eas .* update /.test(l)).map((l) => (l.startsWith('sleep ') ? l : 'update'));
 
+  test('the first fetch of a missing commit uses the SSH time limits', () => {
+    sha = '1'.repeat(40);
+    git(clone, 'remote', 'set-url', 'origin', 'ssh://example.invalid/repo');
+    write(path.join(dir, 'bin/ssh'), `#!/bin/bash
+echo "ssh $*" >> "${calls}"
+exit 1
+`);
+    const r = ota({ VAULT_HAS: '1', GIT_SSH_COMMAND: 'ssh', GIT_SSH_VARIANT: 'ssh' });
+    expect(r.code).not.toBe(0);
+    const fetch = r.log.find(line => line.includes('git-upload-pack'));
+    expect(fetch).toContain('-o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4');
+  }, SLOW_MS);
+
   test('eas gets five seconds an address to connect in, not 250 ms', () => {
     expect(ota({ VAULT_HAS: '1' }).log).toContain('limit 5000');
   }, SLOW_MS);

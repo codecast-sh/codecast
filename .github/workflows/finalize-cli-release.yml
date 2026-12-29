@@ -143,6 +143,9 @@ jobs:
           fi
           date -u -d "$UPLOADED_AFTER" +%s >/dev/null
 
+          # Bound silent HTTPS transfers in this checkout, including the later tag lookup and push.
+          git config --local http.lowSpeedLimit 1
+          git config --local http.lowSpeedTime 60
           git fetch origin main --tags
           git checkout --detach origin/main
           resolved_source=$(git rev-parse "${SOURCE_COMMIT}^{commit}")
@@ -714,9 +717,12 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git tag -a "$tag" "$SOURCE_COMMIT" -m "Codecast CLI $RELEASE_VERSION"
           fi
-          if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+          # Only exit 2 means the tag is absent. A timeout leaves its state unknown.
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null || {
+            status=$?
+            if [[ "$status" != 2 ]]; then exit "$status"; fi
             git push origin "refs/tags/$tag"
-          fi
+          }
           echo "Release tag: \`$tag\` on \`$SOURCE_COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or verify GitHub release
