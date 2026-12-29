@@ -7,14 +7,19 @@
 // The store's 60 s tick calls refresh(), and so does every `cast vault` read
 // before it hands a value out (refreshDaemonRedaction). That asks
 // /cli/vault/redaction-version, a cheap query, and fetches
-// /cli/vault/redaction-values only when the version moved. Values live in this closure and nowhere else: nothing here logs,
-// persists or throws a value, and log lines name counts and HTTP statuses.
+// /cli/vault/redaction-digests only when the version moved: salted digests that
+// find a value in a text and do not contain it, since every agent on this
+// machine can send the same request. A server without that route is asked for
+// the values themselves, which live in this closure and nowhere else. Nothing
+// here logs, persists or throws a value, and log lines name counts and HTTP
+// statuses.
 // A network failure keeps the last good set (a value stays redacted through an
 // outage); a refused token clears it, since that user can no longer read them.
 
 import * as fs from "node:fs";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readHookToken } from "../hookIdentity.js";
+import { type DigestFeed, DigestMatcher } from "../digestMatcher.js";
 import type { KnownValue } from "../knownValueRedaction.js";
 import { hookPortFile } from "../loopbackIdentity.js";
 
@@ -48,7 +53,9 @@ export type VaultRedactionDeps = {
 };
 
 export type VaultRedactionSource = {
+  /** The values, from a server too old to send digests; else empty. */
   values: () => KnownValue[];
+  digests: () => DigestMatcher | null;
   /**
    * Resolves true when the held set changed, after a poll that started no
    * earlier than this call. A call made while a poll runs waits for one more
@@ -83,6 +90,7 @@ const VALUES_TIMEOUT_MS = 120_000;
 export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSource {
   const doFetch = deps.fetch ?? fetch;
   let held: KnownValue[] = [];
+  let digests: DigestMatcher | null = null;
   let version: string | null = null;
   let settled = false;
   let lastError: string | null = null;
@@ -106,8 +114,9 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
   };
 
   const clear = (why: string): boolean => {
-    const had = held.length > 0;
+    const had = held.length > 0 || !!digests;
     held = [];
+    digests = null;
     version = null;
     if (had) deps.log?.(`[VAULT-REDACTION] cleared: ${why}`);
     return had;
@@ -122,12 +131,26 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
     try {
       const { version: current } = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-version");
       if (version !== null && current === version) return false;
+      const sent = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-digests", VALUES_TIMEOUT_MS).catch((e) => {
+        if (e instanceof NoVault) return null;
+        throw e;
+      });
+      if (sent) {
+        digests = await DigestMatcher.inPieces(sent as DigestFeed);
+        held = [];
+        version = String(sent.version ?? current);
+        settled = true;
+        lastError = null;
+        deps.log?.(`[VAULT-REDACTION] digests of ${digests.size} values from ${digests.names.length} secrets`);
+        return true;
+      }
       const got = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-values", VALUES_TIMEOUT_MS);
       const next: KnownValue[] = [];
       for (const v of got.values ?? []) {
         if (typeof v?.value === "string" && typeof v?.name === "string") next.push({ value: v.value, name: v.name });
       }
       held = next;
+      digests = null;
       version = String(got.version ?? current);
       settled = true;
       lastError = null;
@@ -137,7 +160,7 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
       if (e instanceof Refused) { settled = true; return clear("token refused"); }
       if (e instanceof NoVault) settled = true;
       else lastError = plainError(e);
-      deps.log?.(`[VAULT-REDACTION] poll failed, keeping ${held.length} values: ${(e as Error)?.message ?? e}`);
+      deps.log?.(`[VAULT-REDACTION] poll failed, keeping ${digests?.size ?? held.length} values: ${(e as Error)?.message ?? e}`);
       return false;
     }
   };
@@ -146,6 +169,7 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
 
   return {
     values: () => held,
+    digests: () => digests,
     settled: () => settled,
     lastError: () => lastError,
     refresh: () => {
