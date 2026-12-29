@@ -20,10 +20,10 @@ export function useMergeQueues(repositories: ReadonlyArray<string>): { queues: M
   const settled = useServerAuthSettled();
   const key = [...new Set(repositories.map(normalizeRepository))].sort().join(" ");
   const { asking } = useAskEachMinute(key && settled && convex ? key : null, async () => {
-    const answered = await Promise.all(key.split(" ").map((repository) => inTime(convex.action(api.shipStatus.shipQueue, { repository })).then((r: MergeQueueRead) => {
+    const answered = await Promise.all(key.split(" ").map((repository) => inTime(convex.action(api.shipStatus.shipQueue, { repository }).then((r: MergeQueueRead) => {
       keepReading({ _id: queueId(repository), queue: queueOnLocalClock(r, Date.now()) });
       return true;
-    }, () => {
+    })).catch(() => {
       // The last answer stands until it is too old; where there is none, the refusal is what is known, as of now.
       const last = readingOf(queueId(repository))?.queue;
       if (!last || last.state === "unread") keepReading({ _id: queueId(repository), queue: { state: "unread", at: Date.now(), why: "Codecast could not be asked" } });

@@ -616,6 +616,8 @@ export type ShippingRun = {
   /** The spawner is a stand-in (the project lead's standing session), not the session that pressed Ship. */
   stand_in?: boolean;
   spawner_conversation_id: string | null;
+  /** The session its task was filed from: only the id, whose title comes from the viewer's own store. */
+  origin_conversation_id?: string | null;
   primary_conversation_id: string | null;
   project_path: string | null;
   user_id: string;
@@ -637,7 +639,20 @@ export type ShippingShipper = {
   user_id: string | null;
   stand_in: boolean;
   created_at: number;
+  /** When a merged run's change reached main, and when its last landing began (landingSince): what a change on its way
+   *  is timed against. Absent for an unmerged run and from an older server. */
+  merged_at?: number;
+  landing_at?: number;
 };
+
+type Station = { node_id: string; started_at?: number };
+/** A station that takes an approved change onto main: a land segment's own, or the pull request's merge. */
+export const isLandingStation = (id: string | null | undefined): boolean => !!id && (/(^|__)(land|merge)(__|$)/.test(id));
+/** When a run last began to land, from its stations (each keeps only its last visit); null when none has started. */
+export function landingSince(stations: ReadonlyArray<Station>): number | null {
+  const at = stations.flatMap((n) => (isLandingStation(n.node_id) && n.started_at != null ? [n.started_at] : []));
+  return at.length ? Math.min(...at) : null;
+}
 
 export type ShippingRuns = { runs: ShippingRun[]; shippers: ShippingShipper[] };
 

@@ -39,7 +39,7 @@ export function useSyncShipping(workspace: StrictWorkspaceKey | null | undefined
 }
 
 const runSig = (r: ShippingRunRow) => `${r.status}|${r.updated_at}|${r.current_node_id ?? ""}|${r.node_statuses.map((n) => `${n.node_id}:${n.status}`).join(",")}|${r.pr?.number ?? ""}|${r.task_title ?? ""}|${r.spawner_conversation_id ?? ""}:${r.stand_in ? 1 : 0}|${r.gate_node_id ?? ""}|${r.merge?.sha ?? ""}|${r.ci_verdict?.green ?? ""}|${r.review_verdict?.verdict ?? ""}|${r.review ? `${r.review.verdict}:${r.review.at}` : ""}|${r.waiting_on_session ? `${r.waiting_on_session.since}:${r.waiting_on_session.blocked ? 1 : 0}:${r.waiting_on_session.note ?? ""}` : ""}|${leasePlaceSig(r.lease_place)}|${r.holds?.length ? JSON.stringify(r.holds) : ""}|${r.ask ? `${r.ask.short_id}:${r.ask.people.join(",")}` : ""}`;
-const shipperSig = (s: ShippingShipperRow) => `${s.merged_sha ?? ""}|${s.spawner_conversation_id ?? ""}|${s.user_id ?? ""}|${s.stand_in ? 1 : 0}`;
+const shipperSig = (s: ShippingShipperRow) => `${s.merged_sha ?? ""}|${s.spawner_conversation_id ?? ""}|${s.user_id ?? ""}|${s.stand_in ? 1 : 0}|${s.merged_at ?? ""}`;
 
 /**
  * Reader: a workspace's Ship runs and shippers from the store, with the feeder mounted. `shipping` is null only while

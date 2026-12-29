@@ -107,7 +107,7 @@ describe("workflow_runs.shippingRuns", () => {
     expect(secret.spawner_conversation_id).toBe(ids.secret);
     expect(Object.keys(open).sort()).toEqual([
       "_id", "ask", "check_verdict", "ci_verdict", "created_at", "current_node_id", "current_node_label", "fail_reason", "gate_decision_short_id", "gate_decision_status", "gate_node_id", "gate_prompt", "holds", "lease_place",
-      "merge", "node_statuses", "pr", "primary_conversation_id", "project_path", "review", "review_verdict", "spawner_conversation_id", "stand_in", "status", "task_id",
+      "merge", "node_statuses", "origin_conversation_id", "pr", "primary_conversation_id", "project_path", "review", "review_verdict", "spawner_conversation_id", "stand_in", "status", "task_id",
       "task_short_id", "task_title", "track", "updated_at", "user_id", "waiting_on_session", "workflow_label", "workflow_slug",
     ]);
   });
@@ -234,7 +234,10 @@ describe("workflow_runs.shippingRuns shippers", () => {
   test("the change runs of the window, unmerged and merged (completed included), with who pressed Ship", async () => {
     const { run, task, readAll, ids } = await setup();
     const a = await task(1);
-    const merged = await run({ task: a, status: "completed", spawner: ids.open, extra: { merge: { sha: "e".repeat(40), branch: "x", into: "main", at: NOW } } });
+    const merged = await run({ task: a, status: "completed", spawner: ids.open, extra: {
+      merge: { sha: "e".repeat(40), branch: "x", into: "main", at: NOW },
+      node_statuses: [{ node_id: "direct_review", status: "completed", started_at: NOW - 900 }, { node_id: "land__rebase", status: "completed", started_at: NOW - 500 }, { node_id: "land__ship", status: "completed", started_at: NOW - 300 }],
+    } });
     const live = await run({ spawner: ids.secret, extra: { spawner_stand_in: true } });
     await run({ flow: ids.build, status: "completed" });
     await run({ status: "completed", updated: NOW - 31 * DAY });
@@ -242,7 +245,7 @@ describe("workflow_runs.shippingRuns shippers", () => {
     expect(shippers.map((s: any) => s.run_id).sort()).toEqual([merged, live].sort());
     expect(shippers.find((s: any) => s.run_id === merged)).toEqual({
       run_id: merged, task_short_id: "ct-1", merged_sha: "e".repeat(40), spawner_conversation_id: ids.open,
-      user_id: ids.ben, stand_in: false, created_at: NOW - 1000,
+      user_id: ids.ben, stand_in: false, created_at: NOW - 1000, merged_at: NOW, landing_at: NOW - 500,
     });
     // The owner is the pressing session's, not the account the run ran as (Ana's machine ran Ben's Ship).
     // A stand-in is its runner's.

@@ -6,10 +6,12 @@ import { subscribeCoarseTick } from "./useCoarseNow";
 import { useWatchEffect } from "./useWatchEffect";
 
 const EVERY_MS = 60_000;
-/** An offline client's call never settles: one unanswered this long is lost, and the next minute asks again. */
-const LOST_MS = 20_000;
+/** An offline client's call never settles: one unanswered this long is lost, and the next minute asks again. A
+ *  busy account's first answers take over 30 s, behind everything else the page opened with. */
+const LOST_MS = 45_000;
 
-/** The call's answer, or a rejection once it is lost. */
+/** The call's answer, or a rejection once it is lost. A lost call may still answer later, so what stores its answer
+ *  belongs inside the call. */
 export function inTime<T>(call: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   const lost = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("No answer came")), LOST_MS); });

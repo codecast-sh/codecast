@@ -16,11 +16,12 @@ const api = _api as any;
 export function useShipPulse(workspace: StrictWorkspaceKey | null | undefined): { pulse: ShipPulse | null; asking: boolean; failed: boolean } {
   const convex = useConvex();
   const settled = useServerAuthSettled();
-  const state = useAskEachMinute(workspace && settled && convex ? workspace : null, async () => {
-    const read: ShipPulse | null = await inTime(convex.query(api.shipStatus.shipPulse, deployScopeArgs(workspace!)));
-    if (read) keepReading({ _id: pulseId(workspace!), pulse: onLocalClock(read, Date.now()) });
-    return !!read;
-  });
+  const state = useAskEachMinute(workspace && settled && convex ? workspace : null, () => inTime(
+    convex.query(api.shipStatus.shipPulse, deployScopeArgs(workspace!)).then((read: ShipPulse | null) => {
+      if (read) keepReading({ _id: pulseId(workspace!), pulse: onLocalClock(read, Date.now()) });
+      return !!read;
+    }),
+  ));
   const pulse = useInboxStore((s) => (workspace ? (s.shipReadings as Record<string, ShipReadingRow> | undefined)?.[pulseId(workspace)]?.pulse ?? null : null));
   return { pulse, ...state };
 }

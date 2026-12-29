@@ -1206,3 +1206,26 @@ matches the live deploy's commit **confirms one process**; another commit
 reads shows its version **from its record**. An answer proves only the process
 that gave it: an API's health page says nothing of the workers that deploy
 beside it, and the page says they are not checked.
+
+## DP22. The page opens on one list, read down toward live
+
+A team's Deploys page opens on every change once, in the order it goes live
+(`components/deploys/CommitLine.tsx`): **On the way** (Ship runs not on main,
+the next to land last), **Next deploy** (on main, not live everywhere it goes)
+and **Live**. A commit several targets carry is one row that names each
+(`lib/deploys/commits.ts commitsOnMain`). A row says whose it is, the session it is
+with, its steps and where it stands; a press opens what is in it. Nothing in
+the list acts on a change, since changes move by themselves. A target's chip
+opens its own board (DP12), where Roll back, Pause and Deploy are, and a link
+to a target, a deploy or a change opens there. A personal workspace keeps its
+projects.
+
+Times come from what like changes took (`lib/deploys/forecast.ts`). A change at
+a landing station is timed against the last 40 landings, any other against the
+last 40 whole trips from Ship to main, counting only trips that lasted longer
+than this one already has. `shippingRuns` sends each merged run's `merged_at`
+and `landing_at` for it. The target's own last 12 deploys give the deploy.
+Landings vary little, so they show a clock time; the way there varies by hours
+with each round of fixes, so it shows the middle half as a span. Fewer than
+five trips to compare, or a change that waits on a person, an account, a press,
+a pause or red CI, has no time.
