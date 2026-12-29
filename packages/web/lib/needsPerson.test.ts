@@ -88,6 +88,22 @@ test("once recovery has tried every account of a machine, an old reading does no
   expect([lane.state, lane.accounts, lane.unavailable]).toEqual(["wait", [], [["other@example.com", "no room when last tried"]]]);
 });
 
+test("a session another error stopped is not asked for while recovery finds every account of its machine spent", () => {
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const old = (percent: number) => ({ ...usage(percent), fetched_at: now - 10 * 60_000 });
+  const host = (other: object): any => ({
+    ...machine("host", { current: 0, other: 0 }, { is_remote: true, auto_switch_state: { exhausted_at: now - 5 * 60_000 } }),
+    profiles: [{ name: "current", email: "current@example.com", usage: old(40) }, { name: "other", email: "other@example.com", usage: other }],
+  });
+  const rows = [parked("dropped", "connection", 1, "host"), parked("full", "context", 1, "host"), parked("safety", "safety", 1, "host")];
+  expect(blockedForPerson(rows, [mac, host(old(30))], [], now)).toEqual({ rows: rows.slice(1), atReset: true });
+  // An account with room, there or one the person can open to it, makes it theirs again.
+  expect(asked(rows, [mac, host(usage(30))])).toEqual(["dropped", "full", "safety"]);
+  expect(asked(rows, [mac, host(old(30))], [{ mine: true, team_id: null, email: "kept@example.com", device_ids: ["mac"], usage: usage(5) }])).toEqual(["dropped", "full", "safety"]);
+  // On a meter's word alone a continue may still work.
+  expect(asked(rows, [mac, machine("host", { current: 100, other: 100 }, { is_remote: true })])).toEqual(["dropped", "full", "safety"]);
+});
+
 test("a session on a machine kept for its records cannot be continued, so only its review stops are asked for", () => {
   const rows = ["limit", "auth", "connection", "safety"].map((kind) => parked(kind, kind, 120, "host"));
   const on = (reserved_for: string | null) => continuable(rows, () => ({ reserved_for })).map((r) => r._id);

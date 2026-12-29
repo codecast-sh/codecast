@@ -7,7 +7,7 @@
 // each lane says what will happen there: continue, switch, or wait for a reset
 // (with the account that would end the wait, when one is kept off them).
 import { claudeSignedOut, fleetAccount, isExhaustionCurrent, isFleetProfile, isUsageExhausted, profileHasSetupToken, profileNeedsSignIn, runsPushedLogin, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { deadLoginWithRoom, exhaustedLabel, fallbackProfiles, peggedWindow, rankByHeadroom } from "@codecast/shared/contracts";
+import { deadLoginWithRoom, exhaustedLabel, fallbackProfiles, isWindowUnmeasured, limitWindows, peggedWindow, rankByHeadroom } from "@codecast/shared/contracts";
 
 export type LaneProfile = {
   name: string;
@@ -109,12 +109,20 @@ function laneLabel(devices: LaneDevice[]): string {
   return `${devices[0].label} + ${devices.length - 1} more`;
 }
 
+/** A reading of the account's current windows that leaves room in them. One
+ *  whose window rolled over since says nothing about the new window. */
+function showsRoom(usage: CcUsage | undefined, now: number, models?: readonly string[]): boolean {
+  if (!usage || isUsageExhausted(usage, now, models)) return false;
+  const windows = limitWindows(usage, models);
+  return windows.length > 0 && !windows.some((w) => isWindowUnmeasured(w, usage.fetched_at, now));
+}
+
 /** Recovery tried every account here, and no reading taken since shows room on
  *  this one. An old meter whose window rolled over reads as room, while the
  *  account may have refused the sessions minutes ago. */
-function foundSpent(d: LaneDevice, usage: CcUsage | undefined, now: number): boolean {
+function foundSpent(d: LaneDevice, usage: CcUsage | undefined, now: number, models?: readonly string[]): boolean {
   const at = d.auto_switch_state?.exhausted_at;
-  return isExhaustionCurrent(at, d.profiles, now) && (usage?.fetched_at ?? 0) <= at!;
+  return isExhaustionCurrent(at, d.profiles, now) && ((usage?.fetched_at ?? 0) <= at! || !showsRoom(usage, now, models));
 }
 
 /** The accounts here that recovery was refused by. It skips a login that is
@@ -193,7 +201,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     // dead login, the live copy of that same account is one of them.
     const options: LaneAccount[] = [];
     for (const d of devices) {
-      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now) && !foundSpent(d, p.usage, now)), signedOutOn(d, now) ? undefined : fleetEmailOf(d), now, models);
+      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now) && !foundSpent(d, p.usage, now, models)), signedOutOn(d, now) ? undefined : fleetEmailOf(d), now, models);
       for (const p of candidates) {
         const k = p.email ? `email:${p.email}` : `name:${p.name}`;
         const existing = options.find((o) => o.key === k);
@@ -221,7 +229,7 @@ export function blockedLanes<S extends LaneSession>(input: {
                 ? "signed out"
                 : isUsageExhausted(p.usage, now, models)
                   ? exhaustedLabel(p.usage, now)
-                  : foundSpent(d, p.usage, now)
+                  : foundSpent(d, p.usage, now, models)
                     ? "no room when last tried"
                     : null;
         if (why) unavailable.set(p.email, why);
@@ -229,10 +237,14 @@ export function blockedLanes<S extends LaneSession>(input: {
     }
 
     const limitOnly = g.sessions.every((s) => !s.pending_api_error_kind || s.pending_api_error_kind === "limit");
-    const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d), now, models) || foundSpent(d, fleetUsageOf(d), now));
+    const refused = (d: LaneDevice) => foundSpent(d, fleetUsageOf(d), now, models);
+    const fleetRefused = devices.length > 0 && devices.every(refused);
+    const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d), now, models) || refused(d));
     const signedOut = devices.length > 0 && devices.every((d) => signedOutOn(d, now));
     const holdsUsable = devices.some((d) => d.profiles.some((p) => !!p.email && usableOn(d, p, now)));
-    const mustMove = signedOut ? holdsUsable : limitOnly && fleetSpent;
+    // A meter may be wrong about sessions another error stopped. An account that
+    // recovery was refused by takes none of them, whatever stopped them.
+    const mustMove = signedOut ? holdsUsable : fleetRefused || (limitOnly && fleetSpent);
     const state: BlockedLane["state"] =
       devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
     // A Codex session runs on its ChatGPT login, which a Claude sign-in does not touch.
@@ -299,7 +311,7 @@ export function blockedLanes<S extends LaneSession>(input: {
       fleetUsage,
       heldAccounts,
       state,
-      cannotStay: state === "switch" && devices.some((d) => foundSpent(d, fleetUsageOf(d), now)),
+      cannotStay: state === "switch" && devices.some(refused),
       signIn,
       accounts,
       unavailable: [...unavailable],

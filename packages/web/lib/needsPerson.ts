@@ -5,6 +5,8 @@
 //     itself, until recovery has had its time and an account has room. A
 //     signed-out machine whose own login has room waits for a sign-in, which
 //     recovery cannot do, so its parks are listed at once;
+//   - a session another error stopped, while every account its machine can use
+//     is spent: a continue would only stop again, until one reopens;
 //   - a session on a machine kept for its records: the server refuses to
 //     continue it while that stands, and picks it up afterwards. Its own card
 //     says so, and neither the banner nor the pill lists it (continuable). One
@@ -69,16 +71,19 @@ export function continuable<S extends Parked>(all: S[], deviceOf: (deviceId: str
  *  reading of its current windows shows room; an unread one is a guess. */
 export function blockedForPerson<S extends Parked>(blocked: S[], accounts: RecoveryAccounts | undefined, pool: readonly LanePoolRow[], now: number): { rows: S[]; atReset: boolean } {
   const limited = blocked.filter((s) => s.pending_api_error_kind === "limit");
+  const others = blocked.filter((s) => s.pending_api_error_kind !== "limit" && !UNREVIVABLE_BANNER_KINDS.has(s.pending_api_error_kind ?? ""));
   // The person's machine: every machine recovers under its mode (hostRecovery.recoveryFleet).
   const person = accounts?.find((d) => !d.is_remote);
-  if (!accounts || !person || limited.length === 0) return { rows: blocked, atReset: false };
+  if (!accounts || !person || limited.length + others.length === 0) return { rows: blocked, atReset: false };
   if (recoveryModeOf({ cc_auto_switch: person.auto_switch, cc_recovery_ask: person.ask_first, cc_auto_continue: person.auto_continue }) !== "auto") return { rows: blocked, atReset: false };
   const executorFor = laneExecutor(accounts);
-  const waiting = blockedLanes({ sessions: limited, executorFor, loginMachineFor: loginMachine(accounts, now), pool, now }).filter((lane) => lane.state === "wait");
+  // Judged apart: a meter that shows an account spent holds a limit park, and
+  // need not hold a session another error stopped (blockedLanes).
+  const waiting = [limited, others].flatMap((sessions) => blockedLanes({ sessions, executorFor, loginMachineFor: loginMachine(accounts, now), pool, now })).filter((lane) => lane.state === "wait");
   const spent = new Set(waiting.filter((lane) => !lane.keptOff.some((a) => switchUsagePercent(a.usage, now) !== null)).flatMap((lane) => lane.sessionIds));
   const signInEnds = new Set(waiting.filter((lane) => lane.signIn).flatMap((lane) => lane.sessionIds));
-  const rows = blocked.filter((s) => s.pending_api_error_kind !== "limit" || signInEnds.has(s._id)
-    || (!spent.has(s._id) && now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS));
+  const rows = blocked.filter((s) => signInEnds.has(s._id) || (!spent.has(s._id)
+    && (s.pending_api_error_kind !== "limit" || now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS)));
   return { rows, atReset: waiting.length > 0 };
 }
 

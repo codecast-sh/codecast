@@ -280,8 +280,8 @@ const tried = (id: string, minutes: number, profiles: LaneDevice["profiles"], mo
   auto_switch_state: { exhausted_at: NOW - minutes * 60_000 }, profiles, ...more,
 });
 const read = (name: string, percent: number, minutes: number) => ({ name, email: `${name}@x.com`, usage: { fetched_at: NOW - minutes * 60_000, weekly: { percent, resets_at: NOW + 50 * H } } });
-const limitLanes = (machines: LaneDevice[]) => blockedLanes({
-  sessions: machines.map((d) => ({ _id: d.device_id, owner_device_id: d.device_id, pending_api_error_kind: "limit" })),
+const limitLanes = (machines: LaneDevice[], kinds = ["limit"]) => blockedLanes({
+  sessions: machines.flatMap((d) => kinds.map((kind, i) => ({ _id: i ? `${d.device_id}-${kind}` : d.device_id, owner_device_id: d.device_id, pending_api_error_kind: kind }))),
   executorFor: laneExecutor(machines), loginMachineFor: loginMachine(machines, NOW), pool: [], now: NOW,
 });
 
@@ -317,4 +317,25 @@ test("a sign-in is not offered for an account recovery was refused by, only for 
   // Unless it was refused through the pool's copy of the same account.
   const copy = { ...read("me", 10, 60), name: "pool-me", pool_share_id: "s2", setup_token: { expires_at: NOW + 1e10 } };
   expect([mac(30, copy).state, mac(30, copy).signIn]).toEqual(["wait", undefined]);
+});
+
+test("an account recovery was refused by takes no session, whatever stopped it", () => {
+  const host = (...profiles: LaneDevice["profiles"]) => tried("host", 5, [read("current", 40, 10), ...profiles]);
+  for (const kinds of [["limit", "connection"], ["connection"]]) {
+    const [lane] = limitLanes([host(read("other", 30, 1))], kinds);
+    expect([lane.state, lane.sessionIds.length, laneTarget(lane, "")?.email]).toEqual(["switch", kinds.length, "other@x.com"]);
+    expect(limitLanes([host()], kinds).map((l) => l.state)).toEqual(["wait"]);
+    // Without that refusal, a spent meter does not hold sessions another error stopped.
+    expect(limitLanes([{ ...host(), auto_switch_state: undefined, profiles: [read("current", 100, 1)] }], kinds)[0].state).toBe("continue");
+  }
+});
+
+test("only a newer reading that shows room clears what recovery found", () => {
+  // Read again since, and still spent.
+  const [confirmed] = limitLanes([tried("host", 5, [read("current", 100, 1), read("other", 30, 1)])]);
+  expect([confirmed.state, confirmed.cannotStay, laneTarget(confirmed, "")?.email]).toEqual(["switch", true, "other@x.com"]);
+  // Read since, but its only window has rolled over: nothing is known about the new one.
+  const rolled = { name: "other", email: "other@x.com", usage: { fetched_at: NOW - 60_000, session: { percent: 100, resets_at: NOW - 30_000 } } };
+  const [lane] = limitLanes([tried("host", 5, [read("current", 100, 1), rolled])]);
+  expect([lane.state, lane.accounts, lane.unavailable]).toEqual(["wait", [], [["other@x.com", "no room when last tried"]]]);
 });
