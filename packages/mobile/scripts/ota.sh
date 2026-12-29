@@ -45,6 +45,9 @@ WT="$(mktemp -d "${TMPDIR:-/tmp}/codecast-ota.XXXXXX")"
 cleanup() { rm -f "$WT.out"; git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"; }
 trap cleanup EXIT
 
+# A connection to GitHub that dies is dropped within a minute: one with no such limit held a CLI release for 77 minutes (dp-9650).
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+
 # Only the commit, and only when it is not here: a fetch of every branch moves origin/main too, and lost to another
 # deploy's fetch of it ("cannot lock ref", dp-9652).
 git -C "$ROOT" cat-file -e "$SHA^{commit}" 2>/dev/null || git -C "$ROOT" fetch --quiet --no-tags origin "$SHA"
@@ -55,8 +58,6 @@ done
 (cd "$WT" && bun install --frozen-lockfile >/dev/null)
 
 cd "$WT/packages/mobile"
-# A connection to GitHub that dies is dropped within a minute: one with no such limit held a CLI release for 77 minutes (dp-9650).
-export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 MESSAGE="$(git log -1 --format=%s "$SHA")"
 PLATFORMS="$(node -p "(require('./app.json').expo.platforms || ['ios','android']).join(' ')")"
 # app.json's own version is always one of them, so a commit older than the list still publishes.
