@@ -176,7 +176,7 @@ import { getToolPatchInputs } from '@codecast/convex/convex/fileChanges/embedded
 import { HOSTED_INPUT_MAX_CHARS } from '@codecast/shared/contracts/assistant';
 import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components/session/UserRows';
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
-import { buildCleanThread, canSetCleanChat, sessionCleanChat } from '@codecast/web/lib/cleanThread';
+import { buildCleanThread, canSetCleanChat, readAloudSourceOf, sessionCleanChat } from '@codecast/web/lib/cleanThread';
 import { cleanChatMessage } from '@/lib/cleanChatRows';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
@@ -1918,8 +1918,10 @@ const MemoMessageBubble = memo(MessageBubble, (a, b) => {
 // Spoken and fullscreen text reads at 15/24 before the phone's text size.
 const READ_TEXT = { fontSize: 15, lineHeight: 24 };
 
-function MessageBubble({ message, agentType, model, showHeader = true, forkChildren, conversationId, onFork, taskSubjectMap, globalToolResultMap, globalImageMap, openGallery, userName, sender, showToast, collapsed: globalCollapsed, childConversationMap, bookmarkedSet, toolRun, openFullscreen }: {
+function MessageBubble({ message, storedContent, agentType, model, showHeader = true, forkChildren, conversationId, onFork, taskSubjectMap, globalToolResultMap, globalImageMap, openGallery, userName, sender, showToast, collapsed: globalCollapsed, childConversationMap, bookmarkedSet, toolRun, openFullscreen }: {
   message: Message;
+  /** What Read aloud may read (web's readAloudSourceOf): false where the row shows other words than the message holds. */
+  storedContent: string | undefined | false;
   /** Opens the screen's one full-message viewer, which outlives this row. */
   openFullscreen?: (message: Message, userName?: string) => void;
   /** Someone other than the session's owner who sent this turn, named above the bubble. */
@@ -2012,7 +2014,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       },
     );
     if (messageText) items.push({ label: 'Share message', icon: 'share', onPress: () => shareText(messageText) });
-    const reading = message.role === 'assistant' ? readAloudSheetItem({ conversationId, messageId: message._id, content: message.content }) : null;
+    const reading = message.role === 'assistant' ? readAloudSheetItem({ conversationId, messageId: message._id, content: storedContent }) : null;
     if (reading) items.push(reading);
     if (canBookmark) {
       items.push({
@@ -4330,6 +4332,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       return null;
     }
     if (retryFold?.hidden.has(item._id)) return null;
+    const storedContent = readAloudSourceOf(item, cleanRow);
     if (cleanRows) {
       const drawn = cleanChatMessage(item, cleanRows, userRowKinds.kinds.get(item._id)?.kind);
       if (!drawn) return null;
@@ -4517,6 +4520,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         )}
         <MemoMessageBubble
           message={bubbleBody != null ? directMessage(item, bubbleBody) : item}
+          storedContent={storedContent}
           agentType={conversation.agent_type}
           model={conversation.model}
           showHeader={showHeader}

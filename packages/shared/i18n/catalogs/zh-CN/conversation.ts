@@ -130,4 +130,9 @@ export const conversationZhCN: Record<string, string> = {
   "Try again": "重试",
   "100 or more pictures stay closed: people with only the link see a grey box in their place.": "有 100 张或更多图片保持关闭：仅持有链接的人会看到灰色方框。",
   "{count, plural, one {1 picture stays closed: people with only the link see a grey box in its place.} other {# pictures stay closed: people with only the link see grey boxes in their place.}}": "{count, plural, other {# 张图片保持关闭：仅持有链接的人会看到灰色方框。}}",
+  // Clean chat: only what the agent says to the person is shown.
+  "Clean chat": "简洁聊天",
+  "Turn on clean chat": "开启简洁聊天",
+  "Turn off clean chat": "关闭简洁聊天",
+  "Clean chat is on: show everything": "简洁聊天已开启：显示全部内容",
 };
