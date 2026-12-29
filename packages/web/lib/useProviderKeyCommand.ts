@@ -137,6 +137,22 @@ export type CloudAgentLoginView =
   | { state: CloudAgentLoginStateName; account?: string; plan?: string; detail?: string }
   | { state: "failed"; error: string };
 
+/**
+ * What a new sign-in would replace on the machine. A provider's sign-in ends
+ * the login in use on every machine that has it, so only a machine that said
+ * it has none (null) signs in with one press.
+ *   login    a login is there; `expired` is only its access token run out,
+ *            which the provider's own CLI renews the next time it is used
+ *   api_key  its CLI runs on an API key (signed out, with a detail)
+ *   unknown  the machine has not said (checking, unreachable, failed)
+ */
+export type CloudAgentSignInReplaces = "login" | "api_key" | "unknown" | null;
+export function signInReplaces(view: CloudAgentLoginView): CloudAgentSignInReplaces {
+  if (view.state === "signed_out") return view.detail ? "api_key" : null;
+  if (view.state === "signed_in" || view.state === "expired" || view.state === "disabled") return "login";
+  return "unknown";
+}
+
 /** How long a started sign-in is waited on before the dialog offers it again. */
 const LOGIN_WAIT_MS = 5 * 60_000;
 const LOGIN_RECHECK_MS = 3_000;
@@ -210,15 +226,6 @@ export function useCloudAgentLogin(provider: string, device: Device | null) {
     return () => clearTimeout(t);
   }, [waitingSince, checkCmd.commandId, settled, signedIn, start?.state, recheck]);
 
-  // `deviceCode`: the person finishes on this device (a phone), with the page and code the machine answers (`prompt`).
-  const signIn = useCallback(async (opts?: { deviceCode?: boolean }) => {
-    setTimedOut(false);
-    const id = await send("start", opts?.deviceCode === true);
-    if (!id) return;
-    startCmd.watch(id);
-    setWaitingSince(Date.now());
-  }, [send, startCmd.watch]);
-
   let view: CloudAgentLoginView;
   if (sendError) view = { state: "failed", error: sendError };
   else if (start?.state === "failed") view = { state: "failed", error: start.error };
@@ -227,8 +234,21 @@ export function useCloudAgentLogin(provider: string, device: Device | null) {
   else if (check.state === "failed") view = { state: "failed", error: check.error };
   else view = { state: check.login ?? "unreachable", account: check.account, plan: check.plan, detail: check.detail };
 
+  // `deviceCode`: the person finishes on this device (a phone), with the page and code the machine answers (`prompt`).
+  // `confirmed`: the person passed the review of what the sign-in ends (codexSignInLedger). Without it nothing is
+  // sent unless the machine said it has no login.
+  const replaces = signInReplaces(view);
+  const signIn = useCallback(async (opts?: { deviceCode?: boolean; confirmed?: boolean }) => {
+    if (replaces !== null && !opts?.confirmed) return;
+    setTimedOut(false);
+    const id = await send("start", opts?.deviceCode === true);
+    if (!id) return;
+    startCmd.watch(id);
+    setWaitingSince(Date.now());
+  }, [replaces, send, startCmd.watch]);
+
   const prompt = start?.state === "done" && start.url && start.detail ? { url: start.url, code: start.detail } : null;
-  return { view, waiting: waitingSince !== null, timedOut: timedOut && !signedIn, signIn, recheck: checkAgain, prompt };
+  return { view, replaces, waiting: waitingSince !== null, timedOut: timedOut && !signedIn, signIn, recheck: checkAgain, prompt };
 }
 
 /** How long an action waits for the hosting machine's answer (Create PR waits up to a minute for Codex to open the pull request). */
