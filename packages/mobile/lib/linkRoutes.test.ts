@@ -44,6 +44,7 @@ describe('mobileRouteForUrl', () => {
   test('settings sections the phone has a page for open there', () => {
     expect(mobileRouteForUrl('https://codecast.sh/settings/devices')).toBe('/settings/devices');
     expect(mobileRouteForUrl('https://codecast.sh/settings/notifications')).toBe('/settings/notifications');
+    expect(mobileRouteForUrl('/settings/migrate')).toBe('/moves');
     expect(mobileRouteForUrl('https://codecast.sh/settings')).toBe('/(tabs)/settings');
     expect(mobileRouteForUrl('https://codecast.sh/settings/keyboard')).toBeNull();
   });

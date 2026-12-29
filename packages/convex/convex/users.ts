@@ -904,7 +904,7 @@ export const reportCommandResult = mutation({
       ...(command.command === "set_provider_key" ? { args: undefined } : {}),
     });
     if (command.command === "start_session" && !args.error) await stampStarted(ctx, command.args, args.result);
-    if (command.command === "resume_session" && !args.error) await settleLateResume(ctx, command);
+    if (command.command === "resume_session") await settleLateResume(ctx, command, undefined, args.error);
     await noteStopDone(ctx, command, args);
     // A `cast decide --run` the machine could not take fails its card and tells the session.
     if (command.command === "run_cast" && args.error) {

@@ -18,13 +18,19 @@
  *    prompt is not producing and its answer could never arrive through the
  *    fence, so it is moved at once; the prompt re-asks on the destination.
  *  - The wait is bounded by the batch's wait_for_idle_ms; past it the turn is
- *    interrupted (quiesce mode "force"), and the row says so.
+ *    interrupted (quiesce mode "force"), and the row says so. The person can
+ *    end the wait early (Move now), so both facts are read again on every
+ *    poll; io.begin tells the server so (rereads_wait).
+ *  - Cancel is honoured until the stop: on every poll of the wait, and once
+ *    more after the checks and the rehearsal of a move to the cloud. The
+ *    server refuses the stop, or the handoff of a host that cannot wake, when
+ *    it came later still.
  *  - Sessions sharing one working tree push the tree once per host.
  */
 
 import { mapLimit } from "@codecast/shared/async";
 import { MID_TURN_AGENT_STATUSES } from "@codecast/shared/contracts";
-import type { MoveRehearsal } from "@codecast/shared/contracts/moveRehearsal";
+import { landedStage, WAITING_FOR_TURN, type MoveRehearsal } from "@codecast/shared/contracts/moveRehearsal";
 import { hostUnreachable } from "../hosts/providers/ec2Start.js";
 
 export type RowDirection = "to_cloud" | "to_local";
@@ -83,6 +89,9 @@ export type BeginResult =
 export type SessionFacts = {
   status: string;
   batch_cancelled: boolean;
+  /** The batch's wait as it stands now: Move now shortens it while the runner waits. Absent from an older server. */
+  wait_for_idle_ms?: number;
+  interrupt_on_timeout?: boolean;
   owner_device_id: string | null;
   owner_online: boolean;
   agent_status: string | null;
@@ -90,6 +99,8 @@ export type SessionFacts = {
 };
 
 export type CommandStatus = {
+  /** When its daemon took it; unset while nobody has. */
+  claimed_at?: number | null;
   executed_at: number | null;
   result: string | null;
   error: string | null;
@@ -107,6 +118,9 @@ export type TransferResult = {
   brought?: Array<{ local: string; remote: string; kind: "repo" | "folder"; error?: string }>;
 };
 
+/** Tells the person which part of a transfer runs now. */
+export type Say = (stage: string) => Promise<void>;
+
 export interface RunnerIo {
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -122,7 +136,8 @@ export interface RunnerIo {
   finish(migrationId: string, args: { project_path: string; git_root?: string; verification?: string; source_path?: string; interrupted?: boolean }): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
   /** Hand a move back from a cloud host that cannot wake to the destination, which resumes the server's copy of the conversation. */
   resumeWithoutSource(migrationId: string, reason: string): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
-  confirm(migrationId: string, ok: boolean, detail?: { error?: string; stage?: string }): Promise<void>;
+  /** Settles the row, and answers with what it now says: the server judges a landing by the resume itself. */
+  confirm(migrationId: string, ok: boolean, detail?: { error?: string; stage?: string }): Promise<{ status: string; error?: string | null }>;
   fail(migrationId: string, error: string, cancelled?: boolean, restore?: boolean): Promise<void>;
   sendNotice(conversationId: string, text: string): Promise<void>;
   deviceOnline(deviceId: string): Promise<boolean>;
@@ -142,8 +157,8 @@ export interface RunnerIo {
   hostRoom(deviceId: string, facts: Extract<BeginResult, { ok: true }>): Promise<{ refuse?: string; small?: string }>;
   /** A dry run of the move on this machine (rehearse.ts), while the session still runs here. */
   rehearse(facts: Extract<BeginResult, { ok: true }>, bring: string[]): Promise<MoveRehearsal>;
-  transferToCloud(facts: Extract<BeginResult, { ok: true }>, opts: { skipTree: boolean; pushedHead?: string; bring: string[] }): Promise<TransferResult & { localCwd: string; pushedHead?: string }>;
-  transferToLocal(facts: Extract<BeginResult, { ok: true }>, opts?: { leaveFiles?: boolean }): Promise<TransferResult>;
+  transferToCloud(facts: Extract<BeginResult, { ok: true }>, opts: { skipTree: boolean; pushedHead?: string; bring: string[]; say?: Say }): Promise<TransferResult & { localCwd: string; pushedHead?: string }>;
+  transferToLocal(facts: Extract<BeginResult, { ok: true }>, opts?: { leaveFiles?: boolean; say?: Say }): Promise<TransferResult>;
   /** The reorientation notice for the moved agent, from what the transfer proved and what the rehearsal found. */
   notice(facts: Extract<BeginResult, { ok: true }>, transfer: TransferResult, outsideOnSource?: Array<{ name: string; via?: string }>, rehearsal?: MoveRehearsal): string | null;
 }
@@ -153,11 +168,14 @@ export const WAIT_FOR_STATUSES: ReadonlySet<string> = new Set(
   [...MID_TURN_AGENT_STATUSES].filter((s) => s !== "permission_blocked"),
 );
 
-export const IDLE_POLL_MS = 5_000;
+export const IDLE_POLL_MS = 2_000;
 export const COMMAND_POLL_MS = 2_000;
+/** After the source refused to stop for a turn no status shows yet, how long until it is asked again. */
+export const STOP_RETRY_MS = 15_000;
 /** Longer than the queue's 5-minute command TTL: an unclaimed command is dead by then. */
 export const COMMAND_TIMEOUT_MS = 6 * 60_000;
-export const RESUME_CONFIRM_TIMEOUT_MS = 3 * 60_000;
+/** Past the time the resume can still be picked up, so one nobody took by then is known never to run. */
+export const RESUME_CONFIRM_TIMEOUT_MS = COMMAND_TIMEOUT_MS;
 export const DEVICE_ONLINE_TIMEOUT_MS = 150_000;
 
 const short = (s: string | null | undefined) => (s ? s.slice(0, 8) : "?");
@@ -172,14 +190,18 @@ export function describeRow(row: RunnerRow): string {
 // server's reaper (STALE_MIGRATION_MS) never mistakes a slow copy for a dead runner.
 export const TRANSFER_REPORT_MS = 60_000;
 
-export async function whileReporting<T>(io: Pick<RunnerIo, "report" | "now">, id: string, stage: string, work: () => Promise<T>, everyMs = TRANSFER_REPORT_MS): Promise<T> {
+export async function whileReporting<T>(io: Pick<RunnerIo, "report" | "now">, id: string, stage: string, work: (say: Say) => Promise<T>, everyMs = TRANSFER_REPORT_MS): Promise<T> {
   const started = io.now();
-  await io.report(id, { status: "transferring", stage });
+  const say: Say = async (next) => {
+    stage = next;
+    await io.report(id, { status: "transferring", stage });
+  };
+  await say(stage);
   const beat = setInterval(() => {
     void io.report(id, { status: "transferring", stage: `${stage} (${minutes(io.now() - started)} so far)` }).catch(() => {});
   }, everyMs);
   try {
-    return await work();
+    return await work(say);
   } finally {
     clearInterval(beat);
   }
@@ -273,48 +295,37 @@ export async function migrateRow(
     await io.fail(id, error, false, stoppedRunning);
     return { migration_id: id, outcome: "failed", detail: error };
   };
+  const settle = async (ok: boolean, text: string): Promise<RowOutcome> => {
+    const said = await io.confirm(id, ok, ok ? { stage: text } : { error: text });
+    if (said.status === "done") return { migration_id: id, outcome: "done", ...(ok ? { detail: text } : {}) };
+    const detail = said.error ?? text;
+    io.log(`${tag}: ${detail}`);
+    return { migration_id: id, outcome: said.status === "cancelled" ? "cancelled" : "failed", detail };
+  };
   // The handoff is done; wait for the destination to take the resume. `stage`
   // is what the row says once it has.
   const confirmResume = async (resumeCommandId: string | null, stage: string): Promise<RowOutcome> => {
     const dest = facts.to_label ?? "the destination";
-    if (resumeCommandId) {
-      const st = await awaitCommand(io, resumeCommandId, RESUME_CONFIRM_TIMEOUT_MS);
-      if (!st && batch.interrupt_on_timeout === false) {
-        const detail = `Moved to ${dest}, where its resume is still queued: that machine has not picked it up yet. It starts there when it does, or with the next message sent to it. Open it on that machine before retrying.`;
-        await io.confirm(id, false, { error: detail });
-        return { migration_id: id, outcome: "failed", detail };
-      }
-      if (st?.error) {
-        const detail = `moved, but the resume on ${dest} failed: ${st.error}`;
-        io.log(`${tag}: ${detail}`);
-        await io.confirm(id, false, { error: detail });
-        return { migration_id: id, outcome: "failed", detail };
-      }
-      await io.confirm(id, true, { stage: st ? stage : `moved to ${dest}; its resume is queued there until that machine picks it up` });
-    } else {
-      if (batch.interrupt_on_timeout === false) {
-        const detail = "The session moved, but no destination resume was queued. Open it on the destination before retrying.";
-        await io.confirm(id, false, { error: detail });
-        return { migration_id: id, outcome: "failed", detail };
-      }
-      await io.confirm(id, true, { stage: `moved to ${dest}` });
-    }
-    return { migration_id: id, outcome: "done" };
+    const st = resumeCommandId ? ((await awaitCommand(io, resumeCommandId, RESUME_CONFIRM_TIMEOUT_MS)) ?? (await io.commandStatus(resumeCommandId))) : null;
+    // "expired_ttl" is the queue closing the command, whether nobody took it or its daemon is still at work on it.
+    if (st?.executed_at && st.error !== "expired_ttl") return st.error ? settle(false, `moved, but the resume on ${dest} failed: ${st.error}`) : settle(true, stage);
+    const claimed = !!st?.claimed_at;
+    // A Run here has landed either way. A safe move to a cloud host counts only once the session runs there.
+    if (batch.interrupt_on_timeout !== false || facts.direction === "to_local") return settle(true, landedStage(dest, claimed));
+    return settle(false, !resumeCommandId
+      ? "The session moved, but no destination resume was queued. Open it on the destination before retrying."
+      : claimed
+        ? `Moved to ${dest}, which took its resume and is still starting it. Open it on that machine before retrying.`
+        : `Moved to ${dest}, but that machine never picked up its resume. The next message sent to it starts it there. Open it on that machine before retrying.`);
   };
   try {
     // ── 1. wait for the turn to end (fenced, so nothing new starts) ─────────
-    const deadline = io.now() + Math.max(0, batch.wait_for_idle_ms);
+    const waitStarted = io.now();
+    let deadline = waitStarted + Math.max(0, batch.wait_for_idle_ms);
+    let mayInterrupt = batch.interrupt_on_timeout !== false;
     let status = facts.agent_status;
-    let forced = false;
-    for (;;) {
-      const busy = WAIT_FOR_STATUSES.has(status ?? "");
-      if (!busy) break;
-      if (io.now() >= deadline) {
-        if (batch.interrupt_on_timeout === false) return fail("The session is still busy; it was left running on its original machine. Retry when the turn finishes.");
-        forced = true; break;
-      }
-      await io.report(id, { status: "waiting_idle", stage: `waiting for the current turn to finish (${status}; up to ${minutes(deadline - io.now())} more)` });
-      await io.sleep(IDLE_POLL_MS);
+    // The turn's status, and what the person changed meanwhile (Cancel, Move now).
+    const reread = async (): Promise<RowOutcome | null> => {
       const f = await io.facts(id);
       if (!f) return fail("the migration row disappeared");
       if (f.batch_cancelled) {
@@ -323,7 +334,45 @@ export async function migrateRow(
         return { migration_id: id, outcome: "cancelled" };
       }
       status = f.agent_status;
+      if (f.wait_for_idle_ms !== undefined) deadline = waitStarted + Math.max(0, f.wait_for_idle_ms);
+      if (f.interrupt_on_timeout !== undefined) mayInterrupt = f.interrupt_on_timeout;
+      return null;
+    };
+    // The server said no: because the person cancelled, or for the reason it gave.
+    const refused = async (reason: string): Promise<RowOutcome> => (await reread().catch(() => null)) ?? fail(reason);
+    const poll = async () => { await io.sleep(IDLE_POLL_MS); return reread(); };
+    // Waking and reaching the cloud host the session leaves takes seconds to
+    // minutes: do it while the turn finishes. A failure surfaces at the step that needs it.
+    if (facts.direction === "to_local" && facts.owner_device_id && WAIT_FOR_STATUSES.has(status ?? "")) {
+      void io.prepareHost(facts.owner_device_id).catch(() => {});
     }
+    let said: string | undefined;
+    let forced = false;
+    // Until the turn ends, or the person's wait for it does: then `forced`,
+    // where the move may cut a turn. `raced` is why the source refused to stop:
+    // a turn began after the last look, and the status read here may not show it yet.
+    const waitForTurn = async (raced?: string): Promise<RowOutcome | null> => {
+      let unseen = raced !== undefined;
+      const askAgainAt = io.now() + STOP_RETRY_MS;
+      for (;;) {
+        const busy = WAIT_FOR_STATUSES.has(status ?? "");
+        if (busy) unseen = false;
+        if (!busy && !unseen) return null;
+        if (io.now() >= deadline) {
+          if (!mayInterrupt) return fail(raced === undefined ? "The session is still busy; it was left running on its original machine. Retry when the turn finishes." : "The session started another turn; it was left running on its original machine.");
+          forced = true;
+          return null;
+        }
+        if (!busy && io.now() >= askAgainAt) return null;
+        const stage = `${WAITING_FOR_TURN} (${busy ? `${status}; up to ${minutes(deadline - io.now())} more` : `one started just now: ${raced}`})`;
+        if (stage !== said) await io.report(id, { status: "waiting_idle", stage });
+        said = stage;
+        const ended = await poll();
+        if (ended) return ended;
+      }
+    };
+    const ended = await waitForTurn();
+    if (ended) return ended;
     if (forced) io.log(`${tag}: still ${status} after the idle window — interrupting the turn`);
     else if (status === "permission_blocked") io.log(`${tag}: stopped at a permission prompt — moving now; the prompt re-asks on the destination`);
 
@@ -341,6 +390,7 @@ export async function migrateRow(
     // session itself: refuse while the session still runs here.
     let small: string | undefined;
     if (facts.direction === "to_cloud") {
+      await io.report(id, { status: "waiting_idle", stage: `checking ${facts.to_label ?? "the cloud host"}` });
       const gap = await io.hostLoginGap(facts.to_device_id);
       if (gap) return fail(`${facts.to_label ?? "the cloud host"} has no Claude login (${gap}); the session was left running here`);
       const castGap = await io.hostCastGap(facts.to_device_id, facts.session_id);
@@ -364,6 +414,8 @@ export async function migrateRow(
         io.log(`${tag}: rehearsal could not run (${err instanceof Error ? err.message : String(err)}); moving without it`);
       }
       if (rehearsal?.blockers.length) return fail(`${rehearsal.blockers.join("; ")}; the session was left running here`);
+      const ended = await reread();
+      if (ended) return ended;
     }
 
     // ── 2. quiesce the current owner so the transcript is final ─────────────
@@ -383,7 +435,7 @@ export async function migrateRow(
         const why = err instanceof Error ? err.message : String(err);
         io.log(`${tag}: ${why}; resuming it from the synced conversation instead`);
         const fin = await io.resumeWithoutSource(id, `${facts.owner_label ?? "the cloud host"} cannot wake (${why.split("\n")[0]})`);
-        if (!fin.ok) return fail(`handoff refused: ${fin.reason}`);
+        if (!fin.ok) return refused(`handoff refused: ${fin.reason}`);
         await io.sendNotice(facts.conversation_id, sourceLostNotice(facts.owner_label, facts.to_label, facts.project_path));
         return confirmResume(fin.resume_command_id, `running on ${facts.to_label ?? "the destination"}, resumed from the synced conversation (files on ${facts.owner_label ?? "the cloud host"} were not brought)`);
       }
@@ -391,9 +443,15 @@ export async function migrateRow(
         return fail(`${facts.owner_label ?? "the cloud host"} never came online`);
       }
     }
-    let mode: "idle" | "force" = forced ? "force" : "idle";
-    for (let attempt = 0; ; attempt++) {
-      const q = await io.enqueueQuiesce(id, mode);
+    for (;;) {
+      const mode = forced ? "force" : "idle";
+      let q: Awaited<ReturnType<RunnerIo["enqueueQuiesce"]>>;
+      try {
+        q = await io.enqueueQuiesce(id, mode);
+      } catch (err) {
+        // Cancel pressed after the last poll: the server refuses the stop, and the session keeps running where it is.
+        return refused(err instanceof Error ? err.message : String(err));
+      }
       if (!q.command_id) break; // nobody runs it — nothing to stop
       const st = await awaitCommand(io, q.command_id);
       if (!st) return fail(`the daemon on ${facts.direction === "to_local" ? (facts.owner_label ?? "the cloud host") : "this machine"} did not pick up the stop command (is it online and up to date?)`);
@@ -404,14 +462,12 @@ export async function migrateRow(
       if (parsed.quiesced === true && Array.isArray(parsed.outside)) outside = parsed.outside;
       if (parsed.quiesced === true && typeof parsed.status === "string") interrupted = MID_TURN_AGENT_STATUSES.has(parsed.status);
       if (parsed.quiesced === false) {
-        // A turn began between our check and the stop. Keep waiting inside
-        // the same window; past it, force.
-        if (io.now() >= deadline || attempt >= 60) {
-          if (batch.interrupt_on_timeout === false) return fail("The session started another turn; it was left running on its original machine.");
-          mode = "force"; forced = true; continue;
-        }
-        await io.report(id, { status: "waiting_idle", stage: `a turn started (${parsed.reason ?? "busy"}); waiting for it to finish` });
-        await io.sleep(IDLE_POLL_MS);
+        const why = String(parsed.reason ?? "busy");
+        if (forced) return fail(`could not stop the session: ${why}`);
+        // A turn began between our check and the stop: wait it out like the first.
+        said = undefined;
+        const ended = await waitForTurn(why);
+        if (ended) return ended;
         continue;
       }
       break;
@@ -434,8 +490,8 @@ export async function migrateRow(
         owner = ledger.claim(key);
       }
       try {
-        const t = await whileReporting(io, id, owner ? "pushing worktree + transcript" : "pushing transcript (worktree already there)",
-          () => io.transferToCloud(facts, { skipTree: !owner, pushedHead, bring: row.bring_paths ?? [] }));
+        const t = await whileReporting(io, id, owner ? "copying the files and conversation" : "copying the conversation",
+          (say) => io.transferToCloud(facts, { skipTree: !owner, pushedHead, bring: row.bring_paths ?? [], say }));
         transfer = t;
         if (owner) ledger.settle(key, t.pushedHead);
       } catch (err) {
@@ -443,7 +499,7 @@ export async function migrateRow(
         throw err;
       }
     } else {
-      transfer = await whileReporting(io, id, "pulling worktree + transcript from the cloud host", () => io.transferToLocal(facts, { leaveFiles: !!batch.leave_files }));
+      transfer = await whileReporting(io, id, "finding its folder here", (say) => io.transferToLocal(facts, { leaveFiles: !!batch.leave_files, say }));
     }
     if (small) {
       transfer = { ...transfer, verification: `${transfer.verification}. This host is too small for the repo's real work: ${small}. Expect its whole-program typecheck (cast check) and dev server (cast dev) to run out of memory here; run them through a worker on a bigger machine (cast spawn --subagent) or ask for the host to be resized (cast hosts resize)` };
@@ -465,9 +521,8 @@ export async function migrateRow(
 
     // ── 5. confirm the resume landed ────────────────────────────────────────
     const confirmed = await confirmResume(fin.resume_command_id, forced ? `running on ${facts.to_label ?? "the destination"} (its turn was interrupted to move it)` : `running on ${facts.to_label ?? "the destination"}`);
-    if (confirmed.outcome !== "done") return confirmed;
-    io.log(`done ${tag} → ${transfer.destinationPath}`);
-    return { migration_id: id, outcome: "done" };
+    if (confirmed.outcome === "done") io.log(`done ${tag} → ${transfer.destinationPath}${confirmed.detail ? ` (${confirmed.detail})` : ""}`);
+    return confirmed;
   } catch (err) {
     return fail(err instanceof Error ? err.message : String(err));
   }
