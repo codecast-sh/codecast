@@ -2200,14 +2200,15 @@ const RUNNING_SAFE_FIELDS: ReadonlySet<string> = new Set(["interval_ms", "preche
 // What a trigger runs and where are one account's (ct-96220): the precheck is
 // a shell command its daemon runs, the home and target are the sessions it
 // lands in, and the prompt, agent, checkout and permissions are what a run
-// starts with. Anyone who may manage a trigger still pauses, cancels, runs,
-// reschedules and retitles it; a person changing what it runs must be the
-// account rewriterOf names. The server's own rewrites of a role's routines
-// (a prompt brought up to date) are not a person's and pass.
+// starts with. The event it waits for is read as that account too: a channel,
+// mail or messages the editor may not see. Anyone who may manage a trigger
+// still pauses, cancels, runs, reschedules and retitles it; a person changing
+// what it runs must be the account rewriterOf names. The server's own rewrites
+// of a role's routines (a prompt brought up to date) are not a person's and pass.
 const RUN_FIELD_WORDS: Partial<Record<(typeof EDITABLE_FIELDS)[number], string>> = {
   watch: "watch priority", precheck: "precheck", precheck_mode: "precheck", originating_conversation_id: "the session it runs in", target_conversation_id: "the thread it posts to",
   prompt: "prompt", agent_type: "agent", model: "model", agent_definition: "agent definition", project_path: "checkout", mode: "permissions",
-  created_device_id: "machine",
+  created_device_id: "machine", event_filter: "event",
 };
 
 async function assertMayRewrite(ctx: TaskCtx, task: Doc<"agent_tasks">, changed: string[], userId: Id<"users">): Promise<void> {
@@ -2326,6 +2327,11 @@ export async function applyTaskUpdate(
     } else if (args.schedule_type === "event") {
       if (!args.event_filter) throw new Error("event_filter required for event tasks");
       const project_path = args.project_path !== undefined ? args.project_path || undefined : task.project_path;
+      // The event is read as the trigger's account, so one its seat's new runner edits before its next claim is handed over first.
+      if (actor.person && task.originating_conversation_id && String(await roleTriggerRunnerOf(ctx, task)) === String(actor.userId)) {
+        await handRoleTriggersToRunner(ctx, task.originating_conversation_id);
+        task = { ...task, user_id: actor.userId };
+      }
       const event_filter = await storedEventFilter(ctx, task.user_id, project_path, args.event_filter);
       const project = task.project_id ? await ctx.db.get(task.project_id) : null;
       if (project) await requireProjectMayWatch(ctx, project, event_filter);
@@ -2365,7 +2371,8 @@ export async function applyTaskUpdate(
       JSON.stringify((patch as any)[k] ?? null) !== JSON.stringify((task as any)[k] ?? null)
   );
   if (changed.length === 0) return { ok: true, changed };
-  if (actor.person) await assertMayRewrite(ctx, task, changed, actor.userId);
+  // Leaving an event for a clock reads nothing, so it stays a reschedule.
+  if (actor.person) await assertMayRewrite(ctx, task, changed.filter((k) => k !== "event_filter" || edited.event_filter), actor.userId);
   // Any edit, the prompt included, is the hosted owner's (hostedOwnerRefusal),
   // on the anchors the routine has now and the ones this edit moves it to.
   const anchorRefusal = await hostedOwnerRefusal(ctx, actor.userId, [

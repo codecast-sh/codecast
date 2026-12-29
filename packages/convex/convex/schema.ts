@@ -5558,8 +5558,9 @@ export default defineSchema({
     // role it was passed to may answer it without a grant.
     // `from`: the people it was asked of before the first pass, whom taking the pass back (unassignCore) restores.
     // `note`: what the passer wrote for the new owner (decisionHandoff.ts).
+    // `by_holder`: whether the passer had it to give (lib/decisionAccess mayHandOn), so whether the new owner's Ship counts.
     passed_to: v.optional(
-      v.object({ kind: v.union(v.literal("user"), v.literal("role")), id: v.string(), by: v.id("users"), at: v.number(), from: v.optional(v.array(v.id("users"))), note: v.optional(v.string()) })
+      v.object({ kind: v.union(v.literal("user"), v.literal("role")), id: v.string(), by: v.id("users"), at: v.number(), from: v.optional(v.array(v.id("users"))), note: v.optional(v.string()), by_holder: v.optional(v.boolean()) })
     ),
     // Sent up to the owner's manager, else the workspace admins (escalateCore):
     // who sent it, why, when, and whom it went to. It sorts first for them; a later pass or unassign clears it.
@@ -5580,6 +5581,8 @@ export default defineSchema({
           note: v.optional(v.string()),
           at: v.number(),
           passed_at: v.optional(v.number()),
+          // On the ladder only because someone who did not hold the card passed it here: hears and recommends (lib/decisionAccess roleOnlyHears).
+          by_reader: v.optional(v.boolean()),
         })
       )
     ),

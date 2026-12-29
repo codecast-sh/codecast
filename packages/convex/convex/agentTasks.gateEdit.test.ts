@@ -158,3 +158,56 @@ test("the trigger form's schedule-only save is a teammate's to make, and restate
     expect(row.agent_type).toBe(agent_type);
   }
 }, 60_000);
+
+// An event trigger reads as its owner: a chat trigger hears a channel the
+// owner can read, a mail or message trigger the owner's own. So what it waits
+// for is the owner's to choose, on both doors.
+test("a teammate cannot point a trigger at an event its owner can read", async () => {
+  const w = await world();
+  const mate = asUser(w.t, w.mate);
+  const channel = await w.t.run(async (ctx: any) => {
+    await ctx.db.patch(w.team, { features: { org: true, chat: true } });
+    const id = await ctx.db.insert("chat_channels", { team_id: w.team, name: "founders", kind: "private", created_by: w.samvit, created_at: 1, updated_at: 1 });
+    await ctx.db.insert("chat_channel_members", { channel_id: id, user_id: w.samvit, added_by: w.samvit, added_at: 1 });
+    return id;
+  });
+  const toChannel = { schedule_type: "event" as const, event_filter: { event_type: "chat_message", channel_id: String(channel) } };
+  await expect(mate.mutation(anyApi.agentTasks.webUpdate, { task_id: w.task, ...toChannel })).rejects.toThrow(/owner can change its event/i);
+  await expect(w.t.mutation(anyApi.agentTasks.updateTask, { api_token: "mate-token", task_id: w.task, ...toChannel })).rejects.toThrow(/owner can change its event/i);
+  await expect(mate.mutation(anyApi.agentTasks.webUpdate, { task_id: w.task, schedule_type: "event", event_filter: { event_type: "pr_comment" } })).rejects.toThrow(/owner can change its event/i);
+  expect((await read(w)).event_filter).toBeUndefined();
+
+  expect(await asUser(w.t, w.samvit).mutation(anyApi.agentTasks.webUpdate, { task_id: w.task, ...toChannel })).toBe(true);
+  expect((await read(w)).event_filter).toMatchObject({ channel_id: String(channel) });
+  // Restating the event changes nothing, and putting the trigger on a clock reads nothing: both stay a teammate's.
+  expect(await mate.mutation(anyApi.agentTasks.webUpdate, { task_id: w.task, title: "Renamed", ...toChannel })).toBe(true);
+  expect(await mate.mutation(anyApi.agentTasks.webUpdate, { task_id: w.task, schedule_type: "recurring", interval_ms: 86_400_000 })).toBe(true);
+  expect((await read(w)).event_filter).toBeUndefined();
+}, 60_000);
+
+// The seat moved to Ashot and the row still names Samvit until its next claim.
+// The event is read as the row's account, so the runner's edit takes the row over first.
+test("a role trigger's new runner picks an event as themself, never as its old owner", async () => {
+  const w = await world();
+  const role = await asUser(w.t, w.ashot).mutation(anyApi.orgRoles.create, { name: "Agent Quality", handle: "agent-quality", team_id: w.team, provision: false });
+  const [samvits, ashots] = await w.t.run(async (ctx: any) => {
+    await ctx.db.patch(w.samvitConv, { user_id: w.ashot });
+    const bot = await ctx.db.insert("users", { name: "Agent Quality", is_bot: true });
+    const anchor = await ctx.db.insert("anchors", { scope_type: "team", team_id: w.team, bot_user_id: bot, host_user_id: w.ashot, conversation_id: w.samvitConv, name: "Agent Quality", status: "active", org_role_id: role._id, created_at: Date.now() });
+    await ctx.db.patch(role._id, { anchor_id: anchor });
+    await ctx.db.patch(w.task, { role_id: role._id });
+    await ctx.db.patch(w.team, { features: { org: true, chat: true } });
+    const roomOf = async (user: any, name: string) => {
+      const id = await ctx.db.insert("chat_channels", { team_id: w.team, name, kind: "private", created_by: user, created_at: 1, updated_at: 1 });
+      await ctx.db.insert("chat_channel_members", { channel_id: id, user_id: user, added_by: user, added_at: 1 });
+      return String(id);
+    };
+    return [await roomOf(w.samvit, "samvits"), await roomOf(w.ashot, "ashots")];
+  });
+  const pick = (channel_id: string) => asUser(w.t, w.ashot).mutation(anyApi.agentTasks.webUpdate, { task_id: w.task, schedule_type: "event", event_filter: { event_type: "chat_message", channel_id } });
+  await expect(pick(samvits)).rejects.toThrow(/No channel you can read/);
+  expect((await read(w)).event_filter).toBeUndefined();
+  expect(await pick(ashots)).toBe(true);
+  const row = await read(w);
+  expect([String(row.user_id), row.event_filter.channel_id]).toEqual([String(w.ashot), ashots]);
+}, 60_000);

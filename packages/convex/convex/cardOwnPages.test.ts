@@ -150,7 +150,11 @@ describe("a card opens only its own account's pages", () => {
     const w = await world();
     const conv = await w.session(w.olive);
     const slug = await w.page(w.milo, "runpage1");
-    const card = await w.ask("Olive", conv, { workflow_run_id: await w.run(w.milo, conv), report_slug: slug });
+    const run = await w.run(w.milo, conv);
+    await expect(w.ask("Olive", conv, { workflow_run_id: run, report_slug: slug })).rejects.toThrow(/not your run/);
+    // A card that already names one opens nothing either.
+    const card = await w.ask("Olive", conv, { report_slug: slug });
+    await w.t.run((ctx: any) => ctx.db.patch(card, { workflow_run_id: run }));
     expect(await w.opens(w.reader, slug, card)).toBe(false);
   });
 
