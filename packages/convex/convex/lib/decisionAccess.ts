@@ -214,6 +214,23 @@ export async function mayHandOn(ctx: Ctx, userId: Id<"users">, row: Handed, team
 // at hand. On any other question it is an answer like any word.
 const SHIP_EDGE = [{ key: "S", label: "Ship" }];
 
+type GateRead = { response: string; edges: ReadonlyArray<{ key: string; label: string }> };
+
+/** Whether an answer is a Ship: by the option picked, or by the words typed with none picked (a gate's own edges with `gate`). */
+export function answersShip(row: Shippable, verdict: { status: string; answer_index?: number; answer_text?: string }, gate?: GateRead): boolean {
+  if (verdict.status !== "answered") return false;
+  const typed = verdict.answer_index === undefined ? verdict.answer_text ?? "" : "";
+  const edge = matchGateChoice(gate?.response ?? (namesGateKey(typed) ? typed : ""), [...(gate?.edges ?? []), ...(gate || canShip(row) ? SHIP_EDGE : [])]);
+  return ships(row.options[verdict.answer_index ?? -1]) || ships(edge);
+}
+
+/**
+ * Whether a person gave this answer themself: signed in on the web or the phone, or by a text from their own number.
+ * An api token alone says only whose machine asked, and every agent on that machine holds it.
+ */
+export const answeredInPerson = (by: { kind: string; user_id?: Id<"users">; via?: unknown; signed_in?: boolean; texted?: boolean }): boolean =>
+  by.kind === "user" && !!by.user_id && !by.via && (!!by.signed_in || !!by.texted);
+
 /**
  * Whether an answer to a run's gate card is a merge yes from someone outside the card's owner set
  * (answerOwners). Such a yes is no answer to the gate: the run goes back to its presenting station, which
@@ -225,12 +242,9 @@ export function approvalOutsideOwners(
   row: Handed & Shippable,
   verdict: { status: string; answer_index?: number; answer_text?: string },
   by: { kind: string; user_id?: Id<"users"> },
-  gate?: { response: string; edges: ReadonlyArray<{ key: string; label: string }> },
+  gate?: GateRead,
 ): boolean {
-  if (verdict.status !== "answered" || by.kind !== "user" || !by.user_id) return false;
-  const typed = verdict.answer_index === undefined ? verdict.answer_text ?? "" : "";
-  const edge = matchGateChoice(gate?.response ?? (namesGateKey(typed) ? typed : ""), [...(gate?.edges ?? []), ...(gate || canShip(row) ? SHIP_EDGE : [])]);
-  if (!ships(row.options[verdict.answer_index ?? -1]) && !ships(edge)) return false;
+  if (by.kind !== "user" || !by.user_id || !answersShip(row, verdict, gate)) return false;
   return !answerOwners(row).some((id) => String(id) === String(by.user_id));
 }
 

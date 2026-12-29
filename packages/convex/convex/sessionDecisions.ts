@@ -36,7 +36,7 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, markedHops, markedPass, ownedDecision, passGivesAnswer, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { answeredInPerson, approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, markedHops, markedPass, ownedDecision, passGivesAnswer, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
 import { actingDelegate, activeGrantFor, answeringGrant, grantScopes, heldToAnswer, leadAnswersChangeCard, onlyHears } from "./lib/stackAuthority";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateAnswerOf, gateMirror, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
@@ -86,7 +86,7 @@ import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, 
 import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
 import { optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
+import { approvalCardRefusal, approvalStampFor, landingShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
   label: v.string(),
@@ -759,8 +759,10 @@ export { answerLabel, normalizeVerdict, verdictOfRow, type Verdict };
 // web's resolve and dispatch rail), never through an api token, which the
 // session that asked holds too. presence: the grant string a passkey
 // confirmation handed that person's client (passkeys.ts presenceBegin). Only
-// Vault's Ask first reads them (secretApprovalRefusal).
-export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; signed_in?: boolean; presence?: string };
+// Vault's Ask first reads that (secretApprovalRefusal). texted: a text from
+// the person's own number (channels/linqInbound.ts), which counts for a Ship
+// (lib/decisionAccess answeredInPerson) and for nothing that asks a sign-in.
+export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; signed_in?: boolean; texted?: boolean; presence?: string };
 
 export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assistant's question";
 
@@ -796,7 +798,7 @@ async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy)
 // signed-in person's, whose Approve takes a passkey (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
 export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
+  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await landingShipRefusal(ctx, row, by, verdict));
 }
 
 // The one place a decision is resolved, for every path (web resolve, CLI
@@ -826,7 +828,7 @@ export async function finalizeAnswer(
     answer_json: verdict.answer_json,
     resolved_at: now,
     resolved_by: by.user_id,
-    answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) },
+    answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}), ...(by.kind === "user" && !by.via && !answeredInPerson(by) ? { by_token: true } : {}) },
     grant_id: by.grant_id,
   });
   if (by.via) await makePermanent(ctx, by.via, "decision"); // the answer names the session that carried it
@@ -2047,7 +2049,7 @@ export const recommend = mutation({
 // a session answers AS the session's human, because they told their agent to
 // in that conversation. It is recorded as their answer with the session as
 // its route (answered_by.via). An agent account speaks for nobody, and a
-// session never answers a question it asked or Ships a landing (relayedShipRefusal).
+// session never answers a question it asked or Ships a landing (landingShipRefusal).
 
 export const SESSION_CANNOT_ANSWER_AS_PERSON =
   "A session cannot answer as a person on its own judgment. If your human explicitly told you in this conversation to answer this decision (or agreed to this choice), pass --for-human. Otherwise they answer it from the web or a plain shell; only the holder role under a grant answers on its own.";
@@ -2103,15 +2105,17 @@ async function answererFor(
 
 export async function answerCore(
   ctx: Ctx,
-  auth: { userId: Id<"users"> },
+  // `signed_in`, `texted`: how the person reached us, said by a caller that knows (AnsweredBy), never by a client.
+  auth: { userId: Id<"users">; signed_in?: boolean; texted?: boolean },
   args: { decision_id: string; session_id?: string; for_human?: boolean; answer_index?: number; answer_json?: any; answer_text?: string },
 ): Promise<any> {
   const row = await findDecision(ctx, args.decision_id);
   if (!row) return { error: "Decision not found" };
   if (row.status !== "pending" && row.status !== "checking") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
   const now = Date.now();
-  const by = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
-  if ("error" in by) return by;
+  const who = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
+  if ("error" in who) return who;
+  const by: AnsweredBy = who.kind === "user" && !who.via ? { ...who, ...(auth.signed_in ? { signed_in: true } : {}), ...(auth.texted ? { texted: true } : {}) } : who;
   // With its readers, only its own people answer (a person at their own word through --for-human among them).
   if (!takesAnswerFrom(row, by.kind === "user" ? by.user_id : null)) return { error: `Decision is ${row.status}`, ...resolvedSummary(row) };
   const refusal = await answerRefusal(ctx, row, by);
@@ -2119,7 +2123,7 @@ export async function answerCore(
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
   if ("error" in verdict) return verdict;
   // An approval or landing card's refusal turns on the answer (an author's Approve, a relayed Ship): refused before anything closes it.
-  const cardRefusal = (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict));
+  const cardRefusal = (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await landingShipRefusal(ctx, row, by, verdict));
   if (cardRefusal) return { error: cardRefusal };
   const result = await finalizeAnswer(ctx, row, verdict, by, { deliver: true, now });
   return { id: row._id, short_id: row.short_id, ...result, answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) } };
@@ -2138,7 +2142,7 @@ export const answer = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
-    return answerCore(ctx, auth, args);
+    return answerCore(ctx, { userId: auth.userId }, args);
   },
 });
 

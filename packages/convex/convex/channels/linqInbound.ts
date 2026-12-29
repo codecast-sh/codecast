@@ -273,7 +273,7 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
           await personReply("answer", `Pick a number from 1 to ${d.options.length}.`, d._id);
           return "decision_out_of_range";
         }
-        const r = await answerCore(ctx, { userId }, { decision_id: d.short_id ?? String(d._id), answer_index: n - 1 });
+        const r = await answerCore(ctx, { userId, texted: true }, { decision_id: d.short_id ?? String(d._id), answer_index: n - 1 });
         if (r?.error) {
           await settle({ status: "ignored", decision_id: d._id, error: String(r.error) });
           await personReply("answer", `Couldn't answer ${d.short_id ?? "it"}: ${r.error}`, d._id);

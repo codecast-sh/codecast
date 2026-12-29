@@ -162,11 +162,19 @@ describe("a person's approvals", () => {
   const card = (label: string) => ({ _id: "sd1", short_id: "sd-9", user_id: "u1", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }, { label: "Drop" }], conversation_id: "c1", task_id: "t1", approval: { repository: REPO, pr_number: 7, judged_key: "k1", files: ["outreach/line/change/land.cast"] }, label });
   const run = { _id: "run1", user_id: "agent", created_at: 1, node_statuses: [], pr: { repository: REPO, number: 7, first_head_sha: HEAD, head_sha: HEAD, at: 1 } };
 
+  test("a Ship on a pull request run's card that a token or a session gave approves nothing: the status still asks the person", async () => {
+    for (const how of [{}, { via: "c_other" as any }]) {
+      const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [] });
+      await settleCardApproval({ db, scheduler: { runAfter: async () => {} } } as any, card("Ship") as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any, ...how }, 10);
+      expect(db._tables.change_approvals).toEqual([]);
+    }
+  });
+
   test("a person's Ship on the run's card inserts the approval of what the card carried, and re-posts", async () => {
     const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [] });
     const scheduled: string[] = [];
     const ctx = { db, scheduler: { runAfter: async (_: number, ref: any) => { scheduled.push(getFunctionName(ref)); } } };
-    await settleCardApproval(ctx, card("Ship") as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any }, 10);
+    await settleCardApproval(ctx, card("Ship") as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any, signed_in: true }, 10);
     expect(db._inserted.map((i: any) => i.doc)).toEqual([expect.objectContaining({ source: "card", judged_key: "k1", pr_number: 7, user_id: "u1", decision_id: "sd1", workflow_run_id: "run1" })]);
     expect(scheduled).toEqual(["changeApprovals:evaluate"]);
   });
@@ -176,7 +184,7 @@ describe("a person's approvals", () => {
     const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [held] });
     const ctx = { db, scheduler: { runAfter: async () => {} } };
     for (const asked of [{ asked_user_ids: ["u1"] }, { asked_user_ids: undefined }]) {
-      await settleCardApproval(ctx, { ...card("Ship"), ...asked } as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u2" as any }, 10);
+      await settleCardApproval(ctx, { ...card("Ship"), ...asked } as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u2" as any, signed_in: true }, 10);
     }
     expect(db._inserted).toEqual([]);
     expect(db._tables.change_approvals[0].revoked_at).toBeUndefined();
@@ -188,7 +196,7 @@ describe("a person's approvals", () => {
     await settleCardApproval(ctx, card("Ship") as any, { status: "answered", answer_index: 0 }, { kind: "role" }, 10);
     expect(db._inserted).toEqual([]);
     const approveMerge = { ...card("x"), options: [{ label: "Approve merge" }, { label: "Revise" }] };
-    await settleCardApproval(ctx, approveMerge as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any }, 10);
+    await settleCardApproval(ctx, approveMerge as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any, signed_in: true }, 10);
     expect(db._inserted.length).toBe(1);
   });
 
@@ -197,7 +205,7 @@ describe("a person's approvals", () => {
       { _id: "a1", repository: REPO, workflow_run_id: "run1", source: "ship_press", files: [], user_id: "u1", created_at: 1 },
       { _id: "a2", repository: REPO, workflow_run_id: "run1", source: "card", files: [], user_id: "u1", created_at: 2 },
     ] });
-    await settleCardApproval({ db, scheduler: { runAfter: async () => {} } }, card("Revise") as any, { status: "answered", answer_index: 1 }, { kind: "user", user_id: "u1" as any }, 10);
+    await settleCardApproval({ db, scheduler: { runAfter: async () => {} } }, card("Revise") as any, { status: "answered", answer_index: 1 }, { kind: "user", user_id: "u1" as any, signed_in: true }, 10);
     expect(db._tables.change_approvals.map((a: any) => a.revoked_at)).toEqual([10, 10]);
   });
 
@@ -332,7 +340,7 @@ describe("the run behind it", () => {
   test("a card that showed no judged diff approves nothing when Shipped", async () => {
     const c = ctxOf({ workflow_runs: [base], users: [] });
     const unstamped = { _id: "sd1", workflow_run_id: "run1", options: [{ label: "Ship" }], conversation_id: "c1" };
-    await settleCardApproval(c as any, unstamped as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any }, 10);
+    await settleCardApproval(c as any, unstamped as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any, signed_in: true }, 10);
     expect(c.db._tables.change_approvals).toEqual([]);
   });
 
@@ -424,7 +432,7 @@ describe("the approval card", () => {
     expect(cards(w.db).map((c: any) => [c.status, c.approval.judged_key])).toEqual([["withdrawn", "k1"], ["pending", "k2"]]);
     expect(w.db._tables.change_approvals).toEqual([]);
     // A withdrawn card's settle (the withdrawal itself) neither approves nor revokes.
-    await settleCardApproval(w.ctx as any, first, { status: "withdrawn" }, { kind: "user", user_id: "host" as any }, 40);
+    await settleCardApproval(w.ctx as any, first, { status: "withdrawn" }, { kind: "user", user_id: "host" as any, signed_in: true }, 40);
     expect(w.db._tables.change_approvals).toEqual([]);
   });
 
@@ -522,7 +530,7 @@ describe("the approval card", () => {
   // The answer path marks the card answered, then settles it.
   const answer = async (w: ReturnType<typeof world>, card: any, at: number) => {
     w.db._tables.session_decisions.find((d: any) => d._id === card._id).status = "answered";
-    return settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: card.asked_user_ids[0] as any }, at);
+    return settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: card.asked_user_ids[0] as any, signed_in: true }, at);
   };
 
   test("a no-run card approves the head it showed: a later push, even of unjudged code, asks again", async () => {
@@ -623,7 +631,7 @@ describe("the approval card", () => {
   test("a Ship on the run's own card approves its judged diff and the whole diff it showed, so it covers a mechanism until code changes", async () => {
     const gateCard = { _id: "sd_gate", short_id: "sd-7", user_id: "u_jason", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log", task_id: "t1", approval: { repository: REPO, pr_number: 7, judged_key: "k1", whole_key: "whole:w1", files: args.judged } };
     const w = world({ workflow_runs: [run(reviewed(true))], session_decisions: [{ ...gateCard, status: "answered" }] });
-    await settleCardApproval(w.ctx as any, gateCard as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_jason" as any }, 20);
+    await settleCardApproval(w.ctx as any, gateCard as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_jason" as any, signed_in: true }, 20);
     expect(w.db._tables.change_approvals.map((a: any) => a.judged_key)).toEqual(["k1", "whole:w1"]);
     expect(await (settle as any)._handler(w.ctx, { ...args, whole_key: "w1" })).toMatchObject({ state: "success", description: "approved by Jason Benn (sd-7)" });
     const pushed = "d".repeat(40);
@@ -645,10 +653,10 @@ describe("the approval card", () => {
     const w = world({ workflow_runs: [run({ pressed_approval_id: "p1" })], change_approvals: [{ _id: "p1", repository: REPO, workflow_run_id: "run1", source: "ship_press", files: [], user_id: "u_jason", created_at: 1 }] });
     await (settle as any)._handler(w.ctx, args);
     const card = cards(w.db)[0];
-    await settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_jason" as any }, 20);
+    await settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_jason" as any, signed_in: true }, 20);
     expect(w.db._tables.change_approvals.at(-1)).toMatchObject({ source: "card", judged_key: "k1", pr_number: 7, decision_id: card._id, user_id: "u_jason" });
     expect(await (settle as any)._handler(w.ctx, args)).toMatchObject({ state: "success" });
-    await settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 1 }, { kind: "user", user_id: "u_jason" as any }, 30);
+    await settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 1 }, { kind: "user", user_id: "u_jason" as any, signed_in: true }, 30);
     expect(w.db._tables.change_approvals.every((a: any) => a.revoked_at === 30)).toBe(true);
   });
 

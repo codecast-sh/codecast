@@ -5636,6 +5636,8 @@ export default defineSchema({
         // A person's answer given by their agent at their word (`cast decide
         // answer --for-human`): the session that carried it.
         via: v.optional(v.id("conversations")),
+        // Given with an api token and no session named: whose machine asked, not that the person did (decisionAccess answeredInPerson).
+        by_token: v.optional(v.boolean()),
       })
     ),
     // Set when a role answered under a grant.
