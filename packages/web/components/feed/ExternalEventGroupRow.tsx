@@ -24,6 +24,7 @@ export function ExternalEventGroupRow({
   density = "feed",
   open: openProp,
   onToggle,
+  renderMember,
   onNavigate,
   className = "",
 }: {
@@ -33,6 +34,8 @@ export function ExternalEventGroupRow({
   /** Set with onToggle by a surface that keeps the open state itself. */
   open?: boolean;
   onToggle?: () => void;
+  /** Draws a member that has a card of its own; the rest are event rows. */
+  renderMember?: (id: string) => React.ReactNode;
   onNavigate?: (path: string) => void;
   className?: string;
 }) {
@@ -168,13 +171,16 @@ export function ExternalEventGroupRow({
       {open ? (
         <div className="ml-[25px] mt-0.5 pl-2 border-l border-sol-border/20 space-y-0.5">
           {(transcript ? [...events].reverse() : events).map((event) => (
-            <ExternalEventRow
-              key={event.id}
-              event={event}
-              density={density}
-              onNavigate={onNavigate}
-              omitRefs={transcript || sessions.length === 1 ? ["session_id"] : undefined}
-            />
+            <React.Fragment key={event.id}>
+              {renderMember?.(event.id) ?? (
+                <ExternalEventRow
+                  event={event}
+                  density={density}
+                  onNavigate={onNavigate}
+                  omitRefs={transcript || sessions.length === 1 ? ["session_id"] : undefined}
+                />
+              )}
+            </React.Fragment>
           ))}
         </div>
       ) : null}

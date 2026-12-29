@@ -128,7 +128,7 @@ export const GALLERY_DEPLOYS = {
   commit: "4a6e413b2c7d9e0f1a2b3c4d5e6f708192a3b4c5",
 } as const;
 
-function deployRecords(now: number, workspace: string) {
+function deployRecords(now: number, workspace: string, conversationId: string) {
   const D = GALLERY_DEPLOYS;
   const min = 60_000;
   const hour = 60 * min;
@@ -185,7 +185,7 @@ function deployRecords(now: number, workspace: string) {
       { ...pr(D.prs.conflicts, "Split the sync log by scope", "open", 15 * min), mergeable_state: "dirty" },
     ],
     // On main before backend's dp-90003 went live (128m ago) and before web's dp-90002 was asked for (82m ago).
-    commits: [{ _id: "gallerycommit0000000001", repository: D.repository, sha: D.commit, message: "fix(convex): page the Pages gallery read\n\nLarge accounts timed out listing every page.", author_name: "Ashot", branch: "main", timestamp: now - 150 * min, insertions: 18, deletions: 4, files_changed: 2 }],
+    commits: [{ _id: "gallerycommit0000000001", repository: D.repository, sha: D.commit, message: "fix(convex): page the Pages gallery read\n\nLarge accounts timed out listing every page.", author_name: "Ashot", branch: "main", timestamp: now - 150 * min, insertions: 18, deletions: 4, files_changed: 2 }, galleryLinkedCommit(now, conversationId)],
     deployReach: [
       reach(prRef(D.prs.live), "live", [["web", "live", D.liveWeb, null], ["backend", "live", D.live, null]]),
       reach(prRef(D.prs.going_out), "going_out", [["web", "going_out", D.goingOut, D.liveWeb]]),
@@ -214,6 +214,16 @@ function galleryGitEvents(now: number, conversationId: string) {
     event(2, "push", "5a7aa55c55", "codecast/retry-hold", { title: "Pushed 1 commit to codecast/retry-hold", summary: title, meta: { commits_count: 1 } }),
     event(3, "commit", "11252e93fe", "land/retry-hold"),
   ];
+}
+
+/** The same change as GitHub linked it, with no event of its own: it joins the row and opens as its card. */
+function galleryLinkedCommit(now: number, conversationId: string) {
+  const [first, last] = [galleryGitEvents(now, conversationId)[0], galleryGitEvents(now, conversationId).at(-1)!];
+  return {
+    _id: "gallerycommit0000000002", conversation_id: conversationId, repository: first.repository, sha: "9c41f07d3a", branch: "main",
+    message: `${first.title}\n\nThe hold stays until the server lets go of it.`, author_name: "Dana", author_login: first.actor_login,
+    timestamp: last.created_at + 1000, insertions: 41, deletions: 9, files_changed: 5,
+  };
 }
 
 /**
@@ -254,7 +264,7 @@ export function renderGalleryRecords(now: number, viewerId: string, workspace: s
       question: "Keep the old parser for a release as a fallback?", kind: "single", status: "pending", blocking: false, default_option: 0, created_at: now - 60_000, updated_at: now - 60_000,
       options: [{ label: "Keep it", description: "One release, then delete" }, { label: "Delete now", description: "No fallback" }],
     }],
-    ...deployRecords(now, workspace),
+    ...deployRecords(now, workspace, conversationId),
     messageGists: galleryGists(now, conversationId),
     priorityDetails: [priorityRecord(now, viewerId, workspace)],
     pipelines: [{ ...PIPELINE, _id: GALLERY_FLOW.pipeline, workspace, published_at: now - 3_600_000 }],

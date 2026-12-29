@@ -6,7 +6,7 @@ import type { Message, MessageFeedDensity, TimelineItem } from "../components/co
 import { assistantParts } from "../lib/assistantParts";
 import { cleanKeepsSystemRow } from "../lib/cleanThread";
 import { isLimitNoticeSuperseded } from "../lib/conversationProcessor";
-import { foldExternalEventRuns } from "../lib/externalEvents";
+import { commitToExternalEventRow, foldExternalEventRuns } from "../lib/externalEvents";
 import { foldHostedRetries, type RetryFoldRow } from "../lib/hostedNotice";
 import type { useTimelineTurns } from "./useTimelineTurns";
 
@@ -114,6 +114,7 @@ export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggr
   const gitRuns = useMemo(
     () => foldExternalEventRuns(timeline.map((item, index) =>
       item.type === "external_event" ? { event: item.data }
+        : item.type === "commit" ? { event: commitToExternalEventRow(item.data) }
         : item.type === "message" ? { drawsNothing: () => drawsNothing(item.data as Message, index) }
         : {})),
     // What drawsNothing reads.

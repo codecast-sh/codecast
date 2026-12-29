@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  commitToExternalEventRow,
   DEFAULT_EXTERNAL_EVENT_STYLE,
   accentVar,
   commitPath,
@@ -355,5 +356,13 @@ describe("foldExternalEventRuns", () => {
     ]);
     expect(runs.size).toBe(0);
     expect(folded.size).toBe(0);
+  });
+
+  it("takes a commit from the commits lane as one more commit of the change", () => {
+    const linked = commitToExternalEventRow({ _id: "k1", sha: "s9", message: "fix(web): a retry never hides a hold\n\nWhy it did.", timestamp: 2, author_name: "Ashot Petrosian", author_login: "ashot" });
+    const { runs, folded } = foldExternalEventRuns([landing[0], { event: linked }, landing[2]]);
+    expect([...folded]).toEqual(["k1", "c2"]);
+    expect(runs.get("c1")!.phrases).toEqual([{ kind: "commit", count: 3, text: "3 commits", title: "fix(web): a retry never hides a hold" }]);
+    expect(linked.actor_login).toBe("ashot");
   });
 });

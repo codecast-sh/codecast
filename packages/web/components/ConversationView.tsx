@@ -1765,7 +1765,7 @@ const ConversationViewInner = (
   const rowDensityKey = useCallback((index: number): string => {
     const base = `${foldWorkingTurns ? `${feedDensity}:fold` : feedDensity}${modernStyle ? ":m" : ""}`;
     const item = timeline[index];
-    if (item?.type === "external_event") {
+    if (item?.type === "external_event" || item?.type === "commit") {
       const id = item.data._id;
       const drawn = gitRuns.folded.has(id) ? "folded" : !gitRuns.runs.has(id) ? "one" : expandedGroups.has(id) ? "e" : "c";
       return `${base}:${drawn}`;
@@ -1782,14 +1782,13 @@ const ConversationViewInner = (
     const item = timeline[index];
     if (!item) return 100;
 
-    if (item.type === 'commit') return 80;
     // A git event is one line plus its pill row. Everything below this point
     // reads item.data as a Message, so a non-message type must return here.
-    if (item.type === 'external_event') {
+    if (item.type === 'external_event' || item.type === 'commit') {
       const id = item.data._id;
       if (gitRuns.folded.has(id)) return 0;
       const run = gitRuns.runs.get(id);
-      if (!run) return 44;
+      if (!run) return item.type === 'commit' ? 80 : 44;
       return expandedGroups.has(id) ? 36 + run.events.length * 44 : 36;
     }
     if (item.type === 'pull_request') return 120;
@@ -2094,7 +2093,7 @@ const ConversationViewInner = (
   rowLookupRef.current = { timeline, getItemKey };
   const holdRow = useCallback((ownerId: string) => {
     const { timeline: tl, getItemKey: keyOf } = rowLookupRef.current;
-    const index = tl.findIndex((it) => (it.type === "message" || it.type === "external_event") && it.data._id === ownerId);
+    const index = tl.findIndex((it) => (it.type === "message" || it.type === "external_event" || it.type === "commit") && it.data._id === ownerId);
     if (index >= 0) scrollHoldRef.current = { key: keyOf(index), until: Date.now() + 800 };
     setUserScrolled(true);
   }, [setUserScrolled]);
@@ -3998,28 +3997,29 @@ const ConversationViewInner = (
   const forkHandlerFor = (messageUuid: string | undefined) =>
     forkHandler && (forkAnyMessage || (!!messageUuid && messageUuid === forkTipUuid)) ? forkHandler : undefined;
 
+  const commitCard = (commit: Commit) => (
+    <CommitCard
+      key={commit._id}
+      sha={commit.sha}
+      message={commit.message}
+      timestamp={commit.timestamp}
+      filesChanged={commit.files_changed}
+      insertions={commit.insertions}
+      deletions={commit.deletions}
+      authorName={commit.author_name}
+      authorEmail={commit.author_email}
+      repository={commit.repository}
+      files={commit.files}
+    />
+  );
+  // A commit folded into a git row keeps its card, with its files, when the row opens.
+  const linkedCommitCard = (id: string) => {
+    const commit = allCommits.find((c) => c._id === id);
+    return commit ? commitCard(commit) : null;
+  };
   const renderItem = (item: TimelineItem, index: number) => {
     if (!item || index < 0 || index >= timeline.length) return null;
     if (item.type === 'reply_stream') return renderReplyStream(item, index);
-    if (item.type === 'commit') {
-      const commit = item.data;
-      return (
-        <CommitCard
-          key={commit._id}
-          sha={commit.sha}
-          message={commit.message}
-          timestamp={commit.timestamp}
-          filesChanged={commit.files_changed}
-          insertions={commit.insertions}
-          deletions={commit.deletions}
-          authorName={commit.author_name}
-          authorEmail={commit.author_email}
-          repository={commit.repository}
-          files={commit.files}
-        />
-      );
-    }
-
     if (item.type === 'pull_request') {
       const pr = item.data;
       return (
@@ -4046,17 +4046,18 @@ const ConversationViewInner = (
       );
     }
 
-    if (item.type === 'external_event') {
-      const row = item.data as ExternalEventRecord;
+    if (item.type === 'external_event' || item.type === 'commit') {
+      const row = item.data;
       if (gitRuns.folded.has(row._id)) return null;
       const run = gitRuns.runs.get(row._id);
+      if (!run && item.type === 'commit') return commitCard(item.data);
       return (
         <div key={row._id} className="mx-auto conv-col px-2 sm:px-4 py-0.5" title="This session's own git activity, and events on the pull request it shepherds">
           {run ? (
-            <ExternalEventGroupRow group={run} density="transcript" open={expandedGroups.has(row._id)} onToggle={() => toggleReceipt(row._id)} />
+            <ExternalEventGroupRow group={run} density="transcript" open={expandedGroups.has(row._id)} onToggle={() => toggleReceipt(row._id)} renderMember={linkedCommitCard} />
           ) : (
             <ExternalEventRow
-              event={externalEventRowToExternalEvent(row)}
+              event={externalEventRowToExternalEvent(row as ExternalEventRecord)}
               density="transcript"
               omitRefs={["session_id"]}
             />
