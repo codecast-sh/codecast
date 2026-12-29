@@ -228,10 +228,13 @@ jobs:
           jq --arg version "$RELEASE_VERSION" '.version = $version' \
             "$build_root/packages/cli/package.json" > $RUNNER_TEMP/build-cli-package.json
           mv $RUNNER_TEMP/build-cli-package.json "$build_root/packages/cli/package.json"
+          # The build installs its own packages, and bun's runtimes for the other platforms, into a folder of this run.
+          export BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/cli-build-packages
           (
             cd "$build_root"
-            # The workspaces the CLI's build reads, as the cut installs them (cut-cli-release.yml).
-            bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
+            # The workspaces the CLI's build reads, as the cut installs them (cut-cli-release.yml). The registry
+            # answers in well under a minute; one that hangs fails the release.
+            timeout --kill-after=30 600 bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
           )
           mkdir -p "$output_root"
           CODECAST_IMSG_PIN=$(jq -c '.imsg // empty' $RUNNER_TEMP/release-expected.json)
@@ -262,6 +265,7 @@ jobs:
           )
           # Only the binaries are read from here on, and the rest of the job needs the disk.
           git worktree remove --force "$build_root" || echo "::warning::the build's tree could not be removed"
+          rm -rf "$RUNNER_TEMP/cli-build-packages" || echo "::warning::the build's packages could not be removed"
 
           for artifact in \
             codecast-linux-arm64 \
