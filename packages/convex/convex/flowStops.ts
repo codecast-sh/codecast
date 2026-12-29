@@ -21,7 +21,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { createDataContext, createWorkContext } from "./data";
-import { parseWorkspaceKey } from "./lib/accessKeys";
+import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 import { isSameWorkspace } from "./lib/access";
 import { ownerOfCommit, ownerOfRun, tellOwnerSession, type ChangeOwner } from "./lib/changeOwners";
 import { MAX_BRIEFED_CANDIDATES } from "./lib/mainRedBrief";
@@ -42,7 +42,7 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { runMachine } from "./lib/runMachine";
 import { resumeFailedRunCore } from "./failedRunResume";
 import { scheduleFailedTell } from "./runStopTell";
-import { isTerminalTaskStatus } from "@codecast/shared/tasks";
+import { TASK_STATUS_CATEGORIES, isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { FLOW_STOP_SOURCE, flowStopFingerprint, holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
 import { deviceDisplayName, extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
 import { machineDeathOf } from "@codecast/shared/contracts/lineWords";
@@ -52,6 +52,9 @@ const STOP_PREFIX = "Stopped: ";
 const MAIN_RED = "main_red";
 /** Open culprits of a red main read for one an incident can go to. */
 const OPEN_REDS_READ = 5;
+/** @release roles one reconciliation reads, and the tasks of one of them read at once. */
+const RELEASE_ROLES_READ = 200;
+const HELD_PAGE = 50;
 /** The newest signals of one cause read to find the runs it holds. */
 const CAUSE_SIGNALS_READ = 200;
 /** The newest flowstop signals of a workspace read to find its open incidents. */
@@ -289,15 +292,58 @@ async function heldByRelease(ctx: any, assignee: string): Promise<boolean> {
 }
 
 /** Assign an incident to its owner, codecast's own act, and tell their session, or them when none can be told. */
-async function handIncident(ctx: any, cause: Doc<"tasks">, owner: ChangeOwner, changes: number, now: number): Promise<void> {
+async function handIncident(ctx: any, cause: Doc<"tasks">, owner: ChangeOwner, now: number): Promise<void> {
   const to = String(owner.user_id);
   await recordTaskChange(ctx, cause._id, bySystem, [["assignee", cause.assignee, to]], now);
   await patchTask(ctx, cause, { assignee: to, updated_at: now });
   await subscribeUser(ctx, owner.user_id, cause._id, "assignee", "agent");
-  const said = `${cause.short_id} "${cause.title}": the same stop holds ${changes} changes, and it is yours to clear.`;
-  if (owner.session) await tellOwnerSession(ctx, owner.session, `${said} Each of them resumes when it closes. Read it with cast task show ${cause.short_id}.`, `incident:${cause._id}`);
+  const said = `${cause.short_id} "${cause.title}" stops other changes, and it is yours to clear.`;
+  if (owner.session) await tellOwnerSession(ctx, owner.session, `${said} Each of those changes resumes when it closes. Read it with cast task show ${cause.short_id}.`, `incident:${cause._id}`);
   else await emitNotification(ctx, { event_type: "task_assigned", actor_name: "codecast", entity_type: "task", entity_id: String(cause._id), message: said, direct_recipient_id: owner.user_id });
 }
+
+/**
+ * Hand on the open incidents still with a @release role, with no new stop to do it (the cron's pass). Each role's open
+ * tasks are read a page per mutation, and each incident is handed in one of its own (handOnIncident), so a role with a
+ * long list is read to its end. With none left, a pass writes nothing.
+ */
+export const handOnReleaseIncidents = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    const roles: Doc<"org_roles">[] = await ctx.db.query("org_roles").withIndex("by_handle", (q: any) => q.eq("handle", "release")).take(RELEASE_ROLES_READ);
+    if (roles.length === RELEASE_ROLES_READ) console.warn(`[flowStops] only the first ${RELEASE_ROLES_READ} @release roles' incidents are read`);
+    for (const role of roles) {
+      for (const status of TASK_STATUS_CATEGORIES.filter((s) => !isTerminalTaskStatus(s))) {
+        const first = await ctx.db.query("tasks").withIndex("by_assignee_status", (q: any) => q.eq("assignee", String(role._id)).eq("status", status)).first();
+        if (first) await ctx.scheduler.runAfter(0, internal.flowStops.handOnPage, { role_id: role._id, status, cursor: null });
+      }
+    }
+  },
+});
+
+export const handOnPage = internalMutation({
+  args: { role_id: v.id("org_roles"), status: v.string(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args): Promise<void> => {
+    const page = await ctx.db.query("tasks").withIndex("by_assignee_status", (q: any) => q.eq("assignee", String(args.role_id)).eq("status", args.status)).paginate({ cursor: args.cursor, numItems: HELD_PAGE });
+    for (const task of page.page) if (holdsFlowStop(task.cause?.fingerprints)) await ctx.scheduler.runAfter(0, internal.flowStops.handOnIncident, { cause_id: task._id });
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.flowStops.handOnPage, { ...args, cursor: page.continueCursor });
+  },
+});
+
+/** One incident handed on, read again first: closed, or given to someone since, it is left alone. With no run left that
+ *  names an owner it goes to the person it was filed under. */
+export const handOnIncident = internalMutation({
+  args: { cause_id: v.id("tasks") },
+  handler: async (ctx, args): Promise<void> => {
+    const cause: Doc<"tasks"> | null = await ctx.db.get(args.cause_id);
+    if (!cause?.workspace || !cause.assignee || isTerminalTaskStatus(cause.status) || !holdsFlowStop(cause.cause?.fingerprints) || !(await heldByRelease(ctx, cause.assignee))) return;
+    const marked: Doc<"workflow_runs">[] = await ctx.db.query("workflow_runs").withIndex("by_incident_status", (q: any) => q.eq("incident_task_id", cause._id).eq("status", "failed")).take(INCIDENT_RUNS_READ);
+    const runs = marked.filter((r) => stoppedBy(r, cause));
+    const owner = (runs.length ? await ownerOfIncident(ctx, cause, runs) : null)
+      ?? ((await workspaceGrantsAccess(ctx, cause.user_id, cause.workspace)) ? { user_id: cause.user_id, session: null } : null);
+    if (owner) await handIncident(ctx, cause, owner, Date.now());
+  },
+});
 
 /**
  * A cause holding stops of two or more runs on different tasks is an
@@ -314,7 +360,7 @@ export async function openIncidentIfShared(ctx: any, causeId: Id<"tasks">, now: 
   if (works < 2) return false;
   if (!cause.assignee || (await heldByRelease(ctx, cause.assignee))) {
     const owner = await ownerOfIncident(ctx, cause, runs);
-    if (owner) await handIncident(ctx, cause, owner, works, now);
+    if (owner) await handIncident(ctx, cause, owner, now);
   }
   // One run's edge never fails the stop (or the close) that got here. A task the cause already waits on (the fix
   // its owner set it blocked by, stopping at the same exit) is the incident's own work, like the cause itself: never

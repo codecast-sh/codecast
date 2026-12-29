@@ -223,9 +223,14 @@ export const tellOtherTeams = mutation({
 
 /** One other team's admins told of a release its machines run older than (tellOtherTeams checked the ask). */
 export const tellOtherTeam = internalMutation({
-  args: { team_id: v.id("teams"), deploy: v.string(), version: v.string() },
+  // `role_id`: calls queued before this went to admins name the team by its role. It says which team, and grants nothing.
+  args: { team_id: v.optional(v.id("teams")), role_id: v.optional(v.id("org_roles")), deploy: v.string(), version: v.string() },
   handler: async (ctx, args) => {
-    const team: Doc<"teams"> | null = await ctx.db.get(args.team_id);
+    const named = args.role_id ? (await ctx.db.get(args.role_id))?.team_id : undefined;
+    // Two different teams named: nobody is told, rather than the wrong one.
+    if (args.team_id && args.role_id && String(named) !== String(args.team_id)) return;
+    const teamId = args.team_id ?? named;
+    const team: Doc<"teams"> | null = teamId ? await ctx.db.get(teamId) : null;
     if (!team) return;
     // Read again: the floors may have moved since the ask.
     const floor = highestFloor([await getSystemConfig(ctx, "min_cli_version"), team.min_cli_version]);

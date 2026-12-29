@@ -153,7 +153,7 @@ describe("a pipeline stop shared by two changes is one incident", () => {
     expect(second.stop_fingerprint).toBe(first.stop_fingerprint);
     const incident = await cause(ids.runs[1]);
     expect(incident.assignee).toBe(String(ids.me));
-    expect(await told()).toEqual([[String(ids.conv), expect.stringContaining(`${incident.short_id} "main_red on 2 changes": the same stop holds 2 changes, and it is yours to clear.`)]]);
+    expect(await told()).toEqual([[String(ids.conv), expect.stringContaining(`${incident.short_id} "main_red on 2 changes" stops other changes, and it is yours to clear.`)]]);
     expect(incident.cause.signal_count).toBe(2);
     expect((await signals(first.stop_fingerprint)).map((r: any) => String(r.task_id))).toEqual([String(incident._id), String(incident._id)]);
     for (const r of ids.runs.slice(0, 2)) expect(String(((await get(r)) as any).incident_task_id)).toBe(String(incident._id));
@@ -411,6 +411,57 @@ describe("a pipeline stop shared by two changes is one incident", () => {
     expect(await t.run((ctx: any) => openIncidentIfShared(ctx, incident._id, Date.now()))).toBe(true);
     expect(((await get(incident._id)) as any).assignee).toBe(String(bo));
     expect(await told()).toHaveLength(1);
+  });
+
+  test("the hourly pass hands on an existing incident still with a retired @release, with no new stop, once; a person's and other work stay", async () => {
+    const { t, ids, redMain, resume, cause, get, told, drain } = await world();
+    await redMain(ids.runs[0]);
+    await redMain(ids.runs[1]);
+    const incident = await cause(ids.runs[1]);
+    const pass = async () => {
+      await t.mutation(anyApi.flowStops.handOnReleaseIncidents, {});
+      // Pass, page, incident: each schedules the next.
+      for (let i = 0; i < 4; i++) await drain();
+    };
+    const backToRelease = () => t.run(async (ctx: any) => {
+      for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.delete(m._id);
+      await ctx.db.patch(incident._id, { assignee: String(ids.release) });
+    });
+    const stops = () => t.run(async (ctx: any) => (await ctx.db.query("signals").collect()).length);
+    const before = await stops();
+    await backToRelease();
+    const later = await t.run(async (ctx: any) => {
+      await ctx.db.patch(ids.release, { status: "retired" });
+      await ctx.db.patch(ids.tasks[2], { assignee: String(ids.release) });
+      // More of the role's own work than one page holds, then an incident past it.
+      for (let i = 0; i < 60; i++) await ctx.db.insert("tasks", { user_id: ids.me, team_id: ids.team, workspace: ids.ws, short_id: `ct-old${i}`, title: "Old", status: incident.status, task_type: "task", priority: "medium", source: "human", assignee: String(ids.release), created_at: T0, updated_at: T0 });
+      const { _id, _creationTime, ...row } = await ctx.db.get(incident._id);
+      return ctx.db.insert("tasks", { ...row, short_id: "ct-later" });
+    });
+    await pass();
+    expect(((await get(later)) as any).assignee).toBe(String(incident.user_id));
+    expect(((await get(incident._id)) as any).assignee).toBe(String(ids.me));
+    expect((await told()).map((m: any) => m[0])).toEqual([String(ids.conv)]);
+    expect(await stops()).toBe(before);
+    // Only incidents move, and what they hold is as it was.
+    expect(((await get(ids.tasks[2])) as any).assignee).toBe(String(ids.release));
+    for (const r of ids.runs.slice(0, 2)) expect(String(((await get(r)) as any).incident_task_id)).toBe(String(incident._id));
+    const history = () => t.run(async (ctx: any) => (await ctx.db.query("task_history").collect()).length);
+    const rows = await history();
+    await pass();
+    expect(await history()).toBe(rows);
+    expect(await told()).toHaveLength(1);
+
+    const bo = await t.run((ctx: any) => ctx.db.insert("users", { name: "Bo" }));
+    await t.run((ctx: any) => ctx.db.patch(incident._id, { assignee: String(bo) }));
+    await pass();
+    expect(((await get(incident._id)) as any).assignee).toBe(String(bo));
+
+    // No run left stopped by it: the person it was filed under.
+    await backToRelease();
+    for (const r of ids.runs.slice(0, 2)) await resume(r);
+    await pass();
+    expect(((await get(incident._id)) as any).assignee).toBe(String(incident.user_id));
   });
 
   test("a held stop over a day old stays held when the incident opens: only live stops join it", async () => {
