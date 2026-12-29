@@ -52,7 +52,6 @@ const LISTED: Record<string, Array<[string, number, string]>> = {
     ["fs.rmSync(tmp,", 3, "outputs being fetched; the host keeps them"],
     ["fs.rmSync(tgz,", 1, "outputs being fetched; the host keeps them"],
     ["fs.rmSync(lock,", 2, "a lock"],
-    ["update-ref -d", 1, "only on a host with no never-touch list"],
   ],
   "run/hostRunner.ts": [
     ["if (age > 5000) fs.rmSync(dir", 1, "a lock"],

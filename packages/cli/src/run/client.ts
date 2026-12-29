@@ -550,8 +550,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
     throw new InfraError(e.message, `the run may have started before the connection failed; cast run wait ${id} finds out`, EXIT_INFRA, e.unreachable);
   }
   if (!answer.accepted) {
-    // A host with a never-touch list decides itself: its runner's gc drops the ref unless the host is held.
-    t.run(`test -e "$HOME/.codecast/host-trees.json" || git -C ${shq(prep.repo)} update-ref -d ${shq(ref)}`, { timeoutMs: 15_000 });
+    // The snapshot's ref stays: the host alone knows whether it may clear anything, and its runner's gc takes it later.
     dropRecord(id);
     throw new InfraError(`the host refused the run: ${answer.error}`);
   }

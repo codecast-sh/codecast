@@ -46,6 +46,15 @@ const runnerJson = <T>(args: string[], input?: string): T => {
   return JSON.parse(r.stdout.toString().trim().split("\n").pop()!) as T;
 };
 
+/** What the host last read of its own reservation: a label, null for none, or "unread". */
+const hostReservation = (label: string | null | "unread") => {
+  const dir = path.join(host, ".codecast");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, ".device_binding.json"), JSON.stringify({ hw: hardwareId() || "none", id: "stand-in" }));
+  if (label === "unread") fs.rmSync(path.join(dir, "own-reservation.json"), { force: true });
+  else fs.writeFileSync(path.join(dir, "own-reservation.json"), JSON.stringify({ device_id: "stand-in", reserved_for: label, read_at: 1 }));
+};
+
 async function start(argv: string[], env: Record<string, string> = {}, reservedWhy?: string) {
   const plan = planRun(laptop, argv);
   const rec = await submitRun({ plan, transport: t, host: { id: "local", address: "localhost", user: "", keyPath: "", local: host }, hostRepo: path.join(host, "src", "demo"), env, ...(reservedWhy ? { reservedWhy } : {}), quiet: true, io: capture() });
@@ -83,6 +92,7 @@ outputs = ["out/**", "gen.txt"]
   git(laptop, "commit", "-qm", "init");
   git(root, "clone", "-q", laptop, path.join(host, "src", "demo"));
   t = localTransport(host);
+  hostReservation(null);
 });
 
 afterAll(() => {
@@ -279,13 +289,6 @@ describe("cast run over a local stand-in host", () => {
     expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes")).toBe("refs/remotes/origin/gone\nrefs/remotes/origin/main");
   });
 
-  /** What the host last read of its own reservation: a label, null for none, or "unread". */
-  const hostReservation = (label: string | null | "unread") => {
-    const dir = path.join(host, ".codecast");
-    fs.writeFileSync(path.join(dir, ".device_binding.json"), JSON.stringify({ hw: hardwareId() || "none", id: "stand-in" }));
-    if (label === "unread") fs.rmSync(path.join(dir, "own-reservation.json"), { force: true });
-    else fs.writeFileSync(path.join(dir, "own-reservation.json"), JSON.stringify({ device_id: "stand-in", reserved_for: label, read_at: 1 }));
-  };
   const setting = (repo: string, key: string) => spawnSync("git", ["-C", repo, "config", "--local", "--get-all", key], { encoding: "utf-8" }).stdout.trim();
   const settings = (repo: string) => ["gc.auto", "maintenance.auto", "gc.pruneExpire"].map((k) => setting(repo, k));
 
@@ -371,15 +374,22 @@ describe("cast run over a local stand-in host", () => {
       expect(objects()).not.toEqual(before);
       for (const sha of [packed, loose, "HEAD"]) expect(git(repo, "cat-file", "-t", sha)).toBe("commit");
     } finally {
-      hostReservation("unread");
+      hostReservation(null);
     }
   }, 60_000);
 
-  const HOLDS: Array<[string, string]> = [["a host", JSON.stringify({ hold: { host: "records are being kept" } })], ["an unreadable", "{ not json"]];
+  const holdList = (text: string) => fs.writeFileSync(path.join(host, ".codecast", "host-trees.json"), text);
+  const free = () => { fs.rmSync(path.join(host, ".codecast", "host-trees.json"), { force: true }); hostReservation(null); };
+  // Each way a host may clear nothing; every name has a length of its own, which the made-up ids below use.
+  const HOLDS: Array<[string, () => void]> = [
+    ["a host", () => holdList(JSON.stringify({ hold: { host: "records are being kept" } }))],
+    ["an unreadable", () => holdList("{ not json")],
+    ["a records machine's", () => hostReservation("records, until further notice")],
+    ["an unread reservation's", () => hostReservation("unread")],
+  ];
 
   test.each(HOLDS)("%s hold keeps old run folders, snapshots and runners and still settles a lost run; unheld they go", async (what, hold) => {
     const [OLD, LOST, DIED] = ["roldfinished", "rlostlongago", "rdiedmidsubmit"].map((id) => `${id}${what.length}`);
-    const list = path.join(host, ".codecast", "host-trees.json");
     const runs = path.join(host, ".codecast", "run", "runs");
     // Snapshots land in the repository the runner answered with (a mirror of its own), named in every spec.
     const earlier = await start(["true"]);
@@ -393,7 +403,11 @@ describe("cast run over a local stand-in host", () => {
     const oldRunner = path.join(host, ".codecast", "run", "bin", "0ld.js");
     const ref = (id: string) => `refs/codecast/run/${id}`;
     const refs = () => git(host, "-C", repo, "for-each-ref", "--format=%(refname)", "refs/codecast/run/");
-    fs.writeFileSync(list, hold);
+    // A dependency tree of another repository, unused for longer than a week.
+    const tree = path.join(host, ".codecast", "run", "deps", String(what.length).padStart(24, "0"));
+    fs.mkdirSync(tree, { recursive: true });
+    fs.writeFileSync(path.join(tree, ".cast-golden.json"), JSON.stringify({ lastUsed: longAgo - 7 * 86_400_000, repo: "/elsewhere" }));
+    hold();
     try {
       place(OLD, { phase: "done", finishedAt: longAgo, code: 0 });
       place(LOST, { phase: "queued" });
@@ -406,7 +420,7 @@ describe("cast run over a local stand-in host", () => {
       expect([OLD, LOST, held.id].map((id) => fs.existsSync(path.join(runs, id)))).toEqual([true, true, true]);
       expect(refs()).toContain(ref(OLD));
       expect(refs()).toContain(ref(held.id));
-      expect(fs.existsSync(oldRunner)).toBe(true);
+      expect([oldRunner, tree].map((p) => fs.existsSync(p))).toEqual([true, true]);
 
       const died = DIED;
       const spec = JSON.parse(fs.readFileSync(path.join(runs, held.id, "spec.json"), "utf-8"));
@@ -415,18 +429,17 @@ describe("cast run over a local stand-in host", () => {
       expect(runnerJson<{ accepted: boolean }>(["submit"], JSON.stringify({ ...spec, id: died, argv: ["true"] })).accepted).toBe(true);
       expect(fs.readdirSync(runs).filter((n) => n.startsWith(`${died}.kept-`))).toHaveLength(1);
 
-      fs.rmSync(list);
-      const free = await start(["true"]);
-      expect(await awaitRun(t, free, capture(), { quiet: true })).toBe(0);
-      await pollUntil(() => !fs.existsSync(path.join(runs, OLD)) && !refs().includes(ref(OLD)), "the old run to go", { ms: 20_000, every: 200 });
+      free();
+      const cleared = await start(["true"]);
+      expect(await awaitRun(t, cleared, capture(), { quiet: true })).toBe(0);
+      await pollUntil(() => !fs.existsSync(path.join(runs, OLD)) && !refs().includes(ref(OLD)) && !fs.existsSync(tree), "the old run and tree to go", { ms: 20_000, every: 200 });
       expect(fs.existsSync(oldRunner)).toBe(false);
     } finally {
-      fs.rmSync(list, { force: true });
+      free();
     }
   }, 120_000);
 
   test.each(HOLDS)("%s hold: prep fetches, repacks and removes nothing in a mirror; unheld it takes the borrowed objects in", (what, hold) => {
-    const list = path.join(host, ".codecast", "host-trees.json");
     const want = path.join(root, `mirror-${what.length}`);
     const commit = (message: string) => { git(want, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", message); git(want, "update-ref", "refs/remotes/origin/main", "HEAD"); return git(want, "rev-parse", "HEAD"); };
     git(root, "init", "-q", "-b", "main", want);
@@ -449,8 +462,7 @@ describe("cast run over a local stand-in host", () => {
     // On origin alone, so a mirror that may fetch goes and gets it.
     const there = git(upstream, "-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", "-m", "three", "-p", newer, "HEAD^{tree}");
     git(upstream, "update-ref", "refs/heads/main", there);
-    fs.writeFileSync(list, hold);
-    hostReservation(null);
+    hold();
     try {
       expect(runnerJson<{ hasBase: boolean }>(["prep", want, "", there]).hasBase).toBe(false);
       expect(all()).toEqual(before);
@@ -465,14 +477,13 @@ describe("cast run over a local stand-in host", () => {
       fs.renameSync(path.join(path.dirname(repo), aside[0]), repo);
       fs.renameSync(path.join(repo, "HEAD.away"), path.join(repo, "HEAD"));
     } finally {
-      fs.rmSync(list, { force: true });
+      free();
     }
     expect(runnerJson<{ hasBase: boolean }>(["prep", want, "", there]).hasBase).toBe(true);
     expect(fs.existsSync(alternates)).toBe(false);
     expect(git(repo, "rev-parse", "refs/remotes/origin/main")).toBe(there);
     expect(git(repo, "cat-file", "-t", "refs/codecast/run/rold")).toBe("commit");
     expect(settings(repo)).toEqual(["0", "false", "never"]);
-    hostReservation("unread");
   }, 60_000);
 
   test("a host whose shell prints at startup is reported, not silently swallowed", async () => {

@@ -112,8 +112,8 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
   const ID_RE = /^r[a-z0-9]{6,24}$/;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const now = () => Date.now();
-  /** The host keeps its records: no run folder, snapshot ref or dependency tree goes, however old. */
-  const held = () => parts.held({ fs, path, home: os.homedir(), file: path.join(STATE_DIR, "host-trees.json") }, ROOT);
+  /** The one answer to whether nothing may be cleared here: the never-touch list holds, the machine is kept for its records, or its reservation was never read. */
+  const held = () => parts.held({ fs, path, home: os.homedir(), file: path.join(STATE_DIR, "host-trees.json") }, ROOT) || parts.reserved({ fs, path, platform: PLATFORM, dir: STATE_DIR, sh });
 
   const readJson = <T>(file: string): T | undefined => {
     try { return JSON.parse(fs.readFileSync(file, "utf-8")) as T; } catch { return undefined; }
@@ -640,9 +640,9 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
       // mirror beside this one. A value set by hand stays.
       await parts.switchOffCleanup({ fs, path, settings: parts.noCleanup(), git: (argv) => sh("git", argv) }, path.dirname(bare));
       const alternates = path.join(bare, "objects", "info", "alternates");
-      if (!keep && fs.existsSync(alternates) && !parts.reserved({ fs, path, platform: PLATFORM, dir: STATE_DIR, sh })) {
+      if (!keep && fs.existsSync(alternates)) {
         // A mirror made by an older runner borrowed the checkout's objects: copy what it uses into its own store, once. -k keeps
-        // what nothing refers to any more. Not on a machine kept for its records, or that may be.
+        // what nothing refers to any more; a parent of such a commit that was only ever borrowed stays in the checkout.
         if (sh("git", ["-C", bare, "repack", "-a", "-d", "-k", "-q"], { timeoutMs: 600_000 }).ok) fs.rmSync(alternates, { force: true });
       }
       if (checkout.ok && !keep) {
