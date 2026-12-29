@@ -123,6 +123,7 @@ import {
   resolveTeamForPath,
   resolveCreationPrivacy, fallbackTeamForNoRules,
   inheritedChildPrivacy,
+  copyPrivacy,
   isConversationOwner,
   resolveVisibilityMode,
   buildShareUpdate,
@@ -906,6 +907,7 @@ async function computeOriginDivergentPreviews(
   conversation: any,
   forkChildrenDetails: Array<{ parent_message_uuid?: string }>,
   forkSiblings: Array<{ parent_message_uuid?: string }>,
+  viewerId: Id<"users"> | null,
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const fill = async (
@@ -930,7 +932,9 @@ async function computeOriginDivergentPreviews(
     }
   };
   await fill(forkChildrenDetails, conversation._id);
-  await fill(forkSiblings, conversation.forked_from ?? undefined);
+  // The origin's words go only to someone who can open the origin.
+  const origin = forkSiblings.length && conversation.forked_from ? await ctx.db.get(conversation.forked_from) : null;
+  if (origin && (await checkConversationAccess(ctx, viewerId, origin)) !== "denied") await fill(forkSiblings, origin._id);
   return out;
 }
 
@@ -1620,9 +1624,12 @@ export const createConversation = mutation({
     // A subagent shares as its parent does; a fork (parent_message_uuid) and a top-level session resolve from their own path. args.team_id,
     // the caller's active team, fills in only for a person with no folder rules (fallbackTeamForNoRules), with or without a path yet.
     const subagentParent = parentConversationId && !args.parent_message_uuid ? await ctx.db.get(parentConversationId) : null;
+    // A fork's transcript holds the original's messages, so the original caps the path's answer (copyPrivacy).
+    const continued = forkOrigin ?? (parentConversationId && args.parent_message_uuid ? await ctx.db.get(parentConversationId) : null);
+    const continuedPrivacy = async (byPath: Awaited<ReturnType<typeof resolveCreationPrivacy>>) => continued ? await copyPrivacy(ctx, continued, byPath) : byPath;
     const { team_id: resolvedTeamId, is_private: isPrivate, auto_shared: autoShared, team_visibility: inheritedTeamVisibility } =
       inheritedChildPrivacy(subagentParent, args.user_id) ??
-      (await resolveCreationPrivacy(ctx, args.user_id, conversationPath, await fallbackTeamForNoRules(ctx, args.user_id, args.team_id as Id<"teams"> | undefined), startedAt, args.git_remote_url));
+      (await continuedPrivacy(await resolveCreationPrivacy(ctx, args.user_id, conversationPath, await fallbackTeamForNoRules(ctx, args.user_id, args.team_id as Id<"teams"> | undefined), startedAt, args.git_remote_url)));
 
     const conversationId = await ctx.db.insert("conversations", {
       user_id: args.user_id,
@@ -2614,6 +2621,7 @@ export const getConversationWithMeta = query({
       conversation,
       forkChildrenDetails,
       forkSiblings,
+      authUserId,
     );
 
     let effective_team_visibility = hasFullAccess ? conversation.team_visibility : undefined;
@@ -5794,9 +5802,11 @@ export const listPublicConversations = query({
     const limit = args.limit ?? 20;
     const sort = args.sort ?? "recent";
 
-    let publicConversations = await ctx.db
-      .query("public_conversations")
-      .collect();
+    // A listing stands on its session's share link: with the link off, or the
+    // session gone, its title and first words are nobody's to read or search.
+    const linked = await Promise.all((await ctx.db.query("public_conversations").collect())
+      .map(async (pc) => ({ ...pc, share_token: (await ctx.db.get(pc.conversation_id))?.share_token })));
+    let publicConversations = linked.filter((pc) => pc.share_token);
 
     if (args.agent_type) {
       publicConversations = publicConversations.filter(
@@ -5823,7 +5833,6 @@ export const listPublicConversations = query({
     const results = await Promise.all(
       publicConversations.slice(0, limit).map(async (pc) => {
         const user = await ctx.db.get(pc.user_id);
-        const conversation = await ctx.db.get(pc.conversation_id);
 
         return {
           _id: pc._id,
@@ -5837,7 +5846,7 @@ export const listPublicConversations = query({
           view_count: pc.view_count,
           author_name: publicPersonLabel(user),
           author_avatar: user?.image || user?.github_avatar_url,
-          share_token: conversation?.share_token || null,
+          share_token: pc.share_token ?? null,
         };
       })
     );
@@ -5976,7 +5985,8 @@ export const forkConversation = mutation({
     // A fork of your own session keeps its sharing, as a spawned child does
     // (inheritedChildPrivacy); a fork of someone else's follows your own
     // folder rules, as a fork from one message does.
-    const forkPrivacy = inheritedChildPrivacy(original, authUserId) ?? await resolveCreationPrivacy(
+    // Its share link already opens someone else's to anyone holding it.
+    const byFolder = await resolveCreationPrivacy(
       ctx,
       authUserId,
       original.git_root || original.project_path,
@@ -5984,6 +5994,8 @@ export const forkConversation = mutation({
       undefined,
       original.git_remote_url,
     );
+    const inherited = inheritedChildPrivacy(original, authUserId);
+    const forkPrivacy = inherited ? await copyPrivacy(ctx, original, inherited, !byFolder.is_private) : byFolder;
     const forkTeamId = forkPrivacy.team_id;
 
     // Trust the denormalized message_count for display; the actual copy is
@@ -6285,15 +6297,24 @@ export const forkFromMessage = mutation({
     // visibility instead. The repository matters as much as the path: forking a
     // teammate's session hands over THEIR checkout path, which none of the
     // forker's path mappings name, while the forker's repo mapping does.
-    const { team_id: forkTeamId, is_private: forkIsPrivate, auto_shared: forkAutoShared } =
-      await resolveCreationPrivacy(
-        ctx,
-        userId,
-        original.git_root || original.project_path,
-        original.team_id,
-        undefined,
-        original.git_remote_url,
-      );
+    // Either way the original caps the answer (copyPrivacy): a copy is never
+    // open to people the original is closed to.
+    const byFolder = await resolveCreationPrivacy(
+      ctx,
+      userId,
+      original.git_root || original.project_path,
+      original.team_id,
+      undefined,
+      original.git_remote_url,
+    );
+    const forkPrivacy = isAgentSwitch
+      ? await copyPrivacy(ctx, original, {
+          team_id: original.team_id,
+          is_private: original.is_private,
+          auto_shared: original.auto_shared ? (true as const) : undefined,
+          team_visibility: original.team_visibility,
+        }, !byFolder.is_private)
+      : await copyPrivacy(ctx, original, byFolder);
 
     // The fork lives where the parent's transcript lives: route daemon commands
     // to the parent's owner device (it has the JSONL and the checkout). Falls
@@ -6327,7 +6348,7 @@ export const forkFromMessage = mutation({
 
     const newConversationId = await ctx.db.insert("conversations", {
       user_id: userId, runs_in_parent: false,
-      team_id: isAgentSwitch ? original.team_id : forkTeamId,
+      ...forkPrivacy,
       agent_type: agentType,
       session_id: forkSessionId,
       slug: original.slug,
@@ -6350,8 +6371,6 @@ export const forkFromMessage = mutation({
       started_at: now,
       updated_at: now,
       message_count: 0,
-      is_private: isAgentSwitch ? original.is_private : forkIsPrivate,
-      auto_shared: isAgentSwitch ? original.auto_shared : forkAutoShared,
       status: "active",
       forked_from: isAgentSwitch ? undefined : original._id,
       parent_message_uuid: isAgentSwitch ? "agent-switch" : args.message_uuid,
@@ -14020,7 +14039,9 @@ export async function resolveRestartTarget(
     .query("directory_team_mappings")
     .withIndex("by_user_id", (q) => q.eq("user_id", userId))
     .collect();
-  const { teamId, isPrivate, autoShared } = resolveTeamForPath(mappings, ghost.project_path, undefined);
+  // How the lost row was shared went with it, and its transcript syncs back in
+  // whole: it returns private, for its owner to share again.
+  const { teamId } = resolveTeamForPath(mappings, ghost.project_path, undefined);
   const agentType = toConvexAgentType(fromConvexAgentType(ghost.agent_type));
   const newId = await ctx.db.insert("conversations", {
     user_id: userId, runs_in_parent: false,
@@ -14032,8 +14053,7 @@ export async function resolveRestartTarget(
     started_at: now,
     updated_at: now,
     message_count: 0,
-    is_private: isPrivate,
-    auto_shared: autoShared || undefined,
+    ...PRIVATE_LOCK,
     status: "active",
     restored_from_conversation_id: conversationId.toString(),
   });

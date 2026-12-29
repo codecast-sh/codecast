@@ -415,7 +415,9 @@ export async function getProfileVisibilityPredicate(
   ctx: DbCtx,
   viewerId: Id<"users"> | null,
   targetUserId: Id<"users">,
-  teamId: Id<"teams"> | undefined
+  teamId: Id<"teams"> | undefined,
+  /** "content" for a list that carries what was said; "summary" for titles and counts. */
+  level: "summary" | "content" = "summary",
 ): Promise<(conversation: ConversationForFeed) => boolean> {
   if (viewerId && viewerId.toString() === targetUserId.toString()) return () => true;
   if (!viewerId || !teamId) return () => false;
@@ -425,7 +427,7 @@ export async function getProfileVisibilityPredicate(
   );
   // The feed filter's own rule, so a profile read under this team shows only
   // what the owner shares with THIS team.
-  return (conversation) => isMember && filter.isVisible(conversation);
+  return (conversation) => isMember && (level === "content" ? filter.contentVisible(conversation) : filter.isVisible(conversation));
 }
 
 // ── Public profile visibility (the third, anonymous tier) ──
@@ -615,6 +617,40 @@ export function inheritedChildPrivacy(
     auto_shared: !isPrivate && parent.auto_shared ? true : undefined,
     ...(parent.team_visibility ? { team_visibility: parent.team_visibility } : {}),
   };
+}
+
+type SharingFacts = {
+  user_id: Id<"users">;
+  team_id?: Id<"teams">;
+  is_private: boolean;
+  auto_shared?: boolean;
+  team_visibility?: "summary" | "full" | "private";
+  started_at?: number;
+};
+
+/**
+ * The sharing of a session that carries another session's words: a fork, an
+ * agent switch, a handoff, a row the daemon found continuing another. `wanted`
+ * is what the caller would give it (its folder's rule, or the original's own
+ * sharing); the original caps it. The words never reach a team that could not
+ * read them in the original, and one shared as a summary stays a summary.
+ *
+ * Where the folder's rule would share it and the original does not, the copy is
+ * locked, since a later pass over the folder reads the copy's own (new) start
+ * time and would open it.
+ */
+export async function copyPrivacy<P extends { team_id?: Id<"teams">; is_private: boolean; auto_shared?: true; team_visibility?: "summary" | "full" | "private" }>(
+  ctx: DbCtx,
+  original: SharingFacts,
+  wanted: P,
+  folderShares = false,
+): Promise<P | (P & typeof PRIVATE_LOCK)> {
+  const lock = { ...wanted, ...PRIVATE_LOCK };
+  if (original.is_private && original.team_visibility === "private") return lock;
+  if (wanted.is_private || !wanted.team_id) return folderShares ? lock : wanted;
+  const level = String(original.team_id ?? "") === String(wanted.team_id) ? await teamReadLevel(ctx, original) : "none";
+  if (level === "none") return lock;
+  return level === "summary" ? { ...wanted, team_visibility: "summary" } : wanted;
 }
 
 // Sharing a conversation (is_private → false) MUST guarantee a team_id, or the
