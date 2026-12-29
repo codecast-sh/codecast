@@ -8,7 +8,21 @@
 # deploy (its Watch station), so this marks nothing itself.
 set -euo pipefail
 
-SHA="${1:?usage: ota.sh <sha>}"
+SHA="${1:?usage: ota.sh <sha> [--room <device id>:<MB>]}"
+
+# --room names one machine and the free disk an update wants there: its worktree and install, and room to spare. Short of
+# that, the send stops before it does anything, in the words and with the exit (75, SEND_NOTHING_SENT) that hand the
+# deploy to the target's standby (packages/convex/convex/deploySenders.ts machineStoppedSend). Any other machine sends
+# whatever it has free, and so does this one when either fact cannot be read: an update is never held for the check.
+if [ "${2:-}" = "--room" ]; then
+  ROOM_ON="${3%%:*}" ROOM_MB="${3##*:}"
+  HERE="$(cast devices 2>/dev/null | awk '/this machine/ { print $1; exit }' || true)"
+  FREE_MB="$(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }' || true)"
+  if [ -n "$HERE" ] && [ -n "$FREE_MB" ] && [ "${ROOM_ON#"$HERE"}" != "$ROOM_ON" ] && [ "$FREE_MB" -lt "$ROOM_MB" ]; then
+    echo "device busy: $FREE_MB MB of disk free, and an update starts on this machine only with $ROOM_MB" >&2
+    exit 75
+  fi
+fi
 
 # It runs on whichever machine last published the deploy targets, which need not be one
 # where someone ran `eas login` (dp-3801 to dp-3875 ran on a box without it). So eas signs

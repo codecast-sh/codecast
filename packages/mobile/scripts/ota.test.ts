@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { machineStoppedSend } from '../../convex/convex/deploySenders';
+import { deployCauseLine, SEND_NOTHING_SENT } from '../../shared/contracts/lineDeploy';
 
 const OTA = path.join(import.meta.dir, 'ota.sh');
 // Each case runs real git (init, clone, push, worktree) and bash: about 1.3s on a laptop, past
@@ -58,6 +60,12 @@ esac
   // name is ambiguous, as in the real Vault, where Union holds an expo-publish-token too.
   write(path.join(dir, 'bin/cast'), `#!/bin/bash
 echo "cast $*" >> "${calls}"
+if [ "$1" = "devices" ]; then
+  [ -n "\${THIS_DEVICE:-}" ] || exit 1
+  echo "  aaaaaaaa  Another machine   linux  1.1.0  online        cloud"
+  echo "  \$THIS_DEVICE  This one          linux  1.1.0  online        this machine  cloud"
+  exit 0
+fi
 if [ "$1 $2 $3" = "vault run expo-publish-token" ]; then
   echo "Error: expo-publish-token is in 2 workspaces (sec-840 team, sec-1143 team): name the one you mean by its short id, like sec-840" >&2; exit 1
 fi
@@ -72,10 +80,10 @@ exit 1
 
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-function ota(env: Record<string, string>) {
+function ota(env: Record<string, string>, ...args: string[]) {
   const base: Record<string, string> = { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, EAS: path.join(dir, 'eas'), TMPDIR: dir } as Record<string, string>;
   delete base.EXPO_TOKEN;
-  const r = spawnSync('bash', [OTA, sha], { cwd: clone, env: { ...base, ...env }, encoding: 'utf-8' });
+  const r = spawnSync('bash', [OTA, sha, ...args], { cwd: clone, env: { ...base, ...env }, encoding: 'utf-8' });
   const log = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf-8').trim().split('\n') : [];
   return { code: r.status, stdout: r.stdout, stderr: r.stderr.trim(), log };
 }
@@ -108,6 +116,30 @@ describe('ota.sh on a network that fails', () => {
     expect(r.code).toBe(1);
     expect(steps(r.log)).toEqual(['update']);
   }, SLOW_MS);
+});
+
+describe('ota.sh --room, the free disk one machine needs', () => {
+  const room = (freeMb: number | null, env: Record<string, string> = {}) => {
+    write(path.join(dir, 'bin/df'), freeMb === null ? '#!/bin/bash\nexit 1\n' : `#!/bin/bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/root 507930276 1 ${freeMb * 1024} 90% /"\n`);
+    return ota({ VAULT_HAS: '1', THIS_DEVICE: 'abcd1234', ...env }, '--room', 'abcd1234ef567890:58000');
+  };
+  const sent = (r: { log: string[] }) => r.log.some((l) => /^eas .* update /.test(l));
+
+  test('short of it, the send stops before it does anything, in the words that move it to the standby', () => {
+    const r = room(57_999);
+    expect(r.code).toBe(SEND_NOTHING_SENT);
+    expect(sent(r)).toBe(false);
+    expect(machineStoppedSend(`Stopped at Send: ${deployCauseLine(r.stderr)}`)).toStartWith('device busy: 57999 MB');
+  }, SLOW_MS);
+
+  test('with it, the update goes out', () => {
+    const r = room(58_000);
+    expect([r.code, sent(r)]).toEqual([0, true]);
+  }, SLOW_MS);
+
+  test('another machine sends whatever it has free, and so does one whose id or disk cannot be read', () => {
+    for (const r of [room(5_000, { THIS_DEVICE: 'ffff0000' }), room(5_000, { THIS_DEVICE: '' }), room(null)]) expect([r.code, sent(r)]).toEqual([0, true]);
+  }, 3 * SLOW_MS);
 });
 
 test('ota.sh records no native fingerprint, which the publishing token may not create', () => {
