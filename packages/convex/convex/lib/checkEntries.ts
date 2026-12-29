@@ -76,21 +76,16 @@ export function setAside(held: HeldChecks, entries: CheckEntry[]): CheckEntry[] 
 }
 
 /**
- * Fold a check that came in. One of a commit not heard of yet is shown at once, for it is most likely the next head,
- * unless the head's own run of the same check is the later one: GitHub numbers check runs in the order it starts them.
- * What it takes the place of is set aside.
+ * Fold a check that came in. One of a commit that is not the head waits aside for its push: among the head's own it could
+ * turn a failure there into a pass.
  */
 export function foldCheck<T extends HeldChecks>(held: T, entry: CheckEntry): T {
+  if (entry.sha && held.head_sha && entry.sha !== held.head_sha) return { ...held, checks_aside: setAside(held, [entry]) };
   const checks = held.checks ?? [];
-  if (entry.sha && held.head_sha && entry.sha !== held.head_sha) {
-    if (held.passed_heads?.includes(entry.sha)) return held;
-    const later = checks.some((c) => c.sha !== entry.sha && sameCheck(c, entry) && Number(entry.external_id) < Number(c.external_id));
-    if (later || isSyntheticSuite(entry)) return { ...held, checks_aside: setAside(held, [entry]) };
-  }
   const next = upsertCheck(checks, entry);
+  // With no head known, what another commit's check takes the place of stays too.
   const replaced = checks.filter((c) => c.sha !== entry.sha && !next.includes(c));
-  // The head's own check stays too: the other commit may prove to be an older one.
-  return { ...held, checks: next, checks_aside: setAside({ ...held, head_sha: undefined }, replaced) };
+  return { ...held, checks: next, checks_aside: setAside(held, replaced) };
 }
 
 /**
