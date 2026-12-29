@@ -1,7 +1,7 @@
 /**
  * The daemon's rounds of the Claude login and the provider keys to this
  * laptop's hosts. The laptop is canonical: a login or key travels one way, and
- * no local key store at all clears the one on each host.
+ * a local key store that is gone for good (loginsGone.ts) clears the one on each host.
  *
  * A push that fails on an ordinary host ends its round and is tried again on
  * the next tick. One that fails on a machine that only gets renewals
@@ -12,7 +12,7 @@
 
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { agentAuthHostKey } from "./agentAuth.js";
+import { agentAuthHostKey, isMissing } from "./agentAuth.js";
 import { copiesTo, registeredId } from "./recordsHost.js";
 import { copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, readPushableCredentialAsync, type RemoteHost } from "./session-move.js";
 
@@ -23,20 +23,23 @@ export interface LoginRoundsDeps {
   hosts: () => Promise<RemoteHost[]>;
   /** The provider key store's text, null when there is none (readKeyStore). Throws when it is there and cannot be read. */
   readKeys: () => string | null;
+  /** Whether a store that is not there is gone for good. Until then the hosts keep theirs. */
+  keysGone: () => boolean;
   /** Continues the remote sessions parked on an expired login; how many. */
   revive: () => Promise<number>;
   log: (line: string) => void;
   now?: () => number;
 }
 
-/** The key store's text; null only when there is no such file, since null clears the store on the hosts. */
+/** The key store's text; null only when there is no such file, since null clears the store on the hosts. Throws for one that is damaged: it says nothing about the keys. */
 export function readKeyStore(file: string): string | null {
-  try {
-    return fs.readFileSync(file, "utf-8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
+  if (isMissing(file)) return null;
+  const text = fs.readFileSync(file, "utf-8");
+  let store: unknown;
+  // Without the parser's own message, which can quote the text.
+  try { store = JSON.parse(text); } catch { /* not a store, said below */ }
+  if (!store || typeof store !== "object" || Array.isArray(store)) throw new Error("it is damaged");
+  return text;
 }
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -154,6 +157,7 @@ export class LoginRounds {
         this.keysUnread = reasonOf(err);
         return;
       }
+      if (blob === null && !this.deps.keysGone()) return;
       const hash = blob === null ? "∅" : sha(blob), changed = hash !== this.keysHash;
       if (opts.onlyIfChanged && !changed && !this.keysOwed.size) return; // in step, the common case
       const hosts = await this.deps.hosts();

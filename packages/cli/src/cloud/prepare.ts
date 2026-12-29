@@ -50,6 +50,7 @@ import {
   laptopHome,
   type AgentAuthBundle,
 } from "../remote/agentAuth.js";
+import { defaultConfigDir } from "../config/configDir.js";
 import { deviceId as localDeviceId } from "../remote/device.js";
 import {
   copyAgentAuthToRemote,
@@ -64,6 +65,7 @@ import {
   type CredentialPushOutcome,
   type RemoteHost,
 } from "../remote/session-move.js";
+import { loginsGoneForGood } from "../remote/loginsGone.js";
 import { copiesTo, withReservation } from "../remote/recordsHost.js";
 import { ensureHostGitReady, repoOrigin, grantAccountKey, noPushReason, parseOrigin, type HostGitState } from "./hostGit.js";
 import { isGitHubHost, originHost } from "./gitOrigin.js";
@@ -279,6 +281,8 @@ export interface AgentLoginsSources {
   userId: string;
   deviceId: string;
   env?: NodeJS.ProcessEnv;
+  /** What is gone on the laptop for good (remote/loginsGone.ts). */
+  gone?: ReadonlySet<string>;
 }
 
 /**
@@ -298,6 +302,7 @@ export function agentLoginsBundleFor(host: RemoteHost, localGitRoot: string | un
     codexTrustPaths: localGitRoot ? [remoteRepoPath(host, localGitRoot)] : [],
     hostHome: remoteHome(host),
     logins: host.logins,
+    gone: sources.gone,
   });
 }
 
@@ -355,7 +360,7 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
     log("agent logins not pushed: not logged in on this laptop — cast login");
     return { ...base, pushed: false, reason: "not logged in on this laptop — cast login", shipped: "" };
   }
-  const src = opts.deps?.sources?.() ?? { home: laptopHome(), now: Date.now(), deviceId: localDeviceId() };
+  const src = opts.deps?.sources?.() ?? { home: laptopHome(), now: Date.now(), deviceId: localDeviceId(), gone: loginsGoneForGood(defaultConfigDir()) };
   const { bundle, skipped, envSkipped } = agentLoginsBundleFor(host, opts.localGitRoot, { ...src, userId: config.user_id });
   for (const s of skipped) log(`${s.id} login not pushed: ${s.reason}${s.reason === "access token expired" || s.reason === "logged-out stub" ? ` — run ${s.id} login on this machine` : ""}`);
   if (envSkipped.length) log(`settings.json env keys left behind: ${envSkipped.map((e) => `${e.key} (${e.reason})`).join(", ")}`);

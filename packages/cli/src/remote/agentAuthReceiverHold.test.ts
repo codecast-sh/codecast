@@ -204,13 +204,13 @@ d("a push to a held machine without a records label renews its own and adds, and
       machine();
       setList(list);
       const there = settings();
-      expect(run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "" } }).kept).toEqual(["OTHER_API_KEY env-held", "GONE_API_KEY env-held"]);
+      expect(run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "" }, envGone: ["GONE_API_KEY"] }).kept).toEqual(["OTHER_API_KEY env-held", "GONE_API_KEY env-held"]);
       expect(settings()).toEqual(there);
-      run({ claudeEnv: {} });
+      run({ claudeEnv: {}, envGone: ["SAME_API_KEY", "OTHER_API_KEY", "GONE_API_KEY"] });
       expect(settings()).toEqual(there);
       expect(manifest()).toEqual(["GONE_API_KEY", "OTHER_API_KEY", "SAME_API_KEY"]);
       setList({});
-      run({ claudeEnv: { SAME_API_KEY: "s" } });
+      run({ claudeEnv: { SAME_API_KEY: "s" }, envGone: ["OTHER_API_KEY", "GONE_API_KEY"] });
       expect(settings()).toEqual({ model: "x", env: { OWN: "own", SAME_API_KEY: "s" } });
     });
 
@@ -262,7 +262,7 @@ d("a push to a held machine without a records label renews its own and adds, and
 
   test("not held: env keys and another laptop's AWS pair go as before", () => {
     machine();
-    const r = run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "value-here" } });
+    const r = run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "value-here" }, envGone: ["GONE_API_KEY"] });
     expect(settings().env).toEqual({ OWN: "own", SAME_API_KEY: "s", OTHER_API_KEY: "value-here" });
     expect(r.kept).toEqual([]);
     put(".aws/credentials", "c old");

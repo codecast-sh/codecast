@@ -217,12 +217,12 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(JSON.parse(read(".codecast/mirrored-claude-env.json"))).toEqual(["OPENROUTER_API_KEY", "XAI_API_KEY"]);
     expect(mode(".codecast/mirrored-claude-env.json")).toBe(0o600);
     // Second run: XAI dropped on the laptop → removed here; the user's own key stays.
-    const r2 = run({ claudeEnv: { OPENROUTER_API_KEY: "sk-or" } });
+    const r2 = run({ claudeEnv: { OPENROUTER_API_KEY: "sk-or" }, envGone: ["XAI_API_KEY", "MY_OWN_API_KEY"] });
     expect(r2.outcome.env).toEqual(["OPENROUTER_API_KEY"]);
     expect(JSON.parse(read(".claude/settings.json")).env).toEqual({ CLAUDE_CODE_FORCE_SESSION_PERSISTENCE: "1", MY_OWN_API_KEY: "mine", OPENROUTER_API_KEY: "sk-or" });
     expect(JSON.parse(read(".codecast/mirrored-claude-env.json"))).toEqual(["OPENROUTER_API_KEY"]);
     // Third run: nothing mirrored → the manifest empties, the user key remains.
-    const r3 = run({ claudeEnv: {} });
+    const r3 = run({ claudeEnv: {}, envGone: ["OPENROUTER_API_KEY"] });
     expect(r3.outcome.env).toEqual([]);
     expect(JSON.parse(read(".claude/settings.json")).env).toEqual({ CLAUDE_CODE_FORCE_SESSION_PERSISTENCE: "1", MY_OWN_API_KEY: "mine" });
     expect(JSON.parse(read(".codecast/mirrored-claude-env.json"))).toEqual([]);

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  AGENT_AUTH_SOURCES, AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, codexAuthHealth,
+  AGENT_AUTH_SOURCES, TOOL_AUTH_SOURCES, AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, codexAuthHealth,
   collectAgentAuthBundle, describeBundle, filterProviderAuthMap, geminiAuthHealth, grokAuthHealth, mirrorEnvSkipReason,
   parseClientVersion, planAgentAuthPush, readClaudeSettingsEnvForMirror, readInstalledClientVersions, trustOnlyBundle, type AgentAuthBundle,
 } from "./agentAuth";
@@ -158,12 +158,17 @@ describe("readClaudeSettingsEnvForMirror — the provider-key allow-list", () =>
     expect(reasons.MAX_THINKING_TOKENS).toBe("not a provider key");
     expect(reasons.NUM_API_KEY).toBe("not a string");
   });
-  test("{} for an absent or unparseable settings.json, or one without env", () => {
-    expect(readClaudeSettingsEnvForMirror(home)).toEqual({ env: {}, skipped: [] });
-    write(".claude/settings.json", "{broken");
-    expect(readClaudeSettingsEnvForMirror(home)).toEqual({ env: {}, skipped: [] });
+  test("no keys for an absent settings.json or one without env; a damaged or unreadable one says so", () => {
+    const none = { env: {}, skipped: [], names: [] };
+    expect(readClaudeSettingsEnvForMirror(home)).toEqual(none);
     write(".claude/settings.json", JSON.stringify({ hooks: {} }));
-    expect(readClaudeSettingsEnvForMirror(home)).toEqual({ env: {}, skipped: [] });
+    expect(readClaudeSettingsEnvForMirror(home)).toEqual(none);
+    for (const text of ["{broken", "", "[]", '{"env":[]}']) {
+      write(".claude/settings.json", text);
+      expect(readClaudeSettingsEnvForMirror(home)).toEqual({ ...none, unread: "malformed" });
+    }
+    write(".claude/settings.json", '{"env":{"XAI_API_KEY":"","PATHY_API_KEY":"/x"}}');
+    expect(readClaudeSettingsEnvForMirror(home).names).toEqual(["PATHY_API_KEY"]);
   });
   test("mirrorEnvSkipReason: ANTHROPIC_API_KEY is refused before any value check, a proxy under any spelling too", () => {
     expect(mirrorEnvSkipReason("ANTHROPIC_API_KEY", "x", home)).toMatch(/never/);
@@ -182,7 +187,7 @@ describe("tool logins", () => {
     write(".config/gcloud/logs/2026.09.29/x.log", "noise");
     const cf = process.platform === "darwin" ? "Library/Preferences/cloudflare/config/default.json" : ".config/cloudflare/config/default.json";
     write(cf, JSON.stringify({ oauth_token: "t", expiration_time: new Date(NOW + 3_600_000).toISOString() }));
-    const { bundle, skipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u1", deviceId: "d1", hostHome: "/home/ubuntu" });
+    const { bundle, skipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u1", deviceId: "d1", hostHome: "/home/ubuntu", gone: new Set(["~/.fly/config.yml"]) });
     const byPath = new Map(bundle.files.map((f) => [f.path, f]));
     expect(byPath.get("~/.convex/config.json")?.content).toContain("prod:abc");
     expect(byPath.get("~/.aws/credentials")?.mode).toBe(0o600);
@@ -203,6 +208,9 @@ describe("tool logins", () => {
   });
 });
 
+/** Whatever is missing is gone for good. */
+const EVERY = new Set([...AGENT_AUTH_SOURCES, ...TOOL_AUTH_SOURCES].map((s) => s.remotePath));
+
 describe("collectAgentAuthBundle — a fake HOME", () => {
   const live = () => codexBlob(NOW / 1000 + 86400);
   test("a file still naming laptop paths stays behind alone; Codex and the rest ship (acme-line hosts, 2026-10-23)", () => {
@@ -214,13 +222,13 @@ describe("collectAgentAuthBundle — a fake HOME", () => {
     expect(skipped).toContainEqual({ id: "netrc", reason: "names laptop paths" });
     expect(() => assertNoLaptopPaths(bundle, home)).not.toThrow();
   });
-  test("missing sources land in absent; present-and-live in files with mode 0o600 and ~/-relative paths; gated ones are skipped", () => {
+  test("missing sources land in absent once gone for good; present-and-live in files with mode 0o600 and ~/-relative paths; gated ones are skipped", () => {
     write(".codex/auth.json", live());
     write(".grok/auth.json", JSON.stringify({ "https://accounts.x.ai/sign-in": { key: "t" } }));
     write(".gemini/oauth_creds.json", JSON.stringify({ access_token: "a" })); // no refresh token → skipped
     write(".gemini/google_accounts.json", JSON.stringify({ active: "a@b.c" }));
     write(".claude/settings.json", JSON.stringify({ env: { OPENROUTER_API_KEY: "sk-or", ANTHROPIC_API_KEY: "no" } }));
-    const { bundle, skipped, envSkipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u1", deviceId: "d1", codexTrustPaths: ["/home/ubuntu/work/r"], logins: { only: ["codex", "grok", "gemini", "opencode", "pi"] } });
+    const { bundle, skipped, envSkipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u1", deviceId: "d1", codexTrustPaths: ["/home/ubuntu/work/r"], logins: { only: ["codex", "grok", "gemini", "opencode", "pi"] }, gone: EVERY });
     expect(bundle.files.map((f) => f.path).sort()).toEqual(["~/.codex/auth.json", "~/.grok/auth.json"]);
     expect(bundle.files.every((f) => f.mode === 0o600)).toBe(true);
     expect(bundle.files.find((f) => f.path === "~/.codex/auth.json")?.last_refresh).toBe(Date.parse("2026-09-05T01:20:00.123456Z"));
@@ -241,7 +249,7 @@ describe("collectAgentAuthBundle — a fake HOME", () => {
     write(".gemini/oauth_creds.json", JSON.stringify({ refresh_token: "r" }));
     write(".gemini/google_accounts.json", "{}");
     const paths = (logins?: Parameters<typeof collectAgentAuthBundle>[0]["logins"]) => {
-      const { bundle } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d", hostHome: "/home/ubuntu", logins });
+      const { bundle } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d", hostHome: "/home/ubuntu", logins, gone: EVERY });
       return { files: bundle.files.map((f) => f.path).sort(), absent: bundle.absent };
     };
     const every = paths();
@@ -280,7 +288,7 @@ describe("collectAgentAuthBundle — a fake HOME", () => {
     fs.writeFileSync(path.join(dir, "grok-auth.json"), JSON.stringify({ "https://api.x.ai": { key: "k" } }));
     fs.symlinkSync(path.join(dir, "grok-auth.json"), path.join(home, ".grok", "auth.json"));
     fs.mkdirSync(path.join(home, ".gemini", "oauth_creds.json"), { recursive: true });
-    const { bundle, skipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d" });
+    const { bundle, skipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d", gone: EVERY });
     expect(bundle.files.map((f) => f.path)).toContain("~/.grok/auth.json");
     expect(bundle.absent).not.toContain("~/.gemini/oauth_creds.json");
     expect(skipped).toContainEqual({ id: "gemini", reason: "not a regular file" });

@@ -55,6 +55,7 @@ import { hostRunLimit, runLimitText, type RunLimit } from "./namespaceCli.js";
 import { registerHostResizeCommand } from "./resize.js";
 import { registerHostTeamCommand } from "./team.js";
 import { registerHostLoginsCommand } from "./logins.js";
+import { registerHostSignOutCommand } from "./signOut.js";
 import type { MacDesktop } from "./macLogin.js";
 import type { MacDaemon } from "./provisionMac.js";
 import { remoteExec } from "../browser/remote.js";
@@ -988,6 +989,7 @@ export function buildHostsCommand(parent: Command): Command {
   registerHostResizeCommand(hosts, EC2_HOURLY_USD);
   registerHostTeamCommand(hosts);
   registerHostLoginsCommand(hosts);
+  registerHostSignOutCommand(hosts);
 
   hosts
     .command("ls", { isDefault: true })
