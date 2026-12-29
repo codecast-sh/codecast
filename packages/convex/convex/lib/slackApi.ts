@@ -1,5 +1,7 @@
 // The Slack Web API: one POST per method, never throwing. A network failure
 // comes back as { ok: false, error: "network: …" } like any Slack error.
+import { openToken } from "./sealed";
+
 export type SlackResp = { ok: boolean; error?: string; [k: string]: any };
 
 // JSON only for the write methods that accept it (`blocks` needs it); form
@@ -10,7 +12,7 @@ const JSON_METHODS = new Set([
 ]);
 
 export async function slackApi(token: string, method: string, params: Record<string, unknown> = {}): Promise<SlackResp> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  const headers: Record<string, string> = {};
   let body: string;
   if (JSON_METHODS.has(method)) {
     headers["Content-Type"] = "application/json; charset=utf-8";
@@ -25,6 +27,8 @@ export async function slackApi(token: string, method: string, params: Record<str
     body = form.toString();
   }
   try {
+    // `token` is as it is stored: a sealed one is opened here, where it is used.
+    headers.Authorization = `Bearer ${await openToken(token)}`;
     const resp = await fetch(`https://slack.com/api/${method}`, { method: "POST", headers, body });
     return (await resp.json()) as SlackResp;
   } catch (error) {
