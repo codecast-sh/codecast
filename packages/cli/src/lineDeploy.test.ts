@@ -6,7 +6,7 @@ import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
 import { LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
-import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { checkoutTargets, deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
 import { LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
 import { cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS } from "./lineDeployWait";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
@@ -78,6 +78,21 @@ function fakeServer(deploy: Record<string, any>) {
   };
   return { row, posts, post, read: async () => ({ ...row }) };
 }
+
+test("the running and entering reports identify a guarded send before checkout", async () => {
+  const targets = await checkoutTargets(path.resolve(import.meta.dir, "../../.."));
+  for (const name of ["mobile", "desktop", "legacy"]) {
+    const command = name === "legacy" ? "packages/mobile/scripts/ota.sh $sha" : targets.find(t => t.name === name)!.command;
+    const s = fakeServer({ sha: "a".repeat(40), target: name });
+    for (const step of ["ci", "send"] as const) {
+      await runDeployStep({ step, deploy: "dp-3", root: tmp(), profile: { command }, read: s.read, post: s.post, log: () => {},
+        checkout: async () => ({ error: "test stopped at checkout" }) });
+    }
+    expect(s.posts.map(([, body]) => [body.entering, body.claims_publication])).toEqual([
+      [undefined, name === "legacy" ? undefined : true], ["send", name === "legacy" ? undefined : true],
+    ]);
+  }
+});
 
 describe("a deploy step", () => {
   test("finish runs on a live deploy with the version that went out, and marks a marker target live first", async () => {

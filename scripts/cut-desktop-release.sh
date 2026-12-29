@@ -39,6 +39,7 @@ live_version=$(jq -r '.version // ""' <<<"$live" 2>/dev/null || true)
 if [[ -n "${CAST_DEPLOY_SHA:-}" && -n "${CAST_DEPLOY_ID:-}" && -n "$live_sha" ]] &&
   git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$live_sha" 2>/dev/null; then
   echo "Desktop $live_version (${live_sha:0:10}) already carries ${CAST_DEPLOY_SHA:0:10}: no new release cut"
+  deploy_phase publishing
   cast ship mark --surface desktop --sha "$live_sha" --version "$live_version" --deploy "$CAST_DEPLOY_ID"
   exit 0
 fi

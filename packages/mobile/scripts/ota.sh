@@ -10,6 +10,9 @@ set -euo pipefail
 
 SHA="${1:?usage: ota.sh <sha>}"
 
+source "$(dirname "$0")/../../../scripts/deploy-phase.sh"
+deploy_phase preparing
+
 # It runs on a release machine, which need not be one
 # where someone ran `eas login` (dp-3801 to dp-3875 ran on a box without it). So eas signs
 # in the same way everywhere: EXPO_TOKEN from the environment, else the Vault's
@@ -38,8 +41,6 @@ if [ -z "${EXPO_TOKEN:-}" ]; then
 fi
 
 ROOT="$(git rev-parse --show-toplevel)"
-source "$(dirname "$0")/../../../scripts/deploy-phase.sh"
-deploy_phase preparing
 WT="$(mktemp -d "${TMPDIR:-/tmp}/codecast-ota.XXXXXX")"
 cleanup() { rm -f "$WT.out"; git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"; }
 trap cleanup EXIT
