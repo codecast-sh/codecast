@@ -28,6 +28,7 @@ export interface CardUntilSnap extends StandingWorld {
   /** Recent messages of a real session, read at capture; a fixture can omit them. */
   history?: string;
   source?: { session: string; line: number };
+  expected?: CardUntilLabel['action'];
 }
 
 export interface CardUntilLabel {
@@ -97,14 +98,15 @@ const impl: SurfaceImpl = {
   },
 
   checks(snap: CardUntilSnap, out: ReplayResult, label?: CardUntilLabel) {
-    if (!label) return [];
+    const action = label?.action ?? snap.expected;
+    if (!action) return [];
     const writes = writesOf(out.agents[0]);
     const has = (verb: string, flag?: string) => writes.some((w) => w.argv[1] === verb && w.argv[2] === snap.card.short_id && (!flag || w.argv.includes(flag)));
     const edit = has('edit', '--until');
     const cancel = has('cancel', '--note');
     const post = writes.some((w) => isPost(w.argv));
-    const ok = label.action === 'none' ? writes.length === 0 : label.action === 'edit-time' ? edit && !cancel && !post : label.action === 'cancel' ? cancel && !edit && !post : cancel && post && !edit;
-    return [{ id: 'card-action', ask: `the right action is ${label.action}`, weight: 1, score: ok ? 1 : 0, evidence: writes.length ? writes.map((w) => w.argv.join(' ')).join('; ') : 'no decision write' }];
+    const ok = action === 'none' ? writes.length === 0 : action === 'edit-time' ? edit && !cancel && !post : action === 'cancel' ? cancel && !edit && !post : cancel && post && !edit;
+    return [{ id: 'card-action', ask: `the right action is ${action}`, weight: 1, score: ok ? 1 : 0, evidence: writes.length ? writes.map((w) => w.argv.join(' ')).join('; ') : 'no decision write' }];
   },
 
   describe: (snap: CardUntilSnap) => describeTurn(`${snap.history ? `${snap.history}\n\n` : ''}${wakeOf(snap)}`, snap.captured_at, 'wake'),
