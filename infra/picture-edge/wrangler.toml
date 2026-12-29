@@ -1,0 +1,33 @@
+# pictures.codecast.sh: the bytes of closed pictures (see worker.ts).
+#
+# Secrets, set with `npx wrangler secret put` from this directory:
+#   PICTURE_PASS_SECRET            the backend's PICTURE_PASS_SECRET, a random value made for this alone
+#   PICTURE_PASS_SECRET_PREVIOUS   only while it is being changed
+#
+# The backend uses this worker once it has both PICTURE_PASS_SECRET and
+# PICTURE_EDGE_URL (https://pictures.codecast.sh/). So the first time: deploy
+# this, set the secret here, then the two there. Removing PICTURE_EDGE_URL there
+# sends every reader back to the backend's own route.
+#
+# To change the secret without a break: here first, the old value as
+# PICTURE_PASS_SECRET_PREVIOUS and the new one as PICTURE_PASS_SECRET. Then the
+# new one in the backend. Remove PREVIOUS two minutes later: a pass lives for one.
+#
+# Deploy: npx wrangler deploy   (from this directory; the custom domain below
+# creates its DNS record and certificate on the first deploy.)
+name = "codecast-picture-edge"
+main = "worker.ts"
+compatibility_date = "2026-07-01"
+workers_dev = false
+preview_urls = false
+
+routes = [
+  { pattern = "pictures.codecast.sh", custom_domain = true },
+]
+
+[vars]
+STORAGE_ORIGIN = "https://convex.codecast.sh"
+
+# Logs would hold each request's headers, and with them the pass.
+[observability]
+enabled = false

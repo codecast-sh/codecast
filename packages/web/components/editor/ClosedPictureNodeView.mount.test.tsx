@@ -23,7 +23,8 @@ const restoreGlobals = replaceGlobals({
   MutationObserver: w.MutationObserver, getComputedStyle: w.getComputedStyle, DOMParser: w.DOMParser, innerHeight: 800,
   requestAnimationFrame: w.requestAnimationFrame, cancelAnimationFrame: w.cancelAnimationFrame,
   IntersectionObserver: Observer, IS_REACT_ACT_ENVIRONMENT: true,
-  fetch: async (_url: string, init: RequestInit) => {
+  fetch: async (url: string, init: RequestInit) => {
+    if (url.endsWith("/api/query")) return Response.json({ status: "success", value: "unset" }); // no picture worker here
     asked.push(new Headers(init.headers).get("authorization"));
     return new Response("png", { status });
   },

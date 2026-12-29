@@ -23,7 +23,8 @@ import { detectImageMediaType, hashImageBytes } from "./imagePayload.js";
 import { fmt, icons } from "./colors.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { UPLOADABLE_IMAGE_TYPES, pictureTypeOf } from "@codecast/shared/files";
-import { CLOSED_PICTURE_REMOVE_PATH, CLOSED_PICTURE_ROUTE, CLOSED_PICTURE_UPLOAD_PATH, DEFAULT_PICTURE_KIND, closedPictureToken } from "@codecast/shared/contracts/closedPictures";
+import { CLOSED_PICTURE_REMOVE_PATH, CLOSED_PICTURE_UPLOAD_PATH, DEFAULT_PICTURE_KIND, closedPictureToken } from "@codecast/shared/contracts/closedPictures";
+import { fetchClosedPicture } from "@codecast/shared/contracts/picturePass";
 import { cliFetchRead } from "./cliHttp.js";
 import { webBaseUrl } from "./config/readLocalConfig.js";
 import { isVideoSrc } from "@codecast/shared/contracts/castPlayer";
@@ -173,7 +174,7 @@ function closedToken(address: string): string {
 /** The bytes behind a closed picture's address, for someone who may open it. */
 export async function fetchClosed(deps: PublishDeps, address: string): Promise<{ bytes: Buffer; mediaType: string }> {
   const { siteUrl, apiToken } = deps.getCliEndpoint();
-  const response = await cliFetchRead(`${siteUrl}${CLOSED_PICTURE_ROUTE}${closedToken(address)}`, { headers: { "X-Api-Token": apiToken } });
+  const response = await fetchClosedPicture(cliFetchRead, { api: siteUrl.replace(/\.convex\.site$/, ".convex.cloud"), site: siteUrl, token: closedToken(address), signIn: { apiToken } });
   if (response.status === 401) throw new Error("this machine is not signed in to codecast; run cast login");
   if (!response.ok) throw new Error(response.status === 404 ? "no picture opens for you at this address: it is only for people in its workspace, or it was deleted" : `could not read the picture (HTTP ${response.status})`);
   return { bytes: Buffer.from(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? "image/png" };
