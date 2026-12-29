@@ -9,7 +9,7 @@
  */
 
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
-import { hostReservations, loginsTo, readHosts, reservationOf, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, readHosts, reservationOf, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import { hostLoginTravels, OPT_IN_LOGINS, OPT_IN_PATHS, withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
 import type { RemoteHost } from "./session-move.js";
@@ -57,21 +57,30 @@ export async function withReservation(host: RemoteHost, rows?: Parameters<typeof
   if (!entries.length) return host.logins ? { ...host, logins: withoutOptInLogins(host.logins) } : host;
   const hosts = (await hostReservations(rows, Date.now(), entries)).map((r) => r.host);
   const read = hosts.map(reservationOf);
-  const logins = !hosts.every(takesOptInLogins) ? withoutOptInLogins(host.logins) : host.fromRegistry && hosts.length === 1 ? loginsTo(hosts[0]!) : host.logins;
+  const { logins: inHand, ...rest } = host;
+  // The setting as it stands now, not as it was when the host was read. Each entry at this address must have the opt-in logins on and take them.
+  const setting = host.fromRegistry && hosts.length === 1 ? hosts[0]!.logins : inHand;
+  const optIn = [...OPT_IN_LOGINS].filter((n) => hostLoginTravels(setting, n));
+  const logins = hosts.every((h) => takesOptInLogins(h) && optIn.every((n) => hostLoginTravels(h.logins, n))) ? setting : withoutOptInLogins(setting);
   const labels = read.map((r) => r.reservedFor).filter(Boolean);
   return {
-    ...host,
+    ...rest,
     ...(logins ? { logins } : {}),
     reservedFor: labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0],
     reservationKnown: read.some((r) => r.reservationKnown),
   };
 }
 
-/** `bundle` as it may go to `host` this moment: a round of pushes can take minutes, so the opt-in logins in it are asked about again and left out unless the server confirms them now. */
+/**
+ * `bundle` as it may go to `host` this moment, asked right before every copy: a round of pushes, or the setup before one,
+ * can take minutes. Unless the server confirms the host now, its opt-in logins are left out whole: neither written there
+ * nor, for one this laptop no longer has, removed.
+ */
 export async function bundleToSend(host: RemoteHost, bundle: AgentAuthBundle, rows?: Parameters<typeof hostReservations>[0]): Promise<AgentAuthBundle> {
-  if (!bundle.files.some((f) => OPT_IN_PATHS.has(f.path))) return bundle;
+  if (![...bundle.files.map((f) => f.path), ...bundle.absent].some((p) => OPT_IN_PATHS.has(p))) return bundle;
   const { logins } = await withReservation(host, rows);
-  return [...OPT_IN_LOGINS].some((n) => hostLoginTravels(logins, n)) ? bundle : { ...bundle, files: bundle.files.filter((f) => !OPT_IN_PATHS.has(f.path)) };
+  if ([...OPT_IN_LOGINS].some((n) => hostLoginTravels(logins, n))) return bundle;
+  return { ...bundle, files: bundle.files.filter((f) => !OPT_IN_PATHS.has(f.path)), absent: bundle.absent.filter((p) => !OPT_IN_PATHS.has(p)) };
 }
 
 export type RenewalKind = "claude" | "keys" | "agents";

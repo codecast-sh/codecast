@@ -1268,7 +1268,7 @@ export function buildHostsCommand(parent: Command): Command {
         const up = await ensureUp(h, say);
         const remote = await withReservation(dialRemoteHost(up));
         await learnHostDeviceId(up, remote);
-        const r = pushAgentLoginsNow(remote, { localGitRoot: cwdGitRoot(), onProgress: say });
+        const r = await pushAgentLoginsNow(remote, { localGitRoot: cwdGitRoot(), onProgress: say });
         if (o.json) { console.log(JSON.stringify({ host: up.id, ...r }, null, 2)); return; }
         for (const l of loginsReportLines(r)) console.log(`${l.startsWith("agent logins: not") ? fmt.warning(icons.cross) : l.startsWith("agent logins:") ? OK : l.startsWith("agent logins") ? fmt.warning(icons.cross) : " "} ${l}`);
       } catch (err) {
