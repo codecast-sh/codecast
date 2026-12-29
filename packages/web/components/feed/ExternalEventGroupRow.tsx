@@ -111,6 +111,7 @@ export function ExternalEventGroupRow({
                   <>
                     <span className="text-sol-text-dim flex-shrink-0">{externalEventStyle(p.kind).verb}</span>
                     <span className="text-sol-text truncate min-w-0" title={p.title}>{p.title}</span>
+                    {p.count > 1 ? <span className="text-sol-text-dim tabular-nums flex-shrink-0">×{p.count}</span> : null}
                   </>
                 ) : (
                   <span className={`text-sol-text ${transcript ? "flex-shrink-0" : ""}`}>{p.text}</span>
