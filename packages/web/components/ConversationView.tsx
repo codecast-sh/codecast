@@ -138,6 +138,7 @@ import { PlanBadge } from "./PlanTaskHoverCard";
 import { TaskContextPanel } from "./work/TaskContextPanel";
 import { ContextRail } from "./ContextRail";
 import { EntityIdPill } from "./EntityIdPill";
+import { ContinueSession } from "./ContinueSession";
 import { ThreadStatePanel } from "./ThreadStatePanel";
 import { HighlightContext } from "./HighlightContext";
 import { instancesFromMatches, planActivation, skipDeadHit, stepIndex, walkSearchPages, type MatchInstance, type PendingHit } from "../lib/conversationSearch";
@@ -4519,6 +4520,9 @@ const ConversationViewInner = (
         messageCount={conversation.message_count}
         canClear={effectiveIsOwner}
       />
+      {ownerComposerMounted && canAnswerSession && !guest && !decisionItem && !isThinking && (
+        <ContinueSession id={conversation._id.toString()} send={handleSendInlineMessage} />
+      )}
     </div>
   ) : null;
 
