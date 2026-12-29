@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentAncestor, descendantRows, findOtherDaemonPids, findStaleTmuxServers, isAgentCommand, isDaemonCommand, liveTmuxServerPid, parseProcessTable, processGroupTree, snapshotProcessTableAsync, staleTmuxServerKillPlan, tmuxServerRows } from "./processTable.js";
+import { agentAncestor, descendantRows, findOtherDaemonPids, findStaleTmuxServers, isAgentCommand, isDaemonCommand, liveTmuxServerPid, parseProcessTable, processGroupTree, snapshotProcessTableAsync, staleTmuxServerKillPlan, tmuxServerRows, type ProcRow } from "./processTable.js";
 import { hasTmux } from "./tmux.js";
 
 const table = parseProcessTable(`
@@ -48,6 +48,12 @@ describe("processTable", () => {
   test("tmuxServerRows: daemonized tmux on the default socket only", () => {
     // clients (ppid = a shell) and servers on another socket (-L/-S) are not candidates
     expect(tmuxServerRows(table).map((p) => p.pid)).toEqual([45451, 90449]);
+  });
+
+  test("tmuxServerRows: a socket flag counts alone, with its value attached, or grouped with other flags", () => {
+    const listed = (command: string) => tmuxServerRows([{ pid: 7, ppid: 1, command } as ProcRow]).length === 1;
+    for (const args of ["-L p", "-Lp", "-S /t/p", "-S/t/p", "-uL p", "-uLp", "-uS /t/p", "-2uvS/t/p", "-u -f /c -L p"]) expect([args, listed(`tmux ${args} new-session -d`)]).toEqual([args, false]);
+    for (const args of ["", "-u ", "-2u ", "-f /etc/L ", "-f/etc/S "]) expect([args, listed(`tmux ${args}new-session -d -s LS`)]).toEqual([args, true]);
   });
 
   test("isAgentCommand: registry binaries and claude's versioned binaries, not interpreters", () => {
