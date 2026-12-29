@@ -90,17 +90,22 @@ ask() {
   ( { { CAST_QUEUE_MARK="$mark" CAST_QUEUE_PASSED="$passed" CAST_QUEUE_STAY_FIRST=1 cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
   local pid=$!
   set +m
-  ( on_page=""
-    while kill -0 "$pid" 2>/dev/null; do
+  ( while kill -0 "$pid" 2>/dev/null; do
       if [ "$(left)" -le 0 ]; then touch "$err.stopped"; kill -TERM -- "-$pid" 2>/dev/null; exit; fi
-      say_first
       sleep 1
     done ) &
   local dog=$!
+  # Apart from the deadline's watch, which a slow post must not hold up.
+  ( on_page=""
+    while kill -0 "$pid" 2>/dev/null; do
+      say_first
+      sleep 1
+    done ) &
+  local page=$!
   wait "$pid"
   local code=$?
-  kill "$dog" 2>/dev/null
-  wait "$dog" 2>/dev/null
+  kill "$dog" "$page" 2>/dev/null
+  wait "$dog" "$page" 2>/dev/null
   local new
   new="$(grep '^cast: adopted: ' "$err")"
   [ -n "$new" ] && adopted+="${adopted:+$'\n'}$new"
@@ -192,24 +197,28 @@ say_waiting() {
 }
 
 # While an ask runs: that it stands first in line, where it can wait minutes with nothing else to show, and that it moved
-# on from there. It reads what cast check last said of the queue (checkCapacity.ts). The trap lets a post finish when the
-# ask ends meanwhile, so none lands after the station has.
+# on from there. It reads what cast check last said of the queue (checkCapacity.ts). The trap gives a post
+# 5 s to finish when the ask ends meanwhile, and then stops it, so none lands after the station has ended.
 say_first() {
   [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
   local now line=""
-  now="$(grep -oE 'queued: (waiting for [0-9]+ cold build|[0-9]+ asks? ahead)|starting the [A-Za-z0-9_-]+ typecheck watcher' "$err" | tail -1)"
+  now="$(grep -oE 'queued: (waiting for [0-9]+ (cold build|bun check run)|[0-9]+ asks? ahead)|starting the [A-Za-z0-9_-]+ typecheck watcher|running bun check for [A-Za-z0-9_-]+' "$err" | tail -1)"
   case "$now" in
     "queued: waiting"*) now=first; line="First in line, waiting for the running check to finish" ;;
-    "starting the "*) now="${now#starting the }"; line="Checking ${now%% *}" ;;
+    "starting the "*) now="${now#starting the }"; now="${now%% *}"; line="Checking $now" ;;
+    "running bun check for "*) now="${now#running bun check for }"; line="Checking $now" ;;
     "") return 0 ;;
     *) line="Waiting in line for this machine's typecheck" ;;
   esac
   [ "$now" = "$on_page" ] && return 0
   # Only what stood first has something to take back.
   if [ "$now" = first ] || [ -n "$on_page" ]; then
-    trap 'exit 0' TERM
+    local post="" waits
+    trap 'for waits in 1 2 3 4 5; do kill -0 "$post" 2>/dev/null || exit 0; sleep 1; done; kill "$post" 2>/dev/null; exit 0' TERM
     # shellcheck disable=SC2086
-    cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 || true
+    cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 &
+    post=$!
+    wait "$post"
     trap - TERM
     on_page="$now"
   fi
