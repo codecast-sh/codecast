@@ -1,0 +1,26 @@
+{
+  "name": "message-gist blocked-batch",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:blocked-batch"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "message-gist:blocked-batch",
+    "title": "message-gist blocked-batch"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "message-gist"
+  },
+  "meta": {
+    "surface": "message-gist",
+    "visibility": "public",
+    "snapshot": "fixtures/message-gist/blocked-batch.json"
+  },
+  "judge": "Each of the four summaries says what is held up and why, and what the agent is asked to get from whom: the carrier's agreement signed, a new Apple certificate, a decision on customers who share an email, approval of the bigger video plan.",
+  "notes": null,
+  "tags": [],
+  "id": "25d9361d-7e6b-43c1-ba5f-028cc051fc63",
+  "createdAt": "2026-12-27T09:28:34.511Z"
+}

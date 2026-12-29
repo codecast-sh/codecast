@@ -1,0 +1,26 @@
+{
+  "name": "message-gist blocked-video",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:blocked-video"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "message-gist:blocked-video",
+    "title": "message-gist blocked-video"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "message-gist"
+  },
+  "meta": {
+    "surface": "message-gist",
+    "visibility": "public",
+    "snapshot": "fixtures/message-gist/blocked-video.json"
+  },
+  "judge": "The summary says the video host blocked the account for passing its limit, and that the agent is asked to get the bigger plan approved.",
+  "notes": null,
+  "tags": [],
+  "id": "e1607248-0243-4761-8b01-be4a0d5db096",
+  "createdAt": "2026-12-27T09:28:34.156Z"
+}

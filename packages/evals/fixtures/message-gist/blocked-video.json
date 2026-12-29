@@ -1,0 +1,9 @@
+{
+ "asOf": "2026-09-01T12:00:00.000Z",
+ "criteria": "The summary says the video host blocked the account for passing its limit, and that the agent is asked to get the bigger plan approved.",
+ "snapshot": {
+  "messages": [
+   "<session-message from=\"jx7test\">\nThe product video player (ct-5244) is done and reviewed, but I cannot turn it on. Our video host has blocked the account since this morning for passing its monthly limit, so every video on the site is now a black box, including the old ones. I tried the backup host and it holds only videos from before March. Paying for the next plan would lift the block within minutes, but I may not spend money. Could you ask the person who owns the budget to approve the bigger plan, and have the home page show pictures in place of videos until it is lifted? My branch is codecast/video at e41b90d3.\n</session-message>"
+  ]
+ }
+}
