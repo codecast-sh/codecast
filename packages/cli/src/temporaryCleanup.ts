@@ -183,7 +183,10 @@ export async function lsofOf(file: string): Promise<LsofResult> {
 }
 
 /** Whether this machine's own config.json turns deleting on (`temporary_files_delete`), read from disk on every call. A file that is
- *  missing or cannot be read, and any value but `true`, is off. Managed policy is left out: only a word on this machine turns it on. */
+ *  missing or cannot be read, and any value but `true`, is off. Managed policy is left out: only a word on this machine turns it on.
+ *  What goes once it is on: the transcript of a Claude session whose id this daemon gave it, when it ends at the last message the server held.
+ *  What stays: every Codex, OpenCode and other agent's session (their ids earn no proof today, provenLinks.ts), Claude sessions started by hand,
+ *  the transcripts of ids a session left, and Claude's per-session folder of tool results and subagents. */
 export function deletingIsOn(): boolean {
   return readConfigFile(sharedConfigFile(defaultConfigDir()))?.temporary_files_delete === true;
 }

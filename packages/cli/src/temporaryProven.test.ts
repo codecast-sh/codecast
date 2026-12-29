@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CLOCK_SKEW_MS, RECENT_WRITE_MS, TRAILING_ROWS_MS, createRemover, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
+import { HELD_UUID, heldText } from "./test-helpers/heldTranscript.js";
 
 // A link this machine only holds proves nothing: the file goes only for a link it knows (provenLink), and the proof is read again as the very last step before a file goes. Every agent directory is a temp dir.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-proven-"));
@@ -23,7 +24,7 @@ beforeEach(() => {
   fs.mkdirSync(path.join(codex, "sessions", "2026", "12", "21"), { recursive: true });
 });
 function put(file: string): string {
-  fs.writeFileSync(file, "{}\n");
+  fs.writeFileSync(file, heldText(file, OLD));
   fs.utimesSync(file, OLD, OLD);
   return file;
 }
@@ -31,7 +32,7 @@ const transcript = (id = ID) => put(path.join(claude, "projects", "proj", `${id}
 const rollout = (id = ID) => put(path.join(codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
 const deps = (extra: Partial<FileDeps> = {}): FileDeps => ({ deletes: () => true, localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra });
 /** What the tests mean by a tombstone with an expiry: the server holds a last message exactly where the old expiry-less-skew bound sat, unless the test names `last_message_at` itself (undefined included). */
-const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : info);
+const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { last_message_uuid: HELD_UUID, ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : { last_message_uuid: HELD_UUID, ...info });
 const remove = (extra: Partial<FileDeps> = {}, id = ID, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, withLast({ expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: CONV, ...info }));
 
 describe("a link the machine does not know", () => {

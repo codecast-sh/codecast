@@ -12,6 +12,7 @@ import { appendCleanupLog, runTemporaryCleanup, type CleanupDeps } from "./tempo
 import { HELD_REASON, RECENT_WRITE_MS, SWITCHED_OFF_REASON, type FileDeps } from "./temporaryLocalFiles.js";
 import { BUSY_RETRY_MS, forgetTombstoneCache, unhandledDeleted } from "./temporaryTombstones.js";
 import { treePolicyFile } from "./workspace/treePolicy.js";
+import { HELD_UUID, heldText } from "./test-helpers/heldTranscript.js";
 
 isolateCodecastDirEachTest("temporary-held-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-held-agents-"));
@@ -36,7 +37,7 @@ const lift = () => fs.rmSync(treePolicyFile());
 
 function put(file: string): string {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, "{}\n");
+  fs.writeFileSync(file, heldText(file, OLD));
   fs.utimesSync(file, new Date(OLD), new Date(OLD));
   return file;
 }
@@ -44,9 +45,10 @@ function putStore(file: string): string {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new Database(file);
   db.run("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER)");
-  db.run("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_updated INTEGER)");
+  db.run("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER)");
   db.run("CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, time_updated INTEGER)");
   db.run("INSERT INTO session (id, time_updated) VALUES (?, ?)", [OC, OLD]);
+  db.run("INSERT INTO message (id, session_id, time_created, time_updated) VALUES (?, ?, ?, ?)", [HELD_UUID, OC, OLD, OLD]);
   db.close();
   return file;
 }
@@ -88,7 +90,7 @@ function machine(id: string, slow: () => void = () => {}, deletes: FileDeps["del
       return { code: 0, output: "" };
     },
   };
-  const row = { session_id: id, conversation_id: CONV, deleted_at: 98, expired_at: Date.now(), last_message_at: OLD };
+  const row = { session_id: id, conversation_id: CONV, deleted_at: 98, expired_at: Date.now(), last_message_at: OLD, last_message_uuid: HELD_UUID };
   const deps: CleanupDeps = { signedIn: async () => true, fetchPage: async () => ({ deleted: [row], next: null }), files, log: (line) => lines.push(line), now: () => clock };
   return { ran, lines, run: () => runTemporaryCleanup(deps) };
 }

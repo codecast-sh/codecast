@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { TAIL_BYTES } from "./temporaryMessageTime.js";
 import { CLOCK_SKEW_MS, RECENT_WRITE_MS, TRAILING_ROWS_MS, createRemover, isSafeSessionId, removeFile, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
+import { HELD_UUID, heldText } from "./test-helpers/heldTranscript.js";
 
 // Every agent directory here is a temp dir. No agent binary is ever run: the delete command is a stub.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-files-"));
@@ -23,7 +24,7 @@ beforeEach(() => {
   for (const dir of [path.join(world.claude, "projects", "proj"), path.join(world.codex, "sessions", "2026", "12", "21"), world.outside]) fs.mkdirSync(dir, { recursive: true });
 });
 
-function put(file: string, text = "{}\n", mtime: Date | null = OLD): string {
+function put(file: string, text = heldText(file, OLD), mtime: Date | null = OLD): string {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
   if (mtime) fs.utimesSync(file, mtime, mtime);
@@ -38,7 +39,7 @@ function deps(extra: Partial<FileDeps> = {}): FileDeps {
 /** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
 const EXPIRED_AFTER_WRITES: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: CONV };
 /** What the tests mean by a tombstone with an expiry: the server holds a last message exactly where the old expiry-less-skew bound sat, unless the test names `last_message_at` itself (undefined included). */
-const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : info);
+const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { last_message_uuid: HELD_UUID, ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : { last_message_uuid: HELD_UUID, ...info });
 const remove = (id: string, extra: Partial<FileDeps> = {}, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, withLast({ ...EXPIRED_AFTER_WRITES, ...info }));
 
 describe("a deleted session's own files go", () => {
@@ -324,7 +325,7 @@ describe("a running session is never touched", () => {
   });
 
   test("a file written a moment ago is held back even when no process is found", async () => {
-    const t = put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), "{}\n", null);
+    const t = put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), undefined, null);
     const out = await remove(ID, {}, { expired_at: Date.now() + 3_600_000 }); // expiry still ahead of the write, so only the recent write holds it
     expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "busy" })]);
     expect(fs.existsSync(t)).toBe(true);
@@ -378,10 +379,9 @@ describe("what the cleanup does not handle is left, and said", () => {
 describe("a file written after the session expired holds work the server never took", () => {
   test("it is left for good at the hard delete, a file from before the expiry goes", async () => {
     const expiredAt = Date.now() - 6 * RECENT_WRITE_MS;
-    const after = transcript();
-    fs.utimesSync(after, new Date(expiredAt + 1000), new Date(expiredAt + 1000));
-    const before = rollout();
-    fs.utimesSync(before, new Date(expiredAt - 2 * CLOCK_SKEW_MS), new Date(expiredAt - 2 * CLOCK_SKEW_MS));
+    const written = (file: string, at: number) => put(file, heldText(file, at), new Date(at));
+    const after = written(transcript(), expiredAt + 1000);
+    const before = written(rollout(), expiredAt - 2 * CLOCK_SKEW_MS);
     const out = await remove(ID, {}, { expired_at: expiredAt });
     expect(out).toEqual(expect.arrayContaining([
       expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("newer than the last one the server held") }),
@@ -412,7 +412,7 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     setMtime(rolled, deletedAt - 30 * 24 * 3_600_000);
     const out = await createRemover(deps()).remove(ID, { conversation_id: CONV, deleted_at: deletedAt });
     expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:left", "codex:left"]);
-    expect(out[0].reason).toContain("no time for the last message");
+    expect(out[0].reason).toContain("names no last message");
     expect(fs.existsSync(old) && fs.existsSync(rolled)).toBe(true);
   });
 
@@ -420,10 +420,10 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     const expiredAt = Date.now() - 4 * 24 * 3_600_000;
     const late = transcript();
     setMtime(late, expiredAt + 2 * 3_600_000);
-    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no time for the last message") })]);
+    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("names no last message") })]);
     expect(fs.existsSync(late)).toBe(true);
     // The expiry without a last message time is no bound either, and with the time the file is left for being written after it.
-    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no time for the last message") })]);
+    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("names no last message") })]);
     expect(await createRemover(deps()).remove(ID, withLast({ conversation_id: CONV, expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 }))).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
   });
 
@@ -436,7 +436,7 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     const t = transcript();
     const r = rollout();
     const out = await createRemover(deps()).remove(ID, { conversation_id: CONV });
-    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("no time for the last message") }), expect.objectContaining({ agent: "codex", action: "left", reason: expect.stringContaining("no time for the last message") })]);
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("names no last message") }), expect.objectContaining({ agent: "codex", action: "left", reason: expect.stringContaining("names no last message") })]);
     expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
     expect(await createRemover(deps()).remove(ID, { conversation_id: CONV })).toEqual(out);
   });
@@ -527,7 +527,7 @@ describe("a file a process holds open is never removed", () => {
   test("it is asked last: a symlink, a recent write or a running agent never reach it", async () => {
     const asked: string[] = [];
     const isHeld = async (file: string) => (asked.push(file), false);
-    const recent = put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), "{}\n", null);
+    const recent = put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), undefined, null);
     expect((await remove(ID, { isHeld }, { expired_at: Date.now() + 3_600_000 }))[0]).toMatchObject({ action: "busy" });
     fs.rmSync(recent);
     const t = transcript();
@@ -543,14 +543,14 @@ describe("the last message decides whether the file holds work the server never 
   const lines = (...rows: object[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
   const claudeRows = (messageAt: number, trailingAt: number) => lines(
     { type: "user", timestamp: iso(messageAt - 2000), message: { role: "user", content: "hi" } },
-    { type: "assistant", timestamp: iso(messageAt), message: { role: "assistant", content: "hello" } },
+    { type: "assistant", uuid: HELD_UUID, timestamp: iso(messageAt), message: { role: "assistant", content: "hello" } },
     { type: "last-prompt", timestamp: iso(trailingAt), lastPrompt: "hi" },
     { type: "summary", summary: "greeting", leafUuid: "x" },
     { type: "cost-state", timestamp: iso(trailingAt) },
   );
   const codexRows = (messageAt: number, trailingAt: number) => lines(
     { timestamp: iso(messageAt - 1000), type: "session_meta", payload: { id: ID } },
-    { timestamp: iso(messageAt), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "hello" }] } },
+    { timestamp: iso(messageAt), type: "response_item", payload: { type: "message", id: "held", role: "assistant", content: [{ type: "output_text", text: "hello" }] } },
     { timestamp: iso(trailingAt), type: "event_msg", payload: { type: "token_count" } },
     { timestamp: iso(trailingAt), type: "turn_context", payload: { model: "x" } },
   );
@@ -578,11 +578,11 @@ describe("the last message decides whether the file holds work the server never 
       expect(fs.existsSync(file)).toBe(true);
     });
 
-    test(`${kind}: a file with no readable message timestamp is judged by its mtime`, async () => {
+    test(`${kind}: a file with no readable message is left, whatever its mtime`, async () => {
       const file = fileOf(kind, lines({ type: "cost-state" }, { timestamp: "not a date", type: kind === "claude" ? "user" : "response_item" }));
       expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "left" })]);
       fs.utimesSync(file, new Date(expiredAt - 2 * CLOCK_SKEW_MS), new Date(expiredAt - 2 * CLOCK_SKEW_MS));
-      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "deleted" })]);
+      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "left", reason: expect.stringContaining("does not end at the last message") })]);
     });
   }
 
@@ -624,8 +624,10 @@ describe("Delete now soon after a message: the last message the server held boun
   const lastMessage = expiredAt - 60_000;
   const iso = (at: number) => new Date(at).toISOString();
   const lines = (...rows: object[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
-  const user = (at: number) => ({ type: "user", timestamp: iso(at), message: { role: "user", content: "hi" } });
-  const trailing = (at: number) => ({ type: "token-usage-row", timestamp: iso(at) }); // a type nobody listed, with a time: it counts by that time
+  /** The last message the server held, and one it never took. */
+  const user = (at: number) => ({ type: "user", uuid: HELD_UUID, timestamp: iso(at), message: { role: "user", content: "hi" } });
+  const local = (at: number) => ({ type: "user", uuid: "only-on-this-machine", timestamp: iso(at), message: { role: "user", content: "one more thing" } });
+  const trailing = (at: number) => ({ type: "system", subtype: "turn_duration", durationMs: 900, uuid: "t", timestamp: iso(at) }); // the end of the turn: no message comes of it
   const claudeFile = (...rows: object[]) => put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), lines(...rows));
 
   test("a session deleted a minute after its last message is cleaned up: the rows after the message are inside the allowance", async () => {
@@ -638,7 +640,7 @@ describe("Delete now soon after a message: the last message the server held boun
   });
 
   test("a message after the last one the server held, past the allowance, keeps the file, and the log says which message", async () => {
-    const file = claudeFile(user(lastMessage), user(lastMessage + TRAILING_ROWS_MS + 1_000));
+    const file = claudeFile(user(lastMessage), local(lastMessage + TRAILING_ROWS_MS + 1_000));
     const out = await remove(ID, {}, { expired_at: expiredAt, last_message_at: lastMessage });
     expect(out).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
     expect(fs.existsSync(file)).toBe(true);
@@ -653,27 +655,52 @@ describe("Delete now soon after a message: the last message the server held boun
   test("work written offline before the expiry, past what the server took, is left: the expiry less skew is no floor under the last message", async () => {
     const old = expiredAt - 2 * 60 * 60_000;
     const offline = expiredAt - 30 * 60_000; // 30 minutes of work the server never took, and well before the expiry
-    const file = claudeFile(user(old), user(offline));
+    const file = claudeFile(user(old), local(offline));
     expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: old })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
     expect(fs.existsSync(file)).toBe(true);
   });
 
   test("an ordinary session is still cleaned up: its rows after the last message come within the allowance", async () => {
     const last = expiredAt - 2 * 60 * 60_000;
-    const file = claudeFile(user(last), user(last + TRAILING_ROWS_MS - 1_000));
+    const file = claudeFile(user(last), trailing(last + TRAILING_ROWS_MS - 1_000));
     expect((await remove(ID, {}, { expired_at: expiredAt, last_message_at: last })).map((o) => o.action)).toEqual(["deleted"]);
     expect(fs.existsSync(file)).toBe(false);
   });
 
+  test("a message the server never took keeps the file, however soon after the last one it held", async () => {
+    const last = expiredAt - 2 * 60 * 60_000;
+    for (const after of [0, 1, 60_000, TRAILING_ROWS_MS - 1_000]) {
+      const file = claudeFile(user(last), local(last + after), trailing(last + after));
+      expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: last })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("does not end at the last message") })]);
+      expect(fs.existsSync(file)).toBe(true);
+    }
+  });
+
+  test("a session that went on elsewhere: the transcript of the machine that was offline stays, although the last message is newer than its work", async () => {
+    const synced = { ...user(expiredAt - 60 * 60_000), uuid: "synced" };
+    const file = claudeFile(synced, local(expiredAt - 50 * 60_000));
+    // The other machine's message came five minutes later, so by time alone the local one looks sent.
+    expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: expiredAt - 45 * 60_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("does not end at the last message") })]);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  test("a tombstone that names no message leaves the file", async () => {
+    const file = claudeFile(user(lastMessage));
+    expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: lastMessage, last_message_uuid: undefined })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("names no last message") })]);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
   test("the bound: the last message plus the allowance, never past the expiry, and no bound at all without the field", () => {
     expect(writeCutoff({ expired_at: expiredAt })).toBeNull();
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 4 * 60_000 })).toEqual({ after: expiredAt - 4 * 60_000 + TRAILING_ROWS_MS, lastMessage: true });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: lastMessage })).toEqual({ after: expiredAt, lastMessage: true });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt + 60_000 })).toEqual({ after: expiredAt, lastMessage: true });
+    expect(writeCutoff({ last_message_uuid: HELD_UUID, expired_at: expiredAt, last_message_at: expiredAt - 4 * 60_000 })).toEqual({ after: expiredAt - 4 * 60_000 + TRAILING_ROWS_MS, message: { uuid: HELD_UUID, at: expiredAt - 4 * 60_000 }, lastMessage: true });
+    // The time alone is no bound: it names no transcript.
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: lastMessage })).toBeNull();
+    expect(writeCutoff({ last_message_uuid: HELD_UUID, expired_at: expiredAt, last_message_at: lastMessage })).toEqual({ after: expiredAt, message: { uuid: HELD_UUID, at: lastMessage }, lastMessage: true });
+    expect(writeCutoff({ last_message_uuid: HELD_UUID, expired_at: expiredAt, last_message_at: expiredAt + 60_000 })).toEqual({ after: expiredAt, message: { uuid: HELD_UUID, at: expiredAt + 60_000 }, lastMessage: true });
     // An old last message sets the bound by itself, below the expiry less skew.
     const old = expiredAt - 3 * 60 * 60_000;
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: old })).toEqual({ after: old + TRAILING_ROWS_MS, lastMessage: true });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: Number.NaN })).toBeNull();
+    expect(writeCutoff({ last_message_uuid: HELD_UUID, expired_at: expiredAt, last_message_at: old })).toEqual({ after: old + TRAILING_ROWS_MS, message: { uuid: HELD_UUID, at: old }, lastMessage: true });
+    expect(writeCutoff({ last_message_uuid: HELD_UUID, expired_at: expiredAt, last_message_at: Number.NaN })).toBeNull();
     // Without an expiry the field is no bound at all: nothing can be named, and the file is left.
     expect(writeCutoff({ deleted_at: 5_000_000_000, last_message_at: 4_999_000_000 })).toBeNull();
   });
@@ -698,7 +725,7 @@ describe("a Codex profile's home holds copies of a thread, and they go like the 
 
   test("every check applies to it: a recent write waits, a message after the expiry stays, a holder waits, and the machine's copy still goes", async () => {
     const machine = rollout();
-    const recent = put(path.join(world.profiles, "recent", "sessions", `rollout-2026-12-21T10-00-00-${ID}.jsonl`), "{}\n", null);
+    const recent = put(path.join(world.profiles, "recent", "sessions", `rollout-2026-12-21T10-00-00-${ID}.jsonl`), undefined, null);
     const out = await remove(ID, {}, { expired_at: Date.now() + 3_600_000 }); // the expiry is ahead, so only the recent write holds it
     expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ action: "deleted", target: machine }), expect.objectContaining({ action: "busy", target: recent, reason: "written a moment ago" })]));
     expect(fs.existsSync(recent)).toBe(true);
