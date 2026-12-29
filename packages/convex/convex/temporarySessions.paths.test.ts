@@ -136,6 +136,21 @@ describe("what outlives the conversation", () => {
     expect((await listPages(w)).map((d) => d.last_message_at)).toEqual([agent]);
   });
 
+  test("a session that held two ids lists the same last message for both, and a message without an id lists none", async () => {
+    const w = await setup();
+    const tok = await token(w);
+    const t = await temporary(w, 3 * HOUR, { session_id: "A" });
+    const agent = Date.now() - 5 * HOUR;
+    await w.t.run((ctx: any) => row(ctx, "messages", { conversation_id: t, role: "user", content: "one", timestamp: agent, message_uuid: "on-a" }));
+    await relink(w, tok, t, "B");
+    await w.t.run((ctx: any) => row(ctx, "messages", { conversation_id: t, role: "user", content: "two", timestamp: agent + 60_000, message_uuid: "on-b" }));
+    const bare = await temporary(w, 3 * HOUR, { session_id: "C" });
+    await w.t.run((ctx: any) => row(ctx, "messages", { conversation_id: bare, role: "user", content: "hi", timestamp: agent }));
+    await purge(w);
+    const byId = Object.fromEntries((await listPages(w)).map((d) => [d.session_id, [d.last_message_at, d.last_message_uuid]]));
+    expect(byId).toMatchObject({ A: [agent + 60_000, "on-b"], B: [agent + 60_000, "on-b"], C: [agent, undefined] });
+  });
+
   test("the last message time reads past a long run of dividers: 30 of them on top of one real message", async () => {
     const w = await setup();
     const t = await temporary(w, 3 * HOUR, { session_id: "A" });

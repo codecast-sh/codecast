@@ -16,6 +16,7 @@
 // later of that and the newest message time stands. A file with no message time at all is judged by its modified time.
 
 import * as fs from "node:fs";
+import { parseCodexSessionFile, parseSessionFile } from "./parser.js";
 
 export type TranscriptKind = "claude" | "codex";
 
@@ -106,4 +107,35 @@ export function lastWorkTime(file: string, kind: TranscriptKind, mtimeMs: number
     if (Number.isFinite(at)) { if (newest === null || at > newest) newest = at; } else unknown = true;
   }
   return newest === null || unknown ? Math.max(newest ?? 0, mtimeMs) : newest;
+}
+
+/** Whether the transcript holds the message the server names as the last one it held, and no work after it. The daemon sends a transcript in
+ *  file order and moves on only once the server took the rows, so this is evidence about THIS file: a copy of the session on another machine,
+ *  or the transcript of an id the session left, ends in a message the server never named and answers false. There is no time allowance: a
+ *  message one second later is work the server may not have. Rows the parser turns into no message (a hook's or a turn's bookkeeping) are not
+ *  work. A row that cannot be parsed, a prompt still queued, a dated row of an unknown type, and a last message outside the tail answer false. */
+export function endsAtMessage(file: string, kind: TranscriptKind, uuid: string): boolean {
+  const text = tailRows(file);
+  if (text === null) return false;
+  const lines = text.split("\n").filter((line) => line.trim());
+  try {
+    const rows = lines.map((line) => JSON.parse(line) as Row & { uuid?: unknown; operation?: unknown });
+    if (kind === "codex") {
+      const last = parseCodexSessionFile(text).at(-1);
+      if (!last || last.uuid !== uuid) return false;
+      // Codex rows carry no id of their own to look for, so the rows after the message are the ones dated after it: only bookkeeping may be.
+      return rows.every((row) => holdsNoWork(kind, row) || (typeof row.timestamp === "string" && Date.parse(row.timestamp) <= last.timestamp));
+    }
+    const at = rows.findLastIndex((row) => row.uuid === uuid);
+    if (at < 0) return false;
+    // Parsed from the message on, so a row whose meaning hangs on the one before it is read as the daemon reads it.
+    const messages = parseSessionFile(lines.slice(at).join("\n"));
+    if (messages.length !== 1 || messages[0].uuid !== uuid) return false;
+    return rows.slice(at + 1).every((row) => {
+      if (holdsNoWork(kind, row)) return true;
+      if (typeof row.type !== "string") return false;
+      if (row.type === "queue-operation") return row.operation !== "enqueue";
+      return PARSED.has(row.type) || !Object.hasOwn(row, "timestamp");
+    });
+  } catch { return false; }
 }

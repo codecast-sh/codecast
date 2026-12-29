@@ -8,6 +8,7 @@ import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { RECENT_WRITE_MS } from "./temporaryLocalFiles.js";
 import { READ_EVERY_MS, appendCleanupLog, maintainTemporaryCleanup, realCleanupDeps, resetFailureLog, resetReadSchedule, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
 import { BUSY_RETRY_MS, BUSY_SLOW_RETRY_MS, NOT_FOUND_TRIES, applyServerTombstones, deletedEntry, forgetTombstoneCache, isDeletedTombstone, markHandled, unhandledDeleted } from "./temporaryTombstones.js";
+import { HELD_UUID, heldText } from "./test-helpers/heldTranscript.js";
 
 const isolated = isolateCodecastDir("temporary-cleanup-");
 /** The time limit of a test that runs 25 or 30 sessions: it follows the machine's load, as the other slow tests of this feature do. */
@@ -47,7 +48,7 @@ beforeEach(() => {
 const transcript = (id: string) => put(path.join(claude, "projects", "proj", `${id}.jsonl`));
 const rollout = (id: string) => put(path.join(codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
 function put(file: string): string {
-  fs.writeFileSync(file, "{}\n");
+  fs.writeFileSync(file, heldText(file, OLD));
   fs.utimesSync(file, OLD, OLD);
   return file;
 }
@@ -57,7 +58,7 @@ type Page = Awaited<ReturnType<CleanupDeps["fetchPage"]>>;
 /** The server's list the way it arrives: expired ids first, then the deleted ones in two pages of their own. A request records its cursor. */
 function server(expired: string[], deleted: (string | { session_id: string; conversation_id?: string; agent_type?: string; expired_at?: number; deleted_at?: number; last_message_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
   // The server holds a last message where the old expiry-less-skew bound sat, unless the row names `last_message_at` itself.
-  const withLast = <T extends { expired_at?: number }>(row: T) => (row.expired_at !== undefined && !("last_message_at" in row) ? { ...row, last_message_at: row.expired_at - 7 * 60_000 } : row);
+  const withLast = <T extends { expired_at?: number }>(row: T) => (row.expired_at !== undefined && !("last_message_at" in row) ? { last_message_uuid: HELD_UUID, ...row, last_message_at: row.expired_at - 7 * 60_000 } : { last_message_uuid: HELD_UUID, ...row });
   const rows = deleted.map((d) => withLast(typeof d === "string" ? { session_id: d, conversation_id: CONV, deleted_at: 98, expired_at: EXPIRED_AFTER } : { conversation_id: CONV, deleted_at: 98, expired_at: EXPIRED_AFTER, ...d }));
   const half = Math.ceil(rows.length / 2);
   return async (cursor: string | null): Promise<Page> => {
@@ -180,7 +181,7 @@ describe("the daemon cleanup", () => {
     // The file holds a row 12 minutes ago, newer than the expiry less its skew, and the expiry was a minute after the last message.
     const expiredAt = Date.now() - 11 * 60_000;
     const file = path.join(claude, "projects", "proj", `${SOON}.jsonl`);
-    fs.writeFileSync(file, `${JSON.stringify({ type: "user", timestamp: new Date(expiredAt - 60_000).toISOString(), message: { role: "user", content: "hi" } })}\n`);
+    fs.writeFileSync(file, `${JSON.stringify({ type: "user", uuid: HELD_UUID, timestamp: new Date(expiredAt - 60_000).toISOString(), message: { role: "user", content: "hi" } })}\n`);
     fs.utimesSync(file, OLD, OLD);
     const without = setup(server([], [{ session_id: SOON, expired_at: expiredAt }]));
     expect(await runTemporaryCleanup(without.deps)).toMatchObject({ deleted: 0, left: 1 });
@@ -190,7 +191,7 @@ describe("the daemon cleanup", () => {
     const withTime = setup(server([], [{ session_id: SOON, expired_at: expiredAt, last_message_at: expiredAt - 60_000 }]));
     expect(await runTemporaryCleanup(withTime.deps)).toMatchObject({ deleted: 1, left: 0 });
     expect(fs.existsSync(file)).toBe(false);
-    expect(deletedEntry(SOON)).toMatchObject({ last_message_at: expiredAt - 60_000 });
+    expect(deletedEntry(SOON)).toMatchObject({ last_message_at: expiredAt - 60_000, last_message_uuid: HELD_UUID });
   });
 
   test("a shared store is left with a log line when no store is known", async () => {
@@ -203,7 +204,7 @@ describe("the daemon cleanup", () => {
   test("an unreachable server keeps the saved list gating the sync, and deletes no file: the list may name an id a live session took since", async () => {
     const file = transcript(DELETED);
     const second = transcript(EXPIRED);
-    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000 }] });
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000, last_message_uuid: HELD_UUID }] });
     const down = setup(async () => { throw new Error("offline"); });
     expect(await runTemporaryCleanup(down.deps)).toEqual({ refreshed: false, deleted: 0, left: 0, waiting: 0 });
     expect(isDeletedTombstone(DELETED)).toBe(true);
@@ -217,7 +218,7 @@ describe("the daemon cleanup", () => {
 
   test("a list that never ends is not read as a finished one: nothing is pruned and no file goes", async () => {
     const file = transcript(DELETED);
-    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000 }] });
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000, last_message_uuid: HELD_UUID }] });
     let pages = 0;
     const endless = setup(async () => { pages++; return { expired: [], deleted: [], next: JSON.stringify({ source: "deleted", cursor: `p${pages}` }) } as Page; });
     expect(await runTemporaryCleanup(endless.deps)).toEqual({ refreshed: false, deleted: 0, left: 0, waiting: 0 });
@@ -229,7 +230,7 @@ describe("the daemon cleanup", () => {
 
   test("an id the server stopped listing (an ordinary session took it) is not touched, and its transcript syncs again", async () => {
     const file = transcript(DELETED);
-    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000 }] });
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000, last_message_uuid: HELD_UUID }] });
     expect(await runTemporaryCleanup(setup(server([], [])).deps)).toMatchObject({ refreshed: true, deleted: 0 });
     expect(fs.existsSync(file)).toBe(true);
     expect(isDeletedTombstone(DELETED)).toBe(false);
@@ -306,7 +307,7 @@ describe("a tombstone with no recorded expiry time", () => {
     const { deps, lines } = setup(server([], [{ session_id: DELETED, expired_at: undefined, deleted_at: clock - 3_600_000 }]));
     expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1 });
     expect(fs.existsSync(file)).toBe(true);
-    expect(lines.some((l) => l.startsWith("left claude") && l.includes("no time for the last message"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("left claude") && l.includes("names no last message"))).toBe(true);
   });
 });
 

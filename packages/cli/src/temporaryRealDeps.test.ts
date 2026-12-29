@@ -7,6 +7,7 @@ import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { registerOpencodeStore } from "./opencodeStorage.js";
 import { probeForExec } from "./workers/operations.js";
 import { PS_ARGS, PS_OPTIONS, deletingIsOn, realCleanupDeps, runAgentCommand } from "./temporaryCleanup.js";
+import { HELD_UUID, heldText } from "./test-helpers/heldTranscript.js";
 
 // The pieces of the real dependencies that the cleanup's other tests replace: the agent command and the PATH it runs on, the call to the
 // server, the OpenCode stores and the shape of the `ps` call. Nothing here runs a real agent, `ps` or `lsof`.
@@ -102,7 +103,7 @@ describe("the Codex profile homes", () => {
     const id = "11111111-2222-4333-8444-555555555555";
     const copy = path.join(isolated.dir, "codex-accounts", "work", "sessions", `rollout-2026-12-21T10-00-00-${id}.jsonl`);
     fs.mkdirSync(path.dirname(copy), { recursive: true });
-    fs.writeFileSync(copy, "{}\n");
+    fs.writeFileSync(copy, heldText(copy, Date.now() - 3 * 3_600_000));
     const old = new Date(Date.now() - 3_600_000);
     fs.utimesSync(copy, old, old);
     // The proof is the machine's own record of which conversation each session id synced into, read from the codecast dir.
@@ -113,7 +114,7 @@ describe("the Codex profile homes", () => {
     recordProvenLink(id, "conv-purged");
     flushProvenLinks();
     const { createRemover } = await import("./temporaryLocalFiles.js");
-    const out = await createRemover({ ...deps.files, claudeConfigDirs: () => [], codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - 3_600_000 });
+    const out = await createRemover({ ...deps.files, claudeConfigDirs: () => [], codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", last_message_uuid: HELD_UUID, expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - 3_600_000 });
     expect(out).toEqual([expect.objectContaining({ agent: "codex", action: "deleted", target: copy })]);
   });
 });
@@ -183,7 +184,7 @@ describe("a Claude run by another user (root, sudo, a shared HOME)", () => {
     fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: id, procStart: "123" }));
-    fs.writeFileSync(file, "{}\n");
+    fs.writeFileSync(file, heldText(file, Date.now() - 3 * 3_600_000));
     const old = new Date(Date.now() - 3_600_000);
     fs.utimesSync(file, old, old);
     fs.writeFileSync(path.join(isolated.dir, "conversations.json"), JSON.stringify({ [id]: "conv-purged" }));
@@ -200,7 +201,7 @@ describe("a Claude run by another user (root, sudo, a shared HOME)", () => {
     try {
       const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
       const { createRemover } = await import("./temporaryLocalFiles.js");
-      const out = await createRemover({ ...deps.files, codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - 3_600_000 });
+      const out = await createRemover({ ...deps.files, codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", last_message_uuid: HELD_UUID, expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - 3_600_000 });
       return { out, file, exists: fs.existsSync(file) };
     } finally {
       process.kill = realKill;
