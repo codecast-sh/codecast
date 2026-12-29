@@ -135,6 +135,36 @@ describe("a session the reservation lets through", () => {
   });
 });
 
+describe("a trigger's pinned run on a machine kept for its records", () => {
+  const pin = { cc_account: "current", cc_pin_fixed: true };
+  const named = { conversation_ids: ["conversations_held"] };
+  test("counts as kept, not as left on its pin, and nothing wakes it", async () => {
+    const w = world();
+    Object.assign(w.held, pin);
+    Object.assign(w.mac, pin);
+    expect(await w.call(continueAllBlocked, { dry_run: true })).toMatchObject({ would_continue: 0, kept: 1, left_pinned: 1 });
+    expect(await w.call(requestAccountSwitch, { email: "spare@example.com" })).toMatchObject({ kept_ids: ["conversations_held"], left_pinned_ids: ["conversations_mac"] });
+    await w.auto(autoSwitchCheck);
+    await w.auto(autoSwitchCheck, "kept");
+    await expect(w.call(requestAccountSwitch, named)).rejects.toThrow("so nothing there is continued");
+    expect(w.woken()).toEqual([]);
+    expect([w.held.cc_pin_fixed, w.mac.cc_pin_fixed]).toEqual([true, true]);
+  });
+  test("named alone and on the machine's list, it goes on without losing its pin, and loses it only by a move the list allows", async () => {
+    const stays = world({ records_allow: [{ conversation_id: "conversations_held" }] });
+    Object.assign(stays.held, pin);
+    await expect(stays.call(requestAccountSwitch, { ...named, email: "spare@example.com" })).rejects.toThrow("so nothing there is moved to another account");
+    await stays.call(requestAccountSwitch, named);
+    expect(stays.woken()).toEqual(["conversations_held"]);
+    expect(stays.held.cc_pin_fixed).toBe(true);
+    const moves = world({ records_allow: [{ conversation_id: "conversations_held", move: true }] });
+    Object.assign(moves.held, pin);
+    await moves.call(requestAccountSwitch, { ...named, email: "spare@example.com" });
+    expect(moves.woken()).toEqual(["conversations_held"]);
+    expect(moves.held.cc_pin_fixed).toBe(false);
+  });
+});
+
 describe("a person's own computer kept for its records", () => {
   /** The Mac is kept; the host runs on its own accounts, or on the login the Mac pushes to it. */
   const laptopKept = (host: Record<string, unknown> = {}) => {

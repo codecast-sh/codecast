@@ -8,8 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  ClaudeProfileLookupError,
-  ClaudeProfileUnavailableError, FIXED_PROFILE_GONE,
+  ClaudeProfileLookupError, ClaudeProfileUnavailableError, FIXED_PROFILE_GONE,
   claudeProfileLaunchFor,
   claudeProfileModelArgs,
   carriedClaudeProfile,
