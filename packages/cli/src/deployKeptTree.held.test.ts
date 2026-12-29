@@ -23,6 +23,7 @@ const tree = (n = 1) => path.join(repo, ".codecast", "worktrees", n === 1 ? "dep
 const trees = () => fs.readdirSync(path.join(repo, ".codecast", "worktrees")).sort();
 const beside = (file: string) => path.join(repo, ".git", "codecast", file);
 const manifest = (install: string, more = "") => write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env"]\ninstall = ["echo ${install} >> .codecast/installs"]\n${more}`);
+const copyList = (...files: string[]) => write(repo, ".codecast/workspace.toml", `[setup]\ncopy = ${JSON.stringify(files)}\ninstall = ["echo one >> .codecast/installs"]\n`);
 const installs = (dir: string) => fs.readFileSync(path.join(dir, ".codecast", "installs"), "utf8");
 
 /** main moves on by one commit writing `files`, and the checkout stays where it is. */
@@ -220,6 +221,41 @@ describe("a deploy step on a held machine", () => {
     expect(installs(tree())).toBe("one\ntwo\n");
     expect(fs.readFileSync(path.join(tree(), "notes.local"), "utf8")).toBe("mine\n");
     expect(trees()).toEqual(["deploy-web"]);
+    expect(said).toEqual([]);
+  });
+
+  test.each([
+    ["a file", (d: string) => write(d, "notes.local", "mine\n")],
+    ["a link that leads nowhere", (d: string) => fs.symlinkSync(path.join(root, "elsewhere"), path.join(d, "notes.local"))],
+  ])("leaves a tree with %s where the manifest's copy list now writes", async (_what, put) => {
+    holdHost();
+    await step(first);
+    put(tree());
+    const there = () => { const p = path.join(tree(), "notes.local"); return fs.lstatSync(p).isSymbolicLink() ? fs.readlinkSync(p) : shot(tree()); };
+    const before = there();
+    copyList(".env", "notes.local");
+    write(repo, "notes.local", "source\n");
+    expect(git(tree(), "status", "--porcelain", "--untracked-files=all")).toBe("");
+    const next = land({ "app.txt": "two\n" });
+    expect(await step(next)).toBe(tree(2));
+    expect(there()).toEqual(before);
+    expect(git(tree(), "rev-parse", "HEAD")).toBe(first);
+    expect(fs.existsSync(path.join(root, "elsewhere"))).toBe(false);
+    expect(fs.readFileSync(path.join(tree(2), "notes.local"), "utf8")).toBe("source\n");
+    expect(said).toEqual(["The deploy step left its kept tree deploy-web alone: it holds notes.local, which the workspace manifest now copies from the checkout."]);
+    // Its own copy of the file is the step's to write again.
+    write(repo, "notes.local", "newer\n");
+    expect(await step(first)).toBe(tree(2));
+    expect(fs.readFileSync(path.join(tree(2), "notes.local"), "utf8")).toBe("newer\n");
+  });
+
+  test("a file added to the copy list where the tree has none is copied into the same tree", async () => {
+    holdHost();
+    await step(first);
+    copyList(".env", "notes.local");
+    write(repo, "notes.local", "source\n");
+    expect(await step(land({ "app.txt": "two\n" }))).toBe(tree());
+    expect(fs.readFileSync(path.join(tree(), "notes.local"), "utf8")).toBe("source\n");
     expect(said).toEqual([]);
   });
 

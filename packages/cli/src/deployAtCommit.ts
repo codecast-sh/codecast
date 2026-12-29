@@ -164,6 +164,10 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
   if (!ownCheckout(tree)) return "it is no checkout of its own";
   // Its links into the checkout were made from the old list, and a setup makes no links.
   if (JSON.stringify(state.manifest.setup.share) !== JSON.stringify(setup.share)) return "it was made with another list of shared folders";
+  // The step copies the checkout's files over the tree's. At a path the list did not have when the tree was made, what
+  // is there is not the step's, and git status names no ignored file. lstat: a copy would write through a link.
+  const taken = setup.copy.find((p) => !state.manifest.setup.copy.includes(p) && fs.lstatSync(path.join(tree, p), { throwIfNoEntry: false }) !== undefined);
+  if (taken) return `it holds ${taken}, which the workspace manifest now copies from the checkout`;
   const left = fs.existsSync(at.headFile) ? fs.readFileSync(at.headFile, "utf8").trim() : "";
   if (!left) return "the deploy step has no record of it";
   if ((await gitClear(tree, ["status", "--porcelain", "--untracked-files=all"])) === null) return "git gives no clear answer about it";
