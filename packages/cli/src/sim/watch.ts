@@ -25,7 +25,8 @@
 import type { FrameSource, FrameSourceHandlers, FrameSourceOptions, WatchAction, WatchEngine, WatchInput } from "../browser/watchSource.js";
 import { WatchOpenError } from "../browser/watchSource.js";
 import * as fs from "node:fs";
-import * as os from "node:os";
+import { randomUUID } from "node:crypto";
+import { sweptTempDir } from "../tempFiles.js";
 import * as path from "node:path";
 import { heldBySession, readOrientation, readPool } from "./pool.js";
 import { startRecording, stopRecording } from "./record.js";
@@ -252,7 +253,7 @@ const realDeps: SimEngineDeps = {
   readAction: readSimAction,
   now: () => Date.now(),
   record: { start: startRecording, stop: stopRecording },
-  tempFile: (ext) => path.join(os.tmpdir(), `codecast-sim-${process.pid}-${Date.now()}.${ext}`),
+  tempFile: (ext) => path.join(sweptTempDir("sim"), `${randomUUID()}.${ext}`),
   takeFile(file) {
     try {
       return fs.readFileSync(file).toString("base64");
