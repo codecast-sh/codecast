@@ -13,7 +13,9 @@
 # here. They open either way, since the backend stands in for a worker that fails:
 #   CAST_DEBUG=1 cast image get <a closed picture's address> -o /dev/null
 # must name pictures.codecast.sh. The backend's log says "instead of the picture
-# worker" for each one it had to send itself, and why.
+# worker" for each one it had to send itself, and why. Pictures that fail with 503
+# while the backend is well, with nothing in that log: STORAGE_ORIGIN is wrong or
+# cannot be reached from here.
 #
 # To change the secret without a break: here first, the old value as
 # PICTURE_PASS_SECRET_PREVIOUS and the new one as PICTURE_PASS_SECRET. Then the
