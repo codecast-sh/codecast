@@ -181,6 +181,7 @@ const LISTED_BY_AGE: typeof LISTED = {
   "land/attribute.ts": [["CACHE_KEEP_MS", 1, "a cache, made again on a miss"]],
   "lineTry.ts": [["promptFile", 1, "text on its way into an agent"]],
   "lockFile.ts": [["ticket", 1, "a place in a lock's queue"]],
+  "remote/recordsCounts.ts": [["fs.rmSync(sending()", 1, "three counts the server has taken, no content"]],
   "secrets/inject.ts": [["LEGACY_TEMP_MS", 1, "credentials"]],
   "sessionTransfer.ts": [["STALE_STAGING_MS", 1, "a copy that did not finish"]],
   "sim/provision.ts": [["cast-xcode", 1, "a download"]],
