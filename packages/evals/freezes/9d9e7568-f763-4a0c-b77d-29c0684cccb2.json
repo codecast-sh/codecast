@@ -1,0 +1,26 @@
+{
+  "name": "priority-pass new-work-beside-heard-call",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:new-work-beside-heard-call"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "priority-pass:new-work-beside-heard-call",
+    "title": "priority-pass new-work-beside-heard-call"
+  },
+  "asOf": "2026-11-24T15:00:00.000Z",
+  "trigger": {
+    "type": "priority-pass"
+  },
+  "meta": {
+    "surface": "priority-pass",
+    "visibility": "public",
+    "snapshot": "fixtures/priority-pass/new-work-beside-heard-call.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "9d9e7568-f763-4a0c-b77d-29c0684cccb2",
+  "createdAt": "2026-12-29T19:24:14.704Z"
+}

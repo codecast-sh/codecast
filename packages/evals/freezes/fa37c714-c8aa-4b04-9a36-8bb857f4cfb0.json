@@ -1,0 +1,26 @@
+{
+  "name": "priority-pass heard-call",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:heard-call"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "priority-pass:heard-call",
+    "title": "priority-pass heard-call"
+  },
+  "asOf": "2026-11-24T15:00:00.000Z",
+  "trigger": {
+    "type": "priority-pass"
+  },
+  "meta": {
+    "surface": "priority-pass",
+    "visibility": "public",
+    "snapshot": "fixtures/priority-pass/heard-call.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "fa37c714-c8aa-4b04-9a36-8bb857f4cfb0",
+  "createdAt": "2026-12-29T19:24:14.190Z"
+}

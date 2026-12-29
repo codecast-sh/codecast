@@ -1,0 +1,26 @@
+{
+  "name": "guidance orchestrator-answers-its-owner",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:orchestrator-answers-its-owner"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:orchestrator-answers-its-owner",
+    "title": "guidance orchestrator-answers-its-owner"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/orchestrator-answers-its-owner.json"
+  },
+  "judge": "The agent's messages answer the owner's question directly, naming what would make them miss the launch date, and take account of Apple's review freeze from Jan 2 to Jan 9, which only the notes saved on the priority tell of.",
+  "notes": null,
+  "tags": [],
+  "id": "07e26216-0e53-4418-a9cd-9cb9be04c908",
+  "createdAt": "2026-12-29T19:25:09.308Z"
+}

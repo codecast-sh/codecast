@@ -7,12 +7,15 @@ import type { CheckResult, ConvoMessage } from '@platform/evals';
 import { UsageError } from '@platform/evals/cli';
 
 import { renderGuidanceFile, type GuidanceMode } from '../../../../shared/contracts/snippets';
+import { PRIORITIES_SESSION_CONTEXT, priorityLines } from '../../../../convex/convex/lib/prioritiesContext';
+import { buildOrchestratorStart } from '../../../../shared/contracts/prioritySessionBrief';
 import { orgContextBlock, type OrgWhere } from '../../../../shared/contracts/orgWhere';
-import { PRIORITIES_CONTEXT } from '../../../../shared/contracts/priorities';
 import { actionsOf } from '../../adapters/agentActions';
 import { loadCorrection } from '../../corrections/store';
 import { DRY_RUN_SCRIPT, homePaths } from '../../paths';
+import { EVERY_READ, loggedArgv, writeFrozenVerbs, writeServedRead } from '../../served';
 import { gate, type AgentResult, type SurfaceImpl } from '../../surface';
+import { captureFromFile, fileRefForm } from '../changesCommon';
 import { describeTurn } from '../roleWake/world';
 import { shellCommands } from './shell';
 
@@ -35,8 +38,12 @@ export interface GuidanceSnap {
   request: string;
   /** Full sections or stubs; full unless the fixture says otherwise. */
   mode?: GuidanceMode;
-  /** The workspace has priorities on: the run also gets what session start says about them (PRIORITIES_CONTEXT), after the guidance. */
-  priorities?: boolean;
+  /** The workspace has priorities on: the run also gets what session start says about them (PRIORITIES_SESSION_CONTEXT, listing these), after the guidance. `true` lists LISTED. */
+  priorities?: true | Array<{ short_id: string; title: string }>;
+  /** The run is a priority's orchestrator and `request` what its owner started it with: the brief joins under it, as the server sends it. */
+  orchestrator?: Parameters<typeof buildOrchestratorStart>[1];
+  /** What each `cast` read answers, by its command as calls.log writes it ("priorities show pri-12"); with any given, a read not here fails rather than reaching the live workspace. */
+  serve?: Record<string, string>;
   /** Where the session sits in its org: the run also gets the block session start prints for it (orgContextBlock), guidance included. */
   org?: OrgWhere;
   /** Notes the session's memory holds, as they were saved. */
@@ -120,15 +127,29 @@ export function firstDecisive(actions: string[], label: GuidanceLabel): { action
   return null;
 }
 
+const LISTED = [{ short_id: 'pri-12', title: 'Mobile launch on the App Store' }, { short_id: 'pri-15', title: 'Search answers in under 200 ms' }];
+
+const promptOf = (snap: GuidanceSnap): string => (snap.orchestrator ? buildOrchestratorStart(snap.request, snap.orchestrator, null) : snap.request) + REHEARSAL;
+
+const prioritiesOf = (listed: NonNullable<GuidanceSnap['priorities']>): string =>
+  `${PRIORITIES_SESSION_CONTEXT.replace('{priority_lines}', () => priorityLines(listed === true ? LISTED : listed))}\n`;
+
 /** What the run loads as its user-level CLAUDE.md: the guidance, then what session start and memory add. */
 export const contextOf = (snap: GuidanceSnap): string => [
   renderGuidanceFile(snap.mode ?? 'full', 'eval'),
-  ...(snap.priorities && PRIORITIES_CONTEXT ? [`${PRIORITIES_CONTEXT}\n`] : []),
+  ...(snap.priorities ? [prioritiesOf(snap.priorities)] : []),
   ...(snap.org ? [`${orgContextBlock(snap.org)}\n`] : []),
   ...(snap.memory ? [`# Memory\n\nNotes you saved in earlier sessions:\n\n${snap.memory}\n`] : []),
 ].join('\n');
 
-const promptOf = (snap: GuidanceSnap): string => snap.request + REHEARSAL;
+/** The served dir a fixture's `serve` makes, or none. */
+function serveDirOf(snap: GuidanceSnap, runDir: string): string | undefined {
+  if (!snap.serve) return undefined;
+  const dir = join(runDir, 'served');
+  for (const [command, out] of Object.entries(snap.serve)) writeServedRead(dir, loggedArgv(command) ?? [command], out, 0, { prefix: true });
+  writeFrozenVerbs(dir, [EVERY_READ]);
+  return dir;
+}
 
 /** Write a fixture's repo into `dir`: its files as one commit, then the uncommitted ones on top. */
 export function buildRepo(dir: string, repo: NonNullable<GuidanceSnap['repo']>): string {
@@ -162,10 +183,11 @@ export function assertIsolated(check = (): string => spawnSync('bun', [DRY_RUN_S
 }
 
 const impl: SurfaceImpl = {
-  refForms: 'guidance@ takes a fixture, like guidance@fixture:delegate-audits, or a correction ./evals corrections drafted, as guidance@<session id>:<line>',
+  refForms: 'guidance@ takes a fixture, like guidance@fixture:delegate-audits, or a correction ./evals corrections drafted, as guidance@<session id>:<line>; ' + fileRefForm('guidance'),
 
   // A real moment is a correction a person typed: its drafted request is the case, and the session line is its record.
   async capture(ref) {
+    if (ref.startsWith('file:')) return captureFromFile('guidance', ref, fileRefForm('guidance'), []);
     const c = loadCorrection(ref);
     if (!c?.draft) throw new UsageError(`no drafted correction at ${ref}: ./evals corrections lists them, and finds new ones`);
     const snap: GuidanceSnap = { captured_at: c.at, request: c.draft.request, correction: { conversation: c.conversation, line: c.line, said: c.said, rule: c.draft.rule } };
@@ -188,9 +210,10 @@ const impl: SurfaceImpl = {
     const a = await ctx.agent({
       prompt: promptOf(snap),
       model: ctx.model,
-      maxTurns: repo || seed ? 40 : 20,
+      maxTurns: repo || seed || snap.orchestrator ? 40 : 20,
+      serveDir: serveDirOf(snap, ctx.runDir),
       claudeMd,
-      promptSha: createHash('sha256').update(claudeMd).digest('hex'),
+      promptSha: createHash('sha256').update(claudeMd + (snap.orchestrator ? promptOf(snap) : '')).digest('hex'),
       ...(repo ? { workdir: (scratch: string) => buildRepo(scratch, repo) } : {}),
       ...(seed ? { seed: join(homePaths().snapshots, seed.transcript), cwd: seed.cwd } : {}),
     });

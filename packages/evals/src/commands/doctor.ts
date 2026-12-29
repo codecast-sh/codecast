@@ -19,6 +19,7 @@ import { INTENT_READ_MODEL } from '../surfaces/intentRead/meta';
 import type { SurfaceMeta } from '../surface';
 import { labelsRemoteProblem, labelsRepoVisibility } from '../labels';
 import { snippetInstalled } from '../snippet';
+import { PRIORITY_PASS_MODEL } from '../../../convex/convex/lib/priorityPass';
 
 // What `./evals` needs on this machine, and what is missing. `--init` makes
 // EVALS_HOME and its labels repo (cloned from the private remote, or created
@@ -44,6 +45,7 @@ const PROD_CALL_MODEL: Record<string, string> = {
   'review-note': PROD_DEFAULT_MODEL,
   'intent-read': INTENT_READ_MODEL,
   'session-narrative': NARRATIVE_MODEL,
+  'priority-pass': PRIORITY_PASS_MODEL,
 };
 
 /** The model prod calls a call surface on: its entry above, else CALL_MODEL. */

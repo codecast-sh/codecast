@@ -7,8 +7,12 @@ import { saveCorrection } from '../../corrections/store';
 import { execFileSync } from 'node:child_process';
 import { renderGuidanceFile } from '../../../../shared/contracts/snippets';
 import { MESSAGING_POLICIES } from '../../../../shared/contracts/messagingPolicy';
-import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, type GuidanceLabel } from './index';
+import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, type GuidanceLabel, type GuidanceSnap } from './index';
 import { commandsOf, shellCommands } from './shell';
+import { PRIORITIES_SESSION_CONTEXT } from '../../../../convex/convex/lib/prioritiesContext';
+import { buildOrchestratorStart } from '../../../../shared/contracts/prioritySessionBrief';
+import { EVERY_READ, readFrozenVerbs, servedReadKey } from '../../served';
+import type { AgentOptions } from '../../surface';
 
 const line = (o: unknown) => JSON.stringify(o);
 
@@ -251,5 +255,28 @@ describe('guidance context', () => {
     expect(text).toContain(MESSAGING_POLICIES.lead.guidance);
     expect(text).toContain(snapshot.memory);
     expect(contextOf({ captured_at: snapshot.captured_at, request: 'x' })).toBe(renderGuidanceFile('full', 'eval'));
+  });
+});
+
+describe('guidance priorities and orchestrators', () => {
+  const sent = async (snap: GuidanceSnap): Promise<AgentOptions> => {
+    let got: AgentOptions | undefined;
+    const runDir = mkdtempSync(join(tmpdir(), 'guidance-run-'));
+    await impl.replay(snap, { dry: true, model: 'm', runDir, agent: async (o: AgentOptions) => ((got = o), { runSubdir: runDir, said: [] }) } as never).catch(() => {});
+    return got!;
+  };
+
+  test("the session-start text is the server's, filled with the fixture's list", async () => {
+    const { claudeMd } = await sent({ captured_at: '', request: 'hi', priorities: [{ short_id: 'pri-7', title: 'Ship it' }] });
+    expect(claudeMd).toContain(PRIORITIES_SESSION_CONTEXT.replace('{priority_lines}', '- pri-7: Ship it'));
+    expect((await sent({ captured_at: '', request: 'hi' })).claudeMd).not.toContain('<priorities>');
+  });
+
+  test("an orchestrator's run opens as the server sends it, over a record that freezes every read", async () => {
+    const orchestrator = { person: 'Dana', title: 'Ship it', id: 'pri-7' };
+    const o = await sent({ captured_at: '', request: 'Go', orchestrator, serve: { "search 'a b'": 'none' } });
+    expect(o.prompt.startsWith(buildOrchestratorStart('Go', orchestrator, null))).toBe(true);
+    expect(readFrozenVerbs(o.serveDir!)).toEqual([EVERY_READ]);
+    expect(readFileSync(join(o.serveDir!, 'reads', `${servedReadKey(['search', 'a b'])}.out`), 'utf8')).toBe('none');
   });
 });
