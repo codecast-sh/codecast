@@ -52,10 +52,10 @@ const stack = { _id: "s1", short_id: "ds-1", title: "Rooms", decision_ids: [D], 
 const tool = { id: "t1", name: "Bash", input: JSON.stringify({ command: 'cast decide "Which room?" -o "One" -o "Two"' }) } as any;
 
 test.each([
-  ["the asks above a conversation's composer", <Pending />],
-  ["a stack's checklist", <StackChecklist stack={stack} />],
-  ["a task's decisions", <TaskDecisions taskId={T} />],
-  ["the command in the conversation", <CastCommandBlock tool={tool} result={{ tool_use_id: "t1", content: "ok sd-1" } as any} conversationId={C as any} />],
+  ["the asks above a conversation's composer", <Pending key="asks" />],
+  ["a stack's checklist", <StackChecklist key="stack" stack={stack} />],
+  ["a task's decisions", <TaskDecisions key="task" taskId={T} />],
+  ["the command in the conversation", <CastCommandBlock key="command" tool={tool} result={{ tool_use_id: "t1", content: "ok sd-1" } as any} conversationId={C as any} />],
 ] as [string, React.ReactNode][])("%s say so once the session was told", async (_, view) => {
   push();
   const box = document.createElement("div");
