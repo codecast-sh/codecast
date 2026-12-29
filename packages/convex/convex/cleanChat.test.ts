@@ -49,20 +49,31 @@ describe("setSessionCleanChat", () => {
     expect((await w.notes()).map((n) => n.status)).toEqual(["pending"]);
   });
 
-  test("switching back before the agent read the note takes it away; after, it is told again", async () => {
+  test("a note still unread gives way to the newest switch, for an agent may have learned the mode as it started or compacted", async () => {
     const w = await world();
     await w.set(w.owner, true);
+    // The compaction reads the mode on its own, so the agent talks with cast say while the note is still held.
+    expect(await w.talk()).toContain("cast say");
     await w.set(w.owner, false);
     expect((await w.row()).clean_chat).toBe(false);
-    expect((await w.notes()).map((n) => n.status)).toEqual(["cancelled"]);
+    expect((await w.row()).has_pending_messages ?? false).toBe(false);
+    expect(await w.talk()).toBeNull();
+    expect((await w.notes()).map((n) => n.status)).toEqual(["cancelled", "held"]);
 
+    await w.t.run(async (ctx) => { await enqueuePendingMessage(ctx as any, await ctx.db.get(w.id) as any, w.owner, { content: "how is it going?", client_id: "m1", human: true } as any); });
+    const told = (await w.notes()).filter((n) => n.status === "pending");
+    expect(told).toHaveLength(1);
+    expect(told[0].content).toContain("whole transcript");
+  });
+
+  test("switching again after the note was read tells the agent again", async () => {
+    const w = await world();
     await w.set(w.owner, true);
     await w.t.run(async (ctx) => { for (const m of await ctx.db.query("pending_messages").collect()) if (m.status === "held") await ctx.db.patch(m._id, { status: "delivered" }); });
     await w.set(w.owner, false);
     const held = (await w.notes()).filter((n) => n.status === "held");
     expect(held).toHaveLength(1);
     expect(held[0].content).toContain("whole transcript");
-    expect(await w.talk()).toBeNull();
   });
 
   test("setting what is already set does nothing", async () => {
