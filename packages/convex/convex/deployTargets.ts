@@ -82,7 +82,7 @@ const targetValidator = v.object({
 });
 
 // Where a published target runs, and which machines take a send it cannot.
-import { placeStandby, placeTarget, reportingDevice, sendersOf } from "./deploySenders";
+import { placeStandby, placeTarget, sendersOf } from "./deploySenders";
 import { teamFor } from "./lib/repoTeam";
 export { teamFor };
 
@@ -310,38 +310,6 @@ export const request = mutation({
     if (!args.team_id && !args.repository) throw new Error("Name a team or a repository");
     const team_id = args.team_id ?? (await teamFor(ctx, userId, repositoryArg(args.repository!)));
     return await requestTargetDeployCore(ctx, userId, { ...args, team_id, cli: !!args.api_token });
-  },
-});
-
-/** The signing machine hands the cut to a normal, movable Linux target. Keep the handoff and
- * command in one transaction, so even a lost reply cannot enqueue a second finalize. */
-export const queueFinalize = mutation({
-  args: {
-    api_token: v.string(), device_id: v.string(), deploy: v.string(),
-    inputs: v.object({
-      version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
-      uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),
-    }),
-  },
-  handler: async (ctx, args) => {
-    const user = await requireUserOrToken(ctx, args.api_token);
-    const cut = await ctx.db.query("deploys").withIndex("by_short_id", q => q.eq("short_id", args.deploy)).first();
-    if (!cut?.team_id || !await workspaceGrantsAccess(ctx, user, cut.workspace) ||
-        cut.repository !== "codecast-sh/codecast" || cut.target !== "cli" || cut.status !== "running" ||
-        cut.entered !== "send" || cut.dispatch || !cut.device_id || cut.device_id !== reportingDevice(args) ||
-        cut.started_by?.user_id !== user || cut.sha !== args.inputs.source_commit) {
-      throw new Error("Only the machine sending this CLI cut can queue its finalize");
-    }
-    if (cut.finalize_deploy) return cut.finalize_deploy;
-    const inputs = args.inputs;
-    if (JSON.stringify(inputs).length > 64_000) throw new Error("Release inputs are too large");
-    const manifest = JSON.parse(inputs.artifact_manifest);
-    if (manifest.source_commit !== cut.sha || manifest.version !== inputs.version) throw new Error("Manifest does not match the cut");
-    const job = await requestTargetDeployCore(ctx, user, {
-      team_id: cut.team_id, repository: cut.repository, target: "cli-finalize", sha: cut.sha, auto: true, finalize: inputs,
-    });
-    await ctx.db.patch(cut._id, { finalize_deploy: job.short_id });
-    return job.short_id;
   },
 });
 

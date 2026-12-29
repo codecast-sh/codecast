@@ -106,6 +106,7 @@ deadline = "4h"
 # Only the signing deploy supplies this job's manifest. The server shares mobile's standby list.
 [[target]]
 name = "cli-finalize"
+deadline = "2h"
 machine = "39fb0c61"
 run = "bun scripts/cli-release-finalize.ts $sha"
 live = "marker"

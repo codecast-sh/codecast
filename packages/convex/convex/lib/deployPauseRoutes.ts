@@ -1,10 +1,10 @@
-// The CLI routes for production's pause, lift and rollback (docs/architecture/deploys.md DP17 to DP19), kept out of
-// http.ts, which may not grow.
+// Deploy controls and the handoff from the signing Mac to a Linux release machine.
 import type { HttpRouter } from "convex/server";
 import { api } from "../_generated/api";
 import { registerCliRoute } from "./cliRoute";
 
 export function registerDeployPauseRoutes(http: HttpRouter): void {
+  registerCliRoute(http, "/cli/deploys/queue-finalize", async (ctx, body) => ctx.runMutation(api.deployTargetRequest.queueFinalize, body), { forwardDeviceId: true });
   registerCliRoute(http, "/cli/deploys/pause/status", async (ctx, body) => ctx.runQuery(api.deployPause.status, body));
   registerCliRoute(http, "/cli/deploys/pause", async (ctx, body) => ctx.runMutation(api.deployPause.pause, body));
   registerCliRoute(http, "/cli/deploys/pause/lift", async (ctx, body) => ctx.runMutation(api.deployPause.lift, body));
