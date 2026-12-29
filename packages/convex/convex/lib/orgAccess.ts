@@ -155,6 +155,17 @@ export async function liveRoleByHandle(ctx: { db: any }, boundary: { team_id?: a
   return (await liveRolesByHandle(ctx, boundary, handle))[0] ?? null;
 }
 
+/** Who answers for the shipping machinery, first live one wins: @release where a team keeps one, else the leads of
+ *  engineering, the line and infrastructure. A team that ended its @release still has its breakages handed to someone. */
+export const MACHINERY_HANDLES = ["release", "eng", "line", "infra"] as const;
+export async function machineryRole(ctx: { db: any }, boundary: { team_id?: any; scope_user_id?: any }): Promise<any | null> {
+  for (const handle of MACHINERY_HANDLES) {
+    const role = await liveRoleByHandle(ctx, boundary, handle);
+    if (role) return role;
+  }
+  return null;
+}
+
 /** The role a handle names to a READER: the live one, else the most recently
  *  retired one, so what a retired role still holds (its tasks) can be asked
  *  for by the handle a person remembers. Never for a write: a write goes

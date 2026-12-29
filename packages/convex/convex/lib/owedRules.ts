@@ -1,0 +1,99 @@
+// What a stopped change run needs next (owedChanges.ts), decided from facts alone. A leaf: no reads, no writes.
+import { DEVICE_ONLINE_MS } from "../deviceRouting";
+import { deviceDisplayName, isReservedDevice } from "@codecast/shared/contracts";
+import { roomOf } from "@codecast/shared/contracts/workQueue";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const GB = 1024 ** 3;
+
+/** Free disk a machine needs before a change run starts there by itself (@eng, 2026-12-28). */
+export const RESTART_MIN_DISK_BYTES = 25 * GB;
+/** How often a waiting change is looked at again. */
+export const LOOK_AGAIN_MS = 10 * MINUTE;
+/** How long a stop is left to the change's session before its time starts, and before one that heard nothing yet is told: the one that stopped a run is often about to start its replacement. */
+export const ASK_AFTER_MS = 15 * MINUTE;
+/** How long a session has, from when it was told, before a new one takes the change over. */
+export const SESSION_WAIT_MS = 2 * HOUR;
+/** How long a change stays stopped before the person who asked for it hears of it. */
+export const PERSON_AFTER_MS = 4 * HOUR;
+
+/** What the session that cancels a run says happens to its change (`cast workflow cancel --then`). */
+export type CancelThen = "requeue" | "replaced" | "unsaid" | "person";
+
+/** Whether a stopped run starts again by itself: only one stopped for room, and once per cause. */
+export const restartsItself = (f: { then?: CancelThen | null; restarts?: number }): boolean => f.then === "requeue" && !f.restarts;
+
+/** What an owed change waits for, as its record keeps it. */
+export type OwedStep = "restart" | "blocked" | "session" | "takeover";
+
+type OwedDevice = { device_id: string; last_seen: number; reserved_for?: string | null; line_hold?: { why: string } | null; label?: string; queue_started_at?: number };
+type OwedSample = Parameters<typeof roomOf>[1] & { diskFreeBytes?: number };
+
+/** Why a run may not start by itself on this machine now, or null when it may. What is not known counts as no. */
+export function noRestartOn(device: OwedDevice | null, sample: OwedSample | null | undefined, now: number): string | null {
+  if (!device) return "the machine it ran on is no longer connected";
+  const name = deviceDisplayName(device as any);
+  if (now - device.last_seen >= DEVICE_ONLINE_MS) return `${name} is offline`;
+  if (isReservedDevice(device)) return `${name} is reserved: ${device.reserved_for}`;
+  if (device.line_hold) return `${name} is held: ${device.line_hold.why}`;
+  if (roomOf({ ...device, online: true } as any, sample, now).state !== "room") return `${name} has too little free memory`;
+  const disk = sample?.diskFreeBytes;
+  if (disk === undefined) return `${name} does not report its free disk yet`;
+  if (disk < RESTART_MIN_DISK_BYTES) return `${name} has ${Math.floor(disk / GB)} GB of free disk, a run needs ${RESTART_MIN_DISK_BYTES / GB}`;
+  return null;
+}
+
+export type OwedFacts = {
+  now: number;
+  since: number;
+  /** What the cancelling session said; null for a run that stopped by itself. */
+  then: CancelThen | null;
+  /** Restarts this change already had for this stop's cause. */
+  restarts: number;
+  /** What the task still waits for, in words; empty when nothing does. */
+  blockers: string[];
+  /** noRestartOn's answer for the run's machine. */
+  machine: string | null;
+  /** The run's machine is no longer registered, so waiting for it would never end. */
+  machine_gone: boolean;
+  /** The change's own session can still be reached. */
+  session: boolean;
+  /** When a session was told of this stop, and whether one was already started to take the change over. */
+  asked_at?: number;
+  took_over?: boolean;
+};
+
+export type OwedMove =
+  | { do: "restart" }
+  /** `decides`: nothing starts after this by itself, so the person who asked is told it is theirs. */
+  | { do: "wait"; step: OwedStep; why: string; decides?: true }
+  | { do: "ask"; why: string }
+  | { do: "take_over"; why: string };
+
+/**
+ * One look at an owed change. A blocker on its task comes first: it is the one way to hold a change, and nothing starts
+ * under it. Only a cancel that said "requeue" restarts by itself, once per cause, on the machine that holds its work, and
+ * waits for that machine as long as it takes. Everything else goes to the change's session, once; when there is none, or
+ * it did nothing in time, one new session takes over. When that one is gone or did nothing in time too, a person decides.
+ */
+export function nextOwedMove(f: OwedFacts): OwedMove {
+  if (f.blockers.length) return { do: "wait", step: "blocked", why: `Waits for ${f.blockers.join(", ")}` };
+  // One new session per change, however many runs it takes: after that a person decides.
+  const takeOver = (why: string): OwedMove => (f.took_over ? { do: "wait", step: "takeover", why: `${why}, and a new session already tried: a person decides`, decides: true } : { do: "take_over", why });
+  if (f.asked_at === undefined) {
+    const requeue = restartsItself(f);
+    if (requeue && !f.machine) return { do: "restart" };
+    if (requeue && !f.machine_gone) return { do: "wait", step: "restart", why: `Restarts by itself once it can: ${f.machine}` };
+    const why = requeue ? `It cannot restart where it ran: ${f.machine}` : "Its run stopped";
+    if (!f.session) return takeOver(requeue ? why : "Its session is gone");
+    if (f.now - f.since < ASK_AFTER_MS) return { do: "wait", step: "session", why: `${why}, and its session has it` };
+    return { do: "ask", why };
+  }
+  if (f.now - f.asked_at >= SESSION_WAIT_MS) return takeOver("Its session did not ship it again");
+  return { do: "wait", step: f.took_over ? "takeover" : "session", why: f.took_over ? "A new session has it" : "Its session was told to ship it again" };
+}
+
+/** Whether the person who asked for the change should hear now: stopped long enough, not told yet, and held by nothing. */
+export const personIsDue = (f: { now: number; since: number; told_at?: number; blockers: readonly string[] }): boolean =>
+  f.told_at === undefined && !f.blockers.length && f.now - f.since >= PERSON_AFTER_MS;
