@@ -18,6 +18,8 @@
 # (scripts/cli-release-codecast.ts).
 # Any other argument goes to that driver (--dry-run, --mac, --linux).
 set -euo pipefail
+# A connection to GitHub that dies is dropped within a minute: one with no such limit held a CLI release for 77 minutes (dp-9650).
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 RUNNER=${CLI_RELEASE_RUNNER:-github}
 if [[ "${1:-}" == "--runner" ]]; then RUNNER=$2; shift 2; fi
 REPO=codecast-sh/codecast

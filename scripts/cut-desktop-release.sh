@@ -10,6 +10,8 @@
 # is in flight it waits for it. The release goes live when
 # dl.codecast.sh/desktop/release.json names its commit; the deploy run waits for that.
 set -euo pipefail
+# A connection to GitHub that dies is dropped within a minute: one with no such limit held a CLI release for 77 minutes (dp-9650).
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 REPO=codecast-sh/codecast
 WORKFLOW=cut-desktop-release.yml
 # Under the Send station's 5400s timeout (line-deploy.cast), which would kill this script before it says why it stopped.
