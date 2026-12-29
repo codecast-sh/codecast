@@ -39,7 +39,7 @@ export default function LiveCanvas({ code, title, at, wide = false, closeFullscr
   const [near, watch] = useOnScreen();
   const router = useRouter();
   const frameRef = useRef<HTMLIFrameElement | null>(null);
-  const { theme, onLoad } = useFrameTheme(frameRef, { blend: true });
+  const { theme, onLoad } = useFrameTheme(frameRef, { blend: true, inPlace: true });
   const themeRef = useRef(theme);
   themeRef.current = theme;
   // Built once: a later theme arrives as a message, since a new document would start the canvas over.
