@@ -27,8 +27,8 @@ export function narrativeDueAt(s: { count: number; writtenCount?: number; writte
   return Math.max(s.quietSince + SETTLE_MS, s.writtenAt + SETTLED_WAIT_MS);
 }
 
-/** Whether an overview tells what happened, as they do since Dec 28, 2026. An earlier one gives each request a single result, so it is written again at the next look. */
-export const toldInFull = (n: NonNullable<Doc<"session_narratives">["narrative"]>) => n.steps.every((s) => s.story);
+/** Whether an overview tells what happened, as they do since Dec 28, 2026. An earlier one gives each request a single result, so it is written again at the next look. Only these carry `left`, empty or not; an overview of either kind may have no steps to tell by. */
+export const toldInFull = (n: NonNullable<Doc<"session_narratives">["narrative"]>) => n.left !== undefined;
 
 export async function readNarrativeRow(ctx: { db: any }, conversationId: Id<"conversations">) {
   return await ctx.db.query("session_narratives").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId)).first();

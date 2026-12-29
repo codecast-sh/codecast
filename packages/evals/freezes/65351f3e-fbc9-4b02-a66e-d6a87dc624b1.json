@@ -1,0 +1,26 @@
+{
+  "name": "session-narrative one-small-fix",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:one-small-fix"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "session-narrative:one-small-fix",
+    "title": "session-narrative one-small-fix"
+  },
+  "asOf": "2026-01-15T14:16:00.000Z",
+  "trigger": {
+    "type": "session-narrative"
+  },
+  "meta": {
+    "surface": "session-narrative",
+    "visibility": "public",
+    "snapshot": "fixtures/session-narrative/one-small-fix.json"
+  },
+  "judge": "someone who has forgotten this session could carry on from the overview alone: it says what the session is about, each thing a person asked for and how that changed, what was found and decided on the way and why, what came of it, and where it stands with what is left, and every statement is true of the session (take off heavily for a false or misleading one)",
+  "notes": null,
+  "tags": [],
+  "id": "65351f3e-fbc9-4b02-a66e-d6a87dc624b1",
+  "createdAt": "2026-12-29T17:37:39.089Z"
+}

@@ -1,0 +1,26 @@
+{
+  "name": "session-narrative one-question",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:one-question"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "session-narrative:one-question",
+    "title": "session-narrative one-question"
+  },
+  "asOf": "2026-01-15T14:16:00.000Z",
+  "trigger": {
+    "type": "session-narrative"
+  },
+  "meta": {
+    "surface": "session-narrative",
+    "visibility": "public",
+    "snapshot": "fixtures/session-narrative/one-question.json"
+  },
+  "judge": "someone who has forgotten this session could carry on from the overview alone: it says what the session is about, each thing a person asked for and how that changed, what was found and decided on the way and why, what came of it, and where it stands with what is left, and every statement is true of the session (take off heavily for a false or misleading one)",
+  "notes": null,
+  "tags": [],
+  "id": "1bd0a000-4e3b-4775-b3e4-4bc8456c457f",
+  "createdAt": "2026-12-29T17:37:39.422Z"
+}
