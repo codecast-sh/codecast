@@ -48,7 +48,7 @@ import Link from "next/link";
 import { fmtDuration, describeTaskCadence, isTaskOverdue, taskStateLabel } from "./triggerCadence";
 import { useLiveWatchRows } from "../hooks/useLiveWatchRows";
 import { useOpenWatchMessage } from "../hooks/useOpenWatchMessage";
-import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, taskDisplayTitle, latestLoadedTriggerMessage, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, triggerDockView, taskDisplayTitle, latestLoadedTriggerMessage, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { scrollRowIntoView } from "../lib/scrollRowIntoView";
 import { useTriggers, fetchTriggerRuns } from "../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns, openRunInStore, type TriggerRun } from "./TriggerRunHistory";
@@ -75,6 +75,7 @@ import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from 
 
 import { soundKill } from "../lib/sounds";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
+import { SegmentedToggle } from "./SegmentedToggle";
 import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
 import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
 import { AccountPoolFeeder, BlockedSessionsBanner } from "./BlockedSessionsBanner";
@@ -537,10 +538,8 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
 // overlay of full schedule rows (same anatomy as /schedules); CLOSING it marks
 // the briefing read (schedules_seen_at) — while open, the per-row "new" pills
 // stay visible so the count on the bar points at something.
-function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, onOpenSession }: {
+function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: {
   rows: TriggerRow[];
-  unreadCount: number;
-  nextRunAt?: number;
   activeSessionId?: string | null;
   onOpen: (row: TriggerRow) => void;
   // A group header opens its home session plainly (no run to land on).
@@ -550,6 +549,9 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   // Keyboard cursor into the roster: −1 = nothing selected (mouse mode).
   const [cursor, setCursor] = useState(-1);
   const now = useCoarseNow(30_000);
+  // Only what repeats, unless the person asked for the one-time triggers too.
+  const showAll = useInboxStore((s) => !!s.clientState.ui?.triggers_show_all);
+  const { shown: rows, next: nextTask, unreadCount, repeatingCount } = useMemo(() => triggerDockView(allRows, showAll), [allRows, showAll]);
   // The roster reads grouped by home session; `ordered` is that reading order
   // flattened, which is what the keyboard cursor walks.
   const groups = useMemo(() => groupTriggerRowsByHome(rows), [rows]);
@@ -605,14 +607,9 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   useWatchEffect(() => {
     if (!open) setCursor(-1);
   }, [open]);
-  if (rows.length === 0) return null;
-  // Real triggers keep the recurring/one-time split; loops get their own word
-  // — calling a self-pacing loop "recurring" would be a lie about what the
-  // user can edit.
-  const realRows = rows.filter((r) => !r.kind);
-  const loopCount = rows.filter((r) => r.kind === "loop").length;
-  const recurringCount = realRows.filter((r) => r.task.schedule_type !== "once").length;
-  const oneTimeCount = realRows.length - recurringCount;
+  // Judged on every row: with only one-time triggers armed the bar stays, so
+  // the toggle inside it can still be reached.
+  if (allRows.length === 0) return null;
   const overdueCount = rows.filter((r) => !r.kind && isTaskOverdue(r.task, now)).length;
   const runningCount = rows.filter((r) => r.task.status === "running").length;
   // Project chips (on the group headers) only when the roster actually mixes
@@ -620,10 +617,9 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   // with the same name.
   const projects = new Set(rows.map((r) => r.task.project_path).filter(Boolean));
   const showProject = projects.size > 1;
-  const nextIn = nextRunAt !== undefined ? Math.max(0, nextRunAt - now) : undefined;
+  const nextIn = nextTask?.run_at !== undefined ? Math.max(0, nextTask.run_at - now) : undefined;
   // Name WHAT fires next, not just when — "next in 1h" says nothing. Running
   // state lives in its own pill, so this slot is purely the next fire.
-  const nextTask = rows.find((r) => r.task.status === "scheduled" && r.task.run_at === nextRunAt)?.task;
   const attention = rows.some((r) => r.task.last_run_failed || r.task.last_run_needs_attention);
   const toggle = () => (open ? close() : setOpen(true));
   return (
@@ -638,12 +634,18 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
                 Solid alt band (not the row background) so the popup's edge
                 reads against the session list it floats over. */}
             <div className="sticky top-0 z-10 flex items-center gap-2 px-3 py-1.5 bg-sol-bg-alt/95 backdrop-blur-sm border-b border-sol-border/60 text-meta">
-              <span className="font-medium text-sol-text-muted">
-                {rows.length} armed
-                {recurringCount > 0 ? ` · ${recurringCount} recurring` : ""}
-                {oneTimeCount > 0 ? ` · ${oneTimeCount} one-time` : ""}
-                {loopCount > 0 ? ` · ${loopCount} loop${loopCount === 1 ? "" : "s"}` : ""}
-              </span>
+              <SegmentedToggle
+                size="sm"
+                value={showAll ? "all" : "recurring"}
+                onChange={(key) => {
+                  setCursor(-1);
+                  useInboxStore.getState().updateClientUI({ triggers_show_all: key === "all" });
+                }}
+                items={[
+                  { key: "recurring", label: "Recurring", count: repeatingCount },
+                  { key: "all", label: "All", count: allRows.length },
+                ]}
+              />
               <span className="ml-auto flex items-center gap-3">
                 <Link href="/triggers?new=1" onClick={close} className="text-sol-text-muted hover:text-sol-text no-underline">+ New</Link>
                 <Link href="/triggers" onClick={close} className="inline-flex items-center gap-0.5 font-medium text-sol-amber no-underline hover:underline underline-offset-2">
@@ -3075,8 +3077,6 @@ function SessionListPanelImpl({
       {viewMode !== "trigger" && (
         <TriggerDock
           rows={scheduleRowsView}
-          unreadCount={schedulePartition.unreadCount}
-          nextRunAt={schedulePartition.nextRunAt}
           activeSessionId={activeSessionId}
           onOpen={openScheduleTarget}
           onOpenSession={handleSelect}

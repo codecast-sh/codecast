@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { cleanPromptSliceTitle, foreignTriggerConvIds, groupSessionsByTrigger, groupTriggerRowsByHome, isSpawnTriggerTask, isTriggerFailing, lastRunHeadline, latestLoadedTriggerMessage, mergeTriggerRosters, partitionTriggerInbox, spawnWakesCreatorOnFinish, splitResultSummary, taskDisplayTitle, taskGist, triggerChildArrowLabel, triggerEndVerb, triggerEndWords, type TaskRow, type TriggerRow } from "./triggerTasks";
+import { cleanPromptSliceTitle, foreignTriggerConvIds, groupSessionsByTrigger, groupTriggerRowsByHome, isSpawnTriggerTask, isTriggerFailing, lastRunHeadline, latestLoadedTriggerMessage, mergeTriggerRosters, partitionTriggerInbox, spawnWakesCreatorOnFinish, splitResultSummary, taskDisplayTitle, taskGist, triggerChildArrowLabel, triggerDockView, triggerEndVerb, triggerEndWords, type TaskRow, type TriggerRow } from "./triggerTasks";
 import { isSessionHardBlocked, type InboxSession } from "../store/inboxStore";
 import { orderSections } from "../store/__tests__/placeTestHarness";
 
@@ -789,5 +789,34 @@ describe("isSpawnTriggerTask / spawnWakesCreatorOnFinish / triggerChildArrowLabe
     expect(triggerChildArrowLabel([spawn1, spawnWake], creator)).toBe("2 triggers run in fresh sessions; wake this session on finish, failure, or attention");
     expect(triggerChildArrowLabel([inline1, spawn1], creator)).toBe("2 triggers (some fire here, some run in fresh sessions)");
     expect(triggerChildArrowLabel([spawn1, spawn2], null)).toBe("2 triggers run in fresh sessions");
+  });
+});
+
+describe("triggerDockView", () => {
+  const now = Date.now();
+  const rows: TriggerRow[] = [
+    { task: task("once", { schedule_type: "once", run_at: now + 1_000 }), unread: true },
+    { task: task("hourly", { run_at: now + 60_000 }), unread: true },
+    { task: task("event", { schedule_type: "event", run_at: undefined }), unread: false },
+    { task: task("paused", { status: "paused", run_at: now + 5_000 }), unread: false },
+  ];
+
+  it("leaves the one-time triggers out of the list, the next fire and the unread count", () => {
+    const view = triggerDockView(rows, false);
+    expect(view.shown.map((r) => r.task._id)).toEqual(["hourly", "event", "paused"]);
+    expect(view.next?._id).toBe("hourly");
+    expect(view.unreadCount).toBe(1);
+  });
+
+  it("shows every trigger when asked, and still counts what repeats", () => {
+    const view = triggerDockView(rows, true);
+    expect(view.shown).toHaveLength(4);
+    expect(view.next?._id).toBe("once");
+    expect(view.unreadCount).toBe(2);
+    expect(view.repeatingCount).toBe(3);
+  });
+
+  it("has nothing to announce when only one-time triggers are armed", () => {
+    expect(triggerDockView(rows.slice(0, 1), false)).toEqual({ shown: [], next: undefined, unreadCount: 0, repeatingCount: 0 });
   });
 });

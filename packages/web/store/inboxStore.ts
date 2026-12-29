@@ -2425,6 +2425,8 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // than this count as "N new" on the collapsed header. Refreshed whenever the
   // user toggles the section (expanding IS reading the briefing).
   schedules_seen_at?: number;
+  // The trigger dock counts and lists one-time triggers too. Absent: only what repeats.
+  triggers_show_all?: boolean;
   // Sidebar subsection rows pinned to the top of the rail (lib/sidebarPins).
   // Structural shape rather than the SidebarPin import: sidebarPins.ts imports
   // this store, and a type import back the other way invites a require cycle.

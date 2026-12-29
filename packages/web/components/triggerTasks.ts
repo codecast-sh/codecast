@@ -628,6 +628,20 @@ export function groupTriggerRowsByHome(rows: TriggerRow[]): TriggerHomeGroup[] {
   return groups;
 }
 
+/** What the trigger dock shows: everything that repeats (schedules, events,
+ *  loops), and the one-time triggers too when `all`. The bar's next fire and
+ *  unread count come from the same rows, so it never announces a hidden one. */
+export function triggerDockView(rows: TriggerRow[], all: boolean) {
+  const repeating = rows.filter((r) => r.task.schedule_type !== "once");
+  const shown = all ? rows : repeating;
+  let next: TaskRow | undefined;
+  for (const { task } of shown) {
+    if (task.status !== "scheduled" || task.run_at === undefined) continue;
+    if (next?.run_at === undefined || task.run_at < next.run_at) next = task;
+  }
+  return { shown, next, unreadCount: shown.filter((r) => r.unread).length, repeatingCount: repeating.length };
+}
+
 /** True when a trigger spawns fresh child sessions (`--spawn`) rather than
  *  injecting into an originating home conversation. */
 export const isSpawnTriggerTask = (task: Pick<TaskRow, "originating_conversation_id">): boolean =>
