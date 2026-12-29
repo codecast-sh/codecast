@@ -69,7 +69,7 @@ export function CloudPlacementBar({ conversationId }: { conversationId: string }
             return (
               <TouchableOpacity key={r.host_id} style={styles.button} onPress={() => start(r.host_device_id)} accessibilityRole="button" accessibilityLabel={`Start on ${name}`}>
                 <Text style={styles.name} numberOfLines={1}>{`Start on ${name}`}</Text>
-                {r.free_gb !== undefined && <Text style={styles.note}>{`${r.free_gb} GB free`}</Text>}
+                {r.free_gb !== undefined && <Text style={[styles.note, { flexShrink: 0 }]}>{`${r.free_gb} GB free`}</Text>}
               </TouchableOpacity>
             );
           })}
