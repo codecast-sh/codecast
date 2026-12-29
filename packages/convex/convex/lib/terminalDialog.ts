@@ -3,12 +3,12 @@
 // daemon puts on its card and never by its words. It is stamped on the
 // session as its message lands and ends with the next message, the daemon's
 // close included. An agent's message is held behind it, so only a person can
-// answer (lib/dialogPeople sends it to them), and one person is rung once for
-// the same dialog on the same machine while any session still shows it.
+// answer: lib/dialogPeople sends it to them, and lib/sessionNotify rings each
+// person once for it.
 import { deviceDisplayName, endedEscalationPatch, fnv1a32, openDialogOf } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { HEARTBEAT_ALIVE_MS, NEEDS_INPUT_AUQ_CHECK_DELAY_MS } from "../inboxFilters";
+import { NEEDS_INPUT_AUQ_CHECK_DELAY_MS } from "../inboxFilters";
 import { isPersonAnswer } from "./askAnswer";
 import { personTurnStampPatch } from "./userSend";
 
@@ -108,38 +108,4 @@ export async function scheduleAskCheck(ctx: Db & { scheduler: any }, conversatio
     if (dialog) await ctx.db.patch(conversationId, await dialogStamps(ctx, conv, conv.message_count ?? 0, newest, dialog));
   }
   await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, { conversation_id: conversationId });
-}
-
-const alertsFor = (ctx: Db, userId: Id<"users">, key: string) =>
-  ctx.db.query("dialog_alerts").withIndex("by_user_dialog", (q: any) => q.eq("user_id", userId).eq("dialog_key", key));
-
-/** The session is alive and still shows the dialog the row was written for. */
-async function stillShows(ctx: Db, row: any): Promise<boolean> {
-  const conv = await ctx.db.get(row.conversation_id);
-  if (!conv || conv.inbox_killed_at || openDialogOf(conv)?.key !== row.dialog_key || conv.dialog_at !== row.dialog_at) return false;
-  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
-  return !!session && Date.now() - session.last_heartbeat < HEARTBEAT_ALIVE_MS;
-}
-
-/** This person was already rung for the dialog `conv` shows, and a session
- *  covered by that alert still shows it. Rows of sessions past it are swept. */
-export async function dialogAlertStands(ctx: Db, userId: Id<"users">, conv: any): Promise<boolean> {
-  const dialog = openDialogOf(conv);
-  if (!dialog) return false;
-  let stands = false;
-  for (const row of await alertsFor(ctx, userId, dialog.key).take(100)) {
-    if (await stillShows(ctx, row)) stands = true;
-    else await ctx.db.delete(row._id);
-  }
-  return stands;
-}
-
-/** This person is covered for the dialog `conv` shows: rung, or their alert for
- *  the same one still stands. */
-export async function recordDialogAlert(ctx: Db, userId: Id<"users">, conv: any): Promise<void> {
-  const dialog = openDialogOf(conv);
-  if (!dialog) return;
-  const rows = await alertsFor(ctx, userId, dialog.key).take(100);
-  if (rows.some((r: any) => String(r.conversation_id) === String(conv._id) && r.dialog_at === conv.dialog_at)) return;
-  await ctx.db.insert("dialog_alerts", { user_id: userId, dialog_key: dialog.key, conversation_id: conv._id, dialog_at: conv.dialog_at });
 }

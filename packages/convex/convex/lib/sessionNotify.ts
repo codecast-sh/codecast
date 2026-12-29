@@ -5,13 +5,14 @@
 // notices) does not import the needs-input check, which reaches agentTasks
 // and the whole function graph behind it (ct-92329).
 import { internal } from "../_generated/api";
-import { IDLE_DIGEST_WINDOW_MS, agentAnswersRow, isAssignedAwayFromOwnerSet, sessionIdleOn, waitReachedPeople } from "@codecast/shared/contracts";
+import { IDLE_DIGEST_WINDOW_MS, agentAnswersRow, isAssignedAwayFromOwnerSet, openDialogOf, sessionIdleOn, waitReachedPeople } from "@codecast/shared/contracts";
+import type { Id } from "../_generated/dataModel";
+import { HEARTBEAT_ALIVE_MS } from "../inboxFilters";
 import { enqueuePush } from "../pushRouter";
 import { listSessionPartyIds } from "../sessionOwners";
 import { inboxOwnersOf, waitAudienceOf } from "./inboxOwners";
 import { cardRangFor } from "./decisionRing";
 import { sessionNotifyLevel } from "./sessionWatch";
-import { dialogAlertStands, recordDialogAlert } from "./terminalDialog";
 import { focusHolds } from "./priorityFocus";
 
 export type SessionNotifType =
@@ -165,6 +166,42 @@ export async function deliverSessionNotification(
     });
   }
   return true;
+}
+
+// One person is rung once for the same terminal dialog on the same machine while
+// any session still shows it (dialog_alerts; lib/terminalDialog has the stamps).
+const alertsFor = (ctx: { db: any }, userId: Id<"users">, key: string) =>
+  ctx.db.query("dialog_alerts").withIndex("by_user_dialog", (q: any) => q.eq("user_id", userId).eq("dialog_key", key));
+
+/** The session is alive and still shows the dialog the row was written for. */
+async function stillShows(ctx: { db: any }, row: any): Promise<boolean> {
+  const conv = await ctx.db.get(row.conversation_id);
+  if (!conv || conv.inbox_killed_at || openDialogOf(conv)?.key !== row.dialog_key || conv.dialog_at !== row.dialog_at) return false;
+  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+  return !!session && Date.now() - session.last_heartbeat < HEARTBEAT_ALIVE_MS;
+}
+
+/** This person was already rung for the dialog `conv` shows, and a session
+ *  covered by that alert still shows it. Rows of sessions past it are swept. */
+async function dialogAlertStands(ctx: { db: any }, userId: Id<"users">, conv: any): Promise<boolean> {
+  const dialog = openDialogOf(conv);
+  if (!dialog) return false;
+  let stands = false;
+  for (const row of await alertsFor(ctx, userId, dialog.key).take(100)) {
+    if (await stillShows(ctx, row)) stands = true;
+    else await ctx.db.delete(row._id);
+  }
+  return stands;
+}
+
+/** This person is covered for the dialog `conv` shows: rung, or their alert for
+ *  the same one still stands. */
+async function recordDialogAlert(ctx: { db: any }, userId: Id<"users">, conv: any): Promise<void> {
+  const dialog = openDialogOf(conv);
+  if (!dialog) return;
+  const rows = await alertsFor(ctx, userId, dialog.key).take(100);
+  if (rows.some((r: any) => String(r.conversation_id) === String(conv._id) && r.dialog_at === conv.dialog_at)) return;
+  await ctx.db.insert("dialog_alerts", { user_id: userId, dialog_key: dialog.key, conversation_id: conv._id, dialog_at: conv.dialog_at });
 }
 
 // The runner (user_id) plus every OWNER. An owner is a human actually waiting on
