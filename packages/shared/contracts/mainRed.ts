@@ -235,6 +235,16 @@ export function aggregateJobs(failed: readonly TimedJob[], all: readonly TimedJo
   return new Set(declared.filter((d) => d.job!.needs.some((id) => id !== d.job!.id && failedIds.has(id))).map((d) => d.name));
 }
 
+/**
+ * Whether GitHub never gave a job a runner: none assigned and no step run. That is how its jobs API reports a job
+ * that waited out GitHub's queue and ended cancelled, or failed "not acquired by Runner" (codecast's macOS lane on
+ * both attempts of run 49322561193). It ran nothing, so like a skipped job it says nothing about the commit, and a
+ * job that hit its timeout-minutes is never one. A record without these fields counts as a job that ran.
+ */
+export function neverStarted(job: { runner_id?: unknown; steps?: unknown }): boolean {
+  return (job.runner_id === 0 || job.runner_id === null) && Array.isArray(job.steps) && job.steps.length === 0;
+}
+
 const BRIEF_FAILURES = 5;
 const BRIEF_EXCERPT_LINES = 15;
 
