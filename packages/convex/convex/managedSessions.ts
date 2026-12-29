@@ -33,7 +33,7 @@ import { releaseDecisionPushes } from "./lib/decisionPush";
 // own push) lands asynchronously right after this write — the short delay lets
 // the check see it and stand down. Any newer status change makes a scheduled
 // check a no-op: it re-validates agent_status_updated_at at fire time.
-async function scheduleNeedsInputCheck(
+export async function scheduleNeedsInputCheck(
   ctx: any,
   conversationId: Id<"conversations">,
   agentStatus: string,
@@ -60,25 +60,16 @@ async function scheduleNeedsInputCheck(
         : agentStatus === "stopped"
           ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
           : null;
-  // A background task can coexist with a request for a person. Check
-  // disputed blocks without sending the ordinary idle push.
-  if (agentStatus === "waiting" && (await ctx.db.get(conversationId))?.thread_state_status === "blocked") {
-    await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.idleSummary.classifySettle, {
+  // Parked and done turns can still ask a question in prose. Classify
+  // them with idle turns, without sending the ordinary idle push.
+  if (delay !== null && agentStatus !== "done") {
+    await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, {
       conversation_id: conversationId, status_ts: statusTs,
     });
   }
-  if (delay === null) return;
-  if (agentStatus !== "done") await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, { // a done claim's refuting verdict pushes itself (idleSummary)
-    conversation_id: conversationId,
-    status_ts: statusTs,
-  });
-  // The settle classifier rides the same idle or done transition (it checks a
-  // done claim) under its OWN gate (idleSummary.classifySettle): the push check
-  // stands down for pinned, agent-spawned and schedule-run rows, which still need a verdict.
-  if (agentStatus === "idle" || agentStatus === "done") {
-    await ctx.scheduler.runAfter(delay, internal.idleSummary.classifySettle, {
-      conversation_id: conversationId,
-      status_ts: statusTs,
+  if (agentStatus === "idle" || agentStatus === "done" || agentStatus === "waiting" || agentStatus === "dormant") {
+    await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.idleSummary.classifySettle, {
+      conversation_id: conversationId, status_ts: statusTs,
     });
   }
 }

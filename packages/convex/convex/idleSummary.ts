@@ -112,9 +112,18 @@ export function parseSettleReply(raw: string): { verdict: SettleVerdict | null; 
   return { verdict, need: verdict === "needs_input" ? need : null, summary };
 }
 
+function revisionOf(conv: {
+  updated_at: number; message_count: number; thread_state_at?: number;
+  transcript_revision?: number; last_turn_at?: number;
+}) {
+  return JSON.stringify([conv.updated_at, conv.message_count, conv.thread_state_at,
+    conv.transcript_revision, conv.last_turn_at]);
+}
+
 export const setIdleSummary = internalMutation({
   args: {
     conversation_id: v.id("conversations"),
+    revision: v.optional(v.string()),
     idle_summary: v.optional(v.string()),
     settle_verdict: v.optional(v.union(...SETTLE_VERDICTS.map((s) => v.literal(s)))),
     settle_need: v.optional(v.string()),
@@ -160,8 +169,12 @@ function settleAskOf(args: { settle_verdict?: SettleVerdict; settle_need?: strin
   return { ...(need ? { need } : {}), text: args.idle_summary };
 }
 
-export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; silent?: boolean }): Promise<void> {
+export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; silent?: boolean }): Promise<void> {
   {
+    if (args.revision) {
+      const current = await ctx.db.get(args.conversation_id);
+      if (!current || revisionOf(current) !== args.revision || current.inbox_killed_at || isClosedSession(current)) return;
+    }
     const patch: Record<string, unknown> = {};
     if (args.idle_summary !== undefined) patch.idle_summary = args.idle_summary;
     // Stamped now, after the settle it describes, so isSettleVerdictCurrent
@@ -317,7 +330,7 @@ export const getMessagesForSummary = internalQuery({
       requests: settleRequests(await prompts().order("desc").take(SETTLE_REQUEST_SCAN), await prompts().order("asc").first()),
       pin: conv.thread_state && !rowPinStale(conv as any) ? { status: conv.thread_state_status ?? null, text: conv.thread_state } : null,
     };
-    return { tail, context };
+    return { tail, context, revision: revisionOf(conv) };
   },
 });
 
@@ -401,6 +414,7 @@ async function classifySettledTail(ctx: any, conversationId: any, silent?: boole
     if (summary || verdict) {
       await ctx.runMutation(internal.idleSummary.setIdleSummary, {
         conversation_id: conversationId,
+        revision: snapshot.revision,
         idle_summary: summary,
         settle_verdict: verdict,
         settle_need: need,
@@ -439,9 +453,7 @@ export const generateIdleSummary = internalAction({
 // notification, not about what a settled row IS — so whole populations (every
 // `cast spawn` audit, every pinned thread) could never be classified and sat
 // in Needs You forever. This is the classifier's own gate: it runs for any
-// top-level settled row with content whose agent declared no park (a done
-// claim is checked, not trusted) and whose verdict does not already cover
-// this settle.
+// top-level settled row with content and no verdict for this turn.
 /** Well past the live check's delay (NEEDS_INPUT_IDLE_CHECK_DELAY_MS) and its model call. */
 const LIVE_CHECK_MS = 5 * 60_000;
 
@@ -459,20 +471,19 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
     .first();
   // Scheduled off a specific status change: a newer change has its own run.
   if (args.status_ts !== undefined && session?.agent_status_updated_at !== args.status_ts) return { scheduled: false, reason: "superseded" };
-  // A declared park outranks the classifier; don't spend the call. A done
-  // claim is checked: final words that ask, offer or hand the person an item
-  // need them whatever the pin says (shared doneClaimRefuted).
+  // A parked turn can still leave a question in prose. Live checks read
+  // it once per revision. Silent backfills keep their existing scope.
   const st = session?.agent_status;
-  const disputed = st === "waiting" && conv.thread_state_status === "blocked";
-  if (st === "dormant" || (st === "waiting" && !disputed)) return { scheduled: false, reason: "declared" };
+  const parked = st === "waiting" || st === "dormant";
+  if (parked && args.silent) return { scheduled: false, reason: "declared" };
   // The daemon parks a quiet session hours after its settle; its last words
   // still stand, so a silent check that comes that late reads them.
   const parkedSince = !!args.silent && st === "hibernated";
-  if (st && st !== "idle" && st !== "done" && !disputed && !parkedSince) return { scheduled: false, reason: `status_${st}` };
+  if (st && st !== "idle" && st !== "done" && !parked && !parkedSince) return { scheduled: false, reason: `status_${st}` };
   // A turn that just ended has its live check on the way, which tells; a
   // silent verdict written first would read as current and swallow it.
   if (args.silent && Date.now() - (session?.agent_status_updated_at ?? 0) < LIVE_CHECK_MS) return { scheduled: false, reason: "live_check_due" };
-  if (conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at) return { scheduled: false, reason: "current" };
+  if (conv.settle_verdict_at && conv.settle_verdict_at >= Math.max(conv.updated_at, conv.thread_state_at ?? 0)) return { scheduled: false, reason: "current" };
   // A verdict can put a row that is not waiting under Needs You, and an open
   // app chimes for a wait no agent answers (shared agentAnswersRow; one passed
   // up to its people is theirs): that is not silent.
