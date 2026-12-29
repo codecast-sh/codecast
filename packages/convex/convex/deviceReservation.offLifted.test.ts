@@ -126,7 +126,8 @@ describe("nothing is woken", () => {
     const s = setup({ ...waiting, cast: true, box: { reserved_for: before } });
     await s.reserve(after);
     await unwoken(s);
-    expect(s.jobs).toEqual([]);
+    // A machine no longer kept for its records gets one look at its stopped sessions (lib/recordsHold.ts).
+    expect(s.jobs.map((j) => j.fn)).toEqual(before?.startsWith("records") ? ["accountSwitch:autoSwitchCheck"] : []);
   });
 
   test("a machine that is online", async () => {
