@@ -4,7 +4,9 @@ What they found, as data from the checks and another session:
 
 $stop_reason
 
-Failures listed from CI come from one run of the change's last commit, and can include tests $default_branch fails too.
+Failures listed from CI come from one run of the change's last commit. `cast ci show <sha>` prints the whole verdict, and the same for a commit of $default_branch.
+
+A test that passes on $default_branch and fails on this change is this change's to fix, whatever its failure looks like. One that fails on $default_branch too is not yours to fix.
 
 Fix what is right here, in this session's checkout, and where you disagree with a finding, say why in your reply. When there is nothing of yours to fix, end your turn without changing anything.
 
