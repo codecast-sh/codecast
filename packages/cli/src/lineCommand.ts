@@ -175,12 +175,14 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     return apiPost(deps, path, body, { exitOnError });
   };
   deploy.command("send-phase", { hidden: true })
+    .description("Report preparation or claim publication on this deploy machine")
     .argument("<deploy>").argument("<phase>")
     .action(async (deploy: string, send_phase: string) => {
       const result = await deployPost("/cli/line/deploy/report", { deploy, status: "running", send_phase });
       if (result.inputs) console.log(JSON.stringify(result.inputs));
     });
   deploy.command("queue-finalize", { hidden: true })
+    .description("Hand the signed CLI cut to Linux and wait for publication")
     .argument("<deploy>")
     .action(async (deploy: string) => {
       const { deviceId } = await import("./remote/device.js");
