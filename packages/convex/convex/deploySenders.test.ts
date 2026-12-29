@@ -108,27 +108,41 @@ describe("a send its machine cannot take moves to a standby", () => {
     const { t, ctx } = await world();
     await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
     await fail(ctx, NO_ROOM);
-    // Named by the report, or, from an older cast, known to be the standby's by its command having been claimed.
     expect(await (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", exited: 1, device_id: STANDBY })).toEqual({ short_id: "dp-1", status: "failed" });
-    const { t: t2, ctx: ctx2 } = await world();
-    await (request as any)._handler(ctx2, { api_token: TOKEN, team_id: TEAM, target: "production" });
-    await fail(ctx2, NO_ROOM);
-    t2.daemon_commands.find((c) => c._id === t2.deploys[0].send_command).claimed_at = Date.now();
-    expect(await (report as any)._handler(ctx2, { api_token: TOKEN, deploy: "dp-1", exited: 1 })).toEqual({ short_id: "dp-1", status: "failed" });
-    expect([t.deploys[0].status, t2.deploys[0].status]).toEqual(["failed", "failed"]);
-    // A standby that ran its command after a claim that failed open (executed, never claimed) is the standby's too.
-    const { t: t3, ctx: ctx3 } = await world();
-    await (request as any)._handler(ctx3, { api_token: TOKEN, team_id: TEAM, target: "production" });
-    await fail(ctx3, NO_ROOM);
-    t3.daemon_commands.find((c) => c._id === t3.deploys[0].send_command).executed_at = Date.now();
-    expect(await (report as any)._handler(ctx3, { api_token: TOKEN, deploy: "dp-1", exited: 1 })).toEqual({ short_id: "dp-1", status: "failed" });
   });
+
+  for (const pickup of ["claimed_at", "executed_at"]) {
+    test(`a command's ${pickup} cannot identify a returning runner, but a bound older cast can`, async () => {
+      const { t, ctx } = await world();
+      await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+      await fail(ctx, NO_ROOM);
+      const d = t.deploys[0];
+      t.daemon_commands.find(c => c._id === d.send_command)[pickup] = Date.now();
+      const post = (fields: Record<string, unknown>) => (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", ...fields });
+      expect(await post({ exited: 1 })).toMatchObject({ status: "requested" });
+      await post({ status: "running", entering: "send", device_id: STANDBY });
+      await post({ status: "running", send_phase: "preparing", device_id: STANDBY });
+      const before = structuredClone(d);
+      for (const fields of [{ status: "failed" }, { status: "running", sent: true }, { status: "live" }]) {
+        await expect(post(fields)).rejects.toThrow("moved");
+      }
+      await post({ exited: 1, output: "stale" });
+      expect(d).toEqual(before);
+      t.api_tokens.find(x => x.user_id === ME).device_id = STANDBY;
+      const bound = { api_token: `${TOKEN}.${STANDBY}` };
+      await post({ ...bound, status: "running", note: "still working" });
+      expect(d.note).toBe("still working");
+      await post({ ...bound, exited: 1, output: "standby log" });
+      expect(d.output_tail).toBe("standby log");
+      expect(await post({ ...bound, status: "failed" })).toMatchObject({ status: "failed" });
+    });
+  }
 
   test("with every machine tried, the next such stop fails the deploy as before", async () => {
     const { t, ctx } = await world();
     await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
     await fail(ctx, NO_ROOM);
-    expect(await fail(ctx, NO_ROOM)).toEqual({ short_id: "dp-1", status: "failed" });
+    expect(await (report as any)._handler(ctx, { api_token: TOKEN, device_id: STANDBY, deploy: "dp-1", status: "failed", note: NO_ROOM })).toEqual({ short_id: "dp-1", status: "failed" });
     expect(t.deploys[0]).toMatchObject({ status: "failed", device_id: STANDBY });
   });
 
