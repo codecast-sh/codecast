@@ -21,7 +21,7 @@ function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Ide
   writeFileSync(join(root, "packages/convex/.env.local"), "CONVEX_DEPLOYMENT=other\n");
   const stub = (name: string, body: string) => { writeFileSync(join(root, "bin", name), `#!/bin/bash\n${body}\n`); chmodSync(join(root, "bin", name), 0o755); };
   // The last npx call's arguments, one by one.
-  stub("npx", `echo npx >> "${root}/started"\nprintf '%s\\0' "$@" > "${root}/argv"\n[ -f "${root}/packages/convex/.env.local" ] || : > "${root}/held"\necho "npx $*" >> "${root}/calls"\necho '{"ok":true}'`);
+  stub("npx", `echo npx >> "${root}/started"\nprintf '%s\\0' "$@" > "${root}/npx-argv"\n[ -f "${root}/packages/convex/.env.local" ] || : > "${root}/held"\necho "npx $*" >> "${root}/calls"\necho '{"ok":true}'`);
   // Asking who is signed in is no key fetched.
   stub("cast", `echo cast >> "${root}/started"\nif [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"`);
   stub("git", `echo git >> "${root}/started"\ncase "$*" in *user.name) ${gitName ? `echo "${gitName}"` : "exit 1"} ;; *) echo someone@example.com ;; esac`);
@@ -38,7 +38,7 @@ function run(args: string[], { env = {}, answer, ...who }: Opts = {}) {
   const r = spawnSync(cmd, argv, { encoding: "utf-8", timeout: 20_000, env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...env } });
   const calls = existsSync(join(root, "calls")) ? readFileSync(join(root, "calls"), "utf-8").trim().split("\n") : [];
   const read = (f: string, by: string) => (existsSync(join(root, f)) ? readFileSync(join(root, f), "utf-8").split(by).slice(0, -1) : []);
-  return { code: r.status, started: read("started", "\n"), argv: read("argv", "\0"), err: r.stderr, said: r.stdout + r.stderr, calls, held: existsSync(join(root, "held")), actor: calls.join("\n").match(/"actor":"([^"]*)"/)?.[1] };
+  return { code: r.status, started: read("started", "\n"), argv: read("npx-argv", "\0"), err: r.stderr, said: r.stdout + r.stderr, calls, held: existsSync(join(root, "held")), actor: calls.join("\n").match(/"actor":"([^"]*)"/)?.[1] };
 }
 const refused = (r: ReturnType<typeof run>) => {
   expect(r.code).toBe(2);
@@ -63,8 +63,9 @@ test("a refused sign-in for a dev server says to sign in on the page", () => {
 
 const TEAMS = ["data", "teams", "--limit", "5000", "--format", "jsonArray"];
 test("--push is refused before anything is started, whoever asks and wherever it stands", () => {
-  const callers: Opts[] = [{}, { env: { CODECAST_PROD_RUN: "product-fit" } }, { signedIn: WARNED }, { answer: "y" }];
-  for (const args of [["users:listUsers", "{}", "--push"], ["--push", "users:listUsers"], ["users:listUsers", "--push=true"], ["data", "teams", "--push"]]) {
+  const byHash = [["apiTokens:endByHash", "/list", "confirm", "--push"], ["apiTokens:endByHash", "--push", "/list"], ["--push", "apiTokens.ts:endByHash", "{}"]];
+  const callers: Opts[] = [ROWS, {}, { env: { CODECAST_PROD_RUN: "product-fit" } }, { signedIn: WARNED }, { answer: "y" }];
+  for (const args of [["users:listUsers", "{}", "--push"], ["--push", "users:listUsers"], ["users:listUsers", "--push=true"], ["data", "teams", "--push"], ...byHash]) {
     for (const who of callers) {
       const r = run(args, who);
       expect(r.code).toBe(2);
@@ -245,8 +246,8 @@ test("row-check takes no other call and no other shape", () => {
     ["apiTokens:statusByHash", file, "confirm"],
     ["apiTokens:statusByHash", file, ""],
     ["apiTokens:endByHash", file, "yes"],
-    ["apiTokens:endByHash", file, "confirm", "--push"],
-    ["apiTokens:endByHash", "--push", file],
+    ["apiTokens:endByHash", file, "confirm", "--watch"],
+    ["apiTokens:endByHash", "--watch", file],
     ["apiTokens:endByHash", "list"],
     ["apiTokens:endByHash", JSON.stringify({ token_hashes: [HASHES[0]] })],
     ["apiTokens:endByHash", HASHES[0]!],
@@ -265,7 +266,7 @@ test("row-check takes no other call and no other shape", () => {
 test("the calls by hash are refused outside row-check, to a person at a terminal too", () => {
   for (const [args, opts] of [
     [["apiTokens:endByHash", JSON.stringify({ token_hashes: [HASHES[0]] })], { answer: "y" }],
-    [["--push", "apiTokens.ts:endByHash", "{}"], { answer: "y" }],
+    [["--watch", "apiTokens.ts:endByHash", "{}"], { answer: "y" }],
     [["apiTokens:statusByHash", "{}"], { signedIn: WARNED }],
   ] as [string[], Opts][]) {
     const r = run(args, opts);
