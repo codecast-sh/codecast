@@ -22,15 +22,14 @@ mock.module("sonner", () => {
 const realDraftWrites = await import("../../lib/pendingDraftWrites");
 let draftWritesScheduled = 0;
 mock.module("../../lib/pendingDraftWrites", () => ({ ...realDraftWrites, scheduleDraftWrite: () => { draftWritesScheduled++; } }));
-// The mic (DictateControls) draws through these tooltips; counting the ones it
+// The mic (DictateControls) draws through these tooltips; counting the one it
 // labels counts its renders, so a keystroke that draws it again shows.
 const realShortcuts = { ...(await import("../KeyboardShortcutsHelp")) };
 let micRenders = 0;
-const MIC_LABELS = new Set(["Dictate", "Dictation settings"]);
 mock.module("../KeyboardShortcutsHelp", () => ({
   ...realShortcuts,
   ShortcutTooltip: (props: any) => {
-    if (MIC_LABELS.has(props.label)) micRenders++;
+    if (props.label === "Dictate") micRenders++;
     return <realShortcuts.ShortcutTooltip {...props} />;
   },
 }));

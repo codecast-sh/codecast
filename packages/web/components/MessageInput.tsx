@@ -2385,7 +2385,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         </ShortcutTooltip>
       )}
       {/* Just before send, in whichever row holds it; the rich editor has no mic. */}
-      {!composeMode && <DictateControls dictation={dictation} size={bareComposer ? "bare" : "dock"} onMenuClosed={focusComposerBox} />}
+      {!composeMode && <DictateControls dictation={dictation} size={bareComposer ? "bare" : "dock"} />}
     </>
   );
 
