@@ -43,7 +43,7 @@ export interface HostCastUpdate {
  *  nothing about whether the host is behind. */
 export const CAST_UNREADABLE = "unreadable";
 
-const NO_CAST = "CAST-NOT-INSTALLED";
+export const NO_CAST = "CAST-NOT-INSTALLED";
 
 /** How long the prep waits for a host's cast once the usual 30 s ran out: a
  *  host held at its disk's IO limit took longer than that to start cast. */
@@ -191,7 +191,7 @@ export async function castForPrepare(
     }
     throw new HostCastBehind(
       `the host runs cast ${shown}, and starting work there needs ${START_NEEDS_CAST} or newer; ${why}, so nothing was installed or started. ` +
-        `Whoever looks after that machine can update it: cast hosts update ${from.hostId ?? host.address}`,
+        `Whoever looks after that machine can update it: cast hosts update ${from.hostId ?? host.address}${updates !== "on" && from.hostId ? ` --confirm ${from.hostId}` : ""}`,
     );
   }
   const fail = (why: string) => new HostCastBehind(`the host runs cast ${shown}, behind this laptop's ${laptop}, and ${why}; nothing was started there (cast hosts update to retry)`);
