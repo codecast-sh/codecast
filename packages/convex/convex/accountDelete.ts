@@ -6,20 +6,17 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { deleteBookmarkWithRevision } from "./bookmarkViewWrites";
 import { noteRequestedLogDelete } from "./lib/recordsKept";
+import { ACCESS_ROWS } from "./lib/accountAccess";
 import { forgetVoice } from "./lib/voiceForget";
 import { sha256Hex } from "./lib/hash";
 
 // Deleting an account runs in budgeted background passes: an account with a
 // few hundred sessions holds far more rows than one mutation can delete inside
-// its time limit. Access goes first (sign-in sessions and CLI tokens), so the
+// its time limit. Access goes first (lib/accountAccess.ts), so the
 // account is unusable from the first pass; the user row and its sign-in
 // identities go last, once nothing else references it.
 
 // (table, index, field) for every row the account owns. Index leads on field.
-const FIRST: ReadonlyArray<readonly [string, string, string]> = [
-  ["authSessions", "userId", "userId"],
-  ["api_tokens", "by_user_id", "user_id"],
-];
 const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["decisions", "by_user_id", "user_id"],
   ["patterns", "by_user_id", "user_id"],
@@ -43,6 +40,8 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["priority_progress", "by_owner_created", "owner"],
   // A person's voice samples (biometric): gone with the account.
   ["voiceprints", "by_user", "user_id"],
+  ["passkeys", "by_user", "user_id"],
+  ["mcp_bearer_reads", "by_user", "user_id"],
   // Their texts with codecast's line, then the paired phone itself.
   ["channel_messages", "by_user_created", "user_id"],
   ["phone_pair_tokens", "by_user", "user_id"],
@@ -134,7 +133,7 @@ async function deletePrePairingTexts(ctx: MutationCtx, userId: Id<"users">, budg
 
 /** One budgeted pass over the account. Returns true when rows remain. */
 export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): Promise<boolean> {
-  let budget = await deleteOwned(ctx, userId, FIRST, PASS_BUDGET);
+  let budget = await deleteOwned(ctx, userId, ACCESS_ROWS, PASS_BUDGET);
   if (budget <= 0) return true;
 
   // Each conversation's own rows are purged by its own scheduled job.
