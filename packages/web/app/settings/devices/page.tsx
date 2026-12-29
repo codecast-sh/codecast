@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
-import { Archive, ArrowRightLeft, ChevronRight, Cloud, Hourglass, MonitorSmartphone, Terminal } from "lucide-react";
+import { Archive, ArrowRightLeft, ChevronRight, Cloud, Hourglass, MonitorSmartphone, Terminal, TriangleAlert } from "lucide-react";
 import { RemoteMachineSetup } from "../../../components/settings/RemoteMachineSetup";
 import { useInboxStore } from "../../../store/inboxStore";
 import { Button } from "../../../components/ui/button";
@@ -19,6 +19,7 @@ import { cn } from "../../../lib/utils";
 import { ConfirmButton } from "../../../components/integrations/parts";
 import { canRemoveMachine, splitStaleMachines } from "../../../lib/staleMachines";
 import { describeDeviceFreeze } from "../../../lib/daemonHealthCopy";
+import { machineAttention, repoBase } from "../../../lib/machineAttention";
 import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
@@ -45,10 +46,6 @@ function repoTone(r: RepoPlane): { dot: string; label: string; labelClass: strin
   if (!r.origin_ok) return { dot: "bg-sol-red", label: "no usable origin", labelClass: "text-sol-red" };
   if (r.fetch_ok === false) return { dot: "bg-sol-red", label: "fetch failing", labelClass: "text-sol-red" };
   return { dot: "bg-sol-green", label: "ok", labelClass: "text-sol-text-dim" };
-}
-
-function repoBase(root: string): string {
-  return root.split("/").filter(Boolean).pop() ?? root;
 }
 
 /** One repo's git health on a device: dot, name, branch, drift, identity. */
@@ -411,9 +408,11 @@ const reservedJob = (d: Device) => d.reserved_for?.split(/\s*[(;]/)[0].trim();
 
 /**
  * One expandable row per machine. Configuration stays behind its name so
- * the roster remains scannable as hosts are added.
+ * the roster remains scannable as hosts are added; what needs the person is
+ * said on the closed row, and what to do about it comes first once it is open.
+ * An inactive machine says nothing: nobody can act on it.
  */
-function MachineSummaryRow({ d, distinction, waiting }: { d: Device; distinction?: string; waiting?: boolean }) {
+function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; distinction?: string; waiting?: boolean; inactive?: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const sharedWith = useSharedWithLabel(d);
@@ -438,12 +437,20 @@ function MachineSummaryRow({ d, distinction, waiting }: { d: Device; distinction
           <div className="truncate text-meta text-sol-text-dim">
             {[reservedJob(d) || (d.is_remote ? t("Any work") : deviceKindLabel(d)), d.online ? null : `last seen ${relativeSeen(d.last_seen)}`, sharedWith].filter(Boolean).join(" · ")}
           </div>
+          {!open && !inactive && machineAttention(d).map((a) => (
+            <div key={a.text} data-machine-attention className="mt-0.5 flex items-center gap-1 text-meta" style={{ color: `var(${a.colorVar})` }}>
+              <TriangleAlert className="h-3 w-3 shrink-0" />
+              <span className="truncate">{a.text}</span>
+            </div>
+          ))}
         </button>
         <RemoveMachineButton d={d} />
       </div>
       {waiting && <MachineWaitingSessions deviceId={d.device_id} />}
       {open && (
         <div className="pb-1.5 pl-9">
+          <DeviceFreezeLine d={d} />
+          <GrantAccessCard d={d} blocked={(d.git_plane ?? []).filter((r) => r.needs_access)} />
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
           <MachineTailnet device={d} />
@@ -456,19 +463,29 @@ function MachineSummaryRow({ d, distinction, waiting }: { d: Device; distinction
 
 type RowNames = ReturnType<typeof listedDeviceNames>;
 
-/** One pool of numbered machines ("Codecast Worker"): how many are up, and its
- *  machines behind it. The pool autoscale copies carries that control. */
+/** One pool of numbered machines ("Codecast Worker"): how many are up, how many
+ *  need the person, and its machines behind it. The pool autoscale copies carries that control. */
 export function MachinePoolRow({ pool, names }: { pool: MachinePool<Device>; names: RowNames }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const online = pool.machines.filter((d) => d.online).length;
   const template = pool.machines.find((d) => d.cloud_autoscale?.enabled);
+  const attention = pool.machines.filter((d) => machineAttention(d).length > 0).length;
+  const attentionLabel = attention === 1 ? t("1 needs attention") : t("{count} need attention", { count: attention });
   return (
     <div data-machine-pool={pool.name}>
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="group flex w-full items-center gap-3 px-4 py-3 text-left sm:px-5">
         <span className="min-w-0 truncate text-sm text-sol-text">{pool.name}</span>
         <ChevronRight className={`h-3 w-3 shrink-0 text-sol-text-dim transition-transform ${open ? "rotate-90" : ""}`} />
         {template && !open && <span className="shrink-0 text-meta text-sol-green">{t("Autoscale")}</span>}
+        {attention > 0 && !open && (
+          <span data-pool-attention role="img" aria-label={attentionLabel} title={attentionLabel} className="flex shrink-0 items-center gap-1 text-meta tabular-nums text-sol-yellow">
+            <TriangleAlert className="h-3 w-3" />
+            {/* A narrow screen keeps the pool's name whole: the count alone. */}
+            <span className="sm:hidden">{attention}</span>
+            <span className="hidden sm:inline">{attentionLabel}</span>
+          </span>
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-meta tabular-nums text-sol-text-muted">
           <DeviceDot online={online > 0} />
           {t("{online} of {total} online", { online, total: pool.machines.length })}
@@ -486,8 +503,7 @@ export function MachinePoolRow({ pool, names }: { pool: MachinePool<Device>; nam
 
 const CHECKOUTS_SHOWN = 30;
 
-/** Everything a machine reports plus what a person set on it. Shared by the
- *  full card and by an inactive row once it is opened. */
+/** Everything a machine reports plus what a person set on it, shown once its row is opened. */
 function DeviceDetails({ d }: { d: Device }) {
   const measured = (d.git_plane ?? []).filter(checkoutMeasured);
   return (
@@ -504,7 +520,6 @@ function DeviceDetails({ d }: { d: Device }) {
         </span>
         <span className="font-mono opacity-60">{d.device_id.slice(0, 12)}</span>
       </div>
-      <DeviceFreezeLine d={d} />
       {d.is_remote && <CloudHostPanel d={d} />}
       {measured.length > 0 && (
         <ul className="mt-2 space-y-1">
@@ -513,7 +528,6 @@ function DeviceDetails({ d }: { d: Device }) {
           ))}
         </ul>
       )}
-      <GrantAccessCard d={d} blocked={(d.git_plane ?? []).filter((r) => r.needs_access)} />
       {d.local_project_roots.length > 0 && (
         <details className="mt-2 group">
           <summary className="cursor-pointer text-meta text-sol-text-muted hover:text-sol-text select-none">
@@ -716,7 +730,7 @@ export default function DevicesSettingsPage() {
             ) : undefined
           }
         >
-          {stale.map((d) => <MachineSummaryRow key={d.device_id} d={d} distinction={names.get(d.device_id)?.host} />)}
+          {stale.map((d) => <MachineSummaryRow key={d.device_id} inactive d={d} distinction={names.get(d.device_id)?.host} />)}
         </SettingsSection>
       )}
       <TeamMachinesSection />
