@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeFrozenChange } from "./flowChange";
 import { lineRunDir, runSlug, runWorkflow } from "./runner";
-import { git, graphIn, origLog, server, useSandbox, world } from "./subjectStation.testkit";
+import { CONV, git, graphIn, origLog, server, start, useSandbox, world } from "./subjectStation.testkit";
 
 useSandbox();
 
@@ -32,5 +32,41 @@ describe("a run with no session behind its change", () => {
     expect(fs.realpathSync(spawn.project_path)).toBe(fs.realpathSync(tree));
     expect(git(root, "show", "feat:a.txt")).toBe("good");
     expect(s.sent().filter((m) => /^Check failed/.test(m.body))).toHaveLength(0);
+  }, 60_000);
+});
+
+describe("a run whose session is out of usage", () => {
+  // `back`: the read of its row from which the session has usage again.
+  const play = async (back: number, subjectLimitMs: number) => {
+    const { root, edit } = world("bad\n");
+    const tree = path.join(root, ".codecast", "worktrees", "change-ct-9");
+    let reads = 0;
+    const spawned = () => s.calls.some((c) => c.route === "/cli/spawn");
+    const s: ReturnType<typeof server> = server(() => { if (spawned()) fs.writeFileSync(path.join(tree, "a.txt"), "good\n"); }, {
+      row: (briefed) => {
+        if (!briefed || spawned()) return {};
+        if (++reads < back) return { work_state: "needs_input", is_live: false, agent_status: "hibernated", blocked_on: "limit" };
+        if (reads === back) edit("good\n");
+        return {};
+      },
+    });
+    const { outcome } = await start(root, undefined, { run: { subjectLimitMs } });
+    expect(outcome).toBe("completed");
+    expect(git(root, "show", "codecast/change-ct-9:a.txt")).toBe("good");
+    return { s, spawned: spawned() };
+  };
+
+  test("the run fixes the change itself, and tells the session it need not", async () => {
+    const { s, spawned } = await play(Infinity, 20);
+    expect(spawned).toBe(true);
+    const told = s.sent().filter((m) => /out of usage/.test(m.body));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatchObject({ to: CONV, quiet: true });
+  }, 60_000);
+
+  test("a session back within the time fixes it as ever", async () => {
+    const { s, spawned } = await play(5, 60_000);
+    expect(spawned).toBe(false);
+    expect(s.sent().some((m) => /out of usage/.test(m.body))).toBe(false);
   }, 60_000);
 });

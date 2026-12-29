@@ -14,8 +14,11 @@ digraph change {
   direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=1200]
   // On Codex, so a release never waits on the Claude accounts the sessions share.
   direct_review [agent=codex, guide="@change/review.guide.md"]
-  direct_revise [label="Fix findings", prompt="@change/review_fix.md"]
-  checks_fix [label="Fix CI", backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
+  // A fix goes to the change's own session; `agent` is who does it when that session does not exist or is out of usage.
+  direct_revise [label="Fix findings", agent=codex, prompt="@change/review_fix.md"]
+  direct_conflict [agent=codex]
+  direct_ci_red [agent=codex]
+  checks_fix [label="Fix CI", agent=codex, backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
   direct_untested [shape=Msquare, label="Not tested", machine=true, stop="CI gave no verdict on the change. $direct_ci.summary"]
 
   // Main moving is no fault of the change: it goes onto main again, as often as it takes within reason.

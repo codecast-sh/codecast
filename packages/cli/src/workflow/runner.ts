@@ -53,6 +53,7 @@ import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from ".
 import { carriedFailureNote } from "./unpushedCommits.js";
 import { webBaseUrl } from "../config/readLocalConfig.js";
 import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAnswerMessage, lastSaid, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
+import { LimitWatch, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
 import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
@@ -408,12 +409,16 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
     context["station_dead"] = node.id;
     return "failure";
   }
-  if (!subject) {
+  const byHand = async (at: string): Promise<NodeOutcome> => {
     await recordBriefTree(cwd, context);
     const sentAt = Date.now();
-    const outcome = await executeSessionNode(node, graph, context, tree!, options);
+    const outcome = await executeSessionNode(node, graph, context, at, options);
     return outcome === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, "the change") : outcome;
-  }
+  };
+  if (!subject) return byHand(tree!);
+  // A hand this runner's last life left at the station was doing it for a subject out of usage (below): it goes on.
+  const handed = options.resumed?.node_id === node.id && options.resumed.hands[node.id] ? await runWorktreePath(cwd, context["worktree"]) : null;
+  if (handed) return byHand(handed);
   const row = await subjectRow((route, body) => cliCall(options, route, body), subject);
   if (!row) {
     context["last_error"] = `The session the change came from (${subject.shortId}) cannot be read, so nobody can work on what the run found.${found}`;
@@ -447,6 +452,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   // It answers only with a turn after the brief reached it (a detached run's caller can still be mid-turn when a fast check fails); where the delivery cannot be read, the send is when it arrived.
   const answer = async (count: number, at: number, delivery: boolean) => waitOnStation(node, graph, context, cwd, options, undefined, {
     ...subject, sentAtCount: count, sentAt: at, awaitDelivery: delivery, unreadDeliveryAt: at - CLOCK_SKEW_MS, turn: await new SubjectTurn({ cwd, branch: readFrozenChange(context["run_dir"])?.branch ?? context["branch"] ?? null, shortId: subject.shortId, conversationId: subject.conversationId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, note }), taskWaitReadMs: options.taskWaitReadMs }).begin(),
+    ...(checkout ? {} : { limitMs: options.subjectLimitMs ?? SUBJECT_LIMIT_MS }),
     onPerson: (pin) => waiting(pin === null ? on : { ...on, since: Date.now(), note: pin.slice(0, 600), blocked: true }),
     onTaskWait: (what) => waiting({ ...on, since: Date.now(), note: `Waiting on ${what}; goes on once that clears or ${subject.shortId} next ends a turn` }),
   }).then((o) => (o === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, `session ${subject.shortId}'s change`) : o));
@@ -455,7 +461,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   // A turn that changed nothing and disputed nothing is not checked again where the station holds unchanged (subjectHold.ts).
   const outcome = await (await import("./subjectHold.js")).holdUnchanged({ hold: !!node.hold_unchanged, nodeId: node.id, context, subject, sentAt, taskId: options.taskId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, since: Date.now(), note }), told: !!kept.now.told, tell: (body) => cliCall(options, "/cli/messages/send", { to: subject.conversationId, ...(options.runSession ? { from: options.runSession } : {}), body, wake: true }).then((r) => (kept.keep({ told: true }), r)), count: async () => (await subjectRow((route, body) => cliCall(options, route, body), subject))?.message_count ?? 0, first: await awaiting(kept.now.count, kept.now.at, kept.now.delivery), again: (count) => awaiting(count, Date.now(), false) });
   kept.drop();
-  return waiting(null).then(() => outcome);
+  return waiting(null).then(() => takeOverIfLimited({ outcome, context, node, subject, cwd, found, byHand, tell: (body) => sendToSubject(options, context, subject, body, subjectSendKey(options, context, `${node.id}.limited`), true) }));
 }
 
 async function refreezeAfterFix(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions, sentAt: number, whose: string): Promise<NodeOutcome> {
@@ -696,7 +702,7 @@ async function waitOnStation(
   // checkout's writer's as never read (below). A writer's wait ends early once `abort` says another writer's has
   // stopped the station. `onPerson` reports a blocked pin the station waits under (its text), and null once the
   // session is back at work. `turn` reads the subject's turn from its agent and its pushes (subjectTurn.ts).
-  subject?: Subject & { sentAtCount: number; sentAt: number; awaitDelivery?: boolean; unreadDeliveryAt?: number; abort?: { stopped: boolean }; onPerson?: (pin: string | null) => Promise<unknown>; onTaskWait?: (what: string) => Promise<unknown>; turn: SubjectTurn },
+  subject?: Subject & { limitMs?: number; sentAtCount: number; sentAt: number; awaitDelivery?: boolean; unreadDeliveryAt?: number; abort?: { stopped: boolean }; onPerson?: (pin: string | null) => Promise<unknown>; onTaskWait?: (what: string) => Promise<unknown>; turn: SubjectTurn },
 ): Promise<NodeOutcome> {
   if (!options.convexSiteUrl || !options.apiToken) return couldNotStart(node, context, "session nodes need an authenticated CLI (cast auth)");
   const agent = toConvexAgentType(fromConvexAgentType(String(node.agent || "claude").toLowerCase()));
@@ -848,6 +854,7 @@ async function waitOnStation(
   let briefAt: number | null | undefined = subject?.awaitDelivery ? undefined : subject?.sentAt;
   // The transcript length at which the hand's park flag was last re-stamped (/cli/accounts/restamp-park).
   let restampedAt = -1;
+  const limited = new LimitWatch(subject?.limitMs);
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
   // A dormant pin while its task waits holds the same way, its note what the task waits on (`onTaskWait`).
@@ -1031,6 +1038,7 @@ async function waitOnStation(
     }
     // A parked hand (limit, throttle, dropped connection) resumes on its own: wait. A limit or throttle also stops
     // the node's clock (18 limit-parked hands hit their timeout, 2026-10-24); other parks keep it, so they still end.
+    if (limited.over(parkedOn)) { context["subject_limited"] = "1"; return "failure"; }
     if (parkedOn && CONTINUE_BANNER_KINDS.includes(parkedOn)) {
       const quota = parkedOn === "limit" || parkedOn === "throttle";
       if (lastState !== `parked:${parkedOn}`) console.log(`${c.dim}  ${shortId}: parked on ${parkedOn}, waiting for it to resume${quota ? "; the node's clock stops until it does" : ""}${c.reset}`);
@@ -1681,6 +1689,7 @@ export interface RunOptions {
   planId?: string;
   /** The session running the workflow; stamped as spawned_by on session nodes. */
   spawnerSession?: string;
+  subjectLimitMs?: number; // tests: SUBJECT_LIMIT_MS (subjectLimit.ts)
   /** The run's own session (workflow_runs.primary_conversation_id): stations nest under it. */
   runSession?: string;
   /** Settle poll for session nodes (tests shorten it). */

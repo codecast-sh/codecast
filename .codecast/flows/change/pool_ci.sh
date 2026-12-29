@@ -22,8 +22,11 @@ carry() {
 wt="$(cast ws path $worktree 2>/dev/null)"
 { [ -n "$wt" ] && cd "$wt"; } || carry "CI did not run: the run has no worktree on this machine."
 grep -q 'command("judge")' packages/cli/src/ciCommand.ts 2>/dev/null || carry "CI did not run here: this change's tree predates cast ci judge."
-bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
+# The station ends at 20 minutes, which would stop the run as untested. Two changes ended so on 2026-12-29, waiting on a
+# CI job that hung: the wait ends first, and Land, which asks CI itself, takes the change.
+perl -e 'alarm shift; exec @ARGV' 1140 bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
 code=$?
+[ "$code" -eq 142 ] && carry "CI gave no verdict within 19 minutes."
 [ "$code" -eq 3 ] && carry "CI gave no verdict on the change."
 [ "$code" -eq 0 ] && rm -f "$run_dir/rebase-unchecked"
 exit "$code"
