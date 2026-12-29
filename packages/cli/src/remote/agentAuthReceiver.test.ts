@@ -29,7 +29,7 @@ function config(userId: string): void {
 /** Run the receiver exactly as ssh would, against the temp HOME. */
 function run(bundle: Partial<AgentAuthBundle> & Record<string, unknown>) {
   const full = { origin: { user_id: "U", device_id: "D", pushed_at: "2026-09-07T12:00:00Z" }, files: [], absent: [], codexTrustPaths: [], ...bundle };
-  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", AGENT_AUTH_RECEIVER], {
+  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -B -c \"$0\"", AGENT_AUTH_RECEIVER], {
     input: JSON.stringify(full), encoding: "utf-8",
     env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "2" },
     timeout: 30_000,
@@ -341,7 +341,7 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     // An exception raised between the steps (outside every per-step try).
     const script = AGENT_AUTH_RECEIVER.replace("        # 5. trust\n", '        raise RuntimeError("boom")\n        # 5. trust\n');
     expect(script).not.toBe(AGENT_AUTH_RECEIVER);
-    const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", script], {
+    const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -B -c \"$0\"", script], {
       input: JSON.stringify(full), encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "2" }, timeout: 30_000,
     });
     expect(r.stderr).toBe("");
@@ -352,9 +352,9 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(fs.existsSync(path.join(home, ".codecast", "mirror.lock"))).toBe(false);
   });
 
-  test("the exact command line copyAgentAuthToRemote sends (`umask 077; python3 -c <shq(script)>`) runs the receiver", () => {
+  test("the exact command line copyAgentAuthToRemote sends (`umask 077; python3 -B -c <shq(script)>`) runs the receiver", () => {
     config("U");
-    const r = spawnSync("/bin/sh", ["-c", `umask 077; python3 -c ${shq(AGENT_AUTH_RECEIVER)}`], {
+    const r = spawnSync("/bin/sh", ["-c", `umask 077; python3 -B -c ${shq(AGENT_AUTH_RECEIVER)}`], {
       input: JSON.stringify({ origin: { user_id: "U", device_id: "D", pushed_at: "z" }, files: [file("~/.grok/auth.json", "{}")], absent: [], codexTrustPaths: [] }),
       encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "2" }, timeout: 30_000,
     });

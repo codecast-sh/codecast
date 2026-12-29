@@ -1,7 +1,7 @@
 /**
  * The host side of a sign-in push to a machine kept for its records
  * (contracts/machineCopies "renewals"): a python3 program run
- * as `umask 077; python3 -c <script>` with { kind, body } as JSON on stdin.
+ * as `umask 077; python3 -B -c <script>` with { kind, body } as JSON on stdin.
  * It shares the agent auth receiver's helpers and lock, and has its own main:
  * the receiver's steps that add or delete are never reached from here.
  *

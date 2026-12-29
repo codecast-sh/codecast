@@ -821,9 +821,9 @@ export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: stri
 // the credential push: ssh stdin only, umask 077, hard 60s kill.
 // --------------------------------------------------------------------------
 
-/** ssh argv that runs a receiver with its JSON on stdin. */
+/** ssh argv that runs a receiver with its JSON on stdin. -B: a Mac's python3 would leave its cache in the home there. */
 function receiverArgs(host: RemoteHost, program: string): string[] {
-  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(program)}`];
+  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -B -c ${shq(program)}`];
 }
 
 /**
