@@ -43,19 +43,24 @@ function age(root = home): void {
 }
 
 function push(kind: string, body: unknown) {
-  return raw(JSON.stringify({ kind, body }));
+  return raw(JSON.stringify({ kind, body, from: "D" }));
 }
 function raw(input: string) {
   const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", RENEW_RECEIVER], { input, encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "1" }, timeout: 30_000 });
   expect(r.stderr).toBe("");
   return { status: r.status, stdout: r.stdout, ...parseAgentAuthReceiverOutput(r.stdout, r.status, r.stderr) };
 }
+/** The machine's own note of what was renewed, which every renewal writes. */
+const NOTES = ".codecast/login-renewals.jsonl";
+const notes = () => read(NOTES).trim().split("\n").map((l) => JSON.parse(l));
 /** Which paths a push changed, added or removed. Folders holding a replaced file, and ~/.codecast for its lock, get a new time. */
 function changes(run: () => void): string[] {
   age();
   const before = look();
   run();
   const after = look();
+  delete before[NOTES];
+  delete after[NOTES];
   expect(Object.keys(after)).toEqual(Object.keys(before));
   return Object.keys(before).filter((k) => before[k] !== after[k] && !before[k].endsWith(" dir"));
 }
@@ -224,6 +229,48 @@ d("a sign-in push to a machine kept for its records", () => {
     put(".codecast/aws-profiles.json", '{"profiles":["wake"],"set_at":5}\n');
     nothingWritten(() => expect(push("agents", bundle({ files })).kept).toEqual(["~/.aws other-profiles"]));
     nothingWritten(() => expect(push("agents", bundle({ files, awsPin: { profiles: null, set_at: 9 } })).kept).toEqual(["~/.aws other-profiles"]));
+  });
+
+  test("each file replaced is noted with its time and the device that sent it, and no value; nothing replaced, nothing noted", () => {
+    machine();
+    nothingWritten(() => push("agents", inStep()));
+    push("claude", '{"claude":"secret-1"}');
+    raw(JSON.stringify({ kind: "agents", from: "E", body: { ...bundle({ files: [file("~/.codex/auth.json", codex("2026-12-20T00:00:00Z", "secret-2"), { last_refresh: Date.parse("2026-12-20T00:00:00Z") })] }) } }));
+    expect(notes()).toEqual([
+      { at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/), login: "~/.claude/.credentials.json", from: "D" },
+      { at: expect.any(String), login: "~/.codex/auth.json", from: "E" },
+    ]);
+    expect(read(NOTES)).not.toContain("secret");
+    expect(fs.statSync(at(NOTES)).mode & 0o777).toBe(0o600);
+  });
+
+  test("a note that cannot be written says so, is not written through a link, and the login is renewed all the same", () => {
+    machine();
+    fs.writeFileSync(path.join(dir, "away"), "behind");
+    fs.symlinkSync(path.join(dir, "away"), at(NOTES));
+    const r = push("claude", '{"claude":"new"}');
+    expect(r).toMatchObject({ status: 0, files: 1 });
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors![0]).toStartWith("login-renewals:");
+    expect(fs.readFileSync(path.join(dir, "away"), "utf-8")).toBe("behind");
+  });
+
+  test("asked, the machine says whether Claude or Codex runs through Amazon Bedrock there", () => {
+    const wants = () => push("agents", bundle({ asksBedrock: true })).wantsAws ?? false;
+    expect(wants()).toBe(false);
+    machine();
+    expect(wants()).toBe(false);
+    put(".codex/config.toml", 'model = "m"\n[profiles.x]\nmodel_provider = "amazon-bedrock"\n');
+    expect(wants()).toBe(false);
+    put(".codex/config.toml", 'model = "m"\nmodel_provider = "amazon-bedrock"\n[profiles.x]\n');
+    expect(wants()).toBe(true);
+    expect(push("agents", bundle({})).wantsAws).toBeUndefined();
+    put(".codex/config.toml", "model_provider = 'openai'\n");
+    expect(wants()).toBe(false);
+    put(".claude/settings.json", '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}');
+    expect(wants()).toBe(true);
+    put(".claude/settings.json", '{"env":{"CLAUDE_CODE_USE_BEDROCK":"0"}}');
+    expect(wants()).toBe(false);
   });
 
   test("a failed second file puts the first of the pair back", () => {

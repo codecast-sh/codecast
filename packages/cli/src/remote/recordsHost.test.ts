@@ -8,7 +8,7 @@ import { mirrorHomeToHost, runMirrorTick } from "../cloud/mirror/push";
 import { startStandaloneMirror } from "../cloud/mirror/runner";
 import { mirrorForPrepare, readyHostHome, type ReadyHostHomeOptions } from "../cloud/prepare";
 import { syncChoice } from "../hosts/syncChoice";
-import { collectAgentAuthBundle } from "./agentAuth";
+import { AGENT_AUTH_SOURCES, collectAgentAuthBundle, TOOL_AUTH_SOURCES } from "./agentAuth";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
 import { credentialPushScript, replaceFromStdin } from "./credentialPush";
 import { functionBlock } from "../test-helpers/sourceRegion";
@@ -187,7 +187,7 @@ describe("the login copies", () => {
     expect(copyAgentAuthToRemote(host, bundle).said).toBe("the agent logins in step");
     expect((await copyAgentAuthToRemoteAsync(host, bundle)).said).toBe("the agent logins in step");
     expect(fs.readdirSync(there).sort()).toEqual([".claude", ".codecast"]);
-    expect(fs.readdirSync(path.join(there, ".codecast"))).toEqual(["provider-keys.json"]);
+    expect(fs.readdirSync(path.join(there, ".codecast")).sort()).toEqual(["login-renewals.jsonl", "provider-keys.json"]);
   });
 
   test("an opt-in login pushed before the machine was kept for its records is not renewed there", async () => {
@@ -214,6 +214,92 @@ describe("the login copies", () => {
     // Free again, it is renewed.
     push(toRemoteHost((await hostReservations(said()))[0]!.host));
     expect(arrived()).toContain("second");
+  });
+
+  /** What this laptop holds: every login codecast can carry, and a made-up one of a tool it does not know yet. */
+  const everyLogin = (n: string) => ({
+    ...bundle,
+    files: [...new Set([...AGENT_AUTH_SOURCES, ...TOOL_AUTH_SOURCES].map((x) => x.remotePath)), "~/.config/gcloud/credentials.db", "~/.newtool/login"].map((p) => ({ path: p, content: `${p} ${n}`, mode: 0o600 })),
+    absent: ["~/.gone/login"],
+    claudeEnv: { OPENAI_API_KEY: `openai ${n}`, GROQ_API_KEY: `groq ${n}` },
+  });
+  const paths = (n: string) => everyLogin(n).files.map((f) => f.path);
+  const put = (rel: string, text: string) => { const f = path.join(there, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+  const on = (rel: string) => fs.readFileSync(path.join(there, rel), "utf-8");
+  /** The records machine with every login this laptop once pushed, and codecast's own sign-in. */
+  const holding = () => {
+    for (const f of everyLogin("old").files) put(f.path.slice(2), f.content);
+    put(".gone/login", "still here");
+    put(".codecast/config.json", '{"user_id":"U","auth_token":"its own"}');
+    put(".codecast/mirrored-claude-env.json", '["GROQ_API_KEY","OPENAI_API_KEY"]');
+    put(".claude/settings.json", '{"env":{"OPENAI_API_KEY":"openai old","GROQ_API_KEY":"groq old"}}');
+    put(".codecast/agent-auth-origin.json", JSON.stringify({ user_id: "U", device_id: "D", files: Object.fromEntries([...paths("old"), "~/.gone/login"].map((p) => [p, "D"])) }));
+  };
+
+  test("a records machine: of every login this laptop holds only Codex's is sent; each other copy there survives, and nothing left out counts as gone", async () => {
+    for (const push of [copyAgentAuthToRemote, copyAgentAuthToRemoteAsync]) {
+      holding();
+      const res = await push(toRemoteHost(records), everyLogin("new"));
+      expect(res).toMatchObject({ pushed: true, files: 2, deleted: 0, env: ["OPENAI_API_KEY"] });
+      const sent = only();
+      expect(JSON.parse(sent.input).body).toMatchObject({ files: [{ path: "~/.codex/auth.json" }], absent: [], codexTrustPaths: [], claudeEnv: { OPENAI_API_KEY: "openai new" } });
+      for (const p of paths("new").filter((p) => p !== "~/.codex/auth.json")) {
+        expect(sent.input).not.toContain(`${p} new`);
+        expect(on(p.slice(2))).toBe(`${p} old`);
+      }
+      expect(sent.input).not.toContain("groq new");
+      expect(on(".codex/auth.json")).toBe("~/.codex/auth.json new");
+      expect(on(".gone/login")).toBe("still here");
+      expect(JSON.parse(on(".claude/settings.json"))).toEqual({ env: { OPENAI_API_KEY: "openai new", GROQ_API_KEY: "groq old" } });
+    }
+  });
+
+  test("a reservation that could not be read counts as a records one; any other machine still gets every login", () => {
+    writeHosts([entry("i-1", { reservationReadAt: undefined }), entry("i-4")]);
+    const [unread, free] = readHosts().map(toRemoteHost);
+    holding();
+    copyAgentAuthToRemote(unread!, everyLogin("new"));
+    expect(JSON.parse(only().input).body.files.map((f: { path: string }) => f.path)).toEqual(["~/.codex/auth.json"]);
+    copyAgentAuthToRemote(free!, everyLogin("new"));
+    expect(only().input).toBe(JSON.stringify(everyLogin("new")));
+  });
+
+  test("where Claude or Codex runs through Amazon Bedrock the AWS login follows, and only there", async () => {
+    for (const push of [copyAgentAuthToRemote, copyAgentAuthToRemoteAsync]) {
+      holding();
+      put(".codex/config.toml", 'model_provider = "amazon-bedrock"\n');
+      const res = await push(toRemoteHost(records), everyLogin("new"));
+      expect(res).toMatchObject({ files: 4, said: expect.stringContaining("Amazon Bedrock there, so its AWS login counts too: renewed") });
+      expect(on(".aws/credentials")).toBe("~/.aws/credentials new");
+      expect(on(".aws/config")).toBe("~/.aws/config new");
+      expect(on(".config/gh/hosts.yml")).toBe("~/.config/gh/hosts.yml old");
+      expect(calls()).toHaveLength(2);
+      fs.rmSync(path.join(dir, "calls"), { recursive: true });
+      fs.mkdirSync(path.join(dir, "calls"));
+      fs.rmSync(path.join(there, ".codex", "config.toml"));
+    }
+  });
+
+  test("the provider keys sent are Claude's and Codex's; a store that is not JSON is not quoted", async () => {
+    put(".codecast/provider-keys.json", '{"anthropic":"a old","openai":"o old","groq":"g old"}');
+    await copyProviderKeysToRemoteAsync(toRemoteHost(records), '{"anthropic":"a new","openai":"o new","groq":"g new"}');
+    expect(JSON.parse(only().input).body).toBe('{"anthropic":"a new","openai":"o new"}');
+    expect(JSON.parse(on(".codecast/provider-keys.json"))).toEqual({ anthropic: "a new", openai: "o new", groq: "g old" });
+    const broken = copyProviderKeysToRemoteAsync(toRemoteHost(records), "sk-made-up");
+    await expect(broken).rejects.toThrow("the provider key store is not readable JSON");
+    expect(calls()).toEqual([]);
+  });
+
+  test("codecast's own sign-in on the machine, which cast vault run uses, is in no push and stays byte for byte", async () => {
+    holding();
+    const before = on(".codecast/config.json");
+    const host = toRemoteHost(records);
+    copyCredentialToRemote(host);
+    await copyProviderKeysToRemoteAsync(host, '{"openai":"k"}');
+    copyAgentAuthToRemote(host, everyLogin("new"));
+    expect(calls().every((c) => !c.input.includes("config.json") && !c.input.includes("auth_token"))).toBe(true);
+    expect(paths("new")).not.toContain("~/.codecast/config.json");
+    expect(on(".codecast/config.json")).toBe(before);
   });
 
   test("no provider keys here, or a trust entry for a moved session: nothing is sent at all", async () => {
@@ -250,6 +336,16 @@ describe("the counts for the heartbeat", () => {
     ensureRemoteCodexTrust(host, "/w", { userId: "U", deviceId: "D" });
     await syncChoice(readHosts()[1], offline);
     expect(counted()).toEqual({ renewed: 0, refused: 4, unread: 0 });
+  });
+
+  test("logins left out on a records machine count as one refused copy per push, Codex's alone as none", async () => {
+    const host = toRemoteHost(records);
+    copyAgentAuthToRemote(host, { ...bundle, files: [{ path: "~/.codex/auth.json", content: "{}", mode: 0o600 }] });
+    await copyProviderKeysToRemoteAsync(host, '{"openai":"k"}');
+    expect(counted()).toBeUndefined();
+    copyAgentAuthToRemote(host, { ...bundle, files: ["~/.npmrc", "~/.config/gh/hosts.yml"].map((p) => ({ path: p, content: "x", mode: 0o600 })) });
+    await copyProviderKeysToRemoteAsync(host, '{"openai":"k","groq":"g"}');
+    expect(counted()).toEqual({ renewed: 0, refused: 2, unread: 0 });
   });
 
   test("a reservation that could not be read has its own number, and its renewals are not counted", async () => {

@@ -11,8 +11,9 @@
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
 import { hostReservations, loginsTo, readHosts, reservationOf, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
-import { withoutOptInLogins } from "./agentAuth.js";
+import { withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
 import { countCopy } from "./recordsCounts.js";
+import { keysForRecords, loginsForRecords, type RecordsBundles } from "./recordsLogins.js";
 import type { RemoteHost } from "./session-move.js";
 
 /** The registry entries at this host's address: a Scaleway Mac's RemoteHost, or one built by hand, carries no reservation of its own. */
@@ -21,7 +22,7 @@ const registered = (host: RemoteHost): CloudHost[] => readHosts().filter((h) => 
 /** The registry's id for this host, which outlives its address. */
 export const registeredId = (host: RemoteHost): string | undefined => registered(host)[0]?.id;
 
-const RENEWED_ONLY = "only the sign-ins it already has are renewed there";
+const RENEWED_ONLY = "only the Claude and Codex logins it already has are renewed there";
 
 type Reservation = Pick<RemoteHost, "reservedFor" | "reservationKnown">;
 /** `unread`: nothing says it is kept for its records, its reservation just could not be read. */
@@ -67,6 +68,20 @@ export function homeRefused(host: RemoteHost): string | undefined {
 export function leftOut(host: RemoteHost, said: string): { pushed: true; said: string } {
   countRefused(copiesTo(host));
   return { pushed: true, said };
+}
+
+/** `bundle` narrowed for a machine that only gets renewals (recordsLogins.ts); logins left out of it count as one copy refused. */
+export function agentsFor(host: RemoteHost, bundle: AgentAuthBundle): RecordsBundles {
+  const sent = loginsForRecords(bundle);
+  if (sent.leftOut) countRefused(copiesTo(host));
+  return sent;
+}
+
+/** The same for the provider key store. */
+export function keysFor(host: RemoteHost, blob: string): string {
+  const sent = keysForRecords(blob);
+  if (sent.leftOut) countRefused(copiesTo(host));
+  return sent.blob;
 }
 
 /** `host` with its reservation as the server has it now, or the last known one while the server is out of reach, and its opt-in logins decided again from the same read. */
