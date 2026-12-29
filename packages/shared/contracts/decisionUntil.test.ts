@@ -73,7 +73,8 @@ describe("an ask or an edit", () => {
   });
   test("a passed or unreadable time is refused", () => {
     expect(invalidUntil({ at: NOW }, NOW)).toContain("already passed");
-    expect(invalidUntil({ at: NaN }, NOW)).toContain("not a time");
+    for (const at of [NaN, Infinity, 99999999999999999, 8.64e15 + 1]) expect(invalidUntil({ at }, NOW)).toContain("not a time");
+    expect(invalidUntil({ at: 8.64e15 }, NOW)).toBeNull();
     expect(invalidUntil({ at: FIVE, then: "x".repeat(301) }, NOW)).toContain("one sentence");
     expect(invalidUntil({ at: FIVE, then }, NOW)).toBeNull();
     expect(invalidUntil(null, NOW)).toBeNull();
