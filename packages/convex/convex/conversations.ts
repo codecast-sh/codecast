@@ -28,6 +28,7 @@ import { cloudPlacementFor,
   titleLine,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
+import { requireTakeable } from "./lib/machineChange";
 import { forkedFromDetails } from "./lib/forkedFromDetails";
 import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
@@ -12958,6 +12959,8 @@ export const reconfigureSession = mutation({
     if (conv.cloud_placement === "pending" && args.target_device_id && userId !== conv.user_id) {
       throw new Error("Only the session's runner can move it off the cloud");
     }
+    const namedMachine = args.cloud_device_id ?? args.target_device_id;
+    if (namedMachine) await requireTakeable(ctx, conv, namedMachine);
     // Un-park: a row parked on the cloud host pointed back at a laptop. The
     // placement is cancelled (a late `cast cloud start` is fenced by the
     // token and removes the worktree it acquired), the live cloud_spawn is

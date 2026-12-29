@@ -23,13 +23,8 @@ export const DEVICE_ONLINE_MS = 2 * 60 * 1000;
 // (@codecast/shared/contracts/cloudPlacement) so the web composer and this
 // ladder answer "can this machine open that folder" identically. Re-exported
 // so every existing importer keeps its path.
-export { pathUnderRoot, platformCanOpenPath, pathHome, isRecordsReservation } from "@codecast/shared/contracts";
-import { pathUnderRoot, platformCanOpenPath, deviceServesPath, machineGoneQuiet, cloudHostBootable, isReservedDevice } from "@codecast/shared/contracts";
-
-/** A machine a person switched off: its reservation is exactly "off" or starts with "off:". Nothing wakes it by itself while that stands; its wake stamp, messages and sessions stay for when it is lifted. */
-export function isOffReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
-  return /^off(:|$)/i.test(d?.reserved_for?.trim() ?? "");
-}
+export { pathUnderRoot, platformCanOpenPath, pathHome, isRecordsReservation, isOffReservation } from "@codecast/shared/contracts";
+import { pathUnderRoot, platformCanOpenPath, deviceServesPath, machineGoneQuiet, cloudHostBootable, isReservedMachine } from "@codecast/shared/contracts";
 
 /** Minimal device shape the routing decision needs (a subset of the `devices` row). */
 export type RoutableDevice = {
@@ -40,7 +35,7 @@ export type RoutableDevice = {
   /** `process.platform` as reported by the heartbeat: "darwin" | "linux" | "win32". */
   platform?: string;
   /** A cloud host's last report from the laptop that manages it (cloudHostRetired). */
-  cloud_host?: { managed_by: string; state: string; at: number } | null;
+  cloud_host?: { managed_by: string; state: string; at: number; instance_id?: string } | null;
   /** The job this machine is kept for; automatic placement skips it (schema.ts devices.reserved_for). */
   reserved_for?: string | null;
 };
@@ -132,7 +127,9 @@ export function pickOwnerDevice(
   // A reserved machine takes work only by name (rungs 1 and 1b) or because the
   // session is already its own: a sleeping owner still gets its queued work.
   // Nothing below may choose one, even when it is the only machine left (8).
-  devices = devices.filter((d) => !isReservedDevice(d) || d.device_id === opts.ownerDeviceId);
+  // Judged over the whole roster: a hold on another id of the machine holds it.
+  const roster = devices;
+  devices = roster.filter((d) => !isReservedMachine(d, roster) || d.device_id === opts.ownerDeviceId);
 
   // Narrow to the machines that can open the path, but only on the word of
   // one that holds it or is still in service: a long-dead Linux VM must not

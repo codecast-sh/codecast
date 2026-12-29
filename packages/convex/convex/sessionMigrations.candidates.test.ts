@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { annotateHeld, collectMigrationCandidates, heldReason, movabilityFacts, performCreateBatch, resolveSelector } from "./sessionMigrations";
+import { DOWN_READS } from "./lib/migrationCandidates";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
 
@@ -47,7 +48,7 @@ describe("collectMigrationCandidates", () => {
     const conversations = [
       { _id: "conversations_parent", _creationTime: 1, user_id: USER, owner_device_id: LAPTOP, status: "active" },
       { _id: "conversations_worker", _creationTime: 2, user_id: USER, owner_device_id: LAPTOP, status: "active", is_subagent: true, parent_conversation_id: "conversations_parent" },
-      { _id: "conversations_task", _creationTime: 3, user_id: USER, owner_device_id: LAPTOP, status: "active", is_subagent: true, parent_conversation_id: "conversations_parent" },
+      { _id: "conversations_task", session_id: "agent-a1b2c3", _creationTime: 3, user_id: USER, owner_device_id: LAPTOP, status: "active", is_subagent: true, parent_conversation_id: "conversations_parent" },
     ];
     const managed_sessions = [{ _id: "managed_sessions_1", user_id: USER, conversation_id: "conversations_worker", last_heartbeat: now - 30_000 }];
     const ctx = { db: makeFakeDb({ conversations, managed_sessions, workflow_runs: [] }) } as any;
@@ -59,11 +60,178 @@ describe("collectMigrationCandidates", () => {
     expect(held.conversations_task).toContain("moves with its parent");
   });
 
+  // An offline machine reports nothing live, and that is when its workers have to be moved off it.
+  test("a worker with no live process moves on its own, and one inside its parent's process still does not", () => {
+    const nothingLive = { live: new Set<string>(), stepRefs: new Set<string>(), runParents: new Set<string>(), stays: new Map<string, string>() };
+    const child = { is_subagent: true, agent_type: "claude_code", parent_conversation_id: "conversations_parent" };
+    expect(heldReason({ ...child, _id: "conversations_worker", session_id: "5f0c", runs_in_parent: false }, nothingLive)).toBeNull();
+    expect(heldReason({ ...child, _id: "conversations_task", session_id: "agent-a1b2c3" }, nothingLive)).toContain("moves with its parent");
+    expect(heldReason({ ...child, _id: "conversations_task", session_id: "5f0d", runs_in_parent: true }, nothingLive)).toContain("moves with its parent");
+  });
+
+  // Its workers are then found by their own rows: no heartbeat of theirs is left to find them by.
+  test("a bulk move off an offline machine takes the workers that were at work there, with no heartbeat left", async () => {
+    const now = Date.now(), HOUR = 3_600_000;
+    const HOST = "down-host", UP = "up-host";
+    const wentDown = now - 12 * 24 * HOUR;
+    const row = (id: string, owner_device_id: string, updated_at: number, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, session_id: `s-${id}`, user_id: USER, owner_device_id, agent_type: "claude_code", status: "active", updated_at, ...more });
+    const worker = { is_subagent: true, runs_in_parent: false, parent_conversation_id: "conversations_lead" };
+    const hide = (at: number) => ({ inbox_closed_at: at, inbox_stashed_at: at, inbox_stash_hidden: true });
+    const conversations = [
+      row("lead", HOST, wentDown),
+      row("worker", HOST, wentDown - HOUR, worker),
+      row("inside", HOST, wentDown - HOUR, { ...worker, runs_in_parent: true }),
+      row("old", HOST, wentDown - 48 * HOUR, worker),
+      // Its last word was done; the next one took a new turn after saying so.
+      row("done", HOST, wentDown - HOUR, { ...worker, thread_state_status: "done", thread_state_at: wentDown - HOUR, last_turn_at: wentDown - 2 * HOUR }),
+      row("verdict", HOST, wentDown - HOUR, { ...worker, settle_verdict: "done", settle_verdict_at: wentDown - HOUR }),
+      row("resumed", HOST, wentDown - HOUR, { ...worker, thread_state_status: "done", thread_state_at: wentDown - 3 * HOUR, last_turn_at: wentDown - HOUR, last_turn_origin: "person", settle_verdict: "done", settle_verdict_at: wentDown - 3 * HOUR }),
+      // Closed by a person in the middle of a turn, against one born out of sight that nobody closed.
+      row("closedMidTurn", HOST, wentDown - HOUR, { ...worker, ...hide(6), started_at: 5 }),
+      row("closedLead", HOST, wentDown - HOUR, { ...hide(6), started_at: 5 }),
+      row("closedForget", HOST, wentDown - HOUR, { ...worker, ...hide(6), started_at: 5, fire_and_forget: true }),
+      row("forget", HOST, wentDown - HOUR, { ...worker, ...hide(5), started_at: 5, fire_and_forget: true }),
+      row("killed", HOST, wentDown - HOUR, { ...worker, inbox_killed_at: 5 }),
+      // Its machine is up and reports no process for it: it is at rest there.
+      row("resting", UP, now - HOUR, worker),
+    ];
+    const devices = [
+      { _id: "devices_1", user_id: USER, device_id: LAPTOP, label: "Mac", last_seen: now },
+      { _id: "devices_2", user_id: USER, device_id: HOST, label: "Down", is_remote: true, last_seen: wentDown },
+      { _id: "devices_3", user_id: USER, device_id: UP, label: "Up", is_remote: true, last_seen: now },
+    ];
+    const ctx = { db: makeFakeDb({ conversations, devices, managed_sessions: [], workflow_runs: [], org_template_instances: [], daemon_commands: [], migration_batches: [], session_migrations: [], pending_messages: [] }) } as any;
+    const listed = (await collectMigrationCandidates(ctx, USER, devices)).map((c) => String(c._id)).sort();
+    const atWork = ["conversations_forget", "conversations_lead", "conversations_resumed", "conversations_worker"];
+    expect(listed).toEqual(atWork);
+    const moved = async (what: object) => (await performCreateBatch(ctx, USER, { to_device_id: LAPTOP, dry_run: true, ...what }, now)).rows.map((r) => r.conversation_id).sort();
+    expect(await moved({ selector: { all: true } })).toEqual(atWork);
+    expect(await moved({ selector: { from_device_id: HOST } })).toEqual(atWork);
+    const named = ["conversations_done", "conversations_old", "conversations_resting", "conversations_verdict"];
+    expect(await moved({ conversation_ids: named })).toEqual(named);
+    // A close holds by name too, whichever form it took.
+    expect(await moved({ conversation_ids: ["conversations_closedMidTurn", "conversations_closedLead", "conversations_closedForget"] })).toEqual([]);
+  });
+
+  // Days later no heartbeat is left either, so when it was last active is all there is to find it by.
+  test("a session at work when its machine went down is a candidate past the machine's newest 300, and one past the cap is named", async () => {
+    const now = Date.now(), HOUR = 3_600_000, wentDown = now - 12 * 24 * HOUR;
+    const row = (id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, user_id: USER, owner_device_id: "down", status: "active", updated_at: wentDown - HOUR, ...more });
+    const worker = { is_subagent: true, runs_in_parent: false };
+    const conversations = [
+      row("worker", worker),
+      row("lead", { updated_at: wentDown - 2 * HOUR }),
+      row("inside", { ...worker, runs_in_parent: true }),
+      row("done", { ...worker, thread_state_status: "done", thread_state_at: wentDown - HOUR, last_turn_at: wentDown - 2 * HOUR }),
+      row("closed", { ...worker, inbox_closed_at: 6, inbox_stashed_at: 6, inbox_stash_hidden: true, started_at: 5 }),
+      row("old", { ...worker, updated_at: wentDown - 48 * HOUR }),
+      row("elsewhere", { ...worker, owner_device_id: "gone" }),
+      ...Array.from({ length: 300 }, (_, i) => row(`n${i}`, { _creationTime: 100 + i, status: "completed" })),
+    ];
+    const ctx = { db: makeFakeDb({ conversations, managed_sessions: [] }, { indexes: schemaIndexes(schema as any) }) } as any;
+    const find = async (opts = {}) => (await collectMigrationCandidates(ctx, USER, [{ device_id: "down", last_seen: wentDown }], opts)).map((c) => [String(c._id), !!c.unchecked]);
+    expect(await find()).toEqual([["conversations_worker", false], ["conversations_lead", false]]);
+    expect(await find({ cap: 1 })).toEqual([["conversations_worker", false], ["conversations_lead", true]]);
+    expect(await find({ only: new Set(["conversations_lead"]) })).toEqual([["conversations_lead", false]]);
+
+    // Another machine's activity uses up none of the reads, whatever it was doing when this one went down.
+    const other = Array.from({ length: DOWN_READS + 100 }, (_, i) => row(`o${i}`, { _creationTime: 500 + i, owner_device_id: "busy", updated_at: wentDown }));
+    const devices = [{ _id: "devices_1", device_id: "down", label: "Down", last_seen: wentDown }, { _id: "devices_2", device_id: "busy", last_seen: now }];
+    const select = async (more: object[], from_device_id: string) => await resolveSelector({ db: makeFakeDb({ conversations: [...conversations, ...more], managed_sessions: [] }, { indexes: schemaIndexes(schema as any) }) } as any, USER, devices, { from_device_id }) as any;
+    const beside = await select(other, "down");
+    expect(beside.conversations.map((c: any) => c._id)).toEqual(["conversations_worker", "conversations_lead"]);
+    expect(beside.unchecked).toEqual([]);
+
+    // A machine that holds more than can be read says so, to a move off it alone.
+    const many = Array.from({ length: DOWN_READS }, (_, i) => row(`m${i}`, { _creationTime: 500 + i, updated_at: 1 }));
+    expect((await select(many, "down")).unchecked).toEqual([expect.objectContaining({ title: "Older sessions on Down", unchecked: expect.stringContaining("too many sessions") })]);
+    expect((await select(many, "busy")).unchecked).toEqual([]);
+  });
+
+  // A machine that went down within the day still has their last heartbeats, which count as live.
+  // Sessions of its own are listed whatever their age among the newest 300; past those, only what was at work is.
+  test("settled and long quiet sessions past the newest 300 of a machine that went down are not moved, nor counted", async () => {
+    const now = Date.now(), HOUR = 3_600_000, wentDown = now - 6 * HOUR;
+    const row = (id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, user_id: USER, owner_device_id: "down", status: "active", updated_at: wentDown - HOUR, ...more });
+    const newest = Array.from({ length: 300 }, (_, i) => row(`n${i}`, { _creationTime: 1000 + i, status: "completed" }));
+    const done = (at: number) => ({ updated_at: at, thread_state_status: "done", thread_state_at: at, last_turn_at: at - HOUR });
+    const devices = [{ _id: "devices_1", user_id: USER, device_id: "down", label: "Down", last_seen: wentDown }, { _id: "devices_2", user_id: USER, device_id: "up", label: "Up", is_remote: true, last_seen: now }];
+    const at = (rows: object[], managed_sessions: object[] = []) => ({ db: makeFakeDb({ conversations: [row("worker", { is_subagent: true, runs_in_parent: false, session_id: "s-worker", agent_type: "claude_code", project_path: "/src/app" }), ...rows, ...newest], managed_sessions, devices, workflow_runs: [], session_migrations: [] }, { indexes: schemaIndexes(schema as any) }) }) as any;
+    const plan = async (ctx: any) => { const r: any = await performCreateBatch(ctx, USER, { selector: { from_device_id: "down" }, to_device_id: "up", dry_run: true }); expect(r.skipped).toEqual([]); return r.rows.map((x: any) => String(x.conversation_id)); };
+    const quiet = [row("done_long_ago", done(wentDown - 100 * 24 * HOUR)), row("done_lately", done(wentDown - HOUR)), row("quiet", { updated_at: wentDown - 48 * HOUR })];
+    expect(await plan(at(quiet))).toEqual(["conversations_worker"]);
+    // 200 of them do not push the batch past its limit.
+    expect(await plan(at(Array.from({ length: 200 }, (_, i) => row(`q${i}`, { _creationTime: 2 + i, ...done(wentDown - 100 * 24 * HOUR) }))))).toEqual(["conversations_worker"]);
+    // One that is quiet but still has a heartbeat is found by it, once.
+    const beat = [{ _id: "managed_sessions_1", user_id: USER, conversation_id: "conversations_quiet", last_heartbeat: now - 30_000 }];
+    const ids = (await collectMigrationCandidates(at(quiet, beat), USER, devices)).map((c) => String(c._id));
+    expect(ids).toEqual(["conversations_worker", "conversations_quiet"]);
+  });
+
+  test("a done or closed worker of a machine that went down an hour ago is not taken by its last heartbeat", async () => {
+    const now = Date.now(), wentDown = now - 3_600_000;
+    const row = (id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, user_id: USER, owner_device_id: "down", status: "active", is_subagent: true, runs_in_parent: false, updated_at: wentDown, ...more });
+    const conversations = [
+      row("working"),
+      row("done", { thread_state_status: "done", thread_state_at: wentDown, last_turn_at: wentDown - 1000 }),
+      row("closed", { inbox_closed_at: 6, inbox_stashed_at: 6, inbox_stash_hidden: true, started_at: 5 }),
+    ];
+    // Newer sessions push the workers out of the machine's newest 300.
+    const newer = Array.from({ length: 300 }, (_, i) => ({ _id: `conversations_n${i}`, _creationTime: 100 + i, user_id: USER, owner_device_id: "down", status: "completed" }));
+    const managed_sessions = conversations.map((c, i) => ({ _id: `managed_sessions_${i}`, user_id: USER, conversation_id: c._id, last_heartbeat: wentDown }));
+    for (const more of [[], newer]) {
+      const ctx = { db: makeFakeDb({ conversations: [...conversations, ...more], managed_sessions }) } as any;
+      const found = await collectMigrationCandidates(ctx, USER, [{ device_id: "down", last_seen: wentDown }]);
+      expect(found.map((c) => String(c._id))).toEqual(["conversations_working"]);
+    }
+  });
+
+  // What a machine kept for its records, or switched off on purpose, holds stays there, and nothing new lands on it.
+  test("no session leaves or joins a held machine, live or not, by name or by selector", async () => {
+    const now = Date.now();
+    const HOST = "kept-host", FREE = "free-host";
+    const row = (id: string, owner_device_id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, session_id: `s-${id}`, user_id: USER, owner_device_id, agent_type: "claude_code", status: "active", ...more });
+    const worker = { is_subagent: true, runs_in_parent: false, parent_conversation_id: "conversations_lead" };
+    const conversations = [row("lead", HOST), row("live", HOST, worker), row("asleep", HOST, worker), row("free", FREE), row("here", LAPTOP)];
+    const world = (reserved_for: string | undefined, last_seen = now) => ({ db: makeFakeDb({
+      conversations,
+      devices: [
+        { _id: "devices_1", user_id: USER, device_id: LAPTOP, label: "Mac", last_seen: now },
+        { _id: "devices_2", user_id: USER, device_id: HOST, label: "Kept", is_remote: true, last_seen, reserved_for },
+        { _id: "devices_3", user_id: USER, device_id: FREE, label: "Free", is_remote: true, last_seen: now },
+      ],
+      managed_sessions: ["live", "free"].map((id) => ({ _id: `managed_sessions_${id}`, user_id: USER, conversation_id: `conversations_${id}`, last_heartbeat: now - 1000 })),
+      workflow_runs: [], org_template_instances: [], daemon_commands: [], migration_batches: [], session_migrations: [], pending_messages: [],
+    }) }) as any;
+    const byName = { conversation_ids: conversations.map((c) => c._id) };
+    const move = (ctx: any, to_device_id: string, what: object = byName) => performCreateBatch(ctx, USER, { to_device_id, dry_run: true, ...what }, now);
+    const moved = (r: Awaited<ReturnType<typeof move>>) => r.rows.map((x) => x.conversation_id).sort();
+    const offline = now - 3_600_000;
+    for (const [reserved_for, last_seen, why] of [
+      ["records, until lifted", now, "Kept is kept for its records"], ["records, until lifted", offline, "Kept is kept for its records"],
+      ["off: account blocked", offline, "Kept is switched off on purpose, so its sessions wait there. The person whose machine it is can lift that"],
+    ] as const) {
+      const kept = world(reserved_for, last_seen);
+      const out = await move(kept, LAPTOP);
+      expect(moved(out)).toEqual(["conversations_free"]);
+      for (const id of ["lead", "live", "asleep"]) expect(out.skipped.find((s) => s.conversation_id === `conversations_${id}`)?.reason).toContain(why);
+      expect(moved(await move(kept, LAPTOP, { selector: { all: true } }))).toEqual(["conversations_free"]);
+      const onto = await move(kept, HOST);
+      expect(onto.rows).toEqual([]);
+      expect(onto.skipped.find((s) => s.conversation_id === "conversations_here")?.reason).toContain("nothing moves there");
+    }
+    // Any other reservation, or none, holds nobody, a worker on an offline machine included.
+    for (const other of ["Union CI", undefined]) for (const last_seen of [now, offline]) {
+      expect(moved(await move(world(other, last_seen), LAPTOP))).toEqual(["conversations_asleep", "conversations_free", "conversations_lead", "conversations_live"]);
+      expect(moved(await move(world(other, last_seen), HOST))).toEqual(["conversations_here"]);
+    }
+  });
+
   // Every live row is rewritten by its heartbeat every few seconds: a move that reads them all inside its mutation loses to them.
   test("starting the move of one session reads no other session's heartbeat row", async () => {
     const now = Date.now();
     const conversations = Array.from({ length: 40 }, (_, i) => ({
-      _id: `conversations_${i}`, _creationTime: i, user_id: USER, session_id: `s${i}`, owner_device_id: "elsewhere", status: "active", agent_type: "claude_code", is_subagent: true,
+      _id: `conversations_${i}`, _creationTime: i, user_id: USER, session_id: `s${i}`, owner_device_id: "elsewhere", status: "active", agent_type: "claude_code", is_subagent: true, runs_in_parent: true,
     }));
     const managed_sessions = conversations.map((c, i) => ({ _id: `managed_sessions_${i}`, user_id: USER, conversation_id: c._id, last_heartbeat: now - 1000 }));
     const db = makeFakeDb({ conversations, managed_sessions, workflow_runs: [] }, { indexes: schemaIndexes(schema as any) });
@@ -76,7 +244,7 @@ describe("collectMigrationCandidates", () => {
     expect(indexes).toEqual(["by_conversation_id"]);
     expect(heldReason(conversations[7] as any, facts)).toBeNull();
 
-    // An agent that stopped beating is not live.
+    // An agent that stopped beating is not live, so one that ran inside its parent's process rides with it again.
     managed_sessions[7].last_heartbeat = now - 24 * 60 * 60_000;
     const later = await movabilityFacts({ db: makeFakeDb({ conversations, managed_sessions, workflow_runs: [] }) } as any, USER, [conversations[7]]);
     expect(heldReason(conversations[7] as any, later)).toContain("moves with its parent");
