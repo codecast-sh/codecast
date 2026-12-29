@@ -430,3 +430,39 @@ test("an account picked on a lane stays picked when another account's meter move
   expect([laneTarget(lane(20), undefined)?.email, laneTarget(lane(100), picks[lane(100).key])?.email]).toEqual(["third@x.com", "spare@x.com"]);
   expect(lane(100).key).toBe(lane(20).key);
 });
+
+test("a lane shared by any two machines offers and does what each would alone", () => {
+  // A fixed sequence, so a failure repeats.
+  let seed = 7;
+  const pick = <T,>(...of: T[]): T => of[(seed = (seed * 48271) % 2147483647) % of.length];
+  const reading = (name: string) => ({
+    ...read(name, pick(10, 20, 40, 100), pick(1, 10)),
+    ...(pick(0, 0, 0, 1) ? { login_expired_at: NOW - pick(1, 8, 30) * 60_000 } : {}),
+  });
+  const scoped = (p: ReturnType<typeof reading>) => ({ ...p, usage: { ...p.usage, scoped: ["Fable", "Opus"].map((label) => ({ label, percent: pick(10, 10, 100), resets_at: NOW + 50 * H })) } });
+  const machine = (id: string) => ({
+    device: { ...tried(id, 5, ["me", "one", "two"].map((name) => scoped(reading(name))), { launch_profile: "me" }), auto_switch_state: pick(undefined, { exhausted_at: NOW - 5 * 60_000 }) } as LaneDevice,
+    kind: pick("limit", "limit", "connection", "auth"), model: pick("claude-fable-5-2", "claude-opus-5-6"),
+  });
+  const kept: LanePoolRow = { mine: true, team_id: null, email: "kept@x.com", device_ids: [], usage: scoped(read("kept", 10, 1)).usage };
+  kept.usage!.scoped![0].percent = 100;
+  const shown = (machines: Array<ReturnType<typeof machine>>) => {
+    const on = machines.map((m) => m.device);
+    const lanes = blockedLanes({
+      sessions: machines.map((m) => ({ _id: m.device.device_id, owner_device_id: m.device.device_id, pending_api_error_kind: m.kind, model: m.model })),
+      executorFor: laneExecutor(on), loginMachineFor: loginMachine(on, NOW), pool: [kept], now: NOW,
+    });
+    return { lanes: lanes.length, by: Object.fromEntries(on.map((d) => {
+      const lane = lanes.find((l) => l.sessionIds.includes(d.device_id))!;
+      return [d.device_id, { state: lane.state, cannotStay: lane.cannotStay, target: laneTarget(lane, undefined)?.email, offered: lane.accounts.map((a) => a.email).sort(), kept: lane.keptOff.map((a) => [a.email, a.measured]) }];
+    })) };
+  };
+  let shared = 0;
+  for (let i = 0; i < 4000; i++) {
+    const [a, b] = [machine("a"), machine("b")];
+    const together = shown([a, b]);
+    if (together.lanes === 1) shared++;
+    expect([i, a, b, together.by]).toEqual([i, a, b, { ...shown([a]).by, ...shown([b]).by }]);
+  }
+  expect(shared).toBeGreaterThan(50);
+});

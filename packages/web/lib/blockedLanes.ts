@@ -154,29 +154,19 @@ const fleetUsageOf = (d: LaneDevice, now: number) => d.profiles.find((p) => isFl
  *  a usage limit stopped them all. */
 type MachineLoad = { models: string[]; limitOnly: boolean };
 
-/** What a machine would do with its sessions by itself: stay or leave its
- *  account, and for which. Machines share a lane only when this agrees: merged,
- *  one would be continued on an account that stopped the other's sessions. */
-function decisionKey(d: LaneDevice, now: number, { models, limitOnly }: MachineLoad): string {
-  const usage = fleetUsageOf(d, now);
-  const refused = foundSpent(d, usage, now, models);
-  const signedOut = signedOutOn(d, now);
-  const stays = !signedOut && !refused && !(limitOnly && isUsageExhausted(usage, now, models));
-  const spent = d.profiles.filter((p) => foundSpent(d, p.usage, now, models)).map((p) => `${emailKey(p.email) || p.name}/${p.pool_share_id ? "pool" : "own"}`);
-  if (stays && spent.length === 0) return "stay";
-  const list = (names: Iterable<string>) => [...new Set(names)].sort().join(",");
-  const view = switchView(d, now, models);
-  const open = list(fallbackProfiles(view.profiles, view.active_email, now, models).map((p) => emailKey(p.email)));
-  const none = d.profiles.some((p) => !!p.email && usableOn(d, p, now)) ? "spent" : "dead";
-  return [stays ? "stay" : refused ? "refused" : "metered", signedOut ? "out" : "in", open || none, list(spent), signedOut ? list(refusedAccounts(d, now, models)) : ""].join("|");
-}
-
 // The profiles that are the account a machine runs: its own login and the
 // pool's copy of the same account can both be here, one dead and one live.
 const fleetProfilesOf = (d: LaneDevice, now: number) => d.profiles.filter((p) => isFleetProfile(p, d, now));
 
 /** Nothing can continue on a machine that runs on no account, or on one whose login is dead. */
 const signedOutOn = (d: LaneDevice, now: number) => claudeSignedOut(d, now) || fleetProfilesOf(d, now).some((p) => profileNeedsSignIn(p, now));
+
+/** The saved login to bring a signed-out machine back on, the one it names first. */
+function loginToRevive(d: LaneDevice, now: number, models?: readonly string[]): LaneProfile | undefined {
+  if (!signedOutOn(d, now)) return undefined;
+  const refused = refusedAccounts(d, now, models);
+  return deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles].filter((p) => !refused.has(emailKey(p.email) || p.name)), now);
+}
 
 /** A machine as a switch on it is ranked: its profiles that can take its
  *  sessions, and the account they would move from, which is none off a dead
@@ -187,6 +177,27 @@ export function switchView<D extends LaneDevice>(d: D, now: number, models?: rea
     active_email: signedOutOn(d, now) ? undefined : fleetAccount(d, now).email,
     profiles: d.profiles.filter((p) => usableOn(d, p, now) && !foundSpent(d, p.usage, now, models) && !isUsageExhausted(p.usage, now, models)),
   };
+}
+
+/** Everything a lane would show and do for a machine by itself: stay or leave
+ *  its account, which accounts it is offered and which first, and, when it
+ *  waits, what would end that. Machines share a lane only when all of it
+ *  agrees: merged, one would be continued on an account that stopped the
+ *  other's sessions. */
+function decisionKey(d: LaneDevice, now: number, { models, limitOnly }: MachineLoad): string {
+  const list = (names: Iterable<string>) => [...new Set(names)].sort().join(",");
+  const usage = fleetUsageOf(d, now);
+  const refused = foundSpent(d, usage, now, models);
+  const signedOut = signedOutOn(d, now);
+  const stays = !signedOut && !refused && !(limitOnly && isUsageExhausted(usage, now, models));
+  const view = switchView(d, now, models);
+  const open = fallbackProfiles(view.profiles, view.active_email, now, models).map((p) => emailKey(p.email));
+  const spent = d.profiles.filter((p) => foundSpent(d, p.usage, now, models)).map((p) => `${emailKey(p.email) || p.name}/${p.pool_share_id ? "pool" : "own"}`);
+  const parts = [stays ? "stay" : refused ? "refused" : "metered", signedOut ? "out" : "in", list(open), list(spent)];
+  if (stays) return parts.join("|");
+  if (open.length > 0) return [...parts, open[0]].join("|");
+  const usable = d.profiles.some((p) => !!p.email && usableOn(d, p, now));
+  return [...parts, usable ? "spent" : "dead", list(refusedAccounts(d, now, models)), loginToRevive(d, now, models)?.email, list(models)].join("|");
 }
 
 /** The machine to sign in on for a session, and whether that sign-in restarts
@@ -255,12 +266,10 @@ export function blockedLanes<S extends LaneSession>(input: {
     const options: LaneAccount[] = [];
     for (const d of devices) {
       const { profiles, active_email } = switchView(d, now, modelsOn.get(d));
-      const candidates = fallbackProfiles(profiles, active_email, now, models);
+      const candidates = fallbackProfiles(profiles, active_email, now, modelsOn.get(d));
       for (const p of candidates) {
         const k = p.email ? `email:${p.email}` : `name:${p.name}`;
-        const existing = options.find((o) => o.key === k);
-        if (!existing) options.push({ key: k, name: p.name, email: p.email, usage: p.usage, missingOn: [] });
-        else if (!existing.usage && p.usage) existing.usage = p.usage;
+        if (!options.some((o) => o.key === k)) options.push({ key: k, name: p.name, email: p.email, usage: p.usage, missingOn: [] });
       }
     }
     for (const o of options) {
@@ -281,7 +290,7 @@ export function blockedLanes<S extends LaneSession>(input: {
               ? "access refused"
               : !reachable(p, now)
                 ? "signed out"
-                : isUsageExhausted(p.usage, now, models)
+                : isUsageExhausted(p.usage, now, modelsOn.get(d))
                   ? exhaustedLabel(p.usage, now)
                   : refusedOn(d, p.usage)
                     ? "no room when last tried"
@@ -293,7 +302,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     const limitOnly = g.sessions.every((s) => !s.pending_api_error_kind || s.pending_api_error_kind === "limit");
     const refused = (d: LaneDevice) => refusedOn(d, fleetUsageOf(d, now));
     const fleetRefused = devices.length > 0 && devices.every(refused);
-    const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d, now), now, models) || refused(d));
+    const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d, now), now, modelsOn.get(d)) || refused(d));
     const signedOut = devices.length > 0 && devices.every((d) => signedOutOn(d, now));
     const holdsUsable = devices.some((d) => d.profiles.some((p) => !!p.email && usableOn(d, p, now)));
     // A meter may be wrong about sessions another error stopped. An account that
@@ -306,20 +315,14 @@ export function blockedLanes<S extends LaneSession>(input: {
     // A Codex session runs on its ChatGPT login, which a Claude sign-in does not touch.
     const loginOf = (s: S) => (devices.some((d) => d.codex) ? undefined : input.loginMachineFor?.(s));
     const stoppedOnLogin = g.sessions.filter((s) => s.pending_api_error_kind === "auth");
-    // The saved login to bring a signed-out machine back on, the one it names first.
-    const loginToRevive = (d: LaneDevice) => {
-      if (!signedOutOn(d, now)) return undefined;
-      const refused = refusedAccounts(d, now, modelsOn.get(d));
-      return deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles].filter((p) => !refused.has(emailKey(p.email) || p.name)), now);
-    };
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const signInHelps = (d: LaneDevice) =>
-      state === "continue" ? !fleetProfilesOf(d, now).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d);
+      state === "continue" ? !fleetProfilesOf(d, now).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d, now, modelsOn.get(d));
     const signInDevice = (state === "wait" ? g.sessions : stoppedOnLogin).map((s) => loginOf(s)?.device).find((d) => !!d && signInHelps(d));
     const signIn = signInDevice && {
       device: signInDevice,
       sessionIds: stoppedOnLogin.filter((s) => { const on = loginOf(s); return on?.restarts && on.device.device_id === signInDevice.device_id; }).map((s) => s._id),
-      email: loginToRevive(signInDevice)?.email,
+      email: loginToRevive(signInDevice, now, modelsOn.get(signInDevice))?.email,
     };
 
     // The wait ends at the first reset of any account these machines can run.
