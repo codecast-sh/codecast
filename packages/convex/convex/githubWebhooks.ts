@@ -36,7 +36,6 @@ import { liftEndedPauses } from "./deployRollback";
 import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
-import { checkLabel } from "@codecast/shared/contracts";
 import { parseReleaseTag } from "@codecast/shared/changes";
 import {
   patchPullRequest,
@@ -72,10 +71,10 @@ import { newestRows } from "./lib/prWakeContext";
 import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
-import { greenWasTold, tellGreen } from "./lib/checksGreen";
+import { type Actor, isFailingCheck, tellFailure, tellGreen, tellHeardBefore } from "./lib/checksGreen";
 import { githubProcessorOf } from "./lib/githubProcessors";
 import { headReadSince, hearNews, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
-import { foldCheck, type HeldChecks, isSyntheticSuite, setAside } from "./lib/checkEntries";
+import { foldCheck, type HeldChecks, isSyntheticSuite } from "./lib/checkEntries";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -108,14 +107,6 @@ const HANDLED_EVENT_TYPES = new Set([
   "workflow_run",
   "deployment_status",
 ]);
-
-// GitHub reports a conclusion on every finished check; only these mean the
-// check did not stand in the way.
-const PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
-
-function isFailingCheck(entry: { status: string; conclusion?: string }): boolean {
-  return entry.status === "completed" && !!entry.conclusion && !PASSING_CONCLUSIONS.has(entry.conclusion);
-}
 
 // A run on a default branch that was cancelled (a newer push superseded it),
 // skipped or left waiting says nothing about whether the branch is green.
@@ -628,8 +619,7 @@ export const applyPRSynchronize = internalMutation({
     });
 
     await fireTrigger(ctx, "pr_synchronize", pr);
-    // Its checks had all passed before this push was worked off, and no one was told of this head.
-    if (pr.state === "open" && pr.checks_state === "success" && !(await greenWasTold(ctx, pr))) await tellGreen(ctx, pr);
+    await tellHeardBefore(ctx, pr);
     // GitHub recomputes mergeability lazily after a push, so ask a little later.
     await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, {
       pr_id: pr._id,
@@ -1123,14 +1113,8 @@ export const processReviewThreadEvent = internalMutation({
 
 // ── Checks and commit statuses ──
 
-type Actor = { actor_login?: string; actor_avatar_url?: string };
 // `sha`: the commit the check ran on, when the delivery names it.
 type CheckItem = { entry: CheckEntry; actor: Actor; sha?: string };
-
-/** A check a newer push superseded: cancelled on a commit that is no longer the PR's head. It failed nothing. One
- *  cancelled on the head itself (by hand, or a job's timeout) still stands in the way and is said. */
-const superseded = (item: CheckItem, head: string | undefined) =>
-  item.entry.conclusion === "cancelled" && !!item.sha && !!head && item.sha !== head;
 
 /**
  * Fold check results into a pull request and act on what changed.
@@ -1138,6 +1122,7 @@ const superseded = (item: CheckItem, head: string | undefined) =>
  * A failure is worth saying out loud every time it happens, because each one is
  * a new thing to fix. Green is worth saying only on the way back from red or
  * from waiting: a repository whose checks pass all day should not wake anybody.
+ * Both are said of the head only: a check of another commit is told once that is the head (tellHeardBefore), or never.
  *
  * `settled` collects PRs whose checks just settled so the caller can ask for
  * their merge state once; without it the refresh is scheduled here.
@@ -1152,7 +1137,8 @@ async function applyChecksToPR(
   let held = pr as HeldChecks;
   for (const { entry, sha } of items) held = foldCheck(held, sha ? { ...entry, sha } : entry);
   const result = await patchPullRequest(ctx, pr._id, { checks: held.checks ?? [], ...(held.checks_aside?.length ? { checks_aside: held.checks_aside } : {}) });
-  if (!result) return;
+  items = items.filter((i) => !i.sha || !pr.head_sha || i.sha === pr.head_sha);
+  if (!result || !items.length) return;
   const updated = result.pr;
 
   // When the checks settle, ask GitHub to recompute whether the branch merges.
@@ -1169,30 +1155,7 @@ async function applyChecksToPR(
     else await scheduleMergeStateRefreshes(ctx, [updated._id], CHECK_MERGE_STATE_DELAY_MS);
   }
 
-  const failing = items.filter((i) => isFailingCheck(i.entry) && !superseded(i, updated.head_sha));
-  for (const { entry, actor } of failing) {
-    await recordExternalEvent(ctx, {
-      source: "github",
-      team_id: updated.team_id,
-      repository: updated.repository,
-      kind: "pr_check",
-      ...actor,
-      title: `CI failed: ${checkLabel(entry)}`,
-      url: entry.url,
-      sha: updated.head_sha,
-      branch: updated.head_ref,
-      pr_id: updated._id,
-      pr_number: updated.number,
-      conversation_id: updated.shepherd_conversation_id,
-      task_ids: updated.task_ids,
-      meta: { check_name: checkLabel(entry), status: entry.status, conclusion: entry.conclusion },
-      dedupe_key: `pr_check:${updated._id}:${entry.external_id ?? entry.name}:${updated.head_sha ?? ""}:${entry.conclusion}`,
-    });
-    await fireTrigger(ctx, "pr_check_failed", updated);
-    await wakeShepherd(ctx, updated._id, "check_failed", `${checkLabel(entry)} ${entry.conclusion}`);
-  }
-  if (failing.length) return;
-
+  for (const { entry, actor } of items) if (isFailingCheck(entry)) await tellFailure(ctx, updated, entry, actor);
   if (updated.checks_state === "success" && before !== "success") await tellGreen(ctx, updated, items[items.length - 1].actor);
 }
 
@@ -1305,11 +1268,6 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
       updated_at: Date.now(),
       external_id: `suite:${suite.id}`,
     };
-    // A suite of another commit must not speak for this head: it waits for its push, or is let go when that is passed over.
-    if (suite.head_sha && pr.head_sha && suite.head_sha !== pr.head_sha) {
-      await patchPullRequest(ctx, pr._id, { checks_aside: setAside(pr as HeldChecks, [{ ...entry, sha: suite.head_sha }]) });
-      continue;
-    }
     await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload), sha: suite.head_sha ?? undefined }], settled);
     applied++;
   }

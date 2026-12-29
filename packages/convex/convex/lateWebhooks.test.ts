@@ -5,7 +5,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { LATE_MAX } from "./lateWebhooks";
+import { CI_REPOSITORIES, LATE_MAX } from "./lateWebhooks";
 import { JOB_QUEUE_CHECKS_KEY } from "./lib/systemConfigRead";
 
 setDefaultTimeout(120_000);
@@ -131,4 +131,34 @@ test("the off switch stops the sweep, and what waited goes once it is on", async
   expect(await w.left()).toBe(1);
   await w.t.run(async (ctx: any) => { await ctx.db.patch(row, { value: "on" }); });
   expect((await w.sweep()).events).toBe(1);
+});
+
+/** CI deliveries as they are stored, one for each repository. */
+const ciStored = (w: Awaited<ReturnType<typeof world>>, repositories: string[], processed: boolean) => w.t.run(async (ctx: any) => {
+  for (const repository of repositories) await ctx.db.insert("github_webhook_events", {
+    delivery_id: `ci-${repository}`, event_type: "workflow_run", action: "completed", processed, ci_repository: repository, created_at: Date.now(),
+    payload: processed ? "" : JSON.stringify({ repository: { full_name: repository } }),
+  });
+});
+const numbered = (n: number) => Array.from({ length: n }, (_, i) => `acme/app-${String(i).padStart(4, "0")}`);
+
+test("a late CI delivery is found behind any number of repositories that have none", async () => {
+  const w = await world();
+  await ciStored(w, numbered(2 * CI_REPOSITORIES + 1), true);
+  await ciStored(w, ["acme/last"], false);
+  at(3);
+  expect(await w.sweep()).toEqual({ events: 0, ci: 1 });
+  expect(await w.left()).toBe(0);
+});
+
+test("the repository whose CI deliveries wait longest goes first", async () => {
+  const w = await world();
+  await ciStored(w, ["acme/last"], false);
+  at(1);
+  await ciStored(w, numbered(15), false);
+  at(4);
+  await w.sweep();
+  const waiting = (await w.all("github_webhook_events")).filter((e) => !e.processed).map((e) => e.ci_repository);
+  expect(waiting).toHaveLength(6);
+  expect(waiting).not.toContain("acme/last");
 });

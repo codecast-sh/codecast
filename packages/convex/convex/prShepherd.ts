@@ -568,6 +568,16 @@ export const applyMergeState = internalMutation({
     const before = await ctx.db.get(args.pr_id);
     if (!before) return { retry: false };
 
+    // GitHub can answer with how things stood before a delivery we have worked off already, and two reads can be written in
+    // the other order than they were asked. Such a read is neither written nor told: after a delivery GitHub is asked
+    // again, and a later read has written all that this one would.
+    const read_at = args.read_at ?? Date.now();
+    const said_at = args.said_at ?? read_at;
+    if (await knownSince(ctx, pullNews(before.github_pr_id), said_at, read_at)) return { retry: true };
+    if (await knownSince(ctx, headNews(before.github_pr_id), said_at, read_at)) return { retry: false };
+    // Noted also when it only confirms the row, or an older push still to come would take the head back.
+    if (args.said_at !== undefined) await noteNews(ctx, { about: headNews(before.github_pr_id), said_at }, read_at);
+
     // `mergeable: null` is not an answer, it is "ask again in a moment", and
     // GitHub gives it after every push to the base branch. Writing it down
     // used to drop a conflicted PR to "behind" (the fold only calls conflicts
@@ -580,21 +590,10 @@ export const applyMergeState = internalMutation({
     if (args.mergeable_state !== undefined && args.mergeable_state !== "unknown") {
       patch.mergeable_state = args.mergeable_state;
     }
-    // GitHub can answer a read with how things stood before a delivery we have worked off already, and two reads can be
-    // written in the other order than they were asked.
-    const read_at = args.read_at ?? Date.now();
-    const said_at = args.said_at ?? read_at;
-    const isOld = (about: string) => knownSince(ctx, about, said_at, read_at);
-    if (!(await isOld(pullNews(before.github_pr_id))) && !(await isOld(headNews(before.github_pr_id)))) {
-      if (args.head_sha) patch.head_sha = args.head_sha;
-      if (args.base_sha) patch.base_sha = args.base_sha;
-      if (args.draft !== undefined) patch.draft = args.draft;
-      if (args.requested_reviewers) patch.requested_reviewers = args.requested_reviewers;
-      // Written only when it changes one of them: this runs thousands of times an hour.
-      const moves = (!!args.head_sha && args.head_sha !== before.head_sha) || (args.draft !== undefined && args.draft !== !!before.draft)
-        || (!!args.requested_reviewers && JSON.stringify(args.requested_reviewers) !== JSON.stringify(before.requested_reviewers ?? []));
-      if (moves) await noteNews(ctx, { about: headNews(before.github_pr_id), said_at }, read_at);
-    }
+    if (args.head_sha) patch.head_sha = args.head_sha;
+    if (args.base_sha) patch.base_sha = args.base_sha;
+    if (args.draft !== undefined) patch.draft = args.draft;
+    if (args.requested_reviewers) patch.requested_reviewers = args.requested_reviewers;
     if (args.behind_by !== undefined) patch.behind_by = args.behind_by;
 
     const result = await patchPullRequest(ctx, args.pr_id, patch);

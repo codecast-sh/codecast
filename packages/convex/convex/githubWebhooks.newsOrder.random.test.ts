@@ -1,5 +1,6 @@
 // One pull request's GitHub deliveries, worked off in any order with some of them left over for the late sweep, end where
-// GitHub says the pull request stands: its fields and the checks of its head (ct-120903). Fixed seeds, synthetic data.
+// GitHub says the pull request stands: its fields and the checks of its head, and what is told of its checks is so
+// (ct-120903). Fixed seeds, synthetic data.
 import { afterEach, beforeEach, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -34,6 +35,7 @@ async function history() {
   });
   const truth = { head: 1, title: "T0", draft: false, reviewers: [] as string[], labels: [] as string[], state: "open" as "open" | "closed" | "merged", updated_at: T0 };
   const checks = new Map<string, Check>();
+  const failed = new Set<string>();
   let n = 0;
   let runs = 0;
   const tick = (ms: number) => { now += ms; setSystemTime(new Date(now)); };
@@ -63,11 +65,13 @@ async function history() {
     },
     run: (head: number, name: string, conclusion: string) => {
       checks.set(`${head} ${name}`, { name, status: "completed", conclusion, sha: sha(head) });
+      if (conclusion === "failure") failed.add(`${name} ${sha(head)}`);
       const id = ++runs;
       return deliver("check_run", "completed", { check_run: { id, name, status: "completed", conclusion, head_sha: sha(head), html_url: `https://ci/${id}`, pull_requests: [{ number: 12 }], app: { slug: "other-ci" }, check_suite: { id: 900 + head } } });
     },
     status: (head: number, context: string, state: string) => {
       checks.set(`${head} ${context}`, { name: context, status: state === "pending" ? "in_progress" : "completed", ...(state === "pending" ? {} : { conclusion: state }), sha: sha(head) });
+      if (state === "failure") failed.add(`${context} ${sha(head)}`);
       return deliver("status", undefined, { sha: sha(head), context, state, branches: [], created_at: second(), updated_at: second() });
     },
     drain: async () => { tick(1_500); await t.mutation(internal.githubWebhooks.drainCiEvents, { repository: REPO }); },
@@ -99,6 +103,12 @@ async function history() {
         ...(row.state === "open" ? { checks: shown.sort((a, b) => a.name.localeCompare(b.name)), checks_state: row.checks_state ?? "none" } : {}),
       };
     }),
+    /** What was told of the checks: failures as "name sha", and the heads told green. */
+    told: async () => {
+      const events: any[] = (await t.run((ctx) => ctx.db.query("external_events").collect())).filter((e: any) => e.kind === "pr_check");
+      return { failed: events.filter((e) => e.meta?.conclusion === "failure").map((e) => `${e.meta.check_name} ${e.sha}`), green: events.filter((e) => e.meta?.conclusion === "success").map((e) => e.sha) };
+    },
+    failed,
     said: () => {
       const on = [...checks.values()].filter((c) => c.sha === sha(truth.head)).sort((a, b) => a.name.localeCompare(b.name));
       return {
@@ -189,6 +199,14 @@ async function randomHistory(seed: number): Promise<void> {
   for (const job of later) await job();
   await h.sweep();
   expect({ seed, log, ...(await h.stands()) }).toEqual({ seed, log, ...h.said() });
+  // No failure is told of a commit it did not happen on. How the last head stands was told, unless the pull request ended on the way.
+  const told = await h.told();
+  expect({ seed, log, wrong: told.failed.filter((f) => !h.failed.has(f)) }).toEqual({ seed, log, wrong: [] });
+  if (log.some((l) => l.startsWith("end"))) return;
+  const on = [...h.checks.values()].filter((c) => c.sha === sha(truth.head));
+  const missed = on.filter((c) => c.conclusion === "failure" && !told.failed.includes(`${c.name} ${c.sha}`)).map((c) => c.name);
+  if (on.length && on.every((c) => c.conclusion === "success") && !told.green.includes(sha(truth.head))) missed.push("green");
+  expect({ seed, log, missed }).toEqual({ seed, log, missed: [] });
 }
 
 // NEWS_ORDER_SEEDS runs more of them after a change to the order of news.

@@ -28,7 +28,8 @@ const READ_ROWS = 60;
 const READ_CHARS = 4_000_000;
 /** Batches of CI deliveries one pass folds, 50 each, shared out over the repositories that have some. */
 const CI_BATCHES = 10;
-const CI_REPOSITORIES = 100;
+/** Repositories looked at in one query. */
+export const CI_REPOSITORIES = 100;
 /** Tries before a delivery its processor cannot read is marked processed and logged. */
 export const LATE_TRIES_MAX = 3;
 
@@ -47,11 +48,11 @@ function branchOf(event: Doc<"github_webhook_events">): string {
   }
 }
 
-/** The late deliveries, oldest first, and the repositories whose CI deliveries wait. Empty while the checks are off. */
+/** The late deliveries, oldest first. Empty while the checks are off. */
 export const late = internalQuery({
   args: {},
-  handler: async (ctx): Promise<{ events: Late[]; ci: string[] }> => {
-    if (!(await jobQueueChecksOn(ctx))) return { events: [], ci: [] };
+  handler: async (ctx): Promise<{ events: Late[] }> => {
+    if (!(await jobQueueChecksOn(ctx))) return { events: [] };
     const now = Date.now();
     const events: Late[] = [];
     let rows = 0;
@@ -67,15 +68,28 @@ export const late = internalQuery({
       if (!COMMENTS.has(e.event_type) && githubProcessorOf(e.event_type, e.action)) events.push({ id: e._id, event_type: e.event_type, action: e.action, branch: branchOf(e) });
       if (events.length === LATE_MAX || ++rows >= READ_ROWS || (chars += e.payload.length) >= READ_CHARS) break;
     }
-    // One row per repository: the index puts a repository's unprocessed deliveries first, oldest first.
-    const ci: string[] = [];
-    for (let after = "", n = 0; n < CI_REPOSITORIES; n++) {
+    return { events };
+  },
+});
+
+type LateCi = { repository: string; since: number };
+
+/** The repositories after `after` whose CI deliveries wait, each with its oldest, and where the next look goes on. */
+export const lateCi = internalQuery({
+  args: { after: v.string() },
+  handler: async (ctx, args): Promise<{ ci: LateCi[]; next: string | null }> => {
+    if (!(await jobQueueChecksOn(ctx))) return { ci: [], next: null };
+    const before = Date.now() - LATE_MS;
+    const ci: LateCi[] = [];
+    let after = args.after;
+    for (let n = 0; n < CI_REPOSITORIES; n++) {
+      // One row per repository: the index puts a repository's unprocessed deliveries first, oldest first.
       const first: Doc<"github_webhook_events"> | null = await ctx.db.query("github_webhook_events").withIndex("by_ci_pending", (q) => q.gt("ci_repository", after)).first();
-      if (!first?.ci_repository) break;
+      if (!first?.ci_repository) return { ci, next: null };
       after = first.ci_repository;
-      if (!first.processed && first._creationTime < now - LATE_MS) ci.push(after);
+      if (!first.processed && first._creationTime < before) ci.push({ repository: after, since: first._creationTime });
     }
-    return { events, ci };
+    return { ci, next: after };
   },
 });
 
@@ -96,7 +110,7 @@ export const failed = internalMutation({
 export const sweep = internalAction({
   args: {},
   handler: async (ctx): Promise<{ events: number; ci: number }> => {
-    const { events, ci }: { events: Late[]; ci: string[] } = await ctx.runQuery(internal.lateWebhooks.late, {});
+    const { events }: { events: Late[] } = await ctx.runQuery(internal.lateWebhooks.late, {});
     // One after the other, oldest first. When one fails, what came after it on its branch waits for the next pass.
     const held = new Set<string>();
     let done = 0;
@@ -111,14 +125,22 @@ export const sweep = internalAction({
         await ctx.runMutation(internal.lateWebhooks.failed, { event_id: e.id, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) });
       }
     }
+    // Every repository is looked at, and the one that has waited longest goes first, so none is passed over for good.
+    const waiting: LateCi[] = [];
+    for (let after: string | null = ""; after !== null; ) {
+      const page: { ci: LateCi[]; next: string | null } = await ctx.runQuery(internal.lateWebhooks.lateCi, { after });
+      waiting.push(...page.ci);
+      after = page.next;
+    }
     let folded = 0;
-    let open = ci;
+    let open = waiting.sort((a, b) => a.since - b.since).map((w) => w.repository);
     for (let left = CI_BATCHES; left > 0 && open.length; ) {
       const more: string[] = [];
       for (const repository of open) {
-        if (left-- <= 0) break;
+        if (left <= 0) break;
         try {
           const r: { events: number } = await ctx.runMutation(internal.githubWebhooks.drainCiEvents, { repository, once: true });
+          left--;
           folded += r.events;
           if (r.events) more.push(repository);
         } catch (err) {
