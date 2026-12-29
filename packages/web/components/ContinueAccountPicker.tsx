@@ -38,6 +38,7 @@ export function ContinueAccountPicker({
   accounts,
   unavailable,
   value,
+  canStay,
   recommendedKey,
   onChange,
   disabled,
@@ -47,6 +48,8 @@ export function ContinueAccountPicker({
   accounts: PickerAccount[];
   unavailable: Array<[email: string, why: string]>;
   value: string;
+  /** False when the account the machines run now is known to be spent. */
+  canStay: boolean;
   recommendedKey?: string;
   onChange: (key: string) => void;
   disabled?: boolean;
@@ -97,7 +100,7 @@ export function ContinueAccountPicker({
             ))}
           </Section>
           <Section title="Continue on">
-            {!noAccount && <Option selected={!target} onSelect={() => pick("")}>
+            {canStay && !noAccount && <Option selected={!target} onSelect={() => pick("")}>
               <span className="font-medium text-sol-text">
                 {currentEmails.length > 1 ? "Each machine stays on its own" : `Stay on ${currentEmails[0] ?? "the current account"}`}
               </span>

@@ -69,6 +69,8 @@ export type BlockedLane = {
    * offline: no machine can act on them until their owner is back.
    */
   state: "continue" | "switch" | "wait" | "offline";
+  /** Recovery already found the account they run now spent, so a restart there would only stop again. */
+  cannotStay: boolean;
   /** The machine to sign in on, and the sessions its login stopped, which the
    *  sign-in restarts. Set while those would continue on that login, or while the
    *  lane waits although a login of the machine has room: then signing in ends the
@@ -115,10 +117,21 @@ function foundSpent(d: LaneDevice, usage: CcUsage | undefined, now: number): boo
   return isExhaustionCurrent(at, d.profiles, now) && (usage?.fetched_at ?? 0) <= at!;
 }
 
-/** Machines that hold the same accounts and run the same one decide the same way. */
+/** The accounts here that recovery was refused by. It skips a login that is
+ *  already dead (fallbackProfiles), so its mark says nothing about one that
+ *  died before. */
+function refusedAccounts(d: LaneDevice, now: number): Set<string> {
+  const at = d.auto_switch_state?.exhausted_at ?? 0;
+  const skipped = (p: LaneProfile) => !!p.login_expired_at && p.login_expired_at <= at && !(p.setup_token && p.setup_token.expires_at > at);
+  return new Set(d.profiles.filter((p) => !skipped(p) && foundSpent(d, p.usage, now)).map((p) => emailKey(p.email) || p.name));
+}
+
+/** Machines that hold the same accounts, run the same one and were refused by
+ *  the same ones decide the same way. */
 function inventoryKey(d: LaneDevice, now: number): string {
   const emails = [...new Set(d.profiles.map((p) => emailKey(p.email)).filter(Boolean))].sort();
-  return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${isExhaustionCurrent(d.auto_switch_state?.exhausted_at, d.profiles, now) ? "spent|" : ""}${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
+  const spent = emails.filter((e) => d.profiles.every((p) => emailKey(p.email) !== e || foundSpent(d, p.usage, now)));
+  return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${spent.length ? `spent:${spent.join(",")}|` : ""}${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
 }
 
 // The profiles that are the account a machine runs: its own login and the
@@ -226,8 +239,11 @@ export function blockedLanes<S extends LaneSession>(input: {
     const loginOf = (s: S) => (devices.some((d) => d.codex) ? undefined : input.loginMachineFor?.(s));
     const stoppedOnLogin = g.sessions.filter((s) => s.pending_api_error_kind === "auth");
     // The saved login to bring a signed-out machine back on, the one it names first.
-    const loginToRevive = (d: LaneDevice) =>
-      signedOutOn(d, now) ? deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles], now) : undefined;
+    const loginToRevive = (d: LaneDevice) => {
+      if (!signedOutOn(d, now)) return undefined;
+      const refused = refusedAccounts(d, now);
+      return deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles].filter((p) => !refused.has(emailKey(p.email) || p.name)), now);
+    };
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const signInHelps = (d: LaneDevice) =>
       state === "continue" ? !fleetProfilesOf(d, now).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d);
@@ -283,6 +299,7 @@ export function blockedLanes<S extends LaneSession>(input: {
       fleetUsage,
       heldAccounts,
       state,
+      cannotStay: state === "switch" && devices.some((d) => foundSpent(d, fleetUsageOf(d), now)),
       signIn,
       accounts,
       unavailable: [...unavailable],
@@ -300,6 +317,19 @@ export function blockedLanes<S extends LaneSession>(input: {
 /** The device list that opens `account` to a lane's machines as well. */
 export function openedDeviceIds(account: KeptOffAccount, lane: Pick<BlockedLane, "devices">): string[] {
   return [...new Set([...account.deviceIds, ...lane.devices.map((d) => d.device_id)])].sort();
+}
+
+/** Which account a lane continues on; undefined is what its machines run now.
+ *  `chosen` is the person's pick ("" to stay), else the account the machine
+ *  proposed. Without one, or once the chosen account can no longer take the
+ *  sessions, it is the account with the most room every machine of the lane has
+ *  when the current one is spent or they disagree. */
+export function laneTarget(lane: BlockedLane, chosen: string | undefined): LaneAccount | undefined {
+  if (chosen === "" && !lane.cannotStay) return undefined;
+  const picked = lane.accounts.find((a) => a.key === chosen);
+  if (picked) return picked;
+  const moves = lane.state === "switch" || lane.fleetEmails.length > 1;
+  return moves ? lane.accounts.find((a) => a.missingOn.length === 0) ?? lane.accounts[0] : undefined;
 }
 
 /** One request per account, including one for machines keeping their current login. */

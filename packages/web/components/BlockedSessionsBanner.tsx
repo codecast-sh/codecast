@@ -13,7 +13,7 @@ import { useT } from "../hooks/useI18n";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
-import { blockedLanes, loginMachine, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { blockedLanes, laneTarget, loginMachine, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
 import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
@@ -257,14 +257,8 @@ export function BlockedSessionsBanner({
   // The proposal belongs to the lane whose machines hold the account it names.
   const proposalKey = proposal?.target_email ? `email:${proposal.target_email}` : null;
   const proposedLane = proposalKey ? lanes.find((lane) => lane.accounts.some((a) => a.key === proposalKey)) : undefined;
-  // Which account a lane continues on: "" = what its machines run now. Unset,
-  // it is the proposal in its lane, else the account with the most room every
-  // machine of the lane has when the current one is spent or they disagree.
-  const laneTarget = (lane: BlockedLane): LaneAccount | undefined => {
-    const fallback = lane.state === "switch" || lane.fleetEmails.length > 1 ? (lane.accounts.find((a) => a.missingOn.length === 0) ?? lane.accounts[0])?.key ?? "" : "";
-    const key = onAccount[lane.key] ?? (lane === proposedLane ? proposalKey! : fallback);
-    return lane.accounts.find((a) => a.key === key);
-  };
+  const targetOf = (lane: BlockedLane): LaneAccount | undefined =>
+    laneTarget(lane, onAccount[lane.key] ?? (lane === proposedLane ? proposalKey! : undefined));
   const setLaneAccount = (lane: BlockedLane, key: string) => setOnAccount((m) => ({ ...m, [lane.key]: key }));
   // Only a lane that can continue has anything to restart; a waiting lane's
   // sessions are not offered as ticks that could never act.
@@ -272,7 +266,7 @@ export function BlockedSessionsBanner({
   const actionIds = new Set(actionLanes.flatMap((lane) => lane.sessionIds));
   // The lane the cost line prices: the biggest one a continue reaches.
   const leadLane = [...actionLanes].sort((a, b) => b.sessionIds.length - a.sessionIds.length)[0];
-  const leadTarget = leadLane ? laneTarget(leadLane) : undefined;
+  const leadTarget = leadLane ? targetOf(leadLane) : undefined;
   // The meters that matter are the ones the continue will run against: the
   // picked account when the picker moved, else the account the machines are on.
   const targetUsage = leadTarget?.usage ?? leadLane?.fleetUsage;
@@ -281,7 +275,7 @@ export function BlockedSessionsBanner({
   const resetsNote = resetsAt && resetsAt > now ? `, which resets in ${formatCountdown(resetsAt - now)}` : "";
   const switchesAccount = (sess: InboxSession) => {
     const lane = laneOf.get(sess._id);
-    return !!lane && !!laneTarget(lane);
+    return !!lane && !!targetOf(lane);
   };
   // What the restart costs before any new work: each session that comes back
   // on another account or a cold cache reads its whole context again, at
@@ -312,7 +306,7 @@ export function BlockedSessionsBanner({
   // dismisses nothing.
   const actedLanes = new Set([...acted, ...skippedWorkers].map((sess) => laneOf.get(sess._id)));
   const wholeIncident = actedLanes.size === 1 && chosenContinue.length === acted.length;
-  const batches = restartBatches(chosenContinue, laneOf, laneTarget);
+  const batches = restartBatches(chosenContinue, laneOf, targetOf);
   // The headline figure and the words after it: "18% of the 5h window left"
   // when calibrated, "2.1M tokens" when not.
   const remainingShare = shareOfRemaining(reloadTokens);
@@ -388,13 +382,16 @@ export function BlockedSessionsBanner({
     }
   };
 
-  // Clearing the whole banner puts the waiting machines away with the blocks:
-  // they come back only when a session starts waiting after this.
-  const clearAll = () => {
+  // Clearing puts the waiting machines away with these blocks: they come back
+  // only when a session starts waiting after this.
+  const clearBlocks = (rows: InboxSession[]) => {
     if (hasWaits) updateDismissed("machine_waits_banner", Date.now());
-    if (hasBlocked) void handleAcknowledge(blocked.map((sess) => sess._id));
+    if (rows.length > 0) void handleAcknowledge(rows.map((sess) => sess._id));
     onClearForced?.();
   };
+  // Beside waiting machines, Clear sits above the safety stops and leaves them:
+  // each waits for a review and is cleared on its own row.
+  const clearableBesideWaits = blocked.filter((sess) => laneOf.has(sess._id) || isContextFull(sess));
 
   // "3 sessions and 19 workers": the headline and each machine count the same way.
   const countLabelOf = (rows: InboxSession[], join = " and ") => {
@@ -598,7 +595,7 @@ export function BlockedSessionsBanner({
           proposal={proposal}
           proposedLane={proposedLane}
           proposalKey={proposalKey}
-          usingProposal={!!proposedLane && laneTarget(proposedLane)?.key === proposalKey}
+          usingProposal={!!proposedLane && targetOf(proposedLane)?.key === proposalKey}
           busy={busy}
           onPickAccount={setLaneAccount}
         />
@@ -624,7 +621,7 @@ export function BlockedSessionsBanner({
                 key={lane.key}
                 lane={lane}
                 now={now}
-                target={laneTarget(lane)}
+                target={targetOf(lane)}
                 recommendedKey={lane === proposedLane ? proposalKey ?? undefined : undefined}
                 localDeviceId={localDeviceId}
                 busy={busy}
@@ -658,11 +655,11 @@ export function BlockedSessionsBanner({
               {accountActionBar}
               <button
                 type="button"
-                onClick={clearAll}
-                title={t("Don't restart these — clear all of them from this list (line steps' sessions are stopped, so their runs move on)")}
+                onClick={() => clearBlocks(clearableBesideWaits)}
+                title={t("Never restart these: clear them from this list (line steps' sessions are stopped, so their runs move on)")}
                 className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors modern:rounded-control"
               >
-                {t("Clear all")}
+                {clearableBesideWaits.length === blocked.length ? t("Clear all") : t("Clear")}
               </button>
             </div>
           )}
@@ -783,7 +780,7 @@ export function BlockedSessionsBanner({
           {hasBlocked && (
             <button
               type="button"
-              onClick={clearAll}
+              onClick={() => clearBlocks(blocked)}
               title={t("Don't restart these — clear all of them from this list (line steps' sessions are stopped, so their runs move on)")}
               className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors disabled:opacity-50 modern:rounded-control"
             >
