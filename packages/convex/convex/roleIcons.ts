@@ -28,6 +28,7 @@ import {
 } from "@codecast/shared/contracts/roleIcon";
 import { ROLE_ICON_EXAMPLES } from "@codecast/shared/contracts/roleIconExamples";
 import { roleCharterOf } from "./lib/roleCharter";
+import { NOBODY, type RoleDocViewer } from "./lib/roleDocs";
 import { ownFileUrl, storageUrl } from "./lib/storageUrl";
 
 type Ctx = { db: any; storage?: any };
@@ -94,15 +95,15 @@ export const setIcon = mutation({
 });
 
 
-/** Everything a drawer needs for one role, model or agent. */
-async function iconBriefOf(ctx: Ctx, role: any, hint?: string): Promise<IconBrief> {
+/** Everything a drawer needs for one role, model or agent, with the charter as `viewer` may read it. */
+async function iconBriefOf(ctx: Ctx, role: any, viewer: RoleDocViewer, hint?: string): Promise<IconBrief> {
   const siblings = await siblingIcons(ctx, role);
   const own = normalizeConcept(role.name);
   return {
     role_id: String(role._id),
     title: role.name,
     handle: role.handle,
-    charter: (await roleCharterOf(ctx, role)) || undefined,
+    charter: (await roleCharterOf(ctx, role, viewer)) || undefined,
     hint: hint?.trim() || undefined,
     siblings: siblings.map((s) => ({ title: s.role.name, handle: s.role.handle, icon: s.icon })),
     // The house examples, minus one titled like this role, so a drawer never copies an answer.
@@ -120,7 +121,7 @@ export const brief = query({
     if (!userId) return null;
     const role = await resolveRoleRef(ctx, args.role_id);
     if (!role || !(await userCanAccessRole(ctx, userId, role))) return null;
-    const b = await iconBriefOf(ctx, role);
+    const b = await iconBriefOf(ctx, role, userId);
     const icon = isRoleIcon(role.icon) ? role.icon : null;
     return {
       role_id: String(role._id),
@@ -192,7 +193,7 @@ export const generationBrief = internalQuery({
       if (!role) throw new Error("Role not found");
     }
     if (role.status === "retired") throw new Error("That role is retired");
-    return iconBriefOf(ctx, role, args.hint);
+    return iconBriefOf(ctx, role, NOBODY, args.hint);
   },
 });
 

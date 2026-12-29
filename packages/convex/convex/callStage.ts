@@ -140,7 +140,9 @@ export async function grantRoomBoard(ctx: MutationCtx, roomKey: string, people?:
   if (!t?.board_doc_id) return;
   const board = await ctx.db.get(t.board_doc_id);
   // Only a board has readers: the temporary delete check finds a doc shared by name by reading the boards (lib/temporaryFullTrace).
-  if (!board || board.doc_type !== "board" || board.archived_at || String(board.workspace ?? "").startsWith("team:")) return;
+  // A board limited to its owner takes the grant into what opening writes back (lib/docLimit).
+  const limit = board?.owner_limit;
+  if (!board || board.doc_type !== "board" || board.archived_at || String((limit ?? board).workspace ?? "").startsWith("team:")) return;
   let wanted = people;
   if (!wanted) {
     const parsed = parseRoomKey(roomKey);
@@ -150,11 +152,12 @@ export async function grantRoomBoard(ctx: MutationCtx, roomKey: string, people?:
       ...liveMembers(seated, Date.now()).map((m) => m.user_id),
     ];
   }
-  const readers = new Set((board.readers ?? []).map(String));
+  const readers = new Set(((limit ?? board).readers ?? []).map(String));
   const before = readers.size;
   for (const id of wanted) if (String(id) !== String(board.user_id)) readers.add(String(id));
   if (readers.size === before) return;
-  await ctx.db.patch(board._id, { readers: [...readers].sort() as Id<"users">[] });
+  const granted = [...readers].sort() as Id<"users">[];
+  await ctx.db.patch(board._id, limit ? { owner_limit: { ...limit, readers: granted } } : { readers: granted });
 }
 
 /** The call's board, made on first need and pinned on the stage when made.
@@ -392,10 +395,11 @@ export const cliUnpin = mutation({
 export const cliPins = mutation({
   args: { api_token: v.string(), session: v.string() },
   handler: async (ctx, args) => {
-    const { t } = await sessionRoom(ctx, args.api_token, args.session);
+    const { userId, t } = await sessionRoom(ctx, args.api_token, args.session);
     const out = [];
     for (const p of await roomPins(ctx, t.room_key)) {
-      const doc = p.doc_id ? await ctx.db.get(p.doc_id) : null;
+      const row = p.doc_id ? await ctx.db.get(p.doc_id) : null;
+      const doc = row && (await canAccessDoc(ctx, userId, row)) ? row : null;
       out.push({ ref: p.ref, kind: p.kind, title: doc?.title ?? null, doc_type: doc?.doc_type ?? null, board: !!t.board_doc_id && String(p.doc_id) === String(t.board_doc_id), at: p.at });
     }
     return { call: t.short_id ?? null, board: t.board_doc_id ?? null, pins: out };
