@@ -8,12 +8,13 @@ import { cleanKeepsSystemRow } from "../lib/cleanThread";
 import { isLimitNoticeSuperseded } from "../lib/conversationProcessor";
 import { commitToExternalEventRow, foldExternalEventRuns } from "../lib/externalEvents";
 import { foldHostedRetries, type RetryFoldRow } from "../lib/hostedNotice";
+import { drawnWorkflowEvent } from "../lib/rowDraws";
 import type { useTimelineTurns } from "./useTimelineTurns";
 
 type Turns = ReturnType<typeof useTimelineTurns>;
 
 /** Which transcript rows draw nothing as the feed stands, and the git rows that fold across them. */
-export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking }: Pick<Turns, "userMsgKindMap" | "turnAggregates" | "cleanRows" | "hiddenRows" | "nudgeRuns"> & {
+export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded }: Pick<Turns, "userMsgKindMap" | "turnAggregates" | "cleanRows" | "hiddenRows" | "nudgeRuns"> & {
   /** Every row, the reply still being written included. */
   timeline: TimelineItem[];
   agentType: string | undefined;
@@ -22,6 +23,8 @@ export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggr
   foldTurns: boolean;
   expandedGroups: ReadonlySet<string>;
   showThinking: boolean;
+  /** The workflow run this session logs is at hand, so its card stands for its steps. */
+  runLoaded: boolean;
 }) {
   // One card per workflow run: fork copies and transcript round-trips can leave
   // several messages carrying the same run anchor (with or without the
@@ -92,7 +95,10 @@ export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggr
       return kind?.kind === "decision_answer" && isHostedAgentType(agentType) && !approvalAnswerAddsToReceipt(kind.decision.answer);
     }
     const wfEvent = parseWorkflowEventContent(msg.content);
-    if (msg.subtype === "workflow_event" || wfEvent) return wfEvent?.__wf === "workflow_run" && !!wfEvent.run_id && wfRunCardOwner.get(wfEvent.run_id) !== msg._id;
+    if (msg.subtype === "workflow_event" || wfEvent) {
+      const drawn = drawnWorkflowEvent(msg.content ?? "", runLoaded);
+      return !drawn || (drawn.__wf === "workflow_run" && !!drawn.run_id && wfRunCardOwner.get(drawn.run_id) !== msg._id);
+    }
     if (hostedNoticeKind(msg)) return !!retryFold?.hidden.has(msg._id);
     // Fold mode draws only what the agent said and the cards waiting on the
     // person; the rest of the turn draws nothing.
@@ -118,7 +124,7 @@ export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggr
         : item.type === "message" ? { drawsNothing: () => drawsNothing(item.data as Message, index) }
         : {})),
     // What drawsNothing reads.
-    [timeline, hiddenRows, nudgeRuns, retryFold, userMsgKindMap, wfRunCardOwner, agentType, foldWorkingTurns, cleanRows, feedDensity, foldTurns, turnAggregates, expandedGroups, showThinking],
+    [timeline, hiddenRows, nudgeRuns, retryFold, userMsgKindMap, wfRunCardOwner, agentType, foldWorkingTurns, cleanRows, feedDensity, foldTurns, turnAggregates, expandedGroups, showThinking, runLoaded],
   );
 
   return { getPreviousNonToolResultMessage, nextMessage, retryFold, isRecoveryContinue, drawsNothing, gitRuns };
