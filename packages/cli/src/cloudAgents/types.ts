@@ -7,7 +7,7 @@
  * interrupt, held messages, setup errors) and the daemon's registry
  * (registry.ts). An adapter only speaks its vendor's API.
  */
-import { CLOUD_AGENT_CHANGED_PROBE_MS, CLOUD_AGENT_RETRIED_SUFFIX, cloudAgentCardKey, cloudAgentCardText, cloudAgentChangedProblem, cloudAgentLimitProblem, cloudAgentExpiryDate, cloudAgentSetupRules, cloudAgentSetupSentence, cloudAgentUnsentProblem, isCloudAgentCredentialKind, type CloudAgentActionName, type CloudAgentLoginStateName, type CloudAgentProviderSpec, type CloudAgentSetupKind, type CloudAgentSetupRules } from "@codecast/shared/contracts";
+import { CLOUD_AGENT_CHANGED_PROBE_MS, CLOUD_AGENT_RETRIED_SUFFIX, cloudAgentCardKey, cloudAgentCardText, cloudAgentChangedProblem, cloudAgentLimitProblem, cloudAgentExpiryDate, cloudAgentSetupRules, cloudAgentSetupSentence, cloudAgentUnsentProblem, isCloudAgentCredentialKind, type CloudAgentActionName, type CloudAgentCredential, type CloudAgentLoginStateName, type CloudAgentProviderSpec, type CloudAgentSetupKind, type CloudAgentSetupRules } from "@codecast/shared/contracts";
 import { githubRepo } from "../cloud/gitOrigin.js";
 import { deviceLabel } from "../remote/device.js";
 import type { ProviderKeyVerdict } from "../providerKeyCrypto.js";
@@ -234,6 +234,8 @@ export interface CloudAgentLogin<C = unknown> {
   localAccount?(): string | undefined;
   /** Whether the agent's own CLI has no credential on this machine at all, so its local sessions cannot start either (CloudAgentSetupBlock.cli_signed_out). */
   cliSignedOut?(): boolean;
+  /** What a sign-in started now would end or replace here, read from the machine at the call (the registry's startLogin asks right before it starts one). */
+  credential(): CloudAgentCredential;
   /**
    * Start the sign-in and return; the check tells when it lands. It opens the
    * browser on this machine, or with `deviceCode` (the person is on another

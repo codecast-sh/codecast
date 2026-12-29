@@ -10422,12 +10422,11 @@ async function executeRemoteCommand(
         // provider whose it is; "start" runs the provider's own sign-in in a
         // utility pane (it opens the browser here) and returns at once, and
         // the dialog checks until it lands. No token leaves the machine.
-        const { provider, op, device_code } = (commandArgs ? JSON.parse(commandArgs) : {}) as { provider?: string; op?: string; device_code?: boolean };
+        const { provider, op, device_code, replaces } = (commandArgs ? JSON.parse(commandArgs) : {}) as { provider?: string; op?: string; device_code?: boolean; replaces?: string };
         if (!provider || (op !== "check" && op !== "start")) { error = "cloud_agent_login needs a provider and op check|start"; break; }
         if (op === "start") {
-          // A device-code start answers the page (url) and the code (detail) to finish it on any device.
-          const prompt = await cloudAgents.startLogin(provider, { deviceCode: device_code === true });
-          result = JSON.stringify({ state: "started", ...(prompt ? { url: prompt.url, detail: prompt.code } : {}) });
+          // Over a credential the person was not shown nothing starts: the answer is the login's state instead.
+          result = JSON.stringify(await cloudAgents.startLogin(provider, { deviceCode: device_code === true, replaces }));
         } else {
           result = JSON.stringify(await cloudAgents.checkLogin(provider));
         }

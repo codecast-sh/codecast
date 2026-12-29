@@ -12,7 +12,7 @@ import { CLIENT_ERROR_BANNER_PREFIX, CLOUD_AGENT_ACTION_SUBTYPE, CLOUD_AGENT_ACT
 import { doublingDelay, isCloudMirrorPlaceholder, repoOwnerName } from "./poll.js";
 import { applyInCheckout, CloudAgentSessions, cloudSetupErrorOf, judgeCloudFailure, type CloudAgentSessionsDeps } from "./sessions.js";
 import { CloudAgentWatcher, type CloudAgentTranscriptEvent, type CloudAgentWatcherOptions } from "./watcher.js";
-import { CLOUD_AGENT_ACTION_METHODS, CloudAgentSetupError, CloudAgentUnsentError, errorText, logTag, type AnyCloudAgentAdapter, type CloudAgentDeviceCode, type CloudAgentGit, type CloudAgentLoginState } from "./types.js";
+import { CLOUD_AGENT_ACTION_METHODS, CloudAgentSetupError, CloudAgentUnsentError, errorText, logTag, type AnyCloudAgentAdapter, type CloudAgentGit, type CloudAgentLoginState } from "./types.js";
 import type { ProviderKeyVerdict } from "../providerKeyCrypto.js";
 
 export interface CloudAgentRuntime {
@@ -314,9 +314,19 @@ export class CloudAgentRegistry {
     return shown;
   }
 
-  /** Start a sign-in based provider's own sign-in on this machine; checkLogin tells when it lands. */
-  async startLogin(providerId: string, opts?: { deviceCode?: boolean }): Promise<CloudAgentDeviceCode | void> {
-    return await this.loginRuntime(providerId).adapter.login!.start(opts);
+  /**
+   * Start a sign-in based provider's own sign-in on this machine; checkLogin
+   * tells when it lands. It ends the credential in use, so it starts only over
+   * what the person was shown (`replaces`; not said means "none"). When the
+   * machine has something else by now, nothing starts and the answer is its
+   * state, for the person to look at again. A device-code start answers the
+   * page (url) and the code (detail).
+   */
+  async startLogin(providerId: string, opts: { deviceCode?: boolean; replaces?: string } = {}): Promise<{ state: "started"; url?: string; detail?: string } | Omit<CloudAgentLoginState, "setup">> {
+    const login = this.loginRuntime(providerId).adapter.login!;
+    if (login.credential() !== (opts.replaces ?? "none")) return await this.checkLogin(providerId);
+    const prompt = await login.start({ deviceCode: opts.deviceCode });
+    return { state: "started", ...(prompt ? { url: prompt.url, detail: prompt.code } : {}) };
   }
 
   private loginRuntime(providerId: string): CloudAgentRuntime {

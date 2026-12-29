@@ -59,7 +59,7 @@ export function CodexSignIn({ device }: { device: AccountDevice }) {
     const l = codexSignInLedger({ machine, account: 'account' in view ? view.account : undefined, replaces: over });
     appAlert(l.name, ledgerLines(l).join('\n'), [
       { text: l.keep ?? 'Not now', style: 'cancel' },
-      { text: l.confirm, style: 'destructive', onPress: () => void signIn({ deviceCode: true, confirmed: true }) },
+      { text: l.confirm, style: 'destructive', onPress: () => void signIn({ deviceCode: true, over }) },
     ]);
   };
   // Only a machine that said it has no login, or runs on an API key, is offered the sign-in; the rest check again.
