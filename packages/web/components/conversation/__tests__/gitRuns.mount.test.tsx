@@ -75,10 +75,11 @@ afterAll(async () => {
   restoreGlobals();
 });
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 200)); });
-const show = async (messages: unknown[], density = "full") => {
+const show = async (messages: unknown[], density = "full", commits: any[] = []) => {
   await act(async () => { root.render(null); });
   useInboxStore.setState((s: any) => ({
     currentUser: { _id: ME },
+    commits: Object.fromEntries(commits.map((c) => [c._id, c])),
     externalEvents: Object.fromEntries(events.map((e) => [e._id, e])),
     sessions: { ...s.sessions, [CONV]: { _id: CONV, user_id: ME, is_own: true, status: "active", message_count: messages.length, agent_type: "claude" } },
     messages: { ...s.messages, [CONV]: messages },
@@ -128,4 +129,31 @@ test("a thinking-only message splits the row only while Show thinking draws it",
   await act(async () => { win.document.body.dispatchEvent(new win.KeyboardEvent("keydown", { key: "h", code: "KeyH", bubbles: true, cancelable: true })); });
   await settle();
   expect(groups()).toHaveLength(2);
+});
+
+// A commit GitHub linked to the session, whose sha no git event carries.
+const linked = { _id: "k1", conversation_id: CONV, sha: "f00dfacef00dface", repository: "o/r", message: `${TITLE}\n\nThe hold stays until the server lets go.`, timestamp: 215, author_name: "Ashot Petrosian", author_login: "ashot", author_email: "", files_changed: 2, insertions: 7, deletions: 3, files: [] };
+
+test("a linked commit joins the row and keeps its own card inside it", async () => {
+  await show([said("m1", 100), said("m2", 300)], "full", [linked]);
+  expect(groups()).toHaveLength(1);
+  expect(host.textContent).not.toContain("f00dfac");
+  expect(groups()[0].textContent).toContain("×4");
+  await act(async () => { groups()[0].querySelector("[aria-expanded]").dispatchEvent(new win.MouseEvent("click", { bubbles: true })); });
+  await settle();
+  expect(rows()).toHaveLength(4);
+  const text = groups()[0].textContent;
+  expect(text).toContain("f00dfac");
+  expect(text).toContain("2 files");
+  expect(text).toContain("+7");
+});
+
+test("a linked commit leads the row when it came first, and alone it stays a card", async () => {
+  await show([said("m1", 100), said("m2", 300)], "full", [{ ...linked, timestamp: 150 }]);
+  expect(groups()).toHaveLength(1);
+  expect(groups()[0].textContent).toContain("×4");
+  await show([said("m1", 100), said("m-mid", 170), said("m2", 300)], "full", [{ ...linked, timestamp: 150 }]);
+  expect(groups()).toHaveLength(1);
+  expect(groups()[0].textContent).toContain("×3");
+  expect(host.textContent).toContain("f00dfac");
 });

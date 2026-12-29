@@ -291,6 +291,22 @@ export function externalEventRowToExternalEvent(row: ExternalEventRecord): Exter
   };
 }
 
+/** A commit from the commits lane, as the git event it would have been. */
+export function commitToExternalEventRow(commit: { _id: string; sha: string; message: string; timestamp: number; author_name?: string; author_login?: string; author_avatar_url?: string; repository?: string; branch?: string }): ExternalEventRecord {
+  return {
+    _id: commit._id,
+    source: "git",
+    kind: "commit",
+    title: commit.message.split("\n")[0],
+    sha: commit.sha,
+    repository: commit.repository,
+    branch: commit.branch,
+    actor_login: commit.author_login ?? commit.author_name,
+    actor_avatar_url: commit.author_avatar_url,
+    created_at: commit.timestamp,
+  };
+}
+
 // ─── Quiet kinds and grouping ────────────────────────────────────────────────
 // A feed of raw events is a firehose: one push produces a check row per job,
 // a rebase produces a checkout and a rebase, and the shepherd narrates every
