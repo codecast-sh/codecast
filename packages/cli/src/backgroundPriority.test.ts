@@ -1,5 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { getPriority, tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { getPriority, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, test } from "bun:test";
 import { applyBackground, DELIVERY_HOLD_MS, holdForDelivery, isDeliveryHeld, resetBackgroundForTest, setBackgroundSessions, setGovernorBackground } from "./backgroundPriority";
@@ -223,4 +223,119 @@ test.skipIf(process.platform !== "linux")("a real Linux child retains its origin
     child.kill();
     await child.exited;
   }
+}));
+
+function linuxPriority(nice: Map<number, number>) {
+  const calls: [number, boolean][] = [];
+  const run = Object.assign(async (pid: number, bg: boolean) => {
+    calls.push([pid, bg]);
+    if (bg && nice.get(pid) !== 0) return false;
+    nice.set(pid, bg ? 10 : 0);
+    return true;
+  }, { nice: (pid: number) => nice.get(pid) });
+  return { calls, run };
+}
+
+for (const restart of [false, true]) {
+  test(`Linux restores inherited nice on ${restart ? "restart" : "release"} without claiming older children`, () => withJournal(async file => {
+    const nice = new Map([[10, 0], [11, 10]]);
+    const { run, calls } = linuxPriority(nice);
+    const parent = proc(10, "s");
+    const existing = { ...proc(11, "s"), ppid: 10 };
+    await setGovernorBackground(["s"], run);
+    await applyBackground([parent, existing], run);
+    nice.set(12, 10);
+    nice.set(13, 10);
+    const child = { ...proc(12, "s", 200), ppid: 10 };
+    const grandchild = { ...proc(13, "s", 300), ppid: 12 };
+    const ps = [grandchild, child, existing, parent];
+    if (restart) resetBackgroundForTest(file);
+    else {
+      const tick = await applyBackground(ps, run);
+      expect(tick.filter(p => p.background).map(p => p.pid)).toEqual([13, 12, 10]);
+      expect(JSON.parse(readFileSync(file, "utf8")).map(([pid]: number[]) => pid).sort()).toEqual([10, 12, 13]);
+      await setGovernorBackground([], run);
+    }
+    await applyBackground(ps, run);
+    expect([...nice.values()]).toEqual([0, 10, 0, 0]);
+    expect(calls.filter(([, bg]) => bg)).toEqual([[10, true]]);
+    expect(calls.some(([pid]) => pid === 11)).toBe(false);
+  }));
+}
+
+test("a crash before the first Linux downgrade leaves independent nice levels alone", () => withJournal(async file => {
+  const nice = new Map([[20, 0], [21, 10]]);
+  const ps = [proc(20, "s"), proc(21, "s")];
+  await setGovernorBackground(["s"]);
+  let interrupted = "";
+  const run = Object.assign(async () => {
+    interrupted ||= readFileSync(file, "utf8");
+    return false;
+  }, { nice: (pid: number) => nice.get(pid) });
+  await applyBackground(ps, run);
+  expect(JSON.parse(interrupted).map(([pid]: number[]) => pid)).toEqual([20]);
+  writeFileSync(file, interrupted);
+  resetBackgroundForTest(file);
+  const recovery = linuxPriority(nice);
+  await applyBackground(ps, recovery.run);
+  expect(recovery.calls).toEqual([]);
+  expect(nice.get(21)).toBe(10);
+}));
+
+test.skipIf(process.platform !== "linux")("a real fork inherits nice and recovery requests both restores", () => withJournal(async file => {
+  const parent = Bun.spawn(["sh", "-c", "read go; sleep 60 & echo $!; wait"], { stdin: "pipe", stdout: "pipe" });
+  let child: number | undefined;
+  try {
+    const root = proc(parent.pid, "s", Date.now());
+    // Exercise Linux inheritance even on workers that cannot undo nice 10.
+    // Only the disposable shell is lowered. Record the release requests.
+    const restore: number[] = [];
+    const run = Object.assign(async (pid: number, bg: boolean) => {
+      if (bg) setPriority(pid, 10);
+      else restore.push(pid);
+      return true;
+    }, { nice: getPriority });
+    await setGovernorBackground(["s"], run);
+    await applyBackground([root], run);
+    expect(getPriority(parent.pid)).toBe(10);
+    parent.stdin.write("go\n");
+    await parent.stdin.end();
+    const { value } = await parent.stdout.getReader().read();
+    child = Number(new TextDecoder().decode(value).trim());
+    expect(child).toBeGreaterThan(1);
+    expect(getPriority(child)).toBe(10);
+    const ps = [root, { ...proc(child, "s", Date.now()), ppid: parent.pid }];
+    expect((await applyBackground(ps, run)).every(p => p.background)).toBe(true);
+    resetBackgroundForTest(file);
+    await applyBackground(ps, run);
+    expect(new Set(restore)).toEqual(new Set([parent.pid, child]));
+  } finally {
+    if (child && child > 1 && Number.isSafeInteger(child)) process.kill(child, "SIGTERM");
+    parent.kill();
+    await parent.exited;
+  }
+}));
+
+test("a second restart between parent and child restores keeps the child recoverable", () => withJournal(async file => {
+  const nice = new Map([[10, 0]]);
+  const root = proc(10, "s");
+  await setGovernorBackground(["s"]);
+  await applyBackground([root], linuxPriority(nice).run);
+  nice.set(11, 10);
+  const ps = [root, { ...proc(11, "s", 200), ppid: 10 }];
+  resetBackgroundForTest(file);
+  let interrupted = "";
+  const release = Object.assign(async (pid: number) => {
+    if (pid !== 10) return false;
+    nice.set(pid, 0);
+    interrupted = readFileSync(file, "utf8");
+    return true;
+  }, { nice: (pid: number) => nice.get(pid) });
+  await applyBackground(ps, release);
+  writeFileSync(file, interrupted);
+  resetBackgroundForTest(file);
+  const recovery = linuxPriority(nice);
+  await applyBackground(ps, recovery.run);
+  expect(recovery.calls).toEqual([[11, false]]);
+  expect(nice.get(11)).toBe(0);
 }));
