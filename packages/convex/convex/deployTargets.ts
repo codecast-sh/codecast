@@ -82,6 +82,8 @@ const targetValidator = v.object({
 
 // Where a published target runs, and which machines take a send it cannot.
 import { heldPlace, placeStandby, placeTarget, sendersOf } from "./deploySenders";
+import { isTeamAdmin } from "./privacy";
+import { publishedCommitAt, publishRefusal, requirePublishingDevice } from "./lib/targetPublish";
 import { teamFor } from "./lib/repoTeam";
 export { teamFor };
 
@@ -105,19 +107,27 @@ export const publish = mutation({
     const teamId = await teamFor(ctx, userId, repository, args.team_id);
     const workspace = teamKey(teamId);
     const now = Date.now();
+    await requirePublishingDevice(ctx, userId, args.device_id);
+    const isAdmin = await isTeamAdmin(ctx, userId, teamId);
+    const commit = args.head_sha ? await commitBySha(ctx, repository, args.head_sha) : null;
+    const headAt = publishedCommitAt(args.head_at, commit, now);
+    const dates = isAdmin || commit?.main_at != null;
     const existing: Doc<"deploy_targets">[] = await ctx.db
       .query("deploy_targets")
       .withIndex("by_workspace_repository", (q) => q.eq("workspace", workspace).eq("repository", repository))
       .take(200);
     // The newest commit's targets stand: a publish from an older one (or one that names no commit, once one did) is refused.
-    const newest = existing.filter((r) => !r.retired_at && r.head_at !== undefined).sort((a, b) => b.head_at! - a.head_at!)[0];
-    if (newest && (args.head_at === undefined || args.head_at < newest.head_at!) && args.head_sha !== newest.head_sha) {
+    // One dated past now is no commit's.
+    const newest = existing.filter((r) => !r.retired_at && r.head_at !== undefined && r.head_at <= now).sort((a, b) => b.head_at! - a.head_at!)[0];
+    if (newest && (headAt === undefined || (dates && headAt < newest.head_at!)) && args.head_sha !== newest.head_sha) {
       return { team_id: teamId, repository, targets: [], refused: `the published targets are from a newer commit (${String(newest.head_sha ?? "").slice(0, 10)})` };
     }
     // deploy.toml has no shared tables. Keep Codecast's release machines in one place, even for
     // publishers on older CLIs. Only targets published together with the same pin share the list.
     const mobile = repository === "codecast-sh/codecast" ? args.targets.find(t => t.name === "mobile") : undefined;
     const primary = mobile && (mobile.machine ?? args.targets.find(t => t.name === "cli-finalize")?.machine);
+    const refused = publishRefusal(isAdmin, args.targets, existing.filter((r) => !r.retired_at));
+    if (refused) return { team_id: teamId, repository, targets: [], refused };
     const declared = new Set<string>();
     const out: Array<{ name: string; changed: boolean }> = [];
     for (const t of args.targets) {
@@ -165,10 +175,10 @@ export const publish = mutation({
         // A send runs on the target's machine as its publisher, and only the machine's owner can send it commands: a target
         // left on another person's machine keeps that person as its publisher.
         const publisher = placed.kept && row.publisher_user_id ? row.publisher_user_id : userId;
-        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}), ...(t.policy === "auto" && t.runs === "here" ? {} : { auto_held: undefined }) });
+        await ctx.db.patch(row._id, { ...fields, ...(dates ? { head_sha: args.head_sha, head_at: headAt } : {}), publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}), ...(t.policy === "auto" && t.runs === "here" ? {} : { auto_held: undefined }) });
         out.push({ name, changed });
       } else {
-        await ctx.db.insert("deploy_targets", { workspace, team_id: teamId, repository, name, ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: userId, published_at: now, updated_at: now });
+        await ctx.db.insert("deploy_targets", { workspace, team_id: teamId, repository, name, ...fields, ...(dates ? { head_sha: args.head_sha, head_at: headAt } : {}), publisher_user_id: userId, published_at: now, updated_at: now });
         out.push({ name, changed: true });
       }
     }

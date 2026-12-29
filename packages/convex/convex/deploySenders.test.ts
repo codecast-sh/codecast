@@ -34,7 +34,8 @@ async function world(opts: { standbySeen?: number } = {}) {
 
 describe("a target's standby machines (publish)", () => {
   test("each standby takes its device and checkout when it publishes, and the target stays on its machine", async () => {
-    const t = await seed();
+    const t = await seed("admin");
+    t.devices.push({ _id: "dev_p", user_id: ME, device_id: PRIMARY }, { _id: "dev_s", user_id: ME, device_id: STANDBY });
     const ctx = ctxFor(t);
     await pub(ctx, PRIMARY, "/srv/l3");
     expect(prod(t)).toMatchObject({ device_id: PRIMARY, root: "/srv/l3", standby: [{ machine: "bbbb2222" }] });
