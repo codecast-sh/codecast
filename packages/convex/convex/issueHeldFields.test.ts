@@ -3,6 +3,7 @@
 // fields alone, and they go once when it is back. The task is moved by the real
 // mutation (its session is made private and shared again), edited by the real
 // mutations and pushed by the real actions against a faked provider.
+import { connectionEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -14,7 +15,6 @@ import { serializeEndpoint } from "./lib/issueEndpoint";
 import { COLUMNS, TOKEN as KANEO_TOKEN, fakeKaneo, task as kaneoTask } from "./lib/issueProviders/kaneo.testkit";
 import { normalizeKaneoTask, type KaneoContext } from "./lib/issueProviders/kaneoMapping";
 import { allModules } from "./testModules.testkit";
-import { encryptConnectionSecret } from "./tokenConnectors";
 
 setDefaultTimeout(30_000);
 
@@ -124,8 +124,8 @@ async function world(provider: Provider, opts: { source?: boolean; connection?: 
         ...(provider === "linear"
           ? { access_token_enc: await encryptRefreshToken("linear-token", ENV.LINEAR_OAUTH_CLIENT_SECRET) }
           : {
-            access_token_enc: await encryptConnectionSecret(KANEO_TOKEN, ENV.CONNECTION_SECRETS_KEY),
-            endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ base_url: `https://${host}`, headers: {} }), ENV.CONNECTION_SECRETS_KEY),
+            access_token_enc: await connectionEnc(KANEO_TOKEN, ENV.CONNECTION_SECRETS_KEY),
+            endpoint_enc: await connectionEnc(serializeEndpoint({ base_url: `https://${host}`, headers: {} }), ENV.CONNECTION_SECRETS_KEY),
             endpoint_has: { base_url: true, headers: true }, config: {},
           }),
       } as any);

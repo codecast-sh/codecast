@@ -9,7 +9,7 @@ import { atLeast, isRestricted } from "@codecast/shared/contracts/secretAccess";
 import { approvalHolds } from "./secretAskFirst";
 import { isManaged } from "./managedSecret";
 import { giveStands, vaultAccessFor, type VaultJudge } from "./secretAccess";
-import { decryptSecret } from "./secretCrypto";
+import { decryptSecret, sealRowOf } from "./secretCrypto";
 
 type SecretRow = Doc<"secrets">;
 
@@ -108,7 +108,7 @@ export async function eventIn(ctx: any, secretId: Id<"secrets">, userId: Id<"use
  */
 // `byRole`: held only because the user has use, so recordRedactionSync judges it again; if that drops it, only the
 // values at `ifDropped` (kept versions that reached the user) still go out.
-export type FeedRow = { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; values: ValueRef[]; unsent: boolean; byRole: boolean; ifDropped: number[] };
+export type FeedRow = { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; seal_row: string; values: ValueRef[]; unsent: boolean; byRole: boolean; ifDropped: number[] };
 
 /**
  * One row's place in a user's feed, or null: its current value when they
@@ -137,17 +137,18 @@ export async function feedRow(ctx: any, r: SecretRow, userId: Id<"users">, judge
   }
   if (!held && !kept.length) return null;
   const unsent = held && !(await reachedUser(ctx, r, userId, { kinds: ["redaction_sync"] }));
-  return { id: r._id, name: r.name, kind: r.kind, workspace: r.workspace, values: held ? [valueRefOf(r), ...kept] : kept, unsent, byRole, ifDropped: byRole ? reached : [] };
+  return { id: r._id, name: r.name, kind: r.kind, workspace: r.workspace, seal_row: sealRowOf(r), values: held ? [valueRefOf(r), ...kept] : kept, unsent, byRole, ifDropped: byRole ? reached : [] };
 }
 
 /** One stored value of a feed, before it is opened. */
-export type FeedRef = { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string } & ValueRef;
+export type FeedRef = { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; seal_row?: string } & ValueRef;
 
 export const feedRefValidator = v.object({
   id: v.id("secrets"),
   name: v.string(),
   kind: v.string(),
   workspace: v.string(),
+  seal_row: v.optional(v.string()), // sealRowOf; absent from a plan made before it, whose values are sealed for no row
   value_id: v.optional(v.id("secret_values")),
   value_enc: v.optional(v.string()),
 });
@@ -168,7 +169,7 @@ export async function stillInFeed(ctx: any, userId: Id<"users">, refs: FeedRef[]
 }
 
 /** A stored payload as the values a daemon redacts. */
-export async function openValues(ref: { kind: SecretKind; workspace: string }, enc: string | null): Promise<string[]> {
-  const payload = enc ? await decryptSecret(enc, ref.workspace) : null;
+export async function openValues(ref: { id: unknown; kind: SecretKind; workspace: string; seal_row?: string }, enc: string | null): Promise<string[]> {
+  const payload = enc ? await decryptSecret(enc, ref.workspace, ref.seal_row ?? String(ref.id)) : null;
   return payload ? redactionValuesOf(ref.kind, payload) : [];
 }

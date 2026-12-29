@@ -6,12 +6,12 @@
 // pull that listed the whole board asks about the held tasks it did not list.
 // A task that is gone is never pushed to, and one that comes back keeps what a
 // person changed while it was gone and pushes it.
+import { connectionEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { encryptConnectionSecret } from "./tokenConnectors";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { kaneoAdapter } from "./lib/issueProviders/kaneo";
 import { SWEEP_READS } from "./lib/issueProviders/kaneoSweep";
@@ -40,8 +40,8 @@ async function world() {
     for (const id of [team, other]) {
       await ctx.db.insert("app_installations", {
         provider: "kaneo", team_id: id, connected_by: user,
-        access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-        endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ base_url: `https://${HOST}`, headers: {} }), KEY),
+        access_token_enc: await connectionEnc(TOKEN, KEY),
+        endpoint_enc: await connectionEnc(serializeEndpoint({ base_url: `https://${HOST}`, headers: {} }), KEY),
         endpoint_has: { base_url: true, headers: true }, config: {}, granted_scopes: [], created_at: NOW, updated_at: NOW,
       } as any);
     }

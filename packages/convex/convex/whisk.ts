@@ -33,6 +33,9 @@ import { getAuthenticatedUserId } from "./pendingMessages";
 import { signStateWith, verifyStateWith } from "./lib/hmac";
 import { webBaseUrl } from "./lib/slackOAuth";
 import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
+import { KeyServiceError } from "./lib/keyService";
+import { openOr, sealOr, type KeyCtx } from "./lib/sealed";
+import { connectionPlace } from "./lib/sealedPlaces";
 import { connectionRowFor } from "./oauthConnectors";
 import {
   WHISK_APP_ID,
@@ -53,7 +56,7 @@ import {
 // keeps this module compiling on either side of it (googleOAuth's precedent).
 const internalApi = internal as any;
 
-const TOKEN_HKDF_INFO = "codecast-whisk-app-token-v1";
+export const WHISK_TOKEN_HKDF_INFO = "codecast-whisk-app-token-v1";
 
 /** The pages a connect may come back to: Settings > Integrations (the
  *  default), /welcome, the main shell's inbox, and the phone lane's
@@ -119,12 +122,12 @@ export async function exchangeWhiskCode(
   return { ok: false, error: error === "invalid_grant" || error === "invalid_client" ? `whisk_${error}` : "exchange_failed" };
 }
 
-export function sealWhiskToken(token: string, secret: string): Promise<string> {
-  return encryptRefreshToken(token, secret, TOKEN_HKDF_INFO);
+export function sealWhiskToken(ctx: KeyCtx, token: string, secret: string, userId: string): Promise<string> {
+  return sealOr(ctx, token, connectionPlace(WHISK_PROVIDER, { scope_user_id: userId }, "access_token_enc"), () => encryptRefreshToken(token, secret, WHISK_TOKEN_HKDF_INFO));
 }
 
-export function openWhiskToken(enc: string, secret: string): Promise<string | null> {
-  return decryptRefreshToken(enc, secret, TOKEN_HKDF_INFO);
+export function openWhiskToken(enc: string, secret: string, userId: string): Promise<string | null> {
+  return openOr(enc, connectionPlace(WHISK_PROVIDER, { scope_user_id: userId }, "access_token_enc"), () => decryptRefreshToken(enc, secret, WHISK_TOKEN_HKDF_INFO));
 }
 
 /** The mailboxes a token reaches, for the Connections screen. Best effort:
@@ -253,9 +256,14 @@ export const finishConnect = action({
     if (!exchanged.ok) return { return_to, ok: false, reason: exchanged.error };
     const { grant } = exchanged;
     const call = whiskHttpCall(env.convexUrl, grant.token);
+    const token_enc = await sealWhiskToken(ctx, grant.token, env.secret, who.user_id).catch(() => null);
+    if (!token_enc) {
+      await endAtWhisk(call);
+      return { return_to, ok: false, reason: "store_failed" };
+    }
     const stored: { ok: boolean; previous_enc?: string } = await ctx.runMutation(internalApi.whisk.storeConnection, {
       user_id: who.user_id,
-      token_enc: await sealWhiskToken(grant.token, env.secret),
+      token_enc,
       email: grant.email ?? undefined,
       whisk_user_id: grant.user_id,
       connection_id: grant.connection_id,
@@ -270,7 +278,7 @@ export const finishConnect = action({
     // is the same one (Whisk already drops a person's earlier token for this
     // app when it mints a new one; this covers a different Whisk account).
     if (stored.previous_enc) {
-      const previous = await openWhiskToken(stored.previous_enc, env.secret);
+      const previous = await openWhiskToken(stored.previous_enc, env.secret, who.user_id).catch(() => null);
       if (previous && previous !== grant.token) await endAtWhisk(whiskHttpCall(env.convexUrl, previous));
     }
     return { return_to, ok: true };
@@ -342,7 +350,7 @@ export const disconnect = action({
     const removed: { token_enc?: string } = await ctx.runMutation(internalApi.whisk.removeConnection, { user_id: who.user_id });
     const env = whiskEnv();
     if (removed.token_enc && env) {
-      const token = await openWhiskToken(removed.token_enc, env.secret);
+      const token = await openWhiskToken(removed.token_enc, env.secret, who.user_id).catch(() => null);
       if (token) await endAtWhisk(whiskHttpCall(env.convexUrl, token));
     }
     return { ok: true };
@@ -408,7 +416,15 @@ export async function whiskAccessFor(
   const mark = async (kind: "revoked" | "undecryptable") => {
     await ctx.runMutation?.(internalApi.whisk.markConnectionRefused, { user_id: userId, token_enc: row.token_enc, kind }).catch(() => {});
   };
-  const token = await openWhiskToken(row.token_enc, env.secret);
+  const connected = (call: WhiskCall): WhiskAccess => ({ state: "connected", call, can: whiskAbilities(row.scopes), ...(row.email ? { email: row.email } : {}) });
+  let token: string | null;
+  try {
+    token = await openWhiskToken(row.token_enc, env.secret, String(userId));
+  } catch (error) {
+    // The key service gave no answer: the mail tools say so when used, and the turn's others go on.
+    if (error instanceof KeyServiceError) return connected(async () => { throw error; });
+    throw error;
+  }
   if (!token) {
     await mark("undecryptable");
     return reconnect;
@@ -424,10 +440,5 @@ export async function whiskAccessFor(
       throw error;
     }
   };
-  return {
-    state: "connected",
-    call,
-    can: whiskAbilities(row.scopes),
-    ...(row.email ? { email: row.email } : {}),
-  };
+  return connected(call);
 }

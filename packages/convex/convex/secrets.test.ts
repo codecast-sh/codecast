@@ -2,10 +2,10 @@
 // the workspaces the caller holds, a ciphertext is bound to its workspace, an
 // agent's read is recorded against its session, and a request filled by a
 // person wakes the asking session without the value in the message.
+import { vaultDec, vaultEnc } from "./credentials.testkit";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
 import { hashToken } from "./apiTokens";
-import { decryptSecret, encryptSecret } from "./lib/secretCrypto";
 import { SECRET_APPROVAL_TTL_MS, isPresenceRequired } from "@codecast/shared/contracts/secrets";
 import { formatVaultDeclined, parseVaultReady } from "@codecast/shared/contracts";
 import { ANA_TOKEN, BEN_TOKEN, CAT_TOKEN, STRIPE, answer, api, read, seed, tallyUses, touch, useVaultTestEnv, daemonFeed } from "./secrets.testkit";
@@ -79,9 +79,9 @@ test("a personal secret is its owner's alone", async () => {
 test("a ciphertext moved to another workspace does not decrypt", async () => {
   const { t, as, ana, acme, beta } = await seed();
   const made = await as(ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: STRIPE }, team_id: acme });
-  const enc = await encryptSecret({ value: STRIPE }, `team:${acme}`);
-  expect(await decryptSecret(enc, `team:${acme}`)).toEqual({ value: STRIPE });
-  expect(await decryptSecret(enc, `team:${beta}`)).toBeNull();
+  const enc = await vaultEnc({ value: STRIPE }, `team:${acme}`);
+  expect(await vaultDec(enc, `team:${acme}`)).toEqual({ value: STRIPE });
+  expect(await vaultDec(enc, `team:${beta}`)).toBeNull();
   // Re-keyed in place: the row now claims Ana's personal workspace, which she holds.
   await t.run(async (ctx: any) => ctx.db.patch(ctx.db.normalizeId("secrets", made.id), { workspace: `user:${ana}` }));
   const r = await as(ana).action(api.secrets.reveal, { ref: made.short_id });
@@ -828,8 +828,8 @@ test("a row written before the split reads from its inline ciphertext, and moveV
   const workspace = `team:${acme}`;
   const now = Date.now();
   const id = await t.run(async (ctx: any) => {
-    const row = await ctx.db.insert("secrets", { workspace, team_id: acme, short_id: "sec-901", name: "old", kind: "key", status: "ready", value_enc: await encryptSecret({ value: "old-current-123456" }, workspace), created_by: ana, created_at: now, updated_at: now, version_count: 1 });
-    await ctx.db.insert("secret_versions", { secret_id: row, workspace, value_enc: await encryptSecret({ value: "old-previous-12345" }, workspace), rotated_at: now, rotated_by: ana, expires_at: now + 60_000 });
+    const row = await ctx.db.insert("secrets", { workspace, team_id: acme, short_id: "sec-901", name: "old", kind: "key", status: "ready", value_enc: await vaultEnc({ value: "old-current-123456" }, workspace), created_by: ana, created_at: now, updated_at: now, version_count: 1 });
+    await ctx.db.insert("secret_versions", { secret_id: row, workspace, value_enc: await vaultEnc({ value: "old-previous-12345" }, workspace), rotated_at: now, rotated_by: ana, expires_at: now + 60_000 });
     return row;
   });
   expect(await as(ana).action(api.secrets.reveal, { ref: "old" })).toEqual({ payload: { value: "old-current-123456" } });
