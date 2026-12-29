@@ -583,6 +583,7 @@ import type * as lib_personalRoutes from "../lib/personalRoutes.js";
 import type * as lib_personalShares from "../lib/personalShares.js";
 import type * as lib_personalTriggerRun from "../lib/personalTriggerRun.js";
 import type * as lib_phoneHandle from "../lib/phoneHandle.js";
+import type * as lib_planDoc from "../lib/planDoc.js";
 import type * as lib_planDriver from "../lib/planDriver.js";
 import type * as lib_planFiling from "../lib/planFiling.js";
 import type * as lib_planProgress from "../lib/planProgress.js";
@@ -1825,6 +1826,7 @@ declare const fullApi: ApiFromModules<{
   "lib/personalShares": typeof lib_personalShares;
   "lib/personalTriggerRun": typeof lib_personalTriggerRun;
   "lib/phoneHandle": typeof lib_phoneHandle;
+  "lib/planDoc": typeof lib_planDoc;
   "lib/planDriver": typeof lib_planDriver;
   "lib/planFiling": typeof lib_planFiling;
   "lib/planProgress": typeof lib_planProgress;
