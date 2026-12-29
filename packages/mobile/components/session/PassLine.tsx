@@ -5,7 +5,7 @@ import { Text as RNText } from '@/components/Themed';
 import { EntityPill } from '@/components/EntityPill';
 import { useTheme } from '@/constants/Theme';
 import { mobileRelativeTime } from '@codecast/shared/render/mobileSessionStyle';
-import { buildPassRuns, NO_PASS_RUNS, type PassRun } from '@codecast/web/lib/passRuns';
+import { activityLabel, buildPassRuns, NO_PASS_RUNS, type PassRun } from '@codecast/web/lib/passRuns';
 import type { Message, TimelineItem, UserMessageKind } from '@codecast/web/components/conversation/types';
 
 const SHOWN = 2;
@@ -57,7 +57,7 @@ export function PassLine({ run, open, onToggle, children }: { run: PassRun; open
       >
         <Feather name="corner-down-right" size={12} color={Theme.textDim} />
         <RNText style={[text, { flexShrink: 1 }]} numberOfLines={1}>
-          {'Passed'}
+          {run.activity ? activityLabel(run) : 'Passed'}
           {run.senders.slice(0, SHOWN).map((s, i) => (
             <Fragment key={s.sessionId ?? s.name}>
               {i ? ', ' : '  '}
@@ -66,7 +66,7 @@ export function PassLine({ run, open, onToggle, children }: { run: PassRun; open
           ))}
           {more > 0 ? ` +${more}` : ''}
         </RNText>
-        {run.count > 1 && <RNText style={text}>×{run.count}</RNText>}
+        {!run.activity && run.count > 1 && <RNText style={text}>×{run.count}</RNText>}
         <RNText style={[text, { marginLeft: 'auto' }]}>{mobileRelativeTime(run.at)}</RNText>
         {opens && <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={Theme.textDim} />}
       </Pressable>

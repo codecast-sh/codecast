@@ -134,10 +134,10 @@ test("a jump to a folded message opens its line, and a pass lands on it", () => 
   expect(at("m3")).toEqual({ scrollToId: "m0", expandKey: "m0" });
 });
 
-describe("turns around a passed run", () => {
-  const turnsOf = (r: ReturnType<typeof fold>) =>
-    buildTurnAggregates({ timeline: r.timeline, messages: r.messages, userKindOf: (id) => r.kinds.get(id)?.kind, messageAuthors: new Map(), hasMoreBelow: false, passedHeadOf: r.headOf });
+const turnsOf = (r: ReturnType<typeof fold>) =>
+  buildTurnAggregates({ timeline: r.timeline, messages: r.messages, userKindOf: (id) => r.kinds.get(id)?.kind, messageAuthors: new Map(), hasMoreBelow: false, passedHeadOf: r.headOf });
 
+describe("turns around a passed run", () => {
   test("compact keeps the reply before a passed trigger as the turn's last words", () => {
     expect([...turnsOf(fold([person(), say("Going well."), trigger("CI on main"), pass()])).lastTextOf.values()]).toEqual(["m1"]);
     // m3 is progress on the way to the pass: it hides behind the line, so it cannot stand for the turn.
@@ -161,5 +161,45 @@ describe("turns around a passed run", () => {
   test("a later reply's time does not count from a passed wake", () => {
     const { statsOf } = turnsOf(fold([wake(), pass(), trigger("CI on main"), say("CI went red.")]));
     expect(statsOf.get("m3")!.startedAt).toBe(3 * 60_000);
+  });
+});
+
+describe("routine activity outside a passed turn", () => {
+  test("successful adjacent commands share the worker line without swallowing the answer", () => {
+    const r = fold([tool(), result(), report("ended"), report("done"), say("The fix is live.")]);
+    expect(folded(r)).toEqual(["m0", "m2", "m3"]);
+    expect(r.runs.get("m0")).toMatchObject({ activity: "workers", calls: 1, count: 2 });
+  });
+  test("web omits result rows but still checks them before folding a command", () => {
+    for (const failed of [false, true]) {
+      const res = result();
+      res.tool_results![0].is_error = failed;
+      const r = fold([tool(), res, report("done")]);
+      expect(folded(r)).toEqual(failed ? ["m2"] : ["m0", "m2"]);
+    }
+  });
+  test("a command carrying a setup card stays outside routine worker updates", () => {
+    const r = fold([tool("Bash", { command: "cast browser snapshot" }), result(agentSetupMarker("browser")), report("ended")]);
+    expect(folded(r)).toEqual(["m2"]);
+  });
+  test("opening a note cannot reveal a command in the next worker group", () => {
+    const r = fold([say("[internal]Checking[/internal]"), tool(), result(), report("done"), say("Ready")]);
+    const a = turnsOf(r);
+    expect(a.absorbed.has("m1")).toBe(false);
+    expect(a.receiptOf.has("m0")).toBe(false);
+    expect(jumpRowForMessage("m1", "condensed", { ...a, passRuns: r })).toEqual({ scrollToId: "m1", expandKey: "m1" });
+    expect([...a.firstAssistOf.values()]).toEqual(["m4"]);
+  });
+  test("a failure, a question and a blocker remain separate", () => {
+    const failed = result();
+    failed.tool_results![0].is_error = true;
+    expect(folded(fold([tool(), failed, report("done"), person(), report("blocked")]))).toEqual(["m2"]);
+  });
+  test("only a complete, standalone agent note folds", () => {
+    const note = "[internal]Checking the release queue.[/internal]";
+    const r = fold([person(note), say(note), say(note + " Answer"), say("[internal]Partial"), say(note + note)]);
+    expect(folded(r)).toEqual(["m1"]);
+    expect(r.runs.get("m1")?.activity).toBe("internal");
+    expect(r.replies.size).toBe(0);
   });
 });
