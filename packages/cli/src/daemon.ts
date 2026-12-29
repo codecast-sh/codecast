@@ -18664,6 +18664,10 @@ async function matchAtFullWindowSize(exec: typeof tmuxExec, target: string, payl
   }
 }
 
+// How long the start of a payload may stand at the prompt without growing
+// before its rest counts as lost.
+const ARRIVING_STALL_MS = 3_000;
+
 export async function awaitTmuxComposerPayload(
   target: string,
   payload: string,
@@ -18708,11 +18712,14 @@ export async function awaitTmuxComposerPayload(
   let foreignTicks = 0;
   let rePastes = 0;
   let readAtFullSize = false;
+  // How much of the payload has shown so far, and when that last grew.
+  let arrived = { length: 0, at: 0 };
   const drainAndRePaste = async (why: string) => {
     if (opts.allowRePaste === false) throw new TmuxDeliveryUncertainError("the original paste has not appeared intact");
     log(`${why} in ${target}, draining and re-pasting`);
     rePastes++;
     foreignTicks = 0;
+    arrived = { length: 0, at: 0 };
     // Why: clearing keys sent into a composer showing nothing are stored and
     // submitted as message text (ct-49750). The count above stops the double.
     await drainTmuxComposer(target, exec, { onlyWhenDrafted: true });
@@ -18765,11 +18772,16 @@ export async function awaitTmuxComposerPayload(
     // The payload's own first characters are a write the client is still
     // reading, not foreign text. A client that stalls between two reads can show
     // "N" of "Next message" for three ticks, and the delivery was given up as
-    // uncertain while the rest sat in the pty.
-    if (stripComposerChrome(payload).startsWith(stripComposerChrome(composer))) {
-      foreignTicks = 0;
-      await tick();
-      continue;
+    // uncertain while the rest sat in the pty. A part that stops growing has
+    // lost its rest, and is handled as foreign text below.
+    const shown = stripComposerChrome(composer);
+    if (shown && stripComposerChrome(payload).startsWith(shown)) {
+      if (shown.length > arrived.length) arrived = { length: shown.length, at: Date.now() };
+      if (Date.now() - arrived.at < ARRIVING_STALL_MS) {
+        foreignTicks = 0;
+        await tick();
+        continue;
+      }
     }
 
     // Foreign text at the prompt: a stale draft, probe-era residue, or a
