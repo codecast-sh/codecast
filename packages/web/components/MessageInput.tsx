@@ -2311,7 +2311,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     type="button"
                     onClick={() => { focusComposerBox(); requestFolderPick(conversationId); }}
                     className="font-medium text-sol-cyan underline underline-offset-2 hover:text-sol-text"
-                  >{t("Pick a folder first")}</button>
+                  >{t(heldNotice)}</button>
                 )}
               </div>
             </div>

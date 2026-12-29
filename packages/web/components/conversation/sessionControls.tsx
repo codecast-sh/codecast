@@ -150,7 +150,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const storeSession = useInboxStore(useShallow((s) => {
     const sess = s.sessions[s.resolveLiveSessionId(conversation._id)];
     if (!sess) return undefined;
-    return { _id: sess._id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, picked_device_id: sess.picked_device_id, cloud_placement: sess.cloud_placement };
+    return { _id: sess._id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, picked_device_id: sess.picked_device_id, cloud_placement: sess.cloud_placement, finding: !!sess._filterProject?.finding };
   }));
   const isolatedToggle = useInboxStore((s) => s.isolatedWorktreeMode);
   // The composer's new project switch (NewSessionProjectToggle) words the question.
@@ -217,7 +217,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // but a stale copy must not veto a freshly cloned checkout.
   const rosterLive = useInboxStore((s) => s.machineRosterLive);
   const ctxPath = [currentConvContext?.projectPath, currentConvContext?.gitRoot].find((p) => pathOnMyMachines(rosterLive ? devices : [], p));
-  const currentPath = storeSession?.project_path || storeSession?.git_root || conversation.git_root || conversation.project_path || ctxPath;
+  // While the filter's project is looked up there is no folder to name, the one on screen included.
+  const finding = !!storeSession?.finding && !storeSession.project_path;
+  const currentPath = finding ? undefined : storeSession?.project_path || storeSession?.git_root || conversation.git_root || conversation.project_path || ctxPath;
   // repoName, not a bare last segment: the filesystem root has none, and is
   // named "/" rather than left blank.
   const currentName = currentPath ? repoName(currentPath) : "";
@@ -741,7 +743,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
               onClick={focusPicker}
               title="Search folders or paste any path"
               className="underline decoration-sol-cyan/60 decoration-2 underline-offset-[6px] text-sol-cyan hover:text-sol-text transition-colors"
-            >Pick a folder</button>{startsProject ? " for the project" : " to start"}
+            >{finding ? "Finding the project's folder" : "Pick a folder"}</button>{finding ? "" : startsProject ? " for the project" : " to start"}
           </>}
         </h1>
       )}

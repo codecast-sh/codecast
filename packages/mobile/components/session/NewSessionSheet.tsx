@@ -13,7 +13,7 @@ import { Component, useEffect, useState, useRef, useMemo, type ReactNode } from 
 import { router as appRouter, useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
-import { useInboxStore, type BucketItem, filteredProjectPath, inheritedProjectOf, sortLabels } from '@codecast/web/store/inboxStore';
+import { useInboxStore, type BucketItem, filteredProjectId, filteredProjectPath, inheritedProjectOf, sortLabels } from '@codecast/web/store/inboxStore';
 import {
   AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
@@ -36,6 +36,7 @@ import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPicke
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
+import { useProjectLookup } from '@codecast/web/hooks/useProjectLookup';
 import { watchSessionCreate } from './watchSessionCreate';
 import { shareKeyOf, sharesSummary } from '@/lib/startLinkShare';
 import { useStartFolderPath } from '@/hooks/useStartFolderPath';
@@ -246,6 +247,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     () => (pathPick === null && !startPath ? routeFilteredProject(rawDevices, recentProjects, filterPath, { pickedDeviceId: deviceId, defaultDevice: ui.defaultDevice, lastPicked: ui.lastPicked }) : null),
     [pathPick, startPath, rawDevices, recentProjects, filterPath, deviceId, ui.defaultDevice, ui.lastPicked],
   );
+  // A filter to a project not loaded yet: until it is known no folder shows, since it would be a guess, and Start waits.
+  const filterProjectId = useInboxStore((s) => (pathPick === null && !hosted && !start && !task ? filteredProjectId(s) : null));
+  const findingFolder = !useProjectLookup(filterProjectId) && !!filterProjectId;
   // The machine intent names, judged against the folder the person chose or
   // saved.
   const intendedDeviceId = deviceId ? null : filterRoute?.moved ? filterRoute.deviceId : intendedMachineId(rawDevices, {
@@ -255,7 +259,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   });
   const scopedDeviceId = deviceId ?? intendedDeviceId;
   const fittingProject = useMemo(() => firstServableProject(rawDevices, recentProjects, scopedDeviceId), [recentProjects, rawDevices, scopedDeviceId]);
-  const projectPath = pathPick ?? startPath ?? filterRoute?.path ?? savedProject ?? fittingProject?.path ?? "";
+  const projectPath = pathPick ?? startPath ?? filterRoute?.path ?? (findingFolder ? "" : savedProject ?? fittingProject?.path ?? "");
   const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);
   const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
   const defaultDeviceId = intendedDeviceId ?? defaultMachineId(rawDevices, {
@@ -544,8 +548,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               field={field}
               images={images}
               placeholder={`Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
-              canSend={!images.attaching && !missingAgent}
-              onSend={images.attaching || missingAgent ? () => {} : handleSubmit}
+              canSend={!images.attaching && !missingAgent && !findingFolder}
+              onSend={images.attaching || missingAgent || findingFolder ? () => {} : handleSubmit}
               cardStyle={modalStyles.promptCard}
               inputStyle={modalStyles.promptInput}
             />
@@ -626,6 +630,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               {query ? `No folders match "${folderQuery.trim()}"` : "No recent folders. Paste a path to start in one."}
             </RNText>
           )}
+
+          {findingFolder ? <RNText style={modalStyles.hintText}>Finding the project's folder. You can also pick one.</RNText> : null}
 
           {/* The rest folds into one card: a row per choice, each opening its
               own picker. The machine row shows even with one machine, so where

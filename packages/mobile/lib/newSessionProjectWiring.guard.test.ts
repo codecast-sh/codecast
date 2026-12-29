@@ -11,7 +11,7 @@ const flat = readFileSync(`${import.meta.dir}/../components/session/NewSessionSh
 test("the sheet opens on the filtered project, under an explicit folder and over the saved default", () => {
   expect(flat).toContain("const filterPath = useInboxStore(filteredProjectPath);");
   expect(flat).toContain("pathPick === null && !startPath ? routeFilteredProject(rawDevices, recentProjects, filterPath,");
-  expect(flat).toContain("const projectPath = pathPick ?? startPath ?? filterRoute?.path ?? savedProject ?? fittingProject?.path");
+  expect(flat).toContain("const projectPath = pathPick ?? startPath ?? filterRoute?.path ?? (findingFolder ? \"\" : savedProject ?? fittingProject?.path ?? \"\")");
 });
 
 test("the create files the session in the filtered project, unless it starts on a priority or task", () => {
@@ -23,6 +23,14 @@ test("the create files the session in the filtered project, unless it starts on 
 test("the projects the inbox names are fed whichever workspace is open, so a filter to one has its folder", () => {
   const feeders = readFileSync(`${import.meta.dir}/../hooks/useSyncWorkspaceData.ts`, "utf8");
   expect(feeders).toContain("\n  useSyncNamedProjects();\n");
+});
+
+test("Start waits while the filtered project is looked up, and a picked folder ends the wait", () => {
+  const sheet = readFileSync(`${import.meta.dir}/../components/session/NewSessionSheet.tsx`, "utf8");
+  expect(sheet).toContain("(pathPick === null && !hosted && !start && !task ? filteredProjectId(s) : null)");
+  expect(sheet).toContain("const findingFolder = !useProjectLookup(filterProjectId) && !!filterProjectId;");
+  expect(sheet).toContain("canSend={!images.attaching && !missingAgent && !findingFolder}");
+  expect(sheet).toContain("onSend={images.attaching || missingAgent || findingFolder ? () => {} : handleSubmit}");
 });
 
 test("the machine row moves with the filtered project", () => {
