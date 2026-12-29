@@ -46,10 +46,10 @@ function openThread() {
   let down = false;
   const syncService = {
     offloadImages: async () => { uploads.push("images"); },
-    addMessages: async ({ messages, reconcileRemoteExisting }: { messages: Array<{ messageUuid: string; content: string }>; reconcileRemoteExisting?: boolean }) => {
+    addMessages: async ({ messages, reconcileRemoteExisting }: { messages: Array<{ messageUuid: string; content: string; grows?: boolean }>; reconcileRemoteExisting?: boolean }) => {
       if (down) throw new Error("backend unavailable");
       uploads.push("messages");
-      for (const message of messages) if (!reconcileRemoteExisting || !rows.has(message.messageUuid)) rows.set(message.messageUuid, message.content);
+      for (const message of messages) if (!reconcileRemoteExisting || message.grows || !rows.has(message.messageUuid)) rows.set(message.messageUuid, message.content);
       return { inserted: messages.length, ids: [] };
     },
   } as unknown as SyncService;
@@ -161,6 +161,64 @@ test("a thread's new name asks as well", () => {
   const handler = source.slice(source.indexOf('codexAppServerInstance.on("threadNameUpdated"'));
   expect(handler.slice(0, handler.indexOf("updateTitle("))).toContain("liveScopeRefusal(entry.cwd, activeConfig ?? {})");
 });
+
+test("a reply half sent when the server went down, or half queued, arrives whole", async () => {
+  const thread = openThread();
+  setActiveConfigForTests(IN);
+  await thread.stream("The re");
+  thread.setDown(true);
+  await thread.stream("The retry i");
+  expect(thread.queue.getQueueSize()).toBe(1);
+  await thread.lines(reply("m", "The retry is in."), reply("tool"));
+  thread.setDown(false);
+  await thread.drain();
+  expect(thread.sent()).toEqual(["The retry is in.", "tool"]);
+}, 60_000);
+
+test("a reply half sent when its folder was excluded arrives whole once the folder is back", async () => {
+  const thread = openThread();
+  setActiveConfigForTests(IN);
+  await thread.stream("The re");
+  setActiveConfigForTests(OUT);
+  await thread.lines(reply("m", "The retry is in."));
+  expect(await thread.release(IN)).toBe(1);
+  await thread.drain();
+  expect(thread.sent()).toEqual(["The retry is in."]);
+}, 60_000);
+
+test("a held copy never replaces a newer one that went out live", async () => {
+  const thread = openThread();
+  setActiveConfigForTests(OUT);
+  await thread.lines(reply("a"), reply("m", "The re"));
+  setActiveConfigForTests(IN);
+  await thread.stream("The retry is in.");
+  expect(heldLines()).toEqual([["a"]]);
+  await thread.release(IN);
+  await thread.drain();
+  expect(thread.sent().sort()).toEqual(["The retry is in.", "a"]);
+}, 60_000);
+
+test("a copy being sent when a newer one is queued is not tried again", async () => {
+  const thread = openThread();
+  setActiveConfigForTests(IN);
+  const tries: string[][] = [];
+  let failFirst!: () => void;
+  const failed = new Promise<void>((resolve) => { failFirst = resolve; });
+  thread.queue.setExecutor(async (op) => {
+    tries.push((op.params.messages as Array<{ content: string }>).map((message) => message.content));
+    if (tries.length === 1) { await failed; throw new Error("backend unavailable"); }
+    return true;
+  });
+  thread.queue.add("addMessages", { conversationId: "c", messages: [{ messageUuid: "m", content: "half", grows: true }, { messageUuid: "b", content: "b", grows: true }] });
+  thread.queue.start();
+  while (tries.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  await thread.lines(reply("m", "whole"));
+  failFirst();
+  expect(await thread.queue.waitForCompletion(20_000)).toBe(true);
+  thread.queue.stop();
+  expect(tries[0]).toEqual(["half", "b"]);
+  expect(tries.slice(1).flat().sort()).toEqual(["b", "whole"]);
+}, 60_000);
 
 test("a write whose lookup says the conversation is another account's is dropped at once", async () => {
   // A retry asks which lines the server has before it sends, and that question is refused in words of its own.

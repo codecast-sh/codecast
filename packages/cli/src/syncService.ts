@@ -1602,6 +1602,8 @@ export class SyncService {
     apiMessageId?: string;
     /** The uuid the turn was sent under, when Claude recorded it under its own (parser.ts ParsedMessage.sourceUuid). Read by the ledger stamp; never uploaded. */
     sourceUuid?: string;
+    /** A line of a live stream, sent again under its uuid as it grows. A retry holds the newest copy, so it is sent also when the server has the line. */
+    grows?: boolean;
     /** Set by the ledger stamp below; a caller never passes it. */
     deliveryIds?: string[];
     }>;
@@ -1709,7 +1711,8 @@ export class SyncService {
       if (params.reconcileRemoteExisting) {
         const uuids = sendMessages.map((msg) => msg.message_uuid).filter((uuid): uuid is string => typeof uuid === "string" && uuid.length > 0);
         const existing = await this.existingMessageUuids(params.conversationId, uuids);
-        sendMessages = sendMessages.filter((msg) => !msg.message_uuid || !existing.has(msg.message_uuid));
+        const growing = new Set(params.messages.flatMap((msg) => (msg.grows && msg.messageUuid) || []));
+        sendMessages = sendMessages.filter((msg) => !msg.message_uuid || !existing.has(msg.message_uuid) || growing.has(msg.message_uuid));
       }
       const batches = chunkMessagesBySize(sendMessages);
       let totalInserted = 0;
