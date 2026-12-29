@@ -39,7 +39,7 @@ import {
   type RemoteHost,
 } from "../remote/session-move.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
-import type { BeginResult, RunnerIo, TransferResult } from "./runner.js";
+import type { BeginResult, RunnerIo, Say, TransferResult } from "./runner.js";
 import { sessionFootprint, type Footprint } from "./footprint.js";
 import { withReservation } from "../remote/recordsHost.js";
 import { hostLoginGap, hostResolver, hostRoom } from "./hosts.js";
@@ -112,7 +112,9 @@ export function resolveLocalDestination(opts: {
   remoteOrigin: string | null;
   worktreeName: string | null;
   recordedLocalCwd: string | null;
-  localRoots: Array<{ root: string; origin: string | null }>;
+  localRoots: string[];
+  /** A git call per folder, and ~/src can hold hundreds: asked of the folder with the repository's own name first, of the rest only when that is not it. */
+  originOf: (root: string) => string | null;
   exists: (p: string) => boolean;
   homes?: { remote: string; local: string };
 }): { localCwd: string; worktree?: string; createIn?: string } {
@@ -129,9 +131,12 @@ export function resolveLocalDestination(opts: {
   const remoteBase = path.posix.basename(top);
   const wtMatch = /^(.*)\/\.codecast\/worktrees\/([^/]+)$/.exec(top);
   const remoteRepoBase = wtMatch ? path.posix.basename(wtMatch[1]) : remoteBase;
-  const byOrigin = opts.localRoots.filter((r) => sameOrigin(r.origin, opts.remoteOrigin));
-  const byName = opts.localRoots.filter((r) => path.basename(r.root) === remoteRepoBase);
-  const root = (byOrigin.find((r) => path.basename(r.root) === remoteRepoBase) ?? byOrigin[0] ?? byName[0])?.root;
+  const named = (r: string) => path.basename(r) === remoteRepoBase;
+  const byName = opts.localRoots.filter(named);
+  const byOrigin = opts.remoteOrigin
+    ? [...byName, ...opts.localRoots.filter((r) => !named(r))].find((r) => sameOrigin(opts.originOf(r), opts.remoteOrigin))
+    : undefined;
+  const root = byOrigin ?? byName[0];
   if (!root) {
     throw new Error(
       `no local checkout of ${opts.remoteOrigin ?? remoteRepoBase} on this machine — clone it into a synced project root, then retry`,
@@ -177,7 +182,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
 
   const listDevices = async (): Promise<any[]> => client.query(api.devices.listDevices, { api_token: token });
 
-  const resolveHost = hostResolver(log);
+  const resolveHost = hostResolver(log, (deviceId) => io.deviceOnline(deviceId));
   const hosts = new Map<string, { cloud: CloudHost; host: RemoteHost }>();
   const prepareHost = async (deviceId: string) => {
     const entry = await resolveHost(deviceId);
@@ -213,7 +218,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
     deviceId: () => myDeviceId,
 
     loadBatch: () => client.query(api.sessionMigrations.runnerBatch, { api_token: token, batch_id: batchId, device_id: myDeviceId }),
-    begin: (migrationId) => mutate(api.sessionMigrations.beginSession, { api_token: token, migration_id: migrationId, device_id: myDeviceId }),
+    begin: (migrationId) => mutate(api.sessionMigrations.beginSession, { api_token: token, migration_id: migrationId, device_id: myDeviceId, rereads_wait: true }),
     facts: (migrationId) => client.query(api.sessionMigrations.sessionFacts, { api_token: token, migration_id: migrationId }),
     report: async (migrationId, patch) => {
       await mutate(api.sessionMigrations.reportSession, { api_token: token, migration_id: migrationId, ...patch });
@@ -271,6 +276,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       if (move.verification && !move.verification.headsMatch) {
         throw new Error(`the host checkout ${move.remoteCwd} is at ${move.verification.remoteHead?.slice(0, 8) ?? "an unknown commit"}, not this session's ${move.verification.localHead.slice(0, 8)}; nothing was handed over`);
       }
+      await o.say?.("setting up tools and logins");
       ensureRemoteClaudeReady(host, move.remoteCwd);
       // A moved checkout must run its tools where it lands, not just hold the
       // files: the host's declared setup, then the checkout's own (install).
@@ -298,6 +304,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       }
       if (move.remoteRoot && !o.skipTree) {
         const { readyMovedCheckout } = await import("../cloud/prepare.js");
+        await o.say?.("installing the project's dependencies");
         readiness = readyMovedCheckout(host, move.remoteRoot);
         log(`  ${readiness}`);
       }
@@ -319,7 +326,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       };
     },
 
-    transferToLocal: async (facts: Facts, opts: { leaveFiles?: boolean } = {}) => {
+    transferToLocal: async (facts: Facts, opts: { leaveFiles?: boolean; say?: Say } = {}) => {
       if (!facts.owner_device_id) throw new Error("the session has no owner device to pull from");
       const { host } = await prepareHost(facts.owner_device_id);
       // A path outside the host's home is not where the session runs there (a
@@ -342,13 +349,6 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       } catch { /* not a repo on the host: rsync fallback below */ }
       const me = (await listDevices()).find((d: any) => d.device_id === myDeviceId);
       const roots: string[] = Array.isArray(me?.local_project_roots) ? me.local_project_roots : [];
-      const localRoots = roots
-        .filter((r) => fs.existsSync(r))
-        .map((root) => {
-          let origin: string | null = null;
-          try { origin = execFileSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf-8", stdio: "pipe" }).trim() || null; } catch { /* no origin */ }
-          return { root, origin };
-        });
       const dest = resolveLocalDestination({
         sessionId: facts.session_id,
         remoteCwd,
@@ -356,7 +356,10 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         remoteOrigin,
         worktreeName: facts.worktree_name,
         recordedLocalCwd: readMoves()[facts.session_id]?.localCwd ?? null,
-        localRoots,
+        localRoots: roots.filter((r) => fs.existsSync(r)),
+        originOf: (root) => {
+          try { return execFileSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf-8", stdio: "pipe" }).trim() || null; } catch { return null; }
+        },
         exists: (p) => fs.existsSync(p),
         homes: { remote: remoteHome(host), local: os.homedir() },
       });
@@ -376,7 +379,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       }
       const move = moveHome({ sessionId: facts.session_id, localCwd: dest.localCwd, remoteCwd, remoteRoot, remoteProjectDir }, readMoves()[facts.session_id]);
       const { checkoutAloneProbe } = await import("../cloud/prepare.js");
-      const pulled = await pullSession(facts.session_id, host, move, { leaveFiles: opts.leaveFiles, hostFolderInRepo: probedHost ? !!remoteRoot : undefined, aloneInCheckout: checkoutAloneProbe(client, api, token, facts.owner_device_id, facts.conversation_id) });
+      const pulled = await pullSession(facts.session_id, host, move, { leaveFiles: opts.leaveFiles, say: opts.say, hostFolderInRepo: probedHost ? !!remoteRoot : undefined, aloneInCheckout: checkoutAloneProbe(client, api, token, facts.owner_device_id, facts.conversation_id) });
       if (!pulled.ff) throw new Error(`CONFLICT: ${pulled.reason}`);
       let verification = FOLDER_COPY_VERIFICATION;
       let gitRoot: string | undefined;

@@ -56,7 +56,7 @@ import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { commandAnswer, commandMasksFor } from "./daemonCommandUtils";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resolveLabelConvIds } from "./buckets";
-import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
+import { liveAgentsOf } from "./lib/liveSessions";
 import { collectMigrationCandidates, SELECTOR_LIVE_CANDIDATES, UNCHECKED_REASON } from "./lib/migrationCandidates";
 export { collectMigrationCandidates };
 import { isClosedSession } from "@codecast/shared/contracts";
@@ -64,7 +64,8 @@ import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
   type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
-import { enqueueRunner, batchRowsOf, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
+import { enqueueRunner, batchRowsOf, loadBatch, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
+import { performMoveNow, turnWaitOf } from "./lib/moveNow";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
 export { planMigration };
 
@@ -106,9 +107,7 @@ export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runPar
 export const MOVABILITY_CALLS = 2_000;
 
 export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean; workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
-  const live = new Set(
-    (await listLiveManagedSessions(ctx, userId)).filter((s) => s.conversation_id && isDaemonManagedRow(s)).map((s) => String(s.conversation_id)),
-  );
+  const live = await liveAgentsOf(ctx, userId, convs);
   const runs = new Map<string, any>();
   let calls = 0;
   const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) { calls++; runs.set(String(id), await ctx.db.get(id)); } };
@@ -366,15 +365,6 @@ export const createBatch = mutation({
   },
 });
 
-async function loadBatch(ctx: { db: any }, userId: Id<"users">, batchId: string): Promise<any | null> {
-  const batch = await ctx.db
-    .query("migration_batches")
-    .withIndex("by_batch_id", (q: any) => q.eq("batch_id", batchId))
-    .first();
-  if (!batch || batch.user_id.toString() !== userId.toString()) return null;
-  return batch;
-}
-
 /** Lift the fence, but only the one THIS migration put there. */
 export async function clearFence(ctx: { db: any }, row: any): Promise<void> {
   const conv = await ctx.db.get(row.conversation_id);
@@ -403,6 +393,15 @@ export const cancelBatch = mutation({
     if (!userId) throw new Error("Authentication required");
     if (args.requested_at !== undefined && (!Number.isFinite(args.requested_at) || args.requested_at <= 0 || args.requested_at > Date.now() + 30_000)) throw new Error("Invalid cancellation time");
     return performCancelBatch(ctx, userId, args.batch_id, args.requested_at);
+  },
+});
+
+export const moveNow = mutation({
+  args: { api_token: v.optional(v.string()), batch_id: v.string(), attempt: v.number() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    return performMoveNow(ctx, userId, args.batch_id, args.attempt);
   },
 });
 
@@ -489,7 +488,7 @@ export const runnerBatch = query({
 export async function performBeginSession(
   ctx: { db: any },
   userId: Id<"users">,
-  args: { migration_id: Id<"session_migrations">; device_id: string },
+  args: { migration_id: Id<"session_migrations">; device_id: string; rereads_wait?: boolean },
   now = Date.now(),
 ): Promise<
   | { ok: false; reason: string }
@@ -574,6 +573,7 @@ export async function performBeginSession(
     started_at: now,
     updated_at: now,
     attempt: (row.attempt ?? 0) + 1,
+    rereads_wait: args.rereads_wait || undefined,
     from_device_id: conv.owner_device_id ?? row.from_device_id,
     error: undefined,
   });
@@ -599,7 +599,7 @@ export async function performBeginSession(
 }
 
 export const beginSession = mutation({
-  args: { api_token: v.optional(v.string()), migration_id: v.id("session_migrations"), device_id: v.string() },
+  args: { api_token: v.optional(v.string()), migration_id: v.id("session_migrations"), device_id: v.string(), rereads_wait: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
@@ -633,6 +633,8 @@ export const sessionFacts = query({
     return {
       status: row.status,
       batch_cancelled: !!batch?.cancelled_at,
+      // Move now shortens the wait while the runner polls.
+      ...(batch ? turnWaitOf(batch, row) : {}),
       owner_device_id: conv?.owner_device_id ?? null,
       owner_online: !!owner && now - owner.last_seen < DEVICE_ONLINE_MS,
       agent_status: managed?.agent_status ?? null,
@@ -687,8 +689,9 @@ export async function performEnqueueQuiesce(
   const row = await ctx.db.get(args.migration_id);
   if (!row || row.user_id.toString() !== userId.toString()) throw new Error("no such migration");
   const batch = await loadBatch(ctx, userId, row.batch_id);
-  if (args.mode === "force" && batch?.interrupt_on_timeout === false) throw new Error("This move must not interrupt a running turn");
-  if (batch?.interrupt_on_timeout === false && batch.cancelled_at) throw new Error("This offload was cancelled before the session stopped");
+  // The last word on Cancel: the runner may have polled just before the press.
+  if (batch?.cancelled_at) throw new Error("This move was cancelled before the session stopped");
+  if (args.mode === "force" && batch && !turnWaitOf(batch, row).interrupt_on_timeout) throw new Error("This move must not interrupt a running turn");
   const conv = await ctx.db.get(row.conversation_id);
   if (!conv) throw new Error("the session no longer exists");
   // An unowned row moving to the cloud can only be running on the executor
@@ -901,11 +904,14 @@ export async function performFailSession(
     const conv = await ctx.db.get(row.conversation_id);
     if (conv?.owner_device_id) await enqueueTargetedResume(ctx, userId, conv, conv.owner_device_id, conv.project_path);
   }
-  const status = args.cancelled ? ("cancelled" as const) : ("failed" as const);
+  // Cancelled before the stop, by a runner that only saw the stop refused (performEnqueueQuiesce).
+  const beforeStop = !args.restore && (row.status === "waiting_idle" || row.status === "quiescing");
+  const cancelled = args.cancelled || (beforeStop && !!(await loadBatch(ctx, userId, row.batch_id))?.cancelled_at);
+  const status = cancelled ? ("cancelled" as const) : ("failed" as const);
   await ctx.db.patch(row._id, {
     status,
-    error: args.cancelled ? undefined : args.error.slice(0, 2000),
-    stage: args.cancelled ? args.error.slice(0, 200) : undefined,
+    error: cancelled ? undefined : args.error.slice(0, 2000),
+    stage: cancelled ? args.error.slice(0, 200) : undefined,
     finished_at: now,
     updated_at: now,
   });
@@ -990,6 +996,7 @@ export const listBatches = query({
         cancelled_at: b.cancelled_at ?? null,
         wait_for_idle_ms: b.wait_for_idle_ms,
         interrupt_on_timeout: b.interrupt_on_timeout ?? true,
+        move_now_attempt: b.move_now_attempt ?? null,
         concurrency: b.concurrency,
         executor_device_ids: b.executor_device_ids,
         ...summary,
@@ -1009,6 +1016,7 @@ export const listBatches = query({
             stage: r.stage ?? null,
             error: r.error ?? null,
             attempt: r.attempt,
+            rereads_wait: !!r.rereads_wait,
             started_at: r.started_at ?? null,
             finished_at: r.finished_at ?? null,
             updated_at: r.updated_at,

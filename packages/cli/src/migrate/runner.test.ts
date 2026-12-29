@@ -16,6 +16,8 @@ import { HostCannotStart, HostGone } from "../hosts/providers/ec2Start.js";
 // order, and what it tells the server at every step. No SSH, no git, no clock.
 
 type Call = [string, ...unknown[]];
+/** The stages a move to the cloud reports before the stop. */
+const PREPARING = /^(rehearsing the move|checking )/;
 
 function row(over: Partial<RunnerRow> = {}): RunnerRow {
   return {
@@ -53,6 +55,14 @@ function world(opts: {
   rehearsalBlockers?: string[];
   rehearsalMissing?: string[];
   cancelAfterPolls?: number;
+  /** Cancel lands after the last poll: the server refuses the stop. */
+  cancelAtStop?: boolean;
+  /** Cancel lands while the cloud host is being woken: the server refuses the handoff. */
+  cancelAtHandoff?: boolean;
+  /** The stop is refused for another reason. */
+  stopError?: string;
+  /** The person presses Move now: from this poll on the batch waits no longer. */
+  moveNowAfterPolls?: number;
   deviceOnline?: boolean;
   prepareHostError?: Error;
 }) {
@@ -63,6 +73,7 @@ function world(opts: {
   const commands = new Map<string, { executed_at: number | null; result: string | null; error: string | null }>();
   let commandSeq = 0;
   let polls = 0;
+  let cancelledAtStop = false;
   const rows = opts.rows ?? [row()];
   const batch: RunnerBatch = { batch_id: "mg-test", to_device_id: "box", cancelled_at: null, wait_for_idle_ms: 10 * 60_000, concurrency: 1, rows, ...(opts.batch ?? {}) };
   const io: RunnerIo = {
@@ -75,11 +86,13 @@ function world(opts: {
     facts: async (id) => {
       calls.push(["facts", id]);
       polls++;
-      return { status: "waiting_idle", batch_cancelled: opts.cancelAfterPolls !== undefined && polls >= opts.cancelAfterPolls, owner_device_id: "laptop", owner_online: true, agent_status: statuses.length ? statuses.shift()! : null, fenced: true };
+      return { status: "waiting_idle", batch_cancelled: cancelledAtStop || (opts.cancelAfterPolls !== undefined && polls >= opts.cancelAfterPolls), ...(opts.moveNowAfterPolls !== undefined && polls >= opts.moveNowAfterPolls ? { wait_for_idle_ms: 0, interrupt_on_timeout: true } : {}), owner_device_id: "laptop", owner_online: true, agent_status: statuses.length ? statuses.shift()! : null, fenced: true };
     },
     report: async (id, patch) => { calls.push(["report", id, patch.status, patch.stage]); },
     enqueueQuiesce: async (id, mode) => {
       calls.push(["quiesce", id, mode]);
+      if (opts.stopError) throw new Error(opts.stopError);
+      if (opts.cancelAtStop) { cancelledAtStop = true; throw new Error("This move was cancelled before the session stopped"); }
       const cmdId = `q${++commandSeq}`;
       const r = quiesce.shift() ?? { quiesced: true };
       commands.set(cmdId, "error" in r ? { executed_at: now + 1, result: null, error: r.error } : { executed_at: now + 1, result: JSON.stringify(r), error: null });
@@ -94,6 +107,7 @@ function world(opts: {
     },
     resumeWithoutSource: async (id, reason) => {
       calls.push(["resumeWithoutSource", id, reason]);
+      if (opts.cancelAtHandoff) { cancelledAtStop = true; return { ok: false, reason: "This move was cancelled before the session moved" }; }
       const cmdId = `r${++commandSeq}`;
       commands.set(cmdId, { executed_at: now + 1, result: "{}", error: opts.resumeError ?? null });
       return { ok: true, resume_command_id: cmdId };
@@ -125,8 +139,11 @@ function world(opts: {
     notice: (_f, _t, stopped, rehearsal) => { calls.push(["noticeFacts", stopped]); if (rehearsal?.missing.length) calls.push(["noticeMissing", rehearsal.missing.map((m) => m.path)]); return "you moved"; },
   };
   // The rehearsal and its stage line run on every move to the cloud; the tests that care about it look for them by name.
-  const kinds = () => calls.filter((c) => !["log", "sleep", "commandStatus", "noticeFacts", "noticeMissing", "rehearse", "bring"].includes(c[0] as string) && !(c[0] === "report" && c[3] === "rehearsing the move")).map((c) => c[0]);
-  return { io, batch, calls, kinds, clock: () => now };
+  /** The read of Cancel right before the stop, which every move to the cloud makes; the others are polls of the wait. */
+  const beforeStop = (i: number) => calls[i][0] === "facts" && calls[i - 1]?.[0] === "rehearse";
+  const polled = () => calls.filter((c, i) => c[0] === "facts" && !beforeStop(i)).length;
+  const kinds = () => calls.filter((c, i) => !["log", "sleep", "commandStatus", "noticeFacts", "noticeMissing", "rehearse", "bring"].includes(c[0] as string) && !(c[0] === "report" && PREPARING.test(String(c[3]))) && !beforeStop(i)).map((c) => c[0]);
+  return { io, batch, calls, kinds, polled, clock: () => now };
 }
 
 describe("migrateRow — a session to the cloud", () => {
@@ -185,10 +202,11 @@ describe("migrateRow — a session to the cloud", () => {
     const w = world({ statuses: ["working", "working", "thinking", "idle"] });
     const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
     expect(out.outcome).toBe("done");
-    const waits = w.calls.filter((c) => c[0] === "report" && c[2] === "waiting_idle" && c[3] !== "rehearsing the move");
-    expect(waits).toHaveLength(3);
+    const waits = w.calls.filter((c) => c[0] === "report" && c[2] === "waiting_idle" && !PREPARING.test(String(c[3])));
+    // Said once per change, not once per poll.
+    expect(waits).toHaveLength(2);
     expect(String(waits[0][3])).toContain("waiting for the current turn to finish (working");
-    expect(w.calls.filter((c) => c[0] === "facts")).toHaveLength(3);
+    expect(w.polled()).toBe(3);
     expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "idle"]);
     // The fence went up BEFORE the wait: begin precedes every facts poll.
     expect(w.kinds().indexOf("begin")).toBeLessThan(w.kinds().indexOf("facts"));
@@ -200,8 +218,35 @@ describe("migrateRow — a session to the cloud", () => {
     expect(out.outcome).toBe("done");
     expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "force"]);
     expect(w.calls.find((c) => c[0] === "confirm")?.[3]).toContain("interrupted");
-    // Bounded: only as many polls as the window allows (5s cadence into 12s).
-    expect(w.calls.filter((c) => c[0] === "facts").length).toBeLessThanOrEqual(3);
+    // Bounded: only as many polls as the window allows (2s cadence into 12s).
+    expect(w.polled()).toBeLessThanOrEqual(6);
+  });
+
+  test("Move now ends the wait at the next poll, on a move that would otherwise never interrupt too", async () => {
+    for (const interrupt_on_timeout of [true, false]) {
+      const w = world({ batch: { interrupt_on_timeout }, statuses: Array(50).fill("working"), moveNowAfterPolls: 2 });
+      const started = w.clock();
+      expect((await migrateRow(w.io, w.batch, row(), new SharedTreeLedger())).outcome).toBe("done");
+      expect(w.polled()).toBe(2);
+      expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "force"]);
+      expect(w.clock() - started).toBeLessThan(10_000);
+    }
+  });
+
+  test("Cancel is honoured while a turn that raced the stop is waited out", async () => {
+    const w = world({ statuses: ["idle"], quiesceResults: Array(5).fill({ quiesced: false, reason: "status-working" }), cancelAfterPolls: 2 });
+    expect((await migrateRow(w.io, w.batch, row(), new SharedTreeLedger())).outcome).toBe("cancelled");
+    expect(w.calls.filter((c) => c[0] === "quiesce")).toHaveLength(1);
+  });
+
+  test("a move home readies the host while the turn finishes, and says which part it copies", async () => {
+    const begin = { m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, to_device_id: "laptop", to_label: "MacBook", agent_status: "working" }) };
+    const w = world({ begin, statuses: ["working", "idle"] });
+    const pull = w.io.transferToLocal;
+    w.io.transferToLocal = async (f, o) => { await o?.say?.("copying the conversation"); return pull(f, o); };
+    expect((await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger())).outcome).toBe("done");
+    expect(w.kinds().indexOf("prepareHost")).toBeLessThan(w.kinds().indexOf("facts"));
+    expect(w.calls.filter((c) => c[0] === "report" && c[2] === "transferring").map((c) => c[3])).toEqual(["finding its folder here", "copying the conversation"]);
   });
 
   test("a resource offload timeout leaves the live turn and its files untouched", async () => {
@@ -224,7 +269,7 @@ describe("migrateRow — a session to the cloud", () => {
   test("wait window of zero interrupts at once", async () => {
     const w = world({ batch: { wait_for_idle_ms: 0 }, statuses: ["working"] });
     await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
-    expect(w.calls.filter((c) => c[0] === "facts")).toHaveLength(0);
+    expect(w.polled()).toBe(0);
     expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "force"]);
   });
 
@@ -245,7 +290,7 @@ describe("migrateRow — a session to the cloud", () => {
   test("a permission prompt is not waited on — the answer could never arrive through the fence", async () => {
     const w = world({ statuses: ["permission_blocked"] });
     await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
-    expect(w.calls.filter((c) => c[0] === "facts")).toHaveLength(0);
+    expect(w.polled()).toBe(0);
     expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "idle"]);
     expect(WAIT_FOR_STATUSES.has("permission_blocked")).toBe(false);
     expect(WAIT_FOR_STATUSES.has("working")).toBe(true);
@@ -256,7 +301,7 @@ describe("migrateRow — a session to the cloud", () => {
     const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
     expect(out.outcome).toBe("done");
     expect(w.calls.filter((c) => c[0] === "quiesce").map((c) => c[2])).toEqual(["idle", "idle"]);
-    expect(w.calls.some((c) => c[0] === "report" && String(c[3]).includes("a turn started"))).toBe(true);
+    expect(w.calls.some((c) => c[0] === "report" && String(c[3]).includes("one started just now"))).toBe(true);
   });
 
   test("the stop command dying in the queue fails the row before anything is transferred", async () => {
@@ -374,6 +419,30 @@ describe("migrateRow — a session to the cloud", () => {
     expect(w.calls.some((c) => c[0] === "quiesce")).toBe(false);
   });
 
+  test("Cancel during the checks and the rehearsal of an idle session's move is honoured before the stop", async () => {
+    const w = world({ statuses: ["idle"], cancelAfterPolls: 1 });
+    const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
+    expect(out.outcome).toBe("cancelled");
+    expect(w.calls.some((c) => c[0] === "rehearse")).toBe(true);
+    expect(w.calls.some((c) => c[0] === "quiesce" || c[0] === "transferToCloud")).toBe(false);
+    // It never said it waits for a turn: there was none.
+    expect(w.calls.filter((c) => c[0] === "report").map((c) => c[3])).toEqual(["checking Linux box", "rehearsing the move"]);
+  });
+
+  test("Cancel after the last poll: the refused stop settles the row as cancelled and the session keeps running here", async () => {
+    const w = world({ statuses: ["idle"], cancelAtStop: true });
+    const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
+    expect(out.outcome).toBe("cancelled");
+    expect(w.calls.filter((c) => c[0] === "fail")).toEqual([["fail", "m1", "cancelled before the transfer started", true]]);
+    expect(w.calls.some((c) => c[0] === "restore" || c[0] === "transferToCloud")).toBe(false);
+  });
+
+  test("a stop refused for another reason fails the row with that reason", async () => {
+    const w = world({ statuses: ["idle"], stopError: "This move must not interrupt a running turn" });
+    const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
+    expect(out).toMatchObject({ outcome: "failed", detail: "This move must not interrupt a running turn" });
+  });
+
   test("a cloud host that never comes online fails the row after the stop", async () => {
     const w = world({ statuses: ["idle"], deviceOnline: false });
     const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
@@ -432,6 +501,22 @@ describe("migrateRow — back from a cloud host that cannot wake", () => {
     const w = world({ begin: { m1: backFacts }, prepareHostError: new HostGone(host) });
     expect((await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger())).outcome).toBe("done");
     expect(w.kinds()).toContain("resumeWithoutSource");
+  });
+
+  test("Cancel while the host is being woken settles the row as cancelled, with nothing resumed here", async () => {
+    const w = world({ begin: { m1: backFacts }, prepareHostError: new HostGone(host), cancelAtHandoff: true });
+    const out = await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
+    expect(out.outcome).toBe("cancelled");
+    expect(w.calls.filter((c) => c[0] === "fail")).toEqual([["fail", "m1", "cancelled before the transfer started", true]]);
+    expect(w.calls.some((c) => c[0] === "notice" || c[0] === "confirm")).toBe(false);
+  });
+
+  test("a move back whose resume nobody picked up has landed: the row is done and says it is still queued", async () => {
+    const w = world({ begin: { m1: facts({ direction: "to_local", owner_device_id: "box", to_device_id: "laptop", to_label: "MacBook", agent_status: "idle" }) }, resumeNeverExecutes: true });
+    w.batch.interrupt_on_timeout = false;
+    const out = await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
+    expect(out.outcome).toBe("done");
+    expect(w.calls.find((c) => c[0] === "confirm")?.[3]).toContain("its resume is queued there until that machine picks it up");
   });
 
   test("a wake that fails for any other reason leaves the session where it is", async () => {

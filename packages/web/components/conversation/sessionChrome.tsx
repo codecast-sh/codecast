@@ -25,7 +25,11 @@ import { PageFavicon } from "../PublishedPageEmbed";
 import { isGalleryPage, type GalleryItem } from "../../lib/galleryItems";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
 import { Check, KeyRound, ExternalLink, Loader2, ArrowRightLeft } from "lucide-react";
-import { useDevices, useDeviceMoveStatus } from "../DeviceBadge";
+import { useDevices } from "../DeviceBadge";
+import { useDeviceMoveStatus } from "../../hooks/useDeviceMoveStatus";
+import { MOVE_STEPS, moveClock } from "../../lib/migrationPlan";
+import { SwitchReview } from "../consequential/ConsequentialSwitch";
+import { moveNowLedger } from "../consequential/moveNowLedger";
 import { useProviderKeyCommand, deviceManagedKeys } from "../../lib/useProviderKeyCommand";
 import type { RestartPhase, RestartStage } from "../../hooks/useSessionRestart";
 import { CopyCommand } from "./blocks/shared";
@@ -760,7 +764,7 @@ export function ConversationAgeMenuItems({ startedAt, endedAt, messageCount }: {
 // Driven entirely by useSessionRestart's phase/stage; mounted only while a
 // restart is in some visible state, so the 1s elapsed tick costs nothing
 // otherwise.
-export function RestartStatusStrip({ phase, stage, failure, startedAt, onRetry, onCancel, restoredLabel }: {
+export function RestartStatusStrip({ phase, stage, failure, startedAt, onRetry, onCancel, restoredLabel, step, waitEndsAt, waitInterrupts, onMoveNow }: {
   phase: RestartPhase;
   stage: RestartStage | null;
   failure: string | null;
@@ -770,7 +774,16 @@ export function RestartStatusStrip({ phase, stage, failure, startedAt, onRetry, 
   onCancel?: () => void;
   /** "Back live" confirmation text — device moves say where the session landed. */
   restoredLabel?: string;
+  /** A move's place in MOVE_STEPS, drawn as a stepper. */
+  step?: number;
+  /** When a move stops waiting for the turn: the clock counts down to it. */
+  waitEndsAt?: number | null;
+  /** The turn is cut when the clock runs out, so the clock says so. */
+  waitInterrupts?: boolean;
+  /** Ends that wait, after a review. */
+  onMoveNow?: () => void;
 }) {
+  const t = useT();
   const [now, setNow] = useState(() => Date.now());
   useWatchEffect(() => {
     if (phase !== "restarting") return;
@@ -789,22 +802,26 @@ export function RestartStatusStrip({ phase, stage, failure, startedAt, onRetry, 
     error: { wrap: "bg-sol-red/10 text-sol-red", dot: "bg-sol-red" },
     ok: { wrap: "bg-sol-green/10 text-sol-green", dot: "bg-sol-green" },
   }[tone];
-  const elapsed = phase === "restarting" && startedAt ? Math.max(0, Math.round((now - startedAt) / 1000)) : null;
+  const clock = phase === "restarting" ? moveClock({ startedAt, waitEndsAt, waitInterrupts }, now, t) : null;
   return (
     <div className={`flex items-center gap-2 px-4 py-1.5 text-[12px] ${toneClass.wrap}`}>
       <span className={`w-2 h-2 rounded-full shrink-0 ${toneClass.dot} ${tone === "error" ? "" : "animate-pulse"}`} />
       <span className="min-w-0 truncate">{label}</span>
-      {elapsed !== null && elapsed >= 3 && (
-        <span className="shrink-0 tabular-nums opacity-60">{elapsed < 60 ? `${elapsed}s` : formatElapsedClock(elapsed * 1000)}</span>
-      )}
-      {phase === "restarting" && onCancel && (
-        <button
-          type="button"
-          onClick={onCancel}
-          className="shrink-0 ml-auto font-medium hover:underline"
-        >
-          Cancel
-        </button>
+      {clock && <span className="shrink-0 tabular-nums opacity-60">{clock}</span>}
+      {phase === "restarting" && (step !== undefined || onCancel) && (
+        <span className="shrink-0 ml-auto flex items-center gap-4">
+          {step !== undefined && <MoveSteps step={step} />}
+          {onMoveNow && (
+            <button type="button" aria-haspopup="dialog" onClick={onMoveNow} className="font-medium hover:underline">
+              {t("Move now")}
+            </button>
+          )}
+          {onCancel && (
+            <button type="button" onClick={onCancel} className="font-medium hover:underline">
+              {t("Cancel")}
+            </button>
+          )}
+        </span>
       )}
       {phase === "failed" && (
         <button
@@ -819,13 +836,31 @@ export function RestartStatusStrip({ phase, stage, failure, startedAt, onRetry, 
   );
 }
 
+/** Where a move stands among its steps; hidden on a narrow header, where the label already names the current one. */
+function MoveSteps({ step }: { step: number }) {
+  const t = useT();
+  return (
+    <ol className="hidden md:flex items-center gap-3" data-move-step={step}>
+      {MOVE_STEPS.map((name, i) => (
+        <li key={name} aria-current={i === step ? "step" : undefined} className={`flex items-center gap-1 ${i === step ? "font-medium" : i < step ? "opacity-70" : "opacity-40"}`}>
+          {i < step ? <Check className="h-3 w-3" /> : i === step ? <Loader2 className="h-3 w-3 animate-spin" /> : <span className="h-1.5 w-1.5 rounded-full border border-current" />}
+          {t(name)}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 // Same strip for a device move ("Run here" / "Move to remote Mac"): the move
 // pipeline — worktree transfer, resume on the destination — narrated live from
 // the same daemon command rows. useDeviceMoveStatus reads the move's
 // sessionCommands row, so this stays mounted-cheap when idle.
 export function DeviceMoveStatusStrip({ conversationId }: { conversationId: string }) {
-  const { phase, stage, failure, startedAt, restoredLabel, retry, cancel } = useDeviceMoveStatus(conversationId);
-  return (
+  const { phase, stage, failure, startedAt, restoredLabel, retry, cancel, step, waitEndsAt, waitInterrupts, moveNow } = useDeviceMoveStatus(conversationId);
+  const t = useT();
+  // The attempt under review: once the wait ends by itself, or another attempt starts, the review goes with it.
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  return (<>
     <RestartStatusStrip
       phase={phase}
       stage={stage}
@@ -834,8 +869,19 @@ export function DeviceMoveStatusStrip({ conversationId }: { conversationId: stri
       onRetry={retry}
       onCancel={cancel}
       restoredLabel={restoredLabel}
+      step={step}
+      waitEndsAt={waitEndsAt}
+      waitInterrupts={waitInterrupts}
+      onMoveNow={moveNow && (() => setReviewing(moveNow.key))}
     />
-  );
+    {moveNow && reviewing === moveNow.key && (
+      <SwitchReview
+        ledger={moveNowLedger({ dest: moveNow.dest }, t)}
+        onClose={() => setReviewing(null)}
+        onConfirm={() => { setReviewing(null); moveNow.run(); }}
+      />
+    )}
+  </>);
 }
 
 // The composer-footer "working" status line. A working turn can go quiet for
