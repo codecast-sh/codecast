@@ -154,7 +154,7 @@ jobs:
   test-always:
     name: guard, ratchet and cross-package tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10 # the slowest takes 4 minutes on the pool; a hung job holds a whole CI machine
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -181,7 +181,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     # Shards run side by side, one runner each, so the suite costs its slowest
     # shard. One process per shard also bounds memory: bun keeps every isolated
     # file's global alive until its process exits, and the whole suite in one
@@ -242,7 +242,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_convex == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     # One process for the whole suite on GitHub; a runner with no job cap
     # (CI_WIDE, see typecheck) splits it by recorded time.
     strategy:
@@ -287,7 +287,7 @@ jobs:
     # minutes on Nov 26 hung in the web build after the others finished (its
     # prerender held a convex client open, fixed in c6c7a326b), so a hang now
     # fails at 15, not 20.
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -304,7 +304,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_typecheck == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     # The programs in .codecast/check.toml, in three jobs, on a push as on a pull
     # request, and in one on codecast's pool (CI_WIDE), where a program on one
     # thread left three of its slot's four CPUs idle while other jobs waited
@@ -352,7 +352,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_cli == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     # The unit suite in three shards side by side, and the evals, e2e and
     # injection suites on a fourth runner of their own.
     strategy:
@@ -493,7 +493,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_platform == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -530,7 +530,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_electron == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -570,7 +570,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_mobile == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -600,7 +600,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_shared == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -614,7 +614,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_lint == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
