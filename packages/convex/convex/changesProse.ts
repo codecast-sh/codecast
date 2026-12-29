@@ -42,6 +42,7 @@ import { teamVisibleMedia, type ChangesMedia } from "./lib/changesMedia";
 import { screensOf, storyScreenValidator } from "./lib/storyScreens";
 import { changesZone, markDayDirty } from "./lib/changesDirty";
 import { teamDayBounds } from "./lib/teamDay";
+import { teamCommitRow } from "./lib/commitRows";
 import { normalizeRepository } from "./lib/gitRefs";
 import { STORY_PROMPT_VERSION, hasEditionProse, projectCommit } from "./changes";
 import { linkedEntityIdsForConversation } from "./conversationLinks";
@@ -826,8 +827,7 @@ export const storyInputAudit = internalQuery({
     const { sessions, prs } = await loadStoryRead(ctx, story);
     const commits: ChangeCommit[] = [];
     for (const sha of new Set(story.commit_shas)) {
-      const rows = await ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", sha)).take(10);
-      const row = rows.find((c) => String(c.team_id) === String(story.team_id) && normalizeRepository(c.repository) === normalizeRepository(story.repository));
+      const row = await teamCommitRow(ctx, { sha, repository: story.repository, teamId: story.team_id });
       if (row) commits.push(projectCommit(row));
     }
     return { story_key: story.story_key, team_id: story.team_id, headline: story.headline, input: storyPromptInput(story, commits, sessions, prs) };
@@ -838,11 +838,9 @@ export const storyInputAudit = internalQuery({
 export const readCommits = internalQuery({
   args: { team_id: v.id("teams"), repository: v.string(), shas: v.array(v.string()) },
   handler: async (ctx, args): Promise<ChangeCommit[]> => {
-    const repository = normalizeRepository(args.repository);
     const out: ChangeCommit[] = [];
     for (const sha of new Set(args.shas)) {
-      const rows = await ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", sha)).take(10);
-      const row = rows.find((c) => String(c.team_id) === String(args.team_id) && normalizeRepository(c.repository) === repository);
+      const row = await teamCommitRow(ctx, { sha, repository: args.repository, teamId: args.team_id });
       if (row) out.push(projectCommit(row));
     }
     return out;

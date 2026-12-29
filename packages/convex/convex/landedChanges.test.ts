@@ -21,7 +21,7 @@ function world() {
       merge: { sha: sha("a"), branch: "b", into: "main", at: 150 * DAY },
       node_statuses: [{ node_id: "check__check", status: "completed", outcome: "success" }],
     }],
-    commits: [{ _id: "commits_a", sha: sha("a"), repository: "union-ai/union-mobile", main_at: 150 * DAY + 5 }],
+    commits: [{ _id: "commits_a", team_id: TEAM, sha: sha("a"), repository: "union-ai/union-mobile", main_at: 150 * DAY + 5 }],
     deploys: [{ _id: "deploys_1", workspace: WS, status: "live", created_at: 151 * DAY, live_at: 151 * DAY, cut_at: 150 * DAY + 10 }],
     signals: [],
     file_changes: [],

@@ -150,10 +150,12 @@ export async function recordExternalEvent(ctx: { db: any }, args: RecordArgs): P
  * event, not once per retried delivery of it.
  */
 export async function recordExternalEventOnce(ctx: { db: any }, args: RecordArgs): Promise<{ id: Id<"external_events">; created: boolean }> {
-  const existing = await ctx.db
+  const sameKey: Doc<"external_events">[] = await ctx.db
     .query("external_events")
     .withIndex("by_dedupe_key", (q: any) => q.eq("dedupe_key", args.dedupe_key))
-    .first();
+    .collect();
+  // A commit's key is its sha, which any checkout can report: each team has its own event for it.
+  const existing = args.dedupe_key.startsWith("commit:") ? sameKey.find((e) => String(e.team_id) === String(args.team_id)) : sameKey[0];
   if (existing) return { id: existing._id, created: false };
 
   // A row paints only what it stores. An actor known by id alone renders as a

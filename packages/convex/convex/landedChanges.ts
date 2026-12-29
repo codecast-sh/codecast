@@ -7,6 +7,7 @@
 // regret-free merge rate and each check station's miss rate.
 
 import { v } from "convex/values";
+import { shaIs, teamSha } from "./lib/commitRows";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
@@ -58,10 +59,12 @@ export async function recordCore(ctx: any, userId: Id<"users">, args: { team_id:
   for (const c of args.changes) if (!(await rowOf(c.sha))) fresh.push(c);
   // Attribution and main_at lookups spend one transaction budget for commit rows.
   const caches = newResolveCaches();
+  // Main's order is the team's own: another team's row of the sha says nothing here.
+  const ours = (row: Doc<"commits">) => row.repository === repository && String(row.team_id) === String(args.team_id);
   // Keep only the first matching repository timestamp, never the large patches.
   const mainAt = new Map<string, number | undefined>();
   const remember = (row: Doc<"commits">) => {
-    if (row.repository === repository && !mainAt.has(row.sha)) mainAt.set(row.sha, row.main_at);
+    if (ours(row) && !mainAt.has(row.sha)) mainAt.set(row.sha, row.main_at);
   };
   const resolved = fresh.length
     ? await resolveCommitSessions(ctx, userId, fresh.map((c) => ({ sha: c.sha.toLowerCase(), summary: c.subject, author_time: c.committed_at, ...(c.session ? { session: c.session } : {}) })), caches, remember)
@@ -70,9 +73,9 @@ export async function recordCore(ctx: any, userId: Id<"users">, args: { team_id:
   for (const c of fresh) {
     const sha = c.sha.toLowerCase();
     const s: any = resolved[sha];
-    // A trailer or another repository's session can end attribution before our row.
+    // A trailer or another repository's session can end attribution before our row, and another team's rows can fill its read.
     if (!mainAt.has(sha)) {
-      const commit = await caches.findCommit<Doc<"commits">>(ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)), (r) => r.repository === repository);
+      const commit = await caches.findCommit<Doc<"commits">>(teamSha(ctx, args.team_id, shaIs(sha)), ours);
       if (commit) remember(commit);
     }
     await ctx.db.insert("landed_changes", {

@@ -23,6 +23,7 @@ import { teamVisibleInputs, teamVisibleRecentInsights, type TeamVisibleInput } f
 import { sessionImages } from "./lib/sessionMedia";
 import { addDays, localDate, teamTimezone } from "./lib/teamDay";
 import { normalizeRepository, prUrl } from "./lib/gitRefs";
+import { teamCommitRow } from "./lib/commitRows";
 import { accessibleCommits } from "./commits";
 import { shipOf } from "./changes";
 
@@ -316,11 +317,7 @@ export const storyEvidence = query({
     if (!story) return null;
     const userId = await changesReader(ctx, story.team_id, args.api_token);
     if (!userId) return null;
-    const repository = normalizeRepository(story.repository);
-    const found = await Promise.all(story.commit_shas.slice(0, EVIDENCE_COMMITS).map(async (sha) => {
-      const rows: Doc<"commits">[] = await ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", sha)).take(5);
-      return rows.find((c) => String(c.team_id) === String(story.team_id) && normalizeRepository(c.repository ?? "") === repository) ?? null;
-    }));
+    const found = await Promise.all(story.commit_shas.slice(0, EVIDENCE_COMMITS).map((sha) => teamCommitRow(ctx, { sha, repository: story.repository, teamId: story.team_id })));
     const commits = found.filter((c): c is Doc<"commits"> => !!c).sort((a, b) => b.timestamp - a.timestamp);
     return await accessibleCommits(ctx, userId, commits);
   },

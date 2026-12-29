@@ -156,17 +156,17 @@ export async function brief(ctx: any, h: Doc<"main_ci_runs">, p: MainRedPayload,
     });
   };
   if (p.culprit_exact) {
-    const commit = await commitBySha(ctx, p.repo, p.culprit_sha);
+    const commit = await commitBySha(ctx, h.workspace, p.repo, p.culprit_sha);
     const conv = await sessionToTell(ctx, commit, h);
     if (conv) await tell(conv);
     else await task(await memberByLogin(ctx, commit?.author_login, h.workspace), `Fix red ${p.branch}: one commit broke CI`);
   } else if (p.candidates.length <= MAX_BRIEFED_CANDIDATES) {
     for (const sha of p.candidates) {
-      const conv = await sessionToTell(ctx, await commitBySha(ctx, p.repo, sha), h);
+      const conv = await sessionToTell(ctx, await commitBySha(ctx, h.workspace, p.repo, sha), h);
       if (conv) await tell(conv, sha);
     }
   } else {
-    const newest = await commitBySha(ctx, p.repo, p.candidates[p.candidates.length - 1]!);
+    const newest = await commitBySha(ctx, h.workspace, p.repo, p.candidates[p.candidates.length - 1]!);
     await task(await memberByLogin(ctx, newest?.pushed_by, h.workspace), `Find which of ${p.candidates.length} commits broke ${p.branch}`);
   }
   if (now.length) {

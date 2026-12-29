@@ -28,7 +28,7 @@ import { normalizeRepository } from "./lib/gitRefs";
 import { isFailedConclusion } from "./lib/ciRunRead";
 import { announce, brief, culpritWork } from "./lib/mainRedBrief";
 import { recordExternalEventOnce } from "./externalEvents";
-import { commitBySha, mainCommitsAfter } from "./deployTargetsState";
+import { MAIN_LOOKBACK, commitBySha, workspaceMain, mainCommitsAfter } from "./deployTargetsState";
 import { failureValidator, jobValidator } from "./lib/mainRedValidators";
 import { poolRunGoing } from "./lib/poolRuns";
 import type { CiRun } from "./ingest";
@@ -164,7 +164,7 @@ export async function noteMainCiRun(ctx: any, ci: Omit<CiRun, "team_id"> | null,
     id = existing._id;
   } else {
     const scope = await judgingScope(ctx, wf, targets);
-    const commit = await commitBySha(ctx, repository, sha);
+    const commit = await commitBySha(ctx, scope.workspace, repository, sha);
     id = await ctx.db.insert("main_ci_runs", {
       ...scope,
       repository,
@@ -671,7 +671,7 @@ async function place(ctx: any, h: Doc<"main_ci_runs">, recent: Doc<"main_ci_runs
     else {
       const bases = fresh.map((job) => lastGreenFor(judged, h.workflow, h.seq, job));
       const base = bases.every((b) => b) ? bases.reduce((a, b) => (b!.seq < a!.seq ? b : a)) : null;
-      const range = base ? await mainCommitsAfter(ctx, h.repository, base.sha, h.sha) : null;
+      const range = base ? await mainCommitsAfter(ctx, h.workspace, h.repository, base.sha, h.sha) : null;
       if (now < h.held_since! + HOLD_MS && (await waitsOnCandidates(ctx, h, recent, base?.seq ?? null, range?.known ? range.commits : [], now))) return "held";
       const c = range?.known ? culpritOf(range.commits.map((x) => x.sha.toLowerCase()), h.sha) : null;
       if (c) decision = await raiseOrMerge(ctx, h, fresh, c, open, now);
@@ -716,7 +716,7 @@ async function raiseOrMerge(ctx: any, h: Doc<"main_ci_runs">, fresh: string[], c
 
 /** A new culprit: fire main_red with its payload, and brief. */
 async function raiseRed(ctx: any, h: Doc<"main_ci_runs">, jobs: JobRef[], failing: CiFailure[], c: { culprit_sha: string; culprit_exact: boolean; candidates: string[] }, now: number): Promise<void> {
-  const commit = await commitBySha(ctx, h.repository, c.culprit_sha);
+  const commit = await commitBySha(ctx, h.workspace, h.repository, c.culprit_sha);
   const { run, change, told, task } = await culpritWork(ctx, h, c.culprit_sha, commit);
   const payload: MainRedPayload = {
     repo: h.repository,
@@ -770,7 +770,7 @@ async function endRed(ctx: any, red: Doc<"main_reds">, green: Doc<"main_ci_runs"
  * culprit alone does not say the branch is red now.
  */
 async function headIsRed(ctx: any, red: Doc<"main_reds">): Promise<boolean> {
-  const head: Doc<"commits"> | null = await ctx.db.query("commits").withIndex("by_repository_main", (q: any) => q.eq("repository", red.repository)).order("desc").first();
+  const [head] = (await workspaceMain(ctx, red.workspace, red.repository, { after: Date.now() - MAIN_LOOKBACK, order: "desc", rows: 1 })).commits;
   if (head?.main_at == null) return false;
   for (const workflow of new Set(red.jobs.map((j) => j.workflow))) {
     const runs: Doc<"main_ci_runs">[] = await scopeRuns(ctx, { workspace: red.workspace, repository: red.repository, workflow }).order("desc").take(20);

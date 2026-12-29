@@ -452,7 +452,6 @@ import type * as lib_commandRuns from "../lib/commandRuns.js";
 import type * as lib_commentAuthors from "../lib/commentAuthors.js";
 import type * as lib_commentSessionInfo from "../lib/commentSessionInfo.js";
 import type * as lib_commentThreadPrompt from "../lib/commentThreadPrompt.js";
-import type * as lib_commitLink from "../lib/commitLink.js";
 import type * as lib_commitOnMain from "../lib/commitOnMain.js";
 import type * as lib_commitRows from "../lib/commitRows.js";
 import type * as lib_commitSessions from "../lib/commitSessions.js";
@@ -1994,7 +1993,6 @@ declare const fullApi: ApiFromModules<{
   "lib/commentAuthors": typeof lib_commentAuthors;
   "lib/commentSessionInfo": typeof lib_commentSessionInfo;
   "lib/commentThreadPrompt": typeof lib_commentThreadPrompt;
-  "lib/commitLink": typeof lib_commitLink;
   "lib/commitOnMain": typeof lib_commitOnMain;
   "lib/commitRows": typeof lib_commitRows;
   "lib/commitSessions": typeof lib_commitSessions;

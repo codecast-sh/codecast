@@ -34,7 +34,7 @@ import { createWorkContext } from "./data";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { canAccessConversation } from "./lib/access";
 import { heldByIncident, isFlowStop, openFlowStopIncidents, standsForRun, stopStationOf, type FlowStopIncident } from "./flowStops";
-import { commitBySha, targetDeploys, targetRows } from "./deployTargetsState";
+import { commitBySha, commitTeamsOf, targetDeploys, targetRows } from "./deployTargetsState";
 import { mayForceTeamFleet, teamFleet } from "./teamCliFloor";
 import { liveRetireRefusal } from "./retireOnLive";
 import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
@@ -104,6 +104,12 @@ const isCancelled = (failReason: string | undefined) => /^cancell?ed\b/i.test(fa
 type LateStart = { target: string; repository: string; paths: string[]; unless: string[]; live_version: string | null; after: number; until: number; deadline_ms: number; open: LateTarget["open"] };
 type LatePage = { late: Array<{ sha: string; main_at: number }>; read: number; cursor: string; done: boolean };
 
+/** The team whose own main a page reads. A personal workspace's teams share no index, so there the repository's rows are read and the teams' kept. */
+const teamOf = (workspace: string) => {
+  const ws = parseWorkspaceKey(workspace);
+  return ws?.type === "team" ? ws.teamId : null;
+};
+
 /** Each live, not dormant target, with its live deploy's place in main's order. Reads no commit past the live one. */
 export const lateStarts = internalQuery({
   args: { workspace: v.string(), now: v.number() },
@@ -116,7 +122,7 @@ export const lateStarts = internalQuery({
       const open = deploys.find((d) => d.status === "requested" || d.status === "running") ?? null;
       if (!open && !deploys.some((d) => now - d.created_at < DORMANT_MS)) continue;
       const live = liveDeployOf(deploys);
-      const from = live?.sha ? await commitBySha(ctx, t.repository, live.sha) : null;
+      const from = live?.sha ? await commitBySha(ctx, workspace, t.repository, live.sha) : null;
       // No live deploy on main as codecast knows it: nothing to measure the wait from.
       if (from?.main_at == null) continue;
       // The target's own published `deadline`, else (a publish from an older cast) the default for its kind.
@@ -127,18 +133,22 @@ export const lateStarts = internalQuery({
   },
 });
 
-/** One page of the commits merged after a target's live one and before its deadline, oldest first: those touching its
+/** One page of the workspace's commits merged after a target's live one and before its deadline, oldest first: those touching its
  *  paths, less the release's own version bump for the version live there (isLiveVersionBump, as the targets view's queue). */
 export const lateCommitsPage = internalQuery({
-  args: { target: v.string(), repository: v.string(), paths: v.array(v.string()), unless: v.array(v.string()), live_version: v.union(v.string(), v.null()), after: v.number(), until: v.number(), cursor: v.union(v.string(), v.null()) },
+  args: { workspace: v.string(), target: v.string(), repository: v.string(), paths: v.array(v.string()), unless: v.array(v.string()), live_version: v.union(v.string(), v.null()), after: v.number(), until: v.number(), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, a): Promise<LatePage> => {
-    const page = await ctx.db
-      .query("commits")
-      .withIndex("by_repository_main", (q) => q.eq("repository", a.repository).gt("main_at", a.after).lte("main_at", a.until))
+    const team = teamOf(a.workspace);
+    const page = await (team
+      ? ctx.db.query("commits").withIndex("by_team_repository_main", (q) => q.eq("team_id", team).eq("repository", a.repository).gt("main_at", a.after).lte("main_at", a.until))
+      : ctx.db.query("commits").withIndex("by_repository_main", (q) => q.eq("repository", a.repository).gt("main_at", a.after).lte("main_at", a.until)))
       .paginate({ cursor: a.cursor, numItems: LATE_PAGE });
     const t = { name: a.target, paths: a.paths, unless: a.unless };
+    const teams = await commitTeamsOf(ctx, a.workspace);
+    // Filtered after the page is cut, so a page never reads more than its rows.
     const late = page.page
       .filter((c) => {
+        if (!teams.has(String(c.team_id))) return false;
         const files = commitRowFiles(c);
         return commitTouchesTarget(t, files) && !isLiveVersionBump(t, { subject: c.message, files }, a.live_version);
       })
@@ -153,7 +163,7 @@ async function lateTargets(ctx: ActionCtx, workspace: string, now: number): Prom
     const late: LatePage["late"] = [];
     let cursor: string | null = null;
     for (let read = 0; read < LATE_COMMITS_READ;) {
-      const page: LatePage = await ctx.runQuery(internal.releaseSweep.lateCommitsPage, { target: s.target, repository: s.repository, paths: s.paths, unless: s.unless, live_version: s.live_version, after: s.after, until: s.until, cursor });
+      const page: LatePage = await ctx.runQuery(internal.releaseSweep.lateCommitsPage, { workspace, target: s.target, repository: s.repository, paths: s.paths, unless: s.unless, live_version: s.live_version, after: s.after, until: s.until, cursor });
       late.push(...page.late);
       read += page.read;
       if (page.done) break;
@@ -230,11 +240,13 @@ type RetirePage = { sessions: Id<"conversations">[]; read: number; cursor: strin
  * and that are still in the inbox. Paged like lateCommitsPage, since a commit row carries its patches.
  */
 export const retireCandidates = internalQuery({
-  args: { repository: v.string(), viewer: v.id("users"), now: v.number(), cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, { repository, viewer, now, cursor }): Promise<RetirePage> => {
-    const page = await ctx.db
-      .query("commits")
-      .withIndex("by_repository_main", (q) => q.eq("repository", repository).gt("main_at", now - RETIRE_WINDOW_MS))
+  args: { workspace: v.string(), repository: v.string(), viewer: v.id("users"), now: v.number(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { workspace, repository, viewer, now, cursor }): Promise<RetirePage> => {
+    const team = teamOf(workspace);
+    const since = now - RETIRE_WINDOW_MS;
+    const page = await (team
+      ? ctx.db.query("commits").withIndex("by_team_repository_main", (q) => q.eq("team_id", team).eq("repository", repository).gt("main_at", since))
+      : ctx.db.query("commits").withIndex("by_repository_main", (q) => q.eq("repository", repository).gt("main_at", since)))
       .order("desc")
       .paginate({ cursor, numItems: LATE_PAGE });
     const sessions: Id<"conversations">[] = [];
@@ -249,11 +261,11 @@ export const retireCandidates = internalQuery({
 });
 
 /** The sessions behind one repository's RETIRE_COMMITS_READ newest landed commits, a page per query. */
-async function retireCandidatesOf(ctx: ActionCtx, repository: string, viewer: Id<"users">, now: number): Promise<Id<"conversations">[]> {
+async function retireCandidatesOf(ctx: ActionCtx, workspace: string, repository: string, viewer: Id<"users">, now: number): Promise<Id<"conversations">[]> {
   const out: Id<"conversations">[] = [];
   let cursor: string | null = null;
   for (let read = 0; read < RETIRE_COMMITS_READ;) {
-    const page: RetirePage = await ctx.runQuery(internal.releaseSweep.retireCandidates, { repository, viewer, now, cursor });
+    const page: RetirePage = await ctx.runQuery(internal.releaseSweep.retireCandidates, { workspace, repository, viewer, now, cursor });
     out.push(...page.sessions);
     read += page.read;
     if (page.done) break;
@@ -276,7 +288,7 @@ export const retireJudge = internalQuery({
  *  in order, RETIRE_SESSIONS_MAX at a time, until that many are listed or RETIRE_JUDGMENTS_MAX were judged. One
  *  session's failed judgment (a read past a limit) drops that session alone, never the kind. */
 async function unretired(ctx: ActionCtx, scope: SweepScope, now: number): Promise<{ rows: Unretired[]; skipped: number; more: boolean }> {
-  const byRepo: Id<"conversations">[][] = await Promise.all(scope.repositories.map((repository) => retireCandidatesOf(ctx, repository, scope.viewer, now)));
+  const byRepo: Id<"conversations">[][] = await Promise.all(scope.repositories.map((repository) => retireCandidatesOf(ctx, scope.workspace, repository, scope.viewer, now)));
   const sessions = [...new Set(byRepo.flat())];
   const rows: Unretired[] = [];
   let skipped = 0;

@@ -16,7 +16,7 @@ import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump,
 import { teamKey } from "./deployTargetsCi";
 import { refuseWhilePaused } from "./deployPause";
 import { kickDispatch, sendsThroughGithub } from "./deployDispatch";
-import { COMMITS_MAX, commitBySha, deployCommitsOf, devPushOver, mainCommitsAfter, repositoryArg, targetDeploys, targetRows } from "./deployTargetsState";
+import { COMMITS_MAX, commitBySha, QUEUE_UNKNOWN, deployCommitsOf, devPushOver, livePlaceOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, wentLiveAt } from "./deployTargetsState";
 
 /**
  * Ask for a deploy of one target: main's head (`deploy`), an earlier deploy's
@@ -104,16 +104,16 @@ export async function requestTargetDeployCore(
   // one. Without it the deploy sends main's head, fixed when its first step runs.
   if (args.sha !== undefined) {
     const named = args.sha.trim().toLowerCase();
-    const commit = /^[0-9a-f]{7,40}$/.test(named) ? await commitBySha(ctx, t.repository, named) : null;
+    const commit = /^[0-9a-f]{7,40}$/.test(named) ? await commitBySha(ctx, t.workspace, t.repository, named) : null;
     if (commit?.main_at == null) throw new Error(`${args.sha} is not a commit on ${t.repository}'s default branch as codecast has read it: push it to the default branch (a push GitHub has not reported yet is read within a minute)`);
     // The live sha is already live only when prod runs its committed tree: a dirty deploy, or a dev push on top of it
     // (what the targets view shows as dev_push), runs someone's working tree, and deploying the sha puts the commit back.
     if (!args.finalize && live?.sha && commit.sha === live.sha && !live.dirty && !(await devPushOver(ctx, t, live))) throw new Error(`${commit.sha.slice(0, 10)} is already live on ${name}`);
-    const liveAt = live?.sha ? (await commitBySha(ctx, t.repository, live.sha))?.main_at ?? null : null;
+    const liveAt = live?.sha ? await livePlaceOf(ctx, t.workspace, t.repository, live.sha, wentLiveAt(live)) : null;
     if (!args.finalize && liveAt != null && commit.main_at < liveAt) throw new Error(`${commit.sha.slice(0, 10)} is older than what is live on ${name} (${live!.sha!.slice(0, 10)}): a rollback puts an earlier deploy back (action rollback)`);
     // A command that sends the tree it runs in (no $sha) ships main's head, so only that commit can be pinned.
     if (!canRedeploySha(t)) {
-      const head = (await mainCommitsAfter(ctx, t.repository, commit.sha)).commits.at(-1);
+      const head = (await mainCommitsAfter(ctx, t.workspace, t.repository, commit.sha)).commits.at(-1);
       if (head && head.sha !== commit.sha) throw new Error(`${name}'s command sends the tree it runs in, not a sha, so it ships main's head (${head.sha.slice(0, 10)}), not ${commit.sha.slice(0, 10)}: deploy main's head, or give ${name} a command that takes $sha`);
     }
     sha = commit.sha;
@@ -122,7 +122,7 @@ export async function requestTargetDeployCore(
   // the live release's own version bump, which carries nothing (isLiveVersionBump, as the targets view's queue).
   let commits: Doc<"deploys">["commits"] & {} = [];
   if (action === "deploy" && commitTouchesTarget(t, null)) {
-    const after = await mainCommitsAfter(ctx, t.repository, live?.sha ?? null, sha ?? null);
+    const after = await mainCommitsAfter(ctx, t.workspace, t.repository, live?.sha ?? null, sha ?? null, live ? wentLiveAt(live) : undefined);
     commits = await deployCommitsOf(ctx, after.commits
       .filter((c) => commitTouchesTarget(t, commitRowFiles(c)) && !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, live?.version))
       .reverse()
@@ -133,7 +133,9 @@ export async function requestTargetDeployCore(
   const by = user ? personNameFor(user, null) : "someone";
   // Codecast sends an exact commit: main's head as it has read it, when the deploy names none.
   if (viaGithub && !sha) {
-    sha = (await mainCommitsAfter(ctx, t.repository, live?.sha ?? null)).commits.at(-1)?.sha;
+    const after = await mainCommitsAfter(ctx, t.workspace, t.repository, live?.sha ?? null, null, live ? wentLiveAt(live) : undefined);
+    if (!after.known) throw new Error(`${name} was sent nothing: ${QUEUE_UNKNOWN}. Name the commit to send, one newer than the live one`);
+    sha = after.commits.at(-1)?.sha;
     if (!sha) throw new Error(`Nothing on ${t.repository}'s default branch after what is live on ${name}`);
   }
   const dispatch = viaGithub

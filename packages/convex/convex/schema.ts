@@ -3664,17 +3664,21 @@ export default defineSchema({
     // The GitHub login that pushed it onto the default branch (the push webhook's pusher, which GitHub
     // authenticates; author_login is derived from an email anyone can set). Red main wakes only its sessions.
     pushed_by: v.optional(v.string()),
+    // The message, author and files are GitHub's word (a push, main's history, a fetched commit), so nothing a
+    // checkout or a session reports may replace them (lib/commitRows.ts). Absent on rows from before the field
+    // existed: GitHub's next word on one of those replaces its content once.
+    from_github: v.optional(v.boolean()),
   })
     .index("by_repository_main", ["repository", "main_at"])
-    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
-    .index("by_team_repository_main", { fields: ["team_id", "repository", "main_at"], staged: true })
+    // One team's place in main's order, so other teams' rows of the same repository are never read for it.
+    .index("by_team_repository_main", ["team_id", "repository", "main_at"])
     .index("by_conversation_id", ["conversation_id"])
     // Whether any of a session's commits reached main, in one read (priorityRead's shipped).
     .index("by_conversation_main", ["conversation_id", "main_at"])
     .index("by_timestamp", ["timestamp"])
     .index("by_sha", ["sha"])
-    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
-    .index("by_team_sha", { fields: ["team_id", "sha"], staged: true })
+    // One team's rows of a sha: any checkout can report a sha, so a lookup names its team (lib/commitRows.ts).
+    .index("by_team_sha", ["team_id", "sha"])
     .index("by_repository", ["repository"])
     .index("by_repository_timestamp", ["repository", "timestamp"])
     .index("by_team_timestamp", ["team_id", "timestamp"])

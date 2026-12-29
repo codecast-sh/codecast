@@ -65,7 +65,7 @@ test("300 commits: main's order is whole before the one automatic check, and eac
   await change("near", 103);
   await change("far", 299);
   for (const [branch, ns] of [["near", near], ["far", far]] as const) for (const n of ns) {
-    await w.t.run((ctx: any) => ctx.db.insert("commits", { sha: sha(n), message: "m", author_name: "Ana", author_email: "", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0, repository: REPO, branch }));
+    await w.t.run((ctx: any) => ctx.db.insert("commits", { sha: sha(n), message: "m", author_name: "Ana", author_email: "", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0, repository: REPO, team_id: w.team, branch }));
   }
   const id = await w.store(w.payload(0, w.commits(0, 300), T0));
   for (let more = true; more; ) {

@@ -125,6 +125,16 @@ describe("L10 scope feed run rows", () => {
   });
 });
 
+describe("the commits in the feed", () => {
+  test("are the scope's team's: a session's remote names the repository, and shows nobody else's row of it", async () => {
+    const commit = (id: string, over: Record<string, any>) => ({ _id: id, sha: id.padEnd(40, "0"), message: id, author_name: "a", author_email: "a@x", timestamp: NOW - H, files_changed: 1, insertions: 1, deletions: 0, repository: "acme/app", ...over });
+    const db = fixtures({ commits: [commit("ours", { team_id: TEAM }), commit("theirs", { team_id: "teams_other" }), commit("nobodys", {})] });
+    await db.patch(S1, { git_remote_url: "git@github.com:acme/app.git" });
+    const { rows } = await computeScopeFeed(ctxOf(db), await scoped(db), { now: NOW, kinds: ["commit"] });
+    expect(rows.map((r) => r.title)).toEqual(["ours"]);
+  });
+});
+
 describe("L6 scope feed pages attached to a task", () => {
   test("a page attached to a task in scope is a row that names the task and station; a page in through both paths is one row", async () => {
     const db = fixtures();

@@ -1146,6 +1146,8 @@ export const getCommit = internalAction({
     return {
       sha: data.sha as string,
       message: (data.commit?.message ?? "") as string,
+      author_name: (data.commit?.author?.name ?? "") as string,
+      author_email: (data.commit?.author?.email ?? "") as string,
       author_login: data.author?.login as string | undefined,
       author_avatar_url: data.author?.avatar_url as string | undefined,
       html_url: data.html_url as string,

@@ -6,6 +6,8 @@ import { owedBy, stopWithoutWords } from "@codecast/shared/changeLifecycle";
 import { CODE_CHANGE_RUNS_MAX } from "@codecast/shared/contracts/codeChange";
 import { accessJudgeFor, canAccessCommit, canAccessConversation, canAccessPullRequest, workspaceGrantsAccess } from "./access";
 import { landedShas } from "./changeGate";
+import { commitTeamsOf } from "./commitOnMain";
+import { commitRowsOfTeams, outsideRoom, rowsWithoutTeam, shaIs, type Room } from "./commitRows";
 import { canReadChange, changeMayFollow, changeOpen, changeRow, type CodeChange } from "./codeChangeRead";
 import { runLive } from "./runLive";
 import { userMayRead } from "./decisionAccess";
@@ -22,7 +24,6 @@ const PRIVATE: PrivateLink = { private: true };
 const ROWS_MAX = 100;
 /** A commit's row can hold its patches, so only a landing's newest ones are opened, and the rest are shas alone. */
 const COMMITS_READ = 8;
-const COMMIT_ROWS = 3;
 /** Traced fixes are read for this many of a landing's commits. */
 const FIXES_READ = 20;
 
@@ -174,11 +175,22 @@ async function openCardOf(ctx: Ctx, reader: Reader, change: CodeChange, session:
 }
 
 type Landing = Map<string, Doc<"commits">[]>;
-/** The rows of a landing's newest commits, a session's and the webhook's, read once for the page. */
-export async function landingRows(ctx: Ctx, change: CodeChange): Promise<Landing> {
+/**
+ * The rows of a landing's newest commits, a session's and the webhook's, read once for the page: the change's own
+ * workspace's, else those of another team its owner is on (a push of that team's lands it too, changeMayFollow).
+ * `outside`: what may be read of rows no team has, for a commit with neither.
+ */
+export async function landingRows(ctx: Ctx, change: CodeChange, outside?: Room): Promise<Landing> {
+  const here = await commitTeamsOf(ctx, change.workspace);
+  const others = [...(await commitTeamsOf(ctx, `user:${change.user_id}`))].filter((id) => !here.has(id));
+  const named = (c: Doc<"commits">) => !c.repository || c.repository === change.repository;
+  const own = async (owner: Id<"users">) => String(owner) === String(change.user_id) || (await canReadChange(ctx, owner, change));
   return new Map(await Promise.all(landedShas(change).slice(-COMMITS_READ).map(async (sha) => {
-    const rows: Doc<"commits">[] = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)).take(COMMIT_ROWS);
-    return [sha, rows.filter((c) => !c.repository || c.repository === change.repository)] as const;
+    for (const teams of [[...here], others]) {
+      const rows = (await commitRowsOfTeams(ctx, teams, shaIs(sha))).filter(named);
+      if (rows.length) return [sha, rows] as const;
+    }
+    return [sha, outside ? (await rowsWithoutTeam(ctx, sha, outside, own)).filter(named) : []] as const;
   })));
 }
 
@@ -267,7 +279,7 @@ export async function changeDetail(ctx: Ctx, reader: Reader, change: CodeChange,
   const words = change.shared_words;
   const task: Doc<"tasks"> | null = change.task_id ? await ctx.db.get(change.task_id) : null;
   const canReadTargets = (workspace: string) => workspaceGrantsAccess(ctx, reader, workspace);
-  const landing = await landingRows(ctx, change);
+  const landing = await landingRows(ctx, change, outsideRoom());
   const [owner, writer, asked, writers, pr, runs, notes, findings, decision, reach, commits, later] = await Promise.all([
     nameOf(change.user_id), session(change.writer_conversation_id), session(change.asked_by_conversation_id), writersOf(ctx, change, session), pullOf(ctx, reader, change),
     runsOf(ctx, change), notesOf(ctx, change, session, nameOf), findingsOf(ctx, reader, change, session), openCardOf(ctx, reader, change, session, leftOut), changeReach(ctx, canReadTargets, change, landing), commitsOf(ctx, reader, change, landing), laterOf(ctx, reader, change),
