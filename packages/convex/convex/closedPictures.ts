@@ -12,7 +12,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { MAX_IMAGE_SIZE, pictureTypeOf } from "@codecast/shared/files";
 import { CLOSED_PICTURE_PAGE, CLOSED_PICTURE_ROUTE, isClosedPictureToken } from "@codecast/shared/contracts/closedPictures";
-import { sealPicturePass, type PicturePassAnswer } from "@codecast/shared/contracts/picturePass";
+import { PICTURE_FALLBACK_PARAM, sealPicturePass, type PicturePassAnswer } from "@codecast/shared/contracts/picturePass";
 import { internal } from "./_generated/api";
 import { httpAction, internalQuery, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -181,7 +181,12 @@ export const preflight = httpAction(async () => new Response(null, { status: 204
  * and made up answer the same 404, byte for byte.
  */
 export const serve = httpAction(async (ctx, request) => {
-  const token = new URL(request.url).pathname.slice(CLOSED_PICTURE_ROUTE.length);
+  const { pathname, searchParams } = new URL(request.url);
+  const token = pathname.slice(CLOSED_PICTURE_ROUTE.length);
+  // Readers still get their picture when the worker fails them, so this line is
+  // the only sign that every one is back on the slow way.
+  const insteadOf = searchParams.get(PICTURE_FALLBACK_PARAM);
+  if (insteadOf && /^[a-z0-9-]{1,30}$/.test(insteadOf)) console.warn(`[closed picture] sent by the backend instead of the picture worker: ${insteadOf}`);
   const api_token = request.headers.get("X-Api-Token") ?? undefined;
   const user_id = api_token ? undefined : ((await getAuthUserId(ctx).catch(() => null)) ?? undefined);
   const picture = await ctx.runQuery(internal.closedPictures.forReader, { token, user_id, api_token });
