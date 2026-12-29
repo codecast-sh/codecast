@@ -110,7 +110,7 @@ describe("a conversation that holds the id goes without a tombstone", () => {
 });
 
 describe("what outlives the conversation", () => {
-  test("an account that is deleted takes its recorded ids and tombstones with it", async () => {
+  test("an account that is deleted takes its recorded ids with it, and the records of its deleted sessions stay", async () => {
     const w = await setup();
     const tok = await token(w);
     const c = await plain(w, "A");
@@ -120,7 +120,7 @@ describe("what outlives the conversation", () => {
     await w.t.run(async (ctx: any) => { for (let i = 0; i < 20; i++) if (!(await purgeAccountPass(ctx, w.me as any))) break; });
     expect(await w.t.run((ctx: any) => ctx.db.get(w.me))).toBeNull();
     expect(await w.t.run((ctx: any) => ctx.db.query("left_session_ids").collect())).toEqual([]);
-    expect((await w.t.run((ctx: any) => ctx.db.query("deleted_sessions").collect())).filter((r: any) => String(r.user_id) === String(w.me))).toEqual([]);
+    expect((await w.t.run((ctx: any) => ctx.db.query("deleted_sessions").collect())).filter((r: any) => String(r.user_id) === String(w.me)).map((r: any) => r.session_id)).toEqual(["Z"]);
   });
 
   test("the last message time skips the server's own dividers, which carry the server's clock", async () => {

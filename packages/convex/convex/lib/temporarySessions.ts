@@ -231,14 +231,12 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
     // One rule for every id: no other conversation of the person holds it or is recorded as having held it (a resumed or reused id, one a
     // session was wrongly linked to, one a kept session used). A tombstone for it would tell a daemon to erase that conversation's files.
     if (!(await idMayBeTombstoned(ctx, row.user_id, sessionId, row.conversation_id))) continue;
-    const known = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).take(10);
-    // An ordinary tombstone stays ordinary: that delete promised to leave local files, and a later purge never turns it into this one.
-    if (known.some((t: any) => !t.temporary)) continue;
+    // A tombstone the id already has stays as it was written. An ordinary one promised to leave local files. A temporary one keeps the times of the
+    // session it was written for, so a daemon leaves what a later session wrote under the id.
+    const known = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
+    if (known) continue;
     const fields = { deleted_at: Date.now(), ...(conv?.agent_type ? { agent_type: conv.agent_type } : {}), ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}), ...(newest !== undefined ? { last_message_at: newest } : {}) };
-    // An id a second temporary session used after the first was purged keeps one tombstone, with the later times: a daemon that handled the
-    // first sees the newer times and looks again, and bounds the files by the later session's expiry.
-    if (known.length) for (const t of known) await ctx.db.patch(t._id, { conversation_id: String(row.conversation_id), ...fields });
-    else await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), temporary: true, ...fields });
+    await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), temporary: true, ...fields });
   }
   if (conv) {
     await dropPrioritySession(ctx, conv);

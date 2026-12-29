@@ -265,7 +265,7 @@ describe("the records", () => {
     expect(await listed(w)).toEqual(["R1", "R2", "stub-o"]);
   });
 
-  test("a second temporary session on a purged id moves the tombstone's times on, and a daemon sees them", async () => {
+  test("a second temporary session on a purged id leaves the first record as it was, and no second one is written", async () => {
     const w = await setup();
     const tok = await token(w);
     const one = await temporary(w, 3 * HOUR, { session_id: "A" });
@@ -273,18 +273,16 @@ describe("the records", () => {
     const first = (await listPages(w)).length;
     await dueOne(w, one);
     await sweep(w.t);
-    const before = (await listPages(w)).find((d) => d.session_id === "A");
+    const before = (await tombstones(w)).filter((r: any) => r.session_id === "A");
     expect(first).toBe(0);
-    expect(before).toBeTruthy();
+    expect(before).toHaveLength(1);
     await new Promise((r) => setTimeout(r, 15));
     const two = await temporary(w, 3 * HOUR, { session_id: "stub-2" });
     await relink(w, tok, two, "A");
     await purge(w);
-    const after = (await listPages(w)).filter((d) => d.session_id === "A");
-    expect(after).toHaveLength(1);
-    expect(after[0].deleted_at).toBeGreaterThan(before.deleted_at);
-    expect(after[0].expired_at).toBeGreaterThan(before.expired_at);
-    expect((await tombstones(w)).filter((r: any) => r.session_id === "A")).toHaveLength(1);
+    expect(await alive(w, two)).toBe(false);
+    expect((await tombstones(w)).filter((r: any) => r.session_id === "A")).toEqual(before);
+    expect((await listPages(w)).filter((d) => d.session_id === "A").map((d) => d.deleted_at)).toEqual([before[0].deleted_at]);
   });
 
   test("holders of other people never block an id, however many, and the cap is not tiny", async () => {
