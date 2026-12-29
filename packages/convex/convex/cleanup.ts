@@ -11,7 +11,7 @@ import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue } from "./lib/startQueue";
 import { classifyHideTransition, cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
-import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { killRetires } from "./lib/prioritySessionRow";
 import { refuseSeatKill, recordStop, stoppedByValidator, type StoppedBy } from "./lib/seatKill";
@@ -221,7 +221,7 @@ export async function enqueueKillSessionCommand(
 
 export async function reapEmptyConversation(
   ctx: { db: any },
-  conv: { _id: any; user_id: any },
+  conv: { _id: any; user_id: any; author_user_id?: any; session_id?: string },
   managed?: any[],
 ): Promise<"kill_enqueued" | "deleted"> {
   const now = Date.now();
@@ -242,7 +242,7 @@ export async function reapEmptyConversation(
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
     .collect();
   for (const d of diffs) await ctx.db.delete(d._id);
-  await ctx.db.delete(conv._id);
+  await keepIdOffTemporaryList(ctx, conv); await ctx.db.delete(conv._id);
   return "deleted";
 }
 
@@ -720,6 +720,7 @@ export async function deleteConversationBySessionIdCore(
   const done = msgs.length < 500;
   if (done) {
     await releaseDeadParentChildrenLater(ctx as any, conv);
+    await keepIdOffTemporaryList(ctx, conv);
     await ctx.db.delete(conv._id);
   }
   return { found: true, deleted: msgs.length, done };
@@ -769,7 +770,7 @@ export const deleteCursorConversationsWithMessages = mutation({
         await ctx.db.delete(msg._id);
         messagesDeleted++;
       }
-      await forgetNarrative(ctx, conv._id);
+      await keepIdOffTemporaryList(ctx, conv); await forgetNarrative(ctx, conv._id);
       await ctx.db.delete(conv._id);
     }
 
