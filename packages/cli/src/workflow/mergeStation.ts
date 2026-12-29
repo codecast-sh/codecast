@@ -54,6 +54,7 @@ import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
+import { onStepSignal, stopThenRelease } from "../land/stepGroups.js";
 import type { EventEmitter } from "node:events";
 import { defaultExec, fetchOrigin, landedSha, mergePullRequest, undoneChanges, type Exec, type Wait } from "../lineMerge.js";
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
@@ -111,9 +112,6 @@ export type MergeStationArgs = StepTiming & {
 const LEASE_WAIT_MS = 15 * 60_000;
 /** The token of a place in line a station gave up waiting in (exit 4), in $run_dir: the next visit asks with it. */
 const LINE_TOKEN_FILE = "merge-lease-token";
-/** How long a signalled station has to stop its running step and release its lease before it exits, inside the
- *  runner's kill grace (STATION_KILL_GRACE_MS, 10s). */
-const STOP_BUDGET_MS = 8000;
 
 type Outcome = { step: ShipDeployStep; ok: boolean; sha: string; output?: string };
 
@@ -562,27 +560,19 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
 export function stopOnSignal(args: MergeStationArgs, stopping: AbortController, release: () => Promise<unknown>): () => void {
   const signals: EventEmitter = args.signals ?? process;
   const exit = args.exit ?? ((code: number) => process.exit(code));
-  const handlers = ([["SIGINT", 2], ["SIGTERM", 15]] as const).map(([sig, n]) => [sig, () => {
+  return onStepSignal(signals, (code) => {
     if (stopping.signal.aborted) return;
     stopping.abort();
-    const until = Date.now() + STOP_BUDGET_MS;
-    // The running step first: a deploy still pushing when the lease goes lets the next merge in line push over it.
-    // A step that will not stop in time keeps the lease until it lapses rather than hand it on mid-push.
-    const ending = stopSteps(until - Date.now()).then(async (stopped) => {
-      if (stopped) await Promise.race([release(), new Promise((r) => setTimeout(r, Math.max(0, until - Date.now())))]);
-      else args.log?.(`a before-merge step did not stop within ${STOP_BUDGET_MS / 1000}s; the lease stays held until it lapses`);
-    });
+    const ending = stopThenRelease(stopSteps, release, args.log);
     holdExit(ending);
     // A held tree's own handler (mergeScratch) exits once the tree is released; exiting here first would cut that off.
     // Past the merge the change is merged, and says so with exit 0, as that handler does.
     void ending.finally(() => {
       if (signals === process && treeOwnsExit()) return;
       const sha = landedAs();
-      if (sha) { console.log(sha); exit(0); } else exit(128 + n);
+      if (sha) { console.log(sha); exit(0); } else exit(code);
     });
-  }] as const);
-  for (const [sig, h] of handlers) signals.on(sig, h);
-  return () => { for (const [sig, h] of handlers) signals.off(sig, h); };
+  });
 }
 
 type Cleared = { head: string; url: string; merged: boolean; ci: any };

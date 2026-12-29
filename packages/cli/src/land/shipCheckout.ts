@@ -33,7 +33,7 @@ import { buildCommits, freezeWorktree, frozenChanges, type Frozen } from "./comm
 import { levelCheckout, treeDiff, type LevelResult } from "./level.js";
 import { isAncestor, linearCommits, replayOnto } from "./replay.js";
 import { readBlobs, type RosterRow } from "./scan.js";
-import { stepGroups } from "./stepGroups.js";
+import { onStepSignal, stepGroups, stopThenRelease } from "./stepGroups.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { findStaleCopies, type StaleFile } from "./staleCopy.js";
 
@@ -672,7 +672,8 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     // 6. Deploys that must precede the push (a backend the pushed client calls).
     const steps = opts.noDeploy ? [] : deploysFor(spec.deploy, shippedPaths);
     const beforePush = steps.filter((s) => s.stage === "before_push");
-    const watch = opts.lease && beforePush.length ? stepGroups().watch(gitDir) : null;
+    const groups = stepGroups();
+    const watch = opts.lease && beforePush.length ? groups.watch(gitDir) : null;
     let lost = "";
     if (watch && opts.lease) {
       leased = await opts.lease(log, (why) => {
@@ -685,10 +686,25 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
       log(`deploying ${step.name}: ${step.run}`);
       const dirty = step.target ? await dirtyUnder(root, step.when) : 0;
       if (lost) return fail("deploy", lost);
-      const r = await runDeployStep((env) => {
+      const r = await runDeployStep(async (env) => {
         const run = (progress: Record<string, string>, onChild?: (child: ChildProcess) => void) =>
           exec(step.run, root, log, { ...shipEnv, ...env, ...progress }, onChild);
-        return watch ? watch.run(step.name, run) : run({});
+        if (!watch || !leased) return run({});
+        const releaseLease = leased;
+        let ending: Promise<void> | undefined;
+        const off = onStepSignal(process, (code) => {
+          ending = stopThenRelease(groups.stopSteps, releaseLease, log).finally(() => {
+            release();
+            process.exit(code);
+          });
+        }, true);
+        try {
+          return await watch.run(step.name, run);
+        } finally {
+          // A step may exit zero on TERM. Shutdown owns the lease and exit until the whole group is gone.
+          if (ending) await ending;
+          off();
+        }
       });
       // A shell can trap TERM and exit successfully even when its deploy was stopped.
       const failure = lost || (r.code !== 0 ? `${step.name} failed before the push; nothing was pushed` : "");
