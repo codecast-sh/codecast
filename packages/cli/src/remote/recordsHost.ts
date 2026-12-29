@@ -9,7 +9,7 @@
  */
 
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
-import { hostReservations, readHosts, reservationOf, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, readHosts, reservationOf, reservationThatCounts, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import { hostLoginTravels, OPT_IN_LOGINS, OPT_IN_PATHS, withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
 import type { RemoteHost } from "./session-move.js";
@@ -41,13 +41,12 @@ export function copiesTo(host: RemoteHost): CopiesTo {
 export const copiesToEntry = (h: CloudHost): CopiesTo => decide([reservationOf(h)], true);
 
 function decide(known: Reservation[], isRegistered: boolean): CopiesTo {
-  const labels = known.map((k) => k.reservedFor).filter((l): l is string => !!l);
-  const records = labels.find((l) => isRecordsReservation({ reserved_for: l }));
-  if (records) return { ...machineCopies({ reserved_for: records }), why: `it is kept for its records (${records}): ${RENEWED_ONLY}` };
+  const label = reservationThatCounts(known.map((k) => k.reservedFor).filter((l): l is string => !!l));
+  if (isRecordsReservation({ reserved_for: label })) return { ...machineCopies({ reserved_for: label }), why: `it is kept for its records (${label}): ${RENEWED_ONLY}` };
   if (isRegistered && !known.some((k) => k.reservationKnown)) {
     return { ...machineCopies({ reserved_for: "records" }), why: `its reservation could not be read yet, so it counts as kept for its records: ${RENEWED_ONLY}` };
   }
-  return machineCopies({ reserved_for: labels[0] });
+  return machineCopies({ reserved_for: label });
 }
 
 /** `host` with its reservation as the server has it now, or the last known one while the server is out of reach, and its opt-in logins decided again from the same read, which must have been answered. */
@@ -62,11 +61,10 @@ export async function withReservation(host: RemoteHost, rows?: Parameters<typeof
   const setting = host.fromRegistry && hosts.length === 1 ? hosts[0]!.logins : inHand;
   const optIn = [...OPT_IN_LOGINS].filter((n) => hostLoginTravels(setting, n));
   const logins = hosts.every((h) => takesOptInLogins(h) && optIn.every((n) => hostLoginTravels(h.logins, n))) ? setting : withoutOptInLogins(setting);
-  const labels = read.map((r) => r.reservedFor).filter(Boolean);
   return {
     ...rest,
     ...(logins ? { logins } : {}),
-    reservedFor: labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0],
+    reservedFor: reservationThatCounts(read.map((r) => r.reservedFor).filter((l): l is string => !!l)),
     reservationKnown: read.some((r) => r.reservationKnown),
   };
 }
