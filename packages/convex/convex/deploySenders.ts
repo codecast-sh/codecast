@@ -5,11 +5,13 @@
 // sender's and is online, instead of failing it. Ten of Union's sends failed in a day on one busy Mac (dp-5914 to
 // dp-6201), and one waited two hours on a runner that never took it (dp-5862), while another host could have sent each.
 import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import { internalMutation } from "./functions";
 import { enqueueConfigCommand } from "./users";
 import { ownDevice } from "./lib/ownDevice";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { splitPresentedToken } from "@platform/auth/convex";
+import { stopRunOfClosed } from "./deploySendHold";
 import { kickDispatch } from "./deployDispatch";
 import { mainCommitsAfter } from "./deployTargetsState";
 import { latestLiveDeploy } from "./lib/deployRows";
@@ -192,6 +194,22 @@ export function reportingDevice(reporter: { device_id?: string; api_token?: stri
   return (reporter.api_token ? splitPresentedToken(reporter.api_token).deviceId : undefined) ?? reporter.device_id;
 }
 
+/** A moved runner cannot report on the new machine's send. The sweep and this
+ * write serialize. Once publication wins, no standby can take it. */
+export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args: {
+  device_id?: string; api_token?: string; status?: string; send_phase?: Doc<"deploys">["send_phase"];
+}) {
+  const device = reportingDevice(args);
+  if (d.moves?.length && device && device !== d.device_id) throw new Error(`${d.short_id} moved to another machine`);
+  if (!args.send_phase) return null;
+  if (d.status !== "running" || d.entered !== "send" || d.sent_at || args.status !== "running" ||
+      (d.device_id && device !== d.device_id) || d.send_phase !== (args.send_phase === "publishing" ? "preparing" : undefined)) {
+    throw new Error(`${d.short_id} cannot enter ${args.send_phase} on this machine`);
+  }
+  await ctx.db.patch(d._id, { send_phase: args.send_phase, updated_at: Date.now() });
+  return { short_id: d.short_id, status: d.status, ...(args.send_phase === "preparing" && d.finalize_inputs ? { inputs: d.finalize_inputs } : {}) };
+}
+
 /**
  * Whether a runner's exit report comes from a machine the deploy moved off. The runner there stops once its Send is
  * given away, exits non-zero (an older cast does) and reports it, and that report must not fail a deploy the standby
@@ -208,6 +226,20 @@ export async function exitFromMachineLeft(ctx: any, d: Doc<"deploys">, reporter:
   return d.status === "requested" && !pickedUp(command);
 }
 
+/** Expire a stranded Linux job even when the next cut arrives between sweeps.
+ * Close its command and run as well. A returning worker cannot claim publication. */
+export async function expireFinalize(ctx: any, d: Doc<"deploys">, target: Doc<"deploy_targets">, now = Date.now()): Promise<boolean> {
+  if (!d.finalize_inputs || !target.deadline || now - d.created_at < target.deadline ||
+      (d.status !== "requested" && d.status !== "running")) return false;
+  const note = "CLI finalize exceeded its deadline";
+  const command = d.send_command ? await ctx.db.get(d.send_command) : null;
+  if (command && !command.claimed_at && !command.executed_at) await ctx.db.patch(command._id, { executed_at: now, error: note });
+  const closed = { status: "cancelled" as const, note, updated_at: now, finished_at: now };
+  await ctx.db.patch(d._id, closed);
+  await stopRunOfClosed(ctx, { ...d, ...closed }, now);
+  return true;
+}
+
 /**
  * Give a standby the first chance at an offline or unclaimed send. Only an explicit preparation
  * phase lets us move a running send, since its script must claim publication before making writes.
@@ -217,7 +249,7 @@ export const sweepUnclaimedSends = internalMutation({
   handler: async (ctx) => {
     const now = Date.now();
     const moved: string[] = [];
-    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => (t.fallback_workflow || t.standby?.some((s) => s.device_id)) && !t.retired_at);
+    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => (t.fallback_workflow || t.standby?.some((s) => s.device_id) || (t.name === "cli-finalize" && t.deadline)) && !t.retired_at);
     for (const t of targets) {
       const recent = await ctx.db
         .query("deploys")
@@ -225,8 +257,9 @@ export const sweepUnclaimedSends = internalMutation({
         .order("desc")
         .take(5);
       for (const d of recent) {
+        if (d.repository !== t.repository || await expireFinalize(ctx, d, t, now)) continue;
         const preparing = d.status === "running" && d.send_phase === "preparing";
-        if ((d.status !== "requested" && !preparing) || d.repository !== t.repository || !d.send_command || d.dispatch || d.sent_at) continue;
+        if ((d.status !== "requested" && !preparing) || !d.send_command || d.dispatch || d.sent_at) continue;
         const command = await ctx.db.get(d.send_command);
         const asked = d.moves?.at(-1)?.at ?? d.created_at;
         if (!command) continue;
