@@ -194,3 +194,37 @@ export const CLI_SEND_MS = 90 * 60_000;
  * then reports the deploy as one that sent nothing (`no_runner`), so its commit is sent again, and files no regression.
  */
 export const LIVE_NO_RUNNER = 76;
+
+/** The finding a failed step files (DP9): one problem per project, target and step, whatever the deploy. */
+export function deployFailureSignal(d: any, step: LineDeployStep | null, note: string | null) {
+  const label = step ? LINE_DEPLOY_STEP_LABELS[step] : "a step";
+  const project = d.project_id ?? "workspace";
+  const carried = (d.carries ?? []).map((c: any) => `- ${c.task_short_id ?? c.task_id} ${c.task_title ?? ""}`.trimEnd());
+  return {
+    source: "deploy",
+    kind: "regression" as const,
+    fingerprint: `deploy:${project}:${d.target}:${step ?? "step"}`,
+    issue: true,
+    title: `Deploy to ${d.target} stopped at ${label}`,
+    detail_md: [
+      `${d.short_id}${d.sha ? ` at ${String(d.sha).slice(0, 10)}` : ""} stopped at ${label}, so its fixes did not go live and wait for the next deploy.`,
+      ...(d.url ? [`Run: ${d.url}`] : []),
+      ...(carried.length ? ["", "It carried:", ...carried] : []),
+      ...(note ? ["", "What the step said:", "```", note.trim().slice(-1500), "```"] : []),
+    ].join("\n"),
+    ...(d.url ? { evidence_url: d.url } : {}),
+    subject: `deploy:${d.target}:${step ?? "step"}`,
+    ...(d.project_id ? { project: d.project_id } : {}),
+    // Filed where the deploy itself is readable. Without it the server files by the runner's folder or session, which
+    // a deploy run has neither of, and a team's failure lands in the runner's personal workspace (ct-112276).
+    ...deployWorkspaceScope(d.workspace),
+  };
+}
+
+/** A deploy's access key as signal scope: `team:<id>` files in that team, `user:<id>` privately; anything else names nothing. */
+export function deployWorkspaceScope(key: unknown): { workspace: "team"; team_id: string } | { workspace: "personal" } | Record<string, never> {
+  if (typeof key !== "string") return {};
+  if (key.startsWith("team:") && key.length > 5) return { workspace: "team", team_id: key.slice(5) };
+  if (key.startsWith("user:")) return { workspace: "personal" };
+  return {};
+}

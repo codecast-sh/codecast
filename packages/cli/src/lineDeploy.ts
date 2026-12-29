@@ -13,7 +13,7 @@ import { pauseLine, type DeployPauseView } from "@codecast/shared/contracts/depl
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
-import { sendResourceFailure, deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { deployFailureSignal, sendResourceFailure, deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "./gitFetch.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
@@ -359,39 +359,7 @@ export function failedStep(nodeStatuses: Array<{ node_id: string; status: string
   return (failed[failed.length - 1]?.node_id as LineDeployStep) ?? null;
 }
 
-/** The finding a failed step files (DP9): one problem per project, target and step, whatever the deploy. */
-export function deployFailureSignal(d: any, step: LineDeployStep | null, note: string | null): Record<string, unknown> {
-  const label = step ? LINE_DEPLOY_STEP_LABELS[step] : "a step";
-  const project = d.project_id ?? "workspace";
-  const carried = (d.carries ?? []).map((c: any) => `- ${c.task_short_id ?? c.task_id} ${c.task_title ?? ""}`.trimEnd());
-  return {
-    source: "deploy",
-    kind: "regression",
-    fingerprint: `deploy:${project}:${d.target}:${step ?? "step"}`,
-    issue: true,
-    title: `Deploy to ${d.target} stopped at ${label}`,
-    detail_md: [
-      `${d.short_id}${d.sha ? ` at ${String(d.sha).slice(0, 10)}` : ""} stopped at ${label}, so its fixes did not go live and wait for the next deploy.`,
-      ...(d.url ? [`Run: ${d.url}`] : []),
-      ...(carried.length ? ["", "It carried:", ...carried] : []),
-      ...(note ? ["", "What the step said:", "```", note.trim().slice(-1500), "```"] : []),
-    ].join("\n"),
-    ...(d.url ? { evidence_url: d.url } : {}),
-    subject: `deploy:${d.target}:${step ?? "step"}`,
-    ...(d.project_id ? { project: d.project_id } : {}),
-    // Filed where the deploy itself is readable. Without it the server files by the runner's folder or session, which
-    // a deploy run has neither of, and a team's failure lands in the runner's personal workspace (ct-112276).
-    ...deployWorkspaceScope(d.workspace),
-  };
-}
-
-/** A deploy's access key as signal scope: `team:<id>` files in that team, `user:<id>` privately; anything else names nothing. */
-export function deployWorkspaceScope(key: unknown): { workspace: "team"; team_id: string } | { workspace: "personal" } | Record<string, never> {
-  if (typeof key !== "string") return {};
-  if (key.startsWith("team:") && key.length > 5) return { workspace: "team", team_id: key.slice(5) };
-  if (key.startsWith("user:")) return { workspace: "personal" };
-  return {};
-}
+export { deployFailureSignal, deployWorkspaceScope } from "@codecast/shared/contracts/lineDeploy";
 
 /** The Returned station: the deploy failed at a step, and that failure comes back to the line as work. */
 export async function returnDeploy(opts: { deploy: string; runId?: string; note?: string; scope?: Record<string, unknown>; read: DeployRead; readRun: (id: string) => Promise<any>; post: Post }): Promise<{ step: LineDeployStep | null; signal: any; waitingFor?: string; movedTo?: string }> {
@@ -410,6 +378,7 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   const noRunner = step === "live" && exited(LIVE_NO_RUNNER);
   const reported = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", ...(noRunner ? { no_runner: true } : {}), note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
   // The server gave a Send this machine could not take to another machine: nothing failed, so nothing is filed.
+  if (reported?.release_handled) return { step, signal: null };
   if (reported?.waiting_for) return { step, signal: null, waitingFor: reported.waiting_for };
   if (reported?.moved_to) return { step, signal: null, movedTo: reported.moved_to };
   // A send stopped by its commit's red CI: CI already reports that red, and a deploy regression would repeat it.

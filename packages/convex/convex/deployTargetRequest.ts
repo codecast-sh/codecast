@@ -29,7 +29,7 @@ import { COMMITS_MAX, commitBySha, deployCommitsOf, devPushOver, mainCommitsAfte
 export async function requestTargetDeployCore(
   ctx: any,
   userId: Id<"users">,
-  args: { finalize?: Doc<"deploys">["finalize_inputs"]; team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; auto?: boolean; client_key?: string; request_id?: string; actor?: string; paused?: boolean },
+  args: { api_token?: string; finalize?: Doc<"deploys">["finalize_inputs"]; team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; auto?: boolean; client_key?: string; request_id?: string; actor?: string; paused?: boolean },
 ): Promise<{ _id: string; short_id: string; target: string; action: string; sha: string | null; commits: number }> {
   const workspace = teamKey(args.team_id);
   if (!(await workspaceGrantsAccess(ctx, userId, workspace))) throw new Error("Not a member of that team");
@@ -43,6 +43,11 @@ export async function requestTargetDeployCore(
   const t = target.device_id && target.root ? target : { ...target, ...sendersOf(target)[0] };
   if (t.repository === "codecast-sh/codecast" && name === "cli-finalize" && !args.finalize) {
     throw new Error("The CLI cut queues finalize with its signed build manifest");
+  }
+  const localCut = args.here && t.repository === "codecast-sh/codecast" && name === "cli";
+  if (localCut && (!target.device_id || !target.root || target.device_id !== reportingDevice({ api_token: args.api_token }) ||
+      !(await ownDevice(ctx, userId, target.device_id)))) {
+    throw new Error("Only the published CLI signing machine can start this cut here");
   }
   const action = args.action ?? "deploy";
   if (t.runs === "push") throw new Error(`${name} deploys itself when main moves; there is nothing to send from here`);
@@ -102,7 +107,7 @@ export async function requestTargetDeployCore(
     // (what the targets view shows as dev_push), runs someone's working tree, and deploying the sha puts the commit back.
     if (!args.finalize && live?.sha && commit.sha === live.sha && !live.dirty && !(await devPushOver(ctx, t, live))) throw new Error(`${commit.sha.slice(0, 10)} is already live on ${name}`);
     const liveAt = live?.sha ? (await commitBySha(ctx, t.repository, live.sha))?.main_at ?? null : null;
-    if (liveAt != null && commit.main_at < liveAt) throw new Error(`${commit.sha.slice(0, 10)} is older than what is live on ${name} (${live!.sha!.slice(0, 10)}): a rollback puts an earlier deploy back (action rollback)`);
+    if (!args.finalize && liveAt != null && commit.main_at < liveAt) throw new Error(`${commit.sha.slice(0, 10)} is older than what is live on ${name} (${live!.sha!.slice(0, 10)}): a rollback puts an earlier deploy back (action rollback)`);
     // A command that sends the tree it runs in (no $sha) ships main's head, so only that commit can be pinned.
     if (!canRedeploySha(t)) {
       const head = (await mainCommitsAfter(ctx, t.repository, commit.sha)).commits.at(-1);
@@ -154,7 +159,7 @@ export async function requestTargetDeployCore(
     ...(rollbackOf ? { rollback_of: rollbackOf } : {}),
     ...(open && action === "rollback" && !viaGithub ? { waits_for: open.short_id } : {}),
     ...(dispatch ? { dispatch } : {}),
-    ...(!viaGithub && !args.here && t.device_id ? { device_id: t.device_id } : {}),
+    ...(!viaGithub && (!args.here || localCut) && t.device_id ? { device_id: t.device_id } : {}),
     created_at: now,
     updated_at: now,
   });
@@ -201,7 +206,8 @@ export const queueFinalize = mutation({
       team_id: cut.team_id, repository: cut.repository, target: "cli-finalize", sha: inputs.workflow_ref, auto: true, finalize: inputs,
     });
     await ctx.db.patch(job._id as Id<"deploys">, { finalize_parent: cut._id, finalize_deadline: deadline });
-    await ctx.db.patch(cut._id, { finalize_deploy: job.short_id });
+    // Signing already ran. If the Mac dies now a failed Linux build still holds this commit.
+    await ctx.db.patch(cut._id, { finalize_deploy: job.short_id, sent_at: cut.sent_at ?? Date.now() });
     return job.short_id;
   },
 });

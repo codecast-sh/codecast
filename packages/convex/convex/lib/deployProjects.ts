@@ -36,3 +36,13 @@ export async function personName(ctx: any, userId: Id<"users">): Promise<string>
   const u = await ctx.db.get(userId);
   return u ? personNameFor(u, null) : "someone";
 }
+
+/** The project and every project in its workspace whose line profile publishes from the same checkout. */
+export async function projectsSharingRoot(ctx: any, project: Doc<"projects">, workspace: string): Promise<Set<string>> {
+  const out = new Set([String(project._id)]);
+  const root = (project as any).line_profile?.root;
+  if (!root) return out;
+  const rows = await ctx.db.query("projects").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).take(500);
+  for (const p of rows) if (p.line_profile?.root === root) out.add(String(p._id));
+  return out;
+}
