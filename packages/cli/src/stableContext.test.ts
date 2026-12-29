@@ -477,7 +477,9 @@ describe("stable-context at session start", () => {
     const session = "jx7eeeeeeeeeeeeeeee";
     const say = "<clean-chat>\nsay it\n</clean-chat>";
     const answering = (talk: string | undefined, down = false) => (async (input: unknown, init?: RequestInit) =>
-      !String(input).endsWith("/cli/org/where") ? serve()(input as any, init)
+      // Flows off: the line that names them reads git for every block, and nothing here is about it.
+      String(input).endsWith("/cli/workflows/pool") ? new Response(JSON.stringify({ flows: [], flows_on: false }), { status: 200 })
+        : !String(input).endsWith("/cli/org/where") ? serve()(input as any, init)
         : down ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ ...where, talk_context: talk }), { status: 200 })) as typeof fetch;
     const opts = { mode: "team" as const, global: false, cwd: "/repo", session };
     for (const source of ["compact", "resume"]) {
