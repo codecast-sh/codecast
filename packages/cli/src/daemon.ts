@@ -467,7 +467,7 @@ import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
 import { collectMachineResources, sampleMemory, processesStartedOutside, readHostPressure, readOnBattery, reportMachine } from "./systemResources.js";
-import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
+import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld, type SetPriority } from "./backgroundPriority.js";
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { darwinExecStrings } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
@@ -25410,22 +25410,27 @@ let unattendedHere: string[] = (() => {
   return last && Date.now() - last.at < 10 * 60_000 ? last.unattended : [];
 })();
 
-async function applyGovernorBackground(): Promise<void> {
-  await setGovernorBackground(governor.confined);
-}
-
 async function governorTick(): Promise<void> {
   const confinedBefore = governor.confined.length;
   // A session a message is going into is not a candidate: it is out of the cage until its hold lapses.
   const candidates = unattendedHere.filter((id) => !isDeliveryHeld(id));
   const { before, after } = sampleLoad(candidates.map((id) => ({ id, cpu: latestSessionResources.get(id)?.cpu ?? 0 })));
   void writeGovernorState(unattendedHere);
-  const confined = governor.confined.length;
+  await finishGovernorTick(confinedBefore, { before, after }, governor.confined);
+}
+
+export async function finishGovernorTick(
+  confinedBefore: number, { before, after }: ReturnType<typeof sampleLoad>, ids: readonly string[],
+  run?: SetPriority, refresh = collectResourceSnapshot,
+): Promise<void> {
+  // A person can pick up one session as another becomes busy. Only the
+  // priority setter compares membership, so always give it the latest IDs.
+  await setGovernorBackground(ids, run);
+  const confined = ids.length;
   if (before === after && confined === confinedBefore) return;
   log(`[GOVERNOR] ${before} -> ${describeLoad()}; ${confined} of ${unattendedHere.length} unattended sessions at background priority${after === "over" ? ", starts held" : ""}`);
-  await applyGovernorBackground();
   // A fresh process list, so the change reaches agents started since the last tick.
-  if (confined > confinedBefore) await collectResourceSnapshot();
+  if (confined > confinedBefore) await refresh();
 }
 
 // Sleep-aware idle accounting. We accumulate idle time per session only across
@@ -25575,7 +25580,7 @@ async function collectResourceSnapshotNow(): Promise<void> {
           .then(async r => {
             if (r?.unattended_sessions) {
               unattendedHere = r.unattended_sessions;
-              await applyGovernorBackground();
+              await setGovernorBackground(governor.confined);
             }
             if (r?.background_sessions) await setBackgroundSessions(r.background_sessions);
             // Not awaited: the passes take minutes and the next report must not wait on them.
