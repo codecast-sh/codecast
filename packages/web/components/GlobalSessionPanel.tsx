@@ -27,7 +27,7 @@ import { LoginCodePaste } from "./LoginCodePaste";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { freshReviveRequestIds, reviveStampsOf, useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
+import { freshReviveRequestIds, reviveStampsOf, useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, isOwnedChildRow, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
 import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
 import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
@@ -82,7 +82,7 @@ import { AccountPoolFeeder, BlockedSessionsBanner } from "./BlockedSessionsBanne
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
 import { useMachineWaits } from "../hooks/useMachineWaits";
-import { blockedForPerson, waitsForPerson } from "../lib/needsPerson";
+import { blockedForPerson, continuable, waitsForPerson } from "../lib/needsPerson";
 import { useAppOffline } from "../hooks/useAppOffline";
 import { machineWaitReason, machineWaitStatusLabel } from "../lib/machineWait";
 import type { Device } from "../lib/deviceRow";
@@ -1533,11 +1533,14 @@ function SessionListPanelImpl({
     const now = Date.now();
     // Past its stamp, a session a machine still queues is counted on the
     // waiting line; every other surface reads it as in flight already.
-    const unstamped = blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, now, meId);
+    const unstamped = continuable(
+      blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, now, meId),
+      (id) => rosterDeviceOf(s.machineRoster as Device[], id),
+    );
     const inFlight = freshReviveRequestIds(reviveStamps, now);
     const blockedSessions = unstamped.filter((sess) => !inFlight.has(sess._id));
     return { blockedSessions, queuedCount: unstamped.length - blockedSessions.length };
-  }, [s.sessions, s.blockedReviveRequestedAt, reviveStamps, coarseNow, meId]);
+  }, [s.sessions, s.blockedReviveRequestedAt, s.machineRoster, reviveStamps, coarseNow, meId]);
   // The ones a press of the person's ends (lib/needsPerson.ts): what opens the
   // banner. The pill counts and shows them all. Usage readings move the
   // account rows all day, so they are read on the clock, not subscribed to.
@@ -1546,23 +1549,24 @@ function SessionListPanelImpl({
   const { rows: blockedToAct, atReset: blockedAtReset } = useMemo(
     () => {
       const st = useInboxStore.getState();
-      return blockedForPerson(blockedSessions, accountsKnown ? accountProfilesOf(st)?.devices : undefined, Object.values(st.accountPool ?? {}) as PoolAccount[], Date.now(), (id) => rosterDeviceOf(st.machineRoster as Device[], id));
+      return blockedForPerson(blockedSessions, accountsKnown ? accountProfilesOf(st)?.devices : undefined, Object.values(st.accountPool ?? {}) as PoolAccount[], Date.now());
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the clock re-reads the account and pool rows
-    [blockedSessions, accountsKnown, poolSize, s.machineRoster, coarseNow],
+    [blockedSessions, accountsKnown, poolSize, coarseNow],
   );
   // Sessions waiting on an offline, overloaded, or unresponsive machine
   // (contracts/machineWait.ts): unified into the same inbox pill + banner as
   // account-blocked sessions, deduplicated so no session is ever double-counted.
+  // Like a block, a child its session owns rides its owner's card and never counts.
   const { waits: rawMachineWaits } = useMachineWaits();
   const { offline: appOffline } = useAppOffline();
   const machineWaits = useMemo(() => {
     if (appOffline || rawMachineWaits.length === 0) return [];
     const blockedIds = new Set(blockedSessions.map((sess) => sess._id));
     return rawMachineWaits
-      .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id)) }))
+      .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id) && !isOwnedChildRow(r.row, meId)) }))
       .filter((w) => w.rows.length > 0);
-  }, [appOffline, rawMachineWaits, blockedSessions]);
+  }, [appOffline, rawMachineWaits, blockedSessions, meId]);
   const waitsToAct = useMemo(
     () => waitsForPerson(machineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id)),
     [machineWaits, s.machineRoster],

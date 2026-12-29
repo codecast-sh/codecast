@@ -93,6 +93,10 @@ export async function reviveBlockedSessions({
     // Sessions on a machine that lacks the account got no command: their
     // painted "continue" and revive stamp must not stand.
     const unswitchable = (res as { unswitchable?: number; unswitchable_devices?: string[] }).unswitchable ?? 0;
+    // Its machine was set aside for its records since the banner was drawn: the server left it stopped.
+    const kept = (res as { kept_ids?: string[] }).kept_ids ?? [];
+    for (const id of kept) store.removeOptimisticMessage(id, clientIds[id]);
+    if (kept.length) store.clearBlockedReviveRequested(kept);
     const unswitchableDevices = (res as { unswitchable_devices?: string[] }).unswitchable_devices ?? [];
     if (unswitchable > 0) {
       const stranded = sessions

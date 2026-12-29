@@ -146,25 +146,22 @@ export function waitingFirst<D extends { device_id: string }>(devices: D[], wait
 
 const AUTO_OPEN_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/** Whether stuck-machine waits should auto-open the inbox banner now:
+/** The stuck-machine waits that open the inbox banner by themselves now:
  *  - While snoozed (within 24h of dismissing): only if a NEW session started
  *    waiting after the snooze and has stayed stuck >= 15m.
  *  - Outside snooze: only for fresh waits (< 24h old and newer than the last
  *    snooze). Ancient multi-day waits stay calmly tucked behind the inbox
- *    header pill so they never hijack the rail on every load. */
-export function machineWaitsShouldAutoOpen(
-  waits: ReadonlyArray<Pick<MachineWait<unknown>, "rows">>,
-  snoozedTs: number,
-  now: number,
-): boolean {
-  if (waits.length === 0) return false;
+ *    header pill so they never hijack the rail on every load.
+ *  A banner that account blocks opened lists only these too, so a machine the
+ *  person snoozed or cleared does not ride back in beside them. */
+export function freshMachineWaits<W extends Pick<MachineWait<unknown>, "rows">>(waits: readonly W[], snoozedTs: number, now: number): W[] {
   const snoozed = snoozedTs > 0 && now - snoozedTs < AUTO_OPEN_WINDOW_MS;
   if (snoozed) {
-    return waits.some((w) =>
+    return waits.filter((w) =>
       w.rows.some(({ since }) => since > snoozedTs && now - since >= MACHINE_WAIT_SHOWN_MS),
     );
   }
-  return waits.some((w) =>
+  return waits.filter((w) =>
     w.rows.some(({ since }) => since > snoozedTs && now - since < AUTO_OPEN_WINDOW_MS && now - since >= MACHINE_WAIT_SHOWN_MS),
   );
 }
