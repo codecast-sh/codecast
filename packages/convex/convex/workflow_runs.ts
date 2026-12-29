@@ -1970,8 +1970,8 @@ export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id
   if (!live) return;
   await ctx.db.patch(run._id, { cancel_then: then });
   if (run.task_id) await settleRunTask(ctx, run, "failed", reason, now);
-  // A session's cancel leaves the change owed (owedChanges.ts); a person's own stop stands.
-  if (then !== "person") await (ctx as Ctx & WithScheduler).scheduler.runAfter(0, internal.owedChanges.note, { run_id: run._id });
+  // A session's cancel leaves the change owed (owedChanges.ts note); a person's own stop stands, and ends what was owed.
+  await (ctx as Ctx & WithScheduler).scheduler.runAfter(0, internal.owedChanges.note, { run_id: run._id });
 }
 
 // ── the-line.md L8: the one run list ─────────────────────────────────────────

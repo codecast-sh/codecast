@@ -6,6 +6,7 @@ import { anyApi } from "convex/server";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+import { bySystem, recordTaskChange } from "./lib/taskHistory";
 
 const api = anyApi as any;
 const internal = anyApi as any;
@@ -286,6 +287,77 @@ describe("a stopped change stays owed", () => {
     await w.t.run((ctx: any) => ctx.db.patch(w.ids.conv, { updated_at: Date.now() - 24 * 60 * MINUTE }));
     await w.t.mutation(internal.owedChanges.look, { run_id: run });
     expect(await w.handed()).toHaveLength(1);
+  });
+
+  // An open session's process beats on whether it works or not: what it reports decides.
+  test("an idle session holds nothing though its process beats on; one at work does", async () => {
+    const HOUR = 60 * MINUTE;
+    const cases: Array<[status: string, silentFor: number, holds: boolean]> = [
+      ["idle", 30 * HOUR, false], ["done", 30 * HOUR, false], ["stopped", 30 * HOUR, false], ["dormant", 30 * HOUR, false], ["dormant", HOUR, true],
+      ["working", HOUR, true], ["waiting", HOUR, true], ["permission_blocked", HOUR, true],
+    ];
+    for (const took_over of [false, true]) {
+      for (const [agent_status, silentFor, holds] of cases) {
+        const w = await world();
+        const run = await w.newRun();
+        await w.fail(run, "tests failed");
+        const now = Date.now();
+        await w.t.run(async (ctx: any) => {
+          const r = await ctx.db.get(run);
+          await ctx.db.patch(run, { owed: { ...r.owed, told_at: 1, asked_at: now - 29 * HOUR, ...(took_over ? { took_over } : {}) } });
+          await ctx.db.patch(w.ids.conv, { updated_at: now - silentFor });
+          await ctx.db.insert("managed_sessions", { session_id: "s-1", conversation_id: w.ids.conv, user_id: w.ids.user, pid: 1, started_at: now - 40 * HOUR, last_heartbeat: now, agent_status, agent_status_updated_at: now - MINUTE });
+        });
+        const did = await w.t.mutation(internal.owedChanges.look, { run_id: run });
+        expect([took_over, agent_status, silentFor, did]).toEqual([took_over, agent_status, silentFor, holds ? "session" : took_over ? "takeover" : "taken_over"]);
+        expect(await w.handed()).toHaveLength(took_over && !holds ? 1 : 0);
+      }
+    }
+  }, 60_000);
+
+  // Owed for three days, told, and taken over once: what a change somebody gave up must not leave behind.
+  const oldRecord = async (w: Awaited<ReturnType<typeof world>>, run: any) => w.t.run(async (ctx: any) => {
+    const r = await ctx.db.get(run);
+    const since = Date.now() - 72 * 60 * MINUTE;
+    await ctx.db.patch(run, { owed: { ...r.owed, since, stopped_at: since, told_at: since, took_over: true } });
+  });
+  const startsAnew = async (w: Awaited<ReturnType<typeof world>>, run: any, at: number) => {
+    const { owed } = await w.get(run);
+    expect(owed.since).toBeGreaterThanOrEqual(at);
+    expect([owed.told_at, owed.took_over]).toEqual([undefined, undefined]);
+    expect([await w.told(), await w.handed()]).toEqual([[], []]);
+  };
+
+  test("a change a person stopped leaves nothing to a later send, nor to a resume of the stopped run", async () => {
+    for (const how of ["send", "resume"]) {
+      const w = await world();
+      const first = await w.newRun({ created_at: Date.now() - 73 * 60 * MINUTE });
+      await w.fail(first, "tests failed");
+      await oldRecord(w, first);
+      const second = await w.newRun();
+      await w.cancel(second, { from_session: undefined });
+      expect((await w.get(first)).owed).toBeUndefined();
+      const at = Date.now();
+      const next = how === "send" ? await w.newRun() : second;
+      if (how === "resume") await w.t.run((ctx: any) => ctx.db.patch(second, { status: "running", cancel_then: undefined }));
+      await w.fail(next, "tests failed");
+      await startsAnew(w, next, at);
+    }
+  });
+
+  test("a task closed while owed and opened again starts a new record", async () => {
+    const w = await world();
+    const first = await w.newRun({ created_at: Date.now() - 73 * 60 * MINUTE });
+    await w.fail(first, "tests failed");
+    await oldRecord(w, first);
+    await w.t.run(async (ctx: any) => {
+      await recordTaskChange(ctx, w.ids.task, bySystem, [["status", "in_progress", "dropped"]], Date.now() - 60 * MINUTE);
+      await recordTaskChange(ctx, w.ids.task, bySystem, [["status", "dropped", "in_progress"]], Date.now() - 30 * MINUTE);
+    });
+    const at = Date.now();
+    const next = await w.newRun();
+    await w.fail(next, "tests failed");
+    await startsAnew(w, next, at);
   });
 
   test("a second stop for room promises no restart, as none comes", async () => {

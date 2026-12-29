@@ -12,6 +12,7 @@
 // killed while it still resumes itself (machineDeaths). Those are looked at again, and taken up once that has given up.
 import { ConvexError, v } from "convex/values";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
+import { ACTIVE_AGENT_STATUSES, DORMANT_CLAIM_TTL_MS, HEARTBEAT_ALIVE_MS, MID_TURN_AGENT_STATUSES, trustedAgentStatus } from "@codecast/shared/contracts/agentStatus";
 import type { Blocker } from "@codecast/shared/tasks";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
@@ -20,7 +21,7 @@ import { resumeFailedRunCore } from "./failedRunResume";
 import { heldByIncident } from "./flowStops";
 import { resumesItself, resumeStationOf } from "./machineDeaths";
 import { openBlockersOf } from "./lib/taskGraph";
-import { changeSessionOf, isSessionWorking } from "./lib/taskOwner";
+import { changeSessionOf, RECENT_ACTIVITY_MS } from "./lib/taskOwner";
 import { runMachine } from "./lib/runMachine";
 import { runWorkflowOf } from "./lib/runGraph";
 import { runNameOf, tellSpawner } from "./lib/runSpawnerTell";
@@ -50,11 +51,25 @@ async function changeRunsOf(ctx: any, taskId: Id<"tasks">): Promise<Run[]> {
   return out;
 }
 
+/** Someone gave this run's change up: a person's stop, a cancel that said another change replaces it, or the driver's own
+ *  "dropped" exit. */
+const givenUp = (run: Run): boolean =>
+  run.cancel_then === "person" || run.cancel_then === "replaced" || run.current_node_id?.split("__").pop() === "dropped";
+
+/** Status edits of a task read, newest first, to find whether it closed since a record was made. */
+const STATUS_EDITS_READ = 30;
+
+/** Whether the change a record is about was settled since: on main, or its task closed (reopened later or not). What is
+ *  sent on the task after that is another change. */
+async function settledSince(ctx: any, task: Task, runs: Run[], since: number): Promise<boolean> {
+  if (isTerminalTaskStatus(task.status) || Math.max(ownLandedAt(task), ...runs.map((r) => r.merge?.at ?? 0)) > since) return true;
+  const edits: Doc<"task_history">[] = await ctx.db.query("task_history").withIndex("by_task_field", (q: any) => q.eq("task_id", task._id).eq("field", "status")).order("desc").take(STATUS_EDITS_READ);
+  return edits.some((e) => e.created_at > since && isTerminalTaskStatus(e.new_value ?? ""));
+}
+
 /** A failed run of a flow that ships a change, still the one that speaks for its open task. */
 async function isOwed(ctx: any, run: Run): Promise<boolean> {
-  if (run.status !== "failed" || run.run_kind === "workflow" || run.org_role_id || run.cancel_then === "person" || run.cancel_then === "replaced") return false;
-  // The driver's own "dropped" exit is a decision about the change, not a stop on the way.
-  if (run.current_node_id?.split("__").pop() === "dropped") return false;
+  if (run.status !== "failed" || run.run_kind === "workflow" || run.org_role_id || givenUp(run)) return false;
   const task: Task | null = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (!task || isTerminalTaskStatus(task.status)) return false;
   if (String((await changeRunsOf(ctx, task._id))[0]?._id) !== String(run._id)) return false;
@@ -77,20 +92,25 @@ async function inHand(ctx: any, run: Run, now: number): Promise<string | null> {
   return resumesItself(run, run.owed!.stopped_at, now) ? "Its machine failed, and it starts again by itself" : null;
 }
 
-/** Put a run that just failed on the owed list. Scheduled by every path that fails a run, in its own transaction. */
+/** Put a run that just failed on the owed list, or end the change's record when someone gave it up. Scheduled by every path that fails a run, in its own transaction. */
 export const note = internalMutation({
   args: { run_id: v.id("workflow_runs") },
   handler: async (ctx, args): Promise<boolean> => {
     const run: Run | null = await ctx.db.get(args.run_id);
-    if (!run || !(await isOwed(ctx, run))) return false;
+    if (!run) return false;
+    // A record ends with the change it is about: neither a resume of this run nor the next one takes it up.
+    if (givenUp(run) && run.task_id) {
+      for (const r of await changeRunsOf(ctx, run.task_id)) if (r.owed) await ctx.db.patch(r._id, { owed: undefined, owed_look_at: undefined });
+      return false;
+    }
+    if (!(await isOwed(ctx, run))) return false;
     const now = Date.now();
     // The change's record goes on from its run's last stop, else from the run before: since when it is owed, whether the
-    // person knows, and whether a new session already took it over. Once that change landed, this is another one, whose
-    // record starts now.
+    // person knows, and whether a new session already took it over. Once that change was settled, this is another one,
+    // whose record starts now.
     const runs = await changeRunsOf(ctx, run.task_id!);
-    const last = run.owed ?? (runs[1]?.status === "failed" ? runs[1].owed : undefined);
-    const landed = Math.max(ownLandedAt((await ctx.db.get(run.task_id!))!), ...runs.map((r) => r.merge?.at ?? 0));
-    const had = last && landed <= last.since ? last : undefined;
+    const last = run.owed ?? (runs[1]?.status === "failed" && !givenUp(runs[1]) ? runs[1].owed : undefined);
+    const had = last && !(await settledSince(ctx, (await ctx.db.get(run.task_id!))!, runs, last.since)) ? last : undefined;
     await ctx.db.patch(run._id, { owed: { since: had?.since ?? now, stopped_at: now, step: "session" as OwedStep, why: "Its run stopped", restarts: (run.owed && had?.restarts) ?? 0, ...(had?.took_over ? { took_over: true } : {}), ...(had?.told_at ? { told_at: had.told_at } : {}) }, owed_look_at: now });
     await ctx.scheduler.runAfter(0, internal.owedChanges.look, { run_id: run._id });
     return true;
@@ -128,6 +148,22 @@ async function sessionOf(ctx: any, run: Run, task: Task): Promise<Doc<"conversat
   return null;
 }
 
+/**
+ * Is the session at work, so that its stopped change is neither taken over nor given up on: in a turn or parked on checked
+ * background work, by the status the daemon reports and while that is to be trusted, or active in the last minutes. An
+ * open session that sits idle or finished is not, though its process beats on. A declared "dormant" counts for as long as
+ * a bare claim does anywhere: a change that has to wait longer names what for on its task (cast task dep).
+ */
+async function sessionAtWork(ctx: any, session: Doc<"conversations">, now: number): Promise<boolean> {
+  if (session.status === "completed" || session.inbox_killed_at) return false;
+  const quiet = now - (session.updated_at ?? 0);
+  if (quiet < RECENT_ACTIVITY_MS) return true;
+  const managed: Doc<"managed_sessions"> | null = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", session._id)).first();
+  if (!managed || now - (managed.last_heartbeat ?? 0) >= HEARTBEAT_ALIVE_MS) return false;
+  const status = trustedAgentStatus(managed.agent_status, managed.agent_status_updated_at, now) ?? "";
+  return ACTIVE_AGENT_STATUSES.has(status) || MID_TURN_AGENT_STATUSES.has(status) || status === "waiting" || (status === "dormant" && quiet < DORMANT_CLAIM_TTL_MS);
+}
+
 export const look = internalMutation({
   args: { run_id: v.id("workflow_runs") },
   handler: async (ctx, args): Promise<string> => {
@@ -135,7 +171,7 @@ export const look = internalMutation({
     if (!run?.owed) return "gone";
     const now = Date.now();
     if (!(await isOwed(ctx, run))) {
-      // The record stays for the change's next stop, which goes on from it (note).
+      // The record stays for the change's next stop, which goes on from it unless the change was settled (note).
       await ctx.db.patch(run._id, { owed_look_at: undefined });
       return "settled";
     }
@@ -167,7 +203,7 @@ export const look = internalMutation({
 
     // A session at work on the task, or parked until its account's limit resets, is neither replaced nor given up on.
     const givesUp = move.do === "take_over" || (move.do === "wait" && move.decides);
-    if (givesUp && session && ((await isSessionWorking(ctx, session, now)) || session.pending_api_error_kind === "limit")) {
+    if (givesUp && session && ((await sessionAtWork(ctx, session, now)) || session.pending_api_error_kind === "limit")) {
       move = { do: "wait", step: "session", why: "Its session is still on it" };
     }
     if (move.do === "wait" && move.decides) {

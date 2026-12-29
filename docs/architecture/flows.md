@@ -1331,7 +1331,13 @@ does one thing:
 | Anything else | Its session is asked after 15 minutes; if it does nothing for two hours, or is gone, one new session takes over; when that one is gone or did nothing either, the person who asked is told it is theirs to decide |
 
 After four hours the person who asked is told once, unless a blocker holds it.
-`--then replaced` and a person's own cancel owe nothing. From main a change
+A session counts as doing something while it is in a turn, parked on checked
+background work, or active in the last 15 minutes; one that pinned `dormant`
+has two hours. An open but idle session does not hold the change.
+`--then replaced` and a person's own cancel owe nothing. The record of how long
+a change is owed and what was tried goes on over resumes and newer runs, and
+ends when the change lands, its task closes or someone gives it up: what is
+sent on the task after that starts a new one. From main a change
 goes out by itself, and `deployBehind.ts` reports a target that stays behind.
 
 ### Machine slots: heavy stations take turns on one machine
