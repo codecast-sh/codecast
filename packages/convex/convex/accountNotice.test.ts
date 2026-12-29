@@ -276,7 +276,7 @@ describe("send", () => {
     expect(mails).toHaveLength(3);
 
     // A day later.
-    const age = () => t.run(async (ctx) => { for (const m of await ctx.db.query("account_notice_mails").collect()) await ctx.db.patch(m._id, { updated_at: m.updated_at - 25 * 3_600_000 }); });
+    const age = () => t.run(async (ctx) => { for (const m of await ctx.db.query("account_notice_mails").collect()) await ctx.db.patch(m._id, { updated_at: m.updated_at - 25 * 3_600_000 }); for (const s of await ctx.db.query("account_notice_slots").collect()) await ctx.db.patch(s._id, { taken_at: s.taken_at - 25 * 3_600_000 }); });
     await age();
     await t.action(internal.accountNotice.pass, { ...text, pass_no: 2 });
     expect(mails).toHaveLength(6);
@@ -287,6 +287,45 @@ describe("send", () => {
   });
 
   const optOut = (t: any, id: any) => t.run((ctx: any) => ctx.db.patch(id, { notification_preferences: { email_notifications: false } }));
+
+  const purge = (t: any, id: any) => t.run(async (ctx: any) => { while (await purgeAccountPass(ctx, id)); });
+
+  test("deleting a mailed account gives none of the day's limit back", async () => {
+    const { t, ids, text, settled } = await tested(seven.slice(0, 3));
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 3, per_day: 1 });
+    await settled();
+    expect(mails.map((m) => m.to[0])).toEqual(["p1@people.dev"]);
+    await purge(t, ids[0]);
+    await t.mutation(internal.accountNotice.resume, { ...text, per_day: 1 });
+    await settled();
+    expect(mails).toHaveLength(1);
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ queued: 2, sent: 0 });
+  });
+
+  test("an account deleted between the list and the queue leaves nothing in the log", async () => {
+    const { t, ids, text } = await tested([...seven.slice(0, 3), { email: "P3@people.dev" }]); // the first got the test copy
+    const listed = await Promise.all([[ids[1]], [ids[2], ids[3]]].map(async (user_ids, i) => ({ user_ids, address_hash: await sha256Hex(`p${i + 2}@people.dev`) })));
+    await purge(t, ids[1]);
+    await purge(t, ids[2]);
+    const started = await t.mutation(internal.accountNotice.start, {
+      ...text, test_list_sum: NO_TESTS.test_list_sum, scope: "everyone", groups: ["normal"], approved_number: 2, mails: listed,
+    });
+    expect(started).toEqual({ queued: 1 });
+    const rows = await t.run((ctx) => ctx.db.query("account_notice_mails").collect());
+    expect(rows.filter((r) => r.kind === "send").map((r) => [r.user_id, r.same_address])).toEqual([[ids[3], []]]);
+  });
+
+  test("an address whose only account in scope is gone gets nothing", async () => {
+    const { t, ids, text, settled } = await tested([{ email: "a@people.dev", synced: true }, { email: "b@people.dev", github: "9" }, { email: "B@people.dev" }]);
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, scope: "used", groups: ["normal"], approved_number: 2, per_day: 1 });
+    await settled();
+    expect(mails.map((m) => m.to[0])).toEqual(["a@people.dev"]);
+    await purge(t, ids[1]);
+    await t.mutation(internal.accountNotice.resume, text);
+    await settled();
+    expect(mails).toHaveLength(1);
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ sent: 1, changed: 1, queued: 0 });
+  });
 
   test("an account deleted while its mail is on its way does not stop the send", async () => {
     const { t, ids, text, settled } = await tested(seven);

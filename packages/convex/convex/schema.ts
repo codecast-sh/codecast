@@ -9922,10 +9922,14 @@ export default defineSchema({
     state: v.union(v.literal("queued"), v.literal("claimed"), v.literal("sent"), v.literal("failed"), v.literal("stopped"), v.literal("changed")),
     same_address: v.optional(v.array(v.id("users"))), // other accounts with this address
     groups: v.optional(v.array(v.string())), // the groups the send was started for
+    scope: v.optional(v.union(v.literal("used"), v.literal("everyone"))), // and its scope
     per_day: v.optional(v.number()), // the send's daily limit
     pass_no: v.optional(v.number()), // the one pass that may take it
     updated_at: v.number(),
   }).index("by_kind_state", ["kind", "state"]),
+
+  // When each mail of the last 24 hours was taken, for the send's daily limit. Names nobody, so it outlives an account.
+  account_notice_slots: defineTable({ taken_at: v.number() }).index("by_taken", ["taken_at"]),
 
   // One row per count of accountNotice.ts: numbers, and the sum of the list of test accounts it left out.
   account_notice_counts: defineTable({
