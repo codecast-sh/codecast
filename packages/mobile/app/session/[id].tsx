@@ -97,6 +97,7 @@ import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
 import { SessionPriorityChip } from '@/components/session/SessionPriorityChip';
 import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
+import { DeviceMoveBanner } from '@/components/session/DeviceMoveBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
 import { AskSessionSheet } from '@/components/session/AskSessionSheet';
@@ -4817,6 +4818,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           style={{ position: 'absolute', top: insets.top + HEADER_BAR_HEIGHT + floatingHeaderHeight, left: 0, right: 0, zIndex: 55, transform: [{ translateY: stickyOffsetY }] }}
         >
           <AssignedToYouBanner conversationId={isConvexId(conversation._id) ? conversation._id : null} />
+          <DeviceMoveBanner conversationId={conversation._id} />
           <RoleFailoverBanner roleShortId={seatIdentity?.kind === 'role' ? seatIdentity.role.short_id : null} />
         </Animated.View>
         {/* The wrap carries the far jump dim (listOpacity): the overlays and

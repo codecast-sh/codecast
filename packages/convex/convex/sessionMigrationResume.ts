@@ -2,6 +2,7 @@ import { mutation } from "./functions";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { performReassignToDevice } from "./devices";
+import { loadBatch } from "./lib/migrationReissue";
 import { IN_FLIGHT_STATUSES } from "./lib/sessionMigrationPlan";
 import { clearFence, getAuthenticatedUserId } from "./sessionMigrations";
 
@@ -22,6 +23,8 @@ export async function performResumeWithoutSource(
   if (!row || row.user_id.toString() !== userId.toString()) return { ok: false, reason: "no such migration" };
   if (!IN_FLIGHT_STATUSES.has(row.status)) return { ok: false, reason: `row is ${row.status}` };
   if (row.direction !== "to_local") return { ok: false, reason: "only a move back from a cloud host can go on without it" };
+  // Nothing was stopped yet, so Cancel still holds, however late it came while the host was being woken.
+  if ((await loadBatch(ctx, userId, row.batch_id))?.cancelled_at) return { ok: false, reason: "This move was cancelled before the session moved" };
   await clearFence(ctx, row);
   let moved: Awaited<ReturnType<typeof performReassignToDevice>>;
   try {
