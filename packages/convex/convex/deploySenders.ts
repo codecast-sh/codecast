@@ -11,7 +11,8 @@ import { enqueueConfigCommand } from "./users";
 import { ownDevice } from "./lib/ownDevice";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { splitPresentedToken } from "@platform/auth/convex";
-import { stopRunOfClosed } from "./deploySendHold";
+import { onDeployStatus } from "./deploys";
+import { checkFinalizeParent, expireFinalize, sweepCut } from "./lib/deployFinalize";
 import { kickDispatch } from "./deployDispatch";
 import { mainCommitsAfter } from "./deployTargetsState";
 import { latestLiveDeploy } from "./lib/deployRows";
@@ -194,6 +195,14 @@ export function reportingDevice(reporter: { device_id?: string; api_token?: stri
   return (reporter.api_token ? splitPresentedToken(reporter.api_token).deviceId : undefined) ?? reporter.device_id;
 }
 
+// End a stale runner's exit retries, but reject its commands before it can publish.
+export function staleSender(d: Doc<"deploys">, args: { api_token?: string; device_id?: string; status?: string }): boolean {
+  const why = sentThroughGithub(d) ? "was sent through GitHub; this machine does not run it"
+    : d.moves?.length && (!d.device_id || reportingDevice(args) !== d.device_id) ? "moved to another machine" : null;
+  if (why && args.status !== undefined) throw new Error(`${d.short_id} ${why}`);
+  return !!why;
+}
+
 /** A moved runner cannot report on the new machine's send. The sweep and this
  * write serialize. Once publication wins, no standby can take it. */
 export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args: {
@@ -206,22 +215,9 @@ export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args:
       (d.device_id && device !== d.device_id) || args.send_phase !== next) {
     throw new Error(`${d.short_id} cannot enter ${args.send_phase} on this machine`);
   }
+  await checkFinalizeParent(ctx, d, Date.now());
   await ctx.db.patch(d._id, { send_phase: args.send_phase, updated_at: Date.now() });
   return { short_id: d.short_id, status: d.status, ...(args.send_phase === "preparing" && d.finalize_inputs ? { inputs: d.finalize_inputs } : {}) };
-}
-
-/** Expire a stranded Linux job even when the next cut arrives between sweeps.
- * Close its command and run as well. A returning worker cannot claim publication. */
-export async function expireFinalize(ctx: any, d: Doc<"deploys">, target: Doc<"deploy_targets">, now = Date.now()): Promise<boolean> {
-  if (!d.finalize_inputs || !target.deadline || now - d.created_at < target.deadline ||
-      (d.status !== "requested" && d.status !== "running")) return false;
-  const note = "CLI finalize exceeded its deadline";
-  const command = d.send_command ? await ctx.db.get(d.send_command) : null;
-  if (command && !command.claimed_at && !command.executed_at) await ctx.db.patch(command._id, { executed_at: now, error: note });
-  const closed = { status: "cancelled" as const, note, updated_at: now, finished_at: now };
-  await ctx.db.patch(d._id, closed);
-  await stopRunOfClosed(ctx, { ...d, ...closed }, now);
-  return true;
 }
 
 /**
@@ -241,7 +237,12 @@ export const sweepUnclaimedSends = internalMutation({
         .order("desc")
         .take(5);
       for (const d of recent) {
-        if (d.repository !== t.repository || await expireFinalize(ctx, d, t, now)) continue;
+        if (d.repository !== t.repository) continue;
+        if (d.finalize_deploy) {
+          if (await sweepCut(ctx, d, now)) await onDeployStatus(ctx, d._id);
+          continue;
+        }
+        if (await expireFinalize(ctx, d, t, now)) continue;
         const preparing = d.status === "running" && (d.send_phase === "checkout" || d.send_phase === "preparing" ||
           (!!d.finalize_inputs && !d.send_phase));
         if ((d.status !== "requested" && !preparing) || !d.send_command || d.dispatch || d.sent_at) continue;

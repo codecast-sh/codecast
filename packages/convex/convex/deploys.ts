@@ -25,6 +25,7 @@ import { linkReaderFor, resolveWorkspaceKey, workspaceGrantsAccess, type LinkRea
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
 import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
+import { closeCut, sendDeadline } from "./lib/deployFinalize";
 import { watchFromLive } from "./lib/deployWatch";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
 import { normalizeRepository } from "./lib/gitRefs";
@@ -43,7 +44,7 @@ import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver, targetBehind } from "./deployTargetsState";
 import { pauseOfMachineTarget } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { reportingDevice, reportSendPhase, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
+import { reportingDevice, reportSendPhase, machineStoppedSend, moveStoppedSend, staleSender } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -250,6 +251,8 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     if (adds) patch.adds = capNames(open.adds, adds);
     if (drops) patch.drops = capNames(open.drops, drops);
     if (m.changes_read_at != null) patch.changes_read_at = Math.max(open.changes_read_at ?? 0, m.changes_read_at);
+    if (open.finalize_deploy && patch.status && !OPEN.has(patch.status) &&
+        await closeCut(ctx, open, now, patch.status !== "live")) return open.short_id;
     await ctx.db.patch(open._id, patch);
     await stampEvent(ctx, m.event_id, open.short_id);
     if (patch.status && patch.status !== open.status) await onDeployStatus(ctx, open._id, m.quiet);
@@ -340,7 +343,8 @@ export const tellDroppedWork = internalMutation({
  */
 export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true): Promise<void> {
   const d: Doc<"deploys"> | null = await ctx.db.get(id);
-  if (!d || (d.status !== "live" && d.status !== "failed")) return;
+  // The Linux job is a step of its parent. Only the CLI release carries changes or files failures.
+  if (!d || d.finalize_parent || (d.status !== "live" && d.status !== "failed")) return;
   if (d.status === "live") {
     await fillDeployRange(ctx, id);
     await closeSuperseded(ctx, d);
@@ -633,16 +637,10 @@ export const report = mutation({
         throw new Error(`${d.short_id} waits for ${other.short_id}, which is still going out, and this machine's cast does not wait for it: update cast there (cast update), then roll back again`);
       }
     }
-    // A send gone to GitHub is not its machine's: that runner, back late, is refused and its exit changes nothing (dp-7510).
-    if (sentThroughGithub(d)) {
-      if (args.status === undefined) return { short_id: d.short_id, status: d.status };
-      throw new Error(`${d.short_id} was sent through GitHub; this machine does not run it`);
-    }
-    // A claim says the standby started, not which runner is reporting. Acknowledge stale
-    // exits to end their retries, but refuse commands so the old runner stops before publishing.
-    if (d.moves?.length && (!d.device_id || reportingDevice(args) !== d.device_id)) {
-      if (args.status === undefined) return { short_id: d.short_id, status: d.status };
-      throw new Error(`${d.short_id} moved to another machine`);
+    if (staleSender(d, args)) return { short_id: d.short_id, status: d.status };
+    if (d.finalize_deploy && (args.status === "failed" || args.status === "cancelled" || (!args.status && args.exited))) {
+      if (await closeCut(ctx, d, Date.now())) return { short_id: d.short_id, status: d.status, waiting_for: d.finalize_deploy };
+      if (!args.status && d.status === "running") args.status = "failed";
     }
     if (args.status === undefined) {
       return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
@@ -678,6 +676,7 @@ export const report = mutation({
     }
     if (args.entering) {
       patch.entered = args.entering;
+      if (args.entering === "send" && d.repository === "codecast-sh/codecast" && d.target === "cli" && !d.send_deadline) patch.send_deadline = await sendDeadline(ctx, d, now);
       const pause = (patch.status ?? d.status) === "running" && d.action !== "rollback" ? await pauseOfMachineTarget(ctx, d) : null;
       if (pause) Object.assign(patch, { status: "cancelled", cancel: { by: pause.by.name, at: now, why: `production paused: ${pause.reason}` }, finished_at: now });
     }
@@ -743,6 +742,7 @@ export const get = query({
       : undefined;
     return {
       ...(await shapeView(ctx, d, linkReaderFor(ctx, userId))),
+      ...(d.finalize_deadline ? { finalize_deadline: d.finalize_deadline, publishing: d.send_phase === "publishing" } : {}),
       ...(d.output_tail ? { output_tail: d.output_tail } : {}),
       after: after.get(String(d._id)) ?? null,
       replaced_by: replacer ? { short_id: replacer.short_id, sha: replacer.sha ?? null, at: replacer.live_at ?? replacer.created_at, rollback: replacer.action === "rollback" } : null,

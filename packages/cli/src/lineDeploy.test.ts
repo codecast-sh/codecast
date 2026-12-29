@@ -5,9 +5,9 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
-import { LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
+import { CLI_SEND_MS, FINALIZE_PUBLISHING, LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
 import { checkoutTargets, deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
-import { LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
+import { awaitFinalize, LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
 import { cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS } from "./lineDeployWait";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
 import { expandScriptVars } from "./workflow/commandStation";
@@ -317,6 +317,29 @@ describe("watch and return", () => {
     expect(s.posts).toHaveLength(1);
     expect(s.posts[0][1]).toMatchObject({ status: "failed", no_runner: true });
     expect(s.posts[0][1].note.split("\n")[0]).toBe(`Stopped at Live: ${why}`);
+  });
+
+  test("Linux gets only the remaining Send time and a claim hands the wait to Live", async () => {
+    const graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES["line-deploy"]);
+    expect(graph.nodes.get("send")!.timeout! * 1000).toBe(CLI_SEND_MS);
+    for (const publishing of [true, false]) {
+      let now = 60 * 60_000;
+      const read = async () => ({ status: "running", publishing, finalize_deadline: 85 * 60_000 });
+      const code = await awaitFinalize("dp-2", read, () => now, async ms => { now += ms; });
+      expect(now).toBe(85 * 60_000);
+      expect(code).toBe(publishing ? FINALIZE_PUBLISHING : 1);
+    }
+    expect(await awaitFinalize("dp-2", async () => ({ status: "live" }))).toBe(0);
+    expect(await awaitFinalize("dp-2", async () => ({ status: "failed" }))).toBe(1);
+  });
+
+  test("a timed-out Mac files no failure while Linux owns publication", async () => {
+    const s = fakeServer({ status: "running" });
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const result = await returnDeploy({ deploy: "dp-3", runId: "r", read: s.read, readRun: async () => run,
+      post: async (path, body) => { await s.post(path, body); return { status: "running", waiting_for: "dp-4" }; } });
+    expect(result).toEqual({ step: "send", signal: null, waitingFor: "dp-4" });
+    expect(s.posts.map(([path]) => path)).toEqual(["/cli/line/deploy/report"]);
   });
 
   test("a Send the server moved to a standby machine files nothing: it did not fail", async () => {

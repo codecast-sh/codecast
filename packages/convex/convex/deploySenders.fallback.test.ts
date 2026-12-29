@@ -11,6 +11,7 @@ import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { FALLBACK_MS, ONLINE_MS } from "./deploySenders";
 import { cancelForPause, PUBLISH_WAIT_MS } from "./deployDispatch";
+import { closeDeployOfStoppedRun } from "./lib/deployRows";
 import { recordDeployMarker } from "./deploys";
 
 setDefaultTimeout(120_000);
@@ -403,7 +404,7 @@ describe("the Mac hands a signed cut to Linux once", () => {
           inputs: { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false } });
       };
       const old = await queue("dp-1", 2);
-      await patchDeploy({ status: "running", entered: "send", send_phase: "preparing" }, old);
+      await patchDeploy({ status: "running", entered: "send", send_phase: "publishing" }, old);
       await patchDeploy({ status: "failed" });
       const next = await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: team, target: "cli", sha: sha(3) });
       await sweep();
@@ -418,6 +419,93 @@ describe("the Mac hands a signed cut to Linux once", () => {
       expect((await dp(old)).status).toBe("cancelled");
       expect(linux.deadline).toBe(2 * 60 * 60_000);
       await expect(t.mutation(api.deploys.report, { api_token: TOKEN, deploy: old, device_id: machine, status: "running", send_phase: "publishing" })).rejects.toThrow();
+    });
+  }
+
+  for (const end of ["late after move", "cut failed", "cut cancelled", "runner exited", "run stopped", "closed elsewhere",
+    "claimed then live", "claimed then failed", "claimed then lost", "too late to queue"]) {
+    test(`one Send clock for Mac and Linux: ${end}`, async () => {
+      const repository = "codecast-sh/codecast";
+      const { t, user, team, dp, patchDeploy, sweep, readLive } = await world({ repository });
+      const first = "bbbb2222c0ffee02", second = "cccc3333c0ffee03";
+      const linux = { name: "cli-finalize", command: "bun scripts/cli-release-finalize.ts $sha", machine: first,
+        paths: [], policy: "press" as const, runs: "here" as const, live: { kind: "marker" as const }, deadline: 7_200_000 };
+      for (const device_id of [first, second]) {
+        await t.run(async ctx => { await ctx.db.insert("devices", { user_id: user, device_id, label: device_id, platform: "linux", last_seen: Date.now() } as any); });
+        await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: team, repository, device_id, root: "/repo",
+          targets: [CLI, linux, { ...linux, name: "mobile", standby: [second] }] });
+      }
+      const report = (deploy: string, device_id: string, extra: Record<string, unknown>) =>
+        t.mutation(api.deploys.report, { api_token: TOKEN, deploy, device_id, ...extra });
+      const send = { status: "running", entering: "send" };
+      const minute = 60_000;
+      const start = Date.now() - (end === "too late to queue" ? 86 : 60) * minute;
+      const run = await t.run(ctx => ctx.db.insert("workflow_runs", {
+        user_id: user, status: "running", current_node_id: "send", runner_device: MAC, started_at: start, updated_at: start,
+        goal_override: "dp-1", node_statuses: [{ node_id: "send", status: "running", started_at: start }],
+      } as any));
+      await patchDeploy({ run_id: run });
+      await report("dp-1", MAC, send);
+      const deadline = start + 90 * minute;
+      expect((await dp()).send_deadline).toBe(deadline);
+      await report("dp-1", MAC, send);
+      const identity = { workflow_ref: sha(3), version: "1.2.3", source_commit: sha(2) };
+      const queued = t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id: MAC, deploy: "dp-1",
+        inputs: { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: "today", ci_verdict: "{}", dry_run: false } });
+      if (end === "too late to queue") {
+        await expect(queued).rejects.toThrow("Too little time");
+        return;
+      }
+      const job = await queued;
+      expect(await dp(job)).toMatchObject({ finalize_parent: (await dp())._id, finalize_deadline: deadline - 5 * minute });
+      await report(job, first, send);
+      await report(job, first, { status: "running", send_phase: "preparing" });
+      const claim = (machine: string) => report(job, machine, { status: "running", send_phase: "publishing" });
+      if (end === "late after move") {
+        await report(job, first, { status: "failed", note: "Stopped at Send: device busy: no space" });
+        expect(await dp(job)).toMatchObject({ device_id: second, finalize_deadline: deadline - 5 * minute });
+        await report(job, second, send);
+        await report(job, second, { status: "running", send_phase: "preparing" });
+        // 35 minutes later, before the next sweep.
+        await patchDeploy({ send_deadline: deadline - 35 * minute });
+        await patchDeploy({ finalize_deadline: deadline - 40 * minute }, job);
+        await expect(claim(second)).rejects.toThrow("out of time");
+        await sweep();
+        expect((await dp()).status).toBe("failed");
+      } else if (end.startsWith("claimed")) {
+        await claim(first);
+        expect(await t.query(api.deploys.get, { api_token: TOKEN, ref: job })).toMatchObject({
+          publishing: true, finalize_deadline: deadline - 5 * minute,
+        });
+        await patchDeploy({ send_deadline: Date.now() - minute });
+        await patchDeploy({ finalize_deadline: Date.now() - 6 * minute }, job);
+        expect(await report("dp-1", MAC, { status: "failed" })).toMatchObject({ status: "running", waiting_for: job });
+        await sweep();
+        expect((await dp()).status).toBe("running");
+        if (end === "claimed then live") {
+          await report(job, first, { status: "live" });
+          await readLive(2, "1.2.3");
+          expect((await dp()).status).toBe("live");
+          return;
+        }
+        if (end === "claimed then failed") await report(job, first, { status: "failed" });
+        else await patchDeploy({ finalize_deadline: Date.now() - 16 * minute }, job);
+        await sweep();
+        expect((await dp()).status).toBe("failed");
+        expect((await dp(job)).status).toBe(end === "claimed then lost" ? "cancelled" : "failed");
+        return;
+      } else if (end === "run stopped") {
+        await t.run(ctx => closeDeployOfStoppedRun(ctx, { _id: run, goal_override: "dp-1" }, "stopped", Date.now()));
+        expect((await dp()).status).toBe("cancelled");
+      } else if (end === "closed elsewhere") {
+        await patchDeploy({ status: "failed" });
+        await expect(claim(first)).rejects.toThrow("closed");
+        await sweep();
+      } else {
+        await report("dp-1", MAC, end === "runner exited" ? { exited: 1 } : { status: end === "cut cancelled" ? "cancelled" : "failed" });
+      }
+      expect((await dp(job)).status).toBe("cancelled");
+      await expect(claim(first)).rejects.toThrow();
     });
   }
 
