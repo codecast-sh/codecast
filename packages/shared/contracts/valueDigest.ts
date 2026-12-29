@@ -44,8 +44,10 @@ const K = /* @__PURE__ */ (() => {
   for (let n = 2; primes.length < 64; n++) if (primes.every((p) => n % p)) primes.push(n);
   // The first 32 bits of the fractional part of each prime's cube root.
   return Int32Array.from(primes, (p) => {
-    let root = BigInt(Math.floor(Math.cbrt(p) * 2 ** 32)) + 2n;
-    while (root ** 3n > BigInt(p) << 96n) root--;
+    // BigInt() and products, not 2n and **: the web compiles to a target without either.
+    const cube = BigInt(p) << BigInt(96);
+    let root = BigInt(Math.floor(Math.cbrt(p) * 2 ** 32)) + BigInt(2);
+    while (root * root * root > cube) root--;
     return Number(BigInt.asIntN(32, root));
   });
 })();
