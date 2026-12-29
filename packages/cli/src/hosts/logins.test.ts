@@ -97,6 +97,20 @@ describe("cast hosts logins (#99)", () => {
     expect((await cast("i-old", "--off", "aws")).join(" ")).toMatch(/Now also sent:.* kube \(--off replaces/);
   });
 
+  test("a setting changed by another command while this one asks the server is not written over", async () => {
+    const before = deps;
+    writeHosts([{ ...legacy, logins: { off: [], also: ["antigravity"] } }]);
+    deps = { ...before, reservations: async () => { writeHosts([{ ...legacy, logins: { off: [] } }]); return []; } };
+    const exit = spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await cast("i-old", "--off", "kube");
+      expect(error.mock.calls.flat().join(" ")).toContain("was changed meanwhile; nothing changed");
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(readHosts()[0].logins).toEqual({ off: [] });
+    } finally { deps = before; exit.mockRestore(); error.mockRestore(); }
+  });
+
   test("turning on an opt-in login says when it is held back, on a machine kept for its records too", async () => {
     const before = deps;
     const row = (teams?: string[], reserved_for?: string) => { deps = { ...before, reservations: async () => [{ device_id: "d", cloud_host: { instance_id: "i-old" }, ...(teams ? { shared_team_ids: teams } : {}), ...(reserved_for ? { reserved_for } : {}) }] }; };

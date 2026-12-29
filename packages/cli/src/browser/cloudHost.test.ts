@@ -290,6 +290,34 @@ describe("an opt-in login and a machine other people can use", () => {
     for (const labels of [["ci: pool", "records"], ["records", "ci: pool"]]) expect((await hostReservations(rows(labels)))[0]!.host.reservedFor).toBe("records");
   });
 
+  test("a login turned off, or a host shared, moved, removed or doubled, while the server is asked: neither copied nor removed there", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    const entry: CloudHost = { ...base, logins: on };
+    const paths = ["~/.gemini/antigravity-cli/antigravity-oauth-token-unified", "~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session", "~/.gemini/antigravity-unified-session"];
+    const rest = { origin: { user_id: "U", device_id: "D", pushed_at: "t" }, files: [{ path: "~/.grok/auth.json", content: "x", mode: 0o600 }], absent: ["~/.codex/auth.json"], codexTrustPaths: [] };
+    const copy = { ...rest, files: [...rest.files, ...paths.map((path) => ({ path, content: "x", mode: 0o600 }))] };
+    const removal = { ...rest, absent: [...rest.absent, ...paths] };
+    const inHand = { ...toRemoteHost(entry), logins: on };
+    const during = (change: () => void) => async () => { change(); return ["i-1", "i-9"].map((id) => ({ device_id: `d-${id}`, cloud_host: { instance_id: id }, shared_team_ids: [] })); };
+    const changes: Array<() => void> = [
+      () => patchHost("i-1", { logins: { off: ["aws"], also: [] } }),
+      () => patchHost("i-1", { logins: undefined }),
+      () => patchHost("i-1", { shared: true }),
+      () => patchHost("i-1", { address: "9.9.9.9" }),
+      () => writeHosts([]),
+      () => writeHosts([entry, { ...entry, id: "i-9" }]),
+      () => writeHosts([{ ...entry, id: "i-9" }]),
+    ];
+    for (const bundle of [copy, removal]) {
+      writeHosts([entry]);
+      expect(await bundleToSend(inHand, bundle, during(() => {}))).toEqual(bundle);
+      for (const change of changes) {
+        writeHosts([entry]);
+        expect(await bundleToSend(inHand, bundle, during(change))).toEqual(rest);
+      }
+    }
+  });
+
   test("a push that reads the reservation again decides the login again", async () => {
     const on = { off: ["aws"], also: ["antigravity"] };
     patchHost("i-1", { address: "1.1.1.1", logins: on });

@@ -6,7 +6,7 @@
  */
 import type { Command } from "commander";
 import { fmt, icons } from "../colors.js";
-import { hostReservations, patchHost, reachableRemoteHosts, resolveCloudHost, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, patchHost, reachableRemoteHosts, readHosts, resolveCloudHost, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import { execFileAsync } from "../proc.js";
 import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, OPT_IN_LOGINS, OPT_IN_RISK, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
 import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileSetting } from "../remote/awsProfiles.js";
@@ -139,6 +139,8 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
           if (why) for (const l of staysLines(h.id, why, await deps.hostAws(h))) console.log(l);
           return;
         }
+        // `next` was made from the setting read before the server and the host were asked.
+        if (JSON.stringify(readHosts().find((x) => x.id === h.id)?.logins) !== JSON.stringify(h.logins)) throw new Error(`the logins setting of ${h.id} was changed meanwhile; nothing changed, run this again`);
         patchHost(h.id, { logins: next });
         if (why) {
           console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)}`);

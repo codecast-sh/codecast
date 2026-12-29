@@ -57,10 +57,16 @@ export async function withReservation(host: RemoteHost, rows?: Parameters<typeof
   const hosts = (await hostReservations(rows, Date.now(), entries)).map((r) => r.host);
   const read = hosts.map(reservationOf);
   const { logins: inHand, ...rest } = host;
-  // The setting as it stands now, not as it was when the host was read. Each entry at this address must have the opt-in logins on and take them.
-  const setting = host.fromRegistry && hosts.length === 1 ? hosts[0]!.logins : inHand;
+  // The registry again, after the wait for the server: a login turned off, or a host moved or removed, meanwhile counts.
+  // The same entries must still be at this address, and each must have the opt-in logins on and take them.
+  const current = registered(host);
+  const setting = host.fromRegistry && current.length === 1 ? current[0]!.logins : inHand;
   const optIn = [...OPT_IN_LOGINS].filter((n) => hostLoginTravels(setting, n));
-  const logins = hosts.every((h) => takesOptInLogins(h) && optIn.every((n) => hostLoginTravels(h.logins, n))) ? setting : withoutOptInLogins(setting);
+  const takes = (h: CloudHost): boolean => {
+    const entry = current.find((c) => c.id === h.id);
+    return !!entry && takesOptInLogins({ ...h, shared: entry.shared }) && optIn.every((n) => hostLoginTravels(entry.logins, n));
+  };
+  const logins = current.length === hosts.length && hosts.every(takes) ? setting : withoutOptInLogins(setting);
   return {
     ...rest,
     ...(logins ? { logins } : {}),
