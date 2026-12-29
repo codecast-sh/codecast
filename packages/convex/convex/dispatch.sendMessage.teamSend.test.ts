@@ -125,3 +125,27 @@ describe("dispatch composer sends carry no frame of their own", () => {
     }
   });
 });
+
+describe("a teammate's composer words reach the agent under their name", () => {
+  const as = (ctx: any, userId: string, action: string, args: unknown[]) => (dispatch as any)._handler(
+    { ...ctx, auth: { getUserIdentity: async () => ({ subject: `${userId}|session` }) } },
+    { action, args },
+  );
+
+  test("send and queue wrap a teammate's text, a leading slash included", async () => {
+    const { ctx, tables } = world();
+    Object.assign(tables.users[0], { name: "Alice Doe" });
+    await as(ctx, "uAlice", "sendMessage", ["convBob", "/clear", undefined, "c-1"]);
+    await as(ctx, "uAlice", "queueMessage", ["convBob", "then run the tests", "c-2", undefined]);
+    expect(tables.pending_messages.map((r) => r.content)).toEqual([
+      '<user-message from="Alice Doe">\n/clear\n</user-message>',
+      '<user-message from="Alice Doe">\nthen run the tests\n</user-message>',
+    ]);
+  });
+
+  test("the runner's own words go as typed", async () => {
+    const { ctx, tables } = world();
+    await as(ctx, "uBob", "sendMessage", ["convBob", "/clear", undefined, "c-3"]);
+    expect(tables.pending_messages[0].content).toBe("/clear");
+  });
+});

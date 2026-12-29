@@ -146,7 +146,7 @@ import { WorktreesProvider } from "./worktree/WorktreesContext";
 import { SessionWorktreePills } from "./worktree/WorktreePill";
 import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, navigatorReferenceIndex, topVisibleIndexFromRects } from "../lib/messageNavigator";
 import { isToolResultCarrier, foldNudgeRuns, nudgeLabel, type NudgeRow, type ChatWakePrompt } from "./sessionMessage";
-import { CollabRequestBanner, OwnerComposerPresence } from "./CollabComposer";
+import { CollabRequestBanner, OwnerComposerPresence, type TeammateBox } from "./CollabComposer";
 import { GhostDrafts } from "./conversation/GhostDrafts";
 import { ReplyStreamFeeder, ReplyStreamTail } from "./conversation/ReplyStreamTail";
 import { replyStreamHandedOff, replyStreamRowKey } from "../lib/replyStreamHandoff";
@@ -4538,6 +4538,45 @@ const ConversationViewInner = (
     </div>
   ) : null;
 
+  // The session's one input box. `mate`: the viewer may send but does not own
+  // the session (CollabComposer), so the owner's own controls (stop, mode,
+  // model, commands, the stored draft) are off and the rest is the same box.
+  const sessionBox = (mate?: TeammateBox) => conversation && (
+      <MessageInput key={conversation.session_id || conversation._id} conversationId={conversation._id} sharedDraft={composerPresenceEnabled(conversation) && !onSendOverride && !newSessionPage} sharedDraftSeed={!mate} status={conversation.status} embedded={embedded} hero={newSessionPage} sessionControl={(mate ? !isHostedConv : composerHostsControl) && (
+        <HeaderModelControl variant="composer" conversationId={conversation._id} agentType={conversation.agent_type} model={conversation.model} effort={(conversation as any).effort} messageCount={conversation.message_count} canEdit={!mate} open={sessionControlOpen} onOpenChange={setSessionControlOpen} />
+      )} composerFoot={newSessionPage ? <NewSessionFoot slotRef={setNewSessionFootSlot} dropRef={dropFilesRef} /> : undefined} onSendAndAdvance={mate ? undefined : onSendAndAdvance} onSendAndDismiss={mate ? undefined : onSendAndDismiss ?? sendAndStashFallback} autoFocusInput={autoFocusInput} initialDraft={mate ? undefined : conversation.draft_message} isWaitingForResponse={isWaitingForResponse} isThinking={isThinking} isConversationLive={isConversationLive} workingSinceTs={workingSinceForClock(latestMessageTimestamp, now)} workingPhrase={workingPhrase} isSessionDisconnected={conversation.is_workflow_primary ? false : isSessionDisconnected} isSessionStarting={isSessionStarting} isSessionReady={isSessionReady} sessionId={conversation.session_id} agentType={conversation.agent_type} agentStatus={composerAgentStatus(managedSession?.agent_status, { active: conversation.status === "active", disconnected: isSessionDisconnected })} deliveryStatus={managedSession?.agent_status as any} pendingPermissionsCount={permissionRole === "proposer" ? 0 : pendingPermissions?.length ?? 0} hasAskUserQuestion={hasAskUserQuestion} selectedMessageContent={selectedMessageContent} selectedMessageUuid={selectedMessageUuid} onClearSelection={handleClearSelection} onForkFromMessage={forkHandler} onForkTail={forkTailHandler} onSendEscape={mate ? undefined : handleSendEscape} onOpenNavigator={mate ? undefined : handleOpenNavigator} onPopulateInput={populateInputRef} permissionMode={effectiveMode} permissionModePending={modeSwitching} onCycleMode={mate ? undefined : handleCycleMode} onMessageSent={handleMessageSent} onLightboxChange={setIsImageLightboxActive} onDropFiles={dropFilesRef} acceptFiles={!mate?.onSuggest} onWorkflowLaunch={!mate && showWorkflow && selectedWorkflowId ? handleWorkflowLaunch : undefined} onSideQuestion={mate ? mate.onSideQuestion : !guest && !newSessionPage && !onSendOverride ? handleSideQuestion : undefined} onEscapeClose={askOpen ? closeAskPanel : undefined} onGoalCommand={mate || newSessionPage || onSendOverride ? undefined : handleGoalCommand} clearInputRef={clearComposerRef} onGateSend={onSendOverride ?? newSessionGate ?? (!mate && workflowRun?.status === "paused" ? handleGateRespond : undefined)} onSuggest={mate?.onSuggest} imageRefusal={mate?.imageRefusal} composerNode={mate ? <>{mate.node}{composerNode}</> : <>
+        {/* Who else is in this box (a teammate's live draft, or "is
+            here" for a share link guest with no face on the roster)
+            and who asks to send into it. Inside the composer, so they
+            sit on its background under the fade that dims the feed. */}
+        {composerPresenceEnabled(conversation) && (
+          <SharedQueue conversationId={conversation._id.toString()} canSteerQueue />
+        )}
+        {composerPresenceEnabled(conversation) && (
+          <OwnerComposerPresence conversationId={conversation._id.toString()} showHere={!!conversation.share_token} onPopulate={(t) => populateInputRef.current?.(t)} />
+        )}
+        <CollabRequestBanner conversationId={conversation._id.toString()} />
+        {composerNode}
+      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
+        <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
+      ) : undefined} branchMapNode={!mate && treePopoverOpen ? (
+        <ForkMapBox
+          tray
+          open
+          className="max-h-[55vh]"
+          conversation={conversation}
+          conversationId={conversation._id.toString()}
+          currentBranchId={conversation._id.toString()}
+          initialDrillId={mapDrill}
+          onClose={closeMap}
+          onSwitchToConversation={handleTreeSwitchConversation}
+          onForkFromBranch={handleForkFromBranch}
+          forkAnyMessage={forkAnyMessage}
+          onRewindCurrent={handleRewindCurrent}
+        />
+      ) : null} />
+  );
+
   const el = (
     <ReferenceScopeContext.Provider value={referenceScope}>
     <HighlightContext.Provider value={highlightQuery}>
@@ -5683,6 +5722,7 @@ const ConversationViewInner = (
               onForkReply={handleForkReply}
               autoFocusInput={autoFocusInput}
               onPopulateInput={populateInputRef}
+              renderInput={sessionBox}
             />
           ) : (
             <>
@@ -5702,39 +5742,7 @@ const ConversationViewInner = (
                   ))}
                 </div>
               ) : null}
-              <MessageInput key={conversation.session_id || conversation._id} conversationId={conversation._id} sharedDraft={composerPresenceEnabled(conversation) && !onSendOverride && !newSessionPage} status={conversation.status} embedded={embedded} hero={newSessionPage} sessionControl={composerHostsControl && (
-                <HeaderModelControl variant="composer" conversationId={conversation._id} agentType={conversation.agent_type} model={conversation.model} effort={(conversation as any).effort} messageCount={conversation.message_count} canEdit open={sessionControlOpen} onOpenChange={setSessionControlOpen} />
-              )} composerFoot={newSessionPage ? <NewSessionFoot slotRef={setNewSessionFootSlot} dropRef={dropFilesRef} /> : undefined} onSendAndAdvance={onSendAndAdvance} onSendAndDismiss={onSendAndDismiss ?? sendAndStashFallback} autoFocusInput={autoFocusInput} initialDraft={conversation.draft_message} isWaitingForResponse={isWaitingForResponse} isThinking={isThinking} isConversationLive={isConversationLive} workingSinceTs={workingSinceForClock(latestMessageTimestamp, now)} workingPhrase={workingPhrase} isSessionDisconnected={conversation.is_workflow_primary ? false : isSessionDisconnected} isSessionStarting={isSessionStarting} isSessionReady={isSessionReady} sessionId={conversation.session_id} agentType={conversation.agent_type} agentStatus={composerAgentStatus(managedSession?.agent_status, { active: conversation.status === "active", disconnected: isSessionDisconnected })} deliveryStatus={managedSession?.agent_status as any} pendingPermissionsCount={permissionRole === "proposer" ? 0 : pendingPermissions?.length ?? 0} hasAskUserQuestion={hasAskUserQuestion} selectedMessageContent={selectedMessageContent} selectedMessageUuid={selectedMessageUuid} onClearSelection={handleClearSelection} onForkFromMessage={forkHandler} onForkTail={forkTailHandler} onSendEscape={handleSendEscape} onOpenNavigator={handleOpenNavigator} onPopulateInput={populateInputRef} permissionMode={effectiveMode} permissionModePending={modeSwitching} onCycleMode={handleCycleMode} onMessageSent={handleMessageSent} onLightboxChange={setIsImageLightboxActive} onDropFiles={dropFilesRef} acceptFiles onWorkflowLaunch={showWorkflow && selectedWorkflowId ? handleWorkflowLaunch : undefined} onSideQuestion={!guest && !newSessionPage && !onSendOverride ? handleSideQuestion : undefined} onEscapeClose={askOpen ? closeAskPanel : undefined} onGoalCommand={newSessionPage || onSendOverride ? undefined : handleGoalCommand} clearInputRef={clearComposerRef} onGateSend={onSendOverride ?? newSessionGate ?? (workflowRun?.status === "paused" ? handleGateRespond : undefined)} composerNode={<>
-                {/* Who else is in this box (a teammate's live draft, or "is
-                    here" for a share link guest with no face on the roster)
-                    and who asks to send into it. Inside the composer, so they
-                    sit on its background under the fade that dims the feed. */}
-                {composerPresenceEnabled(conversation) && (
-                  <SharedQueue conversationId={conversation._id.toString()} canSteerQueue />
-                )}
-                {composerPresenceEnabled(conversation) && (
-                  <OwnerComposerPresence conversationId={conversation._id.toString()} showHere={!!conversation.share_token} onPopulate={(t) => populateInputRef.current?.(t)} />
-                )}
-                <CollabRequestBanner conversationId={conversation._id.toString()} />
-                {composerNode}
-              </>} composerPlaceholder={newSessionPlaceholder ?? composerPlaceholder} skills={newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={onSendOverride ? undefined : threadStatePanel} branchControl={forkFamily && !newSessionPage && !onSendOverride ? (
-                <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
-              ) : undefined} branchMapNode={treePopoverOpen ? (
-                <ForkMapBox
-                  tray
-                  open
-                  className="max-h-[55vh]"
-                  conversation={conversation}
-                  conversationId={conversation._id.toString()}
-                  currentBranchId={conversation._id.toString()}
-                  initialDrillId={mapDrill}
-                  onClose={closeMap}
-                  onSwitchToConversation={handleTreeSwitchConversation}
-                  onForkFromBranch={handleForkFromBranch}
-                  forkAnyMessage={forkAnyMessage}
-                  onRewindCurrent={handleRewindCurrent}
-                />
-              ) : null} />
+              {sessionBox()}
             </>
           )}
           </>}
