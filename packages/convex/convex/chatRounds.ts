@@ -31,7 +31,7 @@ import {
   type RoundMemberSeed,
 } from "@codecast/shared/chat";
 import { enqueuePendingMessage, getAuthenticatedUserId, reachableRole } from "./pendingMessages";
-import { canAccessChannel } from "./chatAccess";
+import { canAccessChannel, sessionMayHear } from "./chatAccess";
 import { makePermanent } from "./lib/accessKeys";
 import { patchChat } from "./lib/chatRows";
 import { collectChatExcerpt } from "./chatExcerpt";
@@ -206,6 +206,7 @@ async function wakeMember(
 ): Promise<Id<"pending_messages"> | null> {
   const root = await ctx.db.get(opts.rootId);
   if (!root) return null;
+  if (opts.member.kind === "session" && !(await sessionMayHear(ctx, opts.channel, opts.conversation))) return null;
   const sessionId = String(opts.conversation._id);
   const { entries, channelEntries } = await collectChatExcerpt(ctx, {
     channel: opts.channel,
