@@ -51,9 +51,28 @@ describe("each reader's brief", () => {
     const url = "https://codecast.sh/a/abc123";
     expect(pageAccessLine([{ url, card_only: true }], false)).toContain("you, this card's team");
     expect(pageAccessLine([{ url, card_only: false }], true)).toContain("anyone with the link (--public)");
-    expect(pageAccessLine([{ url, card_only: false }], false)).toContain("keeps the access it had");
     // A page attached by its link was not published here: nothing to say.
     expect(pageAccessLine([{ url }], false)).toBeNull();
+  });
+
+  test("a page published from its file before is spoken of as it stands once the decision is posted", () => {
+    const published = [{ slug: "file01", url: "https://codecast.sh/a/file01", card_only: false }];
+    const line = (result: { open_pages?: string[] }) => {
+      const { open, shut } = attachedPages(result, ["file01"], published);
+      expect(shut).toEqual([]);
+      return pageAccessLine(published, false, open, shut)!;
+    };
+    // Posting closed it: the server names no open page.
+    const closed = line({});
+    expect(closed).toContain("/a/file01");
+    expect(closed).toContain("The link alone doesn't open it");
+    expect(closed).not.toContain("open to anyone");
+    // Opened on purpose, or it could not be closed.
+    const open = line({ open_pages: ["file01"] });
+    expect(open).toContain("stays open to anyone with the link");
+    expect(open).toContain("/a/file01");
+    expect(open).not.toContain("The link alone");
+    expect(open).not.toContain("\n");
   });
 
   test("a page attached by link or slug that is open is named, with what to do for a closed one", () => {
@@ -61,7 +80,7 @@ describe("each reader's brief", () => {
     const given = ["abc123", "def456", "file01", undefined];
     const { open, shut } = attachedPages({ open_pages: ["abc123", "def456", "file01", "older1"] }, given, published);
     expect(shut).toEqual([]);
-    expect(open).toEqual(["abc123", "def456"]);
+    expect(open).toEqual(["abc123", "def456", "file01"]);
     const line = pageAccessLine([{ slug: "abc123" } as any], false, open)!;
     expect(line).toContain("stays open to anyone with the link");
     expect(line).toContain("/a/abc123");
