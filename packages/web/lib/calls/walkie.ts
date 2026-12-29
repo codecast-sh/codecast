@@ -41,7 +41,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { roomRecordingOn } from "./roomRecordingFields";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { CHAT_CHANNEL_STUB_PREFIX, dmOpenInFlight, newChatMessageClientId, resolveChannelStubId } from "../../store/chatSlice";
-import { bindWalkieUpgrade, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, ringInto, setCamera, setMuted } from "./callManager";
+import { bindWalkieUpgrade, callChosen, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, ringInto, setCamera, setMuted, type JoinOpts } from "./callManager";
 import { guestMediaOf, type GuestMedia } from "./callMedia";
 import {
   getDesktopWindowRole,
@@ -1552,17 +1552,29 @@ const SEAT_PRESSES = new Set(["joinCall", "startHuddle", "acceptInvite", "retryJ
 let seatPress = 0;
 
 /**
- * Host: a Join for another room while the person is talking into this one. A
- * plain Join raises the room they are in. A press that said to switch lands
- * the burst first: left running, it would record the new huddle into the old
- * room's message, and its release would mute the person there. False when the
- * join is not to go ahead, a newer press having overtaken the wait included.
+ * Host: may a Join pressed in another window leave the room this one is in?
+ *
+ * A plain Join never ends a call of the person's own, nor a sentence they are
+ * saying into a burst: it raises that room. A seat taken to hear a teammate's
+ * burst is nobody's choice and holds nobody back. `inOwnCall` alone misses a
+ * room the walkie was listening in when the person answered a ring into it, or
+ * had their call handed over to it: `callChosen` knows those.
+ *
+ * A press that said to switch (`switchRoom`) leaves, landing a burst first:
+ * left running, it would record the new huddle into the old room's message,
+ * and its release would mute the person there. A newer press that overtook
+ * that wait wins.
  */
-async function burstLetsGo(switchRoom: boolean): Promise<boolean> {
-  if (!switchRoom) {
+async function joinMayGo(roomKey: string, opts: JoinOpts): Promise<boolean> {
+  if (opts.intent !== "deliberate" || opts.walkieJoin) return true;
+  const call = callState();
+  const onCall = busyElsewhere(roomKey) && call.phase !== "ringing_out" && (inOwnCall(status, call) || callChosen(call.roomKey));
+  const talking = !!burst && burst.roomKey !== roomKey;
+  if (!opts.switchRoom && (onCall || talking)) {
     await showCallPanel();
     return false;
   }
+  if (!talking) return true;
   const press = seatPress;
   await endBurstHere();
   return press === seatPress;
@@ -1588,7 +1600,7 @@ async function carryOut(cmd: string, args: unknown[]): Promise<void> {
     case "shutWalkieDoor":
       return shutWalkieDoorHere();
     case "joinCall":
-      if (burst && burst.roomKey !== a[0] && a[1]?.intent === "deliberate" && !(await burstLetsGo(!!a[1].switchRoom))) return;
+      if (!(await joinMayGo(String(a[0]), a[1] ?? {}))) return;
     // falls through: the join itself is the call plane's.
     default: {
       const { runCallCommand } = await import("./callManager");
