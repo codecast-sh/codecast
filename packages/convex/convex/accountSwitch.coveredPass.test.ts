@@ -8,6 +8,7 @@ import { autoSwitchCheck, throttleContinueCheck } from "./accountSwitch";
 import { makeFakeDb } from "./testDb";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
+import { resumeRecovery } from "./lib/hostRecovery";
 import { PASS_COVER_MARGIN_MS } from "./lib/recoveryPass";
 
 // 2026-12-21: 29 sessions parked in a minute, each check fanned out to 15
@@ -80,7 +81,7 @@ const MAC = "mac";
 
 afterEach(() => setSystemTime());
 
-function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number; stuck?: number; healthy?: boolean; loseFirstCommand?: boolean; loseAll?: boolean; checks?: number; late?: (at: number) => number }) {
+function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number; stuck?: number; healthy?: boolean; loseFirstCommand?: boolean; loseAll?: boolean; checks?: number; late?: (at: number) => number; laptops?: string[]; away?: Record<string, [number, number]> }) {
   let now = START;
   const usage = (percent: number) => ({
     fetched_at: now, session: { percent, resets_at: START + 3 * HOUR }, weekly: { percent, resets_at: START + 48 * HOUR },
@@ -88,9 +89,10 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
   const profile = (name: string, percent: number) => ({
     name, email: `${name}@x.com`, usage: usage(percent), setup_token: { stored_at: START, expires_at: START + 300 * 24 * HOUR },
   });
-  const devices = [...new Set([MAC, ...Object.keys(o.parks)])].map((device_id) => ({
-    _id: `devices_${device_id}`, user_id: "users_owner", device_id, last_seen: now, is_remote: device_id !== MAC,
-    cc_auto_switch: device_id === MAC ? true : undefined, cc_auto_switch_state: {} as any,
+  const isLaptop = (id: string) => id === MAC || !!o.laptops?.includes(id);
+  const devices = [...new Set([MAC, ...(o.laptops ?? []), ...Object.keys(o.parks)])].map((device_id) => ({
+    _id: `devices_${device_id}`, user_id: "users_owner", device_id, last_seen: now, is_remote: !isLaptop(device_id),
+    cc_auto_switch: isLaptop(device_id) ? true : undefined, cc_auto_switch_state: {} as any,
     cc_accounts: { fleet_store: true, active_email: "spent@x.com", launch_profile: "spent", profiles: [profile("spent", o.healthy ? 5 : 100), profile("open", o.spent?.includes(device_id) ? 100 : 5)] } as any,
     codex_accounts: { active_email: "cx@x.com", profiles: [{ name: "cx", email: "cx@x.com", usage: usage(1) }] } as any,
   }));
@@ -146,6 +148,9 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
   };
   // Four checks that came due ten minutes ago and start together.
   for (let i = 0; i < (o.checks ?? 4); i++) queue.push({ at: START, name: "accountSwitch:autoSwitchCheck", args: { user_id: "users_owner", due_at: START - 10 * 60_000 + i } });
+  // `away`: a machine's last beat and its next one, counted from the start. The next one is a job of its own.
+  for (const [, until] of Object.values(o.away ?? {})) queue.push({ at: START + until, name: "beat", args: {} });
+  const gone = new Set<string>();
   const run = async (hours = 2) => {
     while (queue.length) {
       queue.sort((a, b) => a.at - b.at);
@@ -161,6 +166,15 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
         if (cmd.lost && now - cmd.created_at >= DAEMON_COMMAND_TTL_MS) Object.assign(cmd, { executed_at: now, error: "expired_ttl" });
       }
       for (const d of devices) {
+        const [from, until] = o.away?.[d.device_id] ?? [0, 0];
+        if (now >= START + from && now < START + until) {
+          d.last_seen = START + from;
+          gone.add(d.device_id);
+          continue;
+        }
+        // Between two jobs a machine beats every 30 s, so only one that was away has an older beat on its row.
+        if (!gone.delete(d.device_id)) d.last_seen = Math.max(d.last_seen, now - 30_000);
+        await resumeRecovery({ db, scheduler }, "users_owner" as any, d as any, now);
         d.last_seen = now;
         for (const p of [...d.cc_accounts.profiles, ...d.codex_accounts.profiles]) p.usage.fetched_at = now;
       }
@@ -345,6 +359,16 @@ describe("100 sessions free at the same moment", () => {
     }
   });
 
+  // The line leaves these out on purpose (reserveWake): this is what that costs with a fleet of them.
+  for (const [lag, most] of [[0, 60], [150_000, 20]]) test(`sessions people wait for go out one group per machine at a time, with jobs ${lag / 1000} s late`, async () => {
+    const hosts = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`h${i}`, 5]));
+    const f = fleet({ parks: hosts, healthy: true, late: () => lag });
+    for (const c of f.conversations) c.last_turn_origin = "person";
+    await f.run(12);
+    expect(f.stopped()).toBe(0);
+    expect(peak(f.woken.slice(20), 20_000)).toBe(most);
+  });
+
   test("a host that is refused again stops its own release and nobody else's", async () => {
     const f = fleet({ parks: { [MAC]: 10, h1: 10 }, healthy: true });
     await f.run(0.001);
@@ -358,6 +382,62 @@ describe("100 sessions free at the same moment", () => {
     await f.run(1);
     expect(f.stopped("h1")).toBe(10);
     expect(f.stopped(MAC)).toBe(0);
+  });
+});
+
+describe("a machine that goes offline during its release", () => {
+  const MINUTE = 60_000;
+  // It counts as offline two minutes after its last beat: from the first minute of the release to the fourth.
+  const away: [number, number] = [-MINUTE, 4 * MINUTE];
+
+  // 40 is more than one pass takes, so the check for the last ten also comes due while the machine is away.
+  for (const machine of ["h1", MAC]) for (const sessions of [20, 40]) test(`${machine} with ${sessions} sessions goes on when it is back`, async () => {
+    const f = fleet({ parks: { [machine]: sessions }, healthy: true, away: { [machine]: away } });
+    await f.run(0.06);
+    expect(f.stopped()).toBeGreaterThan(0);
+    await f.run(24);
+    expect(f.stopped()).toBe(0);
+    expect(Object.values(f.sent)).toEqual(Array(sessions).fill(1));
+    expect(f.queue).toHaveLength(0);
+  });
+
+  test("the other machines go on without it", async () => {
+    const f = fleet({ parks: { h1: 20, h2: 20 }, healthy: true, away: { h1: [-MINUTE, 60 * MINUTE] } });
+    await f.run(0.9);
+    expect(f.stopped("h2")).toBe(0);
+    expect(f.stopped("h1")).toBeGreaterThan(0);
+    await f.run(24);
+    expect(f.stopped()).toBe(0);
+  });
+
+  test("while jobs start late too", async () => {
+    const f = fleet({ parks: { h1: 20 }, healthy: true, late: () => 150_000, away: { h1: [10 * MINUTE, 30 * MINUTE] } });
+    await f.run(24);
+    expect(f.stopped()).toBe(0);
+    expect(Object.values(f.sent)).toEqual(Array(20).fill(1));
+  });
+
+  test("a second laptop that stays online does not lose the first one's release", async () => {
+    const f = fleet({ parks: { [MAC]: 20 }, laptops: ["mac-2"], healthy: true, away: { [MAC]: away } });
+    await f.run(24);
+    expect(f.stopped()).toBe(0);
+    expect(Object.values(f.sent)).toEqual(Array(20).fill(1));
+  });
+
+  test("its first beat books the tick, and the next beat books none", async () => {
+    const now = Date.now();
+    const w = await world(1, [0], { 0: { limit_probe: { conversation_id: "gone", at: now - HOUR, kind: "limit", bucket: 1 } } });
+    const token = "resume-test-token";
+    await w.t.run(async (ctx) => {
+      await ctx.db.insert("api_tokens", { user_id: w.user, token_hash: await hashToken(token), name: "cli", created_at: now, last_used_at: now });
+      for (const d of await ctx.db.query("devices").collect()) if (d.is_remote) await ctx.db.patch(d._id, { last_seen: now - HOUR });
+    });
+    const ticks = () => w.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect())
+      .filter((j) => j.name.includes("throttleContinueCheck")).map((j) => j.args[0]));
+    for (let i = 0; i < 2; i++) {
+      await w.t.mutation(api.users.daemonHeartbeat, { api_token: token, version: "1.1.376", platform: "linux", pid: 1, device_id: "host-0", is_remote_device: true });
+      expect(await ticks()).toEqual([{ user_id: w.user, device_id: "host-0" }]);
+    }
   });
 });
 
