@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bu
 import { CAUSE_WINDOW, LINE_CARD_GATE_NODE, LINE_RUNS_PER_RUNNER, MAX_STARTS_PER_SWEEP, claimSlot, lineCandidates, lineLoadFor, lineQueueFor, planSweep, startPlanned, sweepCore } from "./orgLine";
 import { HEAD_OF_PEOPLE_HANDLE } from "@codecast/shared/contracts/orgLead";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures } from "./orgLine.testkit";
+import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures, libraryFlow } from "./orgLine.testkit";
 
 // the-line.md LE6: which causes the line admits, in what order, and on which runner.
 
@@ -503,9 +503,12 @@ describe("orgLine admission (LE6)", () => {
       const MATE_TOKEN = "mate-token";
       const onefix = { ...flow, _id: "workflows_onefix", name: "onefix", slug: "onefix" };
       const start = async (devices: any[], o: { as?: "host" | "mate"; flow?: string } = {}) => {
+        // What a teammate borrows a line machine for: the flows the team keeps in its library.
+        const library = [libraryFlow("line", flow.nodes), libraryFlow("onefix", onefix.nodes)];
         const { hashToken } = await import("./apiTokens");
         const f = fixtures({ role: caps({ hands_per_day: 100 }), extra: {
-          initiatives, tasks: [failed(0)], devices, workflow_runs: [dead(0)], workflows: [flow, { ...flow, _id: "workflows_line_mate", user_id: MATE }, onefix, { ...onefix, _id: "workflows_onefix_mate", user_id: MATE }],
+          initiatives, tasks: [failed(0)], devices, workflow_runs: [dead(0)], workflows: [flow, { ...flow, _id: "workflows_line_mate", user_id: MATE }, onefix, { ...onefix, _id: "workflows_onefix_mate", user_id: MATE }, ...library.map((f) => f.workflow)],
+          workflow_versions: library.map((f) => f.version),
           api_tokens: [{ _id: "api_tokens_1", user_id: HOST, token_hash: await hashToken(TOKEN) }, { _id: "api_tokens_2", user_id: MATE, token_hash: await hashToken(MATE_TOKEN) }],
         } });
         const { createFromCli } = await import("./workflow_runs");

@@ -35,6 +35,7 @@ import { recordGraphVersion, type SegmentPins } from "./workflows";
 import { LIBRARY_LINE, graphOfVersion, holdsGraph, libraryVersionOf, newestOfLine, nextSeq, placeLine, versionToPin } from "./lib/runGraph";
 import { extendsFile, isExtendsPath } from "./lib/flowRoute";
 import { flowBySlug, holdsFlow } from "./lib/flowOwner";
+import { isTeamAdmin } from "./privacy";
 
 type Snapshot = NonNullable<Doc<"workflow_versions">["snapshot"]>;
 
@@ -219,6 +220,27 @@ export async function runFlowVersions(ctx: any, workflowId: Id<"workflows"> | un
     out.push({ workflow_id: at._id, version_id: ver._id });
   }
   return { flow_versions: await withSegments(ctx, out) };
+}
+
+/**
+ * Why another account's machine may not run this flow for a teammate, or null when it may. Its command stations run as
+ * that machine's user, so the graph is one its own person or an admin of the team put in the library, bases and
+ * segments included: a copy only the caller has seen is theirs to run on a machine of their own. A flow with no row is
+ * the machine's own file by that name.
+ */
+export async function lentMachineRefusal(ctx: any, o: { workflowId: Id<"workflows"> | undefined; host: Id<"users">; teamId: Id<"teams"> | undefined }): Promise<string | null> {
+  const row: Doc<"workflows"> | null = o.workflowId ? await ctx.db.get(o.workflowId) : null;
+  if (!row) return null;
+  const library = `a line machine runs only a flow the team keeps in its library, saved there by an admin`;
+  const { flow_versions } = await runFlowVersions(ctx, row._id);
+  if (!flow_versions?.length || !o.teamId || row.workspace !== `team:${o.teamId}`) return `${row.slug} is your own copy, and ${library}`;
+  for (const x of flow_versions) {
+    const ver: Doc<"workflow_versions"> | null = await ctx.db.get(x.version_id);
+    if (ver?.by && (String(ver.by) === String(o.host) || (await isTeamAdmin(ctx, ver.by, o.teamId)))) continue;
+    const flow: Doc<"workflows"> | null = await ctx.db.get(x.workflow_id);
+    return `the current version of ${flow?.slug ?? row.slug} was saved by someone who is not an admin, and ${library}`;
+  }
+  return null;
 }
 
 /** The versions after each segment their versions pinned, breadth first, each flow and slug once (a runner reads a

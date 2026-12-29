@@ -8,13 +8,13 @@ import { isTeamAdmin, resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
-import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
+import { answerRefusal, askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { tellAskerRefused } from "./decisionReaders";
 import { outlivesStation } from "./lib/closeAside";
 import { adoptedCategory } from "./lib/decisionCategory";
 import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { createStackCore } from "./decisionStacks";
-import { projectLeadRole } from "./lib/orgAccess";
+import { projectLeadRole, userCanAccessRole } from "./lib/orgAccess";
 import { CARD_GATE_NODE_ID, costParts, isLineRun, lineRunOutcome, mergeLeft, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { STRANDED_PENDING_MS, tookPastStart } from "@codecast/shared/contracts/runStart";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
@@ -42,7 +42,7 @@ import { resolveOwnerDevice } from "./lib/startQueue";
 import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
-import { libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
+import { lentMachineRefusal, libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
 import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { notStarted } from "./lineRefusal";
@@ -420,6 +420,8 @@ export async function answerGateCore(ctx: Ctx, run: any, response: string, by: A
       ? { status: "answered", answer_index: idx, answer_text: trimmed }
       : { status: "answered", answer_text: trimmed });
     if ("error" in verdict) return { error: verdict.error };
+    const refusal = await answerRefusal(ctx, decision, by, verdict);
+    if (refusal) return { error: refusal };
     await finalizeAnswer(ctx, decision, verdict, by, { deliver: false, now });
     return { ok: true };
   }
@@ -915,6 +917,13 @@ export const createFromCli = mutation({
       const named: any = namedId ? await ctx.db.get(namedId) : null;
       if (!named || !(await holdsFlow(ctx, userId, named))) throw new Error("Workflow not found");
     }
+    if (!workflowDocId) {
+      const wf = await ctx.db.query("workflows")
+        .withIndex("by_user_id", q => q.eq("user_id", userId))
+        .collect();
+      const match = wf.find(w => w.name === args.workflow_name);
+      if (match) workflowDocId = match._id;
+    }
     let workflowName = args.workflow_name;
     // A line run the daemon executes takes the problem's line version (workflows.lineRouteFor), and a teammate's own
     // copy of a flow its team keeps in the library takes the team's (flowVersions.teamLibraryFlowFor, sd-6638); a run
@@ -923,13 +932,6 @@ export const createFromCli = mutation({
     if (route?.waiting) throw new Error(`${taskRow?.short_id ?? "this problem"} waits: ${route.waiting} in its team's live flow`);
     const version = route?.workflow ?? (args.detach ? await teamLibraryFlowFor(ctx, userId, workflowDocId, taskRow?.workspace ?? planRow?.workspace) : null);
     if (version) { workflowDocId = version._id; workflowName = version.name; }
-    if (!workflowDocId) {
-      const wf = await ctx.db.query("workflows")
-        .withIndex("by_user_id", q => q.eq("user_id", userId))
-        .collect();
-      const match = wf.find(w => w.name === args.workflow_name);
-      if (match) workflowDocId = match._id;
-    }
     const workflowRow: any = workflowDocId ? await ctx.db.get(workflowDocId) : null;
     // A line run: the shipped line or a role's, or a line version (one that serves a scenario).
     const lineRun = isLineRunSlug(args.workflow_name) || !!workflowRow?.serves?.length;
@@ -970,6 +972,12 @@ export const createFromCli = mutation({
       return { run_id: null, queued: await requeueForSweep(ctx, lead, taskRow, userId, now, pooled.waiting), primary_conversation_id: null, spawner_conversation_id: null };
     }
     const place = pooled && "place" in pooled ? pooled.place : undefined;
+    // A teammate borrowing another account's machine brings a task, never a graph of their own, and only to a role they
+    // may steer (orgLine.requeueCore asks the same). The role's own runner starts what its sweep would.
+    if (place?.user && place.user !== String(userId) && room!.runner !== String(userId)) {
+      const lent = (await userCanAccessRole(ctx, userId, lead)) ? await lentMachineRefusal(ctx, { workflowId: workflowDocId, host: place.user as Id<"users">, teamId: lead.team_id }) : `you cannot steer @${lead.handle}'s line`;
+      if (lent) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${lent}.`);
+    }
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 
@@ -1175,7 +1183,7 @@ export const respondToGate = mutation({
 
     const now = Date.now();
     // the-line.md L4: the response answers the gate's decision.
-    const answered = await answerGateCore(ctx, run, args.response, { kind: "user", id: String(userId), user_id: userId });
+    const answered = await answerGateCore(ctx, run, args.response, { kind: "user", id: String(userId), user_id: userId, signed_in: true });
     if ("error" in answered) throw new Error(answered.error);
 
     // Post the human's response as a user message to the primary conversation
