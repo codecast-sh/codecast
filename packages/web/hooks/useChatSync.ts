@@ -373,6 +373,8 @@ export function useChannelMessagesSync(channelId: string | undefined, reachBackT
 /** A thread's root and replies, live. Threads are short by construction (the
  *  server's page is 200), so this has no backwards paging of its own. */
 export function useThreadSync(rootId: string | undefined): {
+  /** The page is not in the STORE yet, so a reader of it may hold only part of
+   *  the thread. (The query answers a render before its rows land.) */
   loading: boolean;
   error?: Error;
   unavailable: boolean;
@@ -383,6 +385,10 @@ export function useThreadSync(rootId: string | undefined): {
   const convex = useConvex();
   const live = rootId && isConvexId(rootId);
   const { data: result, error } = useQueryNoThrow(api.chat.getThread, live ? { root_id: rootId } : "skip");
+  const [landedRoot, setLandedRoot] = useState<string | undefined>(undefined);
+  // Closing or switching forgets it: replies can land while the thread is shut,
+  // so opening it again waits for its page again.
+  if (landedRoot !== undefined && landedRoot !== rootId) setLandedRoot(undefined);
 
   useConvexSync(
     result,
@@ -390,15 +396,16 @@ export function useThreadSync(rootId: string | undefined): {
       (data: any) => {
         if (!data) return;
         ingestChatPage(data, convex);
+        setLandedRoot(rootId);
       },
-      [convex],
+      [convex, rootId],
     ),
   );
 
   // Same flag as a channel feed's: the server will not show this viewer the
   // room the thread lives in, so a composer here could only post a refusal.
   return {
-    loading: !!live && result === undefined && !error,
+    loading: !!live && landedRoot !== rootId && !error,
     error,
     unavailable: !!result?.unavailable,
     anchor: result?.anchor ?? undefined,

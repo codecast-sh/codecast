@@ -80,6 +80,14 @@ describe("the line for a machine", () => {
     expect(waiting({ session_id: "agent-a1b2c3d4e5", runs_in_parent: true, has_pending: true, pending_since: NOW - HOUR })).toHaveLength(1);
   });
 
+  test("a session a person stashed waits on no machine, unless a message is queued for it", () => {
+    const unanswered = { has_pending: false, pending_since: null, last_role_is_user: true, session_id: "0b6e2c1a-uuid", thread_state: null, thread_state_status: null };
+    const waiting = (over: Record<string, any>) => waitingByMachine([row({ ...unanswered, ...over })], new Set(["mac"]), NOW);
+    expect(waiting({})).toHaveLength(1);
+    expect(waiting({ inbox_stashed_at: NOW - HOUR })).toEqual([]);
+    expect(waiting({ inbox_stashed_at: NOW - HOUR, has_pending: true, pending_since: NOW - 30 * MIN })).toHaveLength(1);
+  });
+
   // Its process ended before its last lines synced, so last_role_is_user stays true (8 of 13 rows on 2026-12-26).
   test("a session that closed its last turn by its own word waits on no machine", () => {
     const quiet = { has_pending: false, pending_since: null, last_role_is_user: true, session_id: "0b6e2c1a-uuid", last_turn_at: NOW - 5 * HOUR, thread_state_at: NOW - 5 * HOUR + MIN };

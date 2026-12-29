@@ -520,6 +520,10 @@ crons.interval("codecast's deploy queue: send what waits once nothing is going o
 crons.interval("deploy sends no daemon picked up: move them to a standby machine or cut them on GitHub", { minutes: 2 }, (internal as any).deploySenders.sweepUnclaimedSends, {});
 crons.interval("production pauses: lift what a green commit ended, remind who lifts the rest", { minutes: 5 }, (internal as any).deployRollback.sweep, {});
 
+// CI statuses GitHub has not taken yet are posted again (ciStatus.ts), and how late scheduled jobs start is measured (jobLag.ts).
+crons.interval("post CI statuses GitHub has not taken", { minutes: 2 }, internal.ciStatus.repostDue, {});
+crons.interval("measure how late scheduled jobs start", { minutes: 2 }, internal.jobLag.sample, {});
+
 // Promotions a source's hourly cap held back (ingest.promoteDue): filed as the
 // window has room, so a burst of new groups reaches the line late, never not at all.
 crons.interval("file held-back promotions", { minutes: 10 }, (internal as any).ingest.promoteDue, {});
@@ -590,14 +594,10 @@ crons.cron(
   {}
 );
 
-crons.cron(
-  // Moments (learning-loop.md LL7): a kept body past 30 days is gone from R2,
-  // and a moment no extractor took, or one that failed, goes after 30 days.
-  "prune moments",
-  "35 2 * * *",
-  internal.moments.prune,
-  {}
-);
+// Moments (learning-loop.md LL7): "prune moments" ran daily at 02:35 UTC
+// (moments.prune) and is off while deletions are paused. Look at this again on
+// 2027-01-08. To resume:
+//   crons.cron("prune moments", "35 2 * * *", internal.moments.prune, {});
 
 // Each person's priorities pass runs once a day, for every pair with new work
 // (priorityPassSweep.ts; its DAILY_PASS_UTC names this time for the list's "Next pass").

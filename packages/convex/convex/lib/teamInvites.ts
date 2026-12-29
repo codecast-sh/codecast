@@ -5,11 +5,16 @@ import type { Id } from "../_generated/dataModel";
 // How long a team invite code lives from the moment it is generated.
 export const INVITE_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-function inviteRowFor(ctx: { db: any }, teamId: Id<"teams">, email: string): Promise<any | null> {
+export function inviteRowFor(ctx: { db: any }, teamId: Id<"teams">, email: string): Promise<any | null> {
   return ctx.db
     .query("team_invites")
     .withIndex("by_team_email", (q: any) => q.eq("team_id", teamId).eq("email", email))
     .first();
+}
+
+/** Whether the row is an invite still open on the team's current link. */
+export function inviteIsPending(invite: { accepted_at?: number; invite_code: string } | null, team: { invite_code?: string }): boolean {
+  return !!invite && !invite.accepted_at && invite.invite_code === team.invite_code;
 }
 
 // An admin removal is recorded on the person's invite row for the team

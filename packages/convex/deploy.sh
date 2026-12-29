@@ -113,8 +113,8 @@ else
     bun scripts/held-list.ts --changes "$CHANGES" || refuse_held_list
 fi
 
-# The whole-program typecheck goes through `cast check convex`, whose watchers
-# share the machine's memory budget, and the CLI's own fresh tsc is skipped
+# The whole-program typecheck goes through `cast check convex`, which queues
+# for the machine's memory with every other check, and the CLI's own fresh tsc is skipped
 # (scripts/typecheck.ts says why: a Land's deploy beside five watchers ran a
 # host out of memory for 30 minutes on 2026-12-21).
 # Land with the landing gate on names the commit its landing CI passed
@@ -137,7 +137,14 @@ require_fresh
 # So may prod: another machine's deploy may have put the held list there since the diff above.
 ask_prod_for_held_list
 
-${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable "$@"
+# The CLI rewrites convex/_generated as it pushes. A landing's own folder (cli mergeScratch.ts names it) is pushed as
+# committed and thrown away, and one with a changed file in it is kept as somebody's work, so there the files stay as
+# committed. The push needs nothing newer from them: types and fixed stubs, while the functions come from the modules.
+# The folder says it, not a variable, since the Interactive re-exec above drops the environment.
+CODEGEN=()
+case "$ROOT" in */.codecast/worktrees/merge-scratch-*) CODEGEN=(--codegen disable) ;; esac
+
+${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@"
 restore_convex_env
 
 # Tell the Changes page the backend now runs this commit (deploy marker,

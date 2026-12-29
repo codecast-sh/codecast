@@ -244,6 +244,14 @@ describe("its mapped sessions are on its work path; its own priority session is 
     expect(await rowOf(t, p1)).toMatchObject({ status: "done", finished: 2, in_flight: 0, done_at: NOW });
   });
 
+  test("a closed session a machine woke is still in flight while its turn runs: the priority does not finish under it", async () => {
+    const { t, ada, p1 } = await world();
+    await session(t, ada, p1, 1, pin("done"));
+    await session(t, ada, p1, 2, { inbox_closed_at: NOW, inbox_stashed_at: NOW, inbox_stash_hidden: true }, "working");
+    await t.run((ctx: any) => settleStatus(ctx, p1));
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", finished: 1, in_flight: 1 });
+  });
+
   test("a turn longer than the status trust window stays working while its conversation moves", async () => {
     const { t, ada, p1, ct2 } = await world();
     await t.run((ctx: any) => ctx.db.patch(ct2, { status: "done", closed_at: NOW - H }));

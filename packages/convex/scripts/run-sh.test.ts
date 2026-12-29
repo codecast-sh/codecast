@@ -2,7 +2,7 @@
 // A copy of the script runs in a checkout of its own with npx and cast stubbed, so nothing here reaches production.
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,8 +15,8 @@ const members = (handle: string) => JSON.stringify({ team: { id: "t", name: "T" 
 function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Identity) {
   const root = mkdtempSync(join(tmpdir(), "run-sh-"));
   made.push(root);
-  for (const dir of ["packages/convex", "scripts", "bin"]) mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ["packages/convex/run.sh", "scripts/convex-prod-env.sh"]) cpSync(join(REPO, file), join(root, file));
+  for (const dir of ["packages/convex/scripts", "scripts", "bin"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const file of ["packages/convex/run.sh", "packages/convex/scripts/rows-by-hash.mjs", "scripts/convex-prod-env.sh"]) cpSync(join(REPO, file), join(root, file));
   // The file run.sh moves aside while it runs: `held` says whether that ever happened.
   writeFileSync(join(root, "packages/convex/.env.local"), "CONVEX_DEPLOYMENT=other\n");
   const stub = (name: string, body: string) => { writeFileSync(join(root, "bin", name), `#!/bin/bash\n${body}\n`); chmodSync(join(root, "bin", name), 0o755); };
@@ -139,4 +139,126 @@ test("a person at their own terminal is asked once, and only a yes goes on", () 
   expect(agent.code).toBe(2);
   expect(agent.calls).toEqual([]);
   expect(agent.said).not.toContain("Run it anyway?");
+});
+
+// The named run that takes its hashes from a file. A server of its own stands in for production.
+const HASHES = ["a", "b", "c"].map((c) => c.repeat(64));
+const listFile = (text: string, mode = 0o600) => {
+  const dir = mkdtempSync(join(tmpdir(), "run-sh-list-"));
+  made.push(dir);
+  const file = join(dir, "list");
+  writeFileSync(file, text);
+  chmodSync(file, mode);
+  return file;
+};
+const ROWS = { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: "row-check" } };
+
+/** A row-check call against a stand-in server; `argv` holds every command line node was started with. */
+async function rowCheck(args: string[], answer: (body: any) => Response, npx?: string) {
+  const root = checkout({});
+  if (npx) writeFileSync(join(root, "bin/npx"), `#!/bin/bash\n${npx}\n`);
+  const asked: { path: string; auth: string | null; body: any }[] = [];
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
+    const body = await req.json();
+    asked.push({ path: new URL(req.url).pathname, auth: req.headers.get("authorization"), body });
+    return answer(body);
+  } });
+  writeFileSync(join(root, "bin/node"), `#!/bin/bash\necho "node $*" >> "${root}/argv"\nexec "${Bun.which("node")}" "$@"\n`);
+  chmodSync(join(root, "bin/node"), 0o755);
+  const p = Bun.spawn(["bash", join(root, "packages/convex/run.sh"), ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...ROWS.env, CONVEX_SELF_HOSTED_URL: `http://127.0.0.1:${server.port}`, CONVEX_SELF_HOSTED_ADMIN_KEY: "example" } });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  server.stop(true);
+  const read = (name: string) => (existsSync(join(root, name)) ? readFileSync(join(root, name), "utf-8") : "");
+  return { code, out, err, asked, calls: read("calls"), argv: read("argv") };
+}
+const ok = (value: unknown) => Response.json({ status: "success", value });
+
+test("row-check sends the file's hashes in the request alone, and logs the call and the count", async () => {
+  const file = listFile(`${HASHES[0]}\n${HASHES[1]}\n`);
+  const status = await rowCheck(["apiTokens:statusByHash", file], () => ok({ exists: false }));
+  expect(status.code).toBe(0);
+  expect(status.out).toBe('{"exists":false}\n{"exists":false}\n');
+  expect(status.asked.map((a) => [a.path, a.auth, a.body])).toEqual(HASHES.slice(0, 2).map((token_hash) => ["/api/query", "Convex example", { path: "apiTokens:statusByHash", args: { token_hash }, format: "json" }]));
+  const dry = await rowCheck(["apiTokens:endByHash", file], () => ok({ ended: 0 }));
+  const confirmed = await rowCheck(["apiTokens:endByHash", file, "confirm"], () => ok({ ended: 2 }));
+  for (const [r, confirm] of [[dry, false], [confirmed, true]] as const) {
+    expect(r.code).toBe(0);
+    expect(r.asked.map((a) => [a.path, a.body])).toEqual([["/api/mutation", { path: "apiTokens:endByHash", args: { token_hashes: HASHES.slice(0, 2), confirm }, format: "json" }]]);
+    expect(r.calls).toContain("accessLog:recordStaffRun");
+    expect(r.calls).toContain(`"args_json":"{\\"count\\":2,\\"confirm\\":${confirm}}"`);
+  }
+  for (const r of [status, dry, confirmed]) {
+    expect(r.argv).toContain("rows-by-hash.mjs call");
+    for (const hash of HASHES) expect(r.out + r.err + r.calls + r.argv).not.toContain(hash);
+  }
+});
+
+test("row-check shows no message of a failed call, which can quote the hashes", async () => {
+  const r = await rowCheck(["apiTokens:endByHash", listFile(HASHES[0]!), "confirm"], (body) => Response.json({ status: "error", errorMessage: JSON.stringify(body) }));
+  expect(r.code).toBe(2);
+  expect(r.asked).toHaveLength(1);
+  expect(r.err).toContain("the call failed (HTTP 200)");
+  expect(r.out + r.err).not.toContain(HASHES[0]!);
+});
+
+test("a confirmed ending stops when its log entry fails, the other calls only warn", async () => {
+  const file = listFile(HASHES[0]!);
+  for (const [args, code, asked] of [[["apiTokens:endByHash", file, "confirm"], 2, 0], [["apiTokens:endByHash", file], 0, 1], [["apiTokens:statusByHash", file], 0, 1]] as [string[], number, number][]) {
+    const r = await rowCheck(args, () => ok({}), "exit 1");
+    expect([r.code, r.asked.length]).toEqual([code, asked]);
+    expect(r.err).toContain("was not recorded in the access log");
+    expect(r.err.includes("nothing was ended")).toBe(code === 2);
+  }
+});
+
+test("row-check takes no other call and no other shape", () => {
+  const file = listFile(HASHES[0]!);
+  for (const args of [
+    ["apiTokens:statusByHash"],
+    ["apiTokens:statusByHash", file, "confirm"],
+    ["apiTokens:statusByHash", file, ""],
+    ["apiTokens:endByHash", file, "yes"],
+    ["apiTokens:endByHash", file, "confirm", "--push"],
+    ["apiTokens:endByHash", "--push", file],
+    ["apiTokens:endByHash", "list"],
+    ["apiTokens:endByHash", JSON.stringify({ token_hashes: [HASHES[0]] })],
+    ["apiTokens:endByHash", HASHES[0]!],
+    [`apiTokens:endByHash ${file}`],
+    ["apiTokens:revokeToken", file],
+    ["users:listUsers", "{}"],
+  ]) {
+    const r = run(args, ROWS);
+    refused(r);
+    expect(r.err).not.toContain(HASHES[0]!);
+  }
+  // The other named run has no part in it.
+  refused(run(["apiTokens:statusByHash", file], { env: { CODECAST_PROD_RUN: "product-fit" } }));
+});
+
+test("the calls by hash are refused outside row-check, to a person at a terminal too", () => {
+  for (const [args, opts] of [
+    [["apiTokens:endByHash", JSON.stringify({ token_hashes: [HASHES[0]] })], { answer: "y" }],
+    [["--push", "apiTokens.ts:endByHash", "{}"], { answer: "y" }],
+    [["apiTokens:statusByHash", "{}"], { signedIn: WARNED }],
+  ] as [string[], Opts][]) {
+    const r = run(args, opts);
+    expect(r.code).toBe(2);
+    expect(r.calls).toEqual([]);
+    expect(r.said).toContain("only for the named run row-check");
+    expect(r.said).not.toContain(HASHES[0]!);
+  }
+});
+
+test("row-check refuses a file that others can read, a link, and a list that is no one or two hashes", () => {
+  const good = listFile(HASHES[0]!);
+  const link = `${good}-link`;
+  symlinkSync(good, link);
+  for (const file of [listFile(HASHES[0]!, 0o640), listFile(HASHES[0]!, 0o644), link, `${good}-none`, join(good, ".."), listFile(""), listFile(HASHES.join("\n")), listFile(`${HASHES[0]}\n${HASHES[0]}`), listFile(`${HASHES[0]}\nnone`), listFile(HASHES[0]!.toUpperCase())]) {
+    const r = run(["apiTokens:endByHash", file, "confirm"], ROWS);
+    expect(r.code).toBe(2);
+    expect(r.calls).toEqual([]);
+    expect(r.held).toBe(false);
+    expect(r.err).toStartWith("rows-by-hash: ");
+    expect(r.err).not.toContain(HASHES[0]!);
+  }
 });

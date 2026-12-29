@@ -7,6 +7,7 @@ import React from 'react';
 
 const host = (name: string) => name;
 class Value { interpolate() { return 0; } setValue() {} }
+mock.module('@/components/KeyboardAvoidingView', () => ({ KeyboardAvoidingView: host('KeyboardAvoidingView') }));
 mock.module('react-native', () => ({
   Animated: {
     Value, View: host('View'), ScrollView: host('ScrollView'), add: () => 0,

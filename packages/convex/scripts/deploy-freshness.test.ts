@@ -36,11 +36,12 @@ afterAll(() => prodServer?.kill());
  *  CI passed, and `dirty` leaves an uncommitted backend file in the tree. With `signInHangs`, cast never says who is signed
  *  in, and the key comes from the vault. With `tree` and `prod`, the real diff and held list check run, on a schema with
  *  or without the held list and a stand-in prod that has it, lacks it, cannot be read, or gets it during the typecheck;
- *  `moduleThrows` puts a module in the tree that fails to load, so the diff cannot read the tree. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean } = {}) {
+ *  `moduleThrows` puts a module in the tree that fails to load, so the diff cannot read the tree. `folder` is where the
+ *  checkout stands, `args` what the script is called with; `said` is the call it made to the Convex CLI. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
-  const [work, other, bin, pushed] = ["work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
+  const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
   const env: Record<string, string> = {
     PATH: `${bin}:${process.env.PATH}`, HOME: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com",
@@ -49,7 +50,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   };
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, stdio: "pipe" });
   git(dir, "init", "-q", "--bare", "-b", "main", "origin.git");
-  git(dir, "clone", "-q", "origin.git", "work");
+  git(dir, "clone", "-q", "origin.git", work);
   git(work, "checkout", "-q", "-B", "main");
   for (const f of ["packages/convex/deploy.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
     mkdirSync(join(work, f, ".."), { recursive: true });
@@ -82,8 +83,8 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   shim("npx", `echo "$@" > '${pushed}'`);
   if (o.signInHangs) delete env.CONVEX_SELF_HOSTED_ADMIN_KEY;
   shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac` : "exit 0");
-  const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh")], { cwd: work, env, encoding: "utf-8" });
-  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), checked: existsSync(checked), recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
+  const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh"), ...(o.args ?? [])], { cwd: work, env, encoding: "utf-8" });
+  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, checked: existsSync(checked), recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
 }
 
 describe("deploy.sh under a Land whose CI passed the tree (ct-116801)", () => {
@@ -94,6 +95,19 @@ describe("deploy.sh under a Land whose CI passed the tree (ct-116801)", () => {
   test("another commit's pass, or uncommitted backend files on top of it, still typechecks, and a red one refuses", () => {
     expect(deploy("exit 1", { passed: "other" })).toMatchObject({ code: 1, pushed: false, checked: true });
     expect(deploy("exit 1", { passed: "head", dirty: true })).toMatchObject({ code: 1, pushed: false, checked: true });
+  });
+});
+
+describe("deploy.sh and the files the Convex CLI generates", () => {
+  const PUSH = "convex deploy -y --typecheck disable";
+  test("a landing's own folder is pushed with codegen off, so nothing in it changes", () => {
+    expect(deploy("true", { folder: ".codecast/worktrees/merge-scratch-mj1x-ab12cd" })).toMatchObject({ code: 0, said: `${PUSH} --codegen disable` });
+    expect(deploy("true", { folder: ".codecast/worktrees/merge-scratch-mj1x-ab12cd", args: ["--dry-run"] }).said).toBe(`${PUSH} --codegen disable --dry-run`);
+  });
+
+  test.each(["work", ".codecast/worktrees/change-1", ".codecast/worktrees/deploy-backend", "merge-scratch-by-hand"])("anywhere else (%s) the CLI writes them as before, under a landing CI's pass too", (folder) => {
+    expect(deploy("true", { folder })).toMatchObject({ code: 0, said: PUSH });
+    expect(deploy("true", { folder, passed: "head" })).toMatchObject({ code: 0, said: PUSH });
   });
 });
 

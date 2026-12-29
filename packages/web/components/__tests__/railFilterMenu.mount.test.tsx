@@ -293,6 +293,18 @@ test("sessions across workspaces: a Workspaces section first, named by team, and
   }
 });
 
+test("a workspace with no sessions is listed too, at 0", async () => {
+  useInboxStore.setState({ teams: [{ _id: "t1", name: "Union" }, { _id: "t2", name: "Hambone" }], currentUser: { _id: "u1" } } as any);
+  const m = await mount([], [], [["ws:team:t1", 4]]);
+  try {
+    await m.open();
+    expect(m.folders().filter((f) => f?.startsWith("ws:"))).toEqual(["ws:team:t1", "ws:team:t2", "ws:user:u1"]);
+    expect(document.querySelector('[data-filter-folder="ws:team:t2"]')?.textContent).toBe("Hambone0");
+  } finally {
+    useInboxStore.setState({ teams: [], currentUser: null } as any);
+  }
+});
+
 test("one workspace: no Workspaces section", async () => {
   const m = await mount();
   await m.open();

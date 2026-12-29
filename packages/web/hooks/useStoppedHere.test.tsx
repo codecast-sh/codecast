@@ -1,12 +1,14 @@
 // The stopped-here answer is read once per visit: not again while the person
 // reads, again when the screen comes back (visitKey moves), and the line they
-// have stays until the new answer lands.
+// have stays until the new answer lands. With session_recap off for the
+// session's workspace it is never read and there is no line.
 // Run: bun test hooks/useStoppedHere.test.tsx
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../test-helpers/globals";
 import { closeDomWindow } from "../test-helpers/domGlobals";
+import { realInboxStore, restoreInboxStoreAfterAll } from "../components/__tests__/mockInboxStore";
 import type { StoppedHere } from "../lib/stoppedHere";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
@@ -27,6 +29,13 @@ mock.module("./useQueryNoThrow", () => ({
     return { data: args === "skip" ? undefined : answer };
   },
 }));
+
+restoreInboxStoreAfterAll();
+const { create } = await import("zustand");
+const teams = (on: boolean) => [{ _id: "t1", features: on ? { session_recap: true } : {} }, { _id: "t2", features: { session_recap: true } }];
+const inTeam = (id: string) => ({ _id: id, workspace: "team:t1", team_id: "t1" });
+const store = create<any>(() => ({ clientState: { ui: {} }, currentUser: { _id: "me" }, sessions: {}, conversations: { c1: inTeam("c1"), c2: inTeam("c2") }, teams: teams(true) }));
+mock.module("../store/inboxStore", () => ({ ...realInboxStore, useInboxStore: store }));
 
 const { createRoot } = await import("react-dom/client");
 const { useStoppedHere } = await import("./useStoppedHere");
@@ -74,6 +83,22 @@ describe("useStoppedHere", () => {
     expect(asked.at(-1)).toEqual({ conversation_id: "c1" });
     answer = undefined;
     await render(root, { id: "c2", visitKey: 0 });
+    expect(shown).toBeNull();
+    act(() => root.unmount());
+  });
+
+  test("with session_recap off for the session's team, asks nothing and shows nothing, whatever another team has on", async () => {
+    const root = createRoot(document.createElement("div"));
+    answer = visit(100);
+    const before = asked.length;
+    store.setState({ teams: teams(false) });
+    await render(root, { id: "c1", visitKey: 0 });
+    expect(shown).toBeNull();
+    expect(asked).toHaveLength(before);
+
+    await act(() => store.setState({ teams: teams(true) }));
+    expect(shown).toEqual(visit(100));
+    await act(() => store.setState({ teams: teams(false) }));
     expect(shown).toBeNull();
     act(() => root.unmount());
   });

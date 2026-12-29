@@ -22,7 +22,7 @@
 // --dry-run builds, signs and verifies the darwin binaries (the cut's dry run) and has finalize build the non-macOS
 // three and check the verdict, uploading, tagging and publishing nothing. Each phase's time is
 // printed and written to <out>/timings.json, with each step's time in the cut (when it runs here) and in finalize; the
-// last lines name each half's slowest steps.
+// last lines name the disk finalize took on its host and each half's slowest steps.
 //
 // Where each half runs: --mac and --linux take `local` (this machine), `host:<id>` (a codecast cloud host, reached with
 // `cast run --host <id>`, which runs the half unsandboxed in a fresh clone with the host's own cast and login), or an
@@ -45,6 +45,7 @@ import { gunzipSync } from "node:zlib";
 import { readChainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
 import { type Chain, untilRed } from "./ci/release-ci-watch";
 import { hostStepTimes, slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
+import { diskLine, diskSaid, hostWork } from "./cli-release-disk";
 import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
 import { SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
 import { endStation, endStationsOnExit } from "../packages/cli/src/workflow/stationProcs";
@@ -121,8 +122,7 @@ const git = (a: string[]) => {
  */
 const HOST_RUN_SCRIPT = [
   "set -euo pipefail",
-  'work=$(mktemp -d /tmp/cli-release.XXXXXX)',
-  'trap \'rm -rf "$work"\' EXIT',
+  hostWork(),
   'config="$PWD/$CLI_RELEASE_CONFIG"',
   'url="https://github.com/$CLI_RELEASE_REPOSITORY.git"',
   'mirror="$HOME/.cache/cli-release/${CLI_RELEASE_REPOSITORY//\\//_}.git"',
@@ -141,6 +141,7 @@ const HOST_RUN_SCRIPT = [
   'code=0; cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out" || code=$?',
   'if (( code != 0 )); then for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { echo "── ${log##*/} (last 80 lines)"; tail -n 80 "$log"; }; done; fi',
   `for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { awk '${hostStepTimes}' "$log" || true; }; done`,
+  diskSaid,
   'exit "$code"',
 ].join("\n");
 
@@ -342,6 +343,8 @@ try {
   else if (!dryRun && !ours) console.log(`   superseded: latest.json names ${live!.version} (${live!.sourceCommit?.slice(0, 10)}), not ${manifest.version}`);
   if (ours && deploy) shipMark(manifest.source_commit, manifest.version, deploy);
   // Last, where the deploy's preview of this log keeps them.
+  const disk = linux.startsWith("host:") ? diskLine(readFileSync(path.join(out, "finalize.log"), "utf-8")) : null;
+  if (disk) console.log(`   finalize ${disk}`);
   for (const [half, times] of Object.entries(steps)) console.log(`   slowest ${half} steps: ${slowestSteps(times)}`);
   console.log(`${dryRun ? "dry run passed" : ours ? `CLI ${manifest.version} released` : `CLI ${manifest.version} tagged`} from ${manifest.source_commit.slice(0, 12)} in ${Math.round((Date.now() - t0) / 1000)}s; timings in ${path.join(out, "timings.json")}`);
 } catch (err) {

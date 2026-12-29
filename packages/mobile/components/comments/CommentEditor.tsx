@@ -8,7 +8,8 @@
 // viewer that is itself a modal (the image gallery) can draw it inside; the
 // host mounted at the root wraps it in a modal for every other screen.
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View as RNView } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, View as RNView } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';

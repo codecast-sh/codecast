@@ -62,7 +62,7 @@ import { shadowSyncTable, withLiveShadow } from "./liveShadow";
 import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, rowOf, sameShape, seenValue, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
-import { applyWorkbench as applyWorkbenchPure, captureStage, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
+import { applyWorkbench as applyWorkbenchPure, captureStage, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, viewsOnScreen, type WorkbenchSnapshot } from "./workbench";
 import { declareViewNav, freshHomeLaunchPending, hasViewNavigated, recordNavEvent, settleFreshHomeLaunch, type ViewNavSource } from "./viewNav";
 import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteAckedLock, type PendingEntry } from "./syncProtocol";
 import { dropLock, lockAt, lockEntries } from "./pendingLocks";
@@ -12903,7 +12903,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         ? { owner_device_id: opts.cloud_device_id, cloud_placement: "pending" as const, cloud_workspace: opts.cloud_workspace ?? "isolated" }
         : {}),
       // Fire and forget: out of every list from the first frame, as the server stamps it.
-      ...(opts.fire_and_forget ? { fire_and_forget: true, ...fireAndForgetBirthFields(now) } : {}),
+      ...(opts.fire_and_forget ? { fire_and_forget: true, ...fireAndForgetBirthFields(existing?.started_at ?? now) } : {}),
     } as InboxSession;
     nextSession._launchSnapshot = launchSnapshotFromRow(nextSession);
     this.sessions[sessionId] = nextSession;
@@ -16127,7 +16127,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       path,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
-      views: captureViews(st.clientState.ui),
+      views: viewsOnScreen(st.clientState.ui, st.tabs.find((t: AppTab) => t.id === st.activeTabId)),
       stage: captureStage(st.tabs.find((t: AppTab) => t.id === st.activeTabId)?.layout),
     });
     return st.createSavedView({ name, page: "workspace", prefs: snap });
@@ -16143,7 +16143,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       path: path ?? prev?.path,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
-      views: captureViews(st.clientState.ui),
+      views: viewsOnScreen(st.clientState.ui, st.tabs.find((t: AppTab) => t.id === st.activeTabId)),
       stage: captureStage(st.tabs.find((t: AppTab) => t.id === st.activeTabId)?.layout),
     });
     st.updateSavedView(id, { prefs: snap });

@@ -4,7 +4,8 @@
 // the new session sheet's first message both draw it, so a first message can
 // carry what a reply can.
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
-import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { StyleSheet, TouchableOpacity, Keyboard, Platform, View as RNView, ActivityIndicator, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import { useConvex } from 'convex/react';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -16,6 +17,7 @@ import { TYPE_SCALE } from '@codecast/shared/render/typeScale';
 import { MOBILE_SESSION_STYLE as S } from '@codecast/shared/render/mobileSessionStyle';
 import { mixColor } from '@/lib/solColor';
 import { GestureHandlerRootView, NativePressable } from '@/lib/gestureHandler';
+import { AttachmentStrip } from '@/components/session/AttachmentStrip';
 import { PulsingDot } from '@/components/SessionItem';
 import { ImageGallery } from '@/components/ImageGallery';
 import { useInboxStore, type OptimisticImage } from '@codecast/web/store/inboxStore';
@@ -24,12 +26,13 @@ import { insertImagePlaceholder, dropImagePlaceholder } from '@codecast/web/lib/
 import { startUpload, forgetUpload, chooseImageSource, pickImages, pickFiles, type PickedFile } from '@/components/chat/chatUpload';
 import { uploadUriToStorage } from '@/lib/uploadToStorage';
 import { beginScreenRecording, discardScreenRecording, pickScreenRecording, recordingUpload, screenRecordingContent, type BegunRecording, type PickedRecording } from '@/lib/screenRecordingSend';
-import { appendFileTags, formatCallTime } from '@codecast/shared/contracts';
+import { appendFileTags, } from '@codecast/shared/contracts';
 import type { useComposerField } from '@/lib/composerField';
 import { composerLimit, composerLimitLabel } from '@/lib/composerLimit';
 import { appAlert } from '@/lib/popups';
 import { useDictation } from '@/lib/dictation';
 import { DICTATE_SEND_SLOP, DictateControls, sendSlotIsStop } from '@/components/DictateControls';
+import { usePickPreparing } from '@/hooks/usePickPreparing';
 import { useKeyboardUp } from '@/hooks/useKeyboardUp';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { composerInputMax, pillShowing, subscribePillShowing } from '@/lib/readAloud/composerRoom';
@@ -135,10 +138,12 @@ export function useComposerImages(setMessage: (update: (text: string) => string)
     }
   };
 
+  const { preparing, whilePreparing, cancelPreparing } = usePickPreparing();
+
   // One screen recording per turn: a second pick replaces the first.
   const [recording, setRecording] = useState<ComposerRecording | null>(null);
   const attachRecording = async () => {
-    const picked = await pickScreenRecording();
+    const picked = await whilePreparing(pickScreenRecording());
     if (!picked) return;
     // A second pick replaces the first, which is taken back.
     if (recording?.begun) discardScreenRecording(convex, recording.begun);
@@ -178,12 +183,12 @@ export function useComposerImages(setMessage: (update: (text: string) => string)
     if (!source) return;
     if (source === 'screen-recording') return void attachRecording();
     if (source === 'file') {
-      const picked = await pickFiles();
-      if (picked.length) attachFiles(picked);
+      const picked = await whilePreparing(pickFiles());
+      if (picked?.length) attachFiles(picked);
       return;
     }
-    const picked = await pickImages(source);
-    if (picked.length) attachImages(picked);
+    const picked = await whilePreparing(pickImages(source));
+    if (picked?.length) attachImages(picked);
   };
 
   /** The picked images as the send carries them: uploaded ones by storage id,
@@ -207,11 +212,14 @@ export function useComposerImages(setMessage: (update: (text: string) => string)
       setRecording(null);
     },
     files, removeFile,
-    /** A file still going up: the send waits for it, as web's does. */
-    filesUploading: files.some((f) => !f.storageId),
+    /** Picks the phone is still getting ready to attach. */
+    preparing, cancelPreparing,
+    /** A pick still being readied or a file still going up: the send waits
+     *  for it, as web's does. (An image going up rides the send.) */
+    attaching: preparing.length > 0 || files.some((f) => !f.storageId),
     withAttachments,
     /** Something besides text the send would carry. */
-    attached: selectedImages.length > 0 || !!recording?.begun || files.length > 0,
+    attached: selectedImages.length > 0 || !!recording?.begun || files.length > 0 || preparing.length > 0,
     clearImages: () => { setSelectedImages([]); setRecording(null); setFiles([]); },
   };
 }
@@ -241,85 +249,6 @@ export function ComposerTool({ icon, label, onPress, on }: {
     >
       <Feather name={icon} size={18} color={on ? Theme.text : Theme.textMuted} />
     </TouchableOpacity>
-  );
-}
-
-/** What the turn carries besides text, each with its remove button: the
- *  recording, the images and the files. `onView` opens an image, by its place
- *  in the strip. */
-export function AttachmentStrip({ images, onView }: { images: ReturnType<typeof useComposerImages>; onView?: (index: number) => void }) {
-  const Theme = useTheme();
-  const rec = images.recording;
-  if (!images.selectedImages.length && !rec && !images.files.length) return null;
-  // 'always', as every strip in the composer: a tap here never puts the
-  // keyboard away, even on a preview between its remove buttons.
-  return (
-    <ScrollView horizontal style={styles.imagePreviewContainer} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always">
-      {rec && (
-        <RNView style={[styles.imagePreview, styles.recordingTile]} accessibilityLabel={`Screen recording, ${formatCallTime(rec.durationMs)}`}>
-          <Feather name="video" size={18} color={Theme.text} />
-          <RNText style={styles.recordingTileTime}>{formatCallTime(rec.durationMs)}</RNText>
-          {!rec.uploaded && (
-            <RNView style={styles.imageUploadingOverlay}>
-              <ActivityIndicator size="small" color="#fff" />
-            </RNView>
-          )}
-          <TouchableOpacity
-            style={styles.removeImageButton}
-            onPress={images.removeRecording}
-            activeOpacity={0.7}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Remove recording"
-          >
-            <Feather name="x" size={12} color="#fff" />
-          </TouchableOpacity>
-        </RNView>
-      )}
-      {images.selectedImages.map((img, index) => (
-        <RNView key={index} style={styles.imagePreview}>
-          <TouchableOpacity activeOpacity={0.8} onPress={onView && (() => onView(index))} disabled={!onView} accessibilityRole="imagebutton" accessibilityLabel="View image">
-            <Image source={{ uri: img.uri }} style={styles.previewImage} />
-          </TouchableOpacity>
-          {img.uploading && (
-            <RNView style={styles.imageUploadingOverlay}>
-              <ActivityIndicator size="small" color="#fff" />
-            </RNView>
-          )}
-          <TouchableOpacity
-            style={styles.removeImageButton}
-            onPress={() => images.removeImage(img.uri)}
-            activeOpacity={0.7}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Remove image"
-          >
-            <Feather name="x" size={12} color="#fff" />
-          </TouchableOpacity>
-        </RNView>
-      ))}
-      {images.files.map((file) => (
-        <RNView key={file.uri} style={[styles.imagePreview, styles.recordingTile, styles.fileTile]} accessibilityLabel={`File ${file.name}`}>
-          <Feather name="file" size={18} color={Theme.text} />
-          <RNText style={styles.fileTileName} numberOfLines={2} ellipsizeMode="middle">{file.name}</RNText>
-          {!file.storageId && (
-            <RNView style={styles.imageUploadingOverlay}>
-              <ActivityIndicator size="small" color="#fff" />
-            </RNView>
-          )}
-          <TouchableOpacity
-            style={styles.removeImageButton}
-            onPress={() => images.removeFile(file.uri)}
-            activeOpacity={0.7}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel={`Remove ${file.name}`}
-          >
-            <Feather name="x" size={12} color="#fff" />
-          </TouchableOpacity>
-        </RNView>
-      ))}
-    </ScrollView>
   );
 }
 
@@ -609,66 +538,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     fontSize: 18,
     fontWeight: '600',
     paddingLeft: 12,
-  },
-  imagePreviewContainer: {
-    paddingHorizontal: 12,
-    paddingTop: 10,
-    maxHeight: 120,
-    flexGrow: 0,
-  },
-  imagePreview: {
-    position: 'relative',
-    marginRight: 8,
-  },
-  previewImage: {
-    width: 80,
-    height: 80,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.borderLight,
-  },
-  recordingTile: {
-    width: 80,
-    height: 80,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.borderLight,
-    backgroundColor: Theme.bgAlt,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 4,
-  },
-  fileTile: {
-    width: 104,
-    paddingHorizontal: 8,
-  },
-  fileTileName: {
-    fontSize: 11,
-    color: Theme.textDim,
-    textAlign: 'center' as const,
-  },
-  recordingTileTime: {
-    fontSize: 11,
-    color: Theme.textDim,
-    fontVariant: ['tabular-nums'],
-  },
-  imageUploadingOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    borderRadius: 10,
-    justifyContent: 'center' as const,
-    alignItems: 'center' as const,
-  },
-  removeImageButton: {
-    position: 'absolute',
-    top: 5,
-    right: 5,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
   },
   imageButton: {
     ...S.imageButton,

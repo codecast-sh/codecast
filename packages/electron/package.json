@@ -95,6 +95,7 @@
       "installedApps/agentAsk.js",
       "installedApps/sourceOverrides.js",
       "installedApps/serverPages.js",
+      "installedApps/proxyCookies.js",
       "installedApps/appAccess.js",
       "installedApps/covers.js",
       "installedApps/accessHeadersLink.js",

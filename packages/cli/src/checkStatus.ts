@@ -6,7 +6,7 @@
 
 import * as os from "node:os";
 import * as path from "node:path";
-import { bunRunCap, coldBuildCap, isBunRun, isColdBuild, listWatchers, machineCapacity } from "./check.js";
+import { BUN_CHECK_THREADS, PINNED_BUN_THREADS, bunRunCap, coldBuildCap, isBunRun, isColdBuild, listWatchers, machineCapacity } from "./check.js";
 import { machineCap } from "./machineCaps.js";
 import { fmtGb, learnedSizes, MIN_SAMPLES, procTable, reserveBytes, treeRssBytes, type LearnedSize, type MachineMemory } from "./watcherMemory.js";
 
@@ -27,9 +27,9 @@ export interface WatcherStatus {
   /** Watchers still on their first pass, and how many may run at once (checkCapacity.ts). */
   coldBuilds: number;
   coldCap: number;
-  /** bun check runs in flight, and how many may run at once. */
+  /** bun check runs in flight, and how many there may be before one more waits: for a tree that pins its bun, and for one on the machine's own. */
   bunRuns: number;
-  bunRunCap: number;
+  bunRunCaps: { pinned: number; own: number };
   watchers: Array<{ project: string; root: string; pid: number; checking: boolean; errors?: number; finishedAt?: number; rssBytes: number; holdBytes: number; checker?: "bun" }>;
   learned: LearnedSize[];
 }
@@ -56,7 +56,7 @@ export function watcherStatus(): WatcherStatus {
     coldBuilds: live.filter(isColdBuild).length,
     coldCap: coldBuildCap(),
     bunRuns: live.filter(isBunRun).length,
-    bunRunCap: bunRunCap(),
+    bunRunCaps: { pinned: bunRunCap(PINNED_BUN_THREADS), own: bunRunCap(BUN_CHECK_THREADS) },
     watchers,
     learned: learnedSizes(cap.ceilingOf, cap.coldBytes),
   };
@@ -80,7 +80,7 @@ export function renderWatcherStatus(s: WatcherStatus, now = Date.now()): string 
     `Typecheck memory  ${fmtGb(s.heldBytes)} reserved of ${fmtGb(s.budgetBytes)}  (${fmtGb(s.totalBytes)} machine: ${measured}never above ${fmtGb(s.capBytes)}, ${fmtGb(s.reserveBytes)} kept for everything else; up to ${s.maxWatchers} watchers as memory allows)`,
     `Cold builds       ${s.coldBuilds}/${s.coldCap} running  (first passes; more wait in the queue, a project past 8 GB counts as two)`,
   ];
-  if (s.bunRuns) lines.push(`bun check runs    ${s.bunRuns}/${s.bunRunCap} running  (trees with checker = "bun"; more wait in the queue)`);
+  if (s.bunRuns) lines.push(`bun check runs    ${s.bunRuns} running  (one more waits at ${s.bunRunCaps.pinned} in a tree that pins its bun, at ${s.bunRunCaps.own} in one on this machine's own)`);
   if (s.watchers.length) {
     lines.push("", "Watchers");
     lines.push(...table(s.watchers.map((w) => [

@@ -12,6 +12,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, mock, test } from '
 import React from 'react';
 
 const host = (name: string) => name;
+mock.module('@/components/KeyboardAvoidingView', () => ({ KeyboardAvoidingView: host('KeyboardAvoidingView') }));
 mock.module('react-native', () => ({
   View: host('View'), Text: host('Text'), Pressable: host('Pressable'), Modal: host('Modal'), ScrollView: host('ScrollView'),
   KeyboardAvoidingView: host('KeyboardAvoidingView'), Platform: { OS: 'ios' },

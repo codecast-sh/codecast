@@ -1,6 +1,6 @@
 import Foundation
 
-// Built with Sources/HostState.swift by swift.test.js; exits nonzero on a failure.
+// Built with Sources/HostState.swift and Sources/ProxyCookies.swift by swift.test.js; exits nonzero on a failure.
 var failures = 0
 func expect(_ ok: Bool, _ label: String) {
     if !ok { failures += 1; print("FAIL: \(label)") }
@@ -24,6 +24,10 @@ expect(HostState.pageLoad(errorDomain: "WebKitErrorDomain", code: 102) == nil, "
 expect(HostState.cover(host: .notRunning, page: .offline) == .notRunning, "Codecast's state comes first")
 expect(HostState.cover(host: .ready, page: .offline) == .offline, "then the page's")
 expect(HostState.cover(host: .ready, page: nil) == .ready, "nothing wrong, no cover")
+let stop = HostState.proxy(ProxyNotice(state: "proxy", title: "Access refused", detail: "pages.example.com did not let Vitals in.", headers: true))
+expect(stop.title == "Access refused" && stop.detail(app: "Vitals") == "pages.example.com did not let Vitals in.", "the proxy cover carries the host's words")
+expect(stop.action == "Open Access Headers", "and its control")
+expect(HostState.cover(host: .signedOut, page: stop) == .signedOut, "Codecast's state first, over a proxy cover")
 
 expect(ShimText.displayAddress(URL(string: "https://a.codecast.sh/vitals?host=app&k=secret#x")!) == "https://a.codecast.sh/vitals",
        "the About address drops the gate keys")

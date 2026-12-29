@@ -356,6 +356,8 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
 }) {
   const Theme = useTheme();
   const buckets = useInboxStore((s) => s.buckets);
+  const teams = useInboxStore((s) => s.teams);
+  const viewerId = useInboxStore((s) => s.currentUser?._id);
   const filtered = useInboxStore((s) => filterOn(s as never));
   const teamScope = useInboxStore((s) => s.clientState?.ui?.inbox_scope === 'team');
   const topNOn = useAnyWorkspaceFeatureState('priorities') === true;
@@ -376,7 +378,8 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
       allFolders,
       showEmptyLabels: showEmpty,
     });
-  }, [countRows, bucketByConv, machines, topNOn, subsByParent, allFolders, showEmpty]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- teams and viewerId wake it; the body reads both off the store
+  }, [countRows, bucketByConv, machines, topNOn, subsByParent, allFolders, showEmpty, teams, viewerId]);
   const pick = (apply: () => void) => { void Haptics.selectionAsync(); apply(); onPicked(); };
   const rowOf = (r: FilterMenuRow) => {
     const isLabel = r.term.axis === 'label';

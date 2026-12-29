@@ -18,6 +18,17 @@ describe("scratch folder detection", () => {
     expect(isUuidLikeFolder("cafe")).toBe(false);
   });
 
+  test("a name closed with a generated id is scratch whatever its count", () => {
+    expect(isScratchFolder("2026-12-28-act-as-the-reviewer-d341ae53", 9)).toBe(true);
+    expect(isScratchFolder("2026-12-28-d341ae53", 9)).toBe(true);
+    expect(isScratchFolder("fix-the-menu-ff7867934acfef61", 9)).toBe(true);
+    expect(isScratchFolder("t3-0f8c4237-5b9f3d7b1b50031b", 9)).toBe(true);
+    // A short id or a date alone is a name a person gives.
+    expect(isScratchFolder("release-d341ae53", 9)).toBe(false);
+    expect(isScratchFolder("2026-12-28-offsite-notes", 9)).toBe(false);
+    expect(isScratchFolder("site-20261228", 9)).toBe(false);
+  });
+
   test("prompt-named folders are scratch only while they held one session", () => {
     expect(looksPromptDerived("and-just-in-general-this-is")).toBe(true);
     expect(looksPromptDerived("yaml-create-a-github-file")).toBe(true);

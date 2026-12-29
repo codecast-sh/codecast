@@ -111,7 +111,7 @@ import { useUpgradesOpen } from "./simple/billing";
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { DeviceIcon, deviceDisplayName, useRosterMachines } from "./DeviceBadge";
 import { Mark } from "./Mark";
-import { machineIdOfChipKey, workspaceRefOfChipKey } from "../store/workProjects";
+import { machineIdOfChipKey } from "../store/workProjects";
 import { RailFilterMenu } from "./RailFilterMenu";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { useT } from "../hooks/useI18n";
@@ -796,7 +796,6 @@ const NO_PRIORITY_CHIPS: Array<[string, number]> = [];
 type ArrangeHow = { pinsLead?: boolean; leadFirst?: boolean };
 const PINS_LEAD: ArrangeHow = { pinsLead: true };
 const LEAD_FIRST: ArrangeHow = { leadFirst: true, pinsLead: true };
-const NO_WORKSPACE_CHIPS: Array<[string, number]> = [];
 
 // Floating "jump to it" pill. Appears over the list edge when its target card
 // is scrolled out of view — top edge when the card is above the fold, bottom
@@ -1887,9 +1886,6 @@ function SessionListPanelImpl({
   };
   // Machines are a filter only once sessions run on more than one.
   const machineChips = namedMachineCounts.length > 1 ? namedMachineCounts : NO_MACHINE_CHIPS;
-  // Workspaces likewise, once sessions span more than one, or while one is in
-  // the filter, so it can be seen and undone.
-  const workspaceChips = workspaceCounts.length > 1 || chipProjectFilters(s).some((t) => workspaceRefOfChipKey(t.id)) ? workspaceCounts : NO_WORKSPACE_CHIPS;
 
   // Shared drop sink for every label target — chips AND the "by label" view's
   // sections. bucketId null = remove the label (dropping onto a project group
@@ -2586,7 +2582,7 @@ function SessionListPanelImpl({
           projectPathByName={projectPathByName}
           projectActivity={projectActivity}
           machineCounts={machineChips}
-          workspaceCounts={workspaceChips}
+          workspaceCounts={workspaceCounts}
           priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : priorityCounts}
           dropSessionOnLabel={dropSessionOnLabel}
           cardsFor={cardsFor}

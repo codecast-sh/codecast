@@ -17,7 +17,7 @@ import { runnerJob } from "./deploySchema";
 import { requestStatus } from "@codecast/shared/contracts/ciQueue";
 import { recordCiRun, type CiRun } from "./ingest";
 import { poolOf } from "./ciLeases";
-import { isRunOfKind } from "./ciStatus";
+import { isRunOfKind, markRunDue } from "./ciStatus";
 import { noteRunnerMainRun } from "./mainRedRunner";
 import { storageUrl } from "./lib/storageUrl";
 
@@ -110,7 +110,11 @@ export const record = mutation({
     if (outcome !== "written") for (const id of claimed) await ctx.storage.delete(id);
     // GitHub's readers (a deploy workflow, a branch ruleset) see the main run's verdict as the commit's `codecast/<name>`
     // status, and a landing run's beside it as `codecast/<name>-landing` (ciStatus.statusContext).
-    if (outcome === "written") await ctx.scheduler.runAfter(0, internal.ciStatus.post, { team_id: team, user_id: userId, repository, sha: args.sha.toLowerCase(), name: args.name, run_kind: args.run_kind });
+    if (outcome === "written") {
+      const run = { team_id: team, repository, sha: args.sha.toLowerCase(), name: args.name, run_kind: args.run_kind };
+      await markRunDue(ctx, run);
+      await ctx.scheduler.runAfter(0, internal.ciStatus.post, { ...run, user_id: userId });
+    }
     const mainRun = outcome === "written" ? runnerMainCiRun(args, repository, (await poolOf(ctx, team, repository))?.branch ?? "main", Date.now()) : null;
     if (mainRun) {
       await recordCiRun(ctx, { ...mainRun, team_id: team });

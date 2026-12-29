@@ -176,6 +176,14 @@ export function isCiReservation(d: { reserved_for?: string | null } | null | und
   return /^ci:/i.test(d?.reserved_for?.trim() ?? "");
 }
 
+/**
+ * Is this machine kept for its records (a reservation whose purpose starts "records", set while what a machine holds
+ * is being kept)? A laptop's automatic copies only renew the sign-ins it already has (machineCopies).
+ */
+export function isRecordsReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^records/i.test(d?.reserved_for?.trim() ?? "");
+}
+
 /** The cleaned purpose a person typed for a reservation, or null to clear it. */
 export function cleanReservationPurpose(raw: string | null | undefined): string | null {
   const purpose = (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 60);

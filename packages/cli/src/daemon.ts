@@ -75,6 +75,7 @@ import { antigravityTranscriptTailCanceled, openAntigravityBackgroundTasks, prim
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
+import { resolveAgentPid } from "./paneAgent.js";
 import type { SwitchContinueQueue, SwitchPark } from "./switchContinues.js";
 import { governor, sampleLoad, describeLoad, readGovernorState, writeGovernorState, SAMPLE_INTERVAL_MS as GOVERNOR_SAMPLE_INTERVAL_MS } from "./loadGovernor.js";
 import { REVIVE_CANDIDATE_STATUSES, REVIVE_MAX_PER_PASS, recentRevives, isStationHandOpening, stationHandsFirst, REVIVE_MESSAGE, lastSignOfLifeMs, midWorkReviveDecision, priorRevives, recordRevive, unrecordRevive, reviveClientId, statusFileExpired } from "./midWorkRevive.js";
@@ -119,7 +120,8 @@ import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
-import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, type RemoteHost } from "./remote/session-move.js";
+import { copyAgentAuthToRemoteAsync, currentBranch, listScalewayHosts, remoteHome, type RemoteHost } from "./remote/session-move.js";
+import { LoginRounds, readKeyStore } from "./remote/loginRounds.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
 import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
@@ -2221,13 +2223,6 @@ const HEARTBEAT_LOG_THROTTLE_MS = 5 * 60 * 1000;
 // live sessions dead fleet-wide.
 type PermissionMode = "default" | "plan" | "acceptEdits" | "bypassPermissions" | "dontAsk" | "auto";
 const PERMISSION_MODES: ReadonlySet<string> = new Set(["default", "plan", "acceptEdits", "bypassPermissions", "dontAsk", "auto"]);
-// Shift+Tab's cycle in Claude Code, for an SDK session asked to step its mode
-// (codecast launches every Claude with bypass allowed, so bypass is in it).
-const SDK_PERMISSION_MODE_CYCLE = ["default", "acceptEdits", "plan", "bypassPermissions"] as const;
-function nextSdkPermissionMode(current: string | null | undefined): string {
-  const i = SDK_PERMISSION_MODE_CYCLE.indexOf((current ?? "default") as (typeof SDK_PERMISSION_MODE_CYCLE)[number]);
-  return SDK_PERMISSION_MODE_CYCLE[(i + 1) % SDK_PERMISSION_MODE_CYCLE.length];
-}
 // Claude Code paints the active permission mode in its composer footer
 // ("⏵⏵ bypass permissions on (shift+tab to cycle)", "⏸ plan mode on",
 // "⏸ manual mode on"). Which mode a shift+tab lands on is the TUI's own
@@ -4449,9 +4444,6 @@ async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
 // delivers the healthy blob within a minute of the local login recovering.
 const REMOTE_CRED_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 const REMOTE_CRED_CHANGE_TICK_MS = 60 * 1000;
-let remoteCredPushInFlight = false;
-let lastPushedCredHash: string | null = null;
-let lastCredSkipReason: string | null = null;
 
 /**
  * Every transfer host worth pushing to right now: the Scaleway Macs plus any
@@ -4495,88 +4487,18 @@ async function reachableTransferHosts(): Promise<RemoteHost[]> {
   return reachableCredentialHosts(listScalewayHosts());
 }
 
-async function pushCredentialToRemoteHosts(
-  reason: string,
-  opts: { onlyIfChanged?: boolean } = {},
-): Promise<void> {
-  if (isRemoteDevice() || remoteCredPushInFlight) return;
-  remoteCredPushInFlight = true;
-  try {
-    if (opts.onlyIfChanged) {
-      const gate = await readPushableCredentialAsync();
-      const hash = gate.cred ? createHash("sha256").update(gate.cred).digest("hex") : null;
-      if (hash !== null && hash === lastPushedCredHash) return; // in step — the common case
-    }
-    const hosts = await reachableTransferHosts();
-    if (!hosts.length) return;
-    let res: Awaited<ReturnType<typeof copyCredentialToRemoteAsync>> | null = null;
-    for (const host of hosts) {
-      res = await copyCredentialToRemoteAsync(host);
-      if (!res.pushed) break; // an unpushable credential is unpushable everywhere
-      log(`[REMOTE-AUTH] pushed fresh credential to ${host.user}@${host.address} (${reason})`);
-    }
-    if (!res) return;
-    if (!res.pushed) {
-      // Log a skip once per distinct reason, not every 60s tick: the state is
-      // what matters ("local login is down"), not the polling.
-      if (res.reason !== lastCredSkipReason) {
-        log(`[REMOTE-AUTH] push skipped (${reason}): ${res.reason}`);
-        lastCredSkipReason = res.reason ?? "unknown";
-      }
-      return;
-    }
-    lastCredSkipReason = null;
-    const hash = createHash("sha256").update(res.cred!).digest("hex");
-    const changed = hash !== lastPushedCredHash;
-    lastPushedCredHash = hash;
-    // A changed credential is the recovery event for remote sessions parked on
-    // "Login expired" (CC re-reads the store on its next turn) — nudge them.
-    if (changed && syncServiceRef) {
-      syncServiceRef
-        .reviveRemoteAuthBlocked()
-        .then((n) => { if (n > 0) log(`[REMOTE-AUTH] queued continue for ${n} auth-blocked remote session(s)`); })
-        .catch((err) => log(`[REMOTE-AUTH] remote auth revive failed: ${err instanceof Error ? err.message : String(err)}`));
-    }
-  } catch (err) {
-    log(`[REMOTE-AUTH] credential push failed (${reason}): ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    remoteCredPushInFlight = false;
-  }
+/** The Claude login and provider key rounds (remote/loginRounds.ts); the agent logins below share its line on why a machine only gets renewals. */
+const loginRounds = new LoginRounds({ hosts: reachableTransferHosts, readKeys: () => readKeyStore(providerKeyStorePath(CONFIG_DIR)), revive: async () => (await syncServiceRef?.reviveRemoteAuthBlocked()) ?? 0, log: (line) => log(line) });
+async function pushCredentialToRemoteHosts(reason: string, opts: { onlyIfChanged?: boolean } = {}): Promise<void> {
+  if (!isRemoteDevice()) await loginRounds.claude(reason, opts);
 }
 
 // Provider-key store fan-out (pl-207): the same one-way primary→remote push as the
 // CC credential. The primary is canonical; a remote never originates keys. Deduped
 // by content hash so an unchanged store is a no-op. An absent local store pushes
-// `null`, which removes the remote file — clearing a key here clears it there.
-let remoteKeysPushInFlight = false;
-let lastPushedKeysHash: string | null = null;
-
-function readLocalProviderKeysBlob(): string | null {
-  try { return fs.readFileSync(providerKeyStorePath(CONFIG_DIR), "utf-8"); } catch { return null; }
-}
-
+// `null`, which removes the remote file — clearing a key here clears it there. One that cannot be read pushes nothing.
 async function pushProviderKeysToRemoteHosts(reason: string, opts: { onlyIfChanged?: boolean } = {}): Promise<void> {
-  if (isRemoteDevice() || remoteKeysPushInFlight) return;
-  remoteKeysPushInFlight = true;
-  try {
-    const blob = readLocalProviderKeysBlob();
-    const hash = blob === null ? "∅" : createHash("sha256").update(blob).digest("hex");
-    if (opts.onlyIfChanged && hash === lastPushedKeysHash) return; // in step — the common case
-    const hosts = await reachableTransferHosts();
-    if (!hosts.length) return;
-    for (const host of hosts) {
-      await copyProviderKeysToRemoteAsync(host, blob);
-    }
-    const changed = hash !== lastPushedKeysHash;
-    lastPushedKeysHash = hash;
-    if (changed) {
-      log(`[REMOTE-KEYS] pushed provider keys to ${hosts.map((h) => `${h.user}@${h.address}`).join(", ")} (${reason}${blob === null ? ", cleared" : ""})`);
-    }
-  } catch (err) {
-    log(`[REMOTE-KEYS] provider-key push failed (${reason}): ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    remoteKeysPushInFlight = false;
-  }
+  if (!isRemoteDevice()) await loginRounds.keys(reason, opts);
 }
 
 // Agent logins fan-out (remote/agentAuth.ts): codex, grok, gemini, opencode
@@ -4667,6 +4589,7 @@ async function pushAgentAuthToRemoteHosts(reason: string, opts: { onlyIfChanged?
     const hosts = planAgentAuthPush(members, hash, lastPushedAgentAuthHashByHost, opts);
     for (const host of hosts) {
       const key = agentAuthHostKey(host);
+      loginRounds.renewalsOnly(host);
       const res = await copyAgentAuthToRemoteAsync(host, bundle);
       const changed = lastPushedAgentAuthHashByHost.get(key) !== hash;
       lastPushedAgentAuthHashByHost.set(key, hash);
@@ -4683,7 +4606,7 @@ async function pushAgentAuthToRemoteHosts(reason: string, opts: { onlyIfChanged?
       }
       if (!res.kept.length) for (const kk of [...agentAuthKeptLogged]) if (kk.startsWith(`${key}:`)) agentAuthKeptLogged.delete(kk);
       for (const e of res.errors ?? []) log(`[REMOTE-AUTH] ${key}: ${e}`, "warn");
-      if (changed) log(`[REMOTE-AUTH] pushed agent logins (${describeBundle(bundle)}) to ${key} (${reason})`);
+      if (changed) log(`[REMOTE-AUTH] ${res.said ? `${key}: ${res.said}` : `pushed agent logins (${describeBundle(bundle)}) to ${key}`} (${reason})`);
     }
     }
   } catch (err) {
@@ -8548,12 +8471,10 @@ async function executeRemoteCommand(
         }
         // A Claude SDK session changes mode through its host: no footer to press.
         if (claudeSdkBackend?.owns(conversationId)) {
-          const current = claudeSdkBackend.permissionModeFor(conversationId);
-          const mode = target ?? nextSdkPermissionMode(current);
-          if (await claudeSdkBackend.setPermissionMode(conversationId, mode)) {
-            result = mode;
-            log(`[REMOTE] set_permission_mode: SDK session for ${conversationId.slice(0, 12)} now ${mode}`);
-          } else error = `The Claude SDK session for ${conversationId} is not running`;
+          const outcome = await claudeSdkBackend.setPermissionMode(conversationId, target);
+          if ("mode" in outcome) result = outcome.mode;
+          else error = outcome.error;
+          log(`[REMOTE] set_permission_mode: SDK session for ${conversationId.slice(0, 12)} ${error ?? `now ${result}`}`);
           break;
         }
         const sessionId = await resolveCommandSessionId(conversationId);
@@ -23681,8 +23602,20 @@ const hibernationEvidenceJobs = new Map<string, Promise<string | null>>();
 const abandonedEvidenceJobs = new Set<Promise<string | null>>();
 const HIBERNATE_ABANDONED_EVIDENCE_MAX = 4 * HIBERNATE_MAX_PER_PASS;
 const HIBERNATION_ATTEMPT_TIMEOUT_MS = 15_000;
-export function publishHookStatus(sync: SyncService, conversationId: string, sessionId: string, data: HookStatusData, statusChanged: boolean, modeChanged = false, settleKindChanged = false): void {
-  if (deferHibernationHookStop(sessionId, data.status, () => publishHookStatus(sync, conversationId, sessionId, data, statusChanged, modeChanged, settleKindChanged))) return;
+/** Whether the status was taken: false for one from before the session's park. */
+export function publishHookStatus(sync: SyncService, conversationId: string, sessionId: string, data: HookStatusData, statusChanged: boolean, modeChanged = false, settleKindChanged = false): boolean {
+  if (deferHibernationHookStop(sessionId, data.status, () => publishHookStatus(sync, conversationId, sessionId, data, statusChanged, modeChanged, settleKindChanged))) return true;
+  // A parked session has no process, so a record from before its park is a replay (a spool or status file read again at
+  // boot), never a wake: the session stays hibernated. Published, it put an old "dormant" over the park the boot had
+  // just restored, and a run took the hand's old pin for its answer (ct-120442).
+  const parkedAt = hibernatedSessions.parkedAt(sessionId);
+  if (parkedAt !== undefined && data.ts * 1000 <= parkedAt) {
+    pendingOpenTaskReports.delete(sessionId);
+    log(`Hook status ${data.status} for session ${sessionId.slice(0, 8)} is older than its park: still hibernated`);
+    return false;
+  }
+  // A newer one wakes it, also when it says what the last record before the park said.
+  if (parkedAt !== undefined && lastSentAgentStatus.get(sessionId) === "hibernated") statusChanged = true;
   // settleKindChanged: the KIND of the settle can move while its status does
   // not — a boundary idle followed by a real idle, or two turns of a
   // background-task session that both settle as "waiting". Both must reach the
@@ -23698,6 +23631,7 @@ export function publishHookStatus(sync: SyncService, conversationId: string, ses
       void sync.markSessionCompleted(conversationId).catch(logConvexFailure);
     }
   }
+  return true;
 }
 const HIBERNATION_PANE_FORMAT = "#{session_id}|#{pane_id}|#{pane_pid}|#{session_name}|#{session_attached}|#{@codecast_session_id}|#{@codecast_conversation_id}|#{pane_dead}";
 
@@ -23716,31 +23650,6 @@ export function takeTargetRefusal(sessionId: string): string | null {
   const reason = lastTargetRefusal.get(sessionId) ?? null;
   lastTargetRefusal.delete(sessionId);
   return reason;
-}
-
-/**
- * The process in this pane that IS the agent, or null when nothing there
- * proves it. Either the pane's own process names the session on its command
- * line, or the pane holds exactly one other process and that one names it —
- * the shape the daemon creates, since it starts an agent inside a login shell.
- *
- * Exactly one is the point. A pane running a second thing is a pane somebody
- * is using, and the park kills the whole pane, so anything ambiguous refuses.
- */
-export function resolveAgentPid(
-  procs: ProcRow[],
-  panePid: number,
-  paneCommand: string,
-  sessionId: string,
-): number | null {
-  if (argvSessionId(paneCommand) === sessionId) return panePid;
-  // The shell's own children, not its whole tree: the agent's MCP servers and
-  // tool shells are the agent's, and counting them refused every pane whose
-  // agent had started one (2026-10-01: all six legacy panes the fleet
-  // migration picked, and the hibernation pass's argv-session-mismatch skips).
-  const under = descendantRows(procs, panePid).filter((p) => p.ppid === panePid);
-  if (under.length !== 1) return null;
-  return argvSessionId(under[0].command) === sessionId ? under[0].pid : null;
 }
 
 export async function inspectHibernationTarget(sessionId: string, tmux: string, conversationId: string, registryDir?: string): Promise<HibernationTarget | null> {
@@ -32942,8 +32851,8 @@ async function main(): Promise<void> {
         recentSessionInjections.delete(convId);
       }
 
-      publishHookStatus(syncService, convId, sessionId, data, statusChanged, !!modeChanged, settleKindChanged);
-      if (statusChanged || modeChanged || settleKindChanged) {
+      const taken = publishHookStatus(syncService, convId, sessionId, data, statusChanged, !!modeChanged, settleKindChanged);
+      if (taken && (statusChanged || modeChanged || settleKindChanged)) {
         log(`Hook status: ${data.status}${data.permission_mode ? ` mode=${data.permission_mode}` : ''} for session ${sessionId.slice(0, 8)}`);
       }
 

@@ -97,8 +97,8 @@ function account(perWindow: (w: Window) => number, world: { model?: boolean; dec
     { _id: OTHER, name: "Bot", email: "bot@example.com" },
   ];
   for (let k = 0; k < 20; k++) {
-    plans.push({ _id: `plans_${k}`, short_id: `pl-${k}`, title: `Plan ${k}`, status: "active" });
-    tasks.push({ _id: `tasks_${k}`, short_id: `ct-${k}`, title: `Task ${k}`, status: "in_progress" });
+    plans.push({ _id: `plans_${k}`, user_id: OTHER, workspace: `team:${TEAM}`, short_id: `pl-${k}`, title: `Plan ${k}`, status: "active" });
+    tasks.push({ _id: `tasks_${k}`, user_id: OTHER, workspace: `team:${TEAM}`, short_id: `ct-${k}`, title: `Task ${k}`, status: "in_progress" });
   }
   let n = 0;
   const conv = (window: Window | null, extra: any, opts: { parked?: boolean; owner?: { user: string; by: string; seen: boolean } } = {}) => {

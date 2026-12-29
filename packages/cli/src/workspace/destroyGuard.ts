@@ -296,6 +296,31 @@ function statusEntries(out: string): Array<[string, string]> {
   return entries;
 }
 
+/** A path of codecast's own in a tree, never work: its destroy mark, the .git link, and the `shared` symlinks. */
+function isOurs(tree: string, shared: readonly string[] | undefined, rel: string): boolean {
+  const bare = rel.replace(/\/+$/, "");
+  if (bare === destroyMarkName || bare === `.git`) return true;
+  if (!shared?.some((s) => s.replace(/^\.\/+|\/+$/g, "") === bare)) return false;
+  try { return fs.lstatSync(path.join(tree, bare)).isSymbolicLink(); } catch { return false; }
+}
+
+/** Tools' machine state (SYNC_MACHINE_DIRS: setup logs, workspace records) is written by tools, never work. A folder in
+ *  a tree root among them is a checkout of its own, which judgeTree names as nested; a file loose there counts. */
+async function machineState(): Promise<(rel: string) => boolean> {
+  const { SYNC_MACHINE_DIRS } = await import("../cloud/syncSide.js");
+  return (rel) => {
+    const root = NESTED_TREE_ROOTS.find((r) => rel.startsWith(`${r}/`));
+    if (root) return rel.slice(root.length + 1).replace(/\/$/, "").includes("/") || rel.endsWith("/");
+    return SYNC_MACHINE_DIRS.some((d) => !NESTED_TREE_ROOTS.includes(d) && (rel === d || rel === `${d}/` || rel.startsWith(`${d}/`)));
+  };
+}
+
+/** The changed and untracked files of a checkout, ignored ones and codecast's own left out. Throws when git status fails. */
+export async function uncommittedPaths(tree: string, shared?: readonly string[]): Promise<string[]> {
+  const machine = await machineState();
+  return statusEntries(await git(tree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).filter(([code, p]) => !isOurs(tree, shared, p) && !(code === "??" && machine(p))).map(([, p]) => p).sort();
+}
+
 /** Why `tree` must be kept, as lines a person can act on, and what was seen, for the recheck. Never throws. */
 export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptions = {}): Promise<TreeJudgment> {
   const holds: Hold[] = [];
@@ -304,32 +329,17 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
   const seen: TreeSeen = { head: "", files: {}, nested: [], pids: [], unchecked: [] };
   const real = realOr(tree);
   const roots = [...new Set([tree, real, ...(opts.formerPath ? [opts.formerPath, realOr(opts.formerPath)] : [])])];
-  const shared = new Set((opts.shared ?? []).map((s) => s.replace(/^\.\/+|\/+$/g, "")));
-  const isOurs = (rel: string) => {
-    const bare = rel.replace(/\/+$/, "");
-    if (bare === destroyMarkName || bare === `.git`) return true;
-    if (!shared.has(bare)) return false;
-    try { return fs.lstatSync(path.join(tree, bare)).isSymbolicLink(); } catch { return false; }
-  };
-
-  // Installs and build output (SYNC_REBUILT_DIRS) and tools' machine state (SYNC_MACHINE_DIRS: setup logs, workspace
-  // records) are written by tools, never work. A folder in a tree root among them is a checkout of its own, which the
-  // nested check below names; a file loose in a tree root is no checkout, and counts here.
-  const { SYNC_MACHINE_DIRS, SYNC_REBUILT_DIRS } = await import("../cloud/syncSide.js");
+  // Installs and build output (SYNC_REBUILT_DIRS) are written by tools too.
+  const { SYNC_REBUILT_DIRS } = await import("../cloud/syncSide.js");
   const rebuilt = new Set(SYNC_REBUILT_DIRS);
-  const machine = (rel: string) => {
-    const root = NESTED_TREE_ROOTS.find((r) => rel.startsWith(`${r}/`));
-    if (root) return rel.slice(root.length + 1).replace(/\/$/, "").includes("/") || rel.endsWith("/");
-    return SYNC_MACHINE_DIRS.some((d) => !NESTED_TREE_ROOTS.includes(d) && (rel === d || rel === `${d}/` || rel.startsWith(`${d}/`)));
-  };
+  const machine = await machineState();
   const own = await git(tree, ["rev-parse", "--show-toplevel"]).then((s) => realOr(s.trim()), () => null);
   if (own !== real) {
     holds.push({ kind: "unchecked", key: "no-checkout", line: "git does not see it as a checkout of its own (it has no working .git link), so whether it holds uncommitted work or commits cannot be checked" });
   } else {
     try {
-      const changed = statusEntries(await git(tree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).filter(([code, p]) => !isOurs(p) && !(code === "??" && machine(p)));
-      if (changed.length) {
-        const paths = changed.map(([, p]) => p).sort();
+      const paths = await uncommittedPaths(tree, opts.shared);
+      if (paths.length) {
         holds.push({ kind: "uncommitted", line: `${plural(paths.length, "uncommitted or untracked file")}: ${listed(paths)}`, key: "uncommitted" });
         for (const p of paths) seen.files[p] = statKey(path.join(tree, p));
       }
@@ -341,7 +351,7 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
       // --directory: a wholly ignored directory is one line, never walked.
       const ignored = (await git(tree, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])).split("\0").filter(Boolean);
       const observed = ignored.filter((p) => {
-        if (isOurs(p) || p.startsWith(".codecast/") || machine(p)) return false;
+        if (isOurs(tree, opts.shared, p) || p.startsWith(".codecast/") || machine(p)) return false;
         if (p.split("/").some((seg) => rebuilt.has(seg)) || p.endsWith(".tsbuildinfo")) return false;
         return true;
       }).sort();

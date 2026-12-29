@@ -12,6 +12,7 @@ import {
   type InboxSession, type SessionDecisionItem,
 } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
+import { isClosedHidden } from "@codecast/shared/contracts";
 import { inboxMarkOf, type DrawnMark, type MarkInbox } from "../store/inboxMark";
 import { INBOX_CLOCK_MS, subscribeCoarseTick, useCoarseNow } from "./useCoarseNow";
 import { useWatchEffect } from "./useWatchEffect";
@@ -47,6 +48,7 @@ const markFactsOf = (r: InboxSession): string => [
   sessionStructuralSig(r), r.thread_state_status ?? "", r.awaiting_input ? 1 : 0,
   r.pending_api_error ? 1 : 0, r.pending_api_error_kind ?? "", r.session_error ? 1 : 0, r.agent_status ?? "", r.status ?? "",
   r.hosted_stop ?? "", (r.message_count ?? 0) > 0 ? 1 : 0, r.is_connected ? 1 : 0, r.tool_call_open_at ? 1 : 0, r.agent_type ?? "",
+  isClosedHidden(r) ? 1 : 0, // a Close over a stash moves no structural field
 ].join(":");
 const markFactsByRow = new WeakMap<object, number>();
 /** FNV-1a over a row's mark facts, kept per row object: a row the store did not touch is not signed again. */

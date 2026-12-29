@@ -28,6 +28,8 @@ import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFl
 import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
+import { copiesTo, KEYS_STAY, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { RENEW_RECEIVER } from "./renewOnly.py.js";
 import { deviceId as localDeviceId, deviceLabel } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
@@ -44,6 +46,8 @@ import { GIT_PUSH } from "../gitPush.js";
 import { credentialPushScript, replaceFromStdin, shq } from "./credentialPush.js";
 export { shq };
 import { SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "./sharedHostGuard.js";
+import { parseAgentAuthReceiverOutput, type AgentAuthPushOutcome } from "./agentAuthOutcome.js";
+export * from "./agentAuthOutcome.js";
 
 export interface RemoteHost {
   /** SSH host/IP. */
@@ -59,6 +63,11 @@ export interface RemoteHost {
   homeDir?: string;
   proxyCommand?: string;
   logins?: import("./agentAuth.js").HostLogins; // which of this laptop's logins travel here (the registry's); missing = every login
+  /** The machine's reservation and whether it was ever read (the registry's); recordsHost.ts copiesTo reads them. */
+  reservedFor?: string;
+  reservationKnown?: boolean;
+  /** Set by toRemoteHost alone: this host is in the registry, also when the registry can no longer be read or has another address for it. */
+  fromRegistry?: boolean;
 }
 
 /** Where ~ is on the remote — the macOS default unless the host says otherwise. */
@@ -664,6 +673,8 @@ export interface CredentialPushOutcome {
   /** The exact blob that went over the wire, so callers can dedupe pushes by
    * content instead of re-reading (and possibly racing) the store. */
   cred?: string;
+  /** What happened there, when the machine only gets renewals (recordsHost.ts). */
+  said?: string;
 }
 
 /**
@@ -715,6 +726,7 @@ export function remoteClaudeLoginLive(host: RemoteHost): boolean {
 export function copyCredentialToRemote(host: RemoteHost): CredentialPushOutcome {
   const gate = readPushableCredential();
   if (!gate.cred) return { pushed: false, reason: gate.reason };
+  if (copiesTo(host).signIns === "renewals") return renewed(renew(host, "claude", gate.cred), gate.cred);
   try {
     execFileSync("ssh", credentialPushArgs(host), { input: gate.cred });
   } catch (err) {
@@ -733,6 +745,7 @@ export async function copyCredentialToRemoteAsync(host: RemoteHost): Promise<Cre
   const gate = await readPushableCredentialAsync();
   if (!gate.cred) return { pushed: false, reason: gate.reason };
   const cred = gate.cred;
+  if (copiesTo(host).signIns === "renewals") return renewed(await renewAsync(host, "claude", cred), cred);
   await new Promise<void>((resolve, reject) => {
     const child = spawn("ssh", credentialPushArgs(host), { stdio: ["pipe", "ignore", "pipe"] });
     const timer = setTimeout(() => {
@@ -768,6 +781,7 @@ function providerKeysPushArgs(host: RemoteHost): string[] {
 export interface ProviderKeysPushOutcome {
   pushed: boolean;
   reason?: string;
+  said?: string;
 }
 
 /**
@@ -777,6 +791,7 @@ export interface ProviderKeysPushOutcome {
  * credential push) with a hard 60s kill so a wedged ssh can't leak.
  */
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {
+  if (copiesTo(host).signIns === "renewals") return blob === null ? { pushed: true, said: KEYS_STAY } : renewed(await renewAsync(host, "keys", blob));
   // No local keys → remove the remote store so "cleared here" means "cleared there".
   const argv = blob === null
     ? [...sshBase(host), sshDestination(host), "rm -f ~/.codecast/provider-keys.json"]
@@ -805,53 +820,9 @@ export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: stri
 // the credential push: ssh stdin only, umask 077, hard 60s kill.
 // --------------------------------------------------------------------------
 
-/** ssh argv that runs the receiver with the bundle JSON on stdin. */
-function agentAuthPushArgs(host: RemoteHost): string[] {
-  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(AGENT_AUTH_RECEIVER)}`];
-}
-
-export interface AgentAuthPushOutcome {
-  pushed: boolean;
-  /** Files the host kept instead of overwriting (`codex host-fresher`). */
-  kept: string[];
-  /** Why nothing landed: the host holds another user's logins (exit 3), a transport failure, an older host. */
-  reason?: string;
-  files?: number;
-  deleted?: number;
-  /** settings.json env keys the host now mirrors. */
-  env?: string[];
-  trust?: number;
-  /** Per-file errors the receiver reported (`<path>:<why>`). */
-  errors?: string[];
-  unparseableSettings?: boolean;
-}
-
-export const AGENT_AUTH_OTHER_USER_REASON = "host holds another user's logins";
-
-/** The receiver's stdout + exit status as an outcome. Exported for the daemon's and the tests' benefit. */
-export function parseAgentAuthReceiverOutput(stdout: string, status: number | null, stderr = ""): AgentAuthPushOutcome {
-  const lines = stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (status === 3 || lines.includes("refused:other-user")) return { pushed: false, kept: [], reason: AGENT_AUTH_OTHER_USER_REASON };
-  if (status === SHARED_HOST_REFUSED_STATUS) return { pushed: false, kept: [], reason: SHARED_HOST_REFUSAL };
-  const applied = [...lines].reverse().find((l) => l.startsWith("applied "));
-  if (status !== 0 || !applied) {
-    const detail = stderr.trim().split("\n").filter(Boolean).pop() ?? lines.filter((l) => l.startsWith("error:")).pop() ?? "";
-    const older = /python3: (command )?not found|No such file/.test(stderr) ? "python3 missing on the host" : "";
-    return { pushed: false, kept: [], reason: older || `receiver exited ${status ?? "by signal"}${detail ? `: ${detail.slice(0, 200)}` : ""}` };
-  }
-  const field = (name: string) => new RegExp(`\\b${name}=(\\S*)`).exec(applied)?.[1] ?? "";
-  const list = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
-  const errors = lines.filter((l) => l.startsWith("error:")).map((l) => l.slice("error:".length));
-  return {
-    pushed: true,
-    kept: list(field("kept")).map((k) => k.replace(/:/g, " ")),
-    files: Number(field("files")) || 0,
-    deleted: Number(field("deleted")) || 0,
-    env: list(field("env")),
-    trust: Number(field("trust")) || 0,
-    ...(errors.length ? { errors } : {}),
-    ...(lines.includes("settings:unparseable") ? { unparseableSettings: true } : {}),
-  };
+/** ssh argv that runs a receiver with its JSON on stdin. */
+function receiverArgs(host: RemoteHost, program: string): string[] {
+  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(program)}`];
 }
 
 /**
@@ -860,8 +831,12 @@ export function parseAgentAuthReceiverOutput(stdout: string, status: number | nu
  * a host with the Claude login alone is still useful.
  */
 export function copyAgentAuthToRemote(host: RemoteHost, bundle: AgentAuthBundle): AgentAuthPushOutcome {
-  const r = spawnSync("ssh", agentAuthPushArgs(host), {
-    input: JSON.stringify(bundle), encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"], timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: process.env,
+  return copiesTo(host).signIns === "renewals" ? renew(host, "agents", bundle) : runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
+}
+
+function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAuthPushOutcome {
+  const r = spawnSync("ssh", receiverArgs(host, program), {
+    input: JSON.stringify(input), encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"], timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: process.env,
   });
   if (r.error) return { pushed: false, kept: [], reason: `ssh failed (${(r.error as NodeJS.ErrnoException).code ?? r.error.message})` };
   return parseAgentAuthReceiverOutput(r.stdout ?? "", r.status, r.stderr ?? "");
@@ -869,8 +844,22 @@ export function copyAgentAuthToRemote(host: RemoteHost, bundle: AgentAuthBundle)
 
 /** Async twin for the daemon's timers: a sync ssh would block the event loop. Hard 60s SIGKILL. */
 export async function copyAgentAuthToRemoteAsync(host: RemoteHost, bundle: AgentAuthBundle): Promise<AgentAuthPushOutcome> {
+  return copiesTo(host).signIns === "renewals" ? renewAsync(host, "agents", bundle) : runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
+}
+
+/** The renew-only push (renewOnly.py.ts), for a machine whose copiesTo says so. */
+const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(kind, runReceiver(host, RENEW_RECEIVER, { kind, body }));
+const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body }));
+
+/** A failed renewal throws like any other failed push of a login. */
+function renewed(r: AgentAuthPushOutcome, cred?: string): CredentialPushOutcome {
+  if (!r.pushed) throw new Error(r.reason);
+  return { pushed: true, ...(cred ? { cred } : {}), said: r.said };
+}
+
+function runReceiverAsync(host: RemoteHost, program: string, input: unknown): Promise<AgentAuthPushOutcome> {
   return new Promise<AgentAuthPushOutcome>((resolve) => {
-    const child = spawn("ssh", agentAuthPushArgs(host), { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("ssh", receiverArgs(host, program), { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -881,7 +870,7 @@ export async function copyAgentAuthToRemoteAsync(host: RemoteHost, bundle: Agent
     child.on("error", (err) => done({ pushed: false, kept: [], reason: `ssh failed (${err.message})` }));
     child.on("close", (code) => done(parseAgentAuthReceiverOutput(stdout, code, stderr)));
     child.stdin.on("error", () => { /* the receiver exited first; close reports it */ });
-    child.stdin.write(JSON.stringify(bundle));
+    child.stdin.write(JSON.stringify(input));
     child.stdin.end();
   });
 }
@@ -900,6 +889,7 @@ export function ensureRemoteCodexTrust(host: RemoteHost, remoteCwd: string, orig
     if (cfg?.user_id) who = { userId: cfg.user_id, deviceId: localDeviceId() };
   }
   if (!who) return { pushed: false, kept: [], reason: "not logged in on this laptop — cast login" };
+  if (copiesTo(host).signIns === "renewals") return { pushed: true, kept: [], said: "no trust entry added" };
   return copyAgentAuthToRemote(host, trustOnlyBundle(who, [remoteCwd]));
 }
 
@@ -1052,6 +1042,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   // 1. credential (fresh — token TTL ~1h). An unusable local credential skips
   //    (never replicate a logged-out/expired blob); the daemon's push loop
   //    heals the remote within a minute of the local login recovering.
+  host = await withReservation(host);
   const credPush = copyCredentialToRemote(host);
   if (!credPush.pushed) {
     console.error(`WARNING: credential not pushed (${credPush.reason}) — the moved session will hit "Login expired" until the local login is healthy`);
@@ -1059,7 +1050,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   // 2. host git readiness BEFORE the first commit lands there: known_hosts,
   //    the device key, and the mirrored identity (or the global placeholder)
   //    in the host's ~/.gitconfig. Non-fatal: a move must not be lost to it.
-  if (repo) {
+  if (repo && copiesTo(host).home) {
     try {
       const { ensureHostGitReady } = await import("../cloud/hostGit.js");
       ensureHostGitReady(host, { localGitRoot: root, repoPath: remoteRoot, onProgress: (m) => console.error(`  ${m}`) });
@@ -1457,6 +1448,7 @@ export async function performMoveToRemote(host: RemoteHost, sessionId: string): 
   // A host whose cast cannot take the session refuses the move before anything moves
   // (cloud/prepare.ts readyHostCast); readyHostHome below checks again.
   const { readyHostCast } = await import("../cloud/prepare.js");
+  host = await withReservation(host);
   await readyHostCast(host, host.address, (m) => console.error(`  ${m}`), { session: sessionId });
   const move = await pushSession(sessionId, host);
   ensureRemoteClaudeReady(host, move.remoteCwd);

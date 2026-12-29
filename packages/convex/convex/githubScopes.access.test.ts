@@ -125,9 +125,9 @@ describe("a user holding today's wide token (stored before scopes were recorded)
     await me.mutation(api.teams.createTeam, { name: "Acme" } as any);
     const seen: string[] = [];
     const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (_url: any, init: any) => {
+    globalThis.fetch = (async (url: any, init: any) => {
       seen.push(String(init?.headers?.Authorization));
-      return new Response("[]", { status: 200 });
+      return Response.json(String(url).includes("/user/memberships/orgs/") ? { state: "active", role: "admin" } : []);
     }) as unknown as typeof fetch;
     try {
       const out = await me.action(api.teams.syncGithubOrg, { requesting_user_id: userId, org_name: "acme" });
@@ -135,7 +135,7 @@ describe("a user holding today's wide token (stored before scopes were recorded)
     } finally {
       globalThis.fetch = realFetch;
     }
-    expect(seen).toEqual([`Bearer ${TOKEN}`]);
+    expect(seen).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
   });
 
   test("a user connected through the connect step holds the same", async () => {
