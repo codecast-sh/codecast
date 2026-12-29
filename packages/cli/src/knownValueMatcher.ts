@@ -1,6 +1,11 @@
-// The matcher behind the known-value redaction (knownValueRedaction.ts): which
-// values count, the forms text carries them in, and finding them in a text.
+// What the known-value redaction (knownValueRedaction.ts) is built from. First
+// the matcher: which values count, the forms text carries them in, and finding
+// them in a text. Below it, how the files that hold values are read.
 
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { performance } from "node:perf_hooks";
+import { atomicWriteFile } from "./atomicWrite.js";
 import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isMissingValue } from "@codecast/shared/contracts/secretRules";
 
 /** `vault`: a Vault value, held to SECRET_REDACTION_MIN only (qualifiesAsKnownValue). */
@@ -313,4 +318,232 @@ export function redactWithMatcher(text: string, matcher: KnownValueMatcher, also
     last = at + entry.value.length;
   });
   return last === 0 ? text : out + text.slice(last);
+}
+
+// File reads that may never answer: a folder on a dead network drive, or one a
+// wedged macOS privacy service guards. Each holds one of the few threads that
+// all async file reads share, so a few run at a time.
+
+/** A folder's .env files cannot be read for now. It carries no `code`: whoever reads a transcript takes EACCES for the transcript's own. */
+export const FOLDER_NOT_READABLE = "folder not readable yet";
+export class FolderNotReadableError extends Error {
+  constructor() {
+    super(FOLDER_NOT_READABLE);
+    this.name = "FolderNotReadableError";
+  }
+}
+
+export class BoundedReads {
+  private out = 0;
+  private unanswered = 0;
+  private waiting: Array<{ go: () => void; refuse: () => void }> = [];
+
+  constructor(private readonly answerMs: number, private readonly slots = 2) {}
+
+  /** Run `read` in its turn. Throws at once while every slot is held by a read without an answer. */
+  async run<T>(read: () => Promise<T>): Promise<T> {
+    if (this.unanswered >= this.slots) throw new FolderNotReadableError();
+    if (this.out < this.slots) this.out++;
+    else await new Promise<void>((go, reject) => this.waiting.push({ go, refuse: () => reject(new FolderNotReadableError()) }));
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      if (++this.unanswered >= this.slots) for (const { refuse } of this.waiting.splice(0)) refuse();
+    }, this.answerMs);
+    timer.unref?.();
+    try {
+      return await read();
+    } finally {
+      clearTimeout(timer);
+      if (late) this.unanswered--;
+      const next = this.waiting.shift();
+      if (next) next.go(); // the slot goes on to it
+      else this.out--;
+    }
+  }
+}
+
+/** Tries of one thing: one at a time, shared by all who ask, and after a failure a pause that grows. */
+export class SpacedTry {
+  private running: Promise<void> | null = null;
+  private startedAt = 0;
+  private failures = 0;
+  private nextAt = -Infinity;
+
+  constructor(private readonly work: () => Promise<void>, private readonly timings: { answerMs: number; retryMs: number; retryMaxMs: number }) {}
+
+  /** The try that runs, or a new one. Rejects once it has taken `answerMs`; it goes on by itself. */
+  async ask(): Promise<void> {
+    const now = performance.now();
+    if (!this.running && now < this.nextAt) throw new FolderNotReadableError();
+    if (!this.running) {
+      this.startedAt = now;
+      this.running = this.work().then(() => { this.failures = 0; }, () => {
+        this.nextAt = performance.now() + Math.min(this.timings.retryMs * 2 ** this.failures++, this.timings.retryMaxMs);
+        throw new FolderNotReadableError();
+      }).finally(() => { this.running = null; });
+      this.running.catch(() => {});
+    }
+    const left = this.startedAt + this.timings.answerMs - now;
+    if (left <= 0) throw new FolderNotReadableError();
+    await inTime(this.running, left);
+  }
+}
+
+/** What `work` gives, or a FolderNotReadableError after `ms`. */
+export function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new FolderNotReadableError()), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+// The values parsed from each file the known-value store reads, reused while
+// the file's mtime and size hold, so a boot that tracks many cwds one by one
+// rereads only what changed. A read that fails for a reason that may pass keeps
+// the values from before, and is tried again off the loop.
+
+export type Collector = (text: string) => KnownValue[];
+
+/** One state of a file. `read`: some read of it went through, or it has nothing to give. `failed`: the last read did not, and `values` are from before. */
+type Parsed = { mtimeMs: number; size: number; values: KnownValue[]; read?: boolean; failed?: boolean; gone?: boolean };
+
+const codeOf = (e: unknown) => (e as NodeJS.ErrnoException)?.code ?? "";
+export const isGone = (e: unknown) => ["ENOENT", "ENOTDIR"].includes(codeOf(e));
+/** Neither gone, nor closed to this user, nor a link in a circle. */
+export const mayPass = (e: unknown) => !isGone(e) && !["EACCES", "EPERM", "ELOOP"].includes(codeOf(e));
+
+const isSmallFile = (st: fs.Stats) => st.isFile() && st.size <= 1024 * 1024;
+const nothing = (gone: boolean): Parsed => ({ mtimeMs: -1, size: -1, values: [], read: true, gone });
+
+export class ParsedFiles {
+  private states = new Map<string, Parsed>();
+  private rereading = new Set<string>();
+
+  constructor(private readonly reads: BoundedReads) {}
+
+  has(file: string): boolean {
+    return this.states.has(file);
+  }
+
+  isRead(file: string): boolean {
+    return !!this.states.get(file)?.read;
+  }
+
+  isGone(file: string): boolean {
+    return !!this.states.get(file)?.gone;
+  }
+
+  /** The file's values now, opened on the loop once per state of the file. */
+  now(file: string, collect: Collector): KnownValue[] {
+    const before = this.states.get(file);
+    let st: fs.Stats | undefined;
+    let next: Parsed;
+    try {
+      st = fs.statSync(file);
+      if (before && ((before.mtimeMs === st.mtimeMs && before.size === st.size) || (before.failed && before.mtimeMs < 0))) return before.values;
+      next = { mtimeMs: st.mtimeMs, size: st.size, values: isSmallFile(st) ? collect(fs.readFileSync(file, "utf-8")) : [], read: true };
+    } catch (e) {
+      next = this.after(e, before, st);
+    }
+    this.states.set(file, next);
+    return next.values;
+  }
+
+  /** The file's state, read off the loop. `set` puts it in place. */
+  async read(file: string, collect: Collector): Promise<Parsed> {
+    let st: fs.Stats | undefined;
+    try {
+      return await this.reads.run(async () => {
+        st = await fs.promises.stat(file);
+        const values = isSmallFile(st) ? collect(await fs.promises.readFile(file, "utf-8")) : [];
+        return { mtimeMs: st.mtimeMs, size: st.size, values, read: true };
+      });
+    } catch (e) {
+      return this.after(e, this.states.get(file), st);
+    }
+  }
+
+  private after(e: unknown, before: Parsed | undefined, st: fs.Stats | undefined): Parsed {
+    const at = st && { mtimeMs: st.mtimeMs, size: st.size };
+    if (e instanceof FolderNotReadableError || mayPass(e)) return { ...(before ?? { mtimeMs: -1, size: -1, values: [] }), ...at, failed: true };
+    return { ...nothing(isGone(e)), ...at };
+  }
+
+  set(found: Map<string, Parsed>): void {
+    for (const [file, state] of found) this.states.set(file, state);
+  }
+
+  /** Try each file again whose last read failed. `landed` is called for each that went through. */
+  retryFailed(files: Array<{ file: string; collect: Collector }>, landed: () => void): void {
+    for (const { file, collect } of files) {
+      if (!this.states.get(file)?.failed || this.rereading.has(file)) continue;
+      this.rereading.add(file);
+      void this.read(file, collect).then((state) => {
+        this.rereading.delete(file);
+        if (!this.states.get(file)?.failed) return;
+        this.states.set(file, state);
+        if (!state.failed) landed();
+      });
+    }
+  }
+
+  keepOnly(files: Set<string>): void {
+    for (const file of this.states.keys()) if (!files.has(file)) this.states.delete(file);
+  }
+}
+
+// The folders that hold .env files, with those files' paths, over a restart:
+// a session's queued messages may go before anything names its folder again.
+// It holds paths and never a value.
+
+const isList = (files: unknown): files is string[] => Array.isArray(files) && files.length > 0 && files.every((file) => typeof file === "string");
+
+export class EnvFolderList {
+  private moved = false;
+  // A write failed: the next one is the minute's.
+  private failed = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly file: string;
+
+  /** `folders` says what the list is to hold, asked at each write. */
+  constructor(configDir: string, private readonly folders: () => Iterable<[string, string[]]>, private readonly log?: (line: string) => void) {
+    this.file = path.join(configDir, "env-folders.json");
+  }
+
+  read(): Map<string, string[]> {
+    try {
+      return new Map(Object.entries(JSON.parse(fs.readFileSync(this.file, "utf8"))).filter((row): row is [string, string[]] => isList(row[1])));
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT") this.log?.(`[KNOWN-VALUES] the list of folders with .env files could not be read (${code ?? "it is damaged"}) and counts as empty`);
+      return new Map();
+    }
+  }
+
+  /** The folders are others than those on disk. */
+  touch(): void {
+    this.moved = true;
+  }
+
+  /** Write the list if it moved. After a failed write only the minute's tick (`again`) tries. */
+  save(again = false): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.moved || (this.failed && !again)) return;
+    try {
+      atomicWriteFile(this.file, JSON.stringify(Object.fromEntries(this.folders())), { mode: 0o600 });
+      this.moved = this.failed = false;
+    } catch (e) {
+      if (!this.failed) this.log?.(`[KNOWN-VALUES] the list of folders with .env files could not be written (${(e as NodeJS.ErrnoException)?.code ?? "unknown error"})`);
+      this.failed = true;
+    }
+  }
+
+  /** One write for the many folders a start names in a row. */
+  saveSoon(): void {
+    if (!this.moved || this.failed || this.timer) return;
+    this.timer = setTimeout(() => this.save(), 1_000);
+    this.timer.unref?.();
+  }
 }

@@ -35,6 +35,7 @@ import {
 import { SHUTDOWN_FLUSH_MS } from "./shutdownBudget.js";
 import { isLoadShed, isWriteConflict } from "./cliHttp.js";
 import { POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
+import { FOLDER_NOT_READABLE } from "./knownValueMatcher.js";
 import { AsyncResource } from "node:async_hooks";
 
 export { parseRateLimitDelay };
@@ -160,6 +161,18 @@ export function isSessionRefusal(error: string): boolean {
   return error.includes("Session moved to another account") || error.includes("Session deleted by its owner") || error.includes(POLICY_EXCLUDED_SESSION);
 }
 
+type QueuedScope = { folder?: string | null; folders?: string[]; complete?: true };
+
+/** The folders a queued op names, whose .env values its lines may carry (PassScope). All of them only with `complete`. */
+export const foldersOf = (scope: QueuedScope | undefined): string[] =>
+  [...new Set([...scope?.folders ?? [], ...(scope?.folder ? [scope.folder] : [])])];
+
+/** `scope` for lines that were queued under `parts`: each keeps its folders, and they are all of them only when each part's are. */
+function withFoldersOf(scope: QueuedScope, parts: Array<QueuedScope | undefined>): QueuedScope {
+  const { complete: _, ...judged } = scope;
+  return { ...judged, folders: [...new Set(parts.flatMap(foldersOf))], ...(parts.every((part) => part?.complete) ? { complete: true } : {}) };
+}
+
 /**
  * Merge the given addMessages ops for one conversation into a single ordered,
  * de-duplicated message list and re-chunk it. Returns null when there is
@@ -179,10 +192,10 @@ function compactConversation(
   let createdAt = Date.now();
   let nextRetryAt = Date.now() + 1000;
   let lastError: string | undefined;
-  let scope: unknown;
+  let scope: QueuedScope | undefined;
 
   for (const op of ordered) {
-    scope = op.params.scope ?? scope; // the newest pass knows best
+    scope = (op.params.scope as QueuedScope | undefined) ?? scope; // the newest pass knows best
     attempts = Math.max(attempts, op.attempts);
     createdAt = Math.min(createdAt, op.createdAt);
     nextRetryAt = Math.min(nextRetryAt, op.nextRetryAt);
@@ -197,6 +210,8 @@ function compactConversation(
       mergedMessages.push(msg);
     }
   }
+
+  if (scope) scope = withFoldersOf(scope, ordered.map((op) => op.params.scope as QueuedScope | undefined));
 
   const chunks = chunkRetryMessages(mergedMessages, maxCount);
   const replacements = chunks.map((chunk, i) => ({
@@ -345,6 +360,14 @@ function splitTimedOutAddMessages(
   return true;
 }
 
+/** An op whose values are not known yet waits, for longer each time, and the try does not count. */
+function holdForValues(op: GenericRetryOperation<Record<string, unknown>>, holds: WeakMap<object, number>, { initialDelayMs = 3_000, maxDelayMs = 60_000 }: RetryQueueConfig): void {
+  const before = holds.get(op) ?? 0;
+  holds.set(op, before + 1);
+  op.attempts--;
+  op.nextRetryAt = Date.now() + Math.min(initialDelayMs * 2 ** before, maxDelayMs);
+}
+
 /**
  * The queue the daemon uses. A facade over the package's queue: the generic
  * machine does the work, this class carries the conversation shape and exposes
@@ -367,6 +390,7 @@ export class RetryQueue {
     // The package's constructor loads the persisted queue, so `onRestore` runs
     // before this one returns. Nothing it needs may live on `this`.
     let healedInPlace = false;
+    const holds = new WeakMap<object, number>();
 
     this.queue = new GenericRetryQueue<Record<string, unknown>>({
       // Only the keys the caller actually set: the package fills its defaults by
@@ -393,6 +417,10 @@ export class RetryQueue {
       },
       classifyError: classifyRetryError,
       onFailure: (op, error, queue) => {
+        if (error === FOLDER_NOT_READABLE) {
+          holdForValues(op, holds, config);
+          return true;
+        }
         if (error.includes("timed out after") && splitTimedOutAddMessages(queue, op as RetryOperation, limits, log)) {
           return true;
         }
@@ -447,8 +475,9 @@ export class RetryQueue {
   }
 
   add(type: RetryOperationType, params: Record<string, unknown>, error?: string): string {
-    const scope = this.scopeOf?.(params);
-    if (scope) params = { ...params, scope };
+    const scope = this.scopeOf?.(params), own = params.scope as QueuedScope | undefined;
+    // Queued again, its lines are those it had: judged by the newest pass, with the folders of its own.
+    if (scope) params = { ...params, scope: own ? withFoldersOf(scope, [own]) : scope };
     if (type !== "addMessages") return this.queue.add(type, params, error);
 
     let msgs = (params as { messages?: unknown[] }).messages;

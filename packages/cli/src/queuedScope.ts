@@ -1,4 +1,5 @@
-// The sync scope for writes that wait in the retry queue (retryQueue.ts).
+// The folders a session worked in: what a write that waits in the retry queue
+// (retryQueue.ts) is judged by, and what a transcript pass waits for.
 //
 // A queued write names a conversation, not a folder, and it can wait on disk
 // across a restart. So the folder its session was last judged by goes on the
@@ -11,30 +12,71 @@
 // both ways lands once.
 
 import * as fs from "node:fs";
+import * as path from "node:path";
+import { performance } from "node:perf_hooks";
 import { codecastPath } from "./codecastDir.js";
 import type { Config } from "./config/types.js";
 import { writeFileAtomic } from "./fsAtomic.js";
-import { growingUuids, type RetryOperation, type RetryQueue } from "./retryQueue.js";
+import { FolderNotReadableError } from "./knownValueMatcher.js";
+import { folderReady, valuesInForce, whenEnvFoldersRecalled } from "./knownValueRedaction.js";
+import { foldersOf, growingUuids, type RetryOperation, type RetryQueue } from "./retryQueue.js";
 import { transcriptScopeRefusal, wasLaunched } from "./syncScope.js";
+import { readTranscriptIngest } from "./workers/ingestClient.js";
 
 export interface PassScope {
   folder: string | null;
   launched: boolean;
+  /** The folders the session named, whose .env values its messages may carry. */
+  folders?: string[];
+  /** Set when `folders` is known to be all of them. Without it a write waits for every folder the last start knew too. */
+  complete?: true;
 }
 
 const KEEP = 5_000;
 const passes = new Map<string, PassScope>();
+/** The folders each session named, noted by its reads: a client may be read before its pass is judged. `whole` once it was read from its start. */
+const named = new Map<string, { folders: Set<string>; whole: boolean }>();
+
+/** Kept as the newest; the oldest makes room. */
+function keepNewest<T>(map: Map<string, T>, sessionId: string, value: T): T {
+  map.delete(sessionId);
+  map.set(sessionId, value);
+  if (map.size > KEEP) map.delete(map.keys().next().value!);
+  return value;
+}
 
 /** What a session's transcript pass was judged by, kept for the writes it queues. */
 export function notePassScope(sessionId: string, folder: string | null, launched: boolean): void {
-  passes.delete(sessionId); // re-inserted last, so the oldest goes first
-  passes.set(sessionId, { folder, launched });
-  if (passes.size > KEEP) passes.delete(passes.keys().next().value!);
+  keepNewest(passes, sessionId, { folder, launched });
 }
 
-/** The scope a write of this session is queued with. `folder` is where it runs when no pass has read it. */
-export const passScope = (sessionId: string | undefined, folder?: string): PassScope | undefined =>
-  (sessionId ? passes.get(sessionId) : undefined) ?? (folder ? { folder, launched: false } : undefined);
+/** The folders a session's transcript names, on top of those it named before. Answers whether these are all of them. */
+function notePassFolders(sessionId: string, folders: Iterable<string>, fromStart: boolean): boolean {
+  const before = named.get(sessionId);
+  return keepNewest(named, sessionId, { folders: new Set([...before?.folders ?? [], ...folders]), whole: fromStart || !!before?.whole }).whole;
+}
+
+/** Test seam: no pass has run yet, as after a restart. */
+export function forgetPassesForTests(): void {
+  passes.clear();
+  named.clear();
+}
+
+/**
+ * The scope a write of this session is queued with. A conversation can have
+ * several, the live one first: the write may hold lines of each. `folder` is
+ * where an app server runs it: its turns come without a pass, so what the
+ * passes noted is not all of it.
+ */
+export function passScope(session: string | Array<string | undefined> | undefined, folder?: string): PassScope | undefined {
+  const ids = [...new Set([session].flat().filter((id): id is string => !!id))];
+  const pass = ids.map((id) => passes.get(id)).find(Boolean) ?? (folder ? { folder, launched: false } : undefined);
+  if (!pass) return undefined;
+  const read = ids.flatMap((id) => named.get(id) ?? []); // an id that was not read has no line in the write
+  const folders = [...new Set([...read.flatMap((session) => [...session.folders]), ...(folder ? [folder] : [])])];
+  const complete = !folder && read.length > 0 && read.every((session) => session.whole && session.folders.size > 0);
+  return { ...pass, folders, ...(complete ? { complete } : {}) };
+}
 
 type FolderOf = (conversationId: string) => Promise<string | null>;
 
@@ -50,6 +92,20 @@ export async function queuedScopeRefusal(op: Pick<RetryOperation, "params">, con
   if (!folder && !scope) return null;
   if (!scope) op.params = { ...op.params, scope: { folder, launched: false } satisfies PassScope }; // looked up once
   return transcriptScopeRefusal(folder, config, !!scope?.launched || wasLaunched(sessionId, conversationId));
+}
+
+/**
+ * Throws a FolderNotReadableError while a queued write may carry a value that is
+ * not known yet: one of a folder its session named, or, unless those are known
+ * to be all, of any folder the last start knew. A session's id has no lines and
+ * waits for its own folder alone. Asked after queuedScopeRefusal, which looks up
+ * the folder of a write that came without one.
+ */
+export function assertValuesInForce({ type, params }: Pick<RetryOperation, "type" | "params">): void {
+  const scope = params.scope as PassScope | undefined;
+  const folders = foldersOf(scope).filter((folder) => path.isAbsolute(folder));
+  const all = folders.length > 0 && (!!scope?.complete || type === "updateSessionId");
+  if (!valuesInForce(folders) || !(all || valuesInForce(null))) throw new FolderNotReadableError();
 }
 
 let memo: { file: string; ops: RetryOperation[] } | null = null;
@@ -162,4 +218,75 @@ export function resetHeldWritesMemo(): void {
   clearTimeout(later);
   later = undefined;
   memo = null;
+}
+
+// What a transcript pass read waits for the .env files of the folders its
+// session worked in, so their values are hidden in the first message too.
+
+const SAY_AFTER_MS = 1_000;
+const MINUTE = 60_000;
+
+const waitedFor = (ms: number) =>
+  ms < MINUTE ? "under 1 min" : ms < 10 * MINUTE ? "1 to 10 min" : ms < 60 * MINUTE ? "10 to 60 min" : "over 1 hour";
+
+type Clock = { now: () => number; after: (ms: number, run: () => void) => { stop: () => void } };
+const realClock: Clock = {
+  now: () => performance.now(),
+  after: (ms, run) => {
+    const timer = setTimeout(run, ms);
+    timer.unref?.();
+    return { stop: () => clearTimeout(timer) };
+  },
+};
+
+/** Said to TranscriptWaits.read by a pass that finds the session's folder in what it read, and then asks foldersReady itself. */
+export const NAMED_AFTER = "named after the read";
+
+/** Each session's wait for its folders, from the first pass that waits to the one that gets through. One of a second or more is told once at each end. */
+export class TranscriptWaits {
+  private waits = new Map<string, { since: number; said: boolean; timer: { stop: () => void } }>();
+
+  constructor(private readonly warn: (line: string) => void, private readonly clock: Clock = realClock) {}
+
+  begin(sessionId: string): void {
+    if (this.waits.has(sessionId)) return;
+    const wait = { since: this.clock.now(), said: false, timer: this.clock.after(SAY_AFTER_MS, () => {
+      wait.said = true;
+      this.warn("[SYNC-WAIT] transcript waits");
+    }) };
+    this.waits.set(sessionId, wait);
+  }
+
+  end(sessionId: string): void {
+    const wait = this.waits.get(sessionId);
+    if (!wait) return;
+    this.waits.delete(sessionId);
+    wait.timer.stop();
+    if (wait.said) this.warn(`[SYNC-WAIT] transcript waited: ${waitedFor(this.clock.now() - wait.since)}`);
+  }
+
+  /**
+   * Resolves once every folder's .env files are in force; throws a
+   * FolderNotReadableError when one's are not. Without a folder those are the
+   * files of each one the last start knew, as for a queued write. A session read
+   * on from its middle may have named one of them before: it waits for this
+   * start's first read of them, which ends after 5 seconds at the latest.
+   */
+  async foldersReady(sessionId: string, folders: Array<string | null | undefined>, fromStart = false): Promise<void> {
+    const own = new Set(folders.filter((folder): folder is string => !!folder && path.isAbsolute(folder)));
+    const whole = notePassFolders(sessionId, own, fromStart);
+    await Promise.all([...own].map((folder) => folderReady(folder, () => this.begin(sessionId))));
+    if (folders.includes(NAMED_AFTER) || (whole && own.size)) return;
+    await whenEnvFoldersRecalled();
+    if (own.size || valuesInForce(null)) return;
+    this.begin(sessionId);
+    throw new FolderNotReadableError();
+  }
+
+  /** readTranscriptIngest, and then foldersReady for each folder the result holds and those `named` by the pass. */
+  async read(job: Parameters<typeof readTranscriptIngest>[0], ...named: Array<string | null | undefined>): ReturnType<typeof readTranscriptIngest> {
+    const ingest = await readTranscriptIngest(job);
+    await this.foldersReady(job.sessionId, [ingest.metadata.cwd, ...ingest.metadata.cwds ?? [], ...named], job.offset === 0);
+    return ingest;
+  }
 }
