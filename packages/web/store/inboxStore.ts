@@ -392,7 +392,7 @@ import { stubNeedsFolder } from "../lib/stubNeedsFolder";
 // Canonical entity-derivation helpers live in lib/liveEntities. Re-exported here
 // so existing call sites that import from the store keep working.
 export { resolveAssigneeInfo, resolveSessionAuthor, computePlanProgress, mergeLiveTasks } from "../lib/liveEntities";
-import { deriveDocDisplayTitle, isForeignSession } from "../lib/liveEntities";
+import { deriveDocDisplayTitle, inboxPinned, isForeignSession } from "../lib/liveEntities";
 import { feedCoverMetaKey } from "../lib/feedCatchup";
 import { coarseNowOf, INBOX_CLOCK_MS, tickCoarseClocks } from "../hooks/useCoarseNow";
 import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/settingsSections";
@@ -12196,7 +12196,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   pinSession: action(function (this: Draft, id: string) {
     clearSessionSnoozeInDraft(this, id);
-    const newPinned = !this.sessions[id]?.is_pinned;
+    const newPinned = !inboxPinned(this, id);
     const now = Date.now();
     const pinnedAt = newPinned ? now : null;
     if (this.sessions[id]) {

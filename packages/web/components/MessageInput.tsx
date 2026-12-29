@@ -33,7 +33,6 @@ import { isResentCopyOfSentMessage } from "../lib/staleDraft";
 import { forgetSacred, readSacred, writeSacred } from "../lib/composerSacredInput";
 import type { SkillItem } from "../lib/conversationProcessor";
 import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
-import { QUEUE_CHORD } from "../shortcuts/sendChords";
 import { toast } from "sonner";
 import { refuseSignedOutSend } from "../lib/signInToSend";
 import { toastWriteError } from "../lib/dispatchBinding";
@@ -203,7 +202,7 @@ function commitDraftText(conversationId: string, text: string) {
   else store.setDraft(conversationId, { ...existing, draft_message: text || null });
 }
 
-export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, sendsNow, imageRefusal, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, sharedDraftSeed = true, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Someone else's session: no chord holds words for the end of the turn, so the queue chord sends as Enter does. */ sendsNow?: boolean; /** Why this box takes no pictures; set, a send holding one is refused with it and nothing leaves the box. */ imageRefusal?: string; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** Whether this box's words replace a leftover shared draft nobody is in (the owner's do, a teammate's do not). */ sharedDraftSeed?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
+export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, imageRefusal, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, sharedDraftSeed = true, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Why this box takes no pictures; set, a send holding one is refused with it and nothing leaves the box. */ imageRefusal?: string; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** Whether this box's words replace a leftover shared draft nobody is in (the owner's do, a teammate's do not). */ sharedDraftSeed?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
   const t = useT();
   const sacredKey = sessionId || conversationId;
   const sacredKeyRef = useRef(sacredKey);
@@ -1473,7 +1472,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     return true;
   };
   // `/btw <question>` (onSideQuestion): asked beside the conversation, never
-  // sent. Every way out of the composer (send, ⌘↵ queue, ⇧Esc stop and send)
+  // sent. Every way out of the composer (send, ⇧Esc stop and send)
   // asks this first. The text empties as on a send; pasted images stay, in
   // memory and in the stored draft; a refused question comes back to the box
   // unless something new was typed meanwhile.
@@ -1925,45 +1924,23 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const stopAndSendComposerText = () => {
     if (!canStopAndSend || !messageRef.current.trim()) return;
     if (takeSideQuestion(messageRef.current)) return;
-    confirmStop(() => queueComposerText(true), true);
+    confirmStop(stopAndSendNow, true);
   };
 
-  // ⌘↵ in a session: queue the composer's text behind the running turn.
-  // `stop` also stops that turn, so the text goes in as soon as it has.
-  const queueComposerText = (stop = false): void => {
-    if (dictation.running()) return dictation.finishThen(() => queueComposerText(stop));
+  const stopAndSendNow = (): void => {
+    if (dictation.running()) return dictation.finishThen(stopAndSendNow);
     const text = messageRef.current.trim();
     if (!text || takeSideQuestion(text)) return;
     sendingRef.current = true;
-    try {
-      // A real session queues on the server, in the line everyone in it
-      // sees and steers (SharedQueue). A session still being created, or
-      // a hosted one (its turn engine takes input its own way), keeps the
-      // queue in this window.
-      const clientId = `queued_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-      if (stop) {
-        void useInboxStore.getState().stopAndSend(conversationId, text, clientId).catch((err) => toast.error(err instanceof Error ? err.message : "Could not stop and send"));
-        onMessageSent?.();
-      } else if (canQueryServer && !hostedConversation) useInboxStore.getState().queueMessage(conversationId, text, clientId, text);
-      else setQueuedMessages(prev => [...prev, text]);
-    } catch (error) {
-      captureException(error);
-      sendingRef.current = false;
-      toast.error(error instanceof Error ? error.message : "Could not save the queued message.");
-      return;
-    }
+    const clientId = `stopsend_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    void useInboxStore.getState().stopAndSend(conversationId, text, clientId).catch((err) => toast.error(err instanceof Error ? err.message : "Could not stop and send"));
+    onMessageSent?.();
     cancelPendingDraft();
     setMessage("");
     messageRef.current = "";
     useInboxStore.getState().clearDraftFinal(conversationId);
     sendingRef.current = false;
     setSelectedQueueIndex(null);
-  };
-
-  // Queue for the end of the turn, from the chord or the pill's button alike;
-  // a credential in the text is held first, as a plain send holds it.
-  const queueFromComposer = () => {
-    if (!holdForCredential(messageRef.current, queueComposerText)) queueComposerText();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2211,7 +2188,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     }
     // Compose-popup intent: Enter fires-and-forgets, Cmd/Ctrl+Enter sends & opens.
     // Only active when onSubmitWithIntent is provided (the new-session window);
-    // normal inputs fall through to the queue/send behavior below.
+    // normal inputs fall through to the send behavior below.
     if (onSubmitWithIntent && e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       const navigate = e.metaKey || e.ctrlKey;
@@ -2242,18 +2219,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       handleForkSend();
       return;
     }
-    // ⌘↵ QUEUES for a busy session, and the queue drains when the agent frees
-    // up. A gated composer — a comment on a commit, a thread on a diff line —
-    // has no session behind it, so nothing ever drains that queue and the same
-    // chord swallowed the comment with no error. There it posts instead, which
-    // is what the composer's own hint promised and what anyone arriving from
-    // GitHub presses.
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      if (onGateSend || sendsNow) { void handleSubmit(e); return; }
-      queueFromComposer();
-      return;
-    }
     if (e.key === "Enter" && e.altKey && e.shiftKey && onSendAndDismiss) {
       e.preventDefault();
       handleSubmit(e).then(saved => { if (saved !== false) onSendAndDismiss(); });
@@ -2264,6 +2229,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       handleSubmit(e).then(saved => { if (saved !== false) onSendAndAdvance(); });
       return;
     }
+    // ⌘↵ sends as Enter does, a comment composer (onGateSend) included.
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSubmit(e);
@@ -2313,15 +2279,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     onStopAndSend: stopAndSendComposerText,
     wrap: (square: ReactElement) => <ShortcutTooltip label="Stop the turn, then send" action="msg.stopSend" side="top">{square}</ShortcutTooltip>,
   } : undefined;
-  // The same pill's middle choice: hold the text for the end of the turn
-  // (the shared queue, the same as its chord) rather than send it into the turn now. A session
-  // the server queues for; a hosted one keeps its queue in this window.
-  // The queue holds words only, so it is offered for words only.
-  const queueSend = !sendsNow && stopAndSend && canSubmit && canQueryServer && !hostedConversation && !!message.trim() && pastedImages.length === 0 ? {
-    onQueue: queueFromComposer,
-    wrap: (button: ReactElement) => <ShortcutTooltip label={t("Send when this turn ends")} accel={QUEUE_CHORD} side="top">{button}</ShortcutTooltip>,
-  } : undefined;
-  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title={t("Too long to send")} className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
+  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title={t("Too long to send")} className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
   // Expand, stash, hand off and fork: beside the text, or in the surface's foot
   // row next to send when it brings one.
   const rowActions = (

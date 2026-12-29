@@ -4,6 +4,7 @@
 // owner, so it pins to the person's own sidebar (lib/sidebarPins).
 import { useInboxStore } from "../store/inboxStore";
 import { sessionVerbAccessIn } from "./sessionVerbAccess";
+import { inboxPinned } from "./liveEntities";
 import { isPinned, togglePin } from "./sidebarPins";
 
 /** True when "Pin session" writes the person's sidebar, not the inbox card. */
@@ -12,7 +13,7 @@ export function pinsToSidebar(state: any, id: string): boolean {
 }
 
 export function isSessionPinned(state: any, id: string): boolean {
-  return pinsToSidebar(state, id) ? isPinned(state, "session", id) : !!state.sessions?.[id]?.is_pinned;
+  return pinsToSidebar(state, id) ? isPinned(state, "session", id) : inboxPinned(state, id);
 }
 
 export function toggleSessionPin(id: string): void {
