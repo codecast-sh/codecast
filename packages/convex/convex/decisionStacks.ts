@@ -22,6 +22,7 @@ import { liveRoleByHandle, userCanAccessRole, userCanAdminRole, type ScopedSeat 
 import { OPEN_CATEGORIES } from "./lib/decisionCategory";
 import { findDecision, findStack, finalizeAnswer, answerRefusal, refreshHolder, activeGrantFor, GRANT_TTL_MS } from "./sessionDecisions";
 import { stackableBy } from "./lib/decisionAccess";
+import { stackActsOn } from "./lib/stackAuthority";
 import { currentDecisions } from "./lib/superseded";
 import { isPriorityCard, priorityCardVisibleTo, PRIORITY_CARD_HANDOFF_REFUSED } from "./lib/priorityCardAccess";
 
@@ -456,7 +457,7 @@ export async function applyAutoDefaultsCore(ctx: Ctx, now: number): Promise<{ an
       // The deadline counts from when the decision joined the stack, not from
       // the ask: an old advisory added to a fresh stack still gets its window.
       const since = Math.max(m.created_at, (m as any).stack_joined_at ?? 0);
-      if (since + ms > now) continue;
+      if (since + ms > now || !(await stackActsOn(ctx, stack, m))) continue;
       const by = { kind: "policy" as const, id: `stack:${stack._id}` };
       // A hosted assistant's question waits for its owner, an Ask first one for a person (answerRefusal).
       if (await answerRefusal(ctx, m, by)) continue;
