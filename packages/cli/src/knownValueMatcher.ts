@@ -240,8 +240,8 @@ export async function buildInPieces(values: KnownValue[], dropped: () => boolean
   }
 }
 
-/** Each match in `text` of either matcher, left to right, longest first and never overlapping. */
-export function scan(text: string, matcher: KnownValueMatcher, also: KnownValueMatcher | null, onMatch: (at: number, entry: Entry) => void): void {
+/** Each match in `text` of either matcher, left to right, longest first and never overlapping. One that `onMatch` answers false to is passed over, and what starts inside it is still looked at. */
+export function scan(text: string, matcher: KnownValueMatcher, also: KnownValueMatcher | null, onMatch: (at: number, entry: Entry) => unknown): void {
   const end = text.length - Math.min(matcher.minLength, also?.minLength ?? Infinity) + 1;
   for (let i = 0; i < end; i++) {
     const key = prefixKey(text, i);
@@ -251,15 +251,48 @@ export function scan(text: string, matcher: KnownValueMatcher, also: KnownValueM
     const other = second && standingAt(second, text, i);
     if (other && !(entry && entry.value.length >= other.value.length)) entry = other;
     if (!entry) continue;
-    onMatch(i, entry);
-    i += entry.value.length - 1;
+    if (onMatch(i, entry) !== false) i += entry.value.length - 1;
   }
+}
+
+/** A markdown table's divider row, trimmed: cells of dashes, a colon at either end, with a pipe after each (the last one's is optional). */
+const TABLE_DIVIDER_RE = /^\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?)?$/;
+/** How many cells a table row has; a pipe behind a backslash is text. */
+const cellsIn = (row: string) => row.replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).length;
+
+/**
+ * Whether a match is part of a table's layout: it lies in a divider row that
+ * stands under a header with as many cells, which is what makes markdown draw
+ * a table. A stored document with a table makes its divider a known value, and
+ * redacting it would break every table of that shape. The stored file cannot
+ * tell such a row from a password of dashes and pipes; the text around the
+ * match can, so anywhere else it stays redacted.
+ */
+function tableLayoutIn(text: string): (at: number, value: string) => boolean {
+  let from = 0;
+  let to = -1;
+  let divider = false;
+  return (at, value) => {
+    if (!/^[\s|:-]+$/.test(value)) return false;
+    if (at < from || at >= to) {
+      from = text.lastIndexOf("\n", at - 1) + 1;
+      to = text.indexOf("\n", at);
+      if (to < 0) to = text.length;
+      const row = text.slice(from, to).replace(/^[\s>]+/, "").trimEnd();
+      const above = from && text.slice(text.lastIndexOf("\n", from - 2) + 1, from - 1);
+      const header = above ? above.replace(/^(?:[\s>]|[-*+]\s|\d+[.)]\s)+/, "").trimEnd() : "";
+      divider = header !== "" && TABLE_DIVIDER_RE.test(row) && cellsIn(row) === cellsIn(header);
+    }
+    return divider && at + value.length <= to;
+  };
 }
 
 export function redactWithMatcher(text: string, matcher: KnownValueMatcher, also: KnownValueMatcher | null = null): string {
   let out = "";
   let last = 0;
+  const isTableLayout = tableLayoutIn(text);
   scan(text, matcher, also, (at, entry) => {
+    if (isTableLayout(at, entry.value)) return false;
     out += text.slice(last, at) + entry.marker;
     last = at + entry.value.length;
   });
