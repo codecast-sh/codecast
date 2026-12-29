@@ -27,6 +27,8 @@ import { describeDeviceFreeze } from '@codecast/web/lib/daemonHealthCopy';
  */
 
 export type Device = {
+  /** The agents its heartbeat reports; unset on an older daemon. */
+  agent_clis?: string[];
   device_id: string;
   label: string;
   /** A name set in Settings. The shared display function prefers it. */

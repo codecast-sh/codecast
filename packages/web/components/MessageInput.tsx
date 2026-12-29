@@ -306,9 +306,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // Any other file dropped, pasted or picked is uploaded and reaches the agent
   // as a path on its own machine (hooks/useFileAttach).
   const fileAttach = useFileAttach();
-  // A hosted conversation whose month is used up, or a new session with no folder,
+  // A hosted conversation whose month is used up, or a new session with no folder or an agent its machine lacks,
   // holds Send rather than letting a message travel only to come back refused.
-  const { allowanceOut, sendHeldReason } = useSendHold(hostedConversation, conversationId, !onGateSend && !onWorkflowLaunch);
+  const { allowanceOut, pickFolder, sendHeldReason } = useSendHold(hostedConversation, conversationId, !onGateSend && !onWorkflowLaunch);
   // A send pressed while held says why at the composer (the conversation it
   // was pressed in); it goes once the hold lifts. Set per press, never per key.
   const [heldPressIn, setHeldPressIn] = useState<string | null>(null);
@@ -2439,7 +2439,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
               <div role="status" data-cc-send-held className="flex items-center gap-2 rounded-lg border border-sol-yellow/40 bg-sol-yellow/10 px-3 py-1.5 text-[12px] text-sol-text">
                 <span>{t("Not sent yet")}</span>
                 <span aria-hidden className="text-sol-text-dim">·</span>
-                {allowanceOut ? <span>{allowanceOut}</span> : (
+                {!pickFolder ? <span>{heldNotice}</span> : (
                   <button
                     type="button"
                     onClick={() => { focusComposerBox(); requestFolderPick(conversationId); }}

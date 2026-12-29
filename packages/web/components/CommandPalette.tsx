@@ -15,6 +15,7 @@ import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspace
 import { viewedHasOverview } from "../store/overviewRailStore";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
 import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
+import { lacksAgent } from "../lib/installedAgents";
 import { openTaskCompose } from "../lib/taskCompose";
 import { meetingBotReviewHref } from "../lib/meetingBots";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
@@ -291,9 +292,11 @@ const AGENT_OPTIONS = AGENT_LAUNCH_OPTIONS.map((agent) => ({
 }));
 
 /** The agent rows a pick offers: the viewer's pinned agents plus the one the
- *  target session already runs. Labels elsewhere still read AGENT_OPTIONS. */
-function pinnedAgentRows(pinned: readonly string[], currentAgentType: string | undefined) {
-  return AGENT_OPTIONS.filter((o) => pinned.includes(o.id) || o.agentType === currentAgentType);
+ *  target session already runs, less those its machine lacks. Labels elsewhere still read AGENT_OPTIONS. */
+function pinnedAgentRows(pinned: readonly string[], target: { agent_type?: string; owner_device_id?: string | null } | undefined) {
+  // A session's moves start the agent on its machine; a task's machine is the server's to pick, and it checks there.
+  const device = rosterDeviceOf(useInboxStore.getState().machineRoster as Device[], target?.owner_device_id);
+  return AGENT_OPTIONS.filter((o) => (pinned.includes(o.id) || o.agentType === target?.agent_type) && !lacksAgent(device, o.agentType));
 }
 
 // One accent per agent (lib/agentColors), keyed the way the rows are.
@@ -771,7 +774,7 @@ export function ActionSubmenu({
     if (mode === "agent_run" || mode === "agent_switch" || mode === "agent_fork" || mode === "agent_handoff") {
       const currentAgentType = (target as InboxSession | undefined)?.agent_type;
       const messageCount = (target as InboxSession | undefined)?.message_count;
-      return pinnedAgentRows(pinnedAgents, currentAgentType)
+      return pinnedAgentRows(pinnedAgents, target as InboxSession | undefined)
         .filter((o) => mode !== "agent_switch" || o.agentType !== (currentAgentType || "claude_code"))
         // A session with history can only become an agent that can rebuild it.
         // A hand-off starts fresh, so every agent (the current one included)
@@ -2494,7 +2497,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const rootTaskStatuses = useTeamTaskStatusList(target?.team_id);
   const pinnedAgents = usePinnedAgentIds();
   const nestedMatches = query.trim().length < 2 ? [] : actions.flatMap(action => {
-    const options = action.key === "agent_switch" || action.key === "agent_fork" || action.key === "agent_run" || action.key === "agent_handoff" ? pinnedAgentRows(pinnedAgents, target?.agent_type)
+    const options = action.key === "agent_switch" || action.key === "agent_fork" || action.key === "agent_run" || action.key === "agent_handoff" ? pinnedAgentRows(pinnedAgents, target)
       : action.key === "status" ? statusEntityOptions(rootTaskStatuses)
       : action.key === "priority" ? PRIORITY_OPTIONS
       : action.key === "type" ? DOC_RETYPE_OPTIONS

@@ -508,13 +508,16 @@ test("the first pass counts old automatic continues and held messages, once, and
   const rows = await t.run(async (ctx: any) => {
     const session = await conversation(ctx, user, "bench");
     const old = await queue(ctx, user, session, "continue", "bench");
-    await ctx.db.patch(old, { client_id: "auto-switch-continue-c1-1", created_at: now - 25 * 60 * 60_000 });
+    await ctx.db.patch(old, { client_id: `auto-switch-continue-${session}-1`, created_at: now - 25 * 60 * 60_000 });
     const held = await queue(ctx, user, session, "hello", "bench");
     await ctx.db.patch(held, { delivery_disposition_reason: "its folder is missing" });
-    return [old, held];
+    // A person's own message under an id of the same shape is not one of them.
+    const report = await queue(ctx, user, session, "Please review the report", "bench");
+    await ctx.db.patch(report, { client_id: "revive-report", human: true, created_at: now - 25 * 60 * 60_000 });
+    return [old, held, report];
   });
   expect(await t.run((ctx) => (countOldContinues as any)._handler(ctx, { now }))).toEqual({ continues: 1, held: 1 });
   await t.run((ctx) => (markOldContinuesCounted as any)._handler(ctx, {}));
   expect(await t.run((ctx) => (countOldContinues as any)._handler(ctx, { now }))).toBeNull();
-  expect(await t.run(async (ctx) => Promise.all(rows.map(async (id: any) => ((await ctx.db.get(id)) as any)?.status)))).toEqual(["pending", "pending"]);
+  expect(await t.run(async (ctx) => Promise.all(rows.map(async (id: any) => ((await ctx.db.get(id)) as any)?.status)))).toEqual(["pending", "pending", "pending"]);
 });

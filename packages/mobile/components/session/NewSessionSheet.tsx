@@ -20,7 +20,7 @@ import {
 } from '@codecast/shared/contracts';
 import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
-import { lacksAgent } from '@codecast/web/lib/installedAgents';
+import { lacksAgent, missingAgentReason } from '@codecast/web/lib/installedAgents';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeFilteredProject, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { modelKeepKeys, useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
@@ -349,6 +349,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // (sendMessageWhenReady), as a message typed into the stub's own composer
   // would be.
   const handleSubmit = () => {
+    if (missingAgent) return;
     const text = nativeComposerText(field.inputRef.current as { _lastNativeText?: unknown } | null, field.value).trim();
     const firstImages = images.optimisticImages();
     setSubmitError(null);
@@ -405,7 +406,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // with no model UI (cursor, gemini), which hides the chip entirely.
   const modelCfg = hosted ? undefined : AGENT_MODEL_CONFIG[agentId];
   const selectedDevice = devices.find((d) => d.device_id === selectedDeviceId);
-  // An agent the machine lacks cannot start there; the one already chosen stays in view.
+  // An agent the machine lacks cannot start there. The one already chosen stays in view, and Send waits, with the
+  // words kept, until the agent or the machine changes.
+  const missingAgent = missingAgentReason(selectedDevice, toConvexAgentType(agentId));
   const agentOptions = byUse.filter((a) => a.id === agentId || a.hosted || !lacksAgent(selectedDevice, a.convexType));
   // The picked machine's own heartbeat-reported inventory is the only list that
   // reflects what will actually launch (a dynamic client's namespace is open).
@@ -541,8 +544,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               field={field}
               images={images}
               placeholder={`Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
-              canSend={!images.attaching}
-              onSend={images.attaching ? () => {} : handleSubmit}
+              canSend={!images.attaching && !missingAgent}
+              onSend={images.attaching || missingAgent ? () => {} : handleSubmit}
               cardStyle={modalStyles.promptCard}
               inputStyle={modalStyles.promptInput}
             />
@@ -552,6 +555,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               view. It stays when the assistant is picked, so the pick can be
               undone. */}
           {onlyHosted ? null : agentChipsEl}
+          {missingAgent ? <RNText style={modalStyles.errorText}>{missingAgent}</RNText> : null}
           {folderSearching ? (
             <RNView style={modalStyles.folderSearch}>
               <FontAwesome name="search" size={13} color={Theme.textMuted0} />

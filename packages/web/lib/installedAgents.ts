@@ -1,13 +1,13 @@
-// Which agents a machine can run, from the list its heartbeat reports
-// (devices.agent_clis). An older daemon reports none, and then nothing is ruled out.
-import { AGENT_LAUNCH_OPTIONS, fromConvexAgentType, isHostedAgentType, type ConvexAgentType } from "@codecast/shared/contracts";
+// What the app offers and says about agents a machine lacks (shared lacksAgent).
+import { AGENT_LAUNCH_OPTIONS, agentDisplayName, deviceDisplayName, lacksAgent, type AgentMachine, type ConvexAgentType, type DeviceNameSource } from "@codecast/shared/contracts";
+import { tActive } from "@codecast/shared/i18n";
 
-export type AgentMachine = { agent_clis?: string[] } | null | undefined;
+export { lacksAgent, type AgentMachine };
 
-/** The machine said which agents it has, and this one is not among them. False while nothing is known. */
-export function lacksAgent(device: AgentMachine, agentType: string | null | undefined): boolean {
-  if (!device?.agent_clis || isHostedAgentType(agentType)) return false;
-  return !device.agent_clis.includes(fromConvexAgentType(agentType));
+/** Why a new session cannot start with this agent on this machine, or null. */
+export function missingAgentReason(device: (AgentMachine & DeviceNameSource) | null | undefined, agentType: string | null | undefined): string | null {
+  if (!device || !lacksAgent(device, agentType)) return null;
+  return tActive("{agent} isn't installed on {machine}. Pick another agent or machine", { agent: agentDisplayName(agentType), machine: deviceDisplayName(device) });
 }
 
 /** The agent to carry a session on with there: Claude, else the first one the machine says it has. */

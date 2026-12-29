@@ -17,6 +17,7 @@ import { matchHandle, teamRoster } from "./lib/mentionResolve";
 import { chainAssignees, roleAssigneeInfo, type AssigneeInfo } from "@codecast/shared/contracts/orgAssignee";
 import { enqueueStartSession } from "./lib/startQueue";
 import { resolveSpawnDefinition, resolveTaskSpawnDevice } from "./spawn";
+import { refuseMissingAgent } from "./lib/missingAgent";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { fromCallWorkspace, resolveFromCall } from "./callReads";
 import { linkTaskUnder, priorityForTask } from "./priorityCreate";
@@ -4176,7 +4177,9 @@ export const assignToAgent = mutation({
     if (!task) throw new Error("Task not found");
     if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
 
-    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, person_start: true });
+    const started = await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, person_start: true });
+    await refuseMissingAgent(ctx, userId, started.conversationId);
+    return started;
   },
 });
 
@@ -4204,15 +4207,18 @@ export const spawnForTask = mutation({
     if (!task) throw new Error("Task not found");
     if (!(await canLaunchTaskSession(ctx, auth.userId, task))) throw new Error("Unauthorized");
 
-    return await spawnSessionForTask(ctx, auth.userId, task, {
+    const targetDeviceId = args.device ? await resolveTaskSpawnDevice(ctx, auth.userId, args.device) : undefined;
+    const started = await spawnSessionForTask(ctx, auth.userId, task, {
       agent_type: args.agent_type,
       initial_message: args.initial_message,
       isolated: args.isolated,
       worktree_name: args.worktree_name,
-      target_device_id: args.device ? await resolveTaskSpawnDevice(ctx, auth.userId, args.device) : undefined,
+      target_device_id: targetDeviceId,
       definition: args.definition,
       caller_user_id: auth.userId,
     });
+    await refuseMissingAgent(ctx, auth.userId, started.conversationId, targetDeviceId);
+    return started;
   },
 });
 
