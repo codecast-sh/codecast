@@ -18,6 +18,7 @@ import {
   listedDeviceNames,
   getProviderKeySpec,
   isMachineSetting,
+  isRecordsReservation,
   MACHINE_SETTINGS,
   machineOutOfService,
   snippetBySlug,
@@ -313,7 +314,8 @@ export function registerDevicesCommand(program: Command): void {
       const now = refs.length ? await ownDevice(b, d.device_id) : d;
       const list = now.records_allow ?? [];
       console.log(`${deviceDisplayName(now)} · ${now.reserved_for ? `reserved for ${now.reserved_for}` : "not reserved"}`);
-      console.log(list.length ? list.map((a: any) => `  ${a.conversation_id}  ${a.move ? "goes on when named, may change account" : "goes on when named, on the account it has"}`).join("\n") : "  no session may go on over a usage limit");
+      if (!isRecordsReservation(now)) console.log("  not kept for its records: no list applies, and none holds a session back here");
+      else console.log(list.length ? list.map((a: any) => `  ${a.conversation_id}  ${a.move ? "goes on when named, may change account" : "goes on when named, on the account it has"}`).join("\n") : "  no session may go on over a usage limit");
     });
 
   devices

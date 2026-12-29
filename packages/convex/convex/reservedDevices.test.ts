@@ -131,4 +131,10 @@ test("the list of sessions a kept machine lets go on is read back with the machi
   expect((await row())?.records_allow).toBeUndefined();
   await set({ allow: [{ conversation_id: conv, move: true }] });
   expect(await row()).toMatchObject({ reserved_for: "records, for a test", records_allow: [{ conversation_id: conv, move: true }] });
+  // The same session with and without `move`, in either order, is refused and the list before it stands.
+  const [plain, move] = [{ conversation_id: conv }, { conversation_id: conv, move: true }];
+  for (const allow of [[plain, move], [move, plain]]) {
+    await expect(set({ allow })).rejects.toThrow("on that list twice");
+    expect((await row())?.records_allow).toEqual([move]);
+  }
 });
