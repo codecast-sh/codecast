@@ -13,7 +13,7 @@
 // relaunches it if the loop ever exits. This turns a multi-hour outage into a
 // sub-minute one (we cannot run at all while the Mac is fully asleep — that is macOS).
 import { AGENT_ENV_UNSET_SH } from "./agentEnv.js";
-import { DARWIN_SIGNING_TEAM, MANIFEST_SIGNED_SH, RELEASE_BASE_URL, VERSION_FLOOR_SH } from "./releaseTrust.js";
+import { DARWIN_RELEASE_REQUIREMENT, DARWIN_SIGNING_TEAM, MANIFEST_SIGNED_SH, RELEASE_BASE_URL, VERSION_FLOOR_SH } from "./releaseTrust.js";
 import { getVersion } from "./cliVersion.js";
 
 export const WATCHDOG_HEARTBEAT_FILENAME = "watchdog.heartbeat";
@@ -620,8 +620,7 @@ ${MANIFEST_SIGNED_SH}
 ${VERSION_FLOOR_SH}
 # Is the file a valid darwin binary signed by our Apple team?
 team_signed() {
-  "\$CODESIGN" --verify --strict -- "\$1" >/dev/null 2>&1 || return 1
-  "\$CODESIGN" -dv -- "\$1" 2>&1 | grep -qx "TeamIdentifier=${DARWIN_SIGNING_TEAM}"
+  "\$CODESIGN" --verify --strict '-R=${DARWIN_RELEASE_REQUIREMENT}' -- "\$1" >/dev/null 2>&1
 }
 
 # Download this platform's binary as latest.json names it and install it only

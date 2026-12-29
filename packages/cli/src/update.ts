@@ -18,7 +18,7 @@ import {
   type UpdaterConfig,
 } from "@platform/cli-kit/update";
 import { execFileSync, spawnSync } from "./proc.js";
-import { DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING } from "./releaseTrust.js";
+import { DARWIN_RELEASE_REQUIREMENT, DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING } from "./releaseTrust.js";
 import { getVersion, RUNS_FROM_SOURCE } from "./cliVersion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isManagedInstall } from "./managedInstall.js";
@@ -100,6 +100,8 @@ export function makeDarwinSignatureCheck(opts: { spawn?: SpawnSync; platform?: s
     const team = teamOf(binary);
     if (team === undefined) return { ok: false, reason: "unreadable" };
     if (team !== DARWIN_SIGNING_TEAM) return { ok: false, reason: "wrong_team" };
+    const ours = spawn("/usr/bin/codesign", ["--verify", "--strict", `-R=${DARWIN_RELEASE_REQUIREMENT}`, "--", binary], { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 60000 });
+    if (ours.status !== 0) return { ok: false, reason: "wrong_team" };
     return { ok: true };
   };
 }

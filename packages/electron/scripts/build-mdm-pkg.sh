@@ -62,6 +62,10 @@ fi
 # Both halves must be the signed release builds: the pkg signature covers the
 # archive, not what is inside it, and Gatekeeper still checks the app.
 codesign --verify --deep --strict "$APP" || fail "$APP does not pass codesign --verify"
+# The CLI too, and against the certificate rather than the team name its signature states: step 2 signs this copy
+# afresh, and the version read below starts it.
+RELEASED="=anchor apple generic and identifier \"sh.codecast.cli\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
+codesign --verify --strict -R "$RELEASED" "$CLI" || fail "$CLI does not pass codesign --verify as team $TEAM_ID's release"
 # sed reads to the end: `grep -q` would stop at the match, codesign would die of
 # SIGPIPE, and pipefail would fail a correctly signed input.
 team_of() { codesign -dv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p'; }

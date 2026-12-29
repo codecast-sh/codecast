@@ -51,8 +51,12 @@ jobs:
     env:
       GIT_HTTP_LOW_SPEED_LIMIT: "1"
       GIT_HTTP_LOW_SPEED_TIME: "60"
-    # Only a dry run may build another branch, so a branch never publishes.
-    if: github.ref == 'refs/heads/main' || inputs.dry_run
+    # A dispatch from any other branch would build that branch's code with the
+    # signing identity in reach, so a dry run is main's too.
+    if: github.ref == 'refs/heads/main'
+    # Holds the release secrets. Its branch rule in the repository's settings admits main alone, so a run of any other
+    # branch's copy of this file never reads them (docs/architecture/cli-releases.md).
+    environment: release
     # Intel on purpose, as cut-cli-release.yml: GitHub's arm64 Macs run short, and on Dec 27 2026 four cuts in a row
     # never got one. The app is still built for arm64 alone, so nothing here can start it; the steps below read its
     # architecture instead.
