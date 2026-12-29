@@ -2,13 +2,16 @@
 import type { FaceRowInput, FaceSeat } from "./faceRow";
 import { idOf } from "./faceRowSigs";
 
-/** Every seat the model knows in a room: the occupancy feed, and the live
- *  rooms list for rooms the occupancy subscription has not opened. */
+/** Every seat the model knows in a room: the occupancy feed's, then whoever
+ *  only the live rooms list has. The two feeds push apart, so occupancy can
+ *  hold my own seat alone while the list already has both of us. */
 export function seatsIn(input: FaceRowInput, roomKey: string | null): FaceSeat[] {
   if (!roomKey) return [];
-  const seated = input.occupancy[roomKey];
-  if (seated && seated.length > 0) return seated;
-  return input.liveRooms.find((r) => r.room_key === roomKey)?.members ?? [];
+  const seated = input.occupancy[roomKey] ?? [];
+  const listed = input.liveRooms.find((r) => r.room_key === roomKey)?.members ?? [];
+  const known = new Set(seated.map((s) => idOf(s.user_id)));
+  const missing = listed.filter((s) => !known.has(idOf(s.user_id)));
+  return missing.length ? [...seated, ...missing] : seated;
 }
 
 /** A ring into the call the viewer is already in is answered: being seated
