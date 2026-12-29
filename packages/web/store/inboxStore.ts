@@ -16597,7 +16597,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   setAgentPermissionModes: action(function (this: Draft, modes: Record<string, any>) {
     if (!this.currentUser) return;
-    (this.currentUser as any).agent_permission_modes = { ...modes };
+    (this.currentUser as any).agent_permission_modes = { ...((this.currentUser as any).agent_permission_modes ?? {}), ...modes };
   }),
   setClaudeBackend: action(function (this: Draft, backend: "sdk" | "tmux") {
     if (!this.currentUser) return;

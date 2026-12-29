@@ -63,7 +63,8 @@ export default function AgentsPage() {
 
   // Both go through the store (setAgentPermissionModes / setAgentDefaultParams):
   // the choice shows now, holds over pushes, and a refusal puts it back with
-  // the standard dispatch toast.
+  // the standard dispatch toast. Only the agent that was changed is written:
+  // the others show a default nobody chose, and saving it would make it one.
   const handleUpdate = (updates: {
     claude?: ClaudeMode;
     codex?: CodexMode;
@@ -71,13 +72,7 @@ export default function AgentsPage() {
     muse?: MuseMode;
     antigravity?: AntigravityMode;
   }) => {
-    useInboxStore.getState().setAgentPermissionModes({
-      claude: updates.claude ?? claude,
-      codex: updates.codex ?? codex,
-      gemini: updates.gemini ?? gemini,
-      muse: updates.muse ?? muse,
-      antigravity: updates.antigravity ?? antigravity,
-    });
+    useInboxStore.getState().setAgentPermissionModes(updates);
   };
 
   const updateDefaultParams = (args: { agent: string; params: Record<string, string> }) => {
