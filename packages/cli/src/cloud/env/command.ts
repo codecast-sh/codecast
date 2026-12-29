@@ -61,6 +61,9 @@ export async function runCloudEnv(opts: CloudEnvOptions, ledger = new ParityLedg
     const { resolveCloudHost, ensureUp, toRemoteHost } = await import("../../browser/cloudHost.js");
     // No --host: this person's own machine in codecast's account, launched on first use.
     const cloud = opts.host ? resolveCloudHost(opts.host) : await (await import("./managedHost.js")).managedHost(log);
+    const { writesRefused } = await import("../../remote/recordsHost.js");
+    const kept = await writesRefused(cloud);
+    if (kept) throw new Error(kept);
     log(`waking ${cloud.id}`);
     const up = await ensureUp(cloud, (l: string) => log(`  ${l}`));
     target = { cloudId: up.id, host: toRemoteHost(up) };

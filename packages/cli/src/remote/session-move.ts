@@ -1045,6 +1045,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   //    (never replicate a logged-out/expired blob); the daemon's push loop
   //    heals the remote within a minute of the local login recovering.
   host = await withReservation(host);
+  const to = copiesTo(host); if (!to.home) throw new Error(`nothing was moved to ${host.address}: ${to.why}`);
   const credPush = copyCredentialToRemote(host);
   if (!credPush.pushed) {
     console.error(`WARNING: credential not pushed (${credPush.reason}) — the moved session will hit "Login expired" until the local login is healthy`);
@@ -1052,7 +1053,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   // 2. host git readiness BEFORE the first commit lands there: known_hosts,
   //    the device key, and the mirrored identity (or the global placeholder)
   //    in the host's ~/.gitconfig. Non-fatal: a move must not be lost to it.
-  if (repo && copiesTo(host).home) {
+  if (repo) {
     try {
       const { ensureHostGitReady } = await import("../cloud/hostGit.js");
       ensureHostGitReady(host, { localGitRoot: root, repoPath: remoteRoot, onProgress: (m) => console.error(`  ${m}`) });
@@ -1264,6 +1265,8 @@ export async function pullSession(
     const remoteRoot = move.remoteRoot ?? move.remoteCwd;
     const pulled = await gitPullWorktree(host, localRoot, remoteRoot, move.pushedHead ?? move.verification?.remoteHead ?? undefined);
     if (!pulled.ff || pulled.conflicts?.length || !opts.aloneInCheckout) return pulled;
+    const there = copiesTo(await withReservation(host)); // one kept for its records keeps its checkout, whoever else works in it
+    if (!there.home) return { ...pulled, hostKept: there.why };
     if (!(await opts.aloneInCheckout(remoteRoot).catch(() => false))) return { ...pulled, hostKept: "another session works in the host checkout" };
     const kept = clearHostLeftovers(host, localRoot, remoteRoot);
     return kept ? { ...pulled, hostKept: kept } : { ...pulled, hostCleared: true };
