@@ -5,7 +5,7 @@ Usage: python3 measure.py [--data DIR] [--out FILE] [--days 7] [--trend-days 14]
   --days: the rolling window the headline, stages and outcomes cover (runs started in it).
   --trend-days: the daily trend, by the day a run reached Live (complete for every finished day).
 
-One run = one change-flow run (workflow_name == "change"). Repo comes from the run's project_path.
+One run = one change-flow run (`change`), of the repository the server read from its checkout's path (`repo`).
 Start = run created_at (the Ship press). Live:
   codecast repo: the Deploy segment's Live station completed (every target the change touched is live).
   union repo: Land's or Drive's Merged station completed (landed on main); landing → deployed reported beside it (codecast's deploys rows)
@@ -19,7 +19,7 @@ node_statuses keep only each station's LAST visit (started_at/completed_at) plus
   - a Drive run does its fix rounds, retests and CI inside one station visited once, so its rounds are unknown:
     `multi` and `retests` are None, and it counts neither as single-pass nor as multi-pass.
 """
-import json, sys, time, re, collections, os
+import json, time, collections, os
 
 import argparse
 ap = argparse.ArgumentParser()
@@ -42,12 +42,6 @@ runs = jl("workflow_runs.jsonl")
 grants = jl("repo_lease_grants.jsonl")
 ci_leases = jl("ci_leases.jsonl")
 dps = {d["short_id"]: d for d in jl("deploys.jsonl")}
-
-def repo_of(r):
-    p = r.get("project_path") or ""
-    if "union-mobile" in p: return "union"
-    if "/codecast" in p and "union" not in p: return "codecast"
-    return None
 
 # ── station -> stage ─────────────────────────────────────────────────────────
 # kind: work (a machine or reviewer doing the step), fix (the change's own session fixing findings),
@@ -88,24 +82,25 @@ def pct(xs, p):
     return xs[k]
 
 # ── ends ─────────────────────────────────────────────────────────────────────
-END_RULES = [
-    (r"Cancelled by user", "Cancelled by a person"),
-    (r"No runner started it", "No runner picked it up"),
-    (r"could not run the project's check|No machine could run the project's check", "Check could not run (machine)"),
-    (r"sent the change back \d+ times", "Fix-round cap hit"),
-    (r"max_visits=\d+ exceeded on land__retest", "Retest cap hit (main kept moving)"),
-    (r"max_visits=\d+ exceeded on land__rebase", "Rebase cap hit (main kept moving)"),
-    (r"origin/main moved after CI tested", "Main kept moving"),
-    (r"CI could not be read|CI runner gave no verdict|CI unread", "CI unreadable"),
-    (r"could not be pushed|could not be opened", "Push / PR failed"),
-    # A no-session stop quotes Land's words, which can include a lease wait: it is the no-session end.
-    (r"came from no session", "No session to fix"),
-    (r"waiting for the lease", "Not merged: lease line"),
-    (r"no outgoing edge from land__unshipped", "Not merged (flow had no route)"),
-    (r"killed after \d+m", "Hand killed (no progress)"),
-    (r"reset or rebased the run's worktree", "Worktree moved under the run"),
-    (r"cannot resume on this machine|has commits origin does not|Could not make the worktree", "Could not start / resume"),
-]
+# The server names why a run stopped by a code (packages/convex/convex/lib/shipToLiveRows.ts stopCause): the reason's text never
+# leaves it. "stopped" says no more than that, so the station the run stopped at is asked first.
+STOP_CAUSES = {
+    "cancelled": "Cancelled by a person",
+    "no_runner": "No runner picked it up",
+    "check_could_not_run": "Check could not run (machine)",
+    "fix_round_cap": "Fix-round cap hit",
+    "retest_cap": "Retest cap hit (main kept moving)",
+    "rebase_cap": "Rebase cap hit (main kept moving)",
+    "main_moved": "Main kept moving",
+    "ci_unreadable": "CI unreadable",
+    "push_failed": "Push / PR failed",
+    "no_session": "No session to fix",
+    "lease_line": "Not merged: lease line",
+    "no_route": "Not merged (flow had no route)",
+    "hand_killed": "Hand killed (no progress)",
+    "worktree_moved": "Worktree moved under the run",
+    "could_not_start": "Could not start / resume",
+}
 NODE_ENDS = {
     "direct_rejected": "Rejected", "rejected": "Rejected", "land__rejected": "Rejected",
     "direct_unreviewed": "No verdict", "direct_changes": "Found work (no session)",
@@ -116,13 +111,12 @@ NODE_ENDS = {
 }
 
 def end_of(r):
-    st, node, fr = r["status"], r.get("current_node_id"), r.get("fail_reason") or ""
+    st, node, cause = r["status"], r.get("current_node_id"), r.get("stop_cause")
     if st in ("running", "pending"): return "In flight"
     if st == "paused": return "Paused: " + (NODE_ENDS.get(node) or node or "?")
-    for rx, label in END_RULES:
-        if re.search(rx, fr): return label
+    if cause in STOP_CAUSES: return STOP_CAUSES[cause]
     if node in NODE_ENDS: return NODE_ENDS[node]
-    if fr.startswith("Stopped"): return "Stopped (other)"
+    if cause == "stopped": return "Stopped (other)"
     return f"{st} at {node}"
 
 # ── per run ──────────────────────────────────────────────────────────────────
@@ -210,14 +204,8 @@ def union_shas(r):
         if r.get(k): shas |= {r[k].get("sha"), r[k].get("first_sha")}
     for sr in r.get("station_rebases") or []: shas |= {sr.get("from"), sr.get("to")}
     if r.get("pr"): shas |= {r["pr"].get("first_head_sha"), r["pr"].get("head_sha")}
-    shas.add(merged_sha(r))
+    shas.add(r.get("landed_sha"))
     return shas - {None}
-
-def merged_sha(r):
-    """The sha Merge put on main: the JSON in land__merge's output ('Landed on main as ...'), else the merge record."""
-    pv = node_map(r).get("land__merge", {}).get("result_preview") or ""
-    m = re.search(r'"sha":"([0-9a-f]{40})"', pv)
-    return m.group(1) if m else (r.get("merge") or {}).get("sha")
 
 def union_ci_leases(r, t0, t1):
     shas = union_shas(r)
@@ -234,16 +222,15 @@ def codecast_main_ci(r):
     return ci_split(ls) if ls else None
 
 def codecast_targets(r):
-    """The deploys the Deploy segment waited on ('Live: <sha> on cli dp-N, web dp-M'), timed from the merge:
+    """The deploys the Deploy segment waited on, timed from the merge:
     requested (codecast asked for the deploy: after main CI is green, on the target's schedule) and live."""
     ns = node_map(r)
-    pv = ns.get("direct_deploy__wait", {}).get("result_preview") or ns.get("deploy__wait", {}).get("result_preview") or ""
     merged = (r.get("merge") or {}).get("at") or ns.get("direct_deploy__wait", {}).get("started_at")
     out = []
-    for tgt, dp in re.findall(r"(\w+) (dp-\d+)", pv):
+    for dp in r.get("waited_deploys") or []:
         d = dps.get(dp)
         if not d or not merged: continue
-        out.append({"target": tgt, "dp": dp, "requested_ms": d["created_at"] - merged, "live_ms": d["updated_at"] - merged,
+        out.append({"target": d["target"], "dp": dp, "requested_ms": d["created_at"] - merged, "live_ms": d["updated_at"] - merged,
                     "deploying_ms": d["updated_at"] - d["created_at"]})
     if out: max(out, key=lambda t: t["live_ms"])["critical"] = True
     return out or None
@@ -259,9 +246,9 @@ union_live_deploys = sorted([d for d in dps.values() if (d.get("repository") or 
                              and d["target"] == "production" and d["status"] == "live"], key=lambda d: d.get("live_at") or d["updated_at"])
 landed_at = {}
 for r in runs:
-    if repo_of(r) != "union": continue
+    if r["repo"] != "union": continue
     t = live_at(r, "union")
-    sha = t and merged_sha(r)
+    sha = t and r.get("landed_sha")
     if sha: landed_at[sha] = min(t, landed_at.get(sha, t))
 def tip_landed(d):
     if d.get("sha") in landed_at: return landed_at[d["sha"]]
@@ -280,9 +267,8 @@ def deploy_lag(sha, landed):
 
 rows = []
 for r in runs:
-    if r.get("workflow_name") != "change" or r["created_at"] < READ_CUT: continue
-    repo = repo_of(r)
-    if not repo: continue
+    if not r["change"] or r["created_at"] < READ_CUT: continue
+    repo = r["repo"]
     ns = node_map(r)
     t0 = r["created_at"]
     t1 = live_at(r, repo)
@@ -290,11 +276,10 @@ for r in runs:
     drive = "drive__drive" in ns
     multi = None if drive else any(v > 1 for k, v in visits.items() if stage(k)[1] != "book")
     row = {
-        "id": r["_id"], "task": r.get("task_id"), "repo": repo, "team": r.get("team_id"), "created_at": t0,
-        "status": r["status"], "node": r.get("current_node_id"), "fail_reason": (r.get("fail_reason") or "")[:300],
+        "id": r["_id"], "task": r.get("task_id"), "repo": repo, "created_at": t0,
+        "status": r["status"], "node": r.get("current_node_id"),
         "end": "Live" if t1 else end_of(r), "live_at": t1, "total_ms": (t1 - t0) if t1 else None,
         "visits": visits, "multi": multi, "visits_reset": bool(r.get("visits_reset_at")),
-        "runner": r.get("runner_device"),
     }
     if repo == "codecast":
         rounds = "direct_checks" if "direct_checks" in ns else "direct_check"
@@ -315,7 +300,7 @@ for r in runs:
         row["station_rebases"] = len(r.get("station_rebases") or [])
         row["lease"] = lease_for(r["_id"])
         row["ci"] = union_ci(r, t0, t1 or NOW)
-        sha = merged_sha(r)
+        sha = r.get("landed_sha")
         row["landed_sha"] = sha
         row["deploy"] = deploy_lag(sha, t1) if t1 else None
     if t1:
@@ -442,7 +427,6 @@ def ci_queue_daily():
 oldest = min((r["created_at"] for r in runs), default=NOW)
 result = {"generated_at": NOW, "ci_queue_daily": ci_queue_daily(), "window_days": DAYS, "trend_days": TREND_DAYS, "from": CUT,
           "runs_read_from": oldest, "runs_cover_window": oldest <= READ_CUT, "codecast": agg("codecast"), "union": agg("union"),
-          "excluded_other_paths": sum(1 for r in runs if r.get("workflow_name") == "change" and r["created_at"] >= CUT and not repo_of(r)),
           "runs": [x for x in rows if x["created_at"] >= CUT]}
 os.makedirs(os.path.dirname(os.path.abspath(A.out)), exist_ok=True)
 json.dump(result, open(A.out + ".tmp", "w"), indent=1, default=str)
@@ -463,4 +447,3 @@ for repo in ("codecast", "union"):
     for k in ("rebases", "ship_tries", "local_ci_rounds", "retests", "retests_all", "merge_tries"):
         if k in a: print(f"  {k}:", a[k])
     print("  fix: runs", a["fix_runs"], "p50", m(a["fix_p50_hit"]), "share", round(a["fix_ms_total"] / max(1, a["total_ms_sum"]), 3))
-print("excluded (other paths):", result["excluded_other_paths"])
