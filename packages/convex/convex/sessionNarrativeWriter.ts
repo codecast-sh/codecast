@@ -15,6 +15,7 @@ import { scanCursorValidator, type ScanCursor } from "./lib/conversationRead";
 import { CHAPTER_CHARS, MAX_CHAPTERS, RECENT_CHARS, boundRecord, chapterRequest, costOf, costOfLines, cutChapter, lineOf, narrativeRequest, readChapter, readNarrative, type ChapterNote, type NarrativeLine, type NarrativeRecord, type RecordLine } from "./lib/sessionNarrative";
 import { toldInFull } from "./lib/sessionNarrativeTrigger";
 import { isProgramLaunched } from "./lib/userSend";
+import { clipText } from "./lib/wellFormed";
 
 const MODEL_MS = 240_000;
 /** Notes are taken this many stretches at a time: all a first read holds, so its reader waits for one round. */
@@ -119,7 +120,7 @@ export const write = internalAction({
       await ctx.scheduler.runAfter(0, internal.analytics.capture, {
         event: "session_overview_model_call",
         distinctId: owner.toString(),
-        properties: { kind, model: request.model, ok: !!answer.reply, estimated: !answer.usage, ...usage },
+        properties: { kind, model: request.model, ok: !!answer.reply, estimated: !answer.usage, ...(answer.error ? { error: clipText(answer.error, 120) } : {}), ...usage },
       });
       if (!answer.reply) throw new Error("MODEL_FAILED");
       return answer.reply.text;

@@ -3,10 +3,13 @@
 //
 //   touch    (sessionNarrativeAsk.ts) the client says someone has the session
 //            open beside its overview, and asks for a write when one is due
-//   refresh  the same question after a turn ends (lib/sessionNarrativeTrigger)
+//   refresh  the same question after a turn ends (lib/sessionNarrativeTrigger),
+//            for a session someone has open or a person wrote in lately, so the
+//            overview is there before anyone opens the session
 //   write    (sessionNarrativeWriter.ts) reads the messages and asks the model
 //   settle   puts the overview on the row; the old one stands until then
 //   forConversation  the row, for anyone who may read the session
+//   forMany  the written ones among the sessions a client is about to open
 //
 // The model writes the words. Who asked, when, and which message a line rests
 // on come from the messages, and what waits on a person right now comes from
@@ -20,7 +23,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { canAccessConversation } from "./lib/access";
 import { bumpWindow } from "./ipRateLimit";
-import { narrativeDueAt, readNarrativeRow, toldInFull, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
+import { keepsReady, narrativeDueAt, readNarrativeRow, toldInFull, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { chapterNoteFields, narrativeFields, recordLineFields, skippedFields } from "./sessionNarrativesSchema";
 
@@ -31,6 +34,11 @@ const RETRY_AFTER_MS = 5 * 60_000;
 
 /** Writes one session may take in an hour, whoever is looking and whatever asked for them. */
 export const SESSION_RATE = { max: 8, window_ms: 60 * 60_000 };
+
+/** Overviews written ahead for one person's sessions in a day. */
+export const READY_RATE = { max: 200, window_ms: 24 * 60 * 60_000 };
+/** Sessions one client may ask about at a time. */
+export const MANY = 40;
 
 export type NarrativeView = Pick<Doc<"session_narratives">, "status" | "narrative" | "covered_at" | "written_at" | "skipped" | "error_code">;
 
@@ -44,29 +52,44 @@ export async function narrativeReader(ctx: QueryCtx, conversationId: Id<"convers
   return { userId, conversation };
 }
 
+const viewOf = ({ status, narrative, covered_at, written_at, skipped, error_code }: Doc<"session_narratives">): NarrativeView => ({ status, narrative, covered_at, written_at, skipped, error_code });
+
 export const forConversation = query({
   args: { conversation_id: v.id("conversations") },
   handler: async (ctx, args): Promise<NarrativeView | null> => {
     if (!(await narrativeReader(ctx, args.conversation_id))) return null;
     const row = await readNarrativeRow(ctx, args.conversation_id);
-    if (!row) return null;
-    const { status, narrative, covered_at, written_at, skipped, error_code } = row;
-    return { status, narrative, covered_at, written_at, skipped, error_code };
+    return row && viewOf(row);
   },
 });
 
-/** Start a write when one is due, or come back when it will be. `spend` is asked only when a model call follows. */
-export async function writeWhenDue(ctx: MutationCtx, conversation: Doc<"conversations">, row: Doc<"session_narratives">, spend?: () => Promise<boolean>): Promise<void> {
+/** The written overviews among these sessions, for a client that keeps the ones it may open next. `covers`: the message count each was written from, 0 for one in the old form. */
+export const forMany = query({
+  args: { conversation_ids: v.array(v.id("conversations")) },
+  handler: async (ctx, args): Promise<Array<NarrativeView & { conversation_id: Id<"conversations">; covers: number }>> => {
+    const rows = await Promise.all(args.conversation_ids.slice(0, MANY).map(async (id) => {
+      const row = await readNarrativeRow(ctx, id);
+      if (!row?.narrative || !(await narrativeReader(ctx, id))) return null;
+      return { ...viewOf(row), conversation_id: id, covers: toldInFull(row.narrative) ? row.written_count ?? 0 : 0 };
+    }));
+    return rows.filter((r) => r !== null);
+  },
+});
+
+/** Start a write when one is due, or come back when it will be. `spend` is asked only when a model call follows. `ahead`: nobody is looking, so a turn in progress is left to end first, which asks again. */
+export async function writeWhenDue(ctx: MutationCtx, conversation: Doc<"conversations">, row: Doc<"session_narratives">, spend?: () => Promise<boolean>, ahead = false): Promise<void> {
   if (row.status === "pending") return;
   const now = Date.now();
   if (row.status === "failed" && now - row.asked_at < RETRY_AFTER_MS) return;
   const live = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation._id)).order("desc").first();
+  const working = ACTIVE_AGENT_STATUSES.has(live?.agent_status ?? "");
+  if (ahead && working) return;
   const written = !row.narrative || toldInFull(row.narrative) ? row : undefined;
   const at = narrativeDueAt({
     count: conversation.message_count,
     writtenCount: written?.written_count,
     writtenAt: written?.written_at,
-    working: ACTIVE_AGENT_STATUSES.has(live?.agent_status ?? ""),
+    working,
     quietSince: conversation.updated_at,
   });
   if (at === null) return;
@@ -91,12 +114,25 @@ export const refresh = internalMutation({
   args: { conversation_id: v.id("conversations") },
   handler: async (ctx, args) => {
     const conversation = await ctx.db.get(args.conversation_id);
+    if (!conversation) return;
     const row = await readNarrativeRow(ctx, args.conversation_id);
-    if (!conversation || !row || Date.now() - row.viewed_at > VIEWED_MS) return;
+    const viewed = !!row && Date.now() - row.viewed_at <= VIEWED_MS;
+    if (!viewed && !keepsReady(conversation, row, Date.now())) return;
     if (!(await workspaceHasFeature(ctx, { team_id: conversation.team_id, user_id: conversation.user_id }, "session_overview"))) return;
-    await writeWhenDue(ctx, conversation, row);
+    if (viewed) return void (await writeWhenDue(ctx, conversation, row));
+    await writeAhead(ctx, conversation, row);
   },
 });
+
+/** Write the overview of a session nobody has open, within its person's daily share. */
+export async function writeAhead(ctx: MutationCtx, conversation: Doc<"conversations">, found: Doc<"session_narratives"> | null): Promise<void> {
+  const row = found ?? (await newRow(ctx, conversation._id, 0));
+  await writeWhenDue(ctx, conversation, row, async () => (await bumpWindow(ctx.db, `overview-ready:${conversation.user_id}`, READY_RATE.max, READY_RATE.window_ms)).ok, true);
+}
+
+/** A new row starts settled with nothing written, which is what makes it due. */
+export const newRow = async (ctx: MutationCtx, conversation_id: Id<"conversations">, viewed_at: number): Promise<Doc<"session_narratives">> =>
+  (await ctx.db.get(await ctx.db.insert("session_narratives", { conversation_id, status: "ready", asked_at: 0, viewed_at })))!;
 
 /** Put the write named by `ask` on the row: its overview, or why there is none. `unfinished`: it took its share of the notes and there is more to read, so the overview stands as it was, for as far as it says it goes. */
 export const settle = internalMutation({

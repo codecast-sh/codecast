@@ -3615,6 +3615,12 @@ diffs-container {
 .cc-overview-ask { display: block; width: 100%; font-size: var(--fs-ui); line-height: 1.45; font-weight: 600; color: var(--sol-text); text-wrap: pretty; }
 .cc-overview-step[data-end="replaced"] .cc-overview-ask { font-weight: 500; color: var(--sol-text-muted); }
 .cc-overview-story { margin: 4px 0 0; font-size: var(--fs-ui); line-height: 1.55; color: var(--sol-text-muted); text-wrap: pretty; }
+.cc-overview-typed { display: block; white-space: pre-line; overflow-wrap: anywhere; }
+.cc-overview-typed[data-folded] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
+.cc-overview-fold { display: grid; place-items: center; width: 26px; height: 20px; margin: 3px 0 0 -6px; border-radius: 5px; color: var(--sol-text-dim); }
+.cc-overview-fold:hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-border) 45%, transparent); }
+.cc-overview-fold svg { width: 14px; height: 14px; transition: transform 0.15s ease; }
+.cc-overview-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
 .cc-overview-line { color: inherit; text-decoration: none; }
 .cc-overview-left { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: var(--fs-ui); line-height: 1.5; color: var(--sol-text-muted); }
 .cc-overview-left li { position: relative; padding-left: 26px; text-wrap: pretty; }
