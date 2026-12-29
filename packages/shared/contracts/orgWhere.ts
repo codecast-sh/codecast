@@ -1,6 +1,7 @@
 // Where one session sits in the organization, as the session reads it: the
 // payload of org.where (convex/orgWhere.ts) and its one rendering, printed by
 // `cast org where` and injected at session start beside the stable context.
+import { neutralizeFrameTags, plainFrameLabel } from "./frameTags";
 import { MESSAGING_POLICIES } from "./messagingPolicy";
 import { roleCardLines, type RoleCard } from "./machineMessages";
 import type { ProjectContext } from "./projectContext";
@@ -117,10 +118,10 @@ The organization is part of the work too: if it got in your way during the task 
 
 /** The block injected at session start. */
 export function orgContextBlock(w: OrgWhere): string {
-  return `<org-context workspace="${(w.workspace.name || "personal").replace(/"/g, "'")}">
+  return `<org-context workspace="${plainFrameLabel(w.workspace.name || "personal")}">
 Where this session sits in the organization, read at session start.
 
-${orgWhereLines(w).join("\n")}
+${neutralizeFrameTags(orgWhereLines(w).join("\n"))}
 
 ${ORG_CONTEXT_GUIDANCE}
 </org-context>`;
