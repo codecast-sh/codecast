@@ -1413,23 +1413,85 @@ const ConversationViewInner = (
     }
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
   const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  const getPreviousNonToolResultMessage = (index: number): Message | null => {
+    for (let i = index - 1; i >= 0; i--) {
+      const prevItem = timeline[i];
+      if (!prevItem || prevItem.type !== "message") continue;
+      const prevMsg = prevItem.data as Message;
+      if (prevMsg.role === "user") {
+        const kind = userMsgKindMap.get(prevMsg._id);
+        if (kind?.kind === 'tool_results_only' || kind?.kind === 'command' || kind?.kind === 'bash_input' || kind?.kind === 'bash_output') continue;
+      }
+      return prevMsg;
+    }
+    return null;
+  };
+
+  const nextMessage = (index: number): Message | null => {
+    for (let i = index + 1; i < timeline.length; i++) {
+      if (timeline[i]?.type === "message") return timeline[i].data as Message;
+    }
+    return null;
+  };
+  // A hosted turn that failed and was tried again (the person's Try again, or
+  // the engine retrying) reads as one turn: the earlier notices and the
+  // repeated request fold away and the shown notice counts the attempts
+  // (lib/hostedNotice foldHostedRetries, one pass so the two always agree).
+  const retryFold = useMemo(() => {
+    if (!isHostedAgentType(conversation?.agent_type)) return null;
+    const rows: RetryFoldRow[] = [];
+    for (const item of timeline) {
+      if (item?.type !== "message") continue;
+      const m = item.data as Message;
+      const kind = m.role === "user" ? (userMsgKindMap.get(m._id)?.kind ?? "normal") : null;
+      rows.push({ ...m, person: kind === "normal" || kind === "direct_user" });
+    }
+    return { ...foldHostedRetries(rows), personTurns: rows.filter((r) => r.person).length };
+  }, [timeline, userMsgKindMap, conversation?.agent_type]);
+  // A "continue" account recovery sent after a usage limit (not the person).
+  const isRecoveryContinue = (m: Message | null | undefined): boolean =>
+    !!m && m.role === "user" && (isRecoveryContinueClientId(m.client_id) || !!(m as any)._recoveryContinue);
+  // Whether a message's row draws nothing here. renderItem asks this first and
+  // the git runs reach across the rows it names, so the two always agree.
+  const drawsNothing = (msg: Message, index: number): boolean => {
+    if (msg.role === "system") {
+      return hiddenRows.has(msg._id)
+        || (foldWorkingTurns && !cleanKeepsSystemRow(msg.content, msg.subtype))
+        || isLimitNoticeSuperseded(msg.content, msg.subtype, getPreviousNonToolResultMessage(index), isRecoveryContinue(nextMessage(index)));
+    }
+    if (msg.role === "user") {
+      if (hiddenRows.has(msg._id) || nudgeRuns.folded.has(msg._id)) return true;
+      if (!isRecoveryContinue(msg) && retryFold?.hidden.has(msg._id)) return true;
+      const kind = userMsgKindMap.get(msg._id);
+      return kind?.kind === "decision_answer" && isHostedAgentType(conversation?.agent_type) && !approvalAnswerAddsToReceipt(kind.decision.answer);
+    }
+    const wfEvent = parseWorkflowEventContent(msg.content);
+    if (msg.subtype === "workflow_event" || wfEvent) return wfEvent?.__wf === "workflow_run" && !!wfEvent.run_id && wfRunCardOwner.get(wfEvent.run_id) !== msg._id;
+    if (hostedNoticeKind(msg)) return !!retryFold?.hidden.has(msg._id);
+    // Fold mode draws only what the agent said and the cards waiting on the
+    // person; the rest of the turn draws nothing.
+    if (cleanRows && !cleanRows.has(msg._id)) return true;
+    const prev = getPreviousNonToolResultMessage(index);
+    if (prev?.role === "user" && userMsgKindMap.get(prev._id)?.kind === "compaction_prompt") return !extractCompactionSummaryContent(msg.content || "");
+    if (hiddenRows.has(msg._id)) return true;
+    // Condensed: a tool-only message folded into an earlier segment's receipt
+    // never renders on its own: its tools show inside the owner's group.
+    if (feedDensity === "condensed") return turnAggregates.absorbed.has(msg._id);
+    // Compact: a collapsed turn is its last reply, or one card when it said nothing.
+    const turnKey = foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : undefined;
+    if (!turnKey || expandedGroups.has(turnKey)) return false;
+    return msg._id !== (turnAggregates.lastTextOf.get(turnKey) ?? turnAggregates.firstAssistOf.get(turnKey));
+  };
   // Commits, pushes and the rest of a session's git activity draw as one row
-  // when nothing the reader sees sits between them. What draws nothing depends
-  // on the feed style, by the same tests renderItem uses.
-  const gitRuns = useMemo(() => {
-    const hides = (msg: Message): boolean => {
-      if (hiddenRows.has(msg._id)) return true;
-      if (msg.role === "system") return foldWorkingTurns && !cleanKeepsSystemRow(msg.content, msg.subtype);
-      if (msg.role !== "assistant" || msg.subtype === "workflow_event" || parseWorkflowEventContent(msg.content) || hostedNoticeKind(msg)) return false;
-      if (cleanRows) return !cleanRows.has(msg._id);
-      if (feedDensity === "condensed") return turnAggregates.absorbed.has(msg._id);
-      const turnKey = foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : undefined;
-      if (!turnKey || expandedGroups.has(turnKey)) return false;
-      return msg._id !== (turnAggregates.lastTextOf.get(turnKey) ?? turnAggregates.firstAssistOf.get(turnKey));
-    };
-    return foldExternalEventRuns(messageTimeline.map((item) =>
-      item.type === "external_event" ? { event: item.data } : { invisible: item.type === "message" && hides(item.data as Message) }));
-  }, [messageTimeline, hiddenRows, foldWorkingTurns, cleanRows, feedDensity, foldTurns, turnAggregates, expandedGroups]);
+  // when nothing the reader sees sits between them.
+  const gitRuns = useMemo(
+    () => foldExternalEventRuns(timeline.map((item, index) =>
+      item.type === "external_event" ? { event: item.data }
+        : item.type === "message" ? { drawsNothing: () => drawsNothing(item.data as Message, index) }
+        : {})),
+    // What drawsNothing reads.
+    [timeline, hiddenRows, nudgeRuns, retryFold, userMsgKindMap, wfRunCardOwner, conversation?.agent_type, foldWorkingTurns, cleanRows, feedDensity, foldTurns, turnAggregates, expandedGroups],
+  );
   // The fork chips' origin line: named by its next prompt after the fork point
   // and sized by its messages since, or, in a clean thread, by what that
   // thread draws there (cleanMainLines).
@@ -3846,26 +3908,6 @@ const ConversationViewInner = (
   const { sessionGalleryItems } = useSessionImages({ deferredQueriesEnabled, conversation });
   const { taskSubjectMap, taskRecordMap } = useConversationTaskMaps({ conversation, deferredQueriesEnabled });
 
-  const getPreviousNonToolResultMessage = (index: number): Message | null => {
-    for (let i = index - 1; i >= 0; i--) {
-      const prevItem = timeline[i];
-      if (!prevItem || prevItem.type !== "message") continue;
-      const prevMsg = prevItem.data as Message;
-      if (prevMsg.role === "user") {
-        const kind = userMsgKindMap.get(prevMsg._id);
-        if (kind?.kind === 'tool_results_only' || kind?.kind === 'command' || kind?.kind === 'bash_input' || kind?.kind === 'bash_output') continue;
-      }
-      return prevMsg;
-    }
-    return null;
-  };
-
-  const nextMessage = (index: number): Message | null => {
-    for (let i = index + 1; i < timeline.length; i++) {
-      if (timeline[i]?.type === "message") return timeline[i].data as Message;
-    }
-    return null;
-  };
   // Whether the agent's turn after a row ended without a word: it started
   // working and the next row that starts a turn came before any assistant
   // text. Rows delivered together before it started are one batch, answered
@@ -3897,24 +3939,6 @@ const ConversationViewInner = (
     }
     return undefined;
   };
-  // A hosted turn that failed and was tried again (the person's Try again, or
-  // the engine retrying) reads as one turn: the earlier notices and the
-  // repeated request fold away and the shown notice counts the attempts
-  // (lib/hostedNotice foldHostedRetries, one pass so the two always agree).
-  const retryFold = useMemo(() => {
-    if (!isHostedAgentType(conversation?.agent_type)) return null;
-    const rows: RetryFoldRow[] = [];
-    for (const item of timeline) {
-      if (item?.type !== "message") continue;
-      const m = item.data as Message;
-      const kind = m.role === "user" ? (userMsgKindMap.get(m._id)?.kind ?? "normal") : null;
-      rows.push({ ...m, person: kind === "normal" || kind === "direct_user" });
-    }
-    return { ...foldHostedRetries(rows), personTurns: rows.filter((r) => r.person).length };
-  }, [timeline, userMsgKindMap, conversation?.agent_type]);
-  // A "continue" account recovery sent after a usage limit (not the person).
-  const isRecoveryContinue = (m: Message | null | undefined): boolean =>
-    !!m && m.role === "user" && (isRecoveryContinueClientId(m.client_id) || !!(m as any)._recoveryContinue);
 
   // Caches for renderItem's per-row derived props (see the assistant branch).
   // Keyed by the message row object, which the store keeps identity-stable
@@ -4137,18 +4161,13 @@ const ConversationViewInner = (
     }
 
     const msg = item.data as Message;
+    if (drawsNothing(msg, index)) return null;
     if (msg.role === "system") {
-      if (foldWorkingTurns && !cleanKeepsSystemRow(msg.content, msg.subtype)) return null;
-      if (isLimitNoticeSuperseded(msg.content, msg.subtype, getPreviousNonToolResultMessage(index), isRecoveryContinue(nextMessage(index)))) return null;
       return <SystemBlock key={msg._id} content={msg.content || ""} subtype={msg.subtype} timestamp={msg.timestamp} messageUuid={msg.message_uuid} messageId={msg._id} conversationId={conversation?._id} onStartShareSelection={startShareSelection} />;
     }
 
     if (msg.role === "user") {
       const kind = userMsgKindMap.get(msg._id) ?? { kind: 'normal' as const };
-      // A machine sent this; fold mode drops it. A role's wake frame is kept
-      // (FOLD_KEPT_USER_KINDS): it rests as one line saying the role woke and
-      // why, and where the turn's message went (F4.2).
-      if (foldWorkingTurns && !FOLD_KEPT_USER_KINDS.has(kind.kind)) return null;
       switch (kind.kind) {
         case 'session_handoff':
           return <SessionHandoffCard key={msg._id} handoff={kind.handoff} source={handedOffFrom} timestamp={msg.timestamp} convLink={convLink} navigateToSession={navigateToSession} />;
@@ -4239,7 +4258,6 @@ const ConversationViewInner = (
         case 'screen_recording':
         case 'normal': {
           if (!msg.content?.trim() && !msg.images?.some(img => !img.tool_use_id)) return null;
-          if (nudgeRuns.folded.has(msg._id)) return null;
           // A direct send names its sender on the wire, so the bubble is theirs
           // even when the roster can't resolve the row (no from_user_id yet, or
           // a sender outside the viewer's team).
@@ -4260,14 +4278,12 @@ const ConversationViewInner = (
             return <NudgeLine key={msg._id} messageId={msg._id} text={nudgeRun.text} count={nudgeRun.count} timestamp={msg.timestamp} userName={msgSender.name} avatarUrl={msgSender.image} />;
           }
           const userName = msgSender.name;
-          if (retryFold?.hidden.has(msg._id)) return null;
           // A hosted conversation's approval answer is a quiet receipt line,
           // and only when it says more than the step's own receipt, which
           // already reads "Didn't update the note (you said no)" in the step's
           // words. A plain yes or no drawn again named one action twice and
           // sat above the ask it answered.
           if (kind.kind === 'decision_answer' && isHostedAgentType(conversation?.agent_type)) {
-            if (!approvalAnswerAddsToReceipt(kind.decision.answer)) return null;
             return <ApprovalAnswerLine key={msg._id} answer={kind.decision.answer} />;
           }
           // A decision answer is a normal user bubble whose body is the chosen
@@ -4293,7 +4309,6 @@ const ConversationViewInner = (
     if (msg.role === "assistant") {
       const wfEvent = parseWorkflowEventContent(msg.content);
       if (msg.subtype === "workflow_event" || wfEvent) {
-        if (wfEvent?.__wf === "workflow_run" && wfEvent.run_id && wfRunCardOwner.get(wfEvent.run_id) !== msg._id) return null;
         return <WorkflowEventBlock key={msg._id} content={msg.content || ""} workflowRun={workflowRun as any} onGateChoice={handleGateChoice} />;
       }
 
@@ -4302,7 +4317,6 @@ const ConversationViewInner = (
       // retryFold), and only the last row's notice offers anything.
       const notice = hostedNoticeKind(msg);
       if (notice) {
-        if (retryFold?.hidden.has(msg._id)) return null;
         const asked = lastPersonWords(index);
         return <HostedNotice key={msg._id} kind={notice} content={msg.content || ""} conversationId={conversation?._id} retryText={asked} live={!nextMessage(index)} retries={(retryFold?.attempts.get(msg._id) ?? 1) - 1} />;
       }
@@ -4310,7 +4324,6 @@ const ConversationViewInner = (
       // Fold mode draws only what the agent said and the cards waiting on the
       // person, each as a bubble; the rest of the turn draws nothing.
       const clean = cleanRows?.get(msg._id);
-      if (cleanRows && !clean) return null;
 
       const prevMsgForCompaction = getPreviousNonToolResultMessage(index);
       if (prevMsgForCompaction?.role === "user" && userMsgKindMap.get(prevMsgForCompaction._id)?.kind === 'compaction_prompt') {
@@ -4318,9 +4331,6 @@ const ConversationViewInner = (
         if (!summaryContent) return null;
         return <CompactionSummaryBlock key={msg._id} content={summaryContent} />;
       }
-
-      // Skip empty "No response requested." messages
-      if (isHiddenStubMessage(msg)) return null;
 
       // Per-message derived props (first-in-sequence, the run's ids), cached on
       // the message row so a re-render that changed neither the timeline nor the
@@ -4338,16 +4348,11 @@ const ConversationViewInner = (
       if (foldTurns && turnKey && !turnExpanded) {
         const lastText = turnAggregates.lastTextOf.get(turnKey);
         if (lastText) {
-          if (msg._id !== lastText) return null;
           return <CompactCollapsedTurn key={msg._id} content={msg.content || ""} onExpand={() => toggleGroup(turnKey)} />;
         }
-        if (turnAggregates.firstAssistOf.get(turnKey) !== msg._id) return null;
         const stats = turnAggregates.statsOf.get(turnKey);
         return <CompactTurnCard key={msg._id} preview={stats?.preview || ""} messageCount={stats?.messages || 0} toolCount={stats?.tools || 0} workedMs={stats ? stats.endedAt - stats.startedAt : 0} onExpand={() => toggleGroup(turnKey)} />;
       }
-      // Condensed: a tool-only message folded into an earlier segment's receipt
-      // never renders on its own — its tools show inside the owner's group.
-      if (feedDensity === "condensed" && turnAggregates.absorbed.has(msg._id)) return null;
       // An expanded compact turn renders at full density (nothing clipped); the
       // collapse control sits on its first message.
       const effectiveDensity: MessageFeedDensity = feedDensity === "compact" ? "full" : feedDensity;

@@ -198,6 +198,24 @@ function deployRecords(now: number, workspace: string) {
   };
 }
 
+const GALLERY_GIT_GAP = 10_000;
+
+/** One change on its way to main: committed, pushed, then committed again as it lands. */
+function galleryGitEvents(now: number, conversationId: string) {
+  // The section row is where the gap starts; its time is read off the rows so the two never drift.
+  const at = renderGalleryMessages(now).find((r) => r.content.includes("Gallery · Git activity"))!.timestamp;
+  const title = "fix(web): a retry never hides a hold the server still reports";
+  const event = (n: number, kind: string, sha: string, branch: string, over: Record<string, unknown> = {}) => ({
+    _id: `gallerygitevent0000000000${n}`, conversation_id: conversationId, source: "git", kind, repository: "codecast-sh/codecast",
+    actor_login: "dana", title, sha, branch, meta: { files_changed: 5 }, created_at: at + n * 1000, ...over,
+  });
+  return [
+    event(1, "commit", "5a7aa55c55", "codecast/retry-hold"),
+    event(2, "push", "5a7aa55c55", "codecast/retry-hold", { title: "Pushed 1 commit to codecast/retry-hold", summary: title, meta: { commits_count: 1 } }),
+    event(3, "commit", "11252e93fe", "land/retry-hold"),
+  ];
+}
+
 /**
  * The store records the flow rows draw from, for a viewer and the workspace they read: the defined graph
  * (the viewer's own draft push), its live run and session-flow row (unsaved, so Save shows), and a finished
@@ -210,6 +228,7 @@ export function renderGalleryRecords(now: number, viewerId: string, workspace: s
   // A station that ran as a session opens it from the run card (the live run's Investigate opens this conversation).
   const status = (node_id: string, s: "completed" | "running", label?: string) => ({ node_id, status: s, ...(label ? { label } : {}), started_at: now - 60_000, ...(s === "completed" ? { completed_at: now - 30_000 } : {}) });
   return {
+    externalEvents: galleryGitEvents(now, conversationId),
     workflows: [{ _id: GALLERY_FLOW.graphId, user_id: viewerId, workspace: `user:${viewerId}`, slug: GALLERY_FLOW.slug, name: GALLERY_FLOW.slug, label: "Spine, flaky test", source: FLOW_SOURCE, nodes: FLOW_NODES, edges: FLOW_EDGES, created_at: now, updated_at: now }, ...shipGraphs(now, viewerId, workspace)],
     workflowRuns: [
       { _id: GALLERY_FLOW.liveRun, user_id: viewerId, workflow_id: GALLERY_FLOW.graphId, workflow_slug: GALLERY_FLOW.slug, workflow_name: GALLERY_FLOW.slug, workflow_label: "Spine, flaky test", graph_hash: GALLERY_FLOW.hash, workspace, status: "running", current_node_id: "implement__patch", task_short_id: "ct-4102", node_statuses: [{ ...status("investigate", "completed"), session: { _id: conversationId, title: "Investigate the flaky test" } }, status("implement", "completed"), status("implement__reproduce", "completed"), status("implement__patch", "running")], created_at: now - 120_000, updated_at: now },
@@ -446,6 +465,9 @@ export function renderGalleryMessages(now: number): Row[] {
   asst(FENCES);
   asst(`<div style="padding:8px"><h3>A whole-HTML reply</h3><p>An agent wrote raw HTML without a fence.</p></div>`);
 
+  // The records' commits and pushes (galleryGitEvents) draw in this gap, as one row that opens.
+  section("Git activity");
+  t += GALLERY_GIT_GAP;
   section("Deploys");
   {
     const D = GALLERY_DEPLOYS;

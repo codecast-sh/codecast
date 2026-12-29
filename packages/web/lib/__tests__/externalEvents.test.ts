@@ -344,7 +344,7 @@ describe("foldExternalEventRuns", () => {
 
   it("reaches across a row that draws nothing and stops at one that draws", () => {
     const [a, b, c, d] = landing;
-    const { runs, folded } = foldExternalEventRuns([a, { invisible: true }, b, {}, c, d]);
+    const { runs, folded } = foldExternalEventRuns([a, { drawsNothing: () => true }, b, { drawsNothing: () => false }, c, d]);
     expect([...runs.keys()]).toEqual(["c1", "c2"]);
     expect([...folded]).toEqual(["p1", "c3"]);
   });

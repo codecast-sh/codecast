@@ -110,6 +110,12 @@ test("the row opens into its events, oldest first, and closes again", async () =
   expect(rows()).toHaveLength(0);
 });
 
+test("a second copy of a workflow run's card draws nothing, so it does not split the row", async () => {
+  const run = JSON.stringify({ __wf: "workflow_run", run_id: "run1" });
+  await show([said("wf1", 100, { content: run, subtype: "workflow_event" }), said("wf2", 220, { content: run, subtype: "workflow_event" }), said("m2", 300)]);
+  expect(groups()).toHaveLength(1);
+});
+
 test("a message the reader sees keeps the events on either side of it apart", async () => {
   await show([said("m1", 100), said("m-mid", 220), said("m2", 300)]);
   expect(groups()).toHaveLength(2);
