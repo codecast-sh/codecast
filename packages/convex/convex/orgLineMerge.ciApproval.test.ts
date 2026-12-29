@@ -97,6 +97,11 @@ describe("a person's approval of a CI edit holds until the change merges", () =>
     const role = approved();
     role.tables.session_decisions[0].answered_by = { kind: "role", id: "or-1" };
     expect((await held(role)).held).toBe(false);
+    // Nor is one from a person the card did not ask.
+    const outside = approved();
+    Object.assign(outside.tables.session_decisions[0], { answered_by: { kind: "user", id: "u_out" }, asked_user_ids: [HOST] });
+    expect(await held(outside)).toEqual({ held: false, why: "No person has let a CI edit of this task merge." });
+    await expect(clear(outside.ctx)).rejects.toThrow(refusal);
   });
 
   test("the CI station's file list is kept only beside a CI edit, sorted and once each", async () => {

@@ -36,7 +36,7 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, passGivesAnswer, resolvedSummary, roleOnlyHears, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, passGivesAnswer, resolvedSummary, roleOnlyHears, runAsksThrough, userMayRead } from "./lib/decisionAccess";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
@@ -721,7 +721,7 @@ export async function rehearSilentCore(ctx: Ctx, decisionId: Id<"session_decisio
     if (String(next._id) === String(roleId) || !(await reachableRole(ctx, next._id))) continue;
     if (!(await tellHearingRole(ctx, next, row, now, lead?.handle)).length) continue;
     if (!hops.some((h) => String(h.role_id) === String(next._id))) {
-      await ctx.db.patch(row._id, { hops: [...hops, { role_id: next._id, at: now }] });
+      await ctx.db.patch(row._id, { hops: [...hops, { role_id: next._id, at: now, ...(hops[at].by_reader ? { by_reader: true } : {}) }] }); // told in the silent role's place, so with no more say
     }
     return next._id;
   }
@@ -1350,7 +1350,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       category,
       category_proposed: args.category,
       form: args.form,
-      asked_user_ids: given ?? people,
+      ...askedAgain(existing, given ?? people),
       covering_for: given ? existing.covering_for : covering_for,
       ...(docId ? { doc_id: docId } : {}),
       ...(task ? { task_id: task._id, station: args.station ?? task.status_id ?? task.status } : {}),
