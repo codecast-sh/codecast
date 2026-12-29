@@ -299,48 +299,59 @@ export const request = mutation({
     const now = Date.now();
     const row = await leaseAt(ctx, team, repository, sha, l, ev);
     let requested = false;
+    const me = { ...(args.run_id ? { run_id: args.run_id } : {}), ...(args.landing ? { landing: args.landing } : {}) };
     const asked = ev === "pull_request" && args.run_id ? { asked_run_id: args.run_id } : {};
     if (!row) requested = (await enqueueCommits(ctx, team, repository, l, ev, [{ sha }], { landing: args.landing, askedRunId: asked.asked_run_id })) > 0;
     else if (args.again && requestStatus(row, now).status === "completed") {
       await ctx.db.patch(row._id, {
         status: "queued", attempts: 0, conclusion: undefined, host: undefined, run_id: undefined, heartbeat_at: undefined, taken_from: undefined,
-        queued_at: now, updated_at: now, ...(args.landing ? { landing: args.landing } : {}), ...asked,
+        queued_at: now, updated_at: now, ...(args.landing ? { landing: args.landing, askers: [me] } : {}), ...asked,
       });
       await postLeaseStatus(ctx, row._id);
       requested = true;
-    } else if (asked.asked_run_id && row.status !== "done" && row.asked_run_id !== asked.asked_run_id) {
-      await ctx.db.patch(row._id, { ...asked, updated_at: now });
+    } else if (ev === "pull_request" && row.status !== "done") {
+      // One more waits on the run; a run that asks again brings the branch it pushed now, and its last one is gone.
+      const before = askersOf(row), last = args.run_id ? before.find((a) => a.run_id === args.run_id) : undefined;
+      const askers = [...before.filter((a) => a !== last && !(a.run_id === me.run_id && a.landing === me.landing)), me];
+      await ctx.db.patch(row._id, { askers, ...asked, ...(last && last.landing === row.landing ? { landing: args.landing } : {}), updated_at: now });
     }
     const lease = (await leaseAt(ctx, team, repository, sha, l, ev))!;
     return { requested, ...requestStatus(lease, now), lease: view(lease, now) };
   },
 });
 
-/** How a landing run its own asker took back ends (withdraw). */
-const WITHDRAWN = "superseded: its run no longer needs it";
+/** Who waits on a landing run. */
+const askersOf = (r: Doc<"ci_leases">) => r.askers ?? [{ ...(r.asked_run_id ? { run_id: r.asked_run_id } : {}), ...(r.landing ? { landing: r.landing } : {}) }];
+
+/** How a landing run ends that everyone who asked for it has left (withdraw). */
+const WITHDRAWN = "superseded: nobody waits for it any more";
 
 /**
- * Take back a landing run its asker no longer needs (checkCi.ts: the review asked for changes), unless a host has
- * claimed it: the claim and this are both transactions on the row, so exactly one of them has it. `withdrawn` is also
- * the answer to a repeat whose first answer was lost. A queued row that another run asked for too, before or after this
- * one, stays queued for that run, and `left` says this one may stop waiting; `keep_branch` that the row is tested from
- * this one's branch, which must then stay.
+ * A run stops waiting for its landing run (checkCi.ts: the review asked for changes), unless a host has claimed it: the
+ * claim and this are both transactions on the row, so exactly one of them has it, and a dead host's claim is none
+ * (requestStatus). `left` says the run may go and delete its branch: the job stays queued for whoever still waits, on a
+ * branch of theirs, and ends once nobody does. A repeat whose first answer was lost is told `left` again.
  */
 export const withdraw = mutation({
-  args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), landing: v.string(), run_id: v.string() },
-  handler: async (ctx, args): Promise<{ withdrawn: boolean; left: boolean; keep_branch: boolean }> => {
+  args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), run_id: v.string() },
+  handler: async (ctx, args): Promise<{ left: boolean }> => {
     const { team, repository } = await teamOf(ctx, args);
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane ?? "linux", "pull_request");
-    const say = (withdrawn: boolean, left = withdrawn, keep_branch = false) => ({ withdrawn, left, keep_branch });
-    if (!row) return say(false);
-    const branchIsMine = row.landing === args.landing;
-    const mine = branchIsMine && row.asked_run_id === args.run_id;
-    if (row.status === "done") return say(mine && row.conclusion === WITHDRAWN);
-    if (row.status !== "queued") return say(false);
-    if (!mine) return say(false, true, branchIsMine);
-    await ctx.db.patch(row._id, { status: "done", conclusion: WITHDRAWN, updated_at: Date.now() });
+    if (!row) return { left: false };
+    const now = Date.now();
+    const askers = askersOf(row), rest = askers.filter((a) => a.run_id !== args.run_id);
+    if (rest.length === askers.length) return { left: true };
+    if (requestStatus(row, now).status !== "requested") return { left: false };
+    if (rest.length) {
+      const next = rest.some((a) => a.landing === row.landing) ? {} : { landing: rest[0]!.landing };
+      await ctx.db.patch(row._id, { askers: rest, asked_run_id: rest.at(-1)!.run_id, ...next, updated_at: now });
+      return { left: true };
+    }
+    await ctx.db.patch(row._id, { askers: [], status: "done", conclusion: WITHDRAWN, updated_at: now });
+    // A dead host's run left its row in progress: it gives no verdict now.
+    if (row.status === "running") await closeRunnerRows(ctx, repository, row.sha, (c) => c.run_id === `castci-${row.run_id}`, now);
     await postLeaseStatus(ctx, row._id);
-    return say(true);
+    return { left: true };
   },
 });
 

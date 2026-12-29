@@ -416,29 +416,64 @@ describe("the order of what waits, and the landing gate", () => {
     expect(pending.leases[1]).toMatchObject({ sha: SHA, landing: "land/run-1" });
   });
 
-  test("a run takes back its own queued landing, never a claimed one, nor what another run asked for", async () => {
-    const { t, as, host, team } = await setup();
-    const [mine, other] = await runs(t, host, team, 2);
-    const ask = (sha: string, run_id: string, again = false) => as(host).mutation(api.ciLeases.request, { repository: REPO, sha, landing: `land-check/${run_id}`, run_id, again });
-    const withdraw = (sha: string, run_id: string) => as(host).mutation(api.ciLeases.withdraw, { repository: REPO, sha, landing: `land-check/${run_id}`, run_id });
-    const claim = (sha: string) => as(host).mutation(api.ciLeases.claim, { repository: REPO, sha, lane: "linux", event: "pull_request", host: "h1", run_id: "r1" });
-    await ask(SHA, mine);
-    expect(await withdraw(SHA, mine)).toMatchObject({ withdrawn: true, left: true });
-    // Asked again because the answer was lost, it says the same; to another run it says nothing.
-    expect(await withdraw(SHA, mine)).toMatchObject({ withdrawn: true, left: true });
-    expect(await withdraw(SHA, other)).toMatchObject({ withdrawn: false, left: false });
-    expect(await claim(SHA)).toMatchObject({ claimed: false, reason: "done" });
-    // The same commit in a later round is queued afresh, and once a host has it, it stays that host's.
-    expect(await ask(SHA, mine, true)).toMatchObject({ requested: true, status: "requested" });
-    expect(await claim(SHA)).toMatchObject({ claimed: true });
-    expect(await withdraw(SHA, mine)).toEqual({ withdrawn: false, left: false, keep_branch: false });
-    // Two runs asked for one queued commit: either may leave, the job stays for the other on the first one's branch.
-    await ask(SHA2, mine);
-    await ask(SHA2, other);
-    expect(await withdraw(SHA2, mine)).toEqual({ withdrawn: false, left: true, keep_branch: true });
-    expect(await withdraw(SHA2, other)).toEqual({ withdrawn: false, left: true, keep_branch: false });
-    expect(await claim(SHA2)).toMatchObject({ claimed: true, lease: { landing: `land-check/${mine}` } });
-    expect(await withdraw(SHA2, other)).toEqual({ withdrawn: false, left: false, keep_branch: false });
+  describe("a run that no longer needs its landing run", () => {
+    const world = async () => {
+      const { t, as, host, team } = await setup();
+      const [a, b] = await runs(t, host, team, 2);
+      const me = as(host);
+      const row = () => t.run(async (ctx: any) => (await ctx.db.query("ci_leases").collect())[0]);
+      return {
+        t, a, b, row,
+        ask: (run_id: string | undefined, landing: string, again = false) => me.mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing, ...(run_id ? { run_id } : {}), again }),
+        leave: async (run_id: string) => (await me.mutation(api.ciLeases.withdraw, { repository: REPO, sha: SHA, run_id })).left,
+        claim: (by = "h1") => me.mutation(api.ciLeases.claim, { repository: REPO, sha: SHA, lane: "linux", event: "pull_request", host: by, run_id: `r-${by}` }),
+        dies: () => t.run(async (ctx: any) => { const r = (await ctx.db.query("ci_leases").collect())[0]; await ctx.db.patch(r._id, { heartbeat_at: Date.now() - LEASE_TTL_MS - 1000 }); }),
+      };
+    };
+
+    test("takes it back while it is queued, and says so again when asked again; never once a host has it", async () => {
+      const w = await world();
+      await w.ask(w.a, "land-check/a1");
+      expect(await w.leave(w.a)).toBe(true);
+      expect(await w.leave(w.a)).toBe(true);
+      expect(await w.claim()).toMatchObject({ claimed: false, reason: "done" });
+      // The same commit in a later round is queued afresh, and once a host has it, it stays that host's.
+      expect(await w.ask(w.a, "land-check/a2", true)).toMatchObject({ requested: true, status: "requested", lease: { landing: "land-check/a2" } });
+      expect(await w.claim()).toMatchObject({ claimed: true });
+      expect(await w.leave(w.a)).toBe(false);
+      expect(await w.row()).toMatchObject({ status: "running", host: "h1" });
+      // That host died: the run waits for a machine again, so it can be taken back.
+      await w.dies();
+      expect(await w.leave(w.a)).toBe(true);
+      expect(await w.claim("h2")).toMatchObject({ claimed: false, reason: "done" });
+    });
+
+    test("leaves it to whoever still waits, on that one's branch, and the last to leave ends it", async () => {
+      for (const order of ["first", "second"] as const) {
+        const w = await world();
+        await w.ask(w.a, "land-check/a1");
+        await w.ask(w.b, "land-check/b1");
+        const [goes, stays, branch] = order === "first" ? [w.a, w.b, "land-check/b1"] : [w.b, w.a, "land-check/a1"];
+        expect(await w.leave(goes)).toBe(true);
+        expect(await w.row()).toMatchObject({ status: "queued", landing: branch, asked_run_id: stays });
+        expect(await w.leave(goes)).toBe(true);
+        expect(await w.row()).toMatchObject({ status: "queued" });
+        expect(await w.leave(stays)).toBe(true);
+        expect(await w.row()).toMatchObject({ status: "done" });
+      }
+    });
+
+    test("never ends one a person or GitHub asked for, and a run that asks again brings its new branch", async () => {
+      const w = await world();
+      await w.ask(undefined, "ana/feature");
+      await w.ask(w.a, "land-check/a1");
+      expect(await w.leave(w.a)).toBe(true);
+      expect(await w.row()).toMatchObject({ status: "queued", landing: "ana/feature" });
+      const again = await world();
+      await again.ask(again.a, "land-check/a1");
+      await again.ask(again.a, "land-check/a2");
+      expect(await again.row()).toMatchObject({ status: "queued", landing: "land-check/a2", askers: [{ run_id: again.a, landing: "land-check/a2" }] });
+    });
   });
 
   // 2026-12-29: 200 waiting landings hid Union's main commit from every host for ten minutes.

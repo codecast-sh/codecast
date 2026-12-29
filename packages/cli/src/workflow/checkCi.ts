@@ -38,15 +38,13 @@ export async function checkCi(a: {
   const branch = `land-check/${a.runId}-${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
   // Once the review asks for changes, a run no machine has claimed is taken back, so the fix starts at once and no
   // machine tests a commit nobody will land. The server decides between that and a host's claim: a claimed run is
-  // waited for, and its verdict told. One that another run asked for too stays for that run, and only the wait ends.
+  // waited for, and its verdict told. One that another run asked for too stays for that run, on its branch.
   // Where the server cannot say, the next look asks again.
   const station = process.env[STATION_QUEUED_ENV];
   let gone = false;
   const leave = async () => {
     if (!station || !unwanted(station)) return false;
-    const r = await a.post("/cli/ci/withdraw", { repository, sha, landing: branch, run_id: a.runId }).catch(() => null);
-    gone = r?.left === true;
-    return gone && r.keep_branch === true ? "keep_branch" as const : gone;
+    return (gone = await a.post("/cli/ci/withdraw", { repository, sha, run_id: a.runId }).then((r: any) => r?.left === true, () => false));
   };
   const found = await landingCi({
     repository, runId: a.runId, tip: sha, onto: a.onto, at: a.at, post: a.post, exec: a.exec, log: a.log,

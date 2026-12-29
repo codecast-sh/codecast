@@ -177,6 +177,10 @@ export const deployTables = {
     // The pool serves the repository lease holder's run first (ciLeases.pending), matched by this against
     // repo_leases.holder_run_id, so its CI never waits behind landings of runs still waiting for the lease.
     asked_run_id: v.optional(v.string()),
+    // Everyone waiting on this landing run, each with the branch it pushed for it: `cast ci request` adds one, a run that
+    // leaves is taken off, and the last to leave ends the run (ciLeases.withdraw). One without a run_id (GitHub's
+    // webhook, a person) never leaves. Absent on a row nobody asked for by request: `landing` and `asked_run_id` speak.
+    askers: v.optional(v.array(v.object({ run_id: v.optional(v.string()), landing: v.optional(v.string()) }))),
     // A push's previous head, so the run diffs what GitHub's push event would. A run that stands in for queued main
     // commits below it diffs from below them, and `parent` keeps its commit's own first parent (ciLeases widenBelow).
     before: v.optional(v.string()),

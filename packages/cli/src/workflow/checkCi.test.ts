@@ -97,8 +97,7 @@ describe("CI beside the review", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "check-ci-"));
     try {
       // A pool of one row: `free` never gets a machine; `claimed` gets one after the look that found it waiting; `lost`
-      // takes the run back but its first answer never arrives; `first` and `second` share the row with another run,
-      // tested from the first one's branch.
+      // takes the run back but its first answer never arrives; `shared` stays queued for another run.
       const script = path.join(dir, "judge.ts");
       fs.writeFileSync(script, `
         import * as fs from "node:fs";
@@ -114,13 +113,12 @@ describe("CI beside the review", () => {
             if (route.endsWith("/request")) { asked = true; note("ask"); return { ...row }; }
             if (route.endsWith("/withdraw")) {
               if (pool === "claimed") { row.status = "in_progress"; setTimeout(() => Object.assign(row, { status: "completed", conclusion: "success" }), 1500); }
-              if (pool === "first" || pool === "second") { note("left"); return { withdrawn: false, left: true, keep_branch: pool === "first" }; }
-              const again = pool === "lost" && row.status === "completed";
-              const withdrawn = again || row.status === "requested";
-              note("withdraw " + body.landing + " " + withdrawn);
-              if (withdrawn) Object.assign(row, { status: "completed", conclusion: "superseded: its run no longer needs it" });
+              const again = row.status === "completed";
+              const left = again || row.status === "requested";
+              note("leave " + left);
+              if (left && pool !== "shared") Object.assign(row, { status: "completed", conclusion: "superseded: nobody waits for it any more" });
               if (pool === "lost" && !again) throw new Error("the connection closed");
-              return { withdrawn, left: withdrawn, keep_branch: false };
+              return { left };
             }
             return { requests: asked ? [{ lane: "linux", run_kind: "landing", ...row }] : [], runs: [] };
           },
@@ -135,19 +133,18 @@ describe("CI beside the review", () => {
         const [pushed, ...then] = fs.readFileSync(log, "utf-8").trim().split("\n");
         return { outcome, said: context.last_error ?? "", output: context["ci.output"], branch: pushed.replace("push ", ""), then };
       };
-      const [free, claimed, lost, first, second] = await Promise.all(["free", "claimed", "lost", "first", "second"].map((pool) => run(pool, Promise.resolve())));
-      for (const r of [free, lost, first, second]) {
+      const [free, claimed, lost, shared] = await Promise.all(["free", "claimed", "lost", "shared"].map((pool) => run(pool, Promise.resolve())));
+      for (const r of [free, lost, shared]) {
         expect(r.outcome).toBe("failure");
         expect(r.said).toContain("The pooled CI did not run: it was still queued when the review asked for changes");
       }
+      expect(free.then).toEqual(["ask", "leave true", `delete ${free.branch}`]);
+      expect(shared.then).toEqual(["ask", "leave true", `delete ${shared.branch}`]);
       // Asked for once: a run taken back is never queued again, its answer lost or not.
-      expect(lost.then).toEqual(["ask", `withdraw ${lost.branch} true`, `withdraw ${lost.branch} true`, `delete ${lost.branch}`]);
-      expect(first.then).toEqual(["ask", "left"]);
-      expect(second.then).toEqual(["ask", "left", `delete ${second.branch}`]);
-      expect(free.then).toEqual(["ask", `withdraw ${free.branch} true`, `delete ${free.branch}`]);
+      expect(lost.then).toEqual(["ask", "leave true", "leave true", `delete ${lost.branch}`]);
       expect(claimed.outcome).toBe("success");
       expect(claimed.output).toBe("green");
-      expect(claimed.then).toEqual(["ask", `withdraw ${claimed.branch} false`, `delete ${claimed.branch}`]);
+      expect(claimed.then).toEqual(["ask", "leave false", `delete ${claimed.branch}`]);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
 });
