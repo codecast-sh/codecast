@@ -9925,7 +9925,7 @@ export default defineSchema({
   }).index("by_url", ["url"]),
 
   // One row per mail of accountNotice.ts, so nobody gets it twice. Holds the address's hash, never the address.
-  // A deleted account leaves it (accountNoticeLog.ts).
+  // A deleted account leaves it (accountDelete.ts).
   account_notice_mails: defineTable({
     kind: v.union(v.literal("test"), v.literal("send")),
     user_id: v.id("users"),
