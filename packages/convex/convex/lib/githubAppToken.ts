@@ -3,6 +3,8 @@
 import { internal } from "../_generated/api";
 import { parseOwnerRepo } from "@codecast/shared/contracts";
 import { GITHUB_API_BASE } from "./githubInstallCallback";
+import { openToken, sealToken } from "./sealed";
+import { githubInstallationPlace } from "./sealedPlaces";
 
 export type InstallationToken = { token: string; expires_at: number; permissions?: Record<string, string> };
 
@@ -130,9 +132,12 @@ export async function getInstallationToken(
     ...(repository ? { repository } : {}),
   });
 
-  if (cachedToken && cachedToken.expires_at > Date.now() + 5 * 60 * 1000) {
+  // One that does not open is minted again: the cache only saves a request.
+  const place = githubInstallationPlace(args.installation_id, repository);
+  const held = cachedToken && cachedToken.expires_at > Date.now() + 5 * 60 * 1000 ? await openToken(cachedToken.token, place).catch(() => null) : null;
+  if (held) {
     return {
-      token: cachedToken.token,
+      token: held,
       expires_at: cachedToken.expires_at,
       ...(cachedToken.permissions ? { permissions: cachedToken.permissions } : {}),
     };
@@ -170,10 +175,11 @@ export async function getInstallationToken(
   const expiresAt = new Date(data.expires_at).getTime();
   const permissions = stringPermissions(data.permissions);
 
-  await ctx.runMutation(internal.githubApp.cacheToken, {
+  const sealed = await sealToken(ctx, data.token, place).catch(() => null); // never cached as it is
+  if (sealed) await ctx.runMutation(internal.githubApp.cacheToken, {
     installation_id: args.installation_id,
     ...(repository ? { repository } : {}),
-    token: data.token,
+    token: sealed,
     expires_at: expiresAt,
     ...(permissions ? { permissions } : {}),
   });

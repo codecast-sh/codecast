@@ -1,3 +1,4 @@
+import { openToken } from "./lib/sealed";
 import { v } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { action, internalAction } from "./_generated/server";
@@ -53,7 +54,7 @@ async function githubFetch(
   const response = await fetch(url, {
     method: init.method,
     headers: {
-      "Authorization": `Bearer ${token}`,
+      "Authorization": `Bearer ${await openToken(token)}`,
       "Accept": "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "Content-Type": "application/json",
@@ -98,7 +99,7 @@ export const postPRComment = internalAction({
     const response = await fetch(url, {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${args.github_access_token}`,
+        "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
@@ -527,7 +528,7 @@ export const postCommentToGitHub = internalAction({
         const response = await fetch(url, {
           method: "POST",
           headers: {
-            "Authorization": `Bearer ${args.github_access_token}`,
+            "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "Content-Type": "application/json",
@@ -613,7 +614,7 @@ export const syncRepositoryCommits = internalAction({
 
       const response = await fetch(url, {
         headers: {
-          "Authorization": `Bearer ${args.github_access_token}`,
+          "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
           "Accept": "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
         },
@@ -635,7 +636,7 @@ export const syncRepositoryCommits = internalAction({
         const commitUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/commits/${commit.sha}`;
         const detailResponse = await fetch(commitUrl, {
           headers: {
-            "Authorization": `Bearer ${args.github_access_token}`,
+            "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
           },
@@ -706,7 +707,7 @@ export const getUserRepositories = internalAction({
 
     const response = await fetch(url, {
       headers: {
-        "Authorization": `Bearer ${args.github_access_token}`,
+        "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
       },
@@ -746,7 +747,7 @@ export type PRPath = { filename: string; status: string; sha?: string; previous_
  */
 export async function fetchPRFiles(repository: string, prNumber: number, token: string) {
   const [owner, repo] = splitRepository(repository);
-  const headers = { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  const headers = { "Authorization": `Bearer ${await openToken(token)}`, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
   const prResponse = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${prNumber}`, { headers });
   if (!prResponse.ok) throw new Error(`GitHub API error fetching PR: ${prResponse.status} ${await prResponse.text()}`);
   const prData = await prResponse.json();
@@ -831,9 +832,9 @@ function repoParts(repository: string): [string, string] {
   return [owner, repo];
 }
 
-function ghHeaders(token: string) {
+async function ghHeaders(token: string) {
   return {
-    Authorization: `Bearer ${token}`,
+    Authorization: `Bearer ${await openToken(token)}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
   };
@@ -845,7 +846,7 @@ function ghHeaders(token: string) {
  * repository, which reads nothing like "not found" to whoever asked.
  */
 async function ghFetch(url: string, token: string, accept?: string): Promise<any> {
-  const headers = ghHeaders(token);
+  const headers = await ghHeaders(token);
   const response = await fetch(url, { headers: accept ? { ...headers, Accept: accept } : headers });
   if (response.status === 404) {
     throw new Error(`GitHub returned 404 for ${url} — the ref or path does not exist, or the installation does not cover this repository`);
@@ -878,7 +879,7 @@ async function ghGraphQL(
 ): Promise<{ data: any; errors?: { message: string }[] }> {
   const response = await fetch(`${GITHUB_API_BASE}/graphql`, {
     method: "POST",
-    headers: { ...ghHeaders(token), "Content-Type": "application/json" },
+    headers: { ...(await ghHeaders(token)), "Content-Type": "application/json" },
     body: JSON.stringify({ query, variables }),
   });
   if (!response.ok) {
@@ -1341,7 +1342,7 @@ export const getReadme = internalAction({
   handler: async (_ctx, args) => {
     const [owner, repo] = repoParts(args.repository);
     const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/readme?ref=${encodeURIComponent(args.ref)}`;
-    const response = await fetch(url, { headers: ghHeaders(args.github_access_token) });
+    const response = await fetch(url, { headers: await ghHeaders(args.github_access_token) });
     if (response.status === 404) return null;
     if (!response.ok) {
       throw new Error(`GitHub API error: ${response.status} ${await response.text()}`);

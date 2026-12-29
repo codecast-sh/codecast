@@ -192,8 +192,8 @@ describe("sign-in", () => {
     expect(github().authorization.params.scope).toBe("read:user user:email");
   });
 
-  test("stores the scopes GitHub reports (a comma list) beside the token", () => {
-    const row = github().profile({ id: 7, login: "ada", avatar_url: "u" }, { access_token: TOKEN, scope: "read:user,user:email" });
+  test("stores the scopes GitHub reports (a comma list) beside the token", async () => {
+    const row: any = await github().profile({ id: 7, login: "ada", avatar_url: "u" }, { access_token: TOKEN, scope: "read:user,user:email" });
     expect(row.github_access_token).toBe(TOKEN);
     expect(row.github_scopes).toEqual(BASIC);
   });

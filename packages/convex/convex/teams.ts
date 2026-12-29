@@ -1268,7 +1268,7 @@ export const syncGithubOrg = action({
     for (let page = 1; page <= GITHUB_ORG_MEMBER_PAGES_MAX; page++) {
       const membersResponse = await fetch(
         `${GITHUB}/orgs/${encodeURIComponent(org)}/members?per_page=100&page=${page}`,
-        { headers: githubHeaders(githubToken) },
+        { headers: await githubHeaders(githubToken) },
       );
       if (!membersResponse.ok) throw new Error(`Failed to fetch GitHub org members (GitHub answered ${membersResponse.status})`);
 

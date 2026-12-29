@@ -8,6 +8,7 @@
 // open pull request, it is mirrored there so the reviewer sees it where they
 // already work.
 
+import { openToken } from "./lib/sealed";
 import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
@@ -523,7 +524,7 @@ export const mirrorToGitHub = internalAction({
     if (!auth) return { ok: false, reason: "no_token" };
 
     const [owner, repo] = pr.repository.split("/");
-    const headers = githubHeaders(auth.token);
+    const headers = await githubHeaders(auth.token);
 
     // A line comment needs a commit to anchor to; without a line there is
     // nothing to anchor and the comment goes on the conversation instead.
@@ -579,9 +580,9 @@ export const mirrorToGitHub = internalAction({
 const REPLY_MIRROR_ATTEMPTS = 5;
 const REPLY_MIRROR_WAIT_MS = 2000;
 
-function githubHeaders(token: string) {
+async function githubHeaders(token: string) {
   return {
-    Authorization: `Bearer ${token}`,
+    Authorization: `Bearer ${await openToken(token)}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
     "Content-Type": "application/json",
@@ -613,7 +614,7 @@ export const mirrorEditToGitHub = internalAction({
 
     const response = await fetch(githubCommentUrl(pr.repository, comment as any), {
       method: "PATCH",
-      headers: githubHeaders(auth.token),
+      headers: await githubHeaders(auth.token),
       body: JSON.stringify({ body: comment.content }),
     });
     if (!response.ok) {
@@ -646,7 +647,7 @@ export const mirrorDeleteToGitHub = internalAction({
 
     const response = await fetch(githubCommentUrl(pr.repository, args), {
       method: "DELETE",
-      headers: githubHeaders(auth.token),
+      headers: await githubHeaders(auth.token),
     });
     // Already gone on GitHub is the outcome we wanted.
     if (!response.ok && response.status !== 404) {

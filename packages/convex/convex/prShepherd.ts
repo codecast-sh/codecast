@@ -1,3 +1,4 @@
+import { openToken } from "./lib/sealed";
 import { v } from "convex/values";
 import { inlineForeignText } from "@codecast/shared/contracts";
 import { internalMutation, internalQuery, internalAction, mutation, query, type ActionCtx } from "./functions";
@@ -709,7 +710,7 @@ export async function scheduleMergeStateRefreshes(
 /** True when GitHub's head of `base.branch` is a later commit than the push this sweep was scheduled for. */
 export async function basePushedSince(repository: string, base: SweepBase, token: string): Promise<boolean> {
   const response = await fetch(`${GITHUB_API_BASE}/repos/${repository}/branches/${encodeURIComponent(base.branch)}`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+    headers: { Authorization: `Bearer ${await openToken(token)}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
   }).catch(() => null);
   if (!response?.ok) return false;
   const head = (await response.json().catch(() => null))?.commit?.sha;

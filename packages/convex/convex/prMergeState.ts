@@ -1,6 +1,7 @@
 // Reading one pull request's merge state from GitHub (mergeability, head and
 // base, how far behind its base it is) and writing it through
 // prShepherd.applyMergeState. The refresh actions in prShepherd.ts drive it.
+import { openToken } from "./lib/sealed";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 
@@ -25,7 +26,7 @@ export async function fetchMergeState(
 
   const [owner, repo] = pr.repository.split("/");
   const headers = {
-    Authorization: `Bearer ${token}`,
+    Authorization: `Bearer ${await openToken(token)}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
   };

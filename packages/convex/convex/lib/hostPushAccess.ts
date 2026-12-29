@@ -63,7 +63,7 @@ async function askGithub(signal: AbortSignal, path: string, token: string, body?
   try {
     const r = await fetch(`${GITHUB}${path}`, {
       ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
-      headers: { ...githubHeaders(token), ...(body ? { "Content-Type": "application/json" } : {}) },
+      headers: { ...(await githubHeaders(token)), ...(body ? { "Content-Type": "application/json" } : {}) },
       redirect: "manual",
       signal,
     });
