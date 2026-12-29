@@ -12,7 +12,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { httpAction, type MutationCtx } from "../_generated/server";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "../functions";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import {
   HELP_REPLY,
   PAIR_CODE_BAD_REPLY,
@@ -181,6 +181,8 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
   // Before a number pairs, there may be no phone link to carry its STOP.
   if (links.some((l) => l.opted_out_at) || await phoneOptOut(ctx, handle)) {
     await settle({ status: "ignored" });
+    const asked = token ? await livePairToken(ctx, token, now) : null;
+    if (asked && !asked.opted_out) await ctx.db.patch(asked._id, { opted_out: true });
     return "opted_out";
   }
 
@@ -192,9 +194,7 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
     if (await windowSpent(ctx.db, key, WRONG_CODES_PER_HOUR, HOUR_MS) !== null) return "pair_limited";
     let owner: Id<"users"> | undefined;
     if (token && !handle.includes("@")) {
-      const hash = await hashPairToken(token);
-      const match = await ctx.db.query("phone_pair_tokens").withIndex("by_hash", (q: any) => q.eq("token_hash", hash)).unique();
-      if (match && match.expires_at > now) owner = match.user_id;
+      owner = (await livePairToken(ctx, token, now))?.user_id;
     } else if (code) {
       const hash = await hashPairCode(handle, code);
       owner = links.find((l) => l.pair_code_hash === hash && l.pair_code_expires_at > now)?.user_id;
@@ -417,6 +417,12 @@ async function clearPairing(ctx: MutationCtx, userId: Id<"users">) {
   return links.find((l) => l.verified_at) ?? links[0];
 }
 
+async function livePairToken(ctx: any, token: string, now: number): Promise<Doc<"phone_pair_tokens"> | null> {
+  const hash = await hashPairToken(token);
+  const row = await ctx.db.query("phone_pair_tokens").withIndex("by_hash", (q: any) => q.eq("token_hash", hash)).unique();
+  return row && row.expires_at > now ? row : null;
+}
+
 export const startTokenPairing = mutation({
   args: {},
   handler: async (ctx): Promise<{ token: string; expires_at: number; line: string; pairing_id: string }> => {
@@ -513,6 +519,8 @@ export type MyPhone = {
   opted_out: boolean;
   pairing_until: number | null;
   pairing_id?: string | null;
+  /** The current code was sent from a phone that texted STOP. */
+  pairing_opted_out?: boolean;
   text_decisions: boolean;
   text_blocked: boolean;
   text_deploy_failed: boolean;
@@ -541,6 +549,7 @@ export const myPhone = query({
       opted_out: !!l?.opted_out_at,
       pairing_until: until > Date.now() ? until : null,
       pairing_id: token && token.expires_at > Date.now() ? token._id : null,
+      pairing_opted_out: !!token?.opted_out && token.expires_at > Date.now(),
       text_decisions: l?.text_decisions ?? true,
       text_blocked: l?.text_blocked ?? true,
       text_deploy_failed: l?.text_deploy_failed ?? false,

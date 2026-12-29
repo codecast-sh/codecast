@@ -351,12 +351,17 @@ describe("pairing by token", () => {
     expect((await inbound(t, token, { from: "user@example.org" })).body.outcome).toBe("pair_code_bad");
     expect((await inbound(t, "STOP")).body.outcome).toBe("stop");
     expect((await inbound(t, "HELP")).body.outcome).toBe("help");
+    expect(await as.query(phone.myPhone, {})).toMatchObject({ pairing_opted_out: false });
+    const texts = sends().length;
     expect((await inbound(t, token)).body.outcome).toBe("opted_out");
+    expect(sends()).toHaveLength(texts);
+    expect(await as.query(phone.myPhone, {})).toMatchObject({ verified: false, pairing_opted_out: true });
     expect(JSON.stringify(await rows(t))).not.toContain(token);
     expect((await inbound(t, "START")).body.outcome).toBe("start");
     expect((await inbound(t, `Pair my phone with codecast: ${token}`)).body.outcome).toBe("paired");
     await inbound(t, "STOP");
     const retry = await as.mutation(phone.startTokenPairing, {});
+    expect(await as.query(phone.myPhone, {})).toMatchObject({ pairing_opted_out: false });
     expect((await inbound(t, retry.token)).body.outcome).toBe("opted_out");
     await inbound(t, "START");
     expect(await as.query(phone.myPhone, {})).toMatchObject({ verified: true, pairing_id: retry.pairing_id });

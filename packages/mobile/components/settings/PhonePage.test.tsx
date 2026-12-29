@@ -26,7 +26,7 @@ mock.module('@codecast/web/hooks/useI18n', () => ({ useT: () => (s: string) => s
 const copied: string[] = [];
 mock.module('@/lib/clipboard', () => ({ copyToClipboard: async (s: string) => { copied.push(s); } }));
 const phone = {
-  line: '+14155550100', handle: '+14155550101', verified: true, pairing_id: null as string | null,
+  line: '+14155550100', handle: '+14155550101', verified: true, pairing_id: null as string | null, pairing_opted_out: false,
   text_decisions: false, text_blocked: true, text_deploy_failed: false, text_from_team: true,
 };
 let issuance = 0;
@@ -71,7 +71,12 @@ test('replacing a phone keeps the old link until verification and shows all four
   await press('+1 (415) 555-0100');
   await press('Pair my phone with codecast: TEST-TEST-XYZ');
   expect(copied).toEqual([phone.line, 'Pair my phone with codecast: TEST-TEST-XYZ']);
-  state.myPhone = { ...state.myPhone, handle: '+14155550102', pairing_id: null };
+  const hint = () => screen.root.findByProps({ title: 'Text with codecast' }).props.footnote;
+  expect(hint()).not.toContain('START');
+  state.myPhone = { ...state.myPhone, pairing_opted_out: true };
+  await act(async () => { screen.update(<PhonePage />); });
+  expect(hint()).toContain('Text START to +1 (415) 555-0100');
+  state.myPhone = { ...state.myPhone, handle: '+14155550102', pairing_id: null, pairing_opted_out: false };
   await act(async () => { listeners.forEach((notify) => notify()); });
   expect(screen.root.findByProps({ testID: 'phone-paired-handle' }).props.children).toBe('+1 (415) 555-0102');
   expect(settings()).toEqual(original);
