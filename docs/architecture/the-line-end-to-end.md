@@ -213,8 +213,12 @@ the checkout's root unless the role's folder is in the same repository. With
 no line machine declared for it anywhere, they run on the runner's own machine
 if the role's folder is in that repository. Otherwise they wait and say why: a
 role in another repository never starts them on its own machine, and declared
-machines that are offline or signed out are waited for. A run that waits uses
-no place that a problem behind it could take. A flow that takes a branch
+machines that are offline, or signed out of an agent the flow's own stations
+start, are waited for. A run that waits uses no place that a problem behind it
+could take. A detached start by hand keeps its folder only when that folder is
+known to be in the flow's repository. The run records the repository
+(`workflow_runs.flow_repository`), so a queued resume goes on where it was
+placed, whatever the flow names by then. A flow that takes a branch
 (`change` and its variants, segments such as `review`), or whose graph says
 `repository="any"`, is shared: a save ties it to no repository, and clears one
 an earlier save named. A flow that names none, and any flow outside the

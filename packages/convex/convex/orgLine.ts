@@ -23,7 +23,7 @@ import { lineSlugOf } from "./orgRoles";
 import { flowsOf, isLineRunSlug, lineRouteFor, liveFlowOn, workspaceFlows } from "./workflows";
 import { seatPlace } from "./lib/seatPlace";
 import { deviceWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns } from "./lib/linePlacement";
-import { claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineTakes, seatOf, type LineLoad, type LineLoads, type RunPlace } from "./lib/lineLoad";
+import { askOfFlow, claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineTakes, seatOf, type LineLoad, type LineLoads, type RunAsk, type RunPlace } from "./lib/lineLoad";
 import { flowRepository } from "./lib/flowRoute";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
@@ -295,47 +295,51 @@ export async function flowOfStart(ctx: Ctx, seatId: Id<"users">, slug: string, t
   return { workflow: route?.workflow ?? await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", seatId).eq("slug", slug)).first() };
 }
 
-/** The repository a role's run of `slug` (its own line by default) on `task` must start in, when its flow names one. With
- *  no task, the flow its workspace's problems take when none of its versions serves their source. */
-export async function repositoryOfStart(ctx: Ctx, role: any, task?: any, slug: string = lineSlugOf(role)): Promise<string | undefined> {
+/** The flow a role's run of `slug` (its own line by default) on `task` takes. With no task, the one its workspace's
+ *  problems take when none of its versions serves their source. */
+async function roleFlow(ctx: Ctx, role: any, task?: any, slug: string = lineSlugOf(role)): Promise<any> {
   const { runner } = await seatOf(ctx, role);
-  const { workflow } = await flowOfStart(ctx, runner as Id<"users">, slug, task ?? (role.team_id ? { workspace: `team:${role.team_id}` } : null));
-  return flowRepository(workflow);
+  return (await flowOfStart(ctx, runner as Id<"users">, slug, task ?? (role.team_id ? { workspace: `team:${role.team_id}` } : null))).workflow;
 }
 
-/** Every repository a role's problems can start in: its own flow's, and each flow's that serves a source. */
-async function startRepositories(ctx: Ctx, role: any): Promise<Set<string | undefined>> {
+/** What that run asks of its machines: its flow's repository and the agents its stations start (lineLoad.askOfFlow). */
+export const askOfStart = async (ctx: Ctx, role: any, task?: any, slug?: string): Promise<RunAsk> => askOfFlow(ctx, await roleFlow(ctx, role, task, slug));
+
+/** Everything a role's problems can ask, each once: its own flow's, and each flow's that serves a source. */
+async function startAsks(ctx: Ctx, role: any): Promise<RunAsk[]> {
   const slug = lineSlugOf(role);
-  const out = new Set([await repositoryOfStart(ctx, role)]);
-  if (!isLineRunSlug(slug)) return out;
+  const asks = new Map<string, RunAsk>();
+  const add = (ask: RunAsk) => asks.set(`${ask.repository ?? ""}|${ask.needs?.join(",") ?? ""}`, ask);
+  add(await askOfStart(ctx, role));
+  if (!isLineRunSlug(slug)) return [...asks.values()];
   const { runner } = await seatOf(ctx, role);
   const live = role.team_id ? await liveFlowOn(ctx, `team:${role.team_id}`) : null;
   const rows = live ? await workspaceFlows(ctx, live.workspace) : await flowsOf(ctx, runner as Id<"users">);
-  for (const w of rows) if (live || w.serves?.length) out.add(flowRepository(w));
-  return out;
+  for (const w of rows) if (live || w.serves?.length) add(await askOfFlow(ctx, w));
+  return [...asks.values()];
 }
 
 export type Turn = { load: LineLoad; place?: RunPlace; started: boolean };
 
 /**
  * A role's problems, each at its turn in rank order: on the machines of the
- * repository its own flow names, taking a slot there when one is free. One
+ * repository its own flow names that can start that flow's agents, taking a
+ * slot there when one is free. One
  * that finds none takes nothing, so what other machines can take behind it
  * still starts. The sweep starts by this and the queue says why by it.
  * `allFull` is true once no later problem could start.
  */
 async function lineTurns(ctx: Ctx, role: any, now: number, loads: LineLoads, roles?: any[]) {
-  const repositories = await startRepositories(ctx, role);
-  const [only] = repositories;
-  const loadOf = (repository: string | undefined) => lineLoadFor(ctx, role, now, loads, roles, { repository });
+  const asks = await startAsks(ctx, role);
+  const loadOf = (ask: RunAsk) => lineLoadFor(ctx, role, now, loads, roles, ask);
   return {
     async take(task: any): Promise<Turn> {
-      const load = await loadOf(repositories.size === 1 ? only : await repositoryOfStart(ctx, role, task));
+      const load = await loadOf(asks.length === 1 ? asks[0] : await askOfStart(ctx, role, task));
       if (freeSlots(load) <= 0) return { load, started: false };
       return { load, place: claimSlot(load), started: true };
     },
     async allFull(): Promise<boolean> {
-      for (const r of repositories) if (freeSlots(await loadOf(r)) > 0) return false;
+      for (const ask of asks) if (freeSlots(await loadOf(ask)) > 0) return false;
       return true;
     },
   };
@@ -464,7 +468,7 @@ export async function planSweep(ctx: Ctx, now = Date.now(), o: { loads?: boolean
     if (!(await linesRunIn(ctx, role, featureOn))) continue;
     if (o.loads) {
       const before = loads.size;
-      const load = await lineLoadFor(ctx, role, now, loads, roles, { repository: await repositoryOfStart(flowReads, role) });
+      const load = await lineLoadFor(ctx, role, now, loads, roles, await askOfStart(flowReads, role));
       if (loads.size > before) (result.loads ??= []).push({ runner: load.runner, project_path: (await seatOf(ctx, role)).project_path ?? "", working: loadWorking(load), cap: load.cap, pool: load.pool ? load.pool.slots.map((sl) => ({ ...sl })) : null });
     }
     const id = String(role._id);
@@ -529,9 +533,9 @@ async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: Lin
       if (!out.some((o) => o.device === run.runner_device) && (await slotStillFree(ctx, null, queuedPlace(run)))) out.push({ run_id: String(run._id), device: run.runner_device });
       continue;
     }
-    // The run's own flow names its machines, as at its start: one whose role sits in another repository stands on a
+    // Its machines are those of the repository it was placed in: one whose role sits in another repository stands on a
     // machine that is in no pool of the role's folder.
-    const repository = await repositoryOfRun(flowReads, run);
+    const repository = await repositoryOfRun(flowReads, role, run);
     const load = await lineLoadFor(ctx, role, now, loads, roles, { repository });
     const slot = load.pool?.slots.find((s) => s.device === run.runner_device);
     if (repository && slot && !pathUnderRoot(run.project_path ?? "", slot.root)) continue;
@@ -542,9 +546,14 @@ async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: Lin
   return out;
 }
 
-/** The repository a run's flow names, its row read once a pass. */
-const repositoryOfRun = async (ctx: Ctx, run: any): Promise<string | undefined> =>
-  run.workflow_id ? flowRepository(await readOnce(ctx, `flow:${run.workflow_id}`, () => ctx.db.get(run.workflow_id))) : undefined;
+/** The repository a role's run was placed in, whatever its flow names now (workflow_runs.flow_repository). A run from
+ *  before that record, of a flow that names one, reads the checkout it stands in on its machine. Its flow's row is read
+ *  once a pass. */
+async function repositoryOfRun(ctx: Ctx, role: any, run: any): Promise<string | undefined> {
+  if (run.flow_repository || !run.workflow_id) return run.flow_repository;
+  const named = flowRepository(await readOnce(ctx, `flow:${run.workflow_id}`, () => ctx.db.get(run.workflow_id)));
+  return named && ((await lineSlotOf(ctx, role, queuedPlace(run)))?.slot.origin ?? named);
+}
 
 /** Where a queued run's lines would run: its role's workspace, else its own. */
 const queuedScope = (run: any, role: any) => role ?? { team_id: run.team_id, scope_user_id: run.team_id ? undefined : run.user_id };
@@ -566,7 +575,7 @@ export async function resumePlanned(ctx: Ctx, runId: string, now = Date.now()): 
   if (!run?.resume_queued || !run.runner_device) return null;
   if (!(await inLineScope(ctx, run, role))) return resumeQueuedRun(ctx, run._id, now);
   if (!(await linesRunIn(ctx, queuedScope(run, role), new Map()))) return null;
-  if (!(await slotStillFree(ctx, role, queuedPlace(run), role ? await repositoryOfRun(ctx, run) : undefined))) return null;
+  if (!(await slotStillFree(ctx, role, queuedPlace(run), role ? await repositoryOfRun(ctx, role, run) : undefined))) return null;
   return resumeQueuedRun(ctx, run._id, now);
 }
 
@@ -589,7 +598,7 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
   if (retiredFlowLine(lineSlugOf(role))) return null;
   const task = await ctx.db.get(p.task_id);
   if (!task || task.status !== "open" || task.workflow_run_id || task.ephemeral) return null;
-  const repository = await repositoryOfStart(ctx, role, task);
+  const repository = flowRepository(await roleFlow(ctx, role, task));
   if (p.place ? !(await slotStillFree(ctx, role, p.place, repository)) : !(await ownMachineTakes(ctx, role, now, repository))) return null;
   const runId = String(await startLineRun(ctx, role, task, now, p.place));
   if (flow) await ctx.db.patch(flow._id, { counters: { day: utcDay(now), hands: flowHands(flow, now) + 1 } });
@@ -702,7 +711,7 @@ export async function lineQueueFor(ctx: Ctx, role: any, now = Date.now()): Promi
   const reads = readOnlyPass(ctx);
   const ranked = await rankedCandidates(reads, role);
   const loads: LineLoads = new Map();
-  const load = await lineLoadFor(reads, role, now, loads, undefined, { repository: await repositoryOfStart(reads, role) });
+  const load = await lineLoadFor(reads, role, now, loads, undefined, await askOfStart(reads, role));
   const working = loadWorking(load);
   const hands = await roleHandsToday(ctx, role, now);
   const fullWait = (at: LineLoad) => (!at.pool && at.gap) || admissionWaitWords("runs", loadWorking(at), !!at.pool);

@@ -84,6 +84,20 @@ describe("marking a finding wrong", () => {
     expect(await s.t.run(async (ctx) => await roleHandsToday(ctx, (await ctx.db.get(s.role))!, Date.now()))).toBe(1);
   });
 
+  test("waits for a machine that can start the diagnosis flow's own agents, in that flow's repository", async () => {
+    const s = await setup({ lineOn: true });
+    const box = await s.t.run(async (ctx) => {
+      await ctx.db.insert("workflows", { user_id: s.user, workspace: `user:${s.user}`, slug: JUDGE_REVIEW_GRAPH, name: JUDGE_REVIEW_GRAPH, source: "", nodes: [{ id: "diagnose", type: "agent", agent: "claude" }], edges: [], runs_from: "library", repository: "github.com/acme/product", created_at: T0, updated_at: T0 } as any);
+      return await ctx.db.insert("devices", { user_id: s.user, device_id: "box", label: "Box", platform: "linux", last_seen: Date.now(), cc_accounts: { profiles: [] }, line_slots: [{ root: "/code/product", origin: "github.com/acme/product", runs: 2 }] } as any);
+    });
+    const review = await s.mark(s.f1);
+    expect(review).toMatchObject({ state: "waiting", waiting_on: expect.stringContaining("Box has no Claude sign-in") });
+    await s.t.run(async (ctx) => { await ctx.db.patch(box, { cc_accounts: undefined } as any); });
+    expect(await s.t.run(async (ctx) => await sweepJudgeReviews(ctx, Date.now()))).toMatchObject({ started: 1 });
+    const run = await s.get((await s.get(s.f1)).judge_review.diagnosis_run_id);
+    expect(run).toMatchObject({ runner_device: "box", project_path: "/code/product", flow_repository: "github.com/acme/product" });
+  });
+
   test("in a trial project the line never starts a diagnosis, and the run that ruled it records one from waiting", async () => {
     const s = await setup();
     await s.t.run(async (ctx) => { await ctx.db.patch(s.project, { line_trial: { since: Date.now() } } as any); });

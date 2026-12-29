@@ -228,4 +228,97 @@ describe("a run starts in its flow's repository", () => {
     at.tables.conversations.push({ _id: "conversations_old", user_id: HOST, git_root: "/old/tool", project_path: "/old/tool", git_remote_url: TOOL, updated_at: 1 });
     await expect((createFromCli as any)._handler(at.ctx, { api_token: TOKEN, workflow_name: "onefix", task_id: "ct-1", project_path: "/old/tool", detach: true, run_on_device: "laptop" })).rejects.toThrow(NONE);
   });
+
+  // Claude's sign-in on a machine whose accounts hold none (linePlacement.missingAgentOn).
+  const signedOut = (h: any) => ({ ...h, cc_accounts: { profiles: [] } });
+  const CLAUDE = [{ id: "build", type: "agent", agent: "claude" }];
+  const NO_CLAUDE = "no line machine can run its flow now: product has no Claude sign-in (`claude auth login` there)";
+
+  test("a detached run from a folder no machine or session names a repository for goes to a machine of its flow's, else is refused", async () => {
+    const from = (ctx: any, over: Record<string, any> = {}) => (createFromCli as any)._handler(ctx, { api_token: TOKEN, workflow_name: "onefix", task_id: "ct-1", project_path: "/unreported/tool", detach: true, run_on_device: "laptop", ...over });
+    // "ghost": the asking machine has no row of its own.
+    for (const run_on_device of ["laptop", "ghost"]) {
+      const some = await seated([host("tool", TOOL), host("product", PRODUCT)]);
+      await from(some.ctx, { run_on_device });
+      expect(placed(some.tables)).toEqual([["product", "/code/product"]]);
+      const none = await seated([host("tool", TOOL)]);
+      await expect(from(none.ctx, { run_on_device })).rejects.toThrow("nothing says which repository /unreported/tool is in");
+      expect(none.tables.workflow_runs).toEqual([]);
+    }
+    // Named outright, the asking machine is held to the same.
+    const here = await seated([host("tool", TOOL)]);
+    await expect(from(here.ctx, { place_device: "laptop" })).rejects.toThrow("nothing says which repository /unreported/tool is in");
+    await from(here.ctx, { place_device: "laptop", place_origin: PRODUCT });
+    expect(placed(here.tables)).toEqual([["laptop", "/unreported/tool"]]);
+    // A flow that names no repository starts where it was asked for, as before.
+    const { repository: _r, ...unnamed } = onefix;
+    const free = await seated([host("tool", TOOL)], unnamed);
+    await from(free.ctx);
+    expect(free.tables.workflow_runs.map((r) => r.project_path)).toEqual(["/unreported/tool"]);
+  });
+
+  test("a machine without the sign-in its flow's stations need takes no problem: from the web, the live flow, the role's sweep and its queue", async () => {
+    const flow = { ...onefix, serves: ["judge"], nodes: CLAUDE };
+    const own = { live_flows: [], signals: [{ _id: "signals_1", task_id: "tasks_1", source: "Judge", created_at: 1 }] };
+    for (const extra of [{}, own]) {
+      const web = await seated([signedOut(host("product", PRODUCT))], flow, extra);
+      expect(await startLineCauseCore(web.ctx, HOST as any, "tasks_1" as any)).toMatchObject({ run_id: null, queued: expect.stringContaining(NO_CLAUDE) });
+      const swept = await seated([signedOut(host("product", PRODUCT))], flow, extra);
+      expect((await lineQueueFor(swept.ctx, swept.tables.org_roles[0], NOW)).items.map((i) => i.waiting)).toEqual([NO_CLAUDE]);
+      expect((await sweepCore(swept.ctx, NOW)).started).toEqual([]);
+      expect([...web.tables.workflow_runs, ...swept.tables.workflow_runs]).toEqual([]);
+    }
+  });
+
+  test("two flows of one repository each take a machine that can start their own agents", async () => {
+    // ct-1's flow starts Claude, ct-2's and ct-3's (the role's line) only commands; both are in the product's repository.
+    const at = await ownLine([signedOut(host("product", PRODUCT))], { repository: normalizeGitOrigin(PRODUCT)! });
+    at.tables.workflows[0].nodes = CLAUDE;
+    expect(await waits(at)).toEqual([["ct-1", NO_CLAUDE], ["ct-2", null], ["ct-3", null]]);
+    await sweepCore(at.ctx, NOW);
+    expect(startedOn(at.tables)).toEqual([["tasks_2", "product"], ["tasks_3", "product"]]);
+  });
+
+  test("under a live flow, a member's own stations decide its machine, never the spine's", async () => {
+    const member = { ...onefix, _id: "workflows_member", slug: "member", name: "member", serves: ["judge"], source: 'digraph member { graph [extends="onefix"] }' };
+    const signals = [{ _id: "signals_1", task_id: "tasks_1", source: "Judge", created_at: 1 }];
+    const pass = async (spineNodes: any[], memberNodes: any[]) => {
+      const at = await seated([signedOut(host("product", PRODUCT))], { ...onefix, nodes: spineNodes }, { signals });
+      at.tables.workflows.push({ ...member, nodes: memberNodes });
+      return (await sweepCore(at.ctx, NOW)).started.map((s) => s.place?.device);
+    };
+    expect(await pass(onefix.nodes, CLAUDE)).toEqual([]);
+    expect(await pass(CLAUDE, onefix.nodes)).toEqual(["product"]);
+    // The stations are the version's a start pins, not the row's as last pushed.
+    const pinned = await seated([signedOut(host("product", PRODUCT))], onefix, { workflow_versions: [{ _id: "workflow_versions_1", workflow_id: onefix._id, at: 1, snapshot: { ...onefix, nodes: CLAUDE } }] });
+    expect((await sweepCore(pinned.ctx, NOW)).started).toEqual([]);
+  });
+
+  test("a queued run resumes where it was placed, whatever repository its flow names by then", async () => {
+    const queuedAt = { status: "failed", current_node_id: "stopped", node_statuses: [{ node_id: "build", status: "completed", completed_at: NOW }, { node_id: "stopped", status: "failed", completed_at: NOW }], resume_queued: { at: "build", by: HOST, since: NOW - 1000 } };
+    const recorded = async () => {
+      const at = await seated([host("tool", TOOL), host("product", PRODUCT)], { ...onefix });
+      await sweepCore(at.ctx, NOW);
+      expect(at.tables.workflow_runs[0].flow_repository).toBe(normalizeGitOrigin(PRODUCT)!);
+      Object.assign(at.tables.workflow_runs[0], queuedAt);
+      return at;
+    };
+    // A run from before the record: its machine's own checkout says where it stands.
+    const before = async () => {
+      const at = await recorded();
+      delete at.tables.workflow_runs[0].flow_repository;
+      return at;
+    };
+    for (const [start, now] of [[recorded, normalizeGitOrigin(TOOL)], [recorded, undefined], [before, normalizeGitOrigin(TOOL)]] as const) {
+      const at = await start();
+      at.tables.workflows[0].repository = now;
+      expect((await sweepCore(at.ctx, NOW)).resumed).toEqual([{ run_id: at.tables.workflow_runs[0]._id, device: "product" }]);
+      expect(at.tables.workflow_runs[0]).toMatchObject({ status: "running", runner_device: "product", project_path: "/code/product" });
+    }
+    // Its own machine full, it waits, though the machines of the flow's new repository are free.
+    const full = await recorded();
+    full.tables.workflows[0].repository = normalizeGitOrigin(TOOL)!;
+    full.tables.devices.find((d) => d.device_id === "product").line_slots[0].runs = 0;
+    expect((await sweepCore(full.ctx, NOW)).resumed).toEqual([]);
+  });
 });

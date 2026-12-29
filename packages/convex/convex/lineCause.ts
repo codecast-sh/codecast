@@ -19,7 +19,7 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { allRolesInBoundary, userCanAccessRole } from "./lib/orgAccess";
 import { projectLeadOf } from "@codecast/shared/contracts/orgLead";
 import { commitSignal, normalizeSignal } from "./signals";
-import { repositoryOfStart, requeueForSweep, startLineRun } from "./orgLine";
+import { askOfStart, requeueForSweep, startLineRun } from "./orgLine";
 import { admitRoleRun } from "./lib/lineLoad";
 import { cancelCore, liveRunRefusal } from "./workflow_runs";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
@@ -93,7 +93,7 @@ export async function startLineCauseCore(ctx: any, userId: Id<"users">, taskId: 
   // problem goes back to the queue and the sweep starts it in rank order. A live run refuses either way.
   const refusal = await liveRunRefusal(ctx, await ctx.db.get(taskId));
   if (refusal) throw new ConvexError(refusal);
-  const room = await admitRoleRun(ctx, role, Date.now(), undefined, { repository: await repositoryOfStart(ctx, role, task) });
+  const room = await admitRoleRun(ctx, role, Date.now(), undefined, await askOfStart(ctx, role, task));
   if ("waiting" in room) return { run_id: null, role_handle: role.handle, queued: await requeueForSweep(ctx, role, task, userId, Date.now(), room.waiting, room.until) };
   const runId = await startLineRun(ctx, role, task, Date.now(), room.place);
   return { run_id: runId as Id<"workflow_runs"> | null, role_handle: role.handle };

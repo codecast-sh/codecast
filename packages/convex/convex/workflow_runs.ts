@@ -730,10 +730,12 @@ export async function liveRunRefusal(ctx: Ctx, task: any, force?: boolean): Prom
   return `${task.short_id ?? "this task"} already has a live run (${run._id}, ${run.status}${at ? ` at ${at}` : ""}); one problem holds one run at a time. Wait for it to end, cancel it from its run page, or pass --force to start a second.`;
 }
 
-/** The run's pin at its start: a library run reads its flow versions instead, so only another run takes one. */
-async function pinFor(ctx: Ctx, workflowId: Id<"workflows"> | undefined, named: Id<"workflow_versions"> | undefined): Promise<{ graph_version_id?: Id<"workflow_versions"> }> {
+/** The run's pin at its start: a library run reads its flow versions instead, so only another run takes one. A library
+ *  run records the repository its flow names, which is where it is placed. */
+async function pinFor(ctx: Ctx, workflowId: Id<"workflows"> | undefined, named: Id<"workflow_versions"> | undefined): Promise<{ graph_version_id?: Id<"workflow_versions">; flow_repository?: string }> {
   const row: any = workflowId ? await ctx.db.get(workflowId) : null;
-  if (!row || row.runs_from === "library") return {};
+  const flow_repository = flowRepository(row);
+  if (!row || row.runs_from === "library") return flow_repository ? { flow_repository } : {};
   const ver = await versionToPin(ctx, workflowId, named);
   return ver ? { graph_version_id: ver._id } : {};
 }
@@ -941,10 +943,11 @@ export const createFromCli = mutation({
       : null;
     if (named && "refusal" in named) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${named.refusal}`);
     const chosen = named && "device" in named ? named : null;
-    const asker: any = !chosen && args.detach && args.run_on_device
+    const stays = args.detach && !chosen;
+    const asker: any = stays && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
-    const unfit = asker ? unfitFor(asker, { needs, lineRun, flow: workflowName, repository, checkout: repository ? await askedCheckout(ctx, asker, userId, args.project_path) : null, now }) : null;
+    const unfit = stays && (asker || repository) ? unfitFor(asker, { needs, lineRun, flow: workflowName, repository, checkout: repository ? await askedCheckout(ctx, asker, userId, args.project_path) : null, folder: args.project_path, now }) : null;
 
     // A detached line run on a problem whose role's runs work on a pool of
     // machines takes the sweep's admission (the-line-end-to-end.md LE6): the
