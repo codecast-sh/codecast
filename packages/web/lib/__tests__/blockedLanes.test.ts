@@ -514,3 +514,12 @@ test("a kept-off account with a current reading for the sessions' model is offer
   const [lane] = blockedLanes({ sessions: [{ _id: "a", owner_device_id: "host", pending_api_error_kind: "limit", model: "claude-fable-5-2" }], executorFor: laneExecutor([machine]), pool: [row("stale", 5, -0.1), row("fresh", 30, 50)], now: NOW });
   expect(lane.keptOff.map((a) => [a.email, a.measured])).toEqual([["fresh@x.com", true], ["stale@x.com", false]]);
 });
+
+test("a signed-out machine on a spent login waits for the sign-in to its other one, and never continues on the first", () => {
+  const login = (name: string, fable: number) => ({ ...read(name, 30, 90), login_expired_at: NOW - H, usage: { ...read(name, 30, 90).usage, scoped: [{ label: "Fable", percent: fable, resets_at: NOW + 50 * H }] } });
+  const mac: LaneDevice = { ...rented, active_email: "me@x.com", profiles: [login("me", 100), login("spare", 10)] };
+  for (const kind of ["limit", "context", "auth"]) {
+    const [lane] = blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", pending_api_error_kind: kind, model: "claude-fable-5-2" }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac], NOW), pool: [], now: NOW });
+    expect([kind, lane.state, lane.signIn?.email]).toEqual([kind, "wait", "spare@x.com"]);
+  }
+});
