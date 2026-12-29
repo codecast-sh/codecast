@@ -162,7 +162,8 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
   }
   if (!there) return "its folder is gone";
   if (!ownCheckout(tree)) return "it is no checkout of its own";
-  if (JSON.stringify(state.manifest.setup) !== JSON.stringify(setup)) return "it was made with another workspace manifest";
+  // Its links into the checkout were made from the old list, and a setup makes no links.
+  if (JSON.stringify(state.manifest.setup.share) !== JSON.stringify(setup.share)) return "it was made with another list of shared folders";
   const left = fs.existsSync(at.headFile) ? fs.readFileSync(at.headFile, "utf8").trim() : "";
   if (!left) return "the deploy step has no record of it";
   if ((await gitClear(tree, ["status", "--porcelain", "--untracked-files=all"])) === null) return "git gives no clear answer about it";
@@ -187,7 +188,8 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
  * Where the never-touch list covers the tree (treePolicy.ts), the step removes nothing: a tree it did not leave itself,
  * clean and at the commit it recorded, stays as it is and is named, and the step takes the next name
  * (`deploy-<target>-2`, -3, …) by the same test. One it did leave moves to `at` by a checkout that gives up rather than
- * write over a file.
+ * write over a file; made with another setup, it takes today's and runs it, since a new tree for each change of the
+ * manifest would stay for as long as the hold does.
  */
 export function keptTree(target: string, log: (line: string) => void = () => {}): (repo: string, at: string) => Promise<ScratchTree> {
   return async (repo, at) => {
@@ -211,7 +213,7 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
   // The commit a step left the tree at, which setupMark is not: that one names the commit of the last setup.
   const headFile = path.join(dir, `${name}.head`);
   const unlock = await acquireFileLock(path.join(dir, `${name}.lock`), { waitMs: 60_000, staleMs: KEPT_TREE_STALE_MS, signals: false, describe: `the ${name} tree`, what: `deploy step at ${at.slice(0, 7)}` });
-  const { readState } = await import("./workspace/contract.js");
+  const { readState, writeState } = await import("./workspace/contract.js");
   const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("./workspace/lifecycle.js");
   const { WORKTREES_DIR } = await import("./workspace/trash.js");
   const { heldReason } = await import("./workspace/treePolicy.js");
@@ -249,6 +251,11 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
       // No --force and no clean: git looks at each file it writes once more and gives up where one was changed since, or
       // where an untracked or ignored one is in the way. No hook of the repository runs, as none does on a reset.
       if (state && (await gitTry(state.path, ["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--no-overwrite-ignore", "-B", branch, at])) === null) return leave("git could not move it");
+      if (state && !sameSetup) {
+        // The mark goes first: a step that ends here leaves a tree whose setup is still to run.
+        fs.rmSync(setupMark, { force: true });
+        writeState(repo, { ...state, manifest: { ...state.manifest, setup: manifest.setup }, updatedAt: new Date().toISOString() });
+      }
     } else {
       // One that lost its .git link is made again: the reset would land on the checkout around it.
       moved = sameSetup && ownCheckout(state.path) && (await gitTry(state.path, ["reset", "-q", "--hard", at])) !== null && (await gitTry(state.path, ["clean", "-fdq"])) !== null;
