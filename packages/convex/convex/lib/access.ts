@@ -718,3 +718,9 @@ export async function resolveSessionConversation(
   // Owner-scoped resolution, including the managed_sessions fallback.
   return await findConversationBySessionReference(ctx, sessionRef, userId);
 }
+
+/** Who may read a workflow run: whoever ran it, and anyone its workspace grants. */
+export async function canReadRun(ctx: { db: any }, userId: Id<"users">, run: any): Promise<boolean> {
+  if (String(run.user_id) === String(userId)) return true;
+  return workspaceGrantsAccess(ctx, userId, await resolveWorkspaceKey(ctx, run));
+}

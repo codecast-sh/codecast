@@ -21,7 +21,7 @@ import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
-import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
+import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
 import { approveHeld } from "./lib/unlandedChange";
 import { closeApprovedLanded } from "./lib/taskLanded";
@@ -93,10 +93,7 @@ export async function runScope(
 // Owner always; otherwise the run's ACCESS key must grant the viewer. The
 // stored key when present, the write-time compute for rows minted before
 // the backfill (they resolve personal to their owner).
-export async function canReadRun(ctx: Ctx, userId: Id<"users">, run: any): Promise<boolean> {
-  if (String(run.user_id) === String(userId)) return true;
-  return workspaceGrantsAccess(ctx, userId, await resolveWorkspaceKey(ctx, run));
-}
+export { canReadRun };
 
 // ── LE16: status follows the line ────────────────────────────────────────────
 

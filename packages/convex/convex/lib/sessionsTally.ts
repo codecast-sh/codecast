@@ -9,7 +9,8 @@ import { childrenRunningOf, sessionActivity as railActivityOf } from "@codecast/
 import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, STOPPED_SHOWN_MS, shipOfLiveRun, shipOfStoppedRun, stoppedShipRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
-import { canReadRun, feedWorkflowOf, newRunReads } from "../workflow_runs";
+import { canReadRun } from "./access";
+import { newGraphMemo, runWorkflowOf } from "./runGraph";
 import { startQueuePlaces } from "./startQueue";
 
 /** What a row is doing, as `cast sessions` shows it under the row: the rail's
@@ -44,7 +45,7 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
     const parent = s.parent_conversation_id ?? s.spawned_by_conversation_id;
     if (parent) childrenOf.set(String(parent), [...(childrenOf.get(String(parent)) ?? []), s]);
   }
-  const reads = newRunReads();
+  const graphs = newGraphMemo();
   const places = new Map<string, Promise<Map<string, number>>>();
   for (const s of dormant) {
     const id = String(s._id);
@@ -69,7 +70,7 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
     // A session anyone may read can name a run its reader may not: only the viewer's own runs speak, as in the web's feeds.
     const readable = async (r: Doc<"workflow_runs">) => !viewer || (await canReadRun(ctx as any, viewer as any, r));
     // Each stamped as the run feeds stamp it (enrichRun): whether its flow takes the session's change.
-    const stamped = async (r: Doc<"workflow_runs">) => ({ ...r, takes_change: sourceTakesSessionChange((await feedWorkflowOf(ctx as any, r, reads))?.source) });
+    const stamped = async (r: Doc<"workflow_runs">) => ({ ...r, takes_change: sourceTakesSessionChange((await runWorkflowOf(ctx as any, r, undefined, graphs))?.source) });
     const runs = [];
     for (const r of await runsOf(LIVE_RUN_STATUSES, RAIL_RUN_READ)) if (await readable(r)) runs.push(await stamped(r));
     const run = selectSessionRun(runs);

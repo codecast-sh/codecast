@@ -13,7 +13,7 @@ import { runWorkflowOf } from "./lib/runGraph";
 import { siteUrl } from "./lib/siteUrl";
 import { changeSessionOf } from "./lib/taskOwner";
 import { canSendProductMessage } from "./pendingMessages";
-import { canReadRun } from "./workflow_runs";
+import { canReadRun } from "./lib/access";
 import { runNameOf, spawnerToTell, tellSpawner } from "./lib/runSpawnerTell";
 
 /** Whether the session waits on the run, on whatever machine it is (runParksSpawner counts only runs on the session's own). */
