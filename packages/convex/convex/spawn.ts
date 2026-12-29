@@ -30,6 +30,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
 import { ownDevice } from "./lib/startQueue";
+import { refuseMissingAgent } from "./lib/missingAgent";
 import { accountSpawnProblem } from "./lib/spawnAccount";
 import { poolMasks } from "./lib/poolLogins";
 
@@ -557,6 +558,7 @@ export const createSessionFromCli = mutation({
     if (args.cloud_device_id || args.cloud_seed) {
       await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", await ctx.db.get(conversationId)), apiToken: args.api_token }, "cloud_hosts_disabled");
     }
+    await refuseMissingAgent(ctx, userId, conversationId, args.cloud_device_id ?? targetDeviceId);
     // A named account the machine cannot launch on refuses the spawn (the throw
     // rolls the rows back) instead of running on another login.
     if (args.cc_account && !args.cloud_device_id && !args.cloud_seed) {

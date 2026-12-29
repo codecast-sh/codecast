@@ -1,6 +1,6 @@
 import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
-import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
+import { UNCONFIRMED_DELIVERY_REASON, isMidWorkReviveNotice, isMoveInterruptNotice, isRecoveryContinueClientId, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
 import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
@@ -178,7 +178,7 @@ async function rependPendingMessage(
 export async function patchPendingMessageStatus(
   ctx: { db: any },
   message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string } & PendingRowFields,
-  patch: { status: PendingStatus; delivered_at?: number; paste_verified_at?: number }
+  patch: { status: PendingStatus; delivered_at?: number; paste_verified_at?: number; expired_from?: string }
 ): Promise<boolean> {
   if (isFencedPendingMessage(message)) return false;
   if (isTerminalPendingStatus(message.status)) return false;
@@ -2039,7 +2039,8 @@ export type HealAction =
   | { kind: "deliver_control" }
   | { kind: "repend" }
   | { kind: "fail_unconfirmed" }
-  | { kind: "expire_unconfirmed" };
+  | { kind: "expire_unconfirmed" }
+  | { kind: "expire_continue" };
 
 // A row the agent took an Enter for (paste_verified_at) whose echo never came
 // (UNCONFIRMED_DELIVERY_REASON) fails visibly instead of being typed again,
@@ -2050,8 +2051,29 @@ export { UNCONFIRMED_DELIVERY_REASON, isUnconfirmedRow };
 // How long an unconfirmed row stays open for a retry or a late echo. Past it
 // the row is cancelled, so the healer's scan of open rows stays bounded.
 export const UNCONFIRMED_ROW_TTL_MS = 24 * 60 * 60_000;
+// How long an automatic "continue" (isAutomaticContinue) stays queued. It asks
+// for the turn a limit or a restart cut off; a day on, that session has moved on or
+// ended, and the row only keeps it reading as waiting (two held 7 and 10 days, 2026-12-27).
+export const RECOVERY_CONTINUE_TTL_MS = 24 * 60 * 60_000;
+// How many of those one pass withdraws. The next pass, a minute on, takes the rest.
+export const EXPIRE_CONTINUES_PER_PASS = 20;
+// The first pass only counts them (countOldContinues) and leaves this marker; withdrawing starts an hour on.
+export const OLD_CONTINUES_COUNTED = "old-continues-counted";
+export const EXPIRE_CONTINUES_AFTER_COUNT_MS = 60 * 60_000;
+const oldContinuesMarker = (db: any): Promise<{ scheduled_at: number } | null> =>
+  db.query("drain_markers").withIndex("by_key", (q: any) => q.eq("key", OLD_CONTINUES_COUNTED)).first();
 // How long a submitted row waits for its echo when no daemon serves its session.
 export const UNSERVED_UNCONFIRMED_WAIT_MS = 30 * 60_000;
+
+type ContinueFacts = { content: string; client_id?: string; conversation_id?: string; human?: boolean; channel?: string; typed_text?: string; from_conversation_id?: string };
+
+/** A "continue" codecast queued by itself. The caller picks a row's client id, so the id alone proves nothing: it must
+ *  name this conversation, the text must be one recovery sends, and nothing may say a person or a session sent it. */
+export function isAutomaticContinue(msg: ContinueFacts): boolean {
+  if (msg.human || msg.channel || msg.typed_text !== undefined || msg.from_conversation_id) return false;
+  if (!msg.conversation_id || !isRecoveryContinueClientId(msg.client_id) || !msg.client_id!.includes(String(msg.conversation_id))) return false;
+  return msg.content.trim() === "continue" || isMidWorkReviveNotice(msg.content) || isMoveInterruptNotice(msg.content);
+}
 
 // Pure decision for the cron healer. The invariant: `retry_count` counts REAL failed delivery
 // attempts only — never elapsed wait time. So the healer never bumps it (and resets it to 0 on
@@ -2059,10 +2081,11 @@ export const UNSERVED_UNCONFIRMED_WAIT_MS = 30 * 60_000;
 // reconnect: the old cron bumped retry_count every 30s as a liveness poke, exhausting the
 // undeliverable budget while nothing was actually being delivered.
 export function planStuckMessageHeal(
-  msg: { status: string; content: string; created_at: number; paste_verified_at?: number; delivery_disposition_reason?: string },
+  msg: ContinueFacts & { status: string; created_at: number; paste_verified_at?: number; delivery_disposition_reason?: string },
   now: number
 ): HealAction {
   const age = now - msg.created_at;
+  if (age > RECOVERY_CONTINUE_TTL_MS && isAutomaticContinue(msg)) return { kind: "expire_continue" };
 
   if (msg.status === "injected") {
     if (age < INJECT_ACK_GRACE_MS) return { kind: "skip" };
@@ -2361,6 +2384,11 @@ export async function notifyStuckSend(
 export const retryStuckMessages = internalAction({
   args: {},
   handler: async (ctx): Promise<void> => {
+    const old: { continues: number; held: number } | null = await ctx.runQuery(internal.pendingMessages.countOldContinues, { now: Date.now() });
+    if (old) {
+      console.log(`retryStuckMessages: ${old.continues} automatic continue(s) older than a day will be withdrawn from an hour on, ${old.held} message(s) are held with a reason`);
+      await ctx.runMutation(internal.pendingMessages.markOldContinuesCounted, {});
+    }
     const groups: Id<"pending_messages">[][] = await ctx.runQuery(internal.pendingMessages.planStuckMessages, { now: Date.now() });
     let failed = 0;
     let firstError: unknown;
@@ -2375,6 +2403,30 @@ export const retryStuckMessages = internalAction({
     if (failed) {
       console.warn(`retryStuckMessages: ${failed} of ${groups.length} conversation(s) left for the next pass: ${String(firstError).slice(0, 300)}`);
     }
+  },
+});
+
+/** How many rows the first withdrawals will take and how many a machine holds with a reason, or null once counted. */
+export const countOldContinues = internalQuery({
+  args: { now: v.number() },
+  handler: async (ctx, args): Promise<{ continues: number; held: number } | null> => {
+    if (await oldContinuesMarker(ctx.db)) return null;
+    let continues = 0;
+    let held = 0;
+    for (const status of NON_TERMINAL_STATUSES) {
+      for (const row of await ctx.db.query("pending_messages").withIndex("by_status", (q) => q.eq("status", status)).collect()) {
+        if (!isFencedPendingMessage(row) && planStuckMessageHeal(row, args.now).kind === "expire_continue") continues++;
+        if ((status === "pending" || status === "injected") && row.delivery_disposition_reason && row.paste_verified_at === undefined) held++;
+      }
+    }
+    return { continues, held };
+  },
+});
+
+export const markOldContinuesCounted = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    if (!(await oldContinuesMarker(ctx.db))) await ctx.db.insert("drain_markers", { key: OLD_CONTINUES_COUNTED, scheduled: false, scheduled_at: Date.now() });
   },
 });
 
@@ -2484,6 +2536,8 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
     let controlsAcked = 0;
     let failedUnconfirmed = 0;
     let expiredUnconfirmed = 0;
+    let expiredContinues = 0;
+    let mayExpireContinues: boolean | undefined;
     let waiting = 0;
     let notified = 0;
     const reflag = new Set<Id<"conversations">>();
@@ -2520,7 +2574,19 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         waiting++;
         continue;
       }
-      if (planStuckMessageHeal(msg, now).kind === "expire_unconfirmed") {
+      const expiry = planStuckMessageHeal(msg, now).kind;
+      if (expiry === "expire_continue") {
+        mayExpireContinues ??= now - ((await oldContinuesMarker(ctx.db))?.scheduled_at ?? now) >= EXPIRE_CONTINUES_AFTER_COUNT_MS;
+        if (!mayExpireContinues || expiredContinues >= EXPIRE_CONTINUES_PER_PASS) {
+          waiting++;
+          continue;
+        }
+        expiredContinues++;
+        acted.add(msg._id);
+        await patchPendingMessageStatus(ctx, msg, { status: "cancelled" as const, expired_from: msg.status });
+        continue;
+      }
+      if (expiry === "expire_unconfirmed") {
         acted.add(msg._id);
         await patchPendingMessageStatus(ctx, msg, { status: "cancelled" as const });
         expiredUnconfirmed++;
@@ -2620,8 +2686,8 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       await ctx.db.patch(convId, { has_pending_messages: true });
     }
 
-    if (revived > 0 || controlsAcked > 0 || failedUnconfirmed > 0 || expiredUnconfirmed > 0 || notified > 0 || rewoken.size > 0) {
-      console.log(`retryStuckMessages: revived ${revived} for idle sessions, acked ${controlsAcked} control msg(s), failed ${failedUnconfirmed} unconfirmed, expired ${expiredUnconfirmed}, notified ${notified} stuck cross-user send(s), rewoke ${rewoken.size} hosted conversation(s), ${waiting} waiting on a busy/offline session`);
+    if (revived > 0 || controlsAcked > 0 || failedUnconfirmed > 0 || expiredUnconfirmed > 0 || expiredContinues > 0 || notified > 0 || rewoken.size > 0) {
+      console.log(`retryStuckMessages: revived ${revived} for idle sessions, acked ${controlsAcked} control msg(s), failed ${failedUnconfirmed} unconfirmed, expired ${expiredUnconfirmed}, withdrew ${expiredContinues} old automatic continue(s), notified ${notified} stuck cross-user send(s), rewoke ${rewoken.size} hosted conversation(s), ${waiting} waiting on a busy/offline session`);
     }
     return { revived, controlsAcked, failedUnconfirmed, expiredUnconfirmed, notified, waiting, rewoken: rewoken.size, acted: [...acted] };
   }

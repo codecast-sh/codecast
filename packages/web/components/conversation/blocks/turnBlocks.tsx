@@ -54,6 +54,7 @@ import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMess
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
+import { HeldDeliveryNote } from "../../HeldDeliveryNote";
 import { useIsHostedConversation } from "../../../hooks/useConversationAgentType";
 import { ghostRestartContextFor, deriveRestartStage } from "../../../hooks/useSessionRestart";
 import { useConversationCommands } from "../../../hooks/useSessionCommands";
@@ -744,17 +745,16 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       {/* The daemon said why it is holding the message: say that, not "stuck".
           Restarting cannot fix it; the message goes out once the cause clears. */}
       {isPending && holdReason && (
-        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-held">
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 flex-shrink-0" />
-          {holdScreen ? (
-            <button type="button" onClick={(e) => { e.stopPropagation(); setHoldScreenOpen(!holdScreenOpen); }} aria-expanded={holdScreenOpen} className="underline underline-offset-2 decoration-dotted hover:decoration-solid" data-testid="pending-message-held-screen-toggle">
-              Held: {holdReason}
-            </button>
-          ) : (
-            <span>Held: {holdReason}</span>
-          )}
+        <HeldDeliveryNote
+          conversationId={conversationId}
+          reason={holdReason}
+          screenOpen={holdScreenOpen}
+          onToggleScreen={holdScreen ? () => setHoldScreenOpen(!holdScreenOpen) : undefined}
+          onCancel={handleCancelPending}
+          cancelling={cancelState !== "idle"}
+        >
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
-        </div>
+        </HeldDeliveryNote>
       )}
       {isPending && holdReason && holdScreen && holdScreenOpen && (
         <HeldTerminalScreen className="mt-2 ml-8" screen={holdScreen} onSendAnyway={() => { void handleSendAnyway(); }} sending={sendingAnyway} />

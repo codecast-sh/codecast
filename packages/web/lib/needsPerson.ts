@@ -16,12 +16,13 @@
 //     /compact would run on the account that refused (fullContexts);
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
+//     One it holds for a cause the person can end (heldForPerson) stays.
 import type { MachineWait, RecoveryDecision } from "@codecast/shared/contracts";
 import { isRecordsReservation, pendingProposal, recoveryModeOf, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
 import { runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
 import { blockedLanes, loginMachine, switchView, type BlockedLane, type LaneDevice, type LanePoolRow } from "./blockedLanes";
 import { codexSessionLogin, isCodexAgent } from "./limitContinue";
-import { machineWaitReason } from "./machineWait";
+import { heldForPerson, machineWaitReason, type HeldRow } from "./machineWait";
 
 /** How long a limit park is recovery's to end before the banner asks for it: a
  *  switch takes up to 10 minutes to land, and its continues are paced. */
@@ -128,9 +129,11 @@ export function movableWaits<Row>(waits: MachineWait<Row>[], deviceOf: Reservati
   return waits.filter((w) => !isRecordsReservation(deviceOf(w.deviceId)));
 }
 
-export function waitsForPerson<Row>(waits: MachineWait<Row>[], deviceOf: (deviceId: string) => Parameters<typeof machineWaitReason>[0]): MachineWait<Row>[] {
-  return waits.filter((w) => {
+export function waitsForPerson<Row extends HeldRow>(waits: MachineWait<Row>[], deviceOf: (deviceId: string) => Parameters<typeof machineWaitReason>[0]): MachineWait<Row>[] {
+  return waits.flatMap((w) => {
     const reason = machineWaitReason(deviceOf(w.deviceId));
-    return reason === "offline" || reason === "unreachable";
+    if (reason === "offline" || reason === "unreachable") return [w];
+    const rows = w.rows.filter(({ row }) => heldForPerson(row));
+    return rows.length ? [{ ...w, rows, since: rows[0].since }] : [];
   });
 }
