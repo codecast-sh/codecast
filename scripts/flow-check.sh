@@ -196,17 +196,20 @@ say_waiting() {
   cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 || true
 }
 
-# While an ask runs: that it stands first in line, where it can wait minutes with nothing else to show, and that it moved
-# on from there. It reads what cast check last said of the queue (checkCapacity.ts). The trap gives a post
+# While an ask runs: that it stands first in line, where it can wait minutes with nothing else to show, and where it went
+# from there: a pass here, or another machine once the wait here is over. It reads what cast check last said of it
+# (checkCapacity.ts, checkBun.ts, checkCommand.ts, checkElsewhere.ts). The trap gives a post
 # 5 s to finish when the ask ends meanwhile, and then stops it, so none lands after the station has ended.
 say_first() {
   [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
   local now line=""
-  now="$(grep -oE 'queued: (waiting for [0-9]+ (cold build|bun check run)|[0-9]+ asks? ahead)|starting the [A-Za-z0-9_-]+ typecheck watcher|running bun check for [A-Za-z0-9_-]+' "$err" | tail -1)"
+  now="$(grep -oE 'queued: (waiting for [0-9]+ (cold build|bun check run)|[0-9]+ asks? ahead)|starting the [A-Za-z0-9_-]+ typecheck watcher|running bun check for [A-Za-z0-9_-]+|[A-Za-z0-9_-]+ got no answer here|checking .+ on .+, since this machine gave it no verdict' "$err" | tail -1)"
   case "$now" in
     "queued: waiting"*) now=first; line="First in line, waiting for the running check to finish" ;;
     "starting the "*) now="${now#starting the }"; now="${now%% *}"; line="Checking $now" ;;
     "running bun check for "*) now="${now#running bun check for }"; line="Checking $now" ;;
+    "checking "*) now="${now#checking }"; now="${now% (*}"; line="Checking $now" ;;
+    *" got no answer here") now=elsewhere; line="No answer from this machine, looking for another" ;;
     "") return 0 ;;
     *) line="Waiting in line for this machine's typecheck" ;;
   esac

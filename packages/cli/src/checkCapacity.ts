@@ -627,7 +627,7 @@ export async function startWhenSlotFrees(
   const slots = opts.bunRun ? "bun check run" : "cold build";
   /** A bun run last waited for memory, not for a slot. */
   let bunShort = false;
-  /** Cold builds this ask last waited for; 0 when a slot was free or it waits only on the first in line. */
+  /** Cold builds (bun runs, for a bun run) this ask last waited for; 0 when there was room or it waits only on the first in line. */
   let coldRunning = 0;
   /** Its place in line at its last look; 0 is the first. */
   let ahead = -1;
@@ -656,8 +656,8 @@ export async function startWhenSlotFrees(
     const waited = Math.round((Date.now() - queuedSince) / 1000);
     if (short) throw new CheckFailure(`this machine could not check ${project}: after ${waited}s in the queue, ${floorWords(project, short)}`, "no-room");
     const why = lockedOut ? `other asks kept the lock it needs to start (${lockedOut})`
-      : coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)`
       : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight"
+      : coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)`
       : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`;
     throw new CheckFailure(`the ${project} typecheck is still queued after ${waited}s: ${why}`, "busy", { live: liveWords(listWatchers()) });
   };

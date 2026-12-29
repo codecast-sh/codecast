@@ -11,7 +11,7 @@
  * machine waits rather than ending the run.
  */
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -24,6 +24,8 @@ import { outputSummary } from "../workflow/runFailure.js";
 
 const REPO = path.resolve(import.meta.dir, "../../../..");
 
+// Each case runs the real script, seconds of bash: past bun's 5 s on a loaded machine.
+setDefaultTimeout(20_000);
 const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-check-"));
 afterAll(() => fs.rmSync(fakeDir, { recursive: true, force: true }));
 // A `cast` that logs each call's arguments and exits with the next code from the list. Its help names --elsewhere only
@@ -119,6 +121,13 @@ describe("codecast's change-flow Check", () => {
     const r = verify([0], { env: { ...station, FAKE_CAST_LINES: lines.join("\n") } });
     expect(r.posted.map((l) => l.split("direct_checks ")[1])).toEqual(["First in line, waiting for the running check to finish", "Checking web"]);
   }, 20_000);
+
+  test("a check that leaves the line here for another machine is told of there", () => {
+    const station = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks" };
+    const lines = ["  queued: waiting for 1 cold build to finish (1 first pass at a time on this machine)", "  [1/1] web got no answer here: its queue stayed full (3m)", "  checking web mobile on host-a (9.1 GB free), since this machine gave it no verdict"];
+    const r = verify([0], { env: { ...station, FAKE_CAST_LINES: lines.join("\n") } });
+    expect(r.posted.map((l) => l.split("direct_checks ")[1])).toEqual(["First in line, waiting for the running check to finish", "No answer from this machine, looking for another", "Checking web mobile on host-a"]);
+  }, 30_000);
 
   test("a line that is slow to post holds up neither the deadline nor the end by more than its few seconds", () => {
     const env = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks", FAKE_CAST_LINES: "  queued: waiting for 1 cold build to finish\n  still waiting\n  still waiting" };
