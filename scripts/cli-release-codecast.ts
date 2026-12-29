@@ -274,7 +274,8 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () =
 
 try {
   if (git(["fetch", "-q", "origin", "main", "--tags"]).code !== 0) throw new Error("git fetch origin main failed");
-  const workflowRef = flag("--workflow-ref") ?? git(["rev-parse", "origin/main"]).out;
+  const workflowRef = git(["rev-parse", "--verify", `${flag("--workflow-ref") ?? "origin/main"}^{commit}`]).out;
+  if (!/^[0-9a-f]{40}$/.test(workflowRef)) throw new Error("Could not resolve the release workflow revision");
   const named = flag("--source") ?? deploySha;
   const source = named ? git(["rev-parse", named]).out : workflowRef;
   if (!/^[0-9a-f]{40}$/.test(source)) throw new Error(`no commit ${named}`);
@@ -302,7 +303,7 @@ try {
   const cutCode = cut.done;
   if (cutCode !== 0) throw new Error(`the cut ended ${cutCode === 1 ? "red" : "infra"} (log: ${path.join(out, "cut.log")})`);
 
-  const manifest = JSON.parse(kept(mac, cutLocalDir, "build", "release-manifest.json")) as { version: string; source_commit: string };
+  const manifest = { ...JSON.parse(kept(mac, cutLocalDir, "build", "release-manifest.json")), workflow_ref: workflowRef };
   writeFileSync(path.join(out, "release-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   const uploadedAfter = dryRun ? new Date().toISOString().replace(/\.\d+Z$/, "Z") : kept(mac, cutLocalDir, "build", "uploaded-after");
   releaseCut();
@@ -323,7 +324,7 @@ try {
 
   const finDir = linux === "local" ? path.join(out, "finalize") : `/tmp/cli-release-runs/${Date.now().toString(36)}-finalize`;
   const inputs = {
-    version: manifest.version, source_commit: manifest.source_commit, artifact_manifest: JSON.stringify(manifest),
+    workflow_ref: workflowRef, version: manifest.version, source_commit: manifest.source_commit, artifact_manifest: JSON.stringify(manifest),
     uploaded_after: uploadedAfter, ci_verdict: verdict ? JSON.stringify(verdict) : "", dry_run: dryRun,
   };
   const finCode = await phase(dryRun ? "finalize dry run on Linux (identity, rebuilds, CI gate)" : "finalize on Linux (gate, immutable objects, tag, release, latest.json)", () =>

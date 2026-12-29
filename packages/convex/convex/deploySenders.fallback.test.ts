@@ -398,7 +398,7 @@ describe("the Mac hands a signed cut to Linux once", () => {
         targets: [CLI, { ...linux, machine }] });
       const queue = async (deploy: string, n: number) => {
         await t.mutation(api.deploys.report, { api_token: TOKEN, deploy, device_id: MAC, status: "running", entering: "send" });
-        const identity = { version: `1.2.${n}`, source_commit: sha(n) };
+        const identity = { workflow_ref: sha(3), version: `1.2.${n}`, source_commit: sha(n) };
         return t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id: MAC, deploy,
           inputs: { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false } });
       };
@@ -436,12 +436,13 @@ describe("the Mac hands a signed cut to Linux once", () => {
       const running = (deploy: string, device_id: string, extra: Record<string, unknown>) =>
         t.mutation(api.deploys.report, { api_token: TOKEN, deploy, device_id, status: "running", ...extra });
       await running("dp-1", MAC, { entering: "send" });
-      const identity = { version: "1.2.3", source_commit: sha(2) };
+      const identity = { workflow_ref: sha(3), version: "1.2.3", source_commit: sha(2) };
       const inputs = { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false };
       const ask = (device_id: string) => t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id, deploy: "dp-1", inputs });
       await expect(ask(second)).rejects.toThrow("Only the machine");
       const job = await ask(MAC);
       expect(await ask(MAC)).toBe(job);
+      expect(await dp(job)).toMatchObject({ sha: sha(3), finalize_inputs: { workflow_ref: sha(3), source_commit: sha(2) } });
       expect(await deploys()).toHaveLength(2);
       const prepare = async (machine: string) => {
         await running(job, machine, { entering: "send" });
