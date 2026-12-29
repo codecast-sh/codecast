@@ -29,7 +29,6 @@ import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manife
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
 import { agentsFor, copiesTo, homeRefused, KEYS_STAY, keysFor, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
-import { withAws } from "./recordsLogins.js";
 import { RENEW_RECEIVER } from "./renewOnly.py.js";
 import { deviceId as localDeviceId, deviceLabel } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
@@ -832,10 +831,7 @@ function receiverArgs(host: RemoteHost, program: string): string[] {
  * a host with the Claude login alone is still useful.
  */
 export function copyAgentAuthToRemote(host: RemoteHost, bundle: AgentAuthBundle): AgentAuthPushOutcome {
-  if (copiesTo(host).signIns !== "renewals") return runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
-  const { logins, aws } = agentsFor(host, bundle);
-  const r = renew(host, "agents", logins);
-  return r.wantsAws && aws ? withAws(r, renew(host, "agents", aws)) : r;
+  return copiesTo(host).signIns === "renewals" ? renew(host, "agents", agentsFor(host, bundle)) : runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
 }
 
 function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAuthPushOutcome {
@@ -848,10 +844,7 @@ function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAu
 
 /** Async twin for the daemon's timers: a sync ssh would block the event loop. Hard 60s SIGKILL. */
 export async function copyAgentAuthToRemoteAsync(host: RemoteHost, bundle: AgentAuthBundle): Promise<AgentAuthPushOutcome> {
-  if (copiesTo(host).signIns !== "renewals") return runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
-  const { logins, aws } = agentsFor(host, bundle);
-  const r = await renewAsync(host, "agents", logins);
-  return r.wantsAws && aws ? withAws(r, await renewAsync(host, "agents", aws)) : r;
+  return copiesTo(host).signIns === "renewals" ? renewAsync(host, "agents", agentsFor(host, bundle)) : runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
 }
 
 /** The renew-only push (renewOnly.py.ts), for a machine whose copiesTo says so. */

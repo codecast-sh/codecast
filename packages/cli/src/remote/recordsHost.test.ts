@@ -239,6 +239,8 @@ describe("the login copies", () => {
   test("a records machine: of every login this laptop holds only Codex's is sent; each other copy there survives, and nothing left out counts as gone", async () => {
     for (const push of [copyAgentAuthToRemote, copyAgentAuthToRemoteAsync]) {
       holding();
+      // Set to run through Amazon Bedrock, it still gets no AWS login.
+      put(".codex/config.toml", 'model_provider = "amazon-bedrock"\n');
       const res = await push(toRemoteHost(records), everyLogin("new"));
       expect(res).toMatchObject({ pushed: true, files: 2, deleted: 0, env: ["OPENAI_API_KEY"] });
       const sent = only();
@@ -262,22 +264,6 @@ describe("the login copies", () => {
     expect(JSON.parse(only().input).body.files.map((f: { path: string }) => f.path)).toEqual(["~/.codex/auth.json"]);
     copyAgentAuthToRemote(free!, everyLogin("new"));
     expect(only().input).toBe(JSON.stringify(everyLogin("new")));
-  });
-
-  test("where Claude or Codex runs through Amazon Bedrock the AWS login follows, and only there", async () => {
-    for (const push of [copyAgentAuthToRemote, copyAgentAuthToRemoteAsync]) {
-      holding();
-      put(".codex/config.toml", 'model_provider = "amazon-bedrock"\n');
-      const res = await push(toRemoteHost(records), everyLogin("new"));
-      expect(res).toMatchObject({ files: 4, said: expect.stringContaining("Amazon Bedrock there, so its AWS login counts too: renewed") });
-      expect(on(".aws/credentials")).toBe("~/.aws/credentials new");
-      expect(on(".aws/config")).toBe("~/.aws/config new");
-      expect(on(".config/gh/hosts.yml")).toBe("~/.config/gh/hosts.yml old");
-      expect(calls()).toHaveLength(2);
-      fs.rmSync(path.join(dir, "calls"), { recursive: true });
-      fs.mkdirSync(path.join(dir, "calls"));
-      fs.rmSync(path.join(there, ".codex", "config.toml"));
-    }
   });
 
   test("the provider keys sent are Claude's and Codex's; a store that is not JSON is not quoted", async () => {

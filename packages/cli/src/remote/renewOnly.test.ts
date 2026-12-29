@@ -255,24 +255,6 @@ d("a sign-in push to a machine kept for its records", () => {
     expect(fs.readFileSync(path.join(dir, "away"), "utf-8")).toBe("behind");
   });
 
-  test("asked, the machine says whether Claude or Codex runs through Amazon Bedrock there", () => {
-    const wants = () => push("agents", bundle({ asksBedrock: true })).wantsAws ?? false;
-    expect(wants()).toBe(false);
-    machine();
-    expect(wants()).toBe(false);
-    put(".codex/config.toml", 'model = "m"\n[profiles.x]\nmodel_provider = "amazon-bedrock"\n');
-    expect(wants()).toBe(false);
-    put(".codex/config.toml", 'model = "m"\nmodel_provider = "amazon-bedrock"\n[profiles.x]\n');
-    expect(wants()).toBe(true);
-    expect(push("agents", bundle({})).wantsAws).toBeUndefined();
-    put(".codex/config.toml", "model_provider = 'openai'\n");
-    expect(wants()).toBe(false);
-    put(".claude/settings.json", '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}');
-    expect(wants()).toBe(true);
-    put(".claude/settings.json", '{"env":{"CLAUDE_CODE_USE_BEDROCK":"0"}}');
-    expect(wants()).toBe(false);
-  });
-
   test("a failed second file puts the first of the pair back", () => {
     machine();
     // os.replace onto a folder fails after the first rename; the folder appears between the check and the rename.
