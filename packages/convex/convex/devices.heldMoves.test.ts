@@ -28,6 +28,10 @@ async function setup(reserved_for: string | undefined, on: "kept" | "mac" | "des
     // What a role's move and a transfer's last step call, past the planner and the mutations above.
     reparent: (device_id: string) => t.run((ctx) => performReparentSessionToDevice(ctx, user, { session_id: conv, device_id })),
     flip: (owner_device_id: string) => t.run((ctx) => performMoveSessionToDevice(ctx, user, { conversation_id: conv, owner_device_id, project_path: "/x" })),
+    set: (device_id: string, fields: object) => t.run(async (ctx) => {
+      const d = (await ctx.db.query("devices").collect()).find((x) => x.device_id === device_id)!;
+      await ctx.db.patch(d._id, fields);
+    }),
     after: () => t.run(async (ctx) => ({ owner: (await ctx.db.get(conv))!.owner_device_id, commands: (await ctx.db.query("daemon_commands").collect()).map((c) => c.command) })),
   };
 }
@@ -56,6 +60,19 @@ for (const [reserved_for, why] of HELD) {
     expect(await s.after()).toEqual({ owner: "kept", commands: ["resume_session"] });
   });
 }
+
+test("a held laptop is not asked to send a session whose own machine is offline", async () => {
+  for (const [reserved_for] of HELD) {
+    const s = await setup(undefined, "desk");
+    await s.set("desk", { last_seen: 0 });
+    await s.set("mac", { reserved_for });
+    await expect(s.toRemote("kept")).rejects.toThrow("No online source device");
+    expect(await s.after()).toEqual({ owner: "desk", commands: [] });
+    await s.set("mac", { reserved_for: undefined });
+    await s.toRemote("kept");
+    expect((await s.after()).commands).toEqual(["move_to_device"]);
+  }
+});
 
 test("any other reservation, or none, holds no single move", async () => {
   for (const other of ["Union CI", undefined]) {

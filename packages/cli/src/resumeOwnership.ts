@@ -32,10 +32,15 @@ export type ResumeOwnershipResult =
   | { kind: "adopted"; from: string | null }
   // Still waiting in the work queue: the resume must not run an agent at all.
   | { kind: "queued" }
+  // The server keeps it where it is (a machine kept for its records or switched off, a role's own machine): running it here would be a second copy.
+  | { kind: "held"; why: string }
   | { kind: "failed"; error: string };
 
 /** The owner lookup's or the move's refusal of a session still waiting in the work queue. */
 const isQueuedRefusal = (err: unknown) => (err instanceof Error ? err.message : String(err)).includes(QUEUED_RESUME_REFUSAL);
+
+/** The start of every refusal the server gives when a session has to stay on its machine (devices.ts). */
+const STAYS = "This session can't move: ";
 
 export async function adoptConversationForResume(
   deps: ResumeOwnershipDeps,
@@ -51,7 +56,9 @@ export async function adoptConversationForResume(
   try {
     await deps.moveHere(projectPath);
   } catch (err) {
-    return isQueuedRefusal(err) ? { kind: "queued" } : { kind: "failed", error: errorText(err) };
+    if (isQueuedRefusal(err)) return { kind: "queued" };
+    const error = errorText(err);
+    return error.startsWith(STAYS) ? { kind: "held", why: error } : { kind: "failed", error };
   }
   return { kind: "adopted", from: owner };
 }
@@ -63,6 +70,8 @@ export function describeResumeOwnership(result: ResumeOwnershipResult, sessionRe
       return null;
     case "queued":
       return QUEUED_RESUME_REFUSAL;
+    case "held":
+      return `${result.why}. Nothing was started here.`;
     case "adopted":
       return result.from
         ? "Moved this session to this machine: messages sent from codecast now come here, and the other machine stops its copy."
@@ -106,7 +115,8 @@ export async function adoptForForegroundResume(conversationId: string, projectPa
   const line = describeResumeOwnership(result, conversationId);
   // A session still waiting in the work queue: running an agent here would
   // make two once the queue starts it, so the resume stops before launching.
-  if (result.kind === "queued") {
+  // So does one the server keeps on its machine.
+  if (result.kind === "queued" || result.kind === "held") {
     console.error(line);
     process.exit(1);
   }

@@ -392,7 +392,7 @@ export const moveToRemote = mutation({
     if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
 
     const ownerOnline = (conv as any).owner_device_id && online.some((d: any) => d.device_id === (conv as any).owner_device_id);
-    const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote)?.device_id ?? null);
+    const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote && !leaveRefusal(d))?.device_id ?? null); // a held laptop sends nothing
     if (!source) throw new Error("No online source device to perform the move");
     if (source === dest.device_id) throw new Error("Session is already on that device");
 

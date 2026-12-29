@@ -30,7 +30,7 @@ import { reorientationNotice, type ReorientationFacts } from "../sessionMoveNoti
 import { deviceInfo, deviceId } from "./device.js";
 import { ensureUp, hostState, isEc2Host, openCloudHosts, readHosts as readCloudHosts, toRemoteHost } from "../browser/cloudHost.js";
 import { sshTmuxAttachCommand } from "@codecast/shared/contracts";
-import { learnHostDeviceId } from "../cloud/prepare.js";
+import { learnHostDeviceId, readHostDeviceId } from "../cloud/prepare.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { defaultConfigDir } from "../config/configDir.js";
 
@@ -184,11 +184,11 @@ export async function sendMoveNotice(
 export const REMOTE_DEPS = {
   convexClient: () => convexClient(),
   resolveTransferHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote,
-  readCloudHosts, readMoves, writeMoves, deviceId,
+  readCloudHosts, readHostDeviceId: (host: RemoteHost) => readHostDeviceId(host), readMoves, writeMoves, deviceId,
 };
 
 export function registerRemoteCommand(program: Command, deps: typeof REMOTE_DEPS = REMOTE_DEPS): void {
-  const { resolveTransferHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote, readCloudHosts, readMoves, writeMoves, deviceId } = deps;
+  const { resolveTransferHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote, readCloudHosts, readHostDeviceId, readMoves, writeMoves, deviceId } = deps;
 
   type Server = Awaited<ReturnType<typeof convexClient>>;
   /** Ends the command when either end is held, before anything there is woken or written. */
@@ -200,16 +200,22 @@ export function registerRemoteCommand(program: Command, deps: typeof REMOTE_DEPS
   };
   /**
    * The host of a transfer, with both ends checked: first what is known without waking it (the named host, the
-   * session's own machine), then the machine that was reached.
+   * session's own machine), then the machine that was reached. That one is asked for its own device id when no
+   * registry has it (a Scaleway Mac); one that cannot be told apart gets and gives nothing, since it may be held.
    */
   const checkedHost = async (server: Server, sessionId: string, hostId: string | undefined, direction: "out" | "home", alsoTo?: string) => {
-    const check = async (id: string | undefined, reached?: string) => {
-      const there = [...await hostDeviceIds(server, id, readCloudHosts()), reached];
+    const check = async (id: string | undefined, reached?: { deviceId?: string; host: RemoteHost }) => {
+      const there = [...await hostDeviceIds(server, id, readCloudHosts()), ...(reached?.deviceId ? [reached.deviceId] : [])];
+      if (reached && !there.length) {
+        console.error(`Couldn't tell which codecast machine ${reached.host.user}@${reached.host.address} is, so it may be one nothing may be copied to or from. Nothing was copied. Check that \`cast remote hosts\` works there.`);
+        process.exit(1);
+      }
       await (direction === "out" ? refuseHeld(server, sessionId, [deviceId()], [...there, alsoTo]) : refuseHeld(server, sessionId, there, [deviceId()]));
     };
     await check(hostId);
-    const found = await resolveTransferHost(hostId);
-    await check(found.cloudId ?? hostId, found.deviceId);
+    const resolved = await resolveTransferHost(hostId);
+    const found = { ...resolved, deviceId: resolved.deviceId ?? readHostDeviceId(resolved.host) };
+    await check(found.cloudId ?? hostId, found);
     return found;
   };
 

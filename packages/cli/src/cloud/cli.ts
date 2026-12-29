@@ -14,6 +14,7 @@ import { findContextTooLarge } from "./mirror/discovery.js";
 import type { Command } from "commander";
 import { hostForDevice, readHosts } from "../browser/cloudHost.js";
 import { convexClient } from "../remote/cli.js";
+import { hostDeviceIds, placementRefusal } from "../remote/holdCheck.js";
 import { CLOUD_LEAVE_OUT_MAX, normalizeCloudWorkspace, type CloudStartFrom, type CloudWorkspaceMode } from "@codecast/shared/contracts";
 import {
   acquireRemoteRootCheckout,
@@ -367,6 +368,19 @@ export function registerCloudCommand(program: Command): void {
       progress.step("host");
       const askedHost = hostPick.hostArg;
       progress.host(askedHost ?? "cloud host", parkedDevice);
+      // A held machine (kept for its records, switched off) gives and takes no
+      // session, so that is asked before a host is woken, once it is chosen
+      // and once it is reached; the placement itself asks last.
+      const refuseHeld = async (to: Array<string | undefined>) => {
+        const why = await placementRefusal({ client, token, api }, conversationId, target.owner_device_id, to);
+        if (!why) return;
+        progress.line(why);
+        await progress.flush();
+        console.error(`This session can't move: ${why}`);
+        process.exit(1);
+      };
+      const devicesOf = (hostId: string) => hostDeviceIds({ client, token, api }, hostId, readHosts());
+      await refuseHeld(askedHost ? await devicesOf(askedHost) : [parkedDevice]);
       // Autoscale (Settings > Machines) lets a full fleet wake or launch a
       // host; a shared checkout is about one host and never scales.
       const autoscale = mode === "shared" ? undefined : await autoscalePlanFor(client, api, token, askedHost);
@@ -395,6 +409,7 @@ export function registerCloudCommand(program: Command): void {
       const hostArg = chosen.host.id;
       const deviceId = chosen.moved ? chosen.host.deviceId : parkedDevice;
       progress.host(hostArg, chosen.host.deviceId, chosen.moved && chosen.from ? { host_id: chosen.from.id, ...(chosen.from.deviceId ? { host_device_id: chosen.from.deviceId } : {}), why: chosen.why ?? "no room" } : undefined);
+      await refuseHeld([...await devicesOf(hostArg), chosen.host.deviceId]);
       // Every step below reports as it begins; a throw lands its message as
       // the last log line before the daemon records the failure.
       const onStep = (step: Parameters<typeof progress.step>[0]) => progress.step(step);
@@ -433,6 +448,7 @@ export function registerCloudCommand(program: Command): void {
             console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${prepared.cloud.id} is device ${prepared.deviceId.slice(0, 8)}`);
             process.exit(1);
           }
+          await refuseHeld([prepared.deviceId]);
           const claim = await client.mutation(api.cloud.claimSharedCheckout, {
             api_token: token, conversation_id: conversationId, device_id: prepared.deviceId,
             project_path: prepared.repoPath, expect_token: expectToken,
@@ -475,6 +491,7 @@ export function registerCloudCommand(program: Command): void {
           console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${prepared.cloud.id} is device ${prepared.deviceId.slice(0, 8)}`);
           process.exit(1);
         }
+        await refuseHeld([prepared.deviceId]);
         await waitForDeviceOnline(client, api, token, prepared.deviceId, say);
         onStep("seed");
         const seed = await seedForHost(prepared, { startFrom });

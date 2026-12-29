@@ -15,6 +15,17 @@ export async function hostDeviceIds({ client, token, api }: Server, hostId: stri
   return [...new Set([entry.deviceId, ...rows.filter((d) => d.cloud_host?.instance_id === entry.id).map((d) => d.device_id)])].filter((id): id is string => !!id);
 }
 
+/**
+ * Why a session may not be placed on one of these machines, or null: what `cast cloud start` asks before it wakes or
+ * prepares a host. The rule of the server's takeRefusal, which the placement asks again at its end: a session with no
+ * machine yet, or already on this one, is not moving. `placed`: the machine it is on now, by device id.
+ */
+export async function placementRefusal(server: Server, conversationId: string, placed: string | null | undefined, to: Array<string | undefined>): Promise<string | null> {
+  const there = to.filter((id): id is string => !!id);
+  if (!placed || !there.length || there.includes(placed)) return null;
+  return await copyRefusal(server, conversationId, [placed], there);
+}
+
 /** Why nothing may be copied `from` these machines `to` those for this session, or null. The machine the session is on now counts as one it is copied from. */
 export async function copyRefusal({ client, token, api }: Server, sessionId: string, from: Array<string | undefined>, to: Array<string | undefined>): Promise<string | null> {
   const known = (ids: Array<string | undefined>) => [...new Set(ids)].filter((id): id is string => !!id);

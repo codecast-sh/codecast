@@ -4,6 +4,7 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { enqueueStartSession } from "./lib/startQueue";
 import { performRegisterManagedSession } from "./managedSessions";
+import { performBeginSession, performCreateBatch } from "./sessionMigrations";
 import { claimPendingMessageForDaemon } from "./pendingMessages";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
@@ -237,4 +238,41 @@ test("a copy between two machines is refused when either end, or the machine the
   }
   const s = await setupElsewhere(undefined);
   await expect(s.t.query(api.devices.copyRefusal, { session_id: "s1", from_device_ids: [], to_device_ids: [] })).rejects.toThrow("Authentication required");
+});
+
+// The runner waits up to ten minutes for a turn to end between taking a move and stopping the agent.
+test("a hold set after a move began stops it before the agent is stopped and before a copy, in both directions", async () => {
+  for (const [from, to] of [["laptop", "kept"], ["kept", "laptop"]] as const) for (const reserved_for of ["records, until lifted", "off: account blocked"]) {
+    const s = await setupElsewhere(undefined, { owner_device_id: from });
+    const migration_id = await s.t.run(async (ctx) => {
+      const { rows } = await performCreateBatch(ctx, s.user, { conversation_ids: [s.conv], to_device_id: to });
+      const id = (rows[0] as any).migration_id;
+      expect((await performBeginSession(ctx, s.user, { migration_id: id, device_id: "laptop" })).ok).toBe(true);
+      return id;
+    });
+    const me = { api_token: TOKEN, migration_id };
+    const held = async () => (await s.t.query(api.sessionMigrations.sessionFacts, me))!.held;
+    const reserve = (r: string | undefined) => s.t.run(async (ctx) => {
+      const d = (await ctx.db.query("devices").collect()).find((x) => x.device_id === "kept")!;
+      await ctx.db.patch(d._id, { reserved_for: r });
+    });
+    const before = (await s.after()).commands;
+    expect(await held()).toBeNull();
+    await reserve(reserved_for);
+    expect(await held()).toContain("Kept is ");
+    for (const mode of ["idle", "force"] as const) await expect(s.t.mutation(api.sessionMigrations.enqueueQuiesce, { ...me, mode })).rejects.toThrow("Kept is ");
+    await expect(s.t.mutation(api.sessionMigrations.reportSession, { ...me, status: "transferring" })).rejects.toThrow("Kept is ");
+    // Progress before that is still taken, and nothing was asked of either machine.
+    expect(await s.t.mutation(api.sessionMigrations.reportSession, { ...me, status: "waiting_idle" })).toMatchObject({ ok: true });
+    expect((await s.after()).commands).toEqual(before);
+
+    await reserve(undefined);
+    await s.t.mutation(api.sessionMigrations.enqueueQuiesce, { ...me, mode: "force" });
+    await s.t.mutation(api.sessionMigrations.reportSession, { ...me, status: "transferring" });
+    expect((await s.after()).commands).toEqual([...before, "quiesce_session"]);
+    // A copy already under way keeps reporting that it is alive; the change of owner refuses it at the end.
+    await reserve(reserved_for);
+    expect(await s.t.mutation(api.sessionMigrations.reportSession, { ...me, status: "transferring" })).toMatchObject({ ok: true });
+    expect(await s.t.mutation(api.sessionMigrations.finishSession, { ...me, project_path: ROOT })).toMatchObject({ ok: false, reason: expect.stringContaining("Kept is ") });
+  }
 });

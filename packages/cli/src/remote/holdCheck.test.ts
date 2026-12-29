@@ -5,6 +5,7 @@ import * as os from "node:os";
 import { Command } from "commander";
 import { anyApi, getFunctionName } from "convex/server";
 import { registerRemoteCommand, type REMOTE_DEPS } from "./cli";
+import { placementRefusal } from "./holdCheck";
 
 const LAPTOP = "laptop", BOX = "box", HOST = "i-box";
 let exit: ReturnType<typeof spyOn>, errors: ReturnType<typeof spyOn>, logs: ReturnType<typeof spyOn>;
@@ -16,7 +17,7 @@ beforeEach(() => {
 afterEach(() => { for (const s of [exit, errors, logs]) s.mockRestore(); });
 
 /** One run of a verb against a server that holds `held`. `learned`: the registry knows the host's device id. */
-async function run(verb: string, args: string[], o: { held?: string; owner?: string; learned?: boolean; heldOnceReached?: boolean } = {}) {
+async function run(verb: string, args: string[], o: { held?: string; owner?: string; learned?: boolean; heldOnceReached?: boolean; scaleway?: "names itself" | "silent" } = {}) {
   const did: string[] = [];
   const asked: Array<{ from: string[]; to: string[] }> = [];
   let reached = false;
@@ -37,10 +38,11 @@ async function run(verb: string, args: string[], o: { held?: string; owner?: str
   const program = new Command().exitOverride();
   registerRemoteCommand(program, {
     convexClient: async () => ({ client: { query, mutation: async () => { did.push("mutation"); } }, token: "t", api: anyApi }),
-    resolveTransferHost: async () => { did.push("wake"); reached = true; return { host: { address: "198.51.100.1", user: "u", keyPath: "/k", remoteBaseDir: "/home/u/work" }, cloudId: HOST, deviceId: BOX }; },
+    resolveTransferHost: async () => { did.push("wake"); reached = true; return { host: { address: "198.51.100.1", user: "u", keyPath: "/k", remoteBaseDir: "/home/u/work" }, ...(o.scaleway ? {} : { cloudId: HOST, deviceId: BOX }) }; },
+    readHostDeviceId: () => (o.scaleway === "names itself" ? BOX : undefined),
     resolveLocalSession: () => ({ cwd: os.tmpdir() }) as never,
     pushSession: copy("push"), pullSession: copy("pull"), performMoveToRemote: copy("move"),
-    readCloudHosts: () => [{ id: HOST, ...(o.learned === false ? {} : { deviceId: BOX }) }] as never,
+    readCloudHosts: () => o.scaleway ? [] : [{ id: HOST, ...(o.learned === false ? {} : { deviceId: BOX }) }] as never,
     readMoves: () => ({ s1: { localCwd: "/l", remoteCwd: "/r" } }) as never,
     writeMoves: () => { did.push("record"); },
     deviceId: () => LAPTOP,
@@ -71,6 +73,16 @@ for (const [verb, way] of VERBS) {
     }
   });
 
+  test(`${verb}: a Mac in no cloud registry is asked who it is; held, or not able to say, it is left as it is`, async () => {
+    // The session's own machine is not the held one, so only the Mac's answer can stop it.
+    const there = { owner: LAPTOP, scaleway: "names itself" } as const;
+    for (const args of [[], ["--host", "mac-1"]]) {
+      expect(await run(verb, args, { ...there, held: BOX })).toMatchObject({ did: ["wake"], error: "exit 1", said: expect.stringContaining("kept for its records") });
+      expect(await run(verb, args, { ...there, scaleway: "silent" })).toMatchObject({ did: ["wake"], error: "exit 1", said: expect.stringContaining("Couldn't tell which codecast machine u@198.51.100.1 is") });
+      expect(await run(verb, args, there)).toMatchObject({ did: ["wake", copies[verb]], error: "copied" });
+    }
+  });
+
   test(`${verb}: with nothing held it copies`, async () => {
     const r = await run(verb, ["--host", HOST], { owner });
     expect(r).toMatchObject({ did: ["wake", copies[verb]], error: "copied" });
@@ -83,4 +95,20 @@ test("a move to a device named by id, as the app asks for one, is refused before
 
 test("a session on a held machine is not fetched when no host is named", async () => {
   expect(await run("back", [], { held: BOX, owner: BOX })).toMatchObject({ did: [], error: "exit 1" });
+});
+
+test("a cloud start asks about the machine the session is on and the host it would go to, and only when they differ", async () => {
+  const asked: object[] = [];
+  const server = { token: "t", api: anyApi, client: { query: async (fn: any, a: any) => {
+    expect(getFunctionName(fn)).toBe("devices:copyRefusal");
+    asked.push({ from: a.from_device_ids, to: a.to_device_ids });
+    return "held";
+  } } };
+  expect(await placementRefusal(server, "conv", LAPTOP, [BOX, undefined])).toBe("held");
+  expect(asked).toEqual([{ from: [LAPTOP], to: [BOX] }]);
+  // A new session named for a machine, one already parked on it, and a host nobody can name before it is reached.
+  expect(await placementRefusal(server, "conv", undefined, [BOX])).toBeNull();
+  expect(await placementRefusal(server, "conv", BOX, ["older-id", BOX])).toBeNull();
+  expect(await placementRefusal(server, "conv", LAPTOP, [undefined])).toBeNull();
+  expect(asked).toHaveLength(1);
 });

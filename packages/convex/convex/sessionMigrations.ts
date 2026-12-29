@@ -65,6 +65,7 @@ import {
   arriveRefusal, closedByPerson, leaveRefusal, type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
 import { enqueueRunner, batchRowsOf, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
+import { ownDevice } from "./lib/ownDevice";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
 export { planMigration };
 
@@ -572,7 +573,7 @@ export async function performBeginSession(
   const off = offMachineRefusal(row, conv, devices);
   if (off) return { ok: false, reason: off };
   // Kept for its records since the row was queued: the row ends here, before either machine is touched.
-  const held = leaveRefusal(owner) ?? arriveRefusal(target) ?? leaveRefusal(devices.find((d: any) => d.device_id === row.executor_device_id));
+  const held = await heldNow(ctx, userId, row, conv);
   if (held) return fail(held);
 
   const managed = conv.session_id
@@ -625,7 +626,16 @@ export const beginSession = mutation({
   },
 });
 
-/** What the idle wait polls: the live agent status and whether the batch was cancelled. */
+/** Why a move that has begun may not go on, or null: a machine it needs is held now. A turn can take ten minutes to end,
+ *  so a hold can come after the begin; it is asked again before the agent is stopped and before anything is copied. */
+async function heldNow(ctx: { db: any }, userId: Id<"users">, row: any, conv: any): Promise<string | null> {
+  const device = async (id: string | undefined) => (id ? await ownDevice(ctx, userId, id) : null);
+  return leaveRefusal(await device(conv?.owner_device_id ?? row.from_device_id))
+    ?? arriveRefusal(await device(row.to_device_id))
+    ?? leaveRefusal(await device(row.executor_device_id));
+}
+
+/** What the idle wait polls: the live agent status, whether the batch was cancelled, and whether a machine is held now. */
 export const sessionFacts = query({
   args: { api_token: v.optional(v.string()), migration_id: v.id("session_migrations") },
   handler: async (ctx, args) => {
@@ -656,6 +666,7 @@ export const sessionFacts = query({
       agent_status: managed?.agent_status ?? null,
       agent_status_updated_at: managed?.agent_status_updated_at ?? null,
       fenced: !!conv?.migration && conv.migration.migration_id.toString() === row._id.toString(),
+      held: await heldNow(ctx, userId, row, conv),
     };
   },
 });
@@ -679,6 +690,11 @@ export const reportSession = mutation({
     const row = await ctx.db.get(args.migration_id);
     if (!row || row.user_id.toString() !== userId.toString()) throw new Error("no such migration");
     if (TERMINAL_STATUSES.has(row.status)) return { ok: false, status: row.status };
+    // A runner released before sessionFacts said `held` reports this before it copies, and takes a throw as a failed move.
+    if (args.status === "transferring" && row.status !== "transferring") {
+      const held = await heldNow(ctx, userId, row, await ctx.db.get(row.conversation_id));
+      if (held) throw new Error(`This session can't move: ${held}`);
+    }
     await ctx.db.patch(row._id, {
       ...(args.status ? { status: args.status } : {}),
       ...(args.stage !== undefined ? { stage: args.stage } : {}),
@@ -709,6 +725,8 @@ export async function performEnqueueQuiesce(
   if (batch?.interrupt_on_timeout === false && batch.cancelled_at) throw new Error("This offload was cancelled before the session stopped");
   const conv = await ctx.db.get(row.conversation_id);
   if (!conv) throw new Error("the session no longer exists");
+  const held = await heldNow(ctx, userId, row, conv);
+  if (held) throw new Error(`This session can't move: ${held}`);
   // An unowned row moving to the cloud can only be running on the executor
   // (it holds the transcript); a move back always has a remote owner.
   const target: string | undefined = conv.owner_device_id ?? (row.direction === "to_cloud" ? row.executor_device_id : undefined);

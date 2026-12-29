@@ -34,6 +34,14 @@ describe("adoptConversationForResume", () => {
     expect(describeResumeOwnership(fromLookup, "jx7a66w")).toBe(QUEUED_RESUME_REFUSAL);
   });
 
+  it("starts nothing here for a session the server keeps on its machine", async () => {
+    const why = "This session can't move: Linux box is kept for its records, so its sessions stay there until that ends";
+    const d = deps(LAPTOP, new Error(`[Request ID: abc] Server Error\nUncaught Error: ${why}\n    at handler (devices.ts:1:1)`));
+    const result = await adoptConversationForResume(d.deps, "/p");
+    expect(result).toEqual({ kind: "held", why });
+    expect(describeResumeOwnership(result, "jx7a66w")).toBe(`${why}. Nothing was started here.`);
+  });
+
   it("moves a session another machine owns onto this one, at the launch path", async () => {
     const d = deps(LAPTOP);
     const result = await adoptConversationForResume(d.deps, "/Users/a/.claude");
