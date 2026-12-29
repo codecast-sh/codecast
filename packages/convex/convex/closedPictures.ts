@@ -1,15 +1,18 @@
 // Closed pictures: `cast image --closed` stores one, and only signed-in people
 // of the workspace its session belongs to may open it. Membership is checked on
-// every request, against the session as it stands then: a picture follows its
+// every read, against the session as it stands then: a picture follows its
 // session to another workspace and back into private, and someone who left a
-// team is refused at their next request.
+// team is refused at their next one. Where the picture worker is set up
+// (infra/picture-edge) a read is a pass good for a minute, asked for each time.
 //
-// The storage id stays in this file and its row. It never goes into an answer,
-// an error or a log, and lib/storageUrl.ts refuses it everywhere else.
+// The storage id stays in this file and its row, and lib/storageUrl.ts refuses
+// it everywhere else. It never goes into an answer, an error or a log. The file's
+// address leaves only sealed inside a pass (contracts/picturePass.ts).
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { MAX_IMAGE_SIZE, pictureTypeOf } from "@codecast/shared/files";
 import { CLOSED_PICTURE_PAGE, CLOSED_PICTURE_ROUTE, isClosedPictureToken } from "@codecast/shared/contracts/closedPictures";
+import { sealPicturePass, type PicturePassAnswer } from "@codecast/shared/contracts/picturePass";
 import { internal } from "./_generated/api";
 import { httpAction, internalQuery, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -19,7 +22,7 @@ import { verifyApiToken } from "./apiTokens";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { internalMutation } from "./functions";
 import { accessStampFor, authorizedFor, heldKeysFor, isExpiredTemporary } from "./lib/accessKeys";
-import { closedPictureOf } from "./lib/storageUrl";
+import { closedPictureFile, closedPictureOf } from "./lib/storageUrl";
 import { siteUrl } from "./lib/siteUrl";
 
 const byToken = (ctx: { db: any }, token: string): Promise<Doc<"closed_pictures"> | null> =>
@@ -47,15 +50,40 @@ export const isClosed = internalQuery({
   handler: async (ctx, args) => (await closedPictureOf(ctx, args.storage_id)) !== null,
 });
 
+type Reader = { token: string; user_id?: Id<"users">; api_token?: string };
+
 /** "signed-out", or the picture when this person may open it, or null: for a refusal and for no picture alike. */
+async function readable(ctx: { db: any }, args: Reader): Promise<"signed-out" | { storage_id: Id<"_storage">; media_type: string; user_id: Id<"users"> } | null> {
+  const userId = args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId : args.user_id;
+  if (!userId) return "signed-out";
+  const picture = isClosedPictureToken(args.token) ? await byToken(ctx, args.token) : null;
+  if (!picture || !(await mayOpen(ctx, userId, picture))) return null;
+  return { storage_id: picture.storage_id, media_type: picture.media_type, user_id: userId };
+}
+
 export const forReader = internalQuery({
   args: { token: v.string(), user_id: v.optional(v.id("users")), api_token: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<"signed-out" | { storage_id: Id<"_storage">; media_type: string } | null> => {
-    const userId = args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId : args.user_id;
-    if (!userId) return "signed-out";
-    const picture = isClosedPictureToken(args.token) ? await byToken(ctx, args.token) : null;
-    if (!picture || !(await mayOpen(ctx, userId, picture))) return null;
-    return { storage_id: picture.storage_id, media_type: picture.media_type };
+  handler: (ctx, args) => readable(ctx, args),
+});
+
+/**
+ * A pass for the picture worker, under the same check as `serve`. A query and
+ * no HTTP action on purpose: an action loads far more of the deployment to
+ * start, and `serve` carries the whole file through it, which slowed the
+ * backend for everyone when five people opened many pictures at once
+ * (ct-119080).
+ */
+export const pass = query({
+  args: { token: v.string(), api_token: v.optional(v.string()) },
+  handler: async (ctx, { token, api_token }): Promise<PicturePassAnswer> => {
+    const secret = process.env.PICTURE_PASS_SECRET, url = process.env.PICTURE_EDGE_URL;
+    if (!secret || !url) return "unset";
+    const user_id = api_token ? undefined : ((await getAuthUserId(ctx)) ?? undefined);
+    const picture = await readable(ctx, { token, api_token, user_id });
+    if (!picture || picture === "signed-out") return picture;
+    const file = await closedPictureFile(ctx, picture.storage_id);
+    if (!file) return "unset"; // gone, or an address of another shape: `serve` answers for both
+    return { url, ...(await sealPicturePass(secret, { file, type: picture.media_type, userId: picture.user_id, now: Date.now() })) };
   },
 });
 

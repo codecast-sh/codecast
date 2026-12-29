@@ -19,6 +19,7 @@ class Observer {
 }
 let answer: { status: number; body?: string } = { status: 200, body: "png" };
 let asked: Array<{ url: string; auth: string | null }> = [];
+let pass: unknown = "unset"; // what the server says of a pass: no picture worker here
 let made = 0;
 let revoked: string[] = [];
 const restoreGlobals = replaceGlobals({
@@ -26,6 +27,7 @@ const restoreGlobals = replaceGlobals({
   HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, IntersectionObserver: Observer,
   IS_REACT_ACT_ENVIRONMENT: true,
   fetch: async (url: string, init: RequestInit) => {
+    if (url.endsWith("/api/query")) return Response.json({ status: "success", value: pass });
     asked.push({ url, auth: new Headers(init.headers).get("authorization") });
     return new Response(answer.body ?? "no", { status: answer.status });
   },
@@ -58,7 +60,7 @@ const client = { url: "https://server.test" } as any;
 const render = (el: React.ReactElement) => act(async () => { root!.render(<ConvexProvider client={client}>{el}</ConvexProvider>); });
 const scrollTo = (visible = true) => act(async () => { for (const tell of near.splice(0)) tell(visible); await new Promise((r) => setTimeout(r, 5)); });
 beforeEach(() => {
-  near = []; asked = []; revoked = []; answer = { status: 200, body: "png" };
+  near = []; asked = []; revoked = []; pass = "unset"; answer = { status: 200, body: "png" };
   signIn("ada");
   box = document.createElement("div");
   document.body.appendChild(box);
@@ -78,6 +80,20 @@ test("a member sees the picture, asked for only near the screen, with the sign-i
   expect(asked).toEqual([{ url: `https://server.test/cli/pictures/${src.split("/").pop()}`, auth: `Bearer ${jwt}` }]);
   expect(box.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
   expect(box.innerHTML).not.toContain(jwt!);
+});
+
+test("where the server has a picture worker the bytes come from it, and it never gets the sign-in", async () => {
+  pass = { url: "https://pictures.test/", pass: "p", reader: "r" };
+  await render(<CollapsibleImage src={address(next++)} />);
+  await scrollTo();
+  expect(asked).toEqual([{ url: "https://pictures.test/", auth: null }]);
+  expect(box.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
+
+  pass = null; // not for this person
+  await render(<CollapsibleImage key="other" src={address(next++)} />);
+  await scrollTo();
+  expect(asked.length).toBe(1);
+  expect(box.textContent).toContain("only for people in its workspace");
 });
 
 test("signed out: a grey box with a way to sign in and back, and nothing is asked", async () => {
