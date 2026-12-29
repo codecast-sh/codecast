@@ -27,7 +27,7 @@ export { buildRunLaunch };
 import type { AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
-import { watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
+import { formatScheduledTask, watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const _execAsync = promisify(exec);
@@ -340,7 +340,6 @@ export class TaskScheduler {
     // then inject) sessions uniformly.
     if (task.originating_conversation_id) {
       try {
-        const safeTitle = (task.title || "").replace(/"/g, "&quot;");
         // The injected prompt says nothing about permissions: an inject run is another turn in a running session,
         // under the rules it was started with. `mode` governs SPAWNED runs only (below), whose toolset can be narrowed.
         // Wake-time self-knowledge: a stashed session's agent must know nobody is watching, and that its settle
@@ -355,7 +354,7 @@ export class TaskScheduler {
           ? STASHED_RUN_NOTE
           : "";
         const wrappedPrompt = serverFrame
-          ?? `<scheduled-task title="${safeTitle}" task-id="${task._id}">${[task.prompt, precheckMessageBlock(task.precheck_message), triggerLifecycleInstructions(task, filing === "stashed")].filter(Boolean).join("\n\n")}${filingNote}</scheduled-task>`;
+          ?? formatScheduledTask({ title: task.title || "", task_id: String(task._id), body: [task.prompt, precheckMessageBlock(task.precheck_message), triggerLifecycleInstructions(task, filing === "stashed")].filter(Boolean).join("\n\n") + filingNote });
         // The injected message becomes a user-row in the messages table once
         // the agent's JSONL is parsed. The UI detects the <scheduled-task>
         // wrapper and renders it as a ScheduledTaskBlock, so we must not
