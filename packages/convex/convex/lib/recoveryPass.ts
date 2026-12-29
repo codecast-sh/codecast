@@ -58,7 +58,10 @@ export function wakePace(lagMs: number | null): { batch: number; spacing: number
 
 /**
  * The time the next group of a person's stopped sessions may be woken, at `after` or later. All their machines share
- * one line, so a reset that frees sessions on twenty hosts wakes them at one pace and not at twenty.
+ * one line, so a reset that frees sessions on twenty hosts wakes them at one pace and not at twenty. Three kinds of
+ * session do not wait in it: the first one of each machine, which tests the account; a session a person waits for
+ * (wakeRank 0); and the others in a group that such a session leads. A machine still wakes one group at a time, so a
+ * hundred sessions that people started on twenty hosts go out in up to twenty groups at once.
  * Times taken while jobs ran late can lie far ahead, so once the gap has halved the line starts again from `after`.
  */
 export async function reserveWake(ctx: { db: any }, userId: Id<"users">, after: number, spacing: number): Promise<number> {
