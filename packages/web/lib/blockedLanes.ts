@@ -128,18 +128,25 @@ function foundSpent(d: LaneDevice, usage: CcUsage | undefined, now: number, mode
 /** The accounts here that recovery was refused by. It skips a login that is
  *  already dead (fallbackProfiles), so its mark says nothing about one that
  *  died before. */
-function refusedAccounts(d: LaneDevice, now: number): Set<string> {
+function refusedAccounts(d: LaneDevice, now: number, models?: readonly string[]): Set<string> {
   const at = d.auto_switch_state?.exhausted_at ?? 0;
   const skipped = (p: LaneProfile) => !!p.login_expired_at && p.login_expired_at <= at && !(p.setup_token && p.setup_token.expires_at > at);
-  return new Set(d.profiles.filter((p) => !skipped(p) && foundSpent(d, p.usage, now)).map((p) => emailKey(p.email) || p.name));
+  return new Set(d.profiles.filter((p) => !skipped(p) && foundSpent(d, p.usage, now, models)).map((p) => emailKey(p.email) || p.name));
 }
 
-/** Machines that hold the same accounts, run the same one and were refused by
- *  the same ones decide the same way. */
+/** Machines that hold the same accounts and run the same one. */
 function inventoryKey(d: LaneDevice, now: number): string {
   const emails = [...new Set(d.profiles.map((p) => emailKey(p.email)).filter(Boolean))].sort();
-  const spent = emails.filter((e) => d.profiles.every((p) => emailKey(p.email) !== e || foundSpent(d, p.usage, now)));
-  return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${spent.length ? `spent:${spent.join(",")}|` : ""}${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
+  return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
+}
+
+/** What recovery's refusals leave a machine for the models its sessions run.
+ *  Machines that differ here decide apart, or one would bring back an account
+ *  that refused the other's sessions. */
+function refusalKey(d: LaneDevice, now: number, models: readonly string[]): string {
+  const spent = d.profiles.filter((p) => foundSpent(d, p.usage, now, models)).map((p) => `${emailKey(p.email)}/${p.pool_share_id ? "pool" : "own"}`);
+  const refused = signedOutOn(d, now) ? refusedAccounts(d, now, models) : [];
+  return [spent, refused].map((names) => [...new Set(names)].sort().join(",")).join("|");
 }
 
 // The profiles that are the account a machine runs: its own login and the
@@ -179,9 +186,22 @@ export function blockedLanes<S extends LaneSession>(input: {
   const { now } = input;
   type Group = { devices: Map<string, LaneDevice>; sessions: S[] };
   const groups = new Map<string, Group>();
-  for (const sess of input.sessions) {
+  // The models each machine's own sessions run: a week scoped to one model
+  // refuses only the machines that run it.
+  const machineModels = new Map<string, string[]>();
+  const placed = input.sessions.map((sess) => {
     const d = input.executorFor(sess);
-    const key = d ? inventoryKey(d, now) : "offline";
+    const inventory = d ? inventoryKey(d, now) : "offline";
+    const at = `${d?.device_id}|${inventory}`;
+    const models = machineModels.get(at) ?? [];
+    if (sess.model && !models.includes(sess.model)) models.push(sess.model);
+    machineModels.set(at, models);
+    return { sess, d, inventory, models };
+  });
+  const modelsOn = new Map<LaneDevice, string[]>();
+  for (const { sess, d, inventory, models } of placed) {
+    const key = d ? `${inventory}|${refusalKey(d, now, models)}` : inventory;
+    if (d) modelsOn.set(d, models);
     const g: Group = groups.get(key) ?? { devices: new Map(), sessions: [] };
     if (d) g.devices.set(d.device_id, d);
     g.sessions.push(sess);
@@ -192,6 +212,7 @@ export function blockedLanes<S extends LaneSession>(input: {
   for (const [key, g] of groups) {
     const devices = [...g.devices.values()];
     const models = [...new Set(g.sessions.map((s) => s.model).filter((m): m is string => !!m))];
+    const refusedOn = (d: LaneDevice, usage: CcUsage | undefined) => foundSpent(d, usage, now, modelsOn.get(d));
     const fleetEmailOf = (d: LaneDevice) => fleetAccount(d, now).email;
     const fleetUsageOf = (d: LaneDevice) => d.profiles.find((p) => isFleetProfile(p, d, now))?.usage;
     const fleetEmails = [...new Set(devices.map(fleetEmailOf).filter((e): e is string => !!e))];
@@ -201,7 +222,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     // dead login, the live copy of that same account is one of them.
     const options: LaneAccount[] = [];
     for (const d of devices) {
-      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now) && !foundSpent(d, p.usage, now, models)), signedOutOn(d, now) ? undefined : fleetEmailOf(d), now, models);
+      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now) && !refusedOn(d, p.usage)), signedOutOn(d, now) ? undefined : fleetEmailOf(d), now, models);
       for (const p of candidates) {
         const k = p.email ? `email:${p.email}` : `name:${p.name}`;
         const existing = options.find((o) => o.key === k);
@@ -229,7 +250,7 @@ export function blockedLanes<S extends LaneSession>(input: {
                 ? "signed out"
                 : isUsageExhausted(p.usage, now, models)
                   ? exhaustedLabel(p.usage, now)
-                  : foundSpent(d, p.usage, now, models)
+                  : refusedOn(d, p.usage)
                     ? "no room when last tried"
                     : null;
         if (why) unavailable.set(p.email, why);
@@ -237,14 +258,16 @@ export function blockedLanes<S extends LaneSession>(input: {
     }
 
     const limitOnly = g.sessions.every((s) => !s.pending_api_error_kind || s.pending_api_error_kind === "limit");
-    const refused = (d: LaneDevice) => foundSpent(d, fleetUsageOf(d), now, models);
+    const refused = (d: LaneDevice) => refusedOn(d, fleetUsageOf(d));
     const fleetRefused = devices.length > 0 && devices.every(refused);
     const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d), now, models) || refused(d));
     const signedOut = devices.length > 0 && devices.every((d) => signedOutOn(d, now));
     const holdsUsable = devices.some((d) => d.profiles.some((p) => !!p.email && usableOn(d, p, now)));
     // A meter may be wrong about sessions another error stopped. An account that
-    // recovery was refused by takes none of them, whatever stopped them.
-    const mustMove = signedOut ? holdsUsable : fleetRefused || (limitOnly && fleetSpent);
+    // recovery was refused by takes none of them, whatever stopped them, also
+    // once its login has expired.
+    const loginsRefused = devices.length > 0 && devices.every((d) => refusedAccounts(d, now, modelsOn.get(d)).size > 0);
+    const mustMove = signedOut ? holdsUsable || loginsRefused : fleetRefused || (limitOnly && fleetSpent);
     const state: BlockedLane["state"] =
       devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
     // A Codex session runs on its ChatGPT login, which a Claude sign-in does not touch.
@@ -253,7 +276,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     // The saved login to bring a signed-out machine back on, the one it names first.
     const loginToRevive = (d: LaneDevice) => {
       if (!signedOutOn(d, now)) return undefined;
-      const refused = refusedAccounts(d, now);
+      const refused = refusedAccounts(d, now, modelsOn.get(d));
       return deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles].filter((p) => !refused.has(emailKey(p.email) || p.name)), now);
     };
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
