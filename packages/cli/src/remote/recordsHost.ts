@@ -9,7 +9,7 @@
  */
 
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
-import { copiesFor, hostReservations, readHosts, reservationOf, reservationsThatCount, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
+import { copiesFor, hostForDevice, hostReservations, readHosts, reservationOf, reservationsThatCount, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import { hostLoginTravels, OPT_IN_LOGINS, OPT_IN_PATHS, withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
 import type { RemoteHost } from "./session-move.js";
@@ -40,6 +40,26 @@ export function copiesTo(host: RemoteHost): CopiesTo {
 
 /** copiesTo for a registry entry, asleep or not. */
 export const copiesToEntry = (h: CloudHost): CopiesTo => decide([reservationOf(h)], true);
+
+/** Pass as `rows` to be answered from the registry alone, without asking the server. */
+export const LAST_KNOWN = async (): Promise<never> => { throw new Error("not asked"); };
+
+/**
+ * Why this laptop changes nothing on a registered host, in one line, or undefined when it may: asked before the host is
+ * woken or dialed. Any entry that may be the same machine counts, by id, device or address.
+ */
+export async function writesRefused(h: CloudHost, rows?: Parameters<typeof hostReservations>[0]): Promise<string | undefined> {
+  const same = readHosts().filter((e) => e.id === h.id || (!!h.deviceId && e.deviceId === h.deviceId) || (!!h.address && (e.address === h.address || e.tailnet?.ip === h.address)));
+  const read = (await hostReservations(rows, Date.now(), same.length ? same : [h])).map((r) => copiesToEntry(r.host));
+  const kept = read.find((c) => !c.home);
+  return kept && `${h.id} is left as it is: ${kept.why}`;
+}
+
+/** writesRefused for the host whose daemon is this device; one that is not registered here has no answer, and no way in either. */
+export async function deviceWritesRefused(deviceId: string, rows?: Parameters<typeof hostReservations>[0]): Promise<string | undefined> {
+  const h = hostForDevice(deviceId);
+  return h && writesRefused(h, rows);
+}
 
 function decide(known: Reservation[], isRegistered: boolean): CopiesTo {
   const labels = labelsThatCount(known), label = labels.reservedFor;

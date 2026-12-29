@@ -31,6 +31,7 @@ import { keepsOwnLogin, listRealProfiles, type ChromeChannel, type RealProfile }
 import { bridgeProfile } from "../browser/bridge/realChrome.js";
 import { withCdpTunnel } from "../browser/remote.js";
 import { signInHost } from "../browser/siteGuard.js";
+import { deviceWritesRefused } from "../remote/recordsHost.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import { isHttpOrigin } from "@codecast/shared/contracts";
 import { RUN_ON_LAPTOP, askToRun } from "@codecast/shared/contracts/commandRun";
@@ -183,6 +184,8 @@ export async function resolveCarryHost(hostDeviceId: string, deps: CarryHostDeps
 export type CarryOutcome = ({ ok: true } & ProvisionResult) | { ok: false; reason: string };
 
 export interface CarryDeps {
+  /** Why the host takes no cookies (recordsHost.ts), or undefined. */
+  writesRefused: (hostDeviceId: string) => Promise<string | undefined>;
   resolveCarryHost: (hostDeviceId: string) => Promise<ResolvedCarryHost>;
   withCdpTunnel: <T>(host: RemoteHost, remotePort: number, fn: (localPort: number) => Promise<T>) => Promise<T>;
   provisionLocalLogins: typeof provisionLocalLogins;
@@ -193,6 +196,7 @@ export interface CarryDeps {
 }
 
 const defaultCarryDeps: CarryDeps = {
+  writesRefused: (id) => deviceWritesRefused(id),
   resolveCarryHost: (id) => resolveCarryHost(id),
   withCdpTunnel: (host, port, fn) => withCdpTunnel(host, port, fn, { deadlineMs: BROWSER_SYNC_CARRY_DEADLINE_MS }),
   provisionLocalLogins,
@@ -223,6 +227,8 @@ export async function carryLoginsToHost(a: BrowserSyncArgs, deps: CarryDeps = de
     if (!verdict.allowed) return { ok: false, reason: `this laptop refuses to carry its login: ${verdict.reason}` };
   }
 
+  const kept = await deps.writesRefused(a.hostDeviceId);
+  if (kept) return { ok: false, reason: `no cookies are carried: ${kept}` };
   const resolved = await deps.resolveCarryHost(a.hostDeviceId);
   if (!resolved.ok) return resolved;
   if (a.all && resolved.cloud.browserSyncAll !== true) {
@@ -282,6 +288,8 @@ export interface BrowserSyncHandlerDeps {
   runCastCommand: (args: string[], opts: { timeoutMs?: number; killGroup?: boolean }) => Promise<{ code: number | null; stdout: string; stderr: string }>;
   log: (message: string, level?: "info" | "warn" | "error") => void;
   childErrorDetail: (stderr: string, stdout?: string) => string;
+  /** Test seam: the server's device rows. */
+  reservations?: Parameters<typeof deviceWritesRefused>[1];
   /** Per-host carries in flight; module-level by default, injectable for tests. */
   inFlight?: Map<string, Promise<unknown>>;
 }
@@ -314,6 +322,11 @@ export async function handleBrowserSyncCommand(
     a = parseBrowserSyncArgs(commandArgs);
   } catch (err) {
     return { error: `cloud_browser_sync: ${(err as Error).message}` };
+  }
+  const kept = await deviceWritesRefused(a.hostDeviceId, deps.reservations);
+  if (kept) {
+    deps.log(`[BROWSER-SYNC] refused for device ${a.hostDeviceId.slice(0, 8)}: ${kept}`);
+    return { error: `no cookies are carried: ${kept}` };
   }
   const inFlight = deps.inFlight ?? browserSyncInFlight;
   const prev = inFlight.get(a.hostDeviceId);

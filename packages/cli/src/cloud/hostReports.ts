@@ -14,6 +14,7 @@ import { hostProvider } from "../hosts/providers/registry.js";
 import { estimateHostCost } from "../hosts/cli.js";
 import { listImages } from "../hosts/image.js";
 import { collectAgentAuthBundle, laptopHome } from "../remote/agentAuth.js";
+import { deviceWritesRefused } from "../remote/recordsHost.js";
 import { remoteHome } from "../remote/session-move.js";
 import { toRemoteHost } from "../browser/cloudHost.js";
 import { CLOUD_HOST_SIZES, isCloudHostSize, parseWakePhaseLine, type CloudHostAction, type CloudHostReport } from "@codecast/shared/contracts";
@@ -68,6 +69,9 @@ export function hostActionArgs(action: CloudHostAction, hostId: string, imageId?
   }
 }
 
+/** The actions that change what is on a host, or write its disk out for a snapshot. */
+const WRITES_THERE: ReadonlySet<CloudHostAction> = new Set(["setup", "image"]);
+
 /** Room for an SSH timeout on a pinned host whole: its reason and the two commands that change the rule (hosts/providers/ec2Start.ts sshBlock). */
 const TAIL_MAX = 1_000;
 
@@ -79,6 +83,8 @@ export interface HostReportsDeps {
   report: (hostDeviceId: string, report: CloudHostReport) => Promise<void>;
   hostIdForDevice: (hostDeviceId: string) => string | null;
   log: (line: string) => void;
+  /** Test seam: the server's device rows. */
+  reservations?: Parameters<typeof deviceWritesRefused>[1];
   /** Tests shorten the phase report window; the daemon keeps PHASE_REPORT_MIN_MS. */
   phaseReportMinMs?: number;
 }
@@ -162,6 +168,13 @@ export class HostReports {
     const hostId = this.deps.hostIdForDevice(args.host_device_id);
     if (!hostId) throw new Error("this laptop does not manage that cloud host");
     const cmd = hostActionArgs(args.action, hostId, args.image_id, args.instance_type);
+    const kept = WRITES_THERE.has(args.action) ? await deviceWritesRefused(args.host_device_id, this.deps.reservations) : undefined;
+    if (kept) {
+      this.lastAction.set(args.host_device_id, { action: args.action, status: "failed", detail: kept.slice(0, TAIL_MAX), at: Date.now() });
+      const known = this.lastReport.get(args.host_device_id);
+      await (known ? this.send(args.host_device_id, known) : this.refresh()).catch((err) => this.deps.log(`[HOSTS] ${args.action} refusal not reported: ${err instanceof Error ? err.message : String(err)}`));
+      throw new Error(kept);
+    }
     const r = await this.run(args.host_device_id, args.action, cmd, 30 * 60_000);
     if (!r.ok) throw new Error(r.tail || `cast ${cmd.join(" ")} exited ${r.code}`);
     return r.tail;

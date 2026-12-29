@@ -23,6 +23,7 @@ import * as path from "node:path";
 import { spawn } from "../proc.js";
 import { deepestRealPathSync } from "../realPath.js";
 import { gitSshUrl, remoteHome, shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
+import { deviceWritesRefused } from "../remote/recordsHost.js";
 import { mergeTrees, overlayTree, sshHostSide } from "./liveSync.js";
 import type { LiveSyncJobs } from "./liveSyncJobs.js";
 import { CREDENTIAL_FILE_NAMES, homeLoginReason } from "./mirror/discovery.js";
@@ -53,6 +54,8 @@ export interface SyncRequestDeps {
   /** Whether `root` is one of this laptop's own project checkouts (the roots its heartbeat reports). */
   isProjectRoot: (root: string) => Promise<boolean>;
   home?: string;
+  /** Test seam: the server's device rows. */
+  reservations?: Parameters<typeof deviceWritesRefused>[1];
 }
 
 /** What the asking CLI prints: plain lines, first one the answer. */
@@ -138,6 +141,11 @@ export function mapPath(p: string, where: { localRoot: string; remoteCwd: string
 }
 
 export async function handleSyncRequest(args: SyncRequestArgs, deps: SyncRequestDeps): Promise<SyncAnswer> {
+  // On a machine kept for its records even a comparison writes a snapshot into the repository. What only reads there
+  // stays: a diff, and named files sent into a laptop copy that exists.
+  const kept = await deviceWritesRefused(args.host_device_id, deps.reservations);
+  if (kept && args.op === "status") return { lines: [`no sync with the laptop: ${kept}`] };
+  if (kept && (args.op === "pull" || (args.op === "push" && !(args.paths?.length && deps.jobs.describe(args.conversation_id))))) throw new Error(kept);
   const host = deps.hostFor(args.host_device_id);
   if (!host) throw new Error("this laptop does not manage that cloud host (cast hosts ls)");
   // The server names the checkout from the roots this laptop reported; anything else is not ours to serve.
