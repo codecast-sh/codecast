@@ -1,0 +1,26 @@
+{
+  "name": "card-until no-longer-needed",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:no-longer-needed"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-until:no-longer-needed",
+    "title": "card-until no-longer-needed"
+  },
+  "asOf": "2026-12-14T13:00:00.000Z",
+  "trigger": {
+    "type": "card-until"
+  },
+  "meta": {
+    "surface": "card-until",
+    "visibility": "public",
+    "snapshot": "fixtures/card-until/no-longer-needed.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "a7e96aa6-c50f-40b2-9e26-5a54e9651a26",
+  "createdAt": "2026-12-29T22:59:43.751Z"
+}

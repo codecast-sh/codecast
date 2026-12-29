@@ -13,7 +13,7 @@ import { createTaskAs } from "./tasks";
 
 type Card = Doc<"session_decisions">;
 
-function passedText(card: Card, task: Doc<"tasks"> | null, asker: Doc<"conversations"> | null, to: UntilTold["to"], quote: boolean): string {
+export function passedText(card: Card, task: Doc<"tasks"> | null, asker: Doc<"conversations"> | null, to: UntilTold["to"], quote: boolean): string {
   const handle = card.short_id ?? String(card._id);
   const from = asker?.short_id ?? String(card.conversation_id);
   const edit = `cast decide edit ${handle}${to === "asker" ? "" : ` --session ${from}`}`;

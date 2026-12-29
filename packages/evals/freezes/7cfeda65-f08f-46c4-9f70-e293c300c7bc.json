@@ -1,0 +1,26 @@
+{
+  "name": "card-until answered-before-delivery",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:answered-before-delivery"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-until:answered-before-delivery",
+    "title": "card-until answered-before-delivery"
+  },
+  "asOf": "2026-12-14T13:00:00.000Z",
+  "trigger": {
+    "type": "card-until"
+  },
+  "meta": {
+    "surface": "card-until",
+    "visibility": "public",
+    "snapshot": "fixtures/card-until/answered-before-delivery.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "7cfeda65-f08f-46c4-9f70-e293c300c7bc",
+  "createdAt": "2026-12-29T22:59:42.861Z"
+}
