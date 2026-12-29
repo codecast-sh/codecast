@@ -311,6 +311,11 @@ describe("whole-team destroy", () => {
       await ctx.db.insert("call_media_grants", { team_id: teamA, user_id: member, room_key });
       return ctx.db.insert("call_media_grants", { team_id: teamB, user_id: admin, room_key: "channel:other" });
     });
+    // A synced task's tracker fields go with the task, by an explicit row so a plan that forgets the table fails here.
+    await t.run(async (ctx: any) => {
+      const task = await row(ctx, "tasks", { team_id: teamA }, new Map());
+      seeded.push({ table: "tasks", id: String(task) }, { table: "task_tracker_fields", id: String(await row(ctx, "task_tracker_fields", { task_id: task }, new Map())) });
+    });
     // Another regulated team's session, which must survive.
     const other = await conversation(t, admin, teamB);
 
