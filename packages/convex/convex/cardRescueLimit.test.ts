@@ -97,10 +97,14 @@ test("the asker and its lead are told once per card and day, across an edit, in 
   expect(await w.notices(w.asker)).toHaveLength(2);
 });
 
-test("the notice says what to do when the card is urgent", async () => {
+test("the limit notice states the wait without instructing a direct contact", async () => {
   const w = await limited({ hands_per_day: 2 }, { used: 2 });
   await w.step();
-  for (const id of [w.asker, w.lead]) expect((await w.notices(id))[0]).toContain("If it is urgent, tell the person directly in chat that the card cannot be shown yet, with the question and the time an answer is needed by.");
+  for (const id of [w.asker, w.lead]) {
+    const notice = (await w.notices(id))[0];
+    expect(notice).toContain("waits for its readers");
+    expect(notice).not.toContain("tell the person directly");
+  }
 });
 
 test("a lead that asked the card itself is told once, and a killed asker not at all", async () => {
