@@ -130,7 +130,7 @@ export function answerOwners(row: Handed): Id<"users">[] {
   const asked = row.asked_user_ids ?? [row.user_id];
   if (!row.passed_to) return asked;
   const from = row.passed_to.from ?? [row.user_id];
-  return row.passed_to.kind === "user" && handedByHolder(row) ? [...from, ...asked] : from;
+  return row.passed_to.kind === "user" && handedByHolder(row) ? [...from, ...asked] : row.passed_to.owners ?? from;
 }
 
 /**
@@ -139,7 +139,7 @@ export function answerOwners(row: Handed): Id<"users">[] {
  */
 export function askedAgain(row: Handed, people: Id<"users">[]): Partial<Pick<DecisionRow, "asked_user_ids" | "passed_to">> {
   if (row.passed_to?.kind !== "role") return { asked_user_ids: people };
-  return { asked_user_ids: people, passed_to: { ...row.passed_to, from: people, by_holder: handedByHolder(row) } };
+  return { asked_user_ids: people, passed_to: { ...row.passed_to, from: people, owners: undefined, by_holder: handedByHolder(row) } };
 }
 
 // Whether an option or a gate's edge ships, by its route or its words, a leading key ("[S] Ship") left out: the stricter
