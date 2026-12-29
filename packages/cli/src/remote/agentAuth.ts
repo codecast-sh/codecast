@@ -52,10 +52,12 @@ export interface AgentAuthFile {
 export interface AgentAuthBundle {
   origin: { user_id: string; device_id: string; pushed_at: string };
   files: AgentAuthFile[];
-  /** `~/`-relative paths the laptop no longer has — deleted on the host. */
+  /** `~/`-relative paths gone from the laptop for good (loginsGone.ts) — deleted on the host. */
   absent: string[];
-  /** Present = merge these keys into the host's ~/.claude/settings.json env (and drop the ones it mirrored before). */
+  /** Present = merge these keys into the host's ~/.claude/settings.json env. */
   claudeEnv?: Record<string, string>;
+  /** Keys gone from the laptop for good: the host drops those it mirrored before. */
+  envGone?: string[];
   /** Repo checkouts / move dirs to append `[projects."<path>"] trust_level = "trusted"` for in the host's ~/.codex/config.toml. */
   codexTrustPaths: string[];
   /** The host's AWS profile setting, present once a person made or undid one: the receiver keeps the newest (agentAuthReceiver.py.ts). */
@@ -486,9 +488,16 @@ export function agentAuthWatchDirs(home: string, env: NodeJS.ProcessEnv = proces
 const PROVIDER_ENV_NAMES: ReadonlySet<string> = new Set(PROVIDER_KEYS.flatMap((p) => p.envVars));
 const API_KEY_NAME = /^[A-Z][A-Z0-9_]*_API_KEY$/;
 
+/** What a settings.json env key is called in CollectOptions.gone, before its own name. */
+export const ENV_NAME = "env:";
+
 export interface MirrorEnvRead {
   env: Record<string, string>;
   skipped: Array<{ key: string; reason: string }>;
+  /** Every key there with a value, one that must not travel included. */
+  names: string[];
+  /** Why the file says nothing about the keys: it is there and could not be read. */
+  unread?: string;
 }
 
 /** Why a settings.json env key must not reach the host, or null when it may. */
@@ -513,18 +522,17 @@ export function mirrorEnvSkipReason(key: string, value: unknown, home: string): 
  * ANTHROPIC_API_KEY (providerKeyLaunch.ts: it silently moves a claude off
  * the subscription), base URLs, proxies, config dirs and codecast's own
  * vars; values that are paths, loopback or contain the laptop home stay.
- * `{}` for an absent or unparseable file.
+ * An absent file has no keys; one that cannot be read or parsed says so (`unread`).
  */
 export function readClaudeSettingsEnvForMirror(home: string): MirrorEnvRead {
-  const out: MirrorEnvRead = { env: {}, skipped: [] };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf-8"));
-  } catch {
-    return out;
-  }
-  if (!isObject(parsed) || !isObject(parsed.env)) return out;
-  for (const [key, value] of Object.entries(parsed.env)) {
+  const out: MirrorEnvRead = { env: {}, skipped: [], names: [] };
+  const read = readIfFile(path.join(home, ".claude", "settings.json"));
+  if (read === "missing") return out;
+  if (typeof read === "string") return { ...out, unread: read };
+  const parsed = parseJson(read.text);
+  if (!isObject(parsed) || !(parsed.env === undefined || isObject(parsed.env))) return { ...out, unread: "malformed" };
+  for (const [key, value] of Object.entries(parsed.env ?? {})) {
+    if (value !== "") out.names.push(key);
     const reason = mirrorEnvSkipReason(key, value, home);
     if (reason) out.skipped.push({ key, reason });
     else out.env[key] = value as string;
@@ -547,6 +555,8 @@ export interface CollectOptions {
   withClaudeEnv?: boolean;
   /** The host's login setting: a login it leaves out is neither shipped nor withdrawn. Missing = every login. */
   logins?: HostLogins;
+  /** What is gone here for good (loginsGone.ts), by name. A login missing here and not in it stays on the host. */
+  gone?: ReadonlySet<string>;
   /** The host's home: a tool login that names laptop paths is rewritten to it; without it those logins ship as they are. */
   hostHome?: string;
 }
@@ -558,14 +568,24 @@ export interface CollectedBundle {
   envSkipped: Array<{ key: string; reason: string }>;
 }
 
-/** The file's text (through a symlink: a dotfile-managed auth file is still the login), "missing", or "not a regular file". */
-function readIfFile(file: string): { text: string } | "missing" | "not a regular file" {
+/** Whether nothing is at `file`. A link that leads nowhere, or a path that cannot be looked at, is no such answer. */
+export function isMissing(file: string): boolean {
+  try {
+    fs.lstatSync(file);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+/** The file's text (through a symlink: a dotfile-managed auth file is still the login), "missing", or why it cannot be read. */
+function readIfFile(file: string): { text: string } | "missing" | "not a regular file" | "cannot be read" {
   try {
     const st = fs.statSync(file);
     if (!st.isFile()) return "not a regular file";
     return { text: fs.readFileSync(file, "utf-8") };
   } catch {
-    return "missing";
+    return isMissing(file) ? "missing" : "cannot be read";
   }
 }
 
@@ -589,10 +609,9 @@ export function readHostAwsProfiles(profiles: readonly string[], home: string, e
 
 /**
  * Everything worth pushing right now. A source with no local file lands in
- * `absent`: the receiver removes the host's copy only when THIS device was
- * the one that pushed it (the host's agent-auth-origin.json records the
- * pushing device per path), so a laptop `codex logout` logs the host out of
- * the grant it pushed, while a second laptop of the same user, or a login
+ * `absent` once it is gone for good (`gone`): the receiver removes the host's copy only when THIS device
+ * was the one that pushed it (the host's agent-auth-origin.json records the
+ * pushing device per path), so a second laptop of the same user, or a login
  * made on the host itself, is never deleted by a laptop that lacks the file.
  * A present file its gate refuses is SKIPPED — reported, and the host keeps
  * whatever it has.
@@ -611,7 +630,7 @@ export function collectAgentAuthBundle(opts: CollectOptions): CollectedBundle {
     const only = hostLoginName(source) === "aws" ? awsOnly : undefined;
     if (only && "refused" in only) { skipped.push({ id: source.id, reason: only.refused }); continue; }
     const read = only ? { text: only.files[source.id]! } : readIfFile(source.localPath(opts.home, env));
-    if (read === "missing") { absent.push(source.remotePath); continue; }
+    if (read === "missing") { if (opts.gone?.has(source.remotePath)) absent.push(source.remotePath); continue; }
     if (typeof read === "string") { skipped.push({ id: source.id, reason: read }); continue; }
     const text = source.read ? source.read(opts.home, env) : read.text;
     if (text === null) { skipped.push({ id: source.id, reason: "no login" }); continue; }
@@ -642,8 +661,11 @@ export function collectAgentAuthBundle(opts: CollectOptions): CollectedBundle {
   let envSkipped: Array<{ key: string; reason: string }> = [];
   if (opts.withClaudeEnv !== false) {
     const read = readClaudeSettingsEnvForMirror(opts.home);
-    bundle.claudeEnv = read.env;
     envSkipped = read.skipped;
+    if (read.unread) envSkipped = [{ key: "settings.json", reason: read.unread }];
+    else bundle.claudeEnv = read.env;
+    const envGone = read.unread ? [] : [...(opts.gone ?? [])].filter((n) => n.startsWith(ENV_NAME)).map((n) => n.slice(ENV_NAME.length)).filter((k) => !read.names.includes(k)).sort();
+    if (envGone.length) bundle.envGone = envGone;
   }
   return { bundle, skipped, envSkipped };
 }
@@ -662,6 +684,7 @@ export function bundleHash(bundle: AgentAuthBundle): string {
     absent: [...bundle.absent].sort(),
     claudeEnv: bundle.claudeEnv ? Object.keys(bundle.claudeEnv).sort().map((k) => [k, bundle.claudeEnv![k]]) : null,
     codexTrustPaths: [...bundle.codexTrustPaths].sort(),
+    ...(bundle.envGone ? { envGone: bundle.envGone } : {}),
     ...(bundle.awsPin ? { awsPin: [bundle.awsPin.profiles, bundle.awsPin.set_at] } : {}),
   };
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");

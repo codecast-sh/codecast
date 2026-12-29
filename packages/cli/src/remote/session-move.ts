@@ -794,8 +794,8 @@ export interface ProviderKeysPushOutcome {
 
 /**
  * Copy the provider-key store blob to a remote host. `blob` is the exact serialized
- * store (from writeProviderKeyStore); an empty/absent store passes null, which
- * removes the remote file so a cleared key clears everywhere. Async (mirrors the
+ * store (from writeProviderKeyStore), `{}` once its last key was removed; null, for
+ * a store that is gone here for good, removes the remote file. Async (mirrors the
  * credential push) with a hard 60s kill so a wedged ssh can't leak.
  */
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {

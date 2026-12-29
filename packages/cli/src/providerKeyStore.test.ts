@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import {
   readProviderKeyStore,
+  readProviderKeyStoreForUpdate,
   writeProviderKeyStore,
   applyProviderKeyStoreBlob,
   providerKeyStorePath,
@@ -27,13 +28,17 @@ describe("provider-key store", () => {
     }
   });
 
-  it("removes the file for an empty store, so a cleared store is a truly absent file", () => {
+  it("leaves an empty store when the last key is removed, and makes no file for a store that never was", () => {
     const dir = tmpDir();
     try {
-      writeProviderKeyStore(dir, { openrouter: "sk-or-x" });
-      expect(fs.existsSync(providerKeyStorePath(dir))).toBe(true);
       expect(writeProviderKeyStore(dir, {})).toBeNull();
       expect(fs.existsSync(providerKeyStorePath(dir))).toBe(false);
+      writeProviderKeyStore(dir, { openrouter: "sk-or-x" });
+      expect(writeProviderKeyStore(dir, {})).toBe("{}\n");
+      expect(fs.readFileSync(providerKeyStorePath(dir), "utf-8")).toBe("{}\n");
+      expect(readProviderKeyStore(dir)).toEqual({});
+      expect(readProviderKeyStoreForUpdate(dir)).toEqual({});
+      expect(applyProviderKeyStoreBlob(dir, "{}\n")).toBe(true);
       expect(readProviderKeyStore(dir)).toEqual({});
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

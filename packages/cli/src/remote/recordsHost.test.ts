@@ -11,6 +11,7 @@ import { syncChoice } from "../hosts/syncChoice";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
 import { credentialPushScript, replaceFromStdin } from "./credentialPush";
 import { functionBlock } from "../test-helpers/sourceRegion";
+import { writeProviderKeyStore } from "../providerKeyStore";
 import { deviceLabel } from "./device";
 import { LoginRounds, readKeyStore } from "./loginRounds";
 import { copiesTo, withReservation } from "./recordsHost";
@@ -260,10 +261,10 @@ describe("the daemon's login rounds", () => {
   const noPython = () => fs.writeFileSync(path.join(dir, "bin", "python3"), "#!/bin/sh\necho 'python3: command not found' >&2; exit 127\n", { mode: 0o755 });
   const python = () => fs.rmSync(path.join(dir, "bin", "python3"));
   function rounds(first: Parameters<typeof hostReservations>[0], readKeys?: () => string | null) {
-    const state = { rows: first, keys: KEYS as string | null, now: Date.now(), lines: [] as string[], revived: 0 };
+    const state = { rows: first, keys: KEYS as string | null, now: Date.now(), gone: true, lines: [] as string[], revived: 0 };
     const r = new LoginRounds({
       hosts: async () => (await hostReservations(state.rows)).filter((x) => x.host.id !== "i-3").map((x) => toRemoteHost(x.host)),
-      readKeys: readKeys ?? (() => state.keys), now: () => state.now, log: (l) => state.lines.push(l), revive: async () => { state.revived++; return 0; },
+      readKeys: readKeys ?? (() => state.keys), keysGone: () => state.gone, now: () => state.now, log: (l) => state.lines.push(l), revive: async () => { state.revived++; return 0; },
     });
     return { r, state, tick: async () => { await r.claude("tick", { onlyIfChanged: true }); await r.keys("tick", { onlyIfChanged: true }); } };
   }
@@ -370,7 +371,29 @@ describe("the daemon's login rounds", () => {
     fs.writeFileSync(store, KEYS);
     await tick();
     expect(dialed()).toEqual([to(unread)]);
+    // The last key removed in Codecast goes at the next tick; a records machine keeps its own.
+    writeProviderKeyStore(path.dirname(store), {});
+    state.gone = false;
+    await tick();
+    expect(dialed()).toEqual([to(unread), to(records), to(entry("i-5"))].sort());
+    expect(fs.readFileSync(theirs, "utf-8")).toBe("{}\n");
+    fs.writeFileSync(theirs, KEYS);
+    expect(await copyProviderKeysToRemoteAsync(toRemoteHost(records), "{}\n")).toMatchObject({ pushed: true });
+    dialed();
+    expect(fs.readFileSync(theirs, "utf-8")).toBe(KEYS);
+    fs.writeFileSync(store, KEYS);
+    await tick();
+    dialed();
+    // Half written says nothing about the keys either; missing clears once it is gone for good.
+    fs.writeFileSync(store, KEYS.slice(0, 9));
+    await tick();
     fs.rmSync(store);
+    state.gone = false;
+    await tick();
+    await r.keys("periodic");
+    expect(dialed()).toEqual([]);
+    expect(fs.readFileSync(theirs, "utf-8")).toBe(KEYS);
+    state.gone = true;
     await tick();
     expect(dialed()).toEqual([to(unread), to(entry("i-5"))].sort());
     expect(fs.existsSync(theirs)).toBe(false);

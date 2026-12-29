@@ -6,7 +6,9 @@
 // machines, whereas the key store is a per-USER secret that syncs device→device
 // over the credential-push channel — exactly like ~/.claude/.credentials.json, and
 // pushable the same clean way (pipe over ssh into `cat > file`). The default is an
-// absent file = nothing managed = clients use system auth.
+// absent file = nothing managed = clients use system auth. A store whose last key was
+// removed is an empty one, so the removal travels at once; a file that went missing says
+// nothing of the kind, and the other machines wait (remote/loginsGone.ts).
 
 import * as fs from "fs";
 import * as path from "path";
@@ -71,17 +73,13 @@ export function readProviderKeyStoreForUpdate(configDir: string): ProviderKeySto
   return out;
 }
 
-/** Write the store atomically at 0600, or remove the file when the store is empty
- *  (so "no managed keys" is a truly absent file, matching the default). Returns the
- *  serialized content actually on disk (or null when removed) — callers push that
- *  exact blob so a sync dedupes by content. */
+/** Write the store atomically at 0600; an empty one only over a file that is there, as
+ *  `{}`. Returns the serialized content on disk (null when there is none) — callers push
+ *  that exact blob so a sync dedupes by content. */
 export function writeProviderKeyStore(configDir: string, store: ProviderKeyStore): string | null {
   const file = providerKeyStorePath(configDir);
   const entries = Object.entries(store).filter(([, v]) => typeof v === "string" && v);
-  if (entries.length === 0) {
-    try { fs.rmSync(file, { force: true }); } catch {}
-    return null;
-  }
+  if (entries.length === 0 && !fs.existsSync(file)) return null;
   // Sorted keys → deterministic content, so content-dedupe on push is stable.
   const obj: ProviderKeyStore = {};
   for (const [k] of entries.sort(([a], [b]) => a.localeCompare(b))) obj[k] = store[k];

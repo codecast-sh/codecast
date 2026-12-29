@@ -27,7 +27,8 @@
  *      has profiles of its own, writes neither (`kept:<path>:host-profile`),
  *      so a second laptop cannot put the whole folder back. A bundle with the
  *      newest one replaces a copy another laptop pushed, both files or neither.
- *   3. absent: a file the laptop no longer has is unlinked only when the
+ *   3. absent: a file gone from the laptop for good (remote/loginsGone.ts
+ *      decides that) is unlinked only when the
  *      stamp (step 6) says THIS device pushed it: a second laptop of the
  *      same user, or a login made on the host itself, is never deleted by a
  *      laptop that lacks the file. Whenever codex auth is written or
@@ -42,8 +43,8 @@
  *   4. env: when the bundle has a `claudeEnv` key, its keys are merged into
  *      ~/.claude/settings.json's env (read-merge-write, indent preserved),
  *      keys the manifest ~/.codecast/mirrored-claude-env.json listed before
- *      but the bundle no longer carries are removed, everything else stays,
- *      the file goes 0600 once it carries a mirrored key.
+ *      and the bundle's `envGone` names are removed, everything else stays
+ *      (a listed key the laptop misses for now stays listed), the file goes 0600 once it carries a mirrored key.
  *   5. trust: `[projects."<path>"] trust_level = "trusted"` is appended to
  *      ~/.codex/config.toml for each codexTrustPaths entry that lacks one.
  *   6. stamp: bundles that carry files/absent/claudeEnv write
@@ -530,6 +531,7 @@ def main():
         if has_env:
             try:
                 wanted = {k: v for k, v in bundle["claudeEnv"].items() if isinstance(k, str) and isinstance(v, str)}
+                gone = [k for k in (bundle.get("envGone") or []) if isinstance(k, str)]
                 settings_path = os.path.join(HOME, ".claude", "settings.json")
                 manifest_path = os.path.join(CODECAST, "mirrored-claude-env.json")
                 env_held = held(settings_path)
@@ -565,10 +567,11 @@ def main():
                     had_env = isinstance(env, dict)
                     env = dict(env) if had_env else {}
                     changed = False
-                    stay = [k for k in env if (env[k] != wanted[k] and not (k in prior and wanted[k]) if k in wanted else k in prior)] if env_held else []
+                    stay = [k for k in env if (env[k] != wanted[k] and not (k in prior and wanted[k]) if k in wanted else k in prior and k in gone)] if env_held else []
                     kept.extend("%s:env-held" % k for k in stay)
+                    waits = [k for k in prior if k not in wanted and k not in gone and k in env]
                     for k in prior:
-                        if k not in wanted and k in env and k not in stay:
+                        if k not in wanted and k in gone and k in env and k not in stay:
                             del env[k]
                             changed = True
                     for k, v in wanted.items():
@@ -603,8 +606,8 @@ def main():
                         except OSError:
                             pass
                     env_keys = mirrored
-                    # A mirrored key that stayed is still listed, so it goes once the hold is lifted.
-                    write_atomic(manifest_path, json.dumps(sorted(mirrored + [k for k in stay if k in prior])) + "\\n", 0o600)
+                    # A mirrored key that stayed is still listed, so it goes once the hold is lifted, or the laptop says it is gone.
+                    write_atomic(manifest_path, json.dumps(sorted(mirrored + waits + [k for k in stay if k in prior])) + "\\n", 0o600)
             except Exception as e:
                 errors.append("settings.json:%s" % e)
         # 5. trust

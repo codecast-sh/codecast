@@ -229,7 +229,7 @@ import { type Config, getAgentArgs, isCloudMirrorEnabled } from "./config/types.
 import { automaticUpdates } from "./config/automaticUpdates.js";
 import { applyManagedPolicy, exitIfPolicyBlocks, serverOverlay, lockedConfigKey, managedByLabel, policyRefusal, readManagedProfile, snippetPolicyRefusal, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import { removedDeviceMessage } from "@codecast/shared/contracts/managedPolicy";
-import { readProviderKeyStore, writeProviderKeyStore } from "./providerKeyStore.js";
+import { readProviderKeyStore, readProviderKeyStoreForUpdate, writeProviderKeyStore } from "./providerKeyStore.js";
 import { addVault, findVault, listVaults, removeVault, setVaultMirroring } from "./vault/vaultRegistry.js";
 import {
   VaultCliError,
@@ -3354,7 +3354,7 @@ keysCmd
     if (spec.keyPrefix && !key.startsWith(spec.keyPrefix)) {
       process.stderr.write(`${c.yellow}warning:${c.reset} ${spec.label} keys usually start with "${spec.keyPrefix}" — saving anyway.\n`);
     }
-    const store = readProviderKeyStore(CONFIG_DIR);
+    const store = readProviderKeyStoreForUpdate(CONFIG_DIR);
     store[spec.id] = key;
     writeProviderKeyStore(CONFIG_DIR, store);
     console.log(`${c.green}ok${c.reset} ${spec.label} key set (${c.dim}${maskProviderKey(key)}${c.reset}). opencode/pi launches will use it. Restart a running session to pick it up.`);
@@ -3369,7 +3369,7 @@ keysCmd
   .action((provider: string) => {
     const spec = getProviderKeySpec(provider);
     const id = spec?.id ?? provider;
-    const store = readProviderKeyStore(CONFIG_DIR);
+    const store = readProviderKeyStoreForUpdate(CONFIG_DIR);
     if (!store[id]) {
       console.log(`${c.dim}No managed key for "${id}" — nothing to remove.${c.reset}`);
       return;
