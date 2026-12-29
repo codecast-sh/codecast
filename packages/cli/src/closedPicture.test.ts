@@ -107,7 +107,7 @@ test("a publish stops at a closed picture, names it, and sends nothing", async (
 
 test("a picture comes from the picture worker where the server has one, which never gets the account's token", async () => {
   const seen: Array<{ route: string; body?: any; headers: Headers }> = [];
-  const site = Bun.serve({
+  const site: ReturnType<typeof Bun.serve> = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req) {
       const route = new URL(req.url).pathname;
