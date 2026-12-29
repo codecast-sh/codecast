@@ -7,13 +7,14 @@ import { join } from "node:path";
 export type FinalizeInputs = {
   version: string;
   source_commit: string;
+  workflow_ref: string;
   artifact_manifest: string;
   uploaded_after: string;
   ci_verdict: string;
   dry_run: boolean;
 };
 
-export function finalizeArgs(inputs: FinalizeInputs): string[] {
+export function finalizeArgs(inputs: Omit<FinalizeInputs, "workflow_ref">): string[] {
   const { version, source_commit, artifact_manifest, uploaded_after, ci_verdict, dry_run } = inputs;
   return Object.entries({ version, source_commit, artifact_manifest, uploaded_after, wait_minutes: "30", ci_verdict,
     ...(dry_run ? { dry_run: "true" } : {}) }).flatMap(([key, value]) => ["--input", `${key}=${value}`]);
@@ -58,9 +59,9 @@ async function finalize(sha: string, deploy: string) {
   const data = await new Response(prep.stdout).text();
   if (await prep.exited !== 0) throw new Error("Could not take the Linux send");
   const inputs: FinalizeInputs = JSON.parse(data);
-  if (inputs.source_commit !== sha) throw new Error("The cut and the Linux send name different commits");
+  if (inputs.workflow_ref !== sha) throw new Error("The cut and Linux name different workflow revisions");
   return withPublishClaim(async () => (await phase("publishing").exited) === 0, async socket => {
-    const job = Bun.spawn(["cast", "ci", "run", sha, "--unsandboxed", "--repo", process.cwd(),
+    const job = Bun.spawn(["cast", "ci", "run", inputs.workflow_ref, "--unsandboxed", "--repo", process.cwd(),
       "--workflow", ".github/workflows/finalize-cli-release.yml", "--config", join(process.cwd(), ".codecast/release/finalize.toml"),
       ...finalizeArgs(inputs), "--input", `deploy=${deploy}`, "--input", `publish_socket=${socket}`],
       { stdout: "inherit", stderr: "inherit" });
