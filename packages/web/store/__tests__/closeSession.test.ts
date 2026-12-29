@@ -221,6 +221,23 @@ describe("closeSessions", () => {
     expect(get(SPAWNED).inbox_adopted_at ?? null).toBeNull();
   });
 
+  test("kill preserves a released worker, but stops a released in-process child", () => {
+    const WORKER = "e".repeat(32), IN_PROCESS = "f".repeat(32);
+    const kids = [row(WORKER, { runs_in_parent: false }), row(IN_PROCESS, { runs_in_parent: true })]
+      .map((r) => ({ ...r, parent_conversation_id: IDLE, parent_released_at: NOW, is_subagent: true }));
+    useInboxStore.setState((s: any) => ({
+      sessions: { ...s.sessions, ...Object.fromEntries(kids.map((r) => [r._id, r])) },
+      conversations: { ...s.conversations, ...Object.fromEntries(kids.map((r) => [r._id, { ...r }])) },
+    }));
+    useInboxStore.getState().setCurrentSession(WORKER);
+    useInboxStore.getState().killSession(IDLE);
+    expect(useInboxStore.getState().currentSessionId).toBe(WORKER);
+    expect(get(WORKER).inbox_dismissed_at ?? null).toBeNull();
+    expect(get(WORKER).inbox_killed_at ?? null).toBeNull();
+    expect(get(WORKER).parent_released_at).toBe(NOW);
+    expect(get(IN_PROCESS).inbox_dismissed_at).toBeGreaterThan(0);
+  });
+
   test("a close writes inbox_closed_at equal to its dismissed stamp, and sends it", () => {
     useInboxStore.getState().closeSession(IDLE);
     expect(get(IDLE).inbox_closed_at).toBe(get(IDLE).inbox_dismissed_at);

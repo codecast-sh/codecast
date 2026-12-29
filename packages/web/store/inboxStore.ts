@@ -9589,13 +9589,11 @@ function hideSessionInDraft(
   const groupIds = (children ?? nestedChildIndex(draft)).get(id)?.filter((cid) => cid !== id && draft.sessions[cid]) ?? [];
   // A kill (or a fresh close) stamps the lead anew, ending any earlier close (its adoptions are all in the group).
   if (mode === "kill") releaseCloseAdoptionsInDraft(draft, id, groupIds.map((cid) => draft.sessions[cid]));
-  // A stash stamps no child (store/stashRide). A kill takes every child down.
+  // A stash stamps no child (store/stashRide). A kill follows the server cascade.
   if (mode === "stash") rideLeadStashInDraft(draft, groupIds, now, bridgeUserId(draft));
   const childIds = mode === "stash"
     ? []
-    : close
-      ? groupIds.filter((cid) => cascadeTakesDownRow(draft.sessions[cid], field, { forceKill: true, close: true, queued: !!draft.sessions[cid]?.has_pending }))
-      : groupIds;
+    : groupIds.filter((cid) => cascadeTakesDownRow(draft.sessions[cid], field, { forceKill: true, close, queued: !!draft.sessions[cid]?.has_pending }));
   const allIds = [id, ...childIds];
   // A close leaves a child with its own process running (a `cast spawn`
   // worker); one that would only show beneath the closed lead and still holds
@@ -9619,7 +9617,7 @@ function hideSessionInDraft(
   const hidden: string[] = [];
   const forgotten: string[] = [];
   const writes: HideResult["writes"] = {};
-  const newSessionId = sessionPastRemoved(draft, close ? allIds : [id, ...groupIds]);
+  const newSessionId = sessionPastRemoved(draft, mode === "kill" ? allIds : [id, ...groupIds]);
   for (const sid of allIds) {
     // A local-only stub (optimistic create that never landed server-side)
     // can't be hidden durably: the server never knew it, so the reconcile's

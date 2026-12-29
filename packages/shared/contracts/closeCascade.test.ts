@@ -90,6 +90,16 @@ describe("cascadeTakesDownRow", () => {
   test("a kill takes the whole group", () => {
     for (const kid of [taskSub, spawned, teammate]) expect(cascadeTakesDownRow(kid, "inbox_dismissed_at", { forceKill: true, queued: false })).toBe(true);
   });
+  test("release spares an independent child from kill, without changing close or stash", () => {
+    for (const kid of [taskSub, spawned, teammate]) {
+      const released = { ...kid, parent_released_at: 5 };
+      expect(cascadeTakesDownRow(released, "inbox_dismissed_at", { forceKill: true, queued: false })).toBe(kid !== spawned);
+      for (const field of ["inbox_dismissed_at", "inbox_stashed_at"] as const) {
+        expect(cascadeTakesDownRow(released, field, close)).toBe(cascadeTakesDownRow(kid, field, close));
+      }
+      expect(cascadeTakesDownRow(released, "inbox_stashed_at", { queued: false })).toBe(cascadeTakesDownRow(kid, "inbox_stashed_at", { queued: false }));
+    }
+  });
   test("a close that sets the lead aside stashes as a stash does: the teammate, not the nested rows", () => {
     expect(cascadeTakesDownRow(teammate, "inbox_stashed_at", { close: true, queued: false })).toBe(true);
     expect(cascadeTakesDownRow(spawned, "inbox_stashed_at", { close: true, queued: false })).toBe(false);
