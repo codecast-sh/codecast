@@ -1136,7 +1136,7 @@ export const setMemberRole = mutation({
       kind: "team_member_role_changed", actor_user_id: authUserId, team_id: teamId, target_user_id: args.member_user_id,
       detail: { before: { role: memberMembership.role }, after: { role: args.role } },
     });
-    if (memberMembership.role !== args.role) await settleVaultRole(ctx, args.member_user_id, teamId, authUserId, { was_admin: memberMembership.role === "admin", left: false });
+    if (memberMembership.role !== args.role) await settleVaultRole(ctx, args.member_user_id, teamId, authUserId, memberMembership.role === "admin");
     const memberUser = await ctx.db.get(args.member_user_id);
     if (memberUser?.team_id?.toString() === teamId.toString()) {
       await ctx.db.patch(args.member_user_id, { role: args.role });

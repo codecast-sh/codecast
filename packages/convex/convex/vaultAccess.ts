@@ -20,7 +20,7 @@ import {
   teamOfWorkspace,
   vaultAccessFor,
 } from "./lib/secretAccess";
-import { VAULT_PAGE, afterAccessChange, askerKept, closesToAdmins, endMemberApprovals, narrowToAdminsPage, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
+import { VAULT_PAGE, afterAccessChange, askerKept, closesToAdmins, endMemberApprovals, narrowToAdminsPage, settleLeft, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultLeave, writeAccess } from "./lib/secretAccessWrites";
 import { recordSecretEvent } from "./lib/secretApprovals";
 import { closeAsks } from "./lib/secretAccessAsks";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -448,44 +448,51 @@ export const closeVault = internalMutation({
   },
 });
 
-/** A person became an admin, stopped being one, or left (teams.setMemberRole, endMembership): what follows on the secrets the admins reach. */
+/** A person became an admin, or stopped being one (teams.setMemberRole): what follows on the secrets the admins reach. */
 export const settleMember = internalMutation({
-  args: { user_id: v.id("users"), team_id: v.id("teams"), was_admin: v.boolean(), left: v.boolean(), actor: v.id("users"), cursor: v.union(v.string(), v.null()) },
+  args: { user_id: v.id("users"), team_id: v.id("teams"), was_admin: v.boolean(), actor: v.id("users"), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, args) => {
     if (!(await ctx.db.get(args.team_id))) return;
     const who = displayName(await ctx.db.get(args.user_id));
-    const detail = args.left ? `${who}: left the team` : `${who}: ${args.was_admin ? "no longer an admin" : "now an admin"}`;
-    const page = await settleMemberPage(ctx, { userId: args.user_id, teamId: args.team_id, wasAdmin: args.was_admin, left: args.left, actor: args.actor, detail }, args.cursor);
+    const detail = `${who}: ${args.was_admin ? "no longer an admin" : "now an admin"}`;
+    const page = await settleMemberPage(ctx, { userId: args.user_id, teamId: args.team_id, wasAdmin: args.was_admin, actor: args.actor, detail }, args.cursor);
     if (!page.done) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMember, { ...args, cursor: page.cursor });
-    if (page.ids.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMemberApprovals, { ids: page.ids, user_id: args.user_id, left: args.left });
+    if (page.ids.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMemberApprovals, { ids: page.ids, user_id: args.user_id });
   },
 });
 
-/** Ends a person's approvals on the secrets they lost, a page of one secret at a time. */
+/** Ends a person's approvals on the secrets they lost (with `left_at`, a Give for their sessions too), a page of one secret at a time. */
 export const settleMemberApprovals = internalMutation({
-  args: { ids: v.array(v.id("secrets")), user_id: v.id("users"), left: v.boolean(), after: v.optional(v.id("conversations")) },
+  args: { ids: v.array(v.id("secrets")), user_id: v.id("users"), left_at: v.optional(v.number()), after: v.optional(v.id("conversations")) },
   handler: async (ctx, args) => {
     const [id, ...rest] = args.ids;
     if (!id) return;
-    const after = await endMemberApprovals(ctx, id, args.user_id, args.left, args.after);
+    const after = await endMemberApprovals(ctx, id, args.user_id, args.left_at, args.after);
     const ids = after ? args.ids : rest;
-    if (ids.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMemberApprovals, { ids, user_id: args.user_id, left: args.left, ...(after ? { after } : {}) });
+    if (ids.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMemberApprovals, { ids, user_id: args.user_id, left_at: args.left_at, after: after ?? undefined });
   },
 });
 
-// A membership ending (lib/teamMembershipEnd.ts): who could use and manage each restricted secret before, then the
-// narrowing after. Run in the caller's transaction through ctx.runMutation, so teams.ts loads none of this.
-const leaveRow = v.object({ id: v.id("secrets"), use: v.array(v.string()), manage: v.array(v.string()) });
-
-export const leaveSnapshot = internalMutation({
-  args: { team_id: v.id("teams") },
-  handler: async (ctx, args) => (await vaultLeaveSnapshot(ctx, args.team_id)).map((r) => ({ id: r.id, use: [...r.use], manage: [...r.manage] })),
+/** A membership ending (lib/teamMembershipEnd.ts): the person's own grants go now, the rest a few secrets at a time. Run in the caller's transaction through ctx.runMutation, so teams.ts loads none of this. */
+export const leaveVault = internalMutation({
+  args: { user_id: v.id("users"), team_id: v.id("teams"), actor: v.id("users") },
+  handler: async (ctx, args) => {
+    const secrets = await vaultLeave(ctx, args.user_id, args.team_id);
+    if (secrets.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleLeave, { ...args, left_at: Date.now(), secrets });
+  },
 });
 
-export const afterLeave = internalMutation({
-  args: { user_id: v.id("users"), team_id: v.id("teams"), snapshot: v.array(leaveRow), actor: v.id("users") },
+/** One step of what follows on the secrets of a team someone left. */
+export const settleLeave = internalMutation({
+  args: {
+    user_id: v.id("users"), team_id: v.id("teams"), actor: v.id("users"), left_at: v.number(),
+    secrets: v.array(v.object({ id: v.id("secrets"), was: v.union(v.literal("manage"), v.literal("use"), v.literal("none")) })),
+  },
   handler: async (ctx, args) => {
-    const snapshot = args.snapshot.map((r) => ({ id: r.id, use: new Set(r.use), manage: new Set(r.manage) }));
-    await vaultAfterLeave(ctx, args.user_id, args.team_id, snapshot, args.actor);
+    if (!(await ctx.db.get(args.team_id))) return;
+    const done = await settleLeft(ctx, args.secrets, args.user_id, args.actor, `${displayName(await ctx.db.get(args.user_id))}: left the team`);
+    const rest = args.secrets.slice(done);
+    if (rest.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleLeave, { ...args, secrets: rest });
+    await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMemberApprovals, { ids: args.secrets.slice(0, done).map((s) => s.id), user_id: args.user_id, left_at: args.left_at });
   },
 });

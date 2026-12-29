@@ -3,7 +3,7 @@
 // access ask is answered
 // only by a person who manages it; narrowing marks a value someone still holds.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { ANA_TOKEN, BEN_TOKEN, STRIPE, answer, api, read, seed, useVaultTestEnv, daemonFeed } from "./secrets.testkit";
+import { ANA_TOKEN, BEN_TOKEN, STRIPE, answer, api, read, seed, settle, useVaultTestEnv, daemonFeed } from "./secrets.testkit";
 import { seedPresence } from "./passkeys.testkit";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { GIVE_ALWAYS, GIVE_FOR_SESSION } from "@codecast/shared/contracts/secretAccess";
@@ -499,10 +499,16 @@ test("leaving ends a session give and withdraws an open access ask, so rejoining
   await answer(s.t, s.as, s.ana, given.decision, card.options.findIndex((o: any) => o.label === GIVE_FOR_SESSION));
   await restricted(s, "payroll");
   const asked = await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "payroll", why: "pay run", conversation: "jx7ben1" });
+  expect((await benRead(s.t, ["stripe-live"])).secrets).toHaveLength(1);
   await leave(s, s.ben);
-  expect((await decisionOf(s, asked.decision)).status).not.toBe("pending");
+  // At once, before what is scheduled has run, and still once he is back.
+  expect((await benRead(s.t, ["stripe-live"])).secrets).toBeUndefined();
+  await Bun.sleep(2);
   await rejoin(s, s.ben);
   expect((await benRead(s.t, ["stripe-live"])).secrets).toBeUndefined();
+  await settle(s);
+  expect((await decisionOf(s, asked.decision)).status).not.toBe("pending");
+  expect(await s.t.run(async (ctx: any) => (await ctx.db.query("secret_approvals").collect()).length)).toBe(0);
 });
 
 test("deleting a secret withdraws the access asks open on it", async () => {
