@@ -318,16 +318,20 @@ export function applyWorkbench(
 /**
  * Is the live chrome still arranged the way this snapshot says? Compares what
  * occupies each slot, how it presents, and the filter; sizes, sidebar
- * section pins, page views and subjects are ignored — a pixel of drag, a
+ * section pins, other page views and subjects are ignored — a pixel of drag, a
  * chevron, a folded heading or a different conversation doesn't deselect the
  * activity.
  */
 export function matchesWorkbench(
   ws: WorkspaceState,
   snap: WorkbenchSnapshot,
-  opts?: { zen?: boolean; filter?: WorkbenchFilter; buckets?: BucketNames },
+  opts?: { zen?: boolean; filter?: WorkbenchFilter; buckets?: BucketNames; inboxScope?: "mine" | "team" },
 ): boolean {
   if ((snap.zen ?? false) !== (opts?.zen ?? false)) return false;
+  // Team's sessions is part of the filter too. Older layouts that never
+  // recorded scope leave it alone on apply, so it cannot make them drift.
+  if (snap.views && "inbox_scope" in snap.views
+    && (snap.views.inbox_scope ?? "mine") !== (opts?.inboxScope ?? "mine")) return false;
   // Both sides go through the same resolution, so a shared layout whose label
   // resolves by name still counts as the one you are in — and a chip you change
   // by hand is drift, exactly what the update affordance exists to surface.

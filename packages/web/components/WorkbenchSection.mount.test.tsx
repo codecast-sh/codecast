@@ -69,6 +69,39 @@ const key = (el: HTMLElement, k: string) => React.act(async () => { el.dispatchE
 const dblclick = (el: HTMLElement) => React.act(async () => { el.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true })); });
 const click = (el: HTMLElement) => React.act(async () => { el.click(); });
 
+test("team sessions changes offer Update and restore with the layout", async () => {
+  const { captureWorkbench, captureViews } = await import("../store/workbench");
+  const s = useInboxStore.getState();
+  const snap = captureWorkbench(s.workspace as any, {
+    path: "/inbox", zen: s.clientState.ui?.zen_mode ?? false,
+    views: captureViews({ inbox_scope: "mine" }),
+  });
+  useInboxStore.setState({
+    savedViews: { scope: row("scope", "Scope check", 1, { prefs: snap }) },
+    activeWorkbenchId: "scope",
+    clientState: { ui: { inbox_scope: "mine" } },
+  } as any);
+  const root = createRoot(document.getElementById("root")!);
+  const update = () => rowEl("scope").querySelector<HTMLButtonElement>('button[title="Update to the current layout"]')!;
+  const alwaysShown = () => update().parentElement === rowEl("scope");
+  try {
+    await React.act(async () => root.render(<WorkbenchSection isNarrow={false} />));
+    assert.equal(alwaysShown(), false);
+    await React.act(async () => useInboxStore.getState().updateClientUI({ inbox_scope: "team" }));
+    assert.equal(alwaysShown(), true, "changing only team scope must offer Update without hover");
+    await click(update());
+    assert.equal((useInboxStore.getState().savedViews.scope.prefs as any).views.inbox_scope, "team");
+    assert.equal(alwaysShown(), false, "updating clears the change indicator");
+    await React.act(async () => useInboxStore.getState().updateClientUI({ inbox_scope: "mine" }));
+    assert.equal(alwaysShown(), true);
+    await click(rowEl("scope").querySelector("button")!);
+    assert.equal(useInboxStore.getState().clientState.ui?.inbox_scope, "team");
+    assert.equal(alwaysShown(), false);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
 test("double-click renames, a duplicate opens named and lands below its original", async () => {
   seed();
   const root = createRoot(document.getElementById("root")!);
