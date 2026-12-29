@@ -12,6 +12,8 @@ export type NarrativeStep = {
   asked: MessageRef & { from: "person" | "session" | "trigger" | "agent" | "summary"; by?: string };
   outcome: string;
   shown: MessageRef;
+  /** What else to know about it. An overview from before these were written has none. */
+  facts?: Array<{ text: string; shown: MessageRef }>;
   end: "done" | "open" | "replaced";
   image?: string;
 };
@@ -30,8 +32,8 @@ export type NewAsk = { id: string; at: number; text: string };
 const STATUS_OF: Record<WorkState, SessionStatus> = { needs_input: "needs_you", working: "working", dormant: "dormant", done: "done", idle: "idle" };
 
 export type OverviewView = {
-  /** "writing": a first overview is on its way. "none": it could not be written. */
-  body: "ready" | "writing" | "none";
+  /** "asking": the server has not said yet whether one is written. "writing": a first overview is on its way. "none": it could not be written. */
+  body: "ready" | "asking" | "writing" | "none";
   status: SessionStatus | null;
   headline: string;
   detail: string;
@@ -46,25 +48,18 @@ export type OverviewView = {
   newAsks: NewAsk[];
 };
 
-export function overviewView(input: { row: NarrativeRow | null | undefined; workState: WorkState | null; newAsks: NewAsk[]; waiting: number }): OverviewView {
+export function overviewView(input: { row: NarrativeRow | null | undefined; workState: WorkState | null; newAsks: NewAsk[]; waiting: number; asking?: boolean }): OverviewView {
   const n = input.row?.narrative;
   const status = input.workState ? STATUS_OF[input.workState] : null;
-  if (!n) return { body: input.row?.status === "failed" ? "none" : "writing", status, headline: "", detail: "", needs: "", goal: "", steps: [], newAsks: [] };
+  if (!n) return { body: input.asking ? "asking" : input.row?.status === "failed" ? "none" : "writing", status, headline: "", detail: "", needs: "", goal: "", steps: [], newAsks: [] };
   const skipped = input.row?.skipped;
   // A message since may have answered it, and a live question says it better.
   const needs = input.newAsks.length || input.waiting ? "" : n.needs;
   return { body: "ready", status, headline: n.headline, detail: n.detail, needs, now: n.now, goal: n.steps.length > 1 ? n.goal : "", steps: n.steps, gap: skipped && { ...skipped, before: n.steps.filter((s) => s.asked.at <= skipped.from).length }, newAsks: input.newAsks };
 }
 
-/** A request as one clipped line. */
-export function clipAsk(content: string): string {
-  const text = content.replace(/\s+/g, " ").trim();
-  return text.length > NEW_ASK_CHARS ? `${text.slice(0, NEW_ASK_CHARS - 1).trimEnd()}…` : text;
-}
-
 type Row = { _id: string; role: string; content?: string | null; timestamp: number; tool_results?: unknown[] | null; queued?: string };
-const NEW_ASKS = 3;
-const NEW_ASK_CHARS = 160;
+const NEW_ASKS = 20;
 
 /** What people typed after `after`, oldest first, from the messages the window holds. Walks from the newest, so a long transcript costs only its news. */
 export function newAsksSince(messages: readonly Row[] | undefined, after: number | undefined): NewAsk[] {
@@ -73,7 +68,7 @@ export function newAsksSince(messages: readonly Row[] | undefined, after: number
   for (let i = messages.length - 1; i >= 0 && messages[i].timestamp > after && out.length < NEW_ASKS; i--) {
     const m = messages[i];
     if (m.role !== "user" || m.tool_results?.length || m.queued === "program" || !isTypedWords(m.content ?? "")) continue;
-    out.push({ id: m._id, at: m.timestamp, text: clipAsk(m.content!) });
+    out.push({ id: m._id, at: m.timestamp, text: m.content!.trim() });
   }
   return out.reverse();
 }

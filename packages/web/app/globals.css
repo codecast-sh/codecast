@@ -3633,7 +3633,17 @@ diffs-container {
 .cc-overview-ask { display: block; width: 100%; font-size: var(--fs-ui); line-height: 1.45; font-weight: 600; color: var(--sol-text); text-wrap: pretty; }
 .cc-overview-step[data-end="replaced"] .cc-overview-ask { font-weight: 500; color: var(--sol-text-muted); }
 .cc-overview-outcome { display: block; width: 100%; margin-top: 3px; font-size: var(--fs-ui); line-height: 1.5; color: var(--sol-text-muted); text-wrap: pretty; }
-.cc-overview :is(.cc-overview-headline, .cc-overview-ask, .cc-overview-outcome):hover { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.cc-overview-typed { display: block; white-space: pre-line; overflow-wrap: anywhere; }
+.cc-overview-typed[data-folded] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
+.cc-overview-fold { display: grid; place-items: center; width: 26px; height: 20px; margin: 3px 0 0 -6px; border-radius: 5px; color: var(--sol-text-dim); }
+.cc-overview-fold:hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-border) 45%, transparent); }
+.cc-overview-fold svg { width: 14px; height: 14px; transition: transform 0.15s ease; }
+.cc-overview-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.cc-overview-facts { list-style: none; margin: 7px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.cc-overview-facts li { position: relative; padding-left: 13px; }
+.cc-overview-facts li::before { content: ""; position: absolute; left: 2px; top: 0.62em; width: 4px; height: 4px; border-radius: 50%; background: var(--sol-text-dim); }
+.cc-overview-fact { display: block; width: 100%; font-size: var(--fs-ui); line-height: 1.45; color: var(--sol-text-muted); text-wrap: pretty; }
+.cc-overview :is(.cc-overview-headline, .cc-overview-ask, .cc-overview-outcome, .cc-overview-fact):hover { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
 .cc-overview .cc-overview-ask:hover .cc-overview-when { text-decoration: none; }
 .cc-overview button:focus-visible { outline: 2px solid var(--sol-cyan); outline-offset: 3px; border-radius: 4px; }
 .cc-overview-image { display: block; margin-top: 8px; border-radius: 7px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--sol-border) 70%, transparent); }

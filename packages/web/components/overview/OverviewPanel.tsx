@@ -1,11 +1,15 @@
 "use client";
 
-import { Fragment, type ReactNode } from "react";
-import { Check, CornerDownRight } from "lucide-react";
+import { Fragment, useState, type ReactNode } from "react";
+import { Check, ChevronDown, CornerDownRight } from "lucide-react";
+import { api } from "@codecast/convex/convex/_generated/api";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useLocale, useT } from "../../hooks/useI18n";
 import { askerLabel, stepTime, type NarrativeStep, type OverviewView } from "../../lib/overviewView";
-import type { FirstLook } from "../../lib/overviewFirstLook";
+import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import type { FirstLookAsk } from "../../lib/overviewFirstLook";
+import { processUserMessage } from "../../lib/messageNavigator";
+import { shareTokenArg } from "../../lib/shareTokenScope";
 import { messageTime } from "../../lib/recapTileView";
 import { SessionStatusLabel } from "../inbox/SessionStatusMark";
 
@@ -15,11 +19,12 @@ type Jump = (messageId: string, at: number) => void;
 /**
  * The overview's body: where the session stands, large, then what was asked
  * for and what came of each, oldest first. Every line opens the message it
- * rests on. Draws only what it is given (lib/overviewView decides). Until
- * an overview is written, `first` holds the session's pinned line and what
- * people asked, with nothing said about what came of it.
+ * rests on. Draws only what it is given (lib/overviewView decides). A session
+ * with no overview shows `first`: its pinned line and everything people asked,
+ * with nothing said about what came of it. That waits for the server to say
+ * there is none, so a written overview is never preceded by the lesser view.
  */
-export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, waiting }: { view: OverviewView; first: FirstLook & { line: string }; coveredAt?: number; updating: boolean; who: Who; onJump: Jump; waiting?: ReactNode }) {
+export function OverviewPanel({ conversationId, view, first, coveredAt, updating, who, onJump, waiting }: { conversationId: string; view: OverviewView; first: { asks: FirstLookAsk[]; line: string }; coveredAt?: number; updating: boolean; who: Who; onJump: Jump; waiting?: ReactNode }) {
   const t = useT();
   const locale = useLocale();
   const now = useCoarseNow(60_000);
@@ -40,7 +45,7 @@ export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, w
             {view.detail && <p className="cc-overview-detail">{view.detail}</p>}
           </>
         )}
-        {view.body !== "ready" && first.line && <p className="cc-overview-headline">{first.line}</p>}
+        {(view.body === "writing" || view.body === "none") && first.line && <p className="cc-overview-headline">{first.line}</p>}
         {waiting ? <ul className="cc-overview-waiting">{waiting}</ul> : view.needs && (
           <button type="button" className="cc-overview-needs" onClick={() => view.now && onJump(view.now.message_id, view.now.at)}>
             <CornerDownRight aria-hidden />
@@ -54,23 +59,14 @@ export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, w
           <p>{view.goal}</p>
         </section>
       )}
-      {view.body !== "ready" && (
+      {(view.body === "writing" || view.body === "none") && (
         <>
           {first.asks.length > 0 && (
             <section className="cc-overview-goal">
               <h3>{t("Requests")}</h3>
               <ol className="cc-overview-steps">
-                {first.asks.map((a, i) => (
-                  <Fragment key={a.id}>
-                    {i === 1 && first.between > 0 && <li className="cc-overview-step cc-overview-dim" data-end="gap">{t("{count, plural, one {# more request} other {# more requests}}", { count: first.between })}</li>}
-                    <li className="cc-overview-step" data-end="asked">
-                      <span className="cc-overview-mark" />
-                      <button type="button" className="cc-overview-ask" onClick={() => onJump(a.id, a.at)}>
-                        <span className="cc-overview-when">{askedBy(t, a.name, askerLabel(a.asked, who), stepTime(a.at, locale, now))}</span>
-                        {a.text}
-                      </button>
-                    </li>
-                  </Fragment>
+                {first.asks.map((a) => (
+                  <Typed key={a.id} conversationId={conversationId} ask={a} end="asked" time={askedBy(t, a.name, askerLabel(a.asked, who), stepTime(a.at, locale, now))} onJump={onJump} />
                 ))}
               </ol>
             </section>
@@ -90,17 +86,39 @@ export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, w
           ))}
           {view.gap?.before === view.steps.length && gap}
           {newAsks.map((a) => (
-            <li key={a.id} className="cc-overview-step" data-end="new">
-              <span className="cc-overview-mark" />
-              <button type="button" className="cc-overview-ask" onClick={() => onJump(a.id, a.at)}>
-                <span className="cc-overview-when">{stepTime(a.at, locale, now)}</span>
-                {a.text}
-              </button>
-            </li>
+            <Typed key={a.id} conversationId={conversationId} ask={a} end="new" time={stepTime(a.at, locale, now)} onJump={onJump} />
           ))}
         </ol>
       )}
     </div>
+  );
+}
+
+/** Longer than this, or over this many lines, a typed message folds. */
+const FOLD_CHARS = 420;
+const FOLD_LINES = 8;
+
+/** A message as the person typed it, whole. A long one is folded with a control that opens it. */
+function Typed({ conversationId, ask, end, time, onJump }: { conversationId: string; ask: { id: string; at: number; text: string; clipped?: boolean }; end: "asked" | "new"; time: string; onJump: Jump }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const long = !!ask.clipped || ask.text.length > FOLD_CHARS || ask.text.split("\n").length > FOLD_LINES;
+  const { data } = useQueryNoThrow(api.messages.webGet, open && ask.clipped ? { id: ask.id, ...shareTokenArg(conversationId) } : "skip");
+  const whole = (data as { message?: { content?: string } } | null | undefined)?.message?.content;
+  const text = whole ? processUserMessage(whole).display.trim() || ask.text : ask.text;
+  return (
+    <li className="cc-overview-step" data-end={end}>
+      <span className="cc-overview-mark" />
+      <button type="button" className="cc-overview-ask" onClick={() => onJump(ask.id, ask.at)}>
+        <span className="cc-overview-when">{time}</span>
+        <span className="cc-overview-typed" data-folded={(long && !open) || undefined}>{text}</span>
+      </button>
+      {long && (
+        <button type="button" className="cc-overview-fold" aria-expanded={open} aria-label={open ? t("Show less") : t("Show all")} title={open ? t("Show less") : t("Show all")} onClick={() => setOpen(!open)}>
+          <ChevronDown aria-hidden />
+        </button>
+      )}
+    </li>
   );
 }
 
@@ -121,6 +139,15 @@ function Step({ step, time, who, onJump }: { step: NarrativeStep; time: string; 
         {step.ask}
       </button>
       {step.outcome && <button type="button" className="cc-overview-outcome" onClick={() => onJump(step.shown.message_id, step.shown.at)}>{step.outcome}</button>}
+      {!!step.facts?.length && (
+        <ul className="cc-overview-facts">
+          {step.facts.map((f) => (
+            <li key={`${f.shown.message_id}:${f.text}`}>
+              <button type="button" className="cc-overview-fact" onClick={() => onJump(f.shown.message_id, f.shown.at)}>{f.text}</button>
+            </li>
+          ))}
+        </ul>
+      )}
       {step.image && (
         <button type="button" className="cc-overview-image" onClick={() => onJump(step.shown.message_id, step.shown.at)} aria-label={t("Open the picture's message")}>
           <img src={step.image} alt="" loading="lazy" />

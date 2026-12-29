@@ -14,8 +14,9 @@ import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { scanCursorValidator, type ScanCursor } from "./lib/conversationRead";
 import { CHAPTER_CHARS, MAX_CHAPTERS, RECENT_CHARS, boundRecord, chapterRequest, costOf, costOfLines, cutChapter, lineOf, narrativeRequest, readChapter, readNarrative, type ChapterNote, type Narrative, type NarrativeRecord, type RecordLine } from "./lib/sessionNarrative";
 import { isProgramLaunched } from "./lib/userSend";
+import { clipText } from "./lib/wellFormed";
 
-const MODEL_MS = 120_000;
+const MODEL_MS = 240_000;
 /** Notes for a first read of a long session are taken this many stretches at a time. */
 const AT_ONCE = 4;
 /** Lines one first read covers; a longer session keeps its opening and its newest lines. */
@@ -99,7 +100,7 @@ type Start = { owner: Id<"users">; count: number; previous: Doc<"session_narrati
 /** The overview on the row as the model wrote it, for the next write to keep what still holds. */
 const asWritten = (o: NonNullable<Doc<"session_narratives">["narrative"]>): Partial<Narrative> => ({
   goal: o.goal,
-  steps: o.steps.map((s) => ({ ask: s.ask, outcome: s.outcome, end: s.end })) as Narrative["steps"],
+  steps: o.steps.map((s) => ({ ask: s.ask, outcome: s.outcome, facts: s.facts?.map((f) => ({ text: f.text })), end: s.end })) as Narrative["steps"],
   headline: o.headline,
   detail: o.detail,
   needs: o.needs,
@@ -117,7 +118,7 @@ export const write = internalAction({
       await ctx.scheduler.runAfter(0, internal.analytics.capture, {
         event: "session_overview_model_call",
         distinctId: owner.toString(),
-        properties: { kind, model: request.model, ok: !!answer.reply, estimated: !answer.usage, ...usage },
+        properties: { kind, model: request.model, ok: !!answer.reply, estimated: !answer.usage, ...(answer.error ? { error: clipText(answer.error, 120) } : {}), ...usage },
       });
       if (!answer.reply) throw new Error("MODEL_FAILED");
       return answer.reply.text;
@@ -161,7 +162,7 @@ export const write = internalAction({
             const asked = shown.get(s.ask_n)!;
             const at = shown.get(s.outcome_n)!;
             const image = "image" in at ? at.image : undefined;
-            return { ask: s.ask, asked: { ...ref(s.ask_n), from: asked.from, ...(asked.by ? { by: asked.by } : {}) }, outcome: s.outcome, shown: ref(s.outcome_n), end: s.end, ...(image ? { image } : {}) };
+            return { ask: s.ask, asked: { ...ref(s.ask_n), from: asked.from, ...(asked.by ? { by: asked.by } : {}) }, outcome: s.outcome, shown: ref(s.outcome_n), facts: s.facts.map((f) => ({ text: f.text, shown: ref(f.n) })), end: s.end, ...(image ? { image } : {}) };
           }),
           headline: written.headline,
           detail: written.detail,

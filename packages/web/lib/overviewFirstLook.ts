@@ -2,32 +2,29 @@
 // asked, from the messages the window already holds. Requests only. What came
 // of them is the written overview's to say.
 import { buildNavigatorRows, mergeNavigatorSources, stripInvisible } from "./messageNavigator";
-import { clipAsk, type NarrativeStep } from "./overviewView";
+import type { NarrativeStep } from "./overviewView";
 
 type Cached = Parameters<typeof mergeNavigatorSources>[0];
 type Loaded = Parameters<typeof mergeNavigatorSources>[1];
 
-/** One thing someone asked. `name`: the sender a relayed message carries. */
-export type FirstLookAsk = { id: string; at: number; text: string; asked: NarrativeStep["asked"]; name?: string };
-/** The first request and the latest ones, oldest first, and how many lie between them. */
-export type FirstLook = { asks: FirstLookAsk[]; between: number };
+/** One thing someone asked. `name`: the sender a relayed message carries. `clipped`: the window holds only its opening. */
+export type FirstLookAsk = { id: string; at: number; text: string; asked: NarrativeStep["asked"]; name?: string; clipped?: boolean };
 
-const LATEST = 3;
-
-export function firstLook(cached: Cached, loaded: Loaded, launched: boolean): FirstLook {
-  const rows = buildNavigatorRows(mergeNavigatorSources(cached, loaded)).filter((r) => r.kind === "user" && stripInvisible(r.display).trim());
-  const kept = rows.length <= LATEST + 1 ? rows : [rows[0], ...rows.slice(-LATEST)];
-  return {
-    between: rows.length - kept.length,
-    asks: kept.map((r, i) => ({
-      id: r._id,
-      at: r.timestamp,
-      text: clipAsk(r.display),
-      // A program wrote the brief that opened a session it started.
-      asked: { message_id: r._id, at: r.timestamp, from: launched && i === 0 && !r.fromUserId ? "session" : "person", ...(r.fromUserId ? { by: r.fromUserId } : {}) },
-      ...(r.wireFrom && !r.fromUserId ? { name: r.wireFrom } : {}),
-    })),
-  };
+/** Everything people asked, oldest first. */
+export function firstLook(cached: Cached, loaded: Loaded, launched: boolean): FirstLookAsk[] {
+  // A line codecast delivered for a program reads as typed words; only its mark tells.
+  const programs = new Set([...(cached ?? []), ...(loaded ?? [])].filter((m) => (m as { queued?: string }).queued === "program").map((m) => m._id));
+  const rows = buildNavigatorRows(mergeNavigatorSources(cached, loaded)).filter((r) => r.kind === "user" && !programs.has(r._id) && stripInvisible(r.display).trim());
+  return rows.map((r, i) => ({
+    id: r._id,
+    at: r.timestamp,
+    text: r.display.trim(),
+    // The cache keeps a request's opening (NAV_ROW_SNIPPET_CHARS); one the window holds in full came through whole.
+    ...(r.clipped && !loaded?.some((m) => m._id === r._id) ? { clipped: true } : {}),
+    // A program wrote the brief that opened a session it started.
+    asked: { message_id: r._id, at: r.timestamp, from: launched && i === 0 && !r.fromUserId ? "session" as const : "person" as const, ...(r.fromUserId ? { by: r.fromUserId } : {}) },
+    ...(r.wireFrom && !r.fromUserId ? { name: r.wireFrom } : {}),
+  }));
 }
 
 /** Which user rows a loaded transcript holds, remembered per list, so a streaming reply neither recounts nor re-renders. */

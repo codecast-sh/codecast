@@ -103,7 +103,7 @@ describe("chapters", () => {
 
 describe("the request and its reply", () => {
   const record = { said: [line(1, { from: "person", text: "Add a mute button." })], notes: [{ n: 2, id: "m2", at: 2000, text: "The button was added.", from: "agent" as const }], recent: [line(8, { from: "person", text: "Make it red." }), line(9, { text: "It is red now." })] };
-  const step = (ask: string, ask_n: number, outcome_n: number, end = "done") => ({ ask, ask_n, outcome: "It works.", outcome_n, end });
+  const step = (ask: string, ask_n: number, outcome_n: number, end = "done") => ({ ask, ask_n, outcome: "It works.", outcome_n, facts: [], end });
   const reply = (over: object) => JSON.stringify({ working: "", goal: "Add a red mute button.", steps: [step("Make it red", 8, 9), step("Add a mute button", 1, 2)], headline: "The button is red.", detail: "", needs: "", now_n: 9, ...over });
 
   test("earlier words, notes and recent messages arrive in order, and a transcript cannot close its own block", () => {

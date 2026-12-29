@@ -29,6 +29,10 @@ describe("overviewView", () => {
     expect(of({ from: 5, to: 25 })).toEqual({ from: 5, to: 25, before: 1 });
     expect(of()).toBeUndefined();
   });
+  test("until the server has said there is none, the lesser view is not drawn", () => {
+    expect(overviewView({ row: undefined, workState: "done", newAsks: [], waiting: 0, asking: true })).toMatchObject({ body: "asking", status: "done" });
+    expect(overviewView({ row: row([step(1)]), workState: null, newAsks: [], waiting: 0, asking: true }).body).toBe("ready");
+  });
   test("an earlier overview stays while the next is written or after it failed", () => {
     for (const status of ["pending", "failed"] as const) expect(overviewView({ row: row([step(1)], { status }), workState: null, newAsks: [], waiting: 0 }).body).toBe("ready");
     expect(overviewView({ row: { status: "failed" }, workState: null, newAsks: [], waiting: 0 }).body).toBe("none");
@@ -40,14 +44,12 @@ describe("newAsksSince", () => {
   const m = (n: number, content: string, more = {}) => ({ _id: `m${n}`, role: "user", content, timestamp: n, ...more });
   test("only what a person typed after the overview, oldest first", () => {
     const messages = [m(90, "before"), m(110, "first"), m(120, "reply", { role: "assistant" }), m(130, "a tool's answer", { tool_results: [{}] }), m(140, "from a program", { queued: "program" }), m(150, "second   line\nhere")];
-    expect(newAsksSince(messages, 100).map((a) => a.text)).toEqual(["first", "second line here"]);
+    expect(newAsksSince(messages, 100).map((a) => a.text)).toEqual(["first", "second   line\nhere"]);
   });
-  test("nothing before a first overview, the newest three, and long text cut", () => {
+  test("nothing before a first overview, and a long message comes whole", () => {
     expect(newAsksSince([m(1, "hi")], undefined)).toEqual([]);
-    const out = newAsksSince([1, 2, 3, 4].map((n) => m(n, n === 4 ? "x".repeat(400) : `ask ${n}`)), 0);
-    expect(out.map((a) => a.id)).toEqual(["m2", "m3", "m4"]);
-    expect(out[2].text.length).toBeLessThanOrEqual(160);
-    expect(out[2].text.endsWith("…")).toBe(true);
+    const long = "x".repeat(900);
+    expect(newAsksSince([1, 2, 3, 4].map((n) => m(n, n === 4 ? long : `ask ${n}`)), 0).map((a) => a.text)).toEqual(["ask 1", "ask 2", "ask 3", long]);
   });
 });
 

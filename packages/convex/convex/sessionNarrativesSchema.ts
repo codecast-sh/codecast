@@ -26,6 +26,8 @@ export const narrativeFields = v.object({
     asked: v.object({ ...messageRef, ...sender }),
     outcome: v.string(),
     shown: v.object(messageRef),
+    /** What else to know about it, each with the message that shows it. */
+    facts: v.optional(v.array(v.object({ text: v.string(), shown: v.object(messageRef) }))),
     end: v.union(v.literal("done"), v.literal("open"), v.literal("replaced")),
     /** A picture in the message the outcome rests on. */
     image: v.optional(v.string()),
@@ -46,10 +48,12 @@ export const sessionNarrativeTables = {
     written_count: v.optional(v.number()),
     covered_at: v.optional(v.number()),
     written_at: v.optional(v.number()),
+    /** The style it was written in (lib/sessionNarrativeTrigger NARRATIVE_STYLE). */
+    style: v.optional(v.number()),
     skipped: v.optional(skippedFields),
     /** Names the write in progress: a late answer to an earlier one finds another number. */
     asked_at: v.number(),
-    /** Someone last had the session open beside its overview. */
+    /** Someone last had the session open beside its overview; 0 when it was only ever written ahead. */
     viewed_at: v.number(),
     error_code: v.optional(v.string()),
   }).index("by_conversation", ["conversation_id"]),
