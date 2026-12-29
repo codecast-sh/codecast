@@ -48,6 +48,7 @@ import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
 import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
+import { heartbeatStringList, heartbeatUpdateStatus } from "./lib/heartbeatFields";
 import { recordProfileReports, withRestartQueue } from "./lib/heartbeatProfiles";
 import { recordHeartbeat } from "./lib/recordHeartbeat";
 import {
@@ -2422,29 +2423,21 @@ http.route({
         provider_key_pubkey,
         managed_provider_ids,
         cloud_agent_blocks: Array.isArray(cloud_agent_blocks) ? cloud_agent_blocks : undefined,
-        agent_clis: Array.isArray(body.agent_clis) ? body.agent_clis.filter((x: unknown): x is string => typeof x === "string").slice(0, 32) : undefined,
+        agent_clis: heartbeatStringList(body.agent_clis, 32),
         settings,
         model_inventory,
         update_available: typeof update_available === "string" ? update_available : undefined,
         update_checked_for: typeof update_checked_for === "number" ? update_checked_for : undefined,
         can_self_update: typeof can_self_update === "boolean" ? can_self_update : undefined,
         distribution: ["installer", "brew", "npm", "source"].includes(distribution) ? distribution : undefined,
-        update_status: update_status && (update_status.state === "installing" || update_status.state === "failed")
-          ? {
-              state: update_status.state,
-              error: typeof update_status.error === "string" ? update_status.error.slice(-500) : undefined,
-              at: typeof update_status.at === "number" ? update_status.at : undefined,
-            }
-          : undefined,
+        update_status: heartbeatUpdateStatus(update_status),
         team_host: team_host && typeof team_host.key === "string" && typeof team_host.linux_user === "string"
           ? { key: team_host.key, linux_user: team_host.linux_user }
           : undefined,
         tailnet: heartbeatTailnetArg(tailnet),
         browser_bridge_ready: typeof browser_bridge_ready === "boolean" ? browser_bridge_ready : undefined,
         peer_browser_off: typeof peer_browser_off === "boolean" ? peer_browser_off : undefined,
-        peer_browser_allowed_devices: Array.isArray(peer_browser_allowed_devices)
-          ? peer_browser_allowed_devices.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 64)
-          : undefined,
+        peer_browser_allowed_devices: heartbeatStringList(peer_browser_allowed_devices, 64),
       });
 
       if (result.error) {

@@ -4158,6 +4158,16 @@ export async function notePickupOnIssue(ctx: any, task: any, conversationId: Id<
   await schedulePushComment(ctx, task, await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "note", conversation_id: conversationId }));
 }
 
+/** A person's start of a task, from the app or the CLI, refused where the machine lacks the agent. */
+async function startTaskSession(ctx: any, userId: Id<"users">, shortId: string, opts: NonNullable<Parameters<typeof spawnSessionForTask>[3]>) {
+  const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first();
+  if (!task) throw new Error("Task not found");
+  if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
+  const started = await spawnSessionForTask(ctx, userId, task, opts);
+  await refuseMissingAgent(ctx, userId, started.conversationId, opts.target_device_id);
+  return started;
+}
+
 export const assignToAgent = mutation({
   args: {
     short_id: v.string(),
@@ -4169,17 +4179,7 @@ export const assignToAgent = mutation({
   handler: async (ctx, { short_id, agent_type, initial_message }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-
-    const task = await ctx.db
-      .query("tasks")
-      .withIndex("by_short_id", (q) => q.eq("short_id", short_id))
-      .first();
-    if (!task) throw new Error("Task not found");
-    if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
-
-    const started = await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, person_start: true });
-    await refuseMissingAgent(ctx, userId, started.conversationId);
-    return started;
+    return await startTaskSession(ctx, userId, short_id, { agent_type, initial_message, person_start: true });
   },
 });
 
@@ -4199,26 +4199,15 @@ export const spawnForTask = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
-
-    const task = await ctx.db
-      .query("tasks")
-      .withIndex("by_short_id", (q) => q.eq("short_id", args.short_id))
-      .first();
-    if (!task) throw new Error("Task not found");
-    if (!(await canLaunchTaskSession(ctx, auth.userId, task))) throw new Error("Unauthorized");
-
-    const targetDeviceId = args.device ? await resolveTaskSpawnDevice(ctx, auth.userId, args.device) : undefined;
-    const started = await spawnSessionForTask(ctx, auth.userId, task, {
+    return await startTaskSession(ctx, auth.userId, args.short_id, {
       agent_type: args.agent_type,
       initial_message: args.initial_message,
       isolated: args.isolated,
       worktree_name: args.worktree_name,
-      target_device_id: targetDeviceId,
+      target_device_id: args.device ? await resolveTaskSpawnDevice(ctx, auth.userId, args.device) : undefined,
       definition: args.definition,
       caller_user_id: auth.userId,
     });
-    await refuseMissingAgent(ctx, auth.userId, started.conversationId, targetDeviceId);
-    return started;
   },
 });
 
