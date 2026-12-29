@@ -1,7 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { HtmlSnippet } from "@/components/HtmlSnippet";
+import { ThemeContext, useTheme } from "@/components/ThemeProvider";
 import { useNearViewport } from "@/hooks/useNearViewport";
 import { useWatchEffect } from "@/hooks/useWatchEffect";
 import { SOL } from "../../../blog/blogChrome";
@@ -151,6 +152,10 @@ export function CanvasThemesFigure() {
   }, [seen, auto]);
 
   const th = THEMES[theme];
+  // A canvas with a script runs in a frame, which is told its colours when the
+  // theme it stands in changes, and keeps running.
+  const app = useTheme();
+  const shown = useMemo(() => ({ ...app, theme: th.cls.includes("dark") ? "dark" as const : "light" as const, visualStyle: th.cls.includes("minimal") ? "minimal" as const : "classic" as const }), [app, th]);
   return (
     <div ref={ref}>
       <div className="px-5 pt-4 pb-3 flex flex-wrap items-center gap-2" style={{ borderBottom: `1px solid ${SOL.base2}` }}>
@@ -159,8 +164,8 @@ export function CanvasThemesFigure() {
         ))}
       </div>
       <div className={th.cls}>
-        <div className="transition-colors duration-500 px-5 py-4" style={{ backgroundColor: "var(--sol-bg)", color: "var(--sol-text)" }}>
-          <HtmlSnippet code={EXAMPLES[example].html} live />
+        <div className="px-5 py-4" style={{ backgroundColor: "var(--sol-bg)", color: "var(--sol-text)" }}>
+          <ThemeContext.Provider value={shown}><HtmlSnippet code={EXAMPLES[example].html} live /></ThemeContext.Provider>
           <div className="mt-3 flex flex-wrap gap-x-3 gap-y-2">
             {SWATCHES.map((s) => (
               <div key={s} className="flex items-center gap-1.5 font-mono text-meta" style={{ color: "var(--sol-text-muted)" }}>
