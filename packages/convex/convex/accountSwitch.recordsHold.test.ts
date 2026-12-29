@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { autoSwitchCheck, continueAllBlocked, requestAccountSwitch, switchAheadCheck, throttleContinueCheck } from "./accountSwitch";
+import { autoSwitchCheck, continueAllBlocked, requestAccountSwitch, sweepStaleApiErrorFlags, switchAheadCheck, throttleContinueCheck } from "./accountSwitch";
 import { fixture } from "./accountSwitch.recovery.testkit";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { shouldSweepStaleFlag } from "./ccAccountsShared";
 import { RECORDS_KEPT_NOTE } from "./lib/blockedWorkers";
+import { performRemoveDevices } from "./devices";
 import { resumeRecovery } from "./lib/hostRecovery";
 
 // Nothing starts by itself on a machine kept for its records, a usage limit
@@ -134,6 +135,30 @@ describe("a session the reservation lets through", () => {
   });
 });
 
+describe("a person's own computer kept for its records", () => {
+  /** The Mac is kept; the host runs on its own accounts, or on the login the Mac pushes to it. */
+  const laptopKept = (host: Record<string, unknown> = {}) => {
+    const w = world({ reserved_for: undefined, ...host });
+    Object.assign(w.device, { reserved_for: RECORDS });
+    return w;
+  };
+  test("no pass takes it for the machine that switches, so none reports a switch it did not make", async () => {
+    const w = laptopKept();
+    w.spend(w.device);
+    expect(await w.auto(switchAheadCheck)).not.toMatchObject({ acted: "switch" });
+    expect(await w.auto(autoSwitchCheck)).toEqual({ acted: "off" });
+    expect((w.device as any).cc_auto_switch_state?.last_action).toBeUndefined();
+    expect(w.commandsTo(w.device.device_id)).toEqual([]);
+    expect(w.mac).toMatchObject({ pending_api_error: true, session_error: RECORDS_KEPT_NOTE });
+  });
+  test("a switch by hand that names no machine says why it cannot run", async () => {
+    const w = laptopKept();
+    w.tables.devices.splice(w.tables.devices.indexOf(w.kept), 1);
+    w.tables.conversations.length = 0;
+    await expect(w.call(requestAccountSwitch, { profile: "spare", email: "spare@example.com" })).rejects.toThrow("Mac is kept for its records, so its account stays");
+  });
+});
+
 describe("what the stopped session says", () => {
   test("it keeps its stop reason and says why it stays stopped; an error it shows is not replaced", async () => {
     const w = world();
@@ -179,6 +204,29 @@ describe("what the stopped session says", () => {
     w.kept.last_seen = Date.now();
     await w.auto(autoSwitchCheck, "kept");
     expect(w.woken()).toContain("conversations_held");
+  });
+  test("removing the machine ends the reservation too, so its sessions no longer give it as the reason", async () => {
+    const w = world();
+    await w.auto(autoSwitchCheck);
+    expect(w.held.session_error).toBe(RECORDS_KEPT_NOTE);
+    w.kept.last_seen = w.now - 3_600_000;
+    w.held.pending_api_error_at = 1;
+    expect(await performRemoveDevices(w.ctx, "users_owner" as any, ["kept"])).toMatchObject({ removed: ["kept"] });
+    expect(w.held.session_error).toBeUndefined();
+    await w.call(sweepStaleApiErrorFlags);
+    expect(w.held.pending_api_error).toBe(false);
+  });
+  test("a page full of kept sessions does not keep the sweep from another person's old stop", async () => {
+    const w = world();
+    const old = { pending_api_error_at: 1, updated_at: 1 };
+    w.tables.conversations.length = 0;
+    for (let i = 0; i < 500; i++) w.tables.conversations.push({ ...w.held, ...old, _id: `conversations_kept_${i}`, session_error: RECORDS_KEPT_NOTE });
+    const other = { ...w.mac, ...old, updated_at: 2, _id: "conversations_other", user_id: "users_other", owner_device_id: "elsewhere" } as any;
+    w.tables.conversations.push(other);
+    await w.call(sweepStaleApiErrorFlags);
+    for (let job; (job = w.jobs.shift()); ) await w.call(sweepStaleApiErrorFlags, job as any);
+    expect(other.pending_api_error).toBe(false);
+    expect(w.tables.conversations.filter((c: any) => c.pending_api_error)).toHaveLength(500);
   });
   test("changing the words of the reservation keeps the list and wakes nothing", async () => {
     const list = [{ conversation_id: "conversations_held" }];

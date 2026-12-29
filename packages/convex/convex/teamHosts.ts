@@ -25,7 +25,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { isHostKey, membersOf } from "./lib/teamHostBeat";
-import { setDeviceAccountNames } from "./lib/deviceAccountNames";
+import { deleteDevice } from "./lib/recordsHold";
 
 type Ctx = { db: any };
 
@@ -325,9 +325,7 @@ async function revokeDeviceLogins(ctx: MutationCtx, userId: Id<"users">, deviceI
   const tokens = await ctx.db.query("api_tokens").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   for (const t of tokens) if (t.device_id === deviceId) await ctx.db.delete(t._id);
   const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
-  if (device) await ctx.db.delete(device._id);
-  await setDeviceAccountNames(ctx, userId, deviceId, null);
-  await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, { user_id: userId, device_id: deviceId });
+  await deleteDevice(ctx, userId, deviceId, device);
 }
 
 /**
