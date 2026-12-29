@@ -167,3 +167,16 @@ test("legacy cleanup logs who ran what and the count, without public storage add
   expect(written[0].detail).toContain('"count":1');
   expect(written[0].detail).toContain('"dryRun":false');
 });
+
+test("a call by stored hash logs the call and the count, never a hash", async () => {
+  const { t } = await setup();
+  const hash = "0".repeat(63) + "1";
+  const args = { actor: "staff", fn: "apiTokens:endByHash" };
+  for (const args_json of [JSON.stringify({ count: 2, confirm: true }), JSON.stringify({ token_hashes: [hash], count: hash }), "broken " + hash]) {
+    await t.mutation(internal.accessLog.recordStaffRun, { ...args, args_json });
+  }
+  const written = await rows(t);
+  expect(written.length).toBeGreaterThan(0);
+  expect(JSON.stringify(written)).not.toContain(hash);
+  expect(written[0].detail).toBe('apiTokens:endByHash {"count":2,"confirm":true}');
+});

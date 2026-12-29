@@ -22,8 +22,20 @@ set -e
 KEY_FOR_DEPLOY_ONLY=yes
 NAMED_RUN="${CODECAST_PROD_RUN:-}"
 WARNS_ONLY=jasonbenn # the person whose calls go on with a warning: warns only until agreed, "" ends it
-# The named run and the exact calls it may make.
+# The named run whose hashes come from a file (scripts/rows-by-hash.mjs), given by its full path:
+#   CODECAST_PROD_RUN=row-check run.sh apiTokens:statusByHash /path/to/file
+#   CODECAST_PROD_RUN=row-check run.sh apiTokens:endByHash /path/to/file [confirm]
+# Without `confirm` nothing is written. The access log gets the call and the count.
+by_hash_call() {
+    case "$NAMED_RUN $#: ${1:-} ${3:-}" in
+        "row-check 2: apiTokens:statusByHash "|"row-check 2: apiTokens:endByHash "|"row-check 3: apiTokens:endByHash confirm") ;;
+        *) return 1 ;;
+    esac
+    case "$2" in /*) ;; *) return 1 ;; esac
+}
+# The named runs and the exact calls they may make.
 named_run_call() {
+    by_hash_call "$@" && return
     case "$NAMED_RUN: $*" in
         "product-fit: data teams --limit 5000 --format jsonArray") ;;
         "product-fit: data team_memberships --limit 20000 --format jsonArray") ;;
@@ -74,6 +86,13 @@ if [ "$KEY_FOR_DEPLOY_ONLY" = yes ]; then
         MARK="warned only, "
     fi
 fi
+HASH_COUNT=""
+case "$*" in
+    *apiTokens*ByHash*)
+        by_hash_call "$@" || { echo "run.sh: this function is only for the named run row-check, with its hashes in a file" >&2; exit 2; }
+        HASH_COUNT="$(node "$ROOT/packages/convex/scripts/rows-by-hash.mjs" count "$2" "$1")" || exit 2
+        ;;
+esac
 cd "$ROOT/packages/convex"
 . "$ROOT/scripts/convex-prod-env.sh"
 hold_convex_env runhold "$ROOT/.env.local" "$PWD/.env.local"
@@ -83,6 +102,7 @@ CMD=run
 FN="${1:-}"
 FN_ARGS="${2:-}"
 case "$FN_ARGS" in -*) FN_ARGS="" ;; esac
+[ -n "$HASH_COUNT" ] && FN_ARGS="{\"count\":$HASH_COUNT,\"confirm\":$([ "${3:-}" = confirm ] && echo true || echo false)}"
 if [ "$CMD" = data ]; then
     TABLE="" SKIP=""
     for a in "$@"; do
@@ -101,6 +121,11 @@ if [ -n "$FN" ] && [ "${FN#-}" = "$FN" ] && [ "$FN" != "accessLog:recordStaffRun
     LOG_ARGS="$(node -e 'const [a, f, j] = process.argv.slice(1); console.log(JSON.stringify({ actor: a, fn: f, ...(j ? { args_json: j } : {}) }))' "$ACTOR" "$FN" "$FN_ARGS")"
     if ! ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex run accessLog:recordStaffRun "$LOG_ARGS" >/dev/null; then
         echo "run.sh: WARNING: this staff read was not recorded in the access log (accessLog:recordStaffRun failed)" >&2
+        if [ -n "$HASH_COUNT" ] && [ "${3:-}" = confirm ]; then echo "run.sh: stopped, nothing was ended" >&2; exit 2; fi
     fi
+fi
+if [ -n "$HASH_COUNT" ]; then
+    ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} node scripts/rows-by-hash.mjs call "$2" "$1" "$HASH_COUNT" ${3:+"$3"}
+    exit
 fi
 ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex "$CMD" "$@"
