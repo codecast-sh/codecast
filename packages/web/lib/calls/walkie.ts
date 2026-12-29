@@ -48,6 +48,7 @@ import {
   isVoiceHost,
   mirrorVoice,
   sendVoiceCommand,
+  showCallPanel,
   voiceHostElsewhere,
   type VoiceMirror,
 } from "../desktop";
@@ -1546,8 +1547,30 @@ export async function runVoiceCommand(cmd: string, sent: unknown[]): Promise<voi
   return work;
 }
 
+/** Presses that put the person in a call or take them out of one. */
+const SEAT_PRESSES = new Set(["joinCall", "startHuddle", "acceptInvite", "retryJoin", "joinWalkieLive", "leaveCall", "endWalkie"]);
+let seatPress = 0;
+
+/**
+ * Host: a Join for another room while the person is talking into this one. A
+ * plain Join raises the room they are in. A press that said to switch lands
+ * the burst first: left running, it would record the new huddle into the old
+ * room's message, and its release would mute the person there. False when the
+ * join is not to go ahead, a newer press having overtaken the wait included.
+ */
+async function burstLetsGo(switchRoom: boolean): Promise<boolean> {
+  if (!switchRoom) {
+    await showCallPanel();
+    return false;
+  }
+  const press = seatPress;
+  await endBurstHere();
+  return press === seatPress;
+}
+
 async function carryOut(cmd: string, args: unknown[]): Promise<void> {
   const a = args as any[];
+  if (SEAT_PRESSES.has(cmd)) seatPress++;
   switch (cmd) {
     case "expandCall":
       // Opened from a door showing the call's chat: the stage opens on it.
@@ -1564,6 +1587,9 @@ async function carryOut(cmd: string, args: unknown[]): Promise<void> {
       return endWalkieHere();
     case "shutWalkieDoor":
       return shutWalkieDoorHere();
+    case "joinCall":
+      if (burst && burst.roomKey !== a[0] && a[1]?.intent === "deliberate" && !(await burstLetsGo(!!a[1].switchRoom))) return;
+    // falls through: the join itself is the call plane's.
     default: {
       const { runCallCommand } = await import("./callManager");
       return runCallCommand(cmd, args);
