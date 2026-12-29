@@ -17,7 +17,7 @@ const call = (fn: any, c: any, args: any) => (fn as any)._handler(c, args);
 function ctxWith(tables: Record<string, any[]>) {
   const scheduled: { name: string; args: any }[] = [];
   return {
-    db: makeFakeDb({ teams: [team()], ...tables }),
+    db: makeFakeDb({ teams: [team()], conversations: [{ _id: "conv1", user_id: "ua", agent_type: "claude_code" }], ...tables }),
     scheduler: {
       async runAfter(_delay: number, reference: unknown, args: any) {
         scheduled.push({ name: getFunctionName(reference as any), args });

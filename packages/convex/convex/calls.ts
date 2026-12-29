@@ -10,7 +10,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   authorizeRoom, authorizeRoomInviter, authorizeRoomMembership, clearRoomState,
-  expireRoomGrants, isSeat, liveMembers, readRoomState, upsertRoomState, liveSeat, openRoomDoor,
+  expireRoomGrants, isSeat, liveMembers, readRoomState, upsertRoomState, liveSeat, openRoomDoor, seatStands,
 } from "./callRooms";
 import {
   CALL_INVITE_TTL_MS,
@@ -36,6 +36,7 @@ import { kickShareFeed } from "./callShareFeed";
 import { grantRoomBoard } from "./callStage";
 import { admittedGuests, guestKnocks, projectGuest } from "./callGuests";
 import { endGuestAdmissions } from "./lib/callGuestAdmission";
+import { endCallSeats } from "./lib/callSeatEnd";
 import { signLivekitJwt } from "./lib/livekitJwt";
 import { livekitConfigFromEnv, removeParticipant } from "./lib/livekitServer";
 import { publicPersonLabel } from "./lib/personLabel";
@@ -479,13 +480,17 @@ export const heartbeat = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
-    const row = await ctx.db
+    let row = await ctx.db
       .query("call_members")
       .withIndex("by_user_room", (q) =>
         q.eq("user_id", userId).eq("room_key", args.room_key),
       )
       .unique();
     const now = Date.now();
+    if (row && !(await seatStands(ctx, row))) {
+      await endCallSeats(ctx, userId, (seat) => seat.room_key === args.room_key);
+      row = null;
+    }
     // A heartbeat for a row the sweep already removed is a no-op, not an
     // error: the client will notice via getMyCalls and reconnect or leave.
     if (row) {
