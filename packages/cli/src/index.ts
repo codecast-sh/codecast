@@ -4668,7 +4668,9 @@ accountsCmd
   .option("--force", "with --continue: switch even onto an account with no room")
   .action(async (typed: string, options: any) => {
     const pick = poolPick(listProfiles(), typed);
-    if (options.session && !options.continue) {
+    // An empty value (an unset shell variable) names no session; it never widens the switch to all of them.
+    const named = options.session !== undefined;
+    if (named && !options.continue) {
       console.error("--session names what --continue restarts: add --continue");
       process.exit(1);
     }
@@ -4676,7 +4678,7 @@ accountsCmd
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const only = options.session ? { conversation_ids: [await resolveConversationFullId(readConfig() ?? {}, options.session)] } : {};
+      const only = named ? { conversation_ids: [await resolveConversationFullId(readConfig() ?? {}, options.session)] } : {};
       const reviveArgs = { profile: pick.name, ...only, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
       const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
       const probe = await post({ ...reviveArgs, dry_run: true });
@@ -4686,7 +4688,7 @@ accountsCmd
         console.error(`${options.session} is not stopped on a usage limit or a sign-in, so nothing was switched or restarted.`);
         process.exit(1);
       };
-      if (options.session && count === 0) notStopped();
+      if (named && count === 0) notStopped();
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
         : "";
@@ -4697,7 +4699,7 @@ accountsCmd
       }
       const result = await post(reviveArgs);
       const n = result.conversations ?? 0;
-      if (options.session && n === 0) {
+      if (named && n === 0) {
         const devices = result.devices ?? 0;
         if (!devices && !result.unreachable && !result.unswitchable) notStopped();
         // Nothing went to its machine; the account may have changed on another one all the same.

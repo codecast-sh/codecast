@@ -174,15 +174,15 @@ export async function collectModelInventory(): Promise<DeviceModelInventory | nu
  *  Called per heartbeat; a fresh result surfaces on the NEXT beat via
  *  pendingModelInventoryPayload. Never on a held host: a client updates itself
  *  when it starts (agy replaced its own program that way), and the server keeps
- *  the last list it was sent. */
-export function ensureModelInventoryFresh(home?: string): void {
+ *  the last list it was sent. Returns the collection it started, if any. */
+export function ensureModelInventoryFresh(home?: string): Promise<void> | undefined {
   if (inFlight) return;
   const ageStale = Date.now() - lastCollectedAt >= REFRESH_MS;
   const authMoved = lastCollectedAt > 0 && agyInventorySignalMtimeMs(home) > lastCollectedAt;
   if (!ageStale && !authMoved) return;
   if (wholeHostHeld()) return;
   inFlight = true;
-  void collectModelInventory()
+  return collectModelInventory()
     .then((inv) => {
       lastCollectedAt = Date.now();
       if (inv) cached = inv;

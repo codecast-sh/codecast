@@ -61,6 +61,17 @@ test("an id that names no session stops before any switch", async () => {
   expect(r.switches).toEqual([]);
 }, bootMs + 5_000);
 
+test("an empty id stops before any request, and never becomes a switch of every stopped session", async () => {
+  const runs = await Promise.all([use(2, ["--continue", "--session", ""]), use(2, ["--continue", "--session", "  "]), use(2, ["--session", ""])]);
+  expect(runs[0]!.err).toContain("the session id is empty");
+  expect(runs[1]!.err).toContain("the session id is empty");
+  expect(runs[2]!.err).toContain("add --continue");
+  for (const r of runs) {
+    expect(r.code).toBe(1);
+    expect(r.switches).toEqual([]);
+  }
+}, bootMs + 5_000);
+
 test("one the switch could not reach stays stopped, and the answer says why and whether an account changed elsewhere", async () => {
   const named = ["--continue", "--session", "jx7aaaa"];
   const [elsewhere, nowhere, unsaved, waiting, recovered] = await Promise.all([
