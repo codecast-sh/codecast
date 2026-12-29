@@ -20,6 +20,7 @@ import {
 import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
 import { redactSecrets } from "./secretRedaction.js";
 import { vaultRedactionSource } from "./secrets/redactionSource.js";
+import { digestFeed } from "./test-helpers/vaultFeed.js";
 
 const values = (list: Array<{ value: string }>) => list.map((v) => v.value);
 
@@ -360,7 +361,7 @@ describe("vault values", () => {
     let version = "team:a=1";
     let values = [{ name: "prod-db", value: "opaque-Db-Pw-7731xyz" }];
     const fetch = (async (url: string) =>
-      url.endsWith("/redaction-version") ? Response.json({ version }) : Response.json({ version, values })) as unknown as typeof globalThis.fetch;
+      url.endsWith("/redaction-version") ? Response.json({ version }) : Response.json(digestFeed(version, values))) as unknown as typeof globalThis.fetch;
     const store = new KnownValueStore({
       ...emptyHome(),
       env: () => ({}),
@@ -437,7 +438,9 @@ describe("one build per change of the Vault", () => {
   const setup = () => {
     const server = { version: 1, secrets: [1], fail: false, hold: false, waiting: [] as Array<() => void> };
     const release = () => { server.hold = false; for (const go of server.waiting.splice(0)) go(); };
+    // A server from before the digests: the values come here, so each change is a build.
     const fetch = (async (url: string) => {
+      if (url.endsWith("/redaction-digests")) return new Response(null, { status: 404 });
       const answer = { version: String(server.version), values: server.secrets.map((n) => ({ name: `s${n}`, value: secret(n) })) };
       if (server.hold) await new Promise<void>((r) => server.waiting.push(r));
       if (server.fail) throw new Error("offline");
@@ -712,7 +715,7 @@ describe("the first Vault poll after a start", () => {
     });
     return { store, warnings };
   };
-  const ok = (route: string, values = [{ name: "demo", value: VALUE }]) => Response.json(route === "redaction-version" ? { version: "1" } : { version: "1", values });
+  const ok = (route: string, values = [{ name: "demo", value: VALUE }]) => Response.json(route === "redaction-version" ? { version: "1" } : digestFeed("1", values));
   const waiting = async (store: KnownValueStore, ms = 60) => {
     let done = false;
     void store.whenVaultSettled().then(() => { done = true; });

@@ -6,11 +6,18 @@
 // it a part at a time (secrets.redactionPlan, then redactionPart), joins the
 // parts into the one list every daemon expects, and compresses a list too long
 // to send plain.
+//
+// Every agent shell of a person holds the token this feed answers to, so the
+// feed must not carry a value: /cli/vault/redaction-digests sends salted
+// digests in each value's place (@codecast/shared/contracts/valueDigest).
+// /cli/vault/redaction-values still sends the values, for daemons from before
+// the digests, until VAULT_VALUES_FEED=off closes it (docs/architecture/vault.md).
 
 import { gzipSync } from "fflate";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { SecretKind } from "@codecast/shared/contracts/secrets";
+import { newDigestSalt } from "@codecast/shared/contracts/valueDigest";
 import { CLI_CORS_HEADERS } from "./cliRoute";
 import type { FeedRef, ValueRef } from "./secretFeed";
 
@@ -49,6 +56,7 @@ export async function readPart(
     for (const [i, ref] of some.entries()) {
       for (const value of await open(ref, encs[i])) {
         // Kept versions of one entry mostly repeat its values.
+        if (!value) continue;
         const item = itemOf(ref.name, value);
         if (sent.has(item)) continue;
         sent.add(item);
@@ -98,23 +106,30 @@ export function replyBody(gzip: boolean, plainMax = PLAIN_BYTES) {
   };
 }
 
+/** Closes the feed of plaintext values once every daemon reads digests. Refused with a sentence, never with 404: a daemon reads 404 as "no Vault" and would sync unredacted. */
+export const valuesFeedClosed = () => process.env.VAULT_VALUES_FEED === "off";
+export const VALUES_FEED_CLOSED = "This codecast is too old to redact Vault values on this server. Update it with `cast update`.";
+
 /**
- * The feed as the daemon reads it, `{version, values}`; a refusal passes through.
+ * The feed as the daemon reads it: `{version, salt, digests}`, or `{version, values}` for a daemon from before
+ * the digests; a refusal passes through.
  * The version is the plan's, so a change made while the parts are read moves it
  * and the daemon asks again. A part that fails fails the reply: a short list
  * never goes out. Parts run one after another, since every machine asks at once.
  */
-export async function redactionReply(ctx: any, body: any, request: Request, sentMax = SENT_BYTES): Promise<Response | { error: string }> {
+export async function redactionReply(ctx: any, body: any, request: Request, as: "digests" | "values", sentMax = SENT_BYTES): Promise<Response | { error: string }> {
+  if (as === "values" && valuesFeedClosed()) return { error: VALUES_FEED_CLOSED };
+  const salt = as === "digests" ? newDigestSalt() : undefined;
   const plan: RedactionPlan | { error: string } = await ctx.runAction((internal as any).secrets.redactionPlan, { api_token: body.api_token });
   if ("error" in plan) return plan;
   const refs: FeedRef[] = plan.rows.flatMap(({ values, ...row }) => values.map((ref) => ({ ...row, ...ref })));
   const reply = replyBody(/\bgzip\b/.test(request.headers.get("accept-encoding") ?? ""));
-  reply.add(`{"version":${JSON.stringify(plan.version)},"values":[`);
+  reply.add(`{"version":${JSON.stringify(plan.version)},${salt ? `"salt":"${salt}","digests"` : `"values"`}:[`);
   let count = 0;
   // Values already sent of the entry the last part stopped inside: its kept versions repeat them in the next part.
   let carried = new Set<string>();
   for (let at = 0; at < refs.length; ) {
-    const part: RedactionPart = await ctx.runAction((internal as any).secrets.redactionPart, { user_id: plan.user_id, refs: refs.slice(at, at + PART_REFS) });
+    const part: RedactionPart = await ctx.runAction((internal as any).secrets.redactionPart, { user_id: plan.user_id, refs: refs.slice(at, at + PART_REFS), salt });
     const items = (part.text ? part.text.split("\n") : []).filter((item) => !carried.has(item));
     if (items.length) reply.add((count ? "," : "") + items.join(","));
     count += items.length;

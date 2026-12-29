@@ -2,6 +2,8 @@
 // values count, the forms text carries them in, and finding them in a text.
 
 import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isMissingValue } from "@codecast/shared/contracts/secretRules";
+import { ENCODED_FORM_MIN, jsonForms, percentForms } from "@codecast/shared/contracts/valueDigest";
+import type { DigestMatcher } from "./digestMatcher.js";
 
 /** `vault`: a Vault value, held to SECRET_REDACTION_MIN only (qualifiesAsKnownValue). */
 export type KnownValue = { value: string; name?: string; vault?: true };
@@ -33,7 +35,7 @@ export function qualifiesAsKnownValue(value: string, vault = false): boolean {
 // can share a beginning (the lines of one stored file), so a bucket is sorted
 // and searched by halves, never walked (standingAt).
 
-const markerFor = (name?: string) => {
+export const markerFor = (name?: string) => {
   const label = name?.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64);
   return label ? `[redacted:known:${label}]` : "[redacted:known]";
 };
@@ -41,16 +43,11 @@ const markerFor = (name?: string) => {
 /** `within`: the longest other entry of its bucket that this one starts with. */
 type Entry = { value: string; marker: string; name?: string; within?: Entry };
 /** `size` counts distinct values; `minLength` is the shortest text form any of them takes. */
-export type KnownValueMatcher = { size: number; minLength: number; buckets: Map<number, Entry[]> };
+export type KnownValueMatcher = { size: number; minLength: number; buckets: Map<number, Entry[]>; markers: ReadonlySet<string> };
 
 /** A value as text can carry it: as written, then escaped once and twice for a JSON string; a Vault value encoded too (encodedForms). */
 function textForms(value: string, vault?: boolean): string[] {
-  const forms = [value];
-  for (let i = 0; i < 2; i++) {
-    const escaped = JSON.stringify(forms[forms.length - 1]).slice(1, -1);
-    if (escaped === forms[forms.length - 1]) break;
-    forms.push(escaped);
-  }
+  const forms = jsonForms(value);
   return vault ? [...forms, ...encodedForms(value)] : forms;
 }
 
@@ -68,9 +65,8 @@ function encodedForms(value: string): string[] {
     const core = b64.slice(Math.ceil((8 * offset) / 6), Math.floor((8 * (offset + bytes.length)) / 6));
     out.push(core, core.replace(/\+/g, "-").replace(/\//g, "_"));
   }
-  const uri = encodeURIComponent(value);
-  out.push(uri, uri.replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase()));
-  return [...new Set(out)].filter((form) => form !== value && form.length >= MIN_LENGTH);
+  out.push(...percentForms(value));
+  return [...new Set(out)].filter((form) => form !== value && form.length >= ENCODED_FORM_MIN);
 }
 
 // Kept in small-integer range so Map probes stay on V8's fast path.
@@ -184,7 +180,8 @@ function* matcherSteps(values: KnownValue[]): Generator<void, KnownValueMatcher>
     // First name wins, but a named source beats an anonymous one.
     if (!byValue.has(value) || (byValue.get(value) === undefined && name)) byValue.set(value, name);
   }
-  const markers = ["[redacted:known]", ...new Set([...new Set(byValue.values())].map(markerFor))].join("\n");
+  const markerSet = new Set(["[redacted:known]", ...[...new Set(byValue.values())].map(markerFor)]);
+  const markers = [...markerSet].join("\n");
   const formsOf = new Map<string, string[]>();
   for (const value of byValue.keys()) {
     formsOf.set(value, textForms(value, fromVault.has(value)));
@@ -213,7 +210,7 @@ function* matcherSteps(values: KnownValue[]): Generator<void, KnownValueMatcher>
     buckets.set(key, yield* sortBucket(list));
     yield;
   }
-  return { size: byValue.size, minLength, buckets };
+  return { size: byValue.size, minLength, buckets, markers: markerSet };
 }
 
 export function buildMatcher(values: KnownValue[]): KnownValueMatcher {
@@ -228,8 +225,10 @@ export function buildMatcher(values: KnownValue[]): KnownValueMatcher {
 const PIECE_MS = 20;
 
 /** buildMatcher a piece at a time. Null once `dropped` says nobody wants the result any more. */
-export async function buildInPieces(values: KnownValue[], dropped: () => boolean): Promise<KnownValueMatcher | null> {
-  const steps = matcherSteps(values);
+export const buildInPieces = (values: KnownValue[], dropped: () => boolean): Promise<KnownValueMatcher | null> => runInPieces(matcherSteps(values), dropped);
+
+/** Runs the steps with a turn of the loop every PIECE_MS; null once `dropped`. */
+export async function runInPieces<T>(steps: Generator<void, T>, dropped: () => boolean = () => false): Promise<T | null> {
   for (let until = performance.now() + PIECE_MS; ; ) {
     const step = steps.next();
     if (step.done) return step.value;
@@ -240,9 +239,18 @@ export async function buildInPieces(values: KnownValue[], dropped: () => boolean
   }
 }
 
-/** Each match in `text` of either matcher, left to right, longest first and never overlapping. One that `onMatch` answers false to is passed over, and what starts inside it is still looked at. */
-export function scan(text: string, matcher: KnownValueMatcher, also: KnownValueMatcher | null, onMatch: (at: number, entry: Entry) => unknown): void {
-  const end = text.length - Math.min(matcher.minLength, also?.minLength ?? Infinity) + 1;
+// A marker a pass before this one left. Its name may hold a value one list
+// knows and the other wrote, so nothing is looked for inside it.
+const MARKER_RE = /\[redacted:known(?::([A-Za-z0-9_.-]{1,64}))?\]/y;
+
+/** The known values in force: this machine's, the ones a build in pieces does not hold yet, and the Vault's digests. */
+export type KnownLists = { matcher: KnownValueMatcher; also?: KnownValueMatcher | null; digests?: DigestMatcher | null };
+
+/** Each match in `text` of any list, left to right, longest first and never overlapping; the Vault's name wins a tie. One that `onMatch` answers false to is passed over, and what starts inside it is still looked at. */
+export function scan(text: string, { matcher, also, digests }: KnownLists, onMatch: (at: number, length: number, marker: string, name?: string) => unknown): void {
+  const hits = digests?.find(text) ?? [];
+  const end = Math.max(text.length - Math.min(matcher.minLength, also?.minLength ?? Infinity), hits.at(-1)?.at ?? -1) + 1;
+  let next = 0;
   for (let i = 0; i < end; i++) {
     const key = prefixKey(text, i);
     const bucket = matcher.buckets.get(key);
@@ -250,8 +258,17 @@ export function scan(text: string, matcher: KnownValueMatcher, also: KnownValueM
     const second = also?.buckets.get(key);
     const other = second && standingAt(second, text, i);
     if (other && !(entry && entry.value.length >= other.value.length)) entry = other;
-    if (!entry) continue;
-    if (onMatch(i, entry) !== false) i += entry.value.length - 1;
+    while (next < hits.length && hits[next]!.at < i) next++;
+    const hit = hits[next]?.at === i ? hits[next]! : undefined;
+    if (hit && !(entry && entry.value.length > hit.length)) {
+      if (onMatch(i, hit.length, markerFor(hit.name), hit.name) !== false) i += hit.length - 1;
+    } else if (entry) {
+      if (onMatch(i, entry.value.length, entry.marker, entry.name) !== false) i += entry.value.length - 1;
+    } else if (digests && text[i] === "[") {
+      MARKER_RE.lastIndex = i;
+      const marker = MARKER_RE.exec(text);
+      if (marker && (marker[1] === undefined || digests.markers.has(marker[0]) || matcher.markers.has(marker[0]) || also?.markers.has(marker[0]))) i += marker[0].length - 1;
+    }
   }
 }
 
@@ -303,14 +320,14 @@ function tableLayoutIn(text: string): (at: number, value: string) => boolean {
   };
 }
 
-export function redactWithMatcher(text: string, matcher: KnownValueMatcher, also: KnownValueMatcher | null = null): string {
+export function redactWithMatcher(text: string, matcher: KnownValueMatcher, also: KnownValueMatcher | null = null, digests: DigestMatcher | null = null): string {
   let out = "";
   let last = 0;
   const isTableLayout = tableLayoutIn(text);
-  scan(text, matcher, also, (at, entry) => {
-    if (isTableLayout(at, entry.value)) return false;
-    out += text.slice(last, at) + entry.marker;
-    last = at + entry.value.length;
+  scan(text, { matcher, also, digests }, (at, length, marker) => {
+    if (isTableLayout(at, text.slice(at, at + length))) return false;
+    out += text.slice(last, at) + marker;
+    last = at + length;
   });
   return last === 0 ? text : out + text.slice(last);
 }
