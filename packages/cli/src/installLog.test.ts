@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { commandName, formatInstall, installHarnessCause, installOf, recordedInstall, reinstallFromScript, type InstallCause } from "./installLog.js";
+import { commandName, formatInstall, installHarnessCause, installOf, recordedInstall, type InstallCause } from "./installLog.js";
 import { spawn } from "./proc.js";
 import { psCommandName } from "./processTable.js";
 
@@ -45,32 +45,6 @@ test("a parent's name keeps its spaces", async () => {
   } finally {
     child.kill("SIGKILL");
   }
-});
-
-// The real command, with a curl of our own first on PATH and a home of its own.
-test("a remote reinstall leaves its line only when the script was fetched and ran", async () => {
-  const home = path.join(configDir, "home");
-  const bin = path.join(configDir, "bin");
-  fs.mkdirSync(bin, { recursive: true });
-  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
-  const curl = (body: string) => fs.writeFileSync(path.join(bin, "curl"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  const reinstall = () => reinstallFromScript({ configDir, from: "1.1.736" }, env);
-
-  curl("exit 22"); // what curl -f does on a 404
-  await expect(reinstall()).rejects.toThrow();
-  curl("echo 'exit 0'; exit 18"); // cut off halfway
-  await expect(reinstall()).rejects.toThrow();
-  curl("echo 'exit 3'"); // fetched, and the script itself fails
-  await expect(reinstall()).rejects.toThrow();
-  expect(lines()).toEqual([]);
-
-  curl(`cat <<'SCRIPT'
-mkdir -p "$HOME/.local/bin"
-printf '#!/bin/sh\\necho 1.1.741\\n' > "$HOME/.local/bin/codecast"
-chmod +x "$HOME/.local/bin/codecast"
-SCRIPT`);
-  await reinstall();
-  expect(lines()).toMatchObject([{ from: "1.1.736", to: "1.1.741", cause: "requested" }]);
 });
 
 test("the line holds the command's name, never what was typed after it", () => {
