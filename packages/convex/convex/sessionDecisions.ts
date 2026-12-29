@@ -37,6 +37,7 @@ import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, passGivesAnswer, resolvedSummary, roleOnlyHears, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { actingDelegate, grantScopes, heldToAnswer, onlyHears } from "./lib/stackAuthority";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
@@ -586,12 +587,6 @@ export async function resolveHolder(
   return { holder: person, holder_key: `user:${person.id}`, grant: null };
 }
 
-async function stackDelegateRoleId(ctx: Ctx, stackId: Id<"decision_stacks"> | undefined): Promise<Id<"org_roles"> | undefined> {
-  if (!stackId) return undefined;
-  const stack = await ctx.db.get(stackId);
-  return stack?.policy?.delegate_role_id;
-}
-
 // Recompute and store the holder of a pending row (after a grant, a stack
 // delegate, or a reopen changed who may answer).
 export async function refreshHolder(
@@ -612,13 +607,13 @@ export async function refreshHolder(
     .filter((h) => !h.note?.startsWith("skipped") && !h.note?.startsWith("escalated") && !h.passed_at && !h.by_reader)
     .map((h) => h.role_id)
     .filter((id) => !excluded.has(String(id)));
-  const delegate = await stackDelegateRoleId(ctx, row.stack_id);
+  const delegate = await actingDelegate(ctx, row);
   if (delegate && !excluded.has(String(delegate))) roleIds.push(delegate);
   const resolved = await resolveHolder(ctx, {
     people: row.asked_user_ids ?? [row.user_id],
     roleIds,
     category: row.category ?? "unknown",
-    scopeKeys: (row as any).scope_keys ?? [],
+    scopeKeys: await grantScopes(ctx, row),
     now,
   });
   await ctx.db.patch(row._id, { holder: resolved.holder, holder_key: resolved.holder_key });
@@ -679,11 +674,11 @@ async function coveredNow(ctx: Ctx, row: DecisionRow, now: number): Promise<Id<"
   return people;
 }
 
-// The hearing role's window closed. A role holding a live grant still owns
+// The hearing role's window closed. A role that may answer the card still owns
 // the answer, so the card stays with it.
 export async function handUpLapsedCore(ctx: Ctx, decisionId: Id<"session_decisions">, now: number): Promise<void> {
   const row: DecisionRow | null = await ctx.db.get(decisionId);
-  if (!row || row.holder?.kind === "role") return;
+  if (!row || (await heldToAnswer(ctx, row))) return;
   await handUp(ctx, row, now);
 }
 
@@ -1386,8 +1381,10 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
 
   const scopeKeys = scopeKeysFor(role, task, stack?._id);
   const roleIds = ladder.activeRoles.map((r) => r._id);
-  if (stack?.policy?.delegate_role_id) roleIds.push(stack.policy.delegate_role_id);
-  const { holder, holder_key, grant } = await resolveHolder(ctx, { people, roleIds, category, scopeKeys, now });
+  const cardToBe = { user_id: conversation.user_id, asked_user_ids: people, options: args.options, workflow_run_id: args.workflow_run_id, card: args.card, team_id, stack_id: stack?._id, scope_keys: scopeKeys };
+  const delegate = await actingDelegate(ctx, cardToBe);
+  if (delegate) roleIds.push(delegate);
+  const { holder, holder_key, grant } = await resolveHolder(ctx, { people, roleIds, category, scopeKeys: await grantScopes(ctx, cardToBe), now });
 
   const hops = await carriedHops(ctx, conversation._id, task?._id, args.options, ladder.hops);
   const short_id = await nextShortId(ctx.db as any, "sd");
@@ -2012,7 +2009,7 @@ export async function recommendCore(
   }
   const found = await callerHop(ctx, auth, row, args.session_id);
   if ("error" in found) return found;
-  if (passes && row.holder?.kind === "role" && row.holder.id === String(found.role._id)) {
+  if (passes && row.holder?.id === String(found.role._id) && (await heldToAnswer(ctx, row))) {
     return { error: `${found.role.name} holds this decision under a grant: answer it (cast decide answer), or recommend an option` };
   }
   const now = Date.now();
@@ -2085,11 +2082,11 @@ async function answererFor(
     }
     const role = await roleOfConversation(ctx, conversation);
     if (!role) return { error: SESSION_CANNOT_ANSWER_AS_PERSON };
-    if (roleOnlyHears(row, role._id)) return { error: `${role.name} was passed this by someone who does not hold it, so it recommends rather than answers: cast decide recommend` };
+    if (await onlyHears(ctx, row, role._id)) return { error: `${role.name} was passed this by someone who does not hold it, so it recommends rather than answers: cast decide recommend` };
     // A line run's change card: the lead on its ladder answers it when the
     // lead starts work on its own, whatever its category; the session that
     // asked it never does.
-    if (isChangeCard(row) && (row.hops ?? []).some((h) => String(h.role_id) === String(role._id)) && roleStartsOnItsOwn(role)) {
+    if (isChangeCard(row) && !roleOnlyHears(row, role._id) && (row.hops ?? []).some((h) => String(h.role_id) === String(role._id)) && roleStartsOnItsOwn(role)) {
       if (String(row.conversation_id) === String(conversation._id)) return { error: "A session cannot answer its own question" };
       return { kind: "role", id: String(role._id) };
     }
@@ -2105,7 +2102,7 @@ async function answererFor(
     if (!roleStartsOnItsOwn(role)) {
       return { error: `${role.name} does not start work on its own, so it recommends rather than answers: cast decide recommend` };
     }
-    const grant = await activeGrantFor(ctx, [role._id], row.category ?? "unknown", (row as any).scope_keys ?? [], now);
+    const grant = await activeGrantFor(ctx, [role._id], row.category ?? "unknown", await grantScopes(ctx, row), now);
     if (!grant) return { error: `${role.name} no longer holds a grant for this decision; a person answers it` };
     return { kind: "role", id: String(role._id), grant_id: grant._id };
   }

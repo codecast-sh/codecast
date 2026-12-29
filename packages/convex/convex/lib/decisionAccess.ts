@@ -141,9 +141,9 @@ export function askedAgain(row: Handed, people: Id<"users">[]): Partial<Pick<Dec
 }
 
 type Shippable = Pick<DecisionRow, "options" | "workflow_run_id" | "card">;
-const canShip = (row: Shippable): boolean => !!row.workflow_run_id || !!row.card || row.options.some((o) => shipOption(o) || optionIsShip(o.label));
+export const canShip = (row: Shippable): boolean => !!row.workflow_run_id || !!row.card || row.options.some((o) => shipOption(o) || optionIsShip(o.label));
 
-/** The people who may group a card into a stack, whose delegate role can then answer it: on a card that can Ship, its owners. */
+/** The people who may group a card into a stack: its own people and the account that asked it. Whether the stack may then answer it is its owner's standing (lib/stackAuthority). */
 export const stackableBy = (row: Handed & Shippable): Id<"users">[] => [...(canShip(row) ? answerOwners(row) : row.asked_user_ids ?? []), row.user_id];
 
 /** Whether a card passed to a role is the role's to answer on the passer's word: on a card that can Ship, only a holder's. */
