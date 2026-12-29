@@ -2,7 +2,8 @@
 // the checked-in workflow, which asks this process before its first public write.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { sendResourceFailure } from "../packages/shared/contracts/lineDeploy";
 
 export type FinalizeInputs = {
   version: string;
@@ -61,11 +62,20 @@ async function finalize(sha: string, deploy: string) {
   const inputs: FinalizeInputs = JSON.parse(data);
   if (inputs.workflow_ref !== sha) throw new Error("The cut and Linux name different workflow revisions");
   return withPublishClaim(async () => (await phase("publishing").exited) === 0, async socket => {
-    const job = Bun.spawn(["cast", "ci", "run", inputs.workflow_ref, "--unsandboxed", "--repo", process.cwd(),
+    const out = join(dirname(socket), "ci");
+    const job = Bun.spawn(["cast", "ci", "run", inputs.workflow_ref, "--unsandboxed", "--out", out, "--repo", process.cwd(),
       "--workflow", ".github/workflows/finalize-cli-release.yml", "--config", join(process.cwd(), ".codecast/release/finalize.toml"),
       ...finalizeArgs(inputs), "--input", `deploy=${deploy}`, "--input", `publish_socket=${socket}`],
       { stdout: "inherit", stderr: "inherit" });
-    return job.exited;
+    const code = await job.exited;
+    if (code !== 0) {
+      // cast ci prints a verdict. The failing command's output stays in the masked job log.
+      const log = Bun.file(join(out, "jobs/finalize.log"));
+      const tail = await log.slice(-256_000).text().catch(() => "");
+      const cause = sendResourceFailure(tail, code);
+      if (cause) console.error(cause);
+    }
+    return code;
   });
 }
 

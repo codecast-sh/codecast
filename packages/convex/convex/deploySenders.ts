@@ -12,7 +12,8 @@ import { ownDevice } from "./lib/ownDevice";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { splitPresentedToken } from "@platform/auth/convex";
 import { onDeployStatus } from "./deploys";
-import { checkFinalizeParent, expireFinalize, sweepCut } from "./lib/deployFinalize";
+import { sendResourceFailure } from "@codecast/shared/contracts/lineDeploy";
+import { finalizeParentOpen, expireFinalize, sweepCut } from "./lib/deployFinalize";
 import { kickDispatch } from "./deployDispatch";
 import { mainCommitsAfter } from "./deployTargetsState";
 import { latestLiveDeploy } from "./lib/deployRows";
@@ -78,12 +79,12 @@ const nameOf = (device: any, id: string) => (typeof device?.label === "string" ?
  * picked it up, is closed. The deploy goes back to requested with no run, so the new machine's run is its own.
  * Returns the machine it went to, or null when none can take it, and then the caller goes on as before.
  */
-export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<string | null> {
+async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now: number, failedPreparation = false): Promise<string | null> {
   // The send moves as whoever it went as: the asker, or the target's publisher for a send that went as them (an
   // automatic send, a pause holder's rollback).
   const left: Doc<"daemon_commands"> | null = d.send_command ? await ctx.db.get(d.send_command) : null;
   const userId = left?.user_id ?? d.started_by?.user_id;
-  if (d.send_phase === "publishing" || !d.device_id || d.sent_at || !userId || !d.repository) return null;
+  if (d.send_phase === "publishing" || !d.device_id || (d.sent_at && !failedPreparation) || !userId || !d.repository) return null;
   const t: Doc<"deploy_targets"> | undefined = (await ctx.db
     .query("deploy_targets")
     .withIndex("by_workspace_repository", (q: any) => q.eq("workspace", d.workspace).eq("repository", d.repository))
@@ -107,6 +108,9 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
       // The step the machine it leaves said it was entering is not the new machine's (pauseMayCancel).
       entered: undefined,
       send_phase: undefined,
+      sent_at: undefined,
+      url: undefined,
+      workflow_run: undefined,
       note: `Moved from ${from} to ${to}: ${why}`.slice(0, 2000),
       moves: [...(d.moves ?? []), { from: d.device_id, to: s.device_id, at: now, why: why.slice(0, 300) }],
       updated_at: now,
@@ -160,9 +164,18 @@ async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now
   return true;
 }
 
-/** A Send its machine stopped for want of room goes to a standby machine (moveSend), else GitHub; where it went, or null. */
-export async function moveStoppedSend(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<string | null> {
-  return (await moveSend(ctx, d, why, now)) ?? ((await stoppedSendToGithub(ctx, d, why, now)) ? "GitHub" : null);
+/** Only a failure before the command started can fall back to GitHub. */
+export async function moveStoppedSend(ctx: any, d: Doc<"deploys">, note?: string, now = Date.now()): Promise<string | null> {
+  if (!note || !/^Stopped at Send(?:: |\.\n)/.test(note) || d.send_phase === "publishing") return null;
+  if (!(await finalizeParentOpen(ctx, d, now))) return null;
+  const why = machineStoppedSend(note);
+  if (why) return (await moveSend(ctx, d, why, now)) ?? ((await stoppedSendToGithub(ctx, d, why, now)) ? "GitHub" : null);
+
+  // sent_at records a command attempt. Only our stored phase proves it stopped
+  // before publication. Keep the attempt (and its commit hold) unless a standby takes it.
+  if (d.status !== "running" || d.entered !== "send" || (d.send_phase !== "checkout" && d.send_phase !== "preparing")) return null;
+  const resource = sendResourceFailure(note);
+  return resource ? moveSend(ctx, d, resource, now, true) : null;
 }
 
 /**
@@ -215,7 +228,7 @@ export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args:
       (d.device_id && device !== d.device_id) || args.send_phase !== next) {
     throw new Error(`${d.short_id} cannot enter ${args.send_phase} on this machine`);
   }
-  await checkFinalizeParent(ctx, d, Date.now());
+  if (!(await finalizeParentOpen(ctx, d, Date.now()))) throw new Error("The CLI cut is closed or out of time");
   await ctx.db.patch(d._id, { send_phase: args.send_phase, updated_at: Date.now() });
   return { short_id: d.short_id, status: d.status, ...(args.send_phase === "preparing" && d.finalize_inputs ? { inputs: d.finalize_inputs } : {}) };
 }

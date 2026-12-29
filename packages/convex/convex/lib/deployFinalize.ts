@@ -16,14 +16,12 @@ export async function sendDeadline(ctx: any, cut: Deploy, now: number) {
   return Math.min(now, send?.started_at ?? now) + CLI_SEND_MS;
 }
 
-export async function checkFinalizeParent(ctx: any, job: Deploy, now: number) {
-  if (!job.finalize_inputs) return;
+export async function finalizeParentOpen(ctx: any, job: Deploy, now: number) {
+  if (!job.finalize_inputs) return true;
   const cut = job.finalize_parent && await ctx.db.get(job.finalize_parent);
-  if (!cut || cut.status !== "running" || cut.finalize_deploy !== job.short_id ||
-      !cut.send_deadline || now >= cut.send_deadline - CLAIM_MARGIN ||
-      !job.finalize_deadline || now >= job.finalize_deadline) {
-    throw new Error("The CLI cut is closed or out of time");
-  }
+  return !!cut && cut.status === "running" && cut.finalize_deploy === job.short_id &&
+    !!cut.send_deadline && now < cut.send_deadline - CLAIM_MARGIN &&
+    !!job.finalize_deadline && now < job.finalize_deadline;
 }
 
 async function cancelJob(ctx: any, job: Deploy, now: number, note: string) {
