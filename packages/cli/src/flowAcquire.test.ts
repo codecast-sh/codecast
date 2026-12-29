@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
+import { STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
+import { ACQUIRE_WAIT_MS, acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
 test("a child cast that never started gives the spawn's reason, not an empty line (ct-98253)", () => {
   const r = castResult(spawnSync("cast-not-on-this-path", ["ws", "acquire", "run-ct-1"], { encoding: "utf-8", env: { PATH: "/usr/bin:/bin" } }));
@@ -105,3 +106,8 @@ test("a setup step or hook that leaves a process holding its output does not hol
     spawnSync("pkill", ["-f", marker]);
   }
 }, 40_000);
+
+// ct-121887: the server failed a pending run after half this wait, so runs waiting their turn for a worktree died in the queue.
+test("the wait for a worktree ends before the server gives its run up, with minutes to spare", () => {
+  expect(STRANDED_PENDING_MS - ACQUIRE_WAIT_MS).toBeGreaterThanOrEqual(5 * 60_000);
+});

@@ -5,7 +5,8 @@ import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { resumeFailedRunCore, resumeQueuedRun } from "./failedRunResume";
-import { failStrandedPendingRuns, liveRunsForDevice, reaskRunCore, resumeRunCore, STRANDED_PENDING_MS } from "./workflow_runs";
+import { failStrandedPendingRuns, liveRunsForDevice, reaskRunCore, resumeRunCore } from "./workflow_runs";
+import { RUN_WORKTREE_WAIT_MS, STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
 import { hashToken } from "./apiTokens";
 
 const HOST = "users_host" as any;
@@ -265,7 +266,7 @@ describe("failStrandedPendingRuns", () => {
   const took = (tables: Record<string, any[]>, at: number) =>
     tables.daemon_commands.push({ _id: "cmd1", user_id: HOST, command: "run_workflow", args: JSON.stringify({ workflow_run_id: RUN }), created_at: NOW, executed_at: at });
 
-  test("a run a daemon took that no runner claimed fails after ten minutes, naming why, as its machine's death", async () => {
+  test("a run a daemon took that no runner claimed fails once its worktree wait is over, naming why, as its machine's death", async () => {
     const { ctx, tables } = await seed(pending);
     const scheduled: string[] = [];
     ctx.scheduler = { runAfter: async (_ms: number, fn: any, args: any) => { scheduled.push(`${getFunctionName(fn)} ${args.run_id}`); } };
@@ -276,6 +277,14 @@ describe("failStrandedPendingRuns", () => {
     expect(tables.workflow_runs[0].fail_reason).toContain("No runner started it");
     // It starts again by itself, from its own transaction (machineDeaths.ts).
     expect(scheduled.filter((s) => s.startsWith("machineDeaths:"))).toEqual([`machineDeaths:noteMachineDeath ${RUN}`]);
+  });
+
+  test("a run whose machine is still inside its wait for a worktree is not failed (ct-121887)", async () => {
+    const { ctx, tables } = await seed(pending);
+    took(tables, NOW + 3_000);
+    // The wait begins once the daemon took the run, and a runner has yet to start after it.
+    expect(await failStrandedPendingRuns(ctx, HOST, NOW + 3_000 + RUN_WORKTREE_WAIT_MS + 60_000)).toEqual([]);
+    expect(tables.workflow_runs[0].status).toBe("pending");
   });
 
   test("a run no machine has taken yet stays pending, and so does another person's", async () => {

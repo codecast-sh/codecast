@@ -3,6 +3,7 @@
 // Union's fix-flow shape parsed by the CLI's own parser: Build, then Critique, whose lenses run inside it. The deaths
 // are the runner's words on Union's line, Dec 12 to 14 (ct-105438's Build signed out on the bot's Mac mini; ct-108216's
 // lenses signed out; ct-108508's checkout gone). Synthetic data otherwise.
+import { STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
 import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
@@ -220,7 +221,7 @@ describe("a run its machine killed resumes itself where it died", () => {
   test("a run its machine took and no runner claimed starts again from the top", async () => {
     const w = await world();
     const task = await w.newTask("ct-111065");
-    const old = T0 - 15 * 60_000;
+    const old = T0 - STRANDED_PENDING_MS - 60_000;
     const run = await w.newRun(task, "start", { status: "pending", current_node_id: undefined, node_statuses: [], created_at: old, updated_at: old });
     await w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: w.ids.bot, command: "run_workflow", args: JSON.stringify({ workflow_run_id: run }), created_at: old, executed_at: old + 1000 }));
     const swept = await w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: TOKEN, device: "mac-mini" });
