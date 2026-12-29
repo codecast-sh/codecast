@@ -7,6 +7,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
+import { RECORDS_KEPT_NOTE } from "./lib/keptNote";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 
@@ -26,7 +27,7 @@ async function setup() {
   });
   const as = t.withIdentity({ subject: `${user}|session` });
   const row = () => t.run(async (ctx) => ctx.db.get(conversation as Id<"conversations">));
-  return { as, conversation, row };
+  return { t, as, conversation, row };
 }
 
 const SDK_AUTH_FAILURES = [
@@ -55,6 +56,18 @@ describe("an SDK session's authentication failure", () => {
       ],
     });
     expect(await row()).toMatchObject({ pending_api_error: true, pending_api_error_kind: "auth", pending_api_error_at: 20 });
+  });
+
+  test("a new turn takes the note of a machine kept for its records off with the stop", async () => {
+    const { t, as, conversation, row } = await setup();
+    const stopped = (session_error: string) => t.run((ctx) => ctx.db.patch(conversation, { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: 5, session_error }));
+    await stopped(RECORDS_KEPT_NOTE);
+    await as.mutation(api.messages.addMessages, { conversation_id: conversation, messages: [{ role: "assistant", content: "Back at work on the parser.", timestamp: 20 }] });
+    expect(await row()).toMatchObject({ pending_api_error: false });
+    expect((await row())?.session_error).toBeUndefined();
+    await stopped("Agent crashed");
+    await as.mutation(api.messages.addMessages, { conversation_id: conversation, messages: [{ role: "assistant", content: "The parser is done.", timestamp: 30 }] });
+    expect(await row()).toMatchObject({ pending_api_error: false, session_error: "Agent crashed" });
   });
 
   test("a reply that says it failed to authenticate somewhere else parks nothing", async () => {

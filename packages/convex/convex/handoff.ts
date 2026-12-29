@@ -33,6 +33,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { enqueueStartSession, launchModelKeyOf } from "./lib/startQueue";
 import { claudeProfileRestartRefusal } from "./sessionLaunch";
 import { isBannerTurn } from "./inboxFilters";
+import { withoutKeptNote } from "./lib/keptNote";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
 import {
@@ -607,6 +608,7 @@ export const applyContextRecovery = internalMutation({
       pending_api_error_kind: undefined,
       pending_api_error_at: undefined,
       limit_resets: undefined,
+      ...withoutKeptNote(conv),
       updated_at: now,
     });
     await enqueuePendingMessage(ctx, conv, conv.user_id, {

@@ -79,6 +79,8 @@ import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet, pauseReleases, releasingLaptop } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { jobLagMs } from "./lib/optionalWork";
+import { keptLabels, keptStopped, noteKept, recordsMachines, type RecoveryAsk } from "./lib/recordsHold";
+import { withoutKeptNote } from "./lib/keptNote";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { usageMayBlockAnyModel } from "./lib/modelRoom";
@@ -126,11 +128,15 @@ async function listBlockedConversations(
   // null: the person named this revive (requestAccountSwitch, continueAllBlocked).
   // The default bounds every automatic caller.
   cap: number | null = MAX_REVIVE,
+  ask: RecoveryAsk = {},
 ): Promise<{
   blocked: Doc<"conversations">[];
   // The same rows before the cap, for a caller that caps per machine.
   uncapped: Doc<"conversations">[];
   skipped: Doc<"conversations">[];
+  // Left out of all the others: their machine is kept for its records.
+  kept: Doc<"conversations">[];
+  keptOn: string[];
   topLevelCount: number;
   subagentCount: number;
   totalBlocked: number;
@@ -147,7 +153,11 @@ async function listBlockedConversations(
       q.eq("user_id", userId).eq("pending_api_error", true).gt("updated_at", now - BLOCKED_WINDOW_MS))
     .order("desc")
     .take(1000);
-  const all: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  const current: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  // The incident notice (includeSafety) starts nothing, so it still tells the person about these.
+  const records = includeSafety ? new Map() : await recordsMachines(ctx, userId);
+  const kept = current.filter((c) => keptStopped(records, c, ask));
+  const all = kept.length ? current.filter((c) => !kept.includes(c)) : current;
   const topLevel = all.filter((c: Doc<"conversations">) => !runsInParentProcess(c));
   const subagents = all.filter(runsInParentProcess);
   // A pass acts on so many at a time, and a machine wakes them in the order it gets them: those a person waits for lead.
@@ -159,6 +169,8 @@ async function listBlockedConversations(
     blocked: selected,
     uncapped: acted,
     skipped: skippedBlockedWorkers(all, includeSubagents),
+    kept,
+    keptOn: keptLabels(records, kept),
     topLevelCount: topLevel.length,
     subagentCount: subagents.length,
     totalBlocked: all.length,
@@ -269,7 +281,7 @@ async function dismissibleWorkers(ctx: { db: any }, skipped: Doc<"conversations"
 
 async function dismissSkippedWorkers(ctx: { db: any }, skipped: Doc<"conversations">[]): Promise<number> {
   const leaving = await dismissibleWorkers(ctx, skipped);
-  for (const conv of leaving) await ctx.db.patch(conv._id, BLOCKED_FLAG_CLEAR);
+  for (const conv of leaving) await ctx.db.patch(conv._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conv) });
   return leaving.length;
 }
 
@@ -299,7 +311,7 @@ export const continueAllBlocked = mutation({
     // need a switch (plain continue re-fails) and error-kind (statusful
     // 429/5xx, self-retrying) never enters the selection at all.
     const kinds = new Set(args.kinds ?? CONTINUE_BANNER_KINDS);
-    const { blocked: candidates, skipped, topLevelCount, subagentCount, totalBlocked } =
+    const { blocked: candidates, skipped, kept, keptOn, topLevelCount, subagentCount, totalBlocked } =
       await listBlockedConversations(ctx, userId, args.include_subagents === true, false, null);
     const blocked = actedBlockedConversations(candidates, args.include_subagents === true)
       .filter((c) => kinds.has(c.pending_api_error_kind ?? "error"));
@@ -311,8 +323,11 @@ export const continueAllBlocked = mutation({
         top_level: topLevelCount,
         subagents: subagentCount,
         total_blocked: totalBlocked,
+        kept: kept.length,
+        kept_on: keptOn,
       };
     }
+    await noteKept(ctx, kept);
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
 
     // The no-switch revive: a plain continue for every session a message can
@@ -338,6 +353,8 @@ export const continueAllBlocked = mutation({
       subagents: subagentCount,
       dismissed_subagents: dismissedSubagents,
       total_blocked: totalBlocked,
+      kept: kept.length,
+      kept_on: keptOn,
     };
   },
 });
@@ -405,14 +422,22 @@ export const requestAccountSwitch = mutation({
     const reviveWanted = args.continue_blocked !== false;
     const scope = args.conversation_ids ? new Set<string>(args.conversation_ids) : null;
     const includeSubagents = args.include_subagents === true || scope !== null;
+    const only = args.conversation_ids?.length === 1 ? args.conversation_ids[0] : undefined;
+    const move = !!(wanted.profile || wanted.email);
     const listed = reviveWanted
-      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null)
-      : { blocked: [], skipped: [], topLevelCount: 0, subagentCount: 0, totalBlocked: 0 };
+      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null, { only, move })
+      : { blocked: [], skipped: [], kept: [], keptOn: [], topLevelCount: 0, subagentCount: 0, totalBlocked: 0 };
     const { topLevelCount, subagentCount, totalBlocked } = listed;
     // A whole-banner request can also dismiss skipped workers. It still only
     // restarts the sessions the person saw, even if new ones parked in transit.
     const selected = scope ?? (args.continue_client_ids ? new Set(Object.keys(args.continue_client_ids)) : null);
     const candidates = selected ? listed.blocked.filter((c) => selected.has(c._id)) : listed.blocked;
+    const kept = selected ? listed.kept.filter((c) => selected.has(c._id)) : listed.kept;
+    const records = await recordsMachines(ctx, userId);
+    const left = { kept: kept.length, kept_ids: kept.map((c) => c._id), kept_on: keptLabels(records, kept) };
+    if (scope && kept.length && kept.length === scope.size) {
+      throw new Error(`${left.kept_on.join(", ")} ${left.kept_on.length === 1 ? "is" : "are"} kept for ${left.kept_on.length === 1 ? "its" : "their"} records, so nothing there is ${move ? "moved to another account" : "continued"}. A message to a session still gets through.`);
+    }
     // A scoped revive dismisses nothing: the caller named its targets, and the
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
@@ -421,7 +446,7 @@ export const requestAccountSwitch = mutation({
     // but the workers a banner press said it would dismiss still are.
     if (selected && !blocked.length && !args.dry_run && reviveWanted) {
       const dismissed = await dismissSkippedWorkers(ctx, skipped);
-      return { devices: 0, conversations: 0, unreachable: 0, command_ids: [], dismissed_subagents: dismissed };
+      return { devices: 0, conversations: 0, unreachable: 0, command_ids: [], dismissed_subagents: dismissed, ...left };
     }
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
@@ -442,6 +467,7 @@ export const requestAccountSwitch = mutation({
         unreachable: 0,
         command_ids: [],
         dry_run: true,
+        ...left,
       };
     }
     const { online, primary: freshestPrimary } = await listOnlineDevices(ctx, userId, now);
@@ -458,6 +484,11 @@ export const requestAccountSwitch = mutation({
     if (!primary && args.device_id && (wanted.profile || wanted.email)) {
       throw new Error("That device's daemon is offline");
     }
+    const pinned = args.device_id && move ? records.get(args.device_id) : undefined;
+    if (pinned && !blocked.some((c) => c.owner_device_id === pinned.device_id)) {
+      throw new Error(`${pinned.display_name ?? pinned.label} is kept for its records, so its account stays as it is until that ends.`);
+    }
+    await noteKept(ctx, kept);
 
     // A pure swap (continue_blocked: false) selects nothing, so `skipped` is
     // empty there and Settings' account switch never touches a session.
@@ -472,7 +503,8 @@ export const requestAccountSwitch = mutation({
       now,
       continueClientIds: args.continue_client_ids,
       // Different selections can use different accounts in the same gesture.
-      switchFleetHosts: !selected && !!(wanted.profile || wanted.email),
+      switchFleetHosts: !selected && move,
+      only,
     });
     // A switch that no device could execute is a failure, not a quiet no-op:
     // tell the caller which machines lack the account instead of letting the
@@ -545,6 +577,7 @@ export const requestAccountSwitch = mutation({
       // Hosts on the primary's pushed login whose parked sessions wait for it.
       waiting_on_primary_devices: res.waitingOnPrimaryDevices,
       command_ids: res.commandIds,
+      ...left,
     };
   },
 });
@@ -970,7 +1003,7 @@ export const acknowledgeBlocked = mutation({
     const parents = await parentsOf(ctx, convs);
     let stopped = 0;
     for (const conv of convs) {
-      await ctx.db.patch(conv._id, BLOCKED_FLAG_CLEAR);
+      await ctx.db.patch(conv._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conv) });
       if (isLiveStation(conv, parents)) {
         await ctx.scheduler.runAfter(0, internal.conversations.killDismissedStation, { user_id: conv.user_id, conversation_id: conv._id });
         stopped++;
@@ -1701,6 +1734,7 @@ export const autoSwitchCheck = internalMutation({
     const hostPass = !!args.device_id;
     const listedAll = await listBlockedConversations(ctx, args.user_id, false);
     if (!hostPass) {
+      await noteKept(ctx, listedAll.kept);
       // Only a host with something to recover, or an ended incident to clear
       // off its row, needs a pass: one for each of 15 idle hosts on every park
       // was most of the scheduler's work in the 2026-12-21 backlog.
