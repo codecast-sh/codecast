@@ -113,7 +113,7 @@ app.get("/api/health", async (c) =>
 // Whether a site lets the browser pane frame it (server/frameCheck.ts).
 app.get("/api/frame-check", async (c) => {
   c.header("Cache-Control", "private, max-age=600");
-  return c.json(await frameCheckResponse(new URL(c.req.url).searchParams));
+  return c.json(await frameCheckResponse(new URL(c.req.url).searchParams, c.req.header("cf-connecting-ip")?.trim()));
 });
 
 app.get("/download/mac", async (c) => {
