@@ -355,6 +355,22 @@ describe("Codex Cloud sign-in (read only, never refreshed)", () => {
     expect(cloudAgentCardOf(CLOUD_AGENT_PROVIDERS.codex, undefined, apiKey.message)?.kind).toBe("credential");
   });
 
+  test("a login with no access token to read is still a login, never 'signed out': a sign-in would end it", async () => {
+    const state = await checkCloudAgentLogin(adapter(JSON.stringify({ tokens: { refresh_token: "r" } })));
+    expect(state.state).toBe("expired");
+  });
+
+  test("an API key in the environment is named too: signing in replaces it", async () => {
+    const had = process.env.CODEX_API_KEY;
+    process.env.CODEX_API_KEY = "sk-env";
+    try {
+      const state = await checkCloudAgentLogin(adapter(null));
+      expect([state.state, state.detail]).toEqual(["signed_out", expect.stringContaining("API key")]);
+    } finally {
+      if (had === undefined) delete process.env.CODEX_API_KEY; else process.env.CODEX_API_KEY = had;
+    }
+  });
+
   test("the CLI reads as signed out only with no credential at all: an API key still runs Codex here", () => {
     expect(codexCliSignedOut(null, {})).toBe(true);
     expect(codexCliSignedOut(JSON.stringify({ tokens: null }), {})).toBe(true);

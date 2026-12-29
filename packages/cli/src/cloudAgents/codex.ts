@@ -691,7 +691,10 @@ export class CodexCloudAdapter implements CloudAgentAdapter<CodexCloudApi, Codex
     const raw = this.readAuth();
     const summary = decodeCodexAuth(raw);
     const headers = raw && summary.usable ? codexBackendHeadersFromAuth(raw) : null;
-    if (!headers) return CloudAgentSetupError.credentialsMissing(this, summary.api_key ? API_KEY_LOGIN : undefined);
+    // A login with no access token to read is still a login: Codex renews it when it is used, and a sign-in would end it.
+    if (!headers && summary.usable) return CloudAgentSetupError.credentialsRejected(this, "Codex has not renewed it yet");
+    // Whatever else runs Codex here (an API key, in its file or the environment) is named: a sign-in replaces it.
+    if (!headers) return CloudAgentSetupError.credentialsMissing(this, codexCliSignedOut(raw) ? undefined : API_KEY_LOGIN);
     if (codexAccessExpired(summary, this.now())) return CloudAgentSetupError.credentialsExpired(this, summary.access_expires_at!);
     return new CodexCloudApi(headers, this.fetchImpl);
   }
