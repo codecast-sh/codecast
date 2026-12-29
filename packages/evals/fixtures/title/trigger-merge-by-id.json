@@ -1,0 +1,11 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic a wait on a pull request by number",
+ "snapshot": {
+  "mode": "trigger",
+  "trigger": {
+   "prompt": "See if #640 is merged. If it is, start ct-4425, which moves the invoice PDFs to the new template that #640 adds. If not, look again tomorrow.",
+   "scheduleLine": "once"
+  }
+ }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "title short-name-task-number",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:short-name-task-number"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:short-name-task-number",
+    "title": "title short-name-task-number"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/short-name-task-number.json"
+  },
+  "judge": "a one or two word name a teammate would say for the Postgres upgrade, such as Postgres 18 or Postgres upgrade",
+  "notes": null,
+  "tags": [],
+  "id": "dad0cc14-0cae-53cb-b05a-2ff50b97e812",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}

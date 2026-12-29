@@ -224,10 +224,13 @@ export function shortTitleRequest(input: { kind: "session" | "task" | "plan"; ti
   };
 }
 
+/** What a short name is, for the title pass and the name-only pass alike. */
+const shortNameRule = (named: string): string =>
+  `1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to ${named}, never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun; where the title gives only an id for the work (ct-123), the noun for what that work changes.\nExamples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".`;
+
 export function buildShortTitlePrompt(kind: "session" | "task" | "plan", title: string, context?: string): string {
   const noun = kind === "session" ? "work session" : kind;
-  return `Give this ${noun} a short name: 1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to it, never an id and never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun.
-Examples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".
+  return `Give this ${noun} a short name: ${shortNameRule("it")}
 
 Title: ${JSON.stringify(inlineForeignText(title))}${context ? `\nContext:\n${fenceForeignText(escapeForeignControlChars(context), `${kind} being named`, { maxChars: FOREIGN_TEXT_CAPS.descriptionChars })}` : ""}
 
@@ -604,7 +607,7 @@ Title: 2-5 words max. Short noun phrase or verb phrase naming what the session A
 Examples: "Auth redirect fix", "Dark mode settings", "Replace chokidar", "Inbox card redesign", "FD leak debug", "Italy trip planning", "Q3 pricing research"
 Anti-examples (too verbose): "Investigate Non-Resumable Session Root Cause", "Implement agent-triggered community chat with leave option", "Add Sessions tab to mobile with chronological summaries"
 
-Short title: 1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to this session, distinct from the title, never an id and never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun. Examples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".
+Short title: ${shortNameRule("this session, distinct from the title")}
 
 Subtitle: Bullet points (2-4 lines) describing what the session covered. Each bullet starts with "- ". For coding work, cover what was built/fixed/changed, key files or components, and current state. For anything else, summarize what was asked and what was found or decided. The subtitle tracks the latest activity — recency belongs here, not in the title.
 Examples:
