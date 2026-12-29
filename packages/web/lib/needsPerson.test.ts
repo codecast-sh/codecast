@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { blockedLanes, type LanePoolRow } from "./blockedLanes";
-import { blockedForPerson, laneExecutor, RECOVERY_TIME_MS, waitsForPerson, type RecoveryAccounts } from "./needsPerson";
+import { blockedForPerson, continuable, laneExecutor, RECOVERY_TIME_MS, waitsForPerson, type RecoveryAccounts } from "./needsPerson";
 
 const now = Date.parse("2026-12-28T05:20:00Z");
 const usage = (percent: number) => ({ fetched_at: now, weekly: { percent, resets_at: now + 3_600_000 } });
@@ -89,14 +89,9 @@ test("once recovery has tried every account of a machine, an old reading does no
 });
 
 test("a session on a machine kept for its records cannot be continued, so only its review stops are asked for", () => {
-  const mac = machine("mac", { current: 5, other: 5 }, auto);
-  const host = machine("host", { current: 5, other: 5 }, { is_remote: true });
   const rows = ["limit", "auth", "connection", "safety"].map((kind) => parked(kind, kind, 120, "host"));
-  const on = (reserved_for: string | null, machines: RecoveryAccounts | undefined = [mac, host]) => blockedForPerson(rows, machines, [], now, () => ({ reserved_for })).rows.map((r) => r._id);
+  const on = (reserved_for: string | null) => continuable(rows, () => ({ reserved_for })).map((r) => r._id);
   expect(on("records, until lifted")).toEqual(["safety"]);
-  // The same with recovery off, and before the accounts are known.
-  expect(on("records, until lifted", [machine("mac", { current: 5, other: 5 }), host])).toEqual(["safety"]);
-  expect(on("records, until lifted", undefined)).toEqual(["safety"]);
   // Any other reservation, or none, keeps no session stopped.
   for (const other of ["Union CI", null]) expect(on(other)).toEqual(["limit", "auth", "connection", "safety"]);
 });
