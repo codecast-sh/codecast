@@ -144,7 +144,7 @@ test("double-click renames, a duplicate opens named and lands below its original
     // Escape on a copy keeps it under the suggested name; a teammate's layout copies too, as yours.
     await click(rowEl("c").querySelector<HTMLElement>('button[aria-label="Duplicate"]')!);
     await key(input()!, "Escape");
-    assert.deepEqual(names(), ["All", "All, focused", "Union work", "Theirs copy", "Theirs"]);
+    assert.deepEqual(names(), ["All", "All, focused", "Union work", "Theirs", "Theirs copy"]);
     const theirsCopy = Object.values(useInboxStore.getState().savedViews as Record<string, any>).find((v) => v.name === "Theirs copy")!;
     assert.equal(theirsCopy.is_mine, true);
     assert.equal(theirsCopy.shared, false);

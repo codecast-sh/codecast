@@ -178,10 +178,10 @@ export function WorkbenchSection({
     if (trimmed && trimmed !== v.name) updateSavedView(v._id, { name: trimmed });
   }, [updateSavedView]);
 
-  // The copy is yours alone and opens where its original does. It lands just
-  // below one of your own, and last among yours when copied from a teammate's.
-  // Escape keeps the suggested name, the way a duplicate in Finder does: the
-  // duplicate was the ask.
+  // The copy lands just below its original, opens where it does, and is yours
+  // alone, even when the original is a teammate's shared layout. Escape keeps
+  // the suggested name, the way a duplicate in Finder does: the duplicate was
+  // the ask.
   const commitCopy = useCallback((v: SavedViewRow, typed: string | null, suggested: string) => {
     setCopyingId(null);
     const st = useInboxStore.getState();
@@ -293,9 +293,6 @@ export function WorkbenchSection({
               onDragEnd={clearDrag}
               onDragOver={(e) => {
                 if (!e.dataTransfer.types.includes("codecast/layout-id")) return;
-                // Yours and teammates' keep their own groups, so neither takes the other's drop.
-                const dragged = draggingId ? savedViewRows[draggingId] : undefined;
-                if (dragged && (dragged.is_mine !== false) !== mine) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = "move";
                 const rect = e.currentTarget.getBoundingClientRect();

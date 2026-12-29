@@ -72,10 +72,35 @@ test("a layout whose team is gone opens where you are, and moves no pointer", ()
   expect(get().activeWorkbenchId).toBe("v");
 });
 
-test("a teammate's shared layout never opens in a Personal that is not yours, or a team you are not in", () => {
-  const theirs = (workspace: string | null) => row("v", { is_mine: false, shared: true, team_id: UNION, prefs: { slots: {}, workspace } }) as any;
+test("a shared layout its owner updates from another team moves for the owner, and still opens in the sharing team for teammates", () => {
+  useInboxStore.setState({ savedViews: { v: row("v", { team_id: UNION, shared: true }) } } as any);
+  go(CODECAST);
+  get().updateWorkbench("v", "/inbox");
+  expect([view("v").team_id, view("v").shared, view("v").prefs.workspace]).toEqual([UNION, true, CODECAST]);
   go(UNION);
-  expect(workbenchLanding(get(), theirs(null))).toEqual({ workspace: UNION, reachable: true });
-  expect(workbenchLanding(get(), theirs(CODECAST))).toEqual({ workspace: CODECAST, reachable: true });
-  expect(workbenchLanding(get(), theirs(GONE))).toEqual({ workspace: UNION, reachable: false });
+  open("v");
+  expect(active()).toEqual([CODECAST, CODECAST]);
+
+  // The same row as a teammate gets it: in both teams, then in Union alone.
+  const both = get().teams;
+  for (const teams of [both, both.filter((t: any) => t._id === UNION)]) {
+    useInboxStore.setState({ teams, savedViews: { v: { ...view("v"), is_mine: false } } } as any);
+    go(UNION);
+    expect(workbenchLanding(get(), view("v"))).toEqual({ workspace: UNION, reachable: true });
+    open("v");
+    expect(active()).toEqual([UNION, UNION]);
+  }
+
+  // Someone not in Union is moved nowhere, even with the owner's other team open to them.
+  useInboxStore.setState({ teams: both.filter((t: any) => t._id === CODECAST) } as any);
+  go(CODECAST);
+  expect(workbenchLanding(get(), view("v"))).toEqual({ workspace: CODECAST, reachable: false });
+  open("v");
+  expect(active()).toEqual([CODECAST, CODECAST]);
+});
+
+test("a teammate's layout saved in their Personal opens in the team it is shared with", () => {
+  go(undefined);
+  const theirs = row("v", { is_mine: false, shared: true, team_id: UNION, prefs: { slots: {}, workspace: null } }) as any;
+  expect(workbenchLanding(get(), theirs)).toEqual({ workspace: UNION, reachable: true });
 });

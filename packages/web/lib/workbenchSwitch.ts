@@ -39,12 +39,11 @@ function reopenedAddress(address: string, snap: WorkbenchSnapshot): string | nul
 
 /** The workspace a layout opens in: a team's id, or null for the viewer's own.
  *  One saved before layouts recorded it opens where it was made, its row's
- *  team, or personal without one. A teammate's personal workspace is not the
- *  viewer's, so their shared layout opens in the team it is shared with. */
+ *  team, or personal without one. A teammate's shared layout always opens in
+ *  the team it is shared with, wherever its owner last saved it. */
 export function workbenchWorkspace(v: SavedViewRow): string | null {
   const saved = (v.prefs as WorkbenchSnapshot | undefined)?.workspace;
-  if (saved === undefined || (saved === null && v.is_mine === false)) return v.team_id ?? null;
-  return saved;
+  return v.is_mine === false || saved === undefined ? v.team_id ?? null : saved;
 }
 
 type WorkspaceState = {
@@ -82,11 +81,10 @@ export function workbenchOrderKey(v: SavedViewRow): string {
   return v.client_key ?? v._id;
 }
 
-/** Every saved workbench this viewer can see, across all their teams: their own
- *  first, so ⌥1–⌥9 reach the same ones in every workspace whatever teammates
- *  share there, then teammates'. Each group is in the order they dragged
- *  (ui.layout_order), then any layout not in it (a new one, or one a teammate
- *  just shared) by when it was made, so a new layout lands at the end. */
+/** Every saved workbench this viewer can see, across all their teams, in their
+ *  order: the order they dragged (ui.layout_order), then any layout not in it
+ *  (a new one, or one a teammate just shared) by when it was made, so a new
+ *  layout lands at the end. */
 function orderedWorkbenches(
   savedViews: Record<string, SavedViewRow>,
   order: string[] | undefined,
@@ -95,12 +93,12 @@ function orderedWorkbenches(
   const rank = (v: SavedViewRow) => place.get(workbenchOrderKey(v)) ?? Infinity;
   return (Object.values(savedViews ?? {}) as SavedViewRow[])
     .filter((v) => v.page === "workspace")
-    .sort((a, b) => Number(a.is_mine === false) - Number(b.is_mine === false) || rank(a) - rank(b) || (a.created_at ?? 0) - (b.created_at ?? 0));
+    .sort((a, b) => rank(a) - rank(b) || (a.created_at ?? 0) - (b.created_at ?? 0));
 }
 
 /**
  * The saved workbenches, in rail order (see orderedWorkbenches): every one of
- * the viewer's own, whichever workspace it opens in, then the ones teammates
+ * the viewer's own, whichever workspace it opens in, and the ones teammates
  * share with the active team, less those this viewer removed from their rail
  * (ui.hidden_layouts). ⌥1–⌥9 index into this same order, so the key you learn
  * from the rail's hint is the key that works.
@@ -118,8 +116,7 @@ export function sortedWorkbenches(s: {
 /** The viewer's order after dropping one layout just before or after another.
  *  Built over every workbench they can see, so moving one in this team's rail
  *  keeps another team's layouts where they were, and a deleted layout drops
- *  out of the stored order. Null when the drop changes nothing, as one between
- *  the viewer's own layouts and teammates' does. */
+ *  out of the stored order. Null when the drop changes nothing. */
 export function reorderedWorkbenchKeys(
   savedViews: Record<string, SavedViewRow>,
   order: string[] | undefined,
@@ -131,7 +128,6 @@ export function reorderedWorkbenchKeys(
   const dragged = savedViews[draggedId];
   const target = savedViews[targetId];
   if (!dragged || !target || draggedId === targetId) return null;
-  if ((dragged.is_mine === false) !== (target.is_mine === false)) return null;
   const rest = keys.filter((k) => k !== workbenchOrderKey(dragged));
   const at = rest.indexOf(workbenchOrderKey(target)) + (after ? 1 : 0);
   const next = [...rest.slice(0, at), workbenchOrderKey(dragged), ...rest.slice(at)];
