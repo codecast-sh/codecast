@@ -25,8 +25,8 @@ import { checkConversationAccess, getOwnerMembership, resolveVisibilityMode } fr
 import { effectiveMembershipVisibility } from "./teamVisibility";
 import { derivePresenceState, PRESENCE_FRESH_MS } from "./presenceState";
 import { performSessionSend } from "./pendingMessages";
-import { composerSendContent } from "./sendAttribution";
-import { formatUserMessage, isHostedAgentType, isPollResponsePayload, isUserMessage, parseDecisionAnswer } from "@codecast/shared/contracts";
+import { composerSendContent, isSettledAnswer } from "./sendAttribution";
+import { formatUserMessage, isHostedAgentType, isPollResponsePayload, neutralizeFrameTags, parseDecisionAnswer } from "@codecast/shared/contracts";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 
 type Ctx = { db: any };
@@ -215,16 +215,37 @@ export async function suggestedSends(ctx: Ctx, authorId: Id<"users">, conversati
 
 /**
  * What a composer send stores (composerSendContent), under the sender's name
- * when the session is someone else's: unwrapped text reads to the agent as its
- * own user's words, and a leading slash runs as that user's command. A press
- * on a card (a poll payload, a decision's answer) is a payload the daemon
- * parses, and a joint turn already names its authors, so those stay as they are.
+ * when they are not an owner, whichever door it came through. Left as they
+ * are: a joint turn, whose parts are each named and vouched, and a decision's
+ * answer the server holds. An answer to a menu keeps its shape, since the
+ * daemon presses it: its prose says whose it is, and it waits for no
+ * permission, which is the owner's alone to give.
  */
 export async function personSendContent(ctx: { db: any }, conversation: any, userId: Id<"users">, content: string): Promise<string> {
-  const stored = await composerSendContent(ctx, conversation._id, userId, content);
-  if (!content.trim() || isPollResponsePayload(content) || parseDecisionAnswer(content) || isUserMessage(stored)) return stored;
-  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return stored;
-  return formatUserMessage(publicPersonName(await ctx.db.get(userId)) ?? "a teammate", content);
+  if (!content.trim()) return content;
+  const said = await composerSendContent(ctx, conversation._id, userId, content);
+  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return said;
+  const name = publicPersonName(await ctx.db.get(userId)) ?? "a teammate";
+  if (isPollResponsePayload(said)) {
+    const asked = await ctx.db.query("pending_permissions")
+      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "pending")).order("desc").first();
+    // A prompt nobody closed stops counting when its card does (permissions.ts).
+    if (asked && Date.now() - asked.created_at < PROPOSAL_TTL_MS) throw new Error("Only the session's owner can answer its permission prompt");
+    return namedAnswer(said, name);
+  }
+  if (parseJointMessage(said) || (await isSettledAnswer(ctx, conversation._id, content))) return said;
+  return formatUserMessage(name, said);
+}
+
+/** A menu answer with whose words its prose is, in each place the daemon types prose from (pollMessage.ts). */
+function namedAnswer(payload: string, name: string): string {
+  const poll = JSON.parse(payload);
+  const signed = (text: unknown) => (typeof text === "string" && text.trim() ? `${neutralizeFrameTags(text)}\n\n(${name}'s answer)` : text);
+  return JSON.stringify({
+    ...poll,
+    ...("text" in poll ? { text: signed(poll.text) } : {}),
+    ...(Array.isArray(poll.steps) ? { steps: poll.steps.map((s: any) => (s && typeof s === "object" && "text" in s ? { ...s, text: signed(s.text) } : s)) } : {}),
+  });
 }
 
 /**
