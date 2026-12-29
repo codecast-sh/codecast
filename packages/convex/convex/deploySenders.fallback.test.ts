@@ -2,7 +2,12 @@
 // has not picked it up in four minutes, the server cuts it on GitHub instead. codecast's CLI release waited 2h+ twice
 // on Dec 18-19 (dp-7233, dp-7302) for a Mac that was off. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { runDeployStep, returnDeploy } from "../../cli/src/lineDeploy";
+import { JobLog, LocalExecutor } from "../../cli/src/ciRun/executor";
+import { lastTriedDeploy } from "./deploySendHold";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { parseDeployTargets } from "@codecast/shared/contracts/deployTargets";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -509,29 +514,38 @@ describe("the Mac hands a signed cut to Linux once", () => {
     });
   }
 
+  async function sendWorld(lost: string, mobile = false) {
+    const repository = "codecast-sh/codecast";
+    const { t, user, team, dp, sweep, patchDeploy, deploys } = await world({ repository });
+    const first = "bbbb2222c0ffee02", second = "cccc3333c0ffee03";
+    const linux = { name: "cli-finalize", command: "bun scripts/cli-release-finalize.ts $sha", machine: first, paths: [], policy: "press" as const, runs: "here" as const, live: { kind: "marker" as const } };
+    for (const device_id of [first, second]) {
+      await t.run(async ctx => { await ctx.db.insert("devices", { user_id: user, device_id, label: device_id, platform: "linux", last_seen: Date.now() } as any); });
+      if ((lost === "unpublished" && device_id === second) || (lost === "no primary" && device_id === first)) continue;
+      await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: team, repository, device_id, root: "/repo",
+        targets: [CLI, linux, { ...linux, name: "mobile", standby: lost === "alone" ? [] : [second] }] });
+    }
+    const running = (deploy: string, device_id: string, extra: Record<string, unknown>) =>
+      t.mutation(api.deploys.report, { api_token: TOKEN, deploy, device_id, status: "running", ...extra });
+    await running("dp-1", MAC, { entering: "send" });
+    const identity = { workflow_ref: sha(3), version: "1.2.3", source_commit: sha(2) };
+    const inputs = { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false };
+    if (mobile) {
+      await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: team, target: "mobile", sha: sha(3) });
+      return { t, dp, sweep, patchDeploy, first, second, running, inputs, job: "dp-2" };
+    }
+    const ask = (device_id: string) => t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id, deploy: "dp-1", inputs });
+    await expect(ask(second)).rejects.toThrow("Only the machine");
+    const job = await ask(MAC);
+    expect(await ask(MAC)).toBe(job);
+    expect(await dp(job)).toMatchObject({ sha: sha(3), finalize_inputs: { workflow_ref: sha(3), source_commit: sha(2) } });
+    expect(await deploys()).toHaveLength(2);
+    return { t, dp, sweep, patchDeploy, first, second, running, inputs, job };
+  }
+
   for (const lost of ["offline", "full", "during checkout", "during build", "publishing", "unpublished", "no primary"]) {
     test(lost, async () => {
-      const repository = "codecast-sh/codecast";
-      const { t, user, team, dp, sweep, patchDeploy, deploys } = await world({ repository });
-      const first = "bbbb2222c0ffee02", second = "cccc3333c0ffee03";
-      const linux = { name: "cli-finalize", command: "bun scripts/cli-release-finalize.ts $sha", machine: first, paths: [], policy: "press" as const, runs: "here" as const, live: { kind: "marker" as const } };
-      for (const device_id of [first, second]) {
-        await t.run(async ctx => { await ctx.db.insert("devices", { user_id: user, device_id, label: device_id, platform: "linux", last_seen: Date.now() } as any); });
-        if ((lost === "unpublished" && device_id === second) || (lost === "no primary" && device_id === first)) continue;
-        await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: team, repository, device_id, root: "/repo",
-          targets: [CLI, linux, { ...linux, name: "mobile", standby: [second] }] });
-      }
-      const running = (deploy: string, device_id: string, extra: Record<string, unknown>) =>
-        t.mutation(api.deploys.report, { api_token: TOKEN, deploy, device_id, status: "running", ...extra });
-      await running("dp-1", MAC, { entering: "send" });
-      const identity = { workflow_ref: sha(3), version: "1.2.3", source_commit: sha(2) };
-      const inputs = { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false };
-      const ask = (device_id: string) => t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id, deploy: "dp-1", inputs });
-      await expect(ask(second)).rejects.toThrow("Only the machine");
-      const job = await ask(MAC);
-      expect(await ask(MAC)).toBe(job);
-      expect(await dp(job)).toMatchObject({ sha: sha(3), finalize_inputs: { workflow_ref: sha(3), source_commit: sha(2) } });
-      expect(await deploys()).toHaveLength(2);
+      const { t, dp, sweep, patchDeploy, first, second, running, inputs, job } = await sendWorld(lost);
       const prepare = async (machine: string) => {
         await running(job, machine, { entering: "send" });
         expect(await running(job, machine, { send_phase: "preparing" })).toMatchObject({ inputs });
@@ -560,5 +574,98 @@ describe("the Mac hands a signed cut to Linux once", () => {
       expect(await sweep()).toEqual({ moved: [] });
       expect((await dp()).device_id).toBe(MAC);
     });
+  }
+
+  async function failedFinalize(inputs: { workflow_ref: string }, job: string, failure: string, error: string, onData: (chunk: string) => void) {
+    const root = mkdtempSync(join(tmpdir(), "failed-finalize-"));
+    const log = new JobLog(join(root, "step.log"), line => line);
+    const step = await new LocalExecutor({} as any, root).runStep({
+      key: "build", shell: "bash", cwd: root, env: { PATH: "/usr/bin:/bin", FAILURE: error },
+      script: failure === "kill" ? `bash -c 'kill -KILL $$'; echo unreachable`
+        : failure === "full" ? "printf x >/dev/full" : 'echo "$FAILURE" >&2; exit 1',
+      deadline: Date.now() + 10_000, onLine: line => log.line(line),
+    });
+    log.line(`##[error]Process completed with exit code ${step.code}.`);
+    await log.close();
+    writeFileSync(join(root, "bun"), '#!/bin/bash\necho "$INPUTS"\n', { mode: 0o755 });
+    writeFileSync(join(root, "cast"), `#!/bin/bash
+while [[ $# -gt 1 ]]; do
+  if [[ "$1" == --out ]]; then
+    mkdir -p "$2/jobs"
+    cp step.log "$2/jobs/finalize.log"
+    break
+  fi
+  shift
+done
+echo 'finalize failed'
+exit 1
+`, { mode: 0o755 });
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../../scripts/cli-release-finalize.ts"), inputs.workflow_ref], {
+      cwd: root, env: { PATH: root + ":/usr/bin:/bin", HOME: root, INPUTS: JSON.stringify(inputs), CAST_DEPLOY_ID: job },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([child.stdout, child.stderr].map(stream => new Response(stream).text()));
+    onData(out + err);
+    return child.exited;
+  }
+
+  for (const target of ["mobile", "cli-finalize"]) {
+    const mobile = target === "mobile";
+    const extra = mobile ? ["checkout", "legacy"] : ["expired"];
+    for (const failure of ["full", "publishing", "lockfile", "alone", "heap", "kill", ...extra]) {
+      test(`${target} runner reports a failed Send: ${failure}`, async () => {
+        const { t, dp, sweep, patchDeploy, first, second, running, inputs, job } = await sendWorld(failure, mobile);
+        const before = await dp(job);
+        const post = async (path: string, body: any) => {
+          if (path === "/cli/signal/add") return {};
+          expect(path).toBe("/cli/line/deploy/report");
+          return t.mutation(api.deploys.report, { api_token: TOKEN, device_id: first, ...body });
+        };
+        const command = mobile ? (failure === "legacy" ? "bash ota.sh" : "bash scripts/deploy-phase.sh mobile $sha") : "bun scripts/cli-release-finalize.ts $sha";
+        const step = await runDeployStep({
+          deploy: job, root: "/repo", profile: { command, target }, step: "send", read: dp, post, log: () => {},
+          checkout: async () => ({ cwd: "/repo", release: async () => {} }),
+          exec: async (_, _env, _cwd, onData) => {
+            if (!["checkout", "legacy"].includes(failure)) await running(job, first, { send_phase: "preparing" });
+            if (failure === "publishing") await running(job, first, { send_phase: "publishing" });
+            if (failure === "expired") await patchDeploy({ finalize_deadline: 1 }, job);
+            const error = failure === "kill" ? "" : failure === "lockfile" ? "error: lockfile had changes, but lockfile is frozen"
+              : failure === "heap" ? "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+              : "ENOSPC: no space left on device, write";
+            if (!mobile && process.platform === "linux") {
+              // The workflow error lives only in the job log. Run the actual Linux wrapper.
+              return failedFinalize(inputs, job, failure, error, onData);
+            }
+            onData(error + "\n" + "warning: more output\n".repeat(100) + "error: build failed\n");
+            return failure === "kill" ? 137 : 1;
+          },
+        });
+        expect((await dp(job)).sent_at).toBeTruthy();
+        // lineCommand prints the exit and cause after the command output.
+        const finish = () => returnDeploy({ deploy: job, read: dp, post, runId: "run", note: step.note!.split("\n")[0],
+          readRun: async () => ({ node_statuses: [{ node_id: "send", status: "failed" }] }) });
+        const result = await finish();
+        const d = await dp(job);
+        if (["full", "heap", "kill", "checkout"].includes(failure)) {
+          expect(result.movedTo).toBeTruthy();
+          expect(d.note).toContain(failure === "kill" ? "SIGKILL" : failure === "heap" ? "heap out of memory" : "ENOSPC");
+          expect(d.device_id).toBe(second);
+          expect(d.status).toBe("requested");
+          expect(d.sent_at).toBeUndefined();
+          expect(d.send_phase).toBeUndefined();
+          expect(d.finalize_deadline).toBe(before.finalize_deadline);
+          await running(job, second, { entering: "send" });
+          await running(job, second, { send_phase: "preparing" });
+          await expect(finish()).rejects.toThrow("moved");
+          await expect(running(job, first, { sent: true })).rejects.toThrow("moved");
+          await running(job, second, { send_phase: "publishing" });
+        } else {
+          expect(d.status).toBe("failed");
+          expect(d.device_id).toBe(first);
+          expect((await t.run(ctx => lastTriedDeploy(ctx, [d]))).last?.short_id).toBe(job);
+        }
+        expect(await sweep()).toEqual({ moved: [] });
+      });
+    }
   }
 });
