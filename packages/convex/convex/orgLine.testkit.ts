@@ -12,15 +12,8 @@ export const STANDING = "conversations_standing";
 const PROJECT = "projects_p1";
 // The real clock: recordHandStart (spawn.ts) stamps counters with Date.now(),
 // so a fixed timestamp would put the cap check on a different day.
-// Each test takes it at its start (`beforeEach(takeNow)` in every file that uses these fixtures): in one process
-// over the whole suite, a time taken when this file loads is minutes old by the time a test runs. A fixture that
-// holds NOW is built inside the test, by a function.
-export let NOW: number;
-export let TODAY: string;
-export function takeNow() {
-  NOW = Date.now();
-  TODAY = new Date(NOW).toISOString().slice(0, 10);
-}
+export const NOW = Date.now();
+export const TODAY = new Date(NOW).toISOString().slice(0, 10);
 
 type Overrides = { role?: Record<string, any>; task?: Record<string, any>; extra?: Record<string, any[]> };
 

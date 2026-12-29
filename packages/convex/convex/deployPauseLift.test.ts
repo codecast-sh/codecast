@@ -1,12 +1,10 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { internal } from "./_generated/api";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { recordDeployMarker } from "./deploys";
 import { lift, pause } from "./deployPause";
-import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
-
-beforeEach(takeNow);
+import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
 
 // Lifting production's pause runs the auto-deploy check at once. Union's production was paused 13:12–14:15 on Dec 18
 // while two green commits waited; the lift scheduled nothing, so they went out only at the cron's next pass (dp-6946,

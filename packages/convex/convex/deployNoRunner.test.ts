@@ -1,7 +1,7 @@
 // A deploy whose GitHub run no runner ever took (deployDispatch.ts recordFailedRun, docs/architecture/deploys.md DP13).
 // The job facts are those GitHub gave for codecast's own release cuts: runs 51067962018 (dp-7978) and 51051309640 on Dec
 // 22 waited 16 minutes for a macOS runner; run 50501333779 failed in its build. Everything else is synthetic.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { noRunnerTook } from "@codecast/shared/contracts/deploys";
@@ -9,9 +9,7 @@ import { readRun, recordFailedRun, recordRun } from "./deployDispatch";
 import { get, recordDeployMarker, report } from "./deploys";
 import { UNTRIED_COOLOFF_MS } from "./deploySendHold";
 import { processWorkflowRunEvent } from "./githubWebhooks";
-import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
-
-beforeEach(takeNow);
+import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
 
 const HOUR = 3_600_000;
 const neverTaken = (id: number) => ({ id, name: "build", status: "completed", conclusion: "cancelled", runner_id: 0, runner_name: "", steps: [] as unknown[] });

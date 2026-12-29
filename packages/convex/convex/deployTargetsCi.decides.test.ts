@@ -1,12 +1,10 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { internal } from "./_generated/api";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { ciOf, deployCiRows, recordCommitCi } from "./deployTargetsCi";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
-import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf, takeNow } from "./deployTargets.testkit";
-
-beforeEach(takeNow);
+import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
 // Each deploy target reads its own deciding CI (`ci_workflow`, deployTargetsCi.ts deployCiRows): our runner by name,
 // one workflow, or every GitHub run; auto-deploy sends the newest commit it passed. Synthetic data only.

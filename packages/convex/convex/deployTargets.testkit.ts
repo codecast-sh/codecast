@@ -13,10 +13,7 @@ export const TOKEN = "cast_targets_token";
 export const BO = "user_bo";
 export const BO_TOKEN = "cast_targets_token_bo";
 export const REPO = "acme/app";
-/** The test's own time. Each test takes it at its start (`beforeEach(takeNow)` in every file that uses this world): in
- *  one process over the whole suite, a time taken when this file loads is minutes old by the time a test runs. */
-export let NOW: number;
-export function takeNow() { NOW = Date.now(); }
+export const NOW = Date.now();
 
 export const sha = (n: number) => String(n).padStart(2, "0").repeat(20);
 

@@ -1,10 +1,8 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { onDeployStatus, recordDeployMarker, report } from "./deploys";
 import { UNTRIED_COOLOFF_MS } from "./deploySendHold";
-import { ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
-
-beforeEach(takeNow);
+import { ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
 
 // A failed deploy holds its commit back from the automatic deploys only when it ran (deployTargets.ts deployRan). On
 // Dec 16 Union's dp-6075 failed in Send before its deploy.sh dispatched anything (the machine's daemon restarted to
