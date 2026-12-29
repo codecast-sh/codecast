@@ -2425,6 +2425,9 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // than this count as "N new" on the collapsed header. Refreshed whenever the
   // user toggles the section (expanding IS reading the briefing).
   schedules_seen_at?: number;
+  // The same watermark for what repeats only: stamped when the dock closed with
+  // the one-time triggers hidden, so their outcomes stay new (triggersSeenStamp).
+  schedules_repeating_seen_at?: number;
   // The trigger dock counts and lists one-time triggers too. Absent: only what repeats.
   triggers_show_all?: boolean;
   // Sidebar subsection rows pinned to the top of the rail (lib/sidebarPins).
