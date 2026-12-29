@@ -24,6 +24,17 @@ describe("guardedFetch", () => {
     expect(r.seen[0].init).toMatchObject({ method: "POST", body: "b", redirect: "manual" });
   });
 
+  test("the key service's hosts are refused, on the first request and on a redirect hop", async () => {
+    for (const host of ["kms.us-east-1.amazonaws.com", "KMS.us-east-1.amazonaws.com.", "kms-fips.us-east-1.amazonaws.com", "kms.us-east-1.api.aws"]) {
+      const resolve: Resolver = async () => ["52.94.0.1"];
+      const direct = recorder({});
+      await expect(guardedFetch(`https://${host}/`, { method: "POST" }, { fetch: direct.fetch, resolve })).rejects.toThrow("is a key service");
+      const hop = recorder({ "https://api.example.com/a": redirect(`https://${host}/`, 307) });
+      await expect(guardedFetch("https://api.example.com/a", { method: "POST" }, { fetch: hop.fetch, resolve, maxRedirects: 3 })).rejects.toThrow("is a key service");
+      expect(hop.seen).toHaveLength(1);
+    }
+  });
+
   test("a public name that resolves to a private or metadata address is refused before any request", async () => {
     for (const addrs of [["10.0.0.5"], ["93.184.216.34", "169.254.169.254"], ["fd00:ec2::254"], ["::ffff:127.0.0.1"]]) {
       const r = recorder({});

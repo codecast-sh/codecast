@@ -11,6 +11,12 @@ import type { Resolver } from "./guardedFetch";
 const dns = (table: Record<string, string[] | null>): Resolver => async (host) => (host in table ? table[host] : []);
 const PUBLIC = ["93.184.216.34"];
 
+test("the key service's hosts are refused, whatever address or name the operator listed", async () => {
+  for (const policy of [undefined, { allows: () => false, admitsResolved: true }]) {
+    expect(await outboundUrlRefusal("https://kms.us-east-1.amazonaws.com/", { resolve: async () => ["52.94.0.1"], policy })).toContain("is a key service");
+  }
+});
+
 describe("normalizeOutboundBaseUrl", () => {
   test("keeps an https origin and path, without the trailing slash", () => {
     expect(normalizeOutboundBaseUrl("https://kaneo.example.com/")).toEqual({ ok: true, url: "https://kaneo.example.com" });

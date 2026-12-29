@@ -11,6 +11,7 @@
 // answers our resolver and the backend's differently); egress rules on the
 // host are the layer that closes it.
 // A leaf module with no Convex imports.
+import { isKeyServiceHost } from "./keyService";
 import { internalAddressRefusal, internalHostRefusal as literalHostRefusal, isIpLiteral } from "@codecast/shared/contracts/internalHost";
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -50,9 +51,16 @@ export function loopbackNameRefusal(host: string): string | null {
   return LOOPBACK_NAME_RE.test(host) ? `${host} is this machine's own loopback name` : null;
 }
 
-/** Why a URL's literal host is refused as one inside our own network, or null when it may be called. */
+/**
+ * Why a URL's literal host is refused, or null when it may be called: one
+ * inside our own network, or the key service, which answers this backend's
+ * address and so must never hear a request someone else wrote.
+ */
 export function internalHostRefusal(raw: string): string | null {
-  return literalHostRefusal(raw, ownHosts());
+  const literal = literalHostRefusal(raw, ownHosts());
+  if (literal) return literal;
+  const host = new URL(raw).hostname.toLowerCase().replace(/\.$/, "");
+  return isKeyServiceHost(host) ? `${host} is a key service` : null;
 }
 
 const DOH_RESOLVERS = ["https://cloudflare-dns.com/dns-query", "https://dns.google/resolve"];
