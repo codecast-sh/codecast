@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "./lib/publicDns.testkit";
 import { makeFakeDb } from "./testDb";
 import { getFunctionName } from "convex/server";
 import {
@@ -22,6 +23,8 @@ import {
 } from "./tokenConnectors";
 import { encryptRefreshToken, decryptRefreshToken } from "./googleOAuth";
 import { APP_DESCRIPTORS, APP_INSTALLATION_APPS } from "@codecast/shared/contracts";
+
+beforeEach(() => knowPublicHosts("sentry.io", "sentry.acme.dev", "us.posthog.com", "eu.posthog.com", "app.acme.dev", "api.acme.com", "app.example.com", "api.example.com"));
 
 // Token connectors reuse the OAuth connectors' table, crypto and membership
 // rule; these tests pin what is theirs: the config each provider accepts, the
