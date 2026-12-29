@@ -6,6 +6,10 @@
  * what the confirm dialog says. Pure, so it is testable.
  */
 
+import { isUnstartedStage, STILL_STARTING_THERE, WAITING_FOR_TURN } from "@codecast/shared/contracts/moveRehearsal";
+import { tActive, type TranslateFn } from "@codecast/shared/i18n";
+import { formatElapsedClock } from "../components/workingStatus";
+
 export type MigrationCandidate = {
   _id: string;
   short_id: string | null;
@@ -101,6 +105,10 @@ export function isRowTerminal(status: string): boolean {
 
 /** One session in a migration batch, as sessionMigrations.listBatches returns it. */
 export type MigrationBatchRow = {
+  /** This attempt's runner reads the wait again while it waits; one from before Move now does not. */
+  rereads_wait?: boolean;
+  /** This attempt gave the session to the destination. */
+  handed_off?: boolean;
   migration_id: string;
   conversation_id: string;
   title: string | null;
@@ -128,6 +136,9 @@ export type MigrationBatch = {
   updated_at: number;
   cancelled_at: number | null;
   wait_for_idle_ms: number;
+  interrupt_on_timeout?: boolean;
+  /** The attempt a person pressed Move now on; a later attempt waits in full again. */
+  move_now_attempt?: number | null;
   concurrency: number;
   executor_device_ids: string[];
   total: number;
@@ -188,49 +199,131 @@ export function conversationMigrationOf(
 export const MIGRATION_DONE_LINGER_MS = 8_000;
 export const MIGRATION_FAILED_LINGER_MS = 10 * 60_000;
 
+/** The steps a move passes through, in order, as its banner draws them. */
+export const MOVE_STEPS = ["Prepare", "Stop", "Copy", "Start"] as const;
+const STEP_OF: Partial<Record<MigrationRowStatus, number>> = { queued: 0, waiting_idle: 0, quiescing: 1, transferring: 2, switching: 3, resuming: 3 };
+
 export type MigrationMoveView =
-  | { phase: "moving"; status: MigrationRowStatus; label: string; detail: string | null; tone: "active" | "warn"; startedAt: number; cancellable: boolean }
+  | {
+      phase: "moving"; status: MigrationRowStatus; label: string; detail: string | null; tone: "active" | "warn"; startedAt: number; cancellable: boolean;
+      /** Index into MOVE_STEPS. */
+      step: number;
+      /** When the wait for the turn runs out; null outside that wait. */
+      waitEndsAt: number | null;
+      /** Whether the turn is cut when that wait runs out; else the move gives up and the session stays. */
+      interrupts: boolean;
+      /** The person can end the wait: this move is one session, still waits for its turn, and its runner would notice. */
+      canMoveNow: boolean;
+      /** Which try this is, for Move now. */
+      attempt: number;
+      /** The page that acts on all of its sessions, when it is one of several. */
+      page: string | null;
+    }
+  /** Handed over, but the destination has not started the session yet. */
+  | { phase: "landed"; label: string }
   | { phase: "done"; label: string }
-  | { phase: "failed"; label: string };
+  /**
+   * `recovery` acts on this session alone: run the move again, or, once it was
+   * handed over, start it on the destination. `page` is where a move of several,
+   * or one that frees a machine, is taken up again.
+   */
+  | { phase: "failed"; label: string; recovery: "retry" | "restart" | null; page: string | null };
+
+/** The page listing every move, where one of several sessions is cancelled or retried whole. */
+export const MOVES_PAGE = "/settings/migrate";
+
+/**
+ * Handed over, but not known to run there. Its row is done, or failed where a
+ * move counts only once the session runs (an offload), with the resume still open.
+ */
+export function landedUnstarted(row: Pick<MigrationBatchRow, "status" | "stage">): boolean {
+  return (row.status === "done" || row.status === "failed") && isUnstartedStage(row.stage);
+}
+
+export const settledAtOf = (row: Pick<MigrationBatchRow, "finished_at" | "updated_at">): number => row.finished_at ?? row.updated_at;
+
+/** The clock beside a move: down to the end of the wait for the turn, else how long it has run. Null in its first seconds. */
+export function moveClock(m: { startedAt: number | null; waitEndsAt?: number | null; waitInterrupts?: boolean }, now: number, t: TranslateFn = tActive): string | null {
+  const words = (seconds: number) => (seconds < 60 ? `${seconds}s` : formatElapsedClock(seconds * 1000));
+  if (m.waitEndsAt) {
+    const time = words(Math.max(0, Math.ceil((m.waitEndsAt - now) / 1000)));
+    return m.waitInterrupts ? t("interrupts it in {time}", { time }) : t("{time} left", { time });
+  }
+  const elapsed = m.startedAt ? Math.round((now - m.startedAt) / 1000) : 0;
+  return elapsed >= 3 ? words(elapsed) : null;
+}
 
 /**
  * What a conversation's move between machines says right now, from its
  * migration row: one line of where it stands, or null once it has settled
  * long enough ago that the session's own status speaks again. `dest` and
- * `from` are display names. A row can be cancelled until its transfer starts
- * (the runner honours a cancelled batch while it waits for the turn to end).
+ * `from` are display names. A row can be cancelled until the runner stops the
+ * session. Cancel, Move now and Try again act on the whole batch, so they are
+ * here only when this session is all of it. `waiting_idle` covers more than the wait for the turn (a move to the
+ * cloud checks the host and rehearses under it), so the clock and Move now
+ * follow the stage the runner reports.
  */
 export function migrationMoveView(
   m: { batch: MigrationBatch; row: MigrationBatchRow } | null,
   names: { dest: string; from: string; executor: string },
   now: number,
+  t: TranslateFn = tActive,
 ): MigrationMoveView | null {
+  const { dest } = names;
   if (!m) return null;
   const status = effectiveRowStatus(m.batch, m.row);
-  const settledAt = m.row.finished_at ?? m.row.updated_at;
-  if (status === "done") return now - settledAt < MIGRATION_DONE_LINGER_MS ? { phase: "done", label: `Now running on ${names.dest}` } : null;
+  const settledAt = settledAtOf(m.row);
+  const alone = m.batch.rows.length === 1;
+  // Landed on a machine that has not started it: that stays up, and never reads as running.
+  if (landedUnstarted(m.row)) {
+    return now - settledAt < MIGRATION_FAILED_LINGER_MS ? {
+      phase: "landed",
+      label: m.row.stage?.endsWith(STILL_STARTING_THERE) ? t("Moved to {dest} · still starting there", { dest }) : t("Moved to {dest} · not started there yet, a message starts it", { dest }),
+    } : null;
+  }
+  if (status === "done") return now - settledAt < MIGRATION_DONE_LINGER_MS ? { phase: "done", label: t("Now running on {dest}", { dest }) } : null;
   if (status === "cancelled") return null;
-  if (status === "failed") {
+  if (status === "failed" && m.row.handed_off) {
+    // The session is the destination's now, which refuses the same move again.
     return now - settledAt < MIGRATION_FAILED_LINGER_MS
-      ? { phase: "failed", label: `Move to ${names.dest} failed${m.row.error ? ` · ${m.row.error}` : ""}` }
+      ? { phase: "failed", label: `${t("{dest} did not start the session", { dest })}${m.row.error ? ` · ${m.row.error}` : ""}`, recovery: "restart", page: null }
       : null;
   }
+  if (status === "failed") {
+    return now - settledAt < MIGRATION_FAILED_LINGER_MS
+      ? { phase: "failed", label: `${t("Move to {dest} failed", { dest })}${m.row.error ? ` · ${m.row.error}` : ""}`,
+          // A move that frees a machine is refused a plain retry: its review checks the machines again.
+          recovery: alone && !m.batch.resource_offload ? "retry" : null,
+          page: m.batch.resource_offload ? `/resources${m.row.from_device_id ? `?offload=${encodeURIComponent(m.row.from_device_id)}` : ""}` : alone ? null : MOVES_PAGE }
+      : null;
+  }
+  // Cancel and Move now show at once; the runner acts on them at its next poll.
+  const waiting = status === "waiting_idle";
+  const cancelling = waiting && !!m.batch.cancelled_at;
+  const forTurn = waiting && !cancelling && !!m.row.stage?.startsWith(WAITING_FOR_TURN);
+  const hurried = forTurn && (m.batch.wait_for_idle_ms === 0 || m.batch.move_now_attempt === m.row.attempt);
   const unclaimed = status === "queued" && batchLooksUnclaimed(m.batch, now);
   const detail: Record<Exclude<MigrationRowStatus, "done" | "failed" | "cancelled">, string> = {
-    queued: unclaimed ? `waiting for ${names.executor} to start it` : "starting",
-    waiting_idle: "waiting for the current turn to end",
-    quiescing: `stopping the agent on ${names.from}`,
-    transferring: "copying work and transcript",
-    switching: "handing off",
-    resuming: `starting on ${names.dest}`,
+    queued: unclaimed ? t("waiting for {machine} to start it", { machine: names.executor }) : t("starting"),
+    waiting_idle: cancelling ? t("cancelling") : hurried ? t("interrupting the turn") : forTurn ? t("waiting for this turn") : m.row.stage || t("getting ready"),
+    quiescing: t("stopping the agent on {machine}", { machine: names.from }),
+    transferring: m.row.stage || t("copying work and transcript"),
+    switching: t("handing off"),
+    resuming: t("starting on {dest}", { dest }),
   };
   return {
     phase: "moving",
     status,
-    label: `Moving to ${names.dest}`,
+    label: t("Moving to {dest}", { dest }),
     detail: detail[status],
     tone: unclaimed ? "warn" : "active",
     startedAt: m.row.started_at ?? m.batch.created_at,
-    cancellable: status === "queued" || status === "waiting_idle",
+    cancellable: alone && !cancelling && !hurried && (status === "queued" || waiting),
+    step: STEP_OF[status] ?? 0,
+    waitEndsAt: forTurn && !hurried ? (m.row.started_at ?? m.batch.created_at) + m.batch.wait_for_idle_ms : null,
+    interrupts: m.batch.interrupt_on_timeout !== false,
+    attempt: m.row.attempt,
+    canMoveNow: forTurn && !hurried && !!m.row.rereads_wait && !m.batch.resource_offload && alone,
+    page: alone ? null : MOVES_PAGE,
   };
 }
