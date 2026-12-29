@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isMissingValue } from "@codecast/shared/contracts/secretRules";
-import { ENCODED_FORM_MIN, jsonForms, percentForms } from "@codecast/shared/contracts/valueDigest";
+import { ENCODED_FORM_MIN, jsonForms, percentForms } from "@codecast/shared/contracts/valueForms";
 import type { DigestMatcher } from "./digestMatcher.js";
 
 /** `vault`: a Vault value, held to SECRET_REDACTION_MIN only (qualifiesAsKnownValue). */
