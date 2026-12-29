@@ -535,6 +535,34 @@ describe("the nested window: released subagents only", () => {
     expect(local.truncated).toEqual(["nested"]);
   });
 
+  // The release its parent's end wrote, and a done pin that answers the latest turn.
+  const finished = (minutesAgo: number) => ({ parent_released_at: EPOCH - minutesAgo * 60_000, thread_state_status: "done", thread_state_at: EPOCH - 3 * H, last_turn_at: EPOCH - 4 * H, last_turn_origin: "machine" });
+
+  test("finished helpers take no seat, so more of them than the cap never push out one still at work", async () => {
+    const busy = Array.from({ length: INBOX_WINDOW_CAPS.nested + 5 }, (_, i) => sub(`fin${i}`, i + 1, finished(i + 1)));
+    const { sessions, truncated } = await computeInboxSessions({ db: nestedWorld([...busy, sub("at_work", 120, { parent_released_at: EPOCH - 2 * H })]) }, ME as any, { includeLiveness: false });
+    expect(ids(sessions).filter((id) => id !== "lead")).toEqual(["at_work"]);
+    expect(truncated).not.toContain("nested");
+  });
+
+  test("a done helper keeps its seat while it is not finished, on the server and on a replica alike", async () => {
+    const rows = [
+      sub("finished", 1, finished(60)),
+      sub("legacy", 2, { ...finished(60), last_turn_at: undefined, last_turn_origin: undefined }),
+      sub("owners_changed_before", 3, { ...finished(60), owners_changed_at: EPOCH - 2 * H }),
+      sub("back_at_work", 4, { ...finished(60), last_turn_at: EPOCH - 5 * 60_000 }),
+      sub("answered_me", 5, { ...finished(60), last_turn_origin: "person" }),
+      sub("released_by_me", 6, { ...finished(60), owners_changed_at: EPOCH - H }),
+      sub("waits", 7, { ...finished(60), message_count: 4, wait_up_count: 4 }),
+      sub("waited", 8, { ...finished(60), message_count: 5, wait_up_count: 4 }),
+    ];
+    const seated = ["answered_me", "back_at_work", "released_by_me", "waits"];
+    const { sessions } = await computeInboxSessions({ db: nestedWorld(rows) }, ME as any, { includeLiveness: false });
+    expect(ids(sessions).filter((id) => id !== "lead").sort()).toEqual(seated);
+    const local = selectWorkingSet(rows.map((r) => ({ ...r, owners_model: true, implicit_owner: ME })), EPOCH, ME);
+    expect([...local.members.keys()].sort()).toEqual(seated.map((id) => `conversations_${id}`));
+  });
+
   test("another person's or a role's released subagent takes no seat of mine", async () => {
     const db = nestedWorld([
       sub("theirs", 5, { parent_released_at: EPOCH - H, owner_user_id: MATE }),
