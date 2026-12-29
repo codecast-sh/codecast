@@ -176,6 +176,10 @@ export const SEND_NOTHING_SENT = 75;
  */
 export const SEND_CI_RED = 78;
 
+/** Linux won the claim before the cutoff. The CLI deploy's Live station takes over the wait. */
+export const FINALIZE_PUBLISHING = 77;
+export const CLI_SEND_MS = 90 * 60_000;
+
 /**
  * The exit a deploy's live step uses for "no GitHub runner ever took its run, so nothing was tried": the Returned station
  * then reports the deploy as one that sent nothing (`no_runner`), so its commit is sent again, and files no regression.
