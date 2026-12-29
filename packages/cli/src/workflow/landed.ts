@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { defaultExec } from "../lineMerge.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { mergeTree } from "./gitMergeTree.js";
+import { landedByRun } from "./landBatch.js";
 
 /** A repository path as git reads it from anywhere in the checkout, never from the directory the station stands in. */
 const fromTop = (file: string) => `:(top,literal)${file}`;
@@ -25,9 +26,10 @@ const fromTop = (file: string) => `:(top,literal)${file}`;
  * `since` is where the change started (the branch's fork from main before it landed): a branch with no change of its
  * own since then carries nothing, and is never called landed because its tip happens to be on main; without it a tip
  * main holds is never called landed either. `known` is the change's files when the run knows them; else the files of
- * the branch's own commits since `since` (or its fork), leaving out what a merge of main brought in.
+ * the branch's own commits since `since` (or its fork), leaving out what a merge of main brought in. `run` is the run
+ * landing it: a batch landing puts the run's trailer on the commit it lands (landBatch.ts), which is proof by itself.
  */
-export async function landedCommit(cwd: string, branch: string, base: string, opts: { known?: ReadonlyArray<string>; since?: string } = {}): Promise<{ sha: string; files: string[] } | null> {
+export async function landedCommit(cwd: string, branch: string, base: string, opts: { known?: ReadonlyArray<string>; since?: string; run?: string } = {}): Promise<{ sha: string; files: string[] } | null> {
   await gitTry(cwd, ["fetch", "-q", "origin", base]);
   const upstream = `origin/${base}`;
   const tip = (await git(cwd, ["rev-parse", branch])).trim();
@@ -47,6 +49,10 @@ export async function landedCommit(cwd: string, branch: string, base: string, op
   // main's commit that carries those is no candidate unless they are searched too (ct-112368 read as never merged).
   const files = known ? [...known, ...(await ownFiles(fork)).filter((f) => !known.includes(f))] : await ownFiles(opts.since ?? fork);
   if (!files.length) return null;
+  // Carried onto a neighbour's edit of the same lines, a change merges back into its own commit with a conflict, so the
+  // comparisons below miss it (ct-121344 was on main and read as not merged).
+  const carried = opts.run ? landedByRun(defaultExec, cwd, upstream, opts.since || fork, opts.run) : null;
+  if (carried) return { sha: carried, files };
   const blob = (rev: string, f: string) => gitTry(cwd, ["rev-parse", "-q", "--verify", `${rev}:${f}`]).then((s) => s?.trim() ?? "");
   const want = await Promise.all(files.map((f) => blob(tip, f)));
   const candidates = (await git(cwd, ["log", "--reverse", "--format=%H", `${fork}..${upstream}`, "--", ...files.map(fromTop)])).split("\n").filter(Boolean);
@@ -111,7 +117,7 @@ export async function landedOrWait(opts: LandedOptions, io: LandedIO): Promise<{
 export async function runLanded(cwd: string, opts: LandedOptions, post?: (path: string, body: Record<string, unknown>) => Promise<unknown>): Promise<number> {
   const known = (opts.files ?? "").split(/\s+/).filter(Boolean);
   const r = await landedOrWait(opts, {
-    landed: () => landedCommit(cwd, opts.branch!, opts.base, { known, ...(opts.since ? { since: opts.since } : {}) }),
+    landed: () => landedCommit(cwd, opts.branch!, opts.base, { known, ...(opts.since ? { since: opts.since } : {}), ...(opts.run ? { run: opts.run } : {}) }),
     pr: () => {
       const view = spawnSync("gh", ["pr", "view", opts.branch!, "--json", "url,state"], { cwd, encoding: "utf-8", timeout: 30_000 });
       try { return view.status === 0 ? JSON.parse(view.stdout) : null; } catch { return null; }
