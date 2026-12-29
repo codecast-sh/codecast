@@ -50,7 +50,6 @@ import {
   isCallPanelWindow,
   isElectron,
   sendVoiceCommand,
-  showCallPanel,
   voiceHostElsewhere,
 } from "../desktop";
 import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
@@ -1420,6 +1419,15 @@ export function releaseRing(invite: { _id: unknown }): void {
   st.syncTable("myCalls", { ...cur, incoming: [...(cur.incoming ?? []), invite] });
 }
 
+/** The room of a ring the person has answered and the server has not yet. */
+let answering: string | null = null;
+
+/** Is this call the person's by their own press: joined, handed over from
+ *  another window, or a ring they are answering? */
+export function callChosen(roomKey: string | null): boolean {
+  return isDeliberateRoom(roomKey) || (!!roomKey && answering === roomKey);
+}
+
 async function acceptInviteHere(inviteId: string, roomKey: string, again = false): Promise<void> {
   forgetFailedAsk();
   if (huddleInOtherWindow() && await focusExistingHuddle()) return;
@@ -1438,6 +1446,7 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
   // an intent), so a "connecting" painted here would never be painted over.
   const seated = prior.roomKey === roomKey && prior.phase === "connected";
   if (!seated) setCall({ phase: "connecting", roomKey, error: null, errorFix: null, speaking: [] });
+  answering = roomKey;
   try {
     const res = await convex.mutation(api.calls.respondInvite, {
       invite_id: inviteId,
@@ -1472,6 +1481,8 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
     if (switching) return setCall({ ...prior });
     setCall({ phase: "error", error: humanizeConvexError(err, "Could not join the huddle") });
     rememberFailedAsk(roomKey, () => acceptInviteHere(inviteId, roomKey, true));
+  } finally {
+    if (answering === roomKey) answering = null;
   }
 }
 
@@ -1575,25 +1586,14 @@ export async function admitKnock(roomKey: string, userId: string): Promise<void>
  * `runVoiceCommand` hands the ones it does not own here). The same functions
  * the remote would have run, minus the forwarding they begin with.
  *
- * A deliberate join for another room, while the person is in a call they
- * joined on purpose, raises that call rather than switching rooms under them,
- * unless the press said to switch (`switchRoom`). A listening seat is nobody's
- * choice and holds nobody back.
+ * Whether a join may leave the call the person is on is settled before it gets
+ * here (walkie's `joinMayGo`).
  */
 export async function runCallCommand(cmd: string, args: unknown[]): Promise<void> {
   const a = args as any[];
   switch (cmd) {
-    case "joinCall": {
-      const roomKey = String(a[0]);
-      const opts = (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts;
-      const call = useInboxStore.getState().call;
-      const busy = isDeliberateRoom(call.roomKey) && call.roomKey !== roomKey && (call.phase === "connected" || call.phase === "connecting");
-      if (opts.intent === "deliberate" && busy && !opts.walkieJoin && !opts.switchRoom) {
-        await showCallPanel();
-        return;
-      }
-      return joinCallHere(roomKey, opts);
-    }
+    case "joinCall":
+      return joinCallHere(String(a[0]), (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts);
     case "leaveCall":
       return leaveCallHere(typeof a[0] === "string" ? a[0] : undefined, a[1] !== false);
     case "setMuted":
