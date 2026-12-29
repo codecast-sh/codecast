@@ -519,11 +519,12 @@ export const requeueHostLeases = internalMutation({
 
 /**
  * What waits for a host on a lane: queued shas, and running ones whose holder stopped heartbeating. First the landing
- * runs the repository lease holder's flow run asked for (its landing commit, a batch's probes), then every other
- * landing, then main runs, each oldest first. The holder's CI is what every run in the lease line waits on, while a
- * waiter's pre-lease CI waits on nothing yet: served oldest first among landings, waiters' requests took the hosts and
- * Union's holder waited 16 min for one on 2026-12-20, with five runs behind it. Each kind is read from its own index,
- * so a long main queue cannot hide a landing.
+ * runs the repository lease holder's flow run asked for (its landing commit, a batch's probes), then main runs, then
+ * every other landing, each oldest first, cut at the limit. The holder's CI is what every run in the lease line waits
+ * on, while a waiter's pre-lease CI waits on nothing yet: served oldest first among landings, waiters' requests took the
+ * hosts and Union's holder waited 16 min for one on 2026-12-20, with five runs behind it. Main's come next because they
+ * are few (queueHeads) and the other landings are not: listed last, main's newest commit was cut off behind 200 waiting
+ * landings and its mark came 10 min late on 2026-12-29.
  */
 export const pending = query({
   args: { ...auth, repository: v.string(), lane, limit: v.optional(v.number()) },
@@ -546,10 +547,9 @@ export const pending = query({
     const others = (await queuedOf("pull_request")).filter((r) => mine(r) && !held.some((h) => h._id === r._id));
     const dying = dead.filter((r) => r.event === "pull_request");
     const isHeld = (r: Doc<"ci_leases">) => !!holderRun && r.asked_run_id === holderRun;
-    const landings = [...oldest([...held, ...dying.filter(isHeld)]), ...oldest([...others, ...dying.filter((r) => !isHeld(r))])];
     // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
     const pushes = oldest([...queueHeads((await queuedOf("push")).filter(mine), live), ...dead.filter((r) => r.event !== "pull_request")]);
-    const rows = [...landings, ...pushes].slice(0, limit);
+    const rows = [...oldest([...held, ...dying.filter(isHeld)]), ...pushes, ...oldest([...others, ...dying.filter((r) => !isHeld(r))])].slice(0, limit);
     return { repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
   },
 });
