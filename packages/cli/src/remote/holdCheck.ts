@@ -17,11 +17,11 @@ export async function hostDeviceIds({ client, token, api }: Server, hostId: stri
 
 /**
  * Why a session may not be placed on one of these machines, or null: what `cast cloud start` asks before it wakes or
- * prepares a host. The server reads the machine the session is on now, which may not be the one it was parked with.
+ * prepares a host, and again before it copies. `from` is this machine, which sends its checkout. The server reads the machine the session is on now, which may not be the one it was parked with.
  */
-export async function placementRefusal({ client, token, api }: Server, conversationId: string, to: Array<string | undefined>): Promise<string | null> {
+export async function placementRefusal({ client, token, api }: Server, conversationId: string, from: string, to: Array<string | undefined>): Promise<string | null> {
   const device_ids = [...new Set(to)].filter((id): id is string => !!id);
-  return device_ids.length ? await client.query(api.devices.placementRefusal, { api_token: token, conversation_id: conversationId, device_ids }) : null;
+  return await client.query(api.devices.placementRefusal, { api_token: token, conversation_id: conversationId, device_ids, from_device_id: from });
 }
 
 /** Why nothing may be copied `from` these machines `to` those for this session, or null. The machine the session is on now counts as one it is copied from. */

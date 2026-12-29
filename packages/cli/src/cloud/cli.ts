@@ -14,6 +14,7 @@ import { findContextTooLarge } from "./mirror/discovery.js";
 import type { Command } from "commander";
 import { hostForDevice, readHosts } from "../browser/cloudHost.js";
 import { convexClient } from "../remote/cli.js";
+import { deviceId as localDeviceId } from "../remote/device.js";
 import { hostDeviceIds, placementRefusal } from "../remote/holdCheck.js";
 import { CLOUD_LEAVE_OUT_MAX, normalizeCloudWorkspace, type CloudStartFrom, type CloudWorkspaceMode } from "@codecast/shared/contracts";
 import {
@@ -369,10 +370,10 @@ export function registerCloudCommand(program: Command): void {
       const askedHost = hostPick.hostArg;
       progress.host(askedHost ?? "cloud host", parkedDevice);
       // A held machine (kept for its records, switched off) gives and takes no
-      // session, so that is asked before a host is woken, once it is chosen
+      // session or checkout, this one included, so that is asked before a host is woken, once it is chosen
       // and once it is reached; the placement itself asks last.
       const refuseHeld = async (to: Array<string | undefined>) => {
-        const why = await placementRefusal({ client, token, api }, conversationId, to);
+        const why = await placementRefusal({ client, token, api }, conversationId, localDeviceId(), to);
         if (!why) return;
         progress.line(why);
         await progress.flush();
@@ -466,6 +467,7 @@ export function registerCloudCommand(program: Command): void {
           refreshCloudCheckout(prepared, { moveHead: true }, say);
           await waitForDeviceOnline(client, api, token, prepared.deviceId, say);
           const branch = `codecast/${freshWorktreeName()}`;
+          await refuseHeld([prepared.deviceId]);
           onStep("worktree");
           say(`preparing the host checkout on ${branch} (cast ws root: ports, secret files, install)`);
           const ws = await acquireRemoteRootCheckout(prepared.host, prepared.repoPath, prepared.seedCwd, branch, { onProgress: say });
@@ -491,8 +493,8 @@ export function registerCloudCommand(program: Command): void {
         }
 
         const prepared = await prepareCloudHost({ hostArg, onReached, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
-        await refuseHeld([prepared.deviceId]);
         await waitForDeviceOnline(client, api, token, prepared.deviceId, say);
+        await refuseHeld([prepared.deviceId]);
         onStep("seed");
         const seed = await seedForHost(prepared, { startFrom });
         if (seed.reason) say(`starting from origin/main: ${seed.reason}`);

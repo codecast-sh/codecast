@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { annotateHeld, collectMigrationCandidates, heldReason, movabilityFacts, performCreateBatch, resolveSelector } from "./sessionMigrations";
+import { DOWN_READS } from "./lib/migrationCandidates";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
 
@@ -132,6 +133,19 @@ describe("collectMigrationCandidates", () => {
     expect(await find()).toEqual([["conversations_worker", false], ["conversations_lead", false]]);
     expect(await find({ cap: 1 })).toEqual([["conversations_worker", false], ["conversations_lead", true]]);
     expect(await find({ only: new Set(["conversations_lead"]) })).toEqual([["conversations_lead", false]]);
+
+    // Another machine's activity uses up none of the reads, whatever it was doing when this one went down.
+    const other = Array.from({ length: DOWN_READS + 100 }, (_, i) => row(`o${i}`, { _creationTime: 500 + i, owner_device_id: "busy", updated_at: wentDown }));
+    const devices = [{ _id: "devices_1", device_id: "down", label: "Down", last_seen: wentDown }, { _id: "devices_2", device_id: "busy", last_seen: now }];
+    const select = async (more: object[], from_device_id: string) => await resolveSelector({ db: makeFakeDb({ conversations: [...conversations, ...more], managed_sessions: [] }, { indexes: schemaIndexes(schema as any) }) } as any, USER, devices, { from_device_id }) as any;
+    const beside = await select(other, "down");
+    expect(beside.conversations.map((c: any) => c._id)).toEqual(["conversations_worker", "conversations_lead"]);
+    expect(beside.unchecked).toEqual([]);
+
+    // A machine that holds more than can be read says so, to a move off it alone.
+    const many = Array.from({ length: DOWN_READS }, (_, i) => row(`m${i}`, { _creationTime: 500 + i, updated_at: 1 }));
+    expect((await select(many, "down")).unchecked).toEqual([expect.objectContaining({ title: "Older sessions on Down", unchecked: expect.stringContaining("too many sessions") })]);
+    expect((await select(many, "busy")).unchecked).toEqual([]);
   });
 
   // A machine that went down within the day still has their last heartbeats, which count as live.

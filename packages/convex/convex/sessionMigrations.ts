@@ -174,7 +174,7 @@ export async function annotateHeld<T extends { _id: string; workflow_run_id?: st
   for (const c of convs) {
     const role = String(c.standing_role_id ?? "");
     if (!hosts.has(role)) hosts.set(role, await templateHostOf(ctx, c));
-    out.push({ ...c, held: (c as any).unchecked ? UNCHECKED_REASON : heldReason(c as any, facts), template_host: hosts.get(role)! });
+    out.push({ ...c, held: (c as any).unchecked ?? heldReason(c as any, facts), template_host: hosts.get(role)! });
   }
   return out;
 }
@@ -222,8 +222,8 @@ export async function resolveSelector(
   // The label is judged by id, so it narrows the live sessions before any is read.
   const all = await collectMigrationCandidates(ctx, userId, devices, { cap: SELECTOR_LIVE_CANDIDATES, only: labelIds ?? undefined });
   return {
-    // Whether these match a device or project is unknown, so the caller names them as left behind.
-    unchecked: all.filter((c) => c.unchecked),
+    // Whether these match a project, and mostly which device, is unknown, so the caller names them as left behind.
+    unchecked: all.filter((c) => c.unchecked && (!selector.from_device_id || !c.owner_device_id || c.owner_device_id === selector.from_device_id)),
     conversations: all.filter((c) => !c.unchecked &&
       (!labelIds || labelIds.has(c._id.toString())) &&
       (!selector.from_device_id || c.owner_device_id === selector.from_device_id) &&
@@ -284,7 +284,7 @@ export async function performCreateBatch(
     const picked = await resolveSelector(ctx, userId, devices, args.selector);
     if ("error" in picked) throw new Error(picked.error);
     conversations.push(...picked.conversations);
-    for (const c of picked.unchecked ?? []) skipped.push({ conversation_id: String(c._id), reason: UNCHECKED_REASON });
+    for (const c of picked.unchecked ?? []) skipped.push({ conversation_id: String(c._id), short_id: c.short_id, title: c.title, reason: c.unchecked });
   }
   // A move to a cloud host under a team policy with cloud hosts off: refused
   // for a request from an enrolled device and for any row in the team's workspace.

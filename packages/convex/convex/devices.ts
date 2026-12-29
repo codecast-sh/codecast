@@ -216,14 +216,17 @@ export const copyRefusal = query({
 });
 
 /** Why `cast cloud start` may not place this session on one of these machines, or null: takeRefusal, which the placement
- *  asks again at its end, for the session as it is now. A host known by several ids may be any of them. */
+ *  asks again at its end, for the session as it is now. A host known by several ids may be any of them. `from_device_id`
+ *  is the machine that runs the start and sends its checkout there. */
 export const placementRefusal = query({
-  args: { api_token: v.optional(v.string()), conversation_id: v.id("conversations"), device_ids: v.array(v.string()) },
+  args: { api_token: v.optional(v.string()), conversation_id: v.id("conversations"), device_ids: v.array(v.string()), from_device_id: v.string() },
   handler: async (ctx, args): Promise<string | null> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
+    const sender = leaveRefusal(await ownDevice(ctx, userId, args.from_device_id));
+    if (sender) return sender;
     for (const id of new Set(args.device_ids)) {
       const refusal = await takeRefusal(ctx, conv, id);
       if (refusal) return refusal;

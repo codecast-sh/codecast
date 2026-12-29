@@ -344,11 +344,11 @@ test("a queued move to the cloud ends when its session went to another laptop: t
 
 test("a cloud start is refused for the machine the session is on now, by its conversation", async () => {
   for (const reserved_for of ["records, until lifted", "off: account blocked", undefined]) {
-    const ask = async (owner_device_id: string | undefined, device_ids: string[]) => {
+    const ask = async (owner_device_id: string | undefined, device_ids: string[], from_device_id = "laptop") => {
       const s = await setupElsewhere(reserved_for, { owner_device_id: "laptop", cloud_placement: "pending" });
       // It changed machine after the start read where it was parked.
       await s.t.run((ctx) => ctx.db.patch(s.conv, { owner_device_id }));
-      return s.t.query(api.devices.placementRefusal, { api_token: TOKEN, conversation_id: s.conv, device_ids });
+      return s.t.query(api.devices.placementRefusal, { api_token: TOKEN, conversation_id: s.conv, device_ids, from_device_id });
     };
     // An id its host has left (the session's own machine) does not hide the held one beside it.
     for (const refused of [await ask("kept", ["home"]), await ask("laptop", ["kept"]), await ask("home", ["home", "kept"])]) {
@@ -358,5 +358,8 @@ test("a cloud start is refused for the machine the session is on now, by its con
     // Already there, or a new session named for it.
     expect(await ask("kept", ["kept"])).toBeNull();
     expect(await ask(undefined, ["kept"])).toBeNull();
+    // Once parked the session names the host, so the machine that sends the checkout is asked about by itself.
+    const sent = await ask("home", ["home"], "kept");
+    reserved_for ? expect(sent).toContain("Kept is ") : expect(sent).toBeNull();
   }
 });

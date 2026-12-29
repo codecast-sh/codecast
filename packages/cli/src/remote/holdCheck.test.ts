@@ -124,16 +124,16 @@ test("a session on a held machine is not fetched when no host is named", async (
   expect(await run("back", [], { held: BOX, owner: BOX })).toMatchObject({ did: [], error: "exit 1" });
 });
 
-test("a cloud start asks about the session by its conversation, for every machine the host may be", async () => {
+test("a cloud start asks about the session by its conversation, for every machine the host may be and the one that sends", async () => {
   const asked: object[] = [];
   const server = { token: "t", api: anyApi, client: { query: async (fn: any, a: any) => {
     expect(getFunctionName(fn)).toBe("devices:placementRefusal");
     asked.push(a);
     return "held";
   } } };
-  expect(await placementRefusal(server, "conv", [LAPTOP, undefined, BOX, BOX])).toBe("held");
-  expect(asked).toEqual([{ api_token: "t", conversation_id: "conv", device_ids: [LAPTOP, BOX] }]);
-  // A host nobody can name before it is reached.
-  expect(await placementRefusal(server, "conv", [undefined])).toBeNull();
-  expect(asked).toHaveLength(1);
+  expect(await placementRefusal(server, "conv", LAPTOP, [undefined, BOX, SECOND, BOX])).toBe("held");
+  expect(asked).toEqual([{ api_token: "t", conversation_id: "conv", device_ids: [BOX, SECOND], from_device_id: LAPTOP }]);
+  // With a host nobody can name before it is reached, the sender is still asked about.
+  expect(await placementRefusal(server, "conv", LAPTOP, [undefined])).toBe("held");
+  expect(asked[1]).toMatchObject({ device_ids: [], from_device_id: LAPTOP });
 });

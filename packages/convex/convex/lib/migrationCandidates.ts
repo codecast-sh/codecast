@@ -4,7 +4,7 @@ import type { Id } from "../_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
 import { busiestRows, listLiveManagedSessions } from "./liveSessions";
 import { settledDone } from "./prioritySessionState";
-import { closedByPerson } from "./sessionMigrationPlan";
+import { closedByPerson, leaveRefusal } from "./sessionMigrationPlan";
 
 // Convex fails a function past 4,096 calls, and each live session outside the
 // per-device windows costs one here and up to five more when its move is judged
@@ -16,15 +16,15 @@ export const SELECTOR_LIVE_CANDIDATES = 1_500;
 /** How long a session counts as live after its last heartbeat here, and how far before a machine went down its workers count as at work. */
 const RECENT_MS = 24 * 60 * 60 * 1000;
 
-/** What a machine's sessions got from the server in the hour after its last beat still counts as from before it went down. */
-const DOWN_SLACK_MS = 60 * 60 * 1000;
-
-/** Rows read to find what was at work on the machines that are down: at most this many for one, and for all of them. */
-const DOWN_READS = 1_500;
-const ALL_DOWN_READS = 6_000;
+/** Rows read past the newest 300 of the machines that are down: at most this many for one, and for all of them. */
+export const DOWN_READS = 1_500;
+const ALL_DOWN_READS = 4_500;
 
 /** Why a session past those caps stays where it is. */
 export const UNCHECKED_REASON = "too many live sessions to check at once; move it by name";
+
+/** Why sessions older than the ones read of a machine stay where they are. */
+const UNREAD_REASON = "it has too many sessions to look through at once; move an older one by name";
 
 /**
  * The live, movable-in-principle sessions of a user, by owner device: every
@@ -37,12 +37,13 @@ export const UNCHECKED_REASON = "too many live sessions to check at once; move i
  * it takes; by name it still moves.
  * Bounded per device so a long history stays one small pass. Shared by the web
  * roster and the CLI selectors. A live session past `cap` is returned unread,
- * as `{ _id, unchecked: true }`, so no caller mistakes a cut list for all of it.
+ * as its `_id` with the reason in `unchecked`, and a machine whose list was cut
+ * gets such a row too, so no caller mistakes a cut list for all of it.
  */
 export async function collectMigrationCandidates(
   ctx: { db: any },
   userId: Id<"users">,
-  devices: Array<{ device_id: string; last_seen?: number }>,
+  devices: Array<{ device_id: string; last_seen?: number; label?: string; display_name?: string; reserved_for?: string }>,
   opts: { cap?: number; only?: ReadonlySet<string> } = {},
 ): Promise<any[]> {
   const now = Date.now();
@@ -52,6 +53,8 @@ export async function collectMigrationCandidates(
   const over = (c: any) => c.status === "completed" || c.inbox_killed_at || closedByPerson(c);
   const down = new Map(devices.filter((d) => d.last_seen !== undefined && now - d.last_seen >= DEVICE_ONLINE_MS).map((d) => [d.device_id, d.last_seen!]));
   const doneOnDown = (c: any) => !!c.is_subagent && down.has(c.owner_device_id) && settledDone(c);
+  // The machines that hold more than the 300 rows read of each first.
+  const full = new Set<string>();
   const judge = (c: any, wentDownAt: number | undefined): boolean => {
     const left = over(c) || doneOnDown(c);
     const wasAtWork = wentDownAt !== undefined && !runsInParentProcess(c) && (c.updated_at ?? c._creationTime) >= wentDownAt - RECENT_MS;
@@ -66,28 +69,33 @@ export async function collectMigrationCandidates(
       .withIndex("by_owner_device", (q: any) => q.eq("user_id", userId).eq("owner_device_id", device?.device_id))
       .order("desc")
       .take(300);
+    if (device && rows.length === 300) full.add(device.device_id);
     for (const c of rows) if (judge(c, wentDownAt)) out.push(c);
   }
-  // What was at work on a machine when it went down, but is older than its newest 300, is found by when it was last
-  // active. No heartbeat is left to find it by: the reaper deletes those within hours (managedSessions). Each one kept
-  // costs the same calls to judge as a live session, so they share its cap. The machine that went down last comes first.
+  // What was at work on a machine when it went down can be older than its newest 300, and no heartbeat is left to find
+  // it by: the reaper deletes those within hours (managedSessions). So that machine's other active rows are read too, by
+  // the machine, or a busier one would use up the limit. Each one kept costs the same calls to judge as a live session,
+  // so they share its cap. The machine that went down last comes first, and one not read to its end says so in a row of
+  // its own. Nothing leaves a held machine, so its older rows are not looked for.
   let room = opts.cap ?? LIVE_CANDIDATES;
   let reads = ALL_DOWN_READS;
-  for (const [deviceId, wentDownAt] of [...down].sort((a, b) => b[1] - a[1])) {
+  for (const device of devices.filter((d) => full.has(d.device_id) && down.has(d.device_id) && !leaveRefusal(d)).sort((a, b) => b.last_seen! - a.last_seen!)) {
     const limit = Math.min(DOWN_READS, reads);
-    const rows = limit > 0 ? await ctx.db
+    const rows = await ctx.db
       .query("conversations")
-      .withIndex("by_user_status_updated", (q: any) =>
-        q.eq("user_id", userId).eq("status", "active").gte("updated_at", wentDownAt - RECENT_MS).lte("updated_at", wentDownAt + DOWN_SLACK_MS))
+      .withIndex("by_owner_device_status", (q: any) => q.eq("user_id", userId).eq("owner_device_id", device.device_id).eq("status", "active"))
       .order("desc")
-      .take(limit) : [];
-    reads -= rows.length;
-    if (rows.length === limit) console.warn(`migration candidates: only the ${limit} sessions last active before ${deviceId.slice(0, 8)} went down were looked at`);
-    for (const c of rows) {
-      if (c.owner_device_id !== deviceId || seen.has(String(c._id)) || (opts.only && !opts.only.has(String(c._id)))) continue;
-      if (!judge(c, wentDownAt)) continue;
-      out.push(room > 0 ? c : { _id: c._id, updated_at: c.updated_at, unchecked: true });
+      .take(limit + 1);
+    reads -= Math.min(limit, rows.length);
+    for (const c of rows.slice(0, limit)) {
+      if (seen.has(String(c._id)) || (opts.only && !opts.only.has(String(c._id)))) continue;
+      if (!judge(c, device.last_seen)) continue;
+      out.push(room > 0 ? c : { _id: c._id, updated_at: c.updated_at, owner_device_id: device.device_id, unchecked: UNCHECKED_REASON });
       if (room > 0) room--;
+    }
+    if (rows.length > limit) {
+      const name = device.display_name ?? device.label ?? "this machine";
+      out.push({ _id: `older:${device.device_id}`, short_id: "older", title: `Older sessions on ${name}`, owner_device_id: device.device_id, updated_at: 0, unchecked: UNREAD_REASON });
     }
   }
   // The per-device window is the newest 300 by creation, and a machine running
@@ -107,6 +115,6 @@ export async function collectMigrationCandidates(
     if (!c || c.user_id !== userId || over(c) || doneOnDown(c)) continue;
     out.push(c);
   }
-  for (const s of ranked.slice(room)) out.push({ _id: s.conversation_id, updated_at: s.hibernated_at ?? s.last_heartbeat, unchecked: true });
+  for (const s of ranked.slice(room)) out.push({ _id: s.conversation_id, updated_at: s.hibernated_at ?? s.last_heartbeat, unchecked: UNCHECKED_REASON });
   return out;
 }

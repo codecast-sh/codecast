@@ -22,11 +22,12 @@ const HELD_MOVES_RECHECKS = 36;
  * settled; a machine that beats by then needs no wake.
  */
 async function resumeWaitingWork(ctx: any, userId: Id<"users">, device: any) {
+  if (device.is_remote) {
+    const settled = Math.max(0, device.last_seen + DEVICE_ONLINE_MS - Date.now());
+    await ctx.scheduler.runAfter(settled, (internal as any).cloudWake.recoverPending, { ownerUserId: userId, deviceId: device.device_id, lifted: true });
+    await ctx.scheduler.runAfter(0, (internal as any).deviceReservation.startParkedSessions, { user_id: userId, device_id: device.device_id });
+  }
   await ctx.scheduler.runAfter(0, (internal as any).deviceReservation.sendHeldMoves, { user_id: userId, device_id: device.device_id, tries: 0 });
-  if (!device.is_remote) return;
-  const settled = Math.max(0, device.last_seen + DEVICE_ONLINE_MS - Date.now());
-  await ctx.scheduler.runAfter(settled, (internal as any).cloudWake.recoverPending, { ownerUserId: userId, deviceId: device.device_id, lifted: true });
-  await ctx.scheduler.runAfter(0, (internal as any).deviceReservation.startParkedSessions, { user_id: userId, device_id: device.device_id });
 }
 
 /**
