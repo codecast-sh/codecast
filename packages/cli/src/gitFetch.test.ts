@@ -94,7 +94,7 @@ const sweep = (roots: string[], now: number, d: GitPlaneDeps): Promise<RepoPlane
 describe.skipIf(process.platform === "win32")("a fetch that outlives its limit", () => {
   // git alone killed, as execFile's timeout did it.
   const killGit = async (r: ReturnType<typeof behind>, signal: NodeJS.Signals) => {
-    const row = (await snapshotProcessTableAsync()).find((p) => p.command.startsWith(`git -C ${r.clone} fetch`));
+    const row = (await snapshotProcessTableAsync()).find((p) => p.command.replace(/^\S*\/(?=git )/, "").startsWith(`git -C ${r.clone} fetch`)); // a Mac's git shows its full path
     process.kill(row!.pid, signal);
   };
 
