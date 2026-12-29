@@ -656,7 +656,7 @@ export function BlockedSessionsBanner({
               <button
                 type="button"
                 onClick={() => clearBlocks(clearableBesideWaits)}
-                title={t("Never restart these: clear them from this list (line steps' sessions are stopped, so their runs move on)")}
+                title={t("Never restart the blocked sessions, and put the waiting machines away until another session waits (line steps' sessions are stopped, so their runs move on)")}
                 className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors modern:rounded-control"
               >
                 {clearableBesideWaits.length === blocked.length ? t("Clear all") : t("Clear")}

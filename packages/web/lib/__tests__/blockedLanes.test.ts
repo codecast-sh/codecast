@@ -339,3 +339,31 @@ test("only a newer reading that shows room clears what recovery found", () => {
   const [lane] = limitLanes([tried("host", 5, [read("current", 100, 1), rolled])]);
   expect([lane.state, lane.accounts, lane.unavailable]).toEqual(["wait", [], [["other@x.com", "no room when last tried"]]]);
 });
+
+test("a login recovery was refused by still waits once it has expired, whatever stopped the sessions", () => {
+  const mac = (expiredMinutesAgo: number, ...more: LaneDevice["profiles"]) => tried("mac", 10,
+    [{ ...read("me", 10, 60), login_expired_at: NOW - expiredMinutesAgo * 60_000 }, ...more],
+    { is_remote: false, fleet_store: undefined, launch_profile: undefined, active_email: "me@x.com" });
+  for (const kind of ["limit", "auth", "connection"]) {
+    const [refused] = limitLanes([mac(5)], [kind]);
+    expect([kind, refused.state, refused.signIn]).toEqual([kind, "wait", undefined]);
+    expect(restartBatches([{ _id: "mac" }], new Map([["mac", refused]]), (l) => laneTarget(l, undefined))).toEqual([]);
+    // Another saved login, which recovery skipped, is still one to sign in to.
+    expect(limitLanes([mac(5, { ...read("spare", 10, 60), login_expired_at: NOW - H })], [kind])[0].signIn?.email).toBe("spare@x.com");
+  }
+  // Expired before recovery ran, it was never tried: the sign-in restarts what it stopped.
+  const [skipped] = limitLanes([mac(30)], ["auth"]);
+  expect([skipped.state, skipped.signIn?.email]).toEqual(["continue", "me@x.com"]);
+});
+
+test("a week scoped to one model holds only the machines whose sessions run it", () => {
+  const scoped = (percent: number) => ({ name: "current", email: "current@x.com", usage: { ...read("current", 10, 1).usage, scoped: [{ label: "Fable", percent, resets_at: NOW + 50 * H }] } });
+  const machines = [tried("spent", 5, [scoped(100)]), tried("open", 5, [scoped(10)])];
+  const lanes = (...models: string[]) => blockedLanes({
+    sessions: machines.map((d, i) => ({ _id: d.device_id, owner_device_id: d.device_id, pending_api_error_kind: "limit", model: models[i] })),
+    executorFor: laneExecutor(machines), loginMachineFor: loginMachine(machines, NOW), pool: [], now: NOW,
+  }).map((l) => [l.state, l.sessionIds]);
+  expect(lanes("claude-fable-5-2", "claude-fable-5-2")).toEqual([["continue", ["open"]], ["wait", ["spent"]]]);
+  // The machine whose Fable week is spent runs only Opus here, so neither waits.
+  expect(lanes("claude-opus-5-6", "claude-fable-5-2").every(([state]) => state === "continue")).toBe(true);
+});
