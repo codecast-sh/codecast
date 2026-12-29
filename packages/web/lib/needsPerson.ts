@@ -14,9 +14,9 @@
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
 import type { MachineWait } from "@codecast/shared/contracts";
-import { isRecordsReservation, recoveryModeOf, switchUsagePercent, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
+import { isRecordsReservation, pendingProposal, recoveryModeOf, switchUsagePercent, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
 import { runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
-import { blockedLanes, loginMachine, type LaneDevice, type LanePoolRow } from "./blockedLanes";
+import { blockedLanes, loginMachine, switchView, type LaneDevice, type LanePoolRow } from "./blockedLanes";
 import { codexSessionLogin, isCodexAgent } from "./limitContinue";
 import { machineWaitReason } from "./machineWait";
 
@@ -55,6 +55,16 @@ export function laneExecutor<D extends LaneDevice>(devices: readonly D[]): (sess
     const runsOn = owner?.online ? owner : claude;
     return runsOn && codexDevice(runsOn, sess);
   };
+}
+
+type ProposingDevice = LaneDevice & NonNullable<Parameters<typeof pendingProposal>[0]>[number];
+
+/** The switch a machine recommends and waits on, as the banner asks it: only for
+ *  an account that machine's lane would offer for the sessions it stopped. */
+export function bannerProposal<D extends ProposingDevice>(sessions: ReadonlyArray<OnMachine & { model?: string | null }>, devices: readonly D[], now: number): ReturnType<typeof pendingProposal> {
+  const executorFor = laneExecutor(devices);
+  const modelsOn = (d: D) => sessions.filter((s) => s.model && executorFor(s) === d).map((s) => s.model!);
+  return pendingProposal(devices.map((d) => switchView(d, now, modelsOn(d))), now);
 }
 
 type Parked = OnMachine & { _id: string; pending_api_error_kind?: string | null; pending_api_error_at?: number | null; updated_at?: number; model?: string | null };
