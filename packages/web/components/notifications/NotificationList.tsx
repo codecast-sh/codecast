@@ -5,8 +5,8 @@
 // bell feeds it from the store and owns the verbs.
 
 import { useCallback, useMemo, useState, type MouseEvent } from "react";
-import { groupIdleNotifications } from "@codecast/shared/contracts";
 import { useT } from "../../hooks/useI18n";
+import { listEntries } from "../../lib/notificationEntries";
 import { NotificationGroupRow, NotificationRow } from "./NotificationRow";
 
 export function NotificationList({ notifications, unreadCount, onOpen, onContextMenu, onViewAll, openGroups: heldGroups, onToggleGroup, floating = true, className }: {
@@ -24,14 +24,8 @@ export function NotificationList({ notifications, unreadCount, onOpen, onContext
   floating?: boolean;
   className?: string;
 }) {
-  // Fold each waiting burst into one entry (the same fold-up the hourly alert
-  // makes), then take 20 ENTRIES — so a fleet of twenty sessions no longer
-  // pushes everything else out of the list.
   const t = useT();
-  const entries = useMemo(
-    () => groupIdleNotifications(notifications, (n: any) => String(n._id)).slice(0, 20),
-    [notifications]
-  );
+  const entries = useMemo(() => listEntries(notifications), [notifications]);
   const [ownGroups, setOwnGroups] = useState<Record<string, boolean>>({});
   const ownToggle = useCallback(
     (key: string) => setOwnGroups((prev) => ({ ...prev, [key]: !prev[key] })),

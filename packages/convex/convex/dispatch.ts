@@ -2797,12 +2797,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     return ok;
   },
 
-  markNotificationRead: async (ctx, userId, [id]: [string]) => {
-    return await (ctx as any).runMutation(api.notifications.markAsRead, { notificationId: id });
-  },
-  markAllNotificationsRead: async (ctx, userId) => {
-    return await (ctx as any).runMutation(api.notifications.markAllAsRead, {});
-  },
+  markNotificationRead: async (ctx, _userId, [id]: [string]) => await (ctx as any).runMutation(api.notifications.markAsRead, { notificationId: id }),
+  markNotificationsRead: async (ctx, _userId, [ids]: [string[]]) => await (ctx as any).runMutation(api.notifications.markManyAsRead, { notificationIds: ids }),
+  markAllNotificationsRead: async (ctx) => await (ctx as any).runMutation(api.notifications.markAllAsRead, {}),
 
   // Result-dependent creates carry a client-minted command id in their durable
   // outbox result. Exact replay returns the stored receipt instead of inserting
