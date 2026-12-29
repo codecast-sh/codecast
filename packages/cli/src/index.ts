@@ -226,7 +226,7 @@ import { buildImplementerPrompt as _buildImplementerPrompt, buildCriticPrompt, r
 // ordinary invocation pays for it (see the laziness rule in commandGroups.ts).
 const prompts = () => import("@inquirer/prompts");
 import { type Config, getAgentArgs, isCloudMirrorEnabled } from "./config/types.js";
-import { automaticUpdates } from "./config/automaticUpdates.js";
+import { automaticUpdates, updatesOffReason } from "./config/automaticUpdates.js";
 import { applyManagedPolicy, exitIfPolicyBlocks, serverOverlay, lockedConfigKey, managedByLabel, policyRefusal, readManagedProfile, snippetPolicyRefusal, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import { removedDeviceMessage } from "@codecast/shared/contracts/managedPolicy";
 import { readProviderKeyStore, writeProviderKeyStore } from "./providerKeyStore.js";
@@ -5205,8 +5205,7 @@ program
     const available = await checkForUpdates(true);
     const auto = automaticUpdates(CONFIG_FILE);
     if (available && auto !== "on") {
-      const why = auto === "off" ? "Automatic updates are off" : `${CONFIG_FILE} could not be read, so automatic updates count as off`;
-      console.log(`${why}: restarting v${getVersion()}. v${available} is available; ${howToUpdate()}`);
+      console.log(`${updatesOffReason(auto, CONFIG_FILE)}: restarting v${getVersion()}. v${available} is available; ${howToUpdate()}`);
     } else if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
       const { success, error } = await performUpdate("command");

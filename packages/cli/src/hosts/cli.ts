@@ -50,6 +50,7 @@ import { CLOUD_AUTOSCALE_DEFAULT_SIZE, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_
 import { commandGroup } from "../commandGroupLookup.js";
 import { commandTree, unknownCommandNextStep } from "../commandSuggestion.js";
 import { registerHostKeepaliveCommand } from "../cloud/keepalive.js";
+import { CONFIRM_FLAG, CONFIRM_HELP, recordsRefusal, updatesOffRefusal } from "./updateGuard.js";
 import { checkIdleMinutes, provisionArgv, registerHostCreateCommand } from "./create.js";
 import { hostRunLimit, runLimitText, type RunLimit } from "./namespaceCli.js";
 import { registerHostResizeCommand } from "./resize.js";
@@ -1091,13 +1092,16 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--name <name>", "With --team, the name everyone sees (default: the host id)")
     .option("--git-identity <identity>", 'The identity commits on the host carry ("Name <email>"); default: this laptop\'s git config')
     .option("--service-user <name>", "Create a separate Mac login with SSH and passwordless sudo; preserves the current login")
+    .option(CONFIRM_FLAG, CONFIRM_HELP)
     .option("--base", "Build codecast's base Mac image on this fresh AWS Mac instead (codecast maintainers): nothing personal goes on it")
-    .action(async (id: string | undefined, o: { idle?: string; daemon: boolean; gitIdentity?: string; serviceUser?: string; base?: boolean; shared?: boolean; addUser?: string; github?: string; team?: string; name?: string }) => {
+    .action(async (id: string | undefined, o: { idle?: string; daemon: boolean; gitIdentity?: string; serviceUser?: string; base?: boolean; shared?: boolean; addUser?: string; github?: string; team?: string; name?: string; confirm?: string }) => {
       const h = pick(id, "no cloud host registered");
       if (o.github && !o.addUser) die("--github requires --add-user");
       if (o.team && !o.shared) die("--team registers a shared host: pass --shared with it");
       if (o.name && !o.team) die("--name names a team machine: pass --team with it");
       if (o.addUser && o.shared) die("--add-user adds a person to a host that is already shared: provision with --shared first, then --add-user");
+      const kept = await recordsRefusal(h);
+      if (kept) die(kept);
       if (o.addUser) {
         const { addUserToHost } = await import("../browser/provisionLinux.js");
         const up = await ensureUp(h, (m) => console.log(fmt.muted(`  ${m}`)));
@@ -1123,6 +1127,9 @@ export function buildHostsCommand(parent: Command): Command {
       const provision = hostHasSystemd(h) ? provisionLinuxHost : (await import("./providers/namespaceProvision.js")).provisionDevboxHost;
       console.log(`provisioning ${h.id} (${h.region})…`);
       const up = await ensureUp(h, (m) => console.log(fmt.muted(`  ${m}`)));
+      const { hostCastPlatform } = await import("./updateHost.js");
+      const off = updatesOffRefusal(dialRemoteHost(up), h.id, hostCastPlatform(up), "provision", o.confirm);
+      if (off) die(off);
       // Shared stays shared, even provisioned from a laptop that never knew: the host keeps the record.
       const shared = o.shared === true || h.shared === true ||
         (!isMacHost(up) && remoteExec(dialRemoteHost(up), `test -e ${SHARED_HOST_MARKER} && echo shared || true`, 30_000).trim() === "shared");
@@ -1198,14 +1205,19 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--from-checkout", "Install a build of this checkout instead, to try an unreleased fix (the host stops taking updates until it is back on a release)")
     .option("--no-restart", "Install and check the new cast, but leave the running daemon alone")
     .option("--force", "Restart even when that would end the sessions in the daemon's own tmux server")
-    .action(async (id: string | undefined, o: { restart: boolean; force?: boolean; fromCheckout?: boolean }) => {
+    .option(CONFIRM_FLAG, CONFIRM_HELP)
+    .action(async (id: string | undefined, o: { restart: boolean; force?: boolean; fromCheckout?: boolean; confirm?: string }) => {
       const h = pick(id, "no linux host registered");
+      const kept = await recordsRefusal(h);
+      if (kept) die(kept);
       const { hostIdleWatchdogCurrent } = await import("../browser/provisionLinux.js");
       const { hostCastPlatform, updateHostCast } = await import("./updateHost.js");
       console.log(`updating ${h.id} (${h.region})…`);
       const up = await ensureUp(h, (m) => console.log(fmt.muted(`  ${m}`)));
       const remote = dialRemoteHost(up);
       const platform = hostCastPlatform(up);
+      const off = updatesOffRefusal(remote, h.id, platform, "update", o.confirm);
+      if (off) die(off);
       try {
         const { version, restart } = updateHostCast(remote, platform, { restart: o.restart, force: o.force, source: o.fromCheckout ? "checkout" : "release" }, (m) => console.log(fmt.muted(`  ${m}`)));
         console.log(`${OK} cast ${version} is installed on ${up.id}${platform !== "darwin" ? " and runs there" : ""}`);

@@ -191,7 +191,7 @@ export async function castForPrepare(
     }
     throw new HostCastBehind(
       `the host runs cast ${shown}, and starting work there needs ${START_NEEDS_CAST} or newer; ${why}, so nothing was installed or started. ` +
-        `Whoever looks after that machine can update it: cast hosts update ${from.hostId ?? host.address}`,
+        `Whoever looks after that machine can update it: cast hosts update ${from.hostId ?? host.address}${updates !== "on" && from.hostId ? ` --confirm ${from.hostId}` : ""}`,
     );
   }
   const fail = (why: string) => new HostCastBehind(`the host runs cast ${shown}, behind this laptop's ${laptop}, and ${why}; nothing was started there (cast hosts update to retry)`);

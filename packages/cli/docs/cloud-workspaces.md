@@ -89,6 +89,10 @@ and the command fails, with the old daemon still serving throughout. Only then
 does it restart the daemon. `cast hosts provision` installs the CLI the same
 way, so it gets the same check.
 
+Both commands refuse a machine kept for its records before they wake it. On a
+host whose automatic updates are off they install nothing until the host is
+named once more: `cast hosts update <id> --confirm <id>`.
+
 The build takes the working tree as it is and says which commit it came from
 and how many uncommitted files ride along. In a checkout shared with other
 sessions, run it from a clean worktree so their unfinished edits stay home.
@@ -142,8 +146,8 @@ own automatic updates setting decides:
 The host's `~/.codecast/daemon.log` names the machine and session before
 anything is installed (`host_start_update`), again when this path restarts the
 daemon (`host_start_restart`), and when running work kept an update off
-(`host_start_update_held`). `cast hosts update` does none of this: it is a
-person's own request.
+(`host_start_update_held`). `cast hosts update` does not wait for
+running work: it is a person's own request, and asks only what is said above.
 
 ## Verified on the existing AWS host
 
