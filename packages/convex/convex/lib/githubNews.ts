@@ -7,11 +7,12 @@
 import type { MutationCtx } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
 import { normalizeRepository } from "@codecast/shared/contracts";
+import type { CheckEntry } from "./gitRefs";
 
 /** Longer than a delivery can wait (lateWebhooks) or be sent again (3 days). */
 const KEPT_MS = 7 * 24 * 3600_000;
 
-type News = { about: string; said_at?: number; state?: string };
+type News = { about: string; said_at?: number; state?: string; check?: CheckEntry };
 type Stored = Pick<Doc<"github_webhook_events">, "event_type" | "created_at" | "_creationTime">;
 
 const timeOf = (...times: unknown[]): number | undefined =>
@@ -21,6 +22,13 @@ export const pullNews = (github_pr_id: number) => `pull:${github_pr_id}`;
 /** Head, base, draft and reviewers as read from GitHub (applyMergeState): that read brings no title or state, so it is no news of those. */
 export const headNews = (github_pr_id: number) => `head:${github_pr_id}`;
 export const statusNews = (repository: string, sha: string, context: string) => `status:${normalizeRepository(repository)}:${sha.toLowerCase()}:${context}`;
+/** The last heard statuses of a commit, as checks. */
+export async function statusChecksOf(ctx: Pick<MutationCtx, "db">, repository: string, sha: string): Promise<CheckEntry[]> {
+  const about = statusNews(repository, sha, "");
+  // ";" is the character after ":", so this is every context of the commit.
+  const rows = await ctx.db.query("github_news").withIndex("by_about", (q) => q.gte("about", about).lt("about", `${about.slice(0, -1)};`)).take(100);
+  return rows.flatMap((r) => (r.check ? [r.check] : []));
+}
 /** What a status or a deployment said of a commit's deploy (deployTargetsCi.recordGithubDeployStatus). */
 export const deployNews = (repository: string, sha: string, context: string) => `deploy:${normalizeRepository(repository)}:${sha.toLowerCase()}:${context}`;
 
@@ -69,20 +77,20 @@ export async function headReadSince(ctx: Pick<MutationCtx, "db">, event: Stored,
 }
 
 /** Write down what GitHub said at `said_at`. `old`: newer news was heard already, and `state` is what that one said. */
-export async function noteNews(ctx: Pick<MutationCtx, "db">, { about, said_at, state }: News & { said_at: number }, arrived = 0): Promise<{ old: boolean; state?: string }> {
+export async function noteNews(ctx: Pick<MutationCtx, "db">, { about, said_at, state, check }: News & { said_at: number }, arrived = 0): Promise<{ old: boolean; state?: string }> {
   const heard = await heardOf(ctx, about);
   if (heard && isOld(heard, said_at, arrived)) return { old: true, state: heard.state };
-  const row = { about, said_at, arrived, heard_at: Date.now(), state };
+  const row = { about, said_at, arrived, heard_at: Date.now(), state, ...(check ? { check } : {}) };
   if (heard) await ctx.db.patch(heard._id, row);
   else await ctx.db.insert("github_news", row);
   return { old: false, state };
 }
 
-/** Hear a stored delivery, in the transaction that applies it. */
-export async function hearNews(ctx: Pick<MutationCtx, "db">, event: Stored, payload: any): Promise<{ old: boolean; state?: string }> {
+/** Hear a stored delivery, in the transaction that applies it. `check`: what a commit status is on a pull request. */
+export async function hearNews(ctx: Pick<MutationCtx, "db">, event: Stored, payload: any, check?: CheckEntry): Promise<{ old: boolean; state?: string }> {
   const news = newsOf(event.event_type, payload);
   if (!news) return { old: false };
-  return await noteNews(ctx, { ...news, said_at: news.said_at ?? event.created_at }, event._creationTime ?? event.created_at);
+  return await noteNews(ctx, { ...news, check, said_at: news.said_at ?? event.created_at }, event._creationTime ?? event.created_at);
 }
 
 /** Forget what no delivery can be older than any more, `max` at a time. */
