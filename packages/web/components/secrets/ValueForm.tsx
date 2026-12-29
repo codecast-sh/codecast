@@ -5,9 +5,9 @@
 // its Convex action and nowhere else.
 
 import { OnlyPicker } from "./AccessSection";
-import { ROLE_LABEL, adminsOnlyAccess, grantTo } from "@codecast/shared/contracts/secretAccess";
+import { ROLE_LABEL, grantTo } from "@codecast/shared/contracts/secretAccess";
 import { useT } from "../../hooks/useI18n";
-import type { OnlyPick } from "../../hooks/useCreateSecret";
+import { ADMINS_PICK, accessOfPicks, type OnlyPick } from "../../hooks/useCreateSecret";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
@@ -196,16 +196,16 @@ function TypedValueEditor({ row, mode, review, onStart, onFilling, onDone, onCan
   );
   const [picked, setPicked] = useState(false);
   const kept = asker ? [{ to: { user: asker.to.user! }, role: asker.role }] : [];
-  // With nobody picked, an admins only Vault gives the value to its admins, and an edit back to nobody sends just that:
-  // the picker shows them. A proposal nobody edited, or one open to everyone's use, applies as it stands instead.
+  // With nobody picked, an admins only Vault gives the value to its admins: the picker shows them, and the fill sends
+  // just that. A proposal nobody edited, or one open to everyone's use, applies as it stands instead.
   const toAdmins = useVaultAdminsOnly(teamId) && !only.length && proposal?.team !== "use" && (picked || !proposal);
-  const access = mode === "fulfill" && teamId && !row.renewal && picked
+  const access = mode === "fulfill" && teamId && !row.renewal && (picked || toAdmins)
     ? only.length
       ? { team: proposal?.team === "use" ? ("use" as const) : ("none" as const), grants: [...kept, ...only.map((p) => ({ to: p.to, role: p.role ?? ("use" as const) }))] }
       : proposal?.team === "use"
         ? { team: "use" as const, grants: kept }
         : toAdmins
-          ? { team: "none" as const, grants: [...kept, ...adminsOnlyAccess().grants] }
+          ? { team: "none" as const, grants: [...kept, ...accessOfPicks([ADMINS_PICK]).grants] }
           : { team: "manage" as const, grants: [] }
     : undefined;
   // A fill or replace with a value the workspace already holds under another name says so before it is saved.

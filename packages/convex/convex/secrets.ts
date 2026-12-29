@@ -670,10 +670,12 @@ export const storeValue = internalMutation({
     const now = Date.now();
     const version = nextValueVersion(row, now);
     const wasRequest = row.status === "requested";
-    // A fill lands the value under the filler's access, or the request's proposal; either way the filler keeps manage and the asker keeps use.
+    // A fill lands the value under the filler's access, the request's proposal, or the team's default for a request admins only has not reached yet; in each the filler keeps manage and the asker keeps use.
     let access = row.access;
-    if (args.event === "fulfilled" && wasRequest && row.workspace.startsWith("team:") && (args.access || isRestricted(row.access as any))) {
-      const set = await accessForWrite(ctx, row.workspace, args.access ?? accessInputOf(row.access!), args.user_id, now, args.user_id, row.requested_by);
+    const filled = args.event !== "fulfilled" || !wasRequest || !row.workspace.startsWith("team:") ? null
+      : args.access ?? (isRestricted(row.access as any) ? accessInputOf(row.access!) : await defaultAccessFor(ctx, row.workspace.slice(5) as Id<"teams">));
+    if (filled) {
+      const set = await accessForWrite(ctx, row.workspace, filled, args.user_id, now, args.user_id, row.requested_by);
       if ("error" in set) return set;
       access = set.access;
     }
