@@ -87,6 +87,21 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** Runs `done` once an exited child's stderr is read to its end, or after a second when a process it left behind holds the pipe open. */
+function afterStderr(child: ChildProcess, done: () => void): void {
+  const stderr = child.stderr;
+  if (!stderr || stderr.readableEnded || stderr.destroyed) return done();
+  const finish = () => {
+    clearTimeout(timer);
+    stderr.off("end", finish);
+    stderr.off("close", finish);
+    done();
+  };
+  const timer = setTimeout(finish, 1_000);
+  stderr.once("end", finish);
+  stderr.once("close", finish);
+}
+
 export declare interface GrokAcpClient {
   on(event: "ready", listener: () => void): this;
   on(event: "update", listener: (update: GrokSessionUpdate) => void): this;
@@ -173,12 +188,14 @@ export class GrokAcpClient extends EventEmitter {
       this.process = null;
       this.rl?.close();
       this.rl = null;
-      for (const [id, pending] of this.pendingRequests) {
-        clearTimeout(pending.timer);
-        pending.reject(new Error("grok agent exited"));
-        this.pendingRequests.delete(id);
-      }
-      this.emit("exit", code);
+      const pendings = [...this.pendingRequests.values()];
+      this.pendingRequests.clear();
+      for (const pending of pendings) clearTimeout(pending.timer);
+      // What grok printed last can still be in the pipe, and it is what explains the exit.
+      afterStderr(child, () => {
+        for (const pending of pendings) pending.reject(new Error("grok agent exited"));
+        this.emit("exit", code);
+      });
     });
     const resp = (await this.sendRequest("initialize", {
       protocolVersion: GROK_ACP_PROTOCOL_VERSION,
