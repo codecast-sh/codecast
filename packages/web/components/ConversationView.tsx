@@ -322,7 +322,7 @@ function recordVirtHeight(key: string, size: number) {
 // that adds a hook here keeps the fiber and crashes on the shifted hook slot
 // ("Should have a queue"). The dev sizing happens inside the body instead.
 const ConversationViewInner = (
-  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hostsOverview = false, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
+  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, olderFailed, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hostsOverview = false, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
   devRenderCount("ConversationView2");
   const renderStart = performance.now();
   // Clean mode is the seat's own setting (anchors.clean_chat): the page asks
@@ -526,8 +526,8 @@ const ConversationViewInner = (
   // while the page is in flight, so it holds where the reader is when the page
   // lands, not where they were when it was asked for.
   const pageAnchorRef = useRef<{ id: string; relTop: number; scrollHeight: number; scrollTop: number; dir: 'older' | 'newer'; until: number; loading?: boolean } | null>(null);
-  const paginationPropsRef = useRef({ hasMoreAbove: false, hasMoreBelow: false, isLoadingOlder: false, isLoadingNewer: false, onLoadOlder: undefined as (() => void) | undefined, onLoadNewer: undefined as (() => void) | undefined });
-  paginationPropsRef.current = { hasMoreAbove: !!hasMoreAbove, hasMoreBelow: !!hasMoreBelow, isLoadingOlder: !!isLoadingOlder, isLoadingNewer: !!isLoadingNewer, onLoadOlder, onLoadNewer };
+  const paginationPropsRef = useRef({ hasMoreAbove: false, hasMoreBelow: false, isLoadingOlder: false, olderFailed: false, isLoadingNewer: false, onLoadOlder: undefined as (() => void) | undefined, onLoadNewer: undefined as (() => void) | undefined });
+  paginationPropsRef.current = { hasMoreAbove: !!hasMoreAbove, hasMoreBelow: !!hasMoreBelow, isLoadingOlder: !!isLoadingOlder, olderFailed: !!olderFailed, isLoadingNewer: !!isLoadingNewer, onLoadOlder, onLoadNewer };
   const scrollCtxRef = useRef({ messageCount: 0, messagesLen: 0, timelineLen: 0, loadedStartIndex: 0 });
   const knownItemIdsRef = useRef<Set<string>>(new Set());
   const newItemIdsRef = useRef<Set<string>>(new Set());
@@ -2953,7 +2953,9 @@ const ConversationViewInner = (
     if (!shouldLoadOlder({
       underfilled,
       nearTop: sc.scrollTop < TOP_LOAD_TRIGGER_PX,
-      userScrolled: userScrolledRef.current,
+      // A failed read is asked for again by a gesture, one for one.
+      userScrolled: pp.olderFailed ? loadOlderArmedRef.current : userScrolledRef.current,
+      failed: pp.olderFailed,
       hasMoreAbove: pp.hasMoreAbove,
       isLoadingOlder: pp.isLoadingOlder,
       isLoadingNewer: pp.isLoadingNewer,
@@ -5454,8 +5456,9 @@ const ConversationViewInner = (
           >
             {/* Earlier messages indicator at top (chevron, or spinner while loading) */}
             {(hasMoreAbove || isLoadingOlder) && (
-              <EdgeMessagesIndicator dir="up" loading={!!isLoadingOlder}>
-                {conversation?.message_count && messages.length < conversation.message_count
+              <EdgeMessagesIndicator dir="up" loading={!!isLoadingOlder} onRetry={olderFailed ? onLoadOlder : undefined}>
+                {/* A clean thread leaves most messages out, so their number says nothing about what is above. */}
+                {!cleanRows && conversation?.message_count && messages.length < conversation.message_count
                   ? `${conversation.message_count - messages.length} earlier messages`
                   : "Scroll up to load more"}
               </EdgeMessagesIndicator>

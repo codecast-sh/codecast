@@ -63,6 +63,23 @@ describe("pageConversationMessages", () => {
     expect(hasMore).toBe(false);
   });
 
+  test("a page never ends inside rows that share a timestamp, so its cursor skips none", async () => {
+    const rows = seed(403).map((r, i) => (i >= 1 && i <= 201 ? { ...r, timestamp: 50 } : { ...r, timestamp: i === 0 ? 10 : 1000 + i }));
+    const db = makeFakeDb({ messages: rows });
+    for (const order of ["desc", "asc"] as const) {
+      const seen: string[] = [];
+      let cursor: number | undefined;
+      for (;;) {
+        const { messages, hasMore } = await pageConversationMessages(db, CONV, { [order === "desc" ? "before" : "after"]: cursor, order, limit: 200 });
+        seen.push(...messages.map((m: any) => m._id));
+        if (!hasMore) break;
+        cursor = messages[messages.length - 1].timestamp;
+      }
+      expect(seen.length).toBe(403);
+      expect(new Set(seen).size).toBe(403);
+    }
+  });
+
   test("the page cap is 200, matching the client's deep window", async () => {
     const db = makeFakeDb({ messages: seed(250) });
     const { messages, hasMore } = await pageConversationMessages(db, CONV, {

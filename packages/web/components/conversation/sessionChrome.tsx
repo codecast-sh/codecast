@@ -25,7 +25,7 @@ import { useImageGallery } from "../ImageGallery";
 import { PageFavicon } from "../PublishedPageEmbed";
 import { isGalleryPage, type GalleryItem } from "../../lib/galleryItems";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
-import { Check, KeyRound, ExternalLink, Loader2, ArrowRightLeft } from "lucide-react";
+import { Check, KeyRound, ExternalLink, Loader2, ArrowRightLeft, RotateCw } from "lucide-react";
 import { useDevices } from "../DeviceBadge";
 import { useDeviceMoveStatus } from "../../hooks/useDeviceMoveStatus";
 import { MOVE_STEPS, moveClock } from "../../lib/migrationPlan";
@@ -249,29 +249,37 @@ export function HandoffMarker({ handoff, meId }: { handoff: HandoffInfo; meId?: 
 
 // Single sticky pill at the top/bottom edge of the message list. The leading
 // icon is a directional chevron when idle and a spinner while a page is
-// loading — same pill, glyph swaps in place (no second stacked pill).
+// loading — same pill, glyph swaps in place (no second stacked pill). With
+// `onRetry` the page beyond failed to load, and the pill is the way to ask again.
 export function EdgeMessagesIndicator({
   dir,
   loading,
+  onRetry,
   children,
 }: {
   dir: "up" | "down";
   loading: boolean;
+  onRetry?: () => void;
   children: React.ReactNode;
 }) {
+  const t = useT();
   const isUp = dir === "up";
+  const retry = loading ? undefined : onRetry;
+  const Pill = retry ? "button" : "div";
   return (
-    <div data-cc-edge={dir} data-loading={loading ? "true" : undefined} className={`sticky ${isUp ? "top-0" : "bottom-0"} z-10 flex justify-center py-1 sm:py-2 pointer-events-none`}>
-      <div className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full bg-sol-bg border border-sol-border text-sol-text-muted text-meta sm:text-xs shadow-sm pointer-events-auto">
+    <div data-cc-edge={dir} data-loading={loading ? "true" : undefined} data-failed={retry ? "true" : undefined} className={`sticky ${isUp ? "top-0" : "bottom-0"} z-10 flex justify-center py-1 sm:py-2 pointer-events-none`}>
+      <Pill {...(retry ? { type: "button" as const, onClick: retry } : {})} className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full bg-sol-bg border border-sol-border text-sol-text-muted text-meta sm:text-xs shadow-sm pointer-events-auto">
         {loading ? (
           <Spinner className="w-3 h-3" />
+        ) : retry ? (
+          <RotateCw className="w-3 h-3" />
         ) : (
           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={isUp ? "M5 15l7-7 7 7" : "M19 9l-7 7-7-7"} />
           </svg>
         )}
-        {children}
-      </div>
+        {retry ? t("Couldn't load earlier messages. Try again") : children}
+      </Pill>
     </div>
   );
 }

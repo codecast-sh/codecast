@@ -1,5 +1,6 @@
 import { DISPATCHABLE_CONVERSATION_FIELDS } from "@codecast/shared/contracts";
 import { CHAT_REPLICATION, CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.chat";
+import { CLEAN_THREAD_SYNC_COLLECTIONS } from "./clientSyncRegistry.cleanThreads";
 import { FLOW_SYNC_COLLECTIONS } from "./clientSyncRegistry.flows";
 import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
@@ -1215,6 +1216,7 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["runs"] },
     feeds: ["ciVerdicts.show"],
   },
+  ...CLEAN_THREAD_SYNC_COLLECTIONS,
   // The names a push put on its target and took off it (deploys.get `adds`,
   // `drops`, up to 500 each), keyed by the deploy's id: what an opened deploy
   // draws. A teamDeploys row carries only their counts. A row exists only for
@@ -2588,6 +2590,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   teamDeploys: "shared",
   deployReach: "local",
   commitCi: "local",
+  cleanThreads: "local",
   deployDetails: "local",
   deployLines: "local",
   shippingRuns: "shared",

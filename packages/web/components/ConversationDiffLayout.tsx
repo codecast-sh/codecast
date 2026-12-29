@@ -51,6 +51,7 @@ export interface ConversationDiffLayoutProps {
   hasMoreAbove?: boolean;
   hasMoreBelow?: boolean;
   isLoadingOlder?: boolean;
+  olderFailed?: boolean;
   isLoadingNewer?: boolean;
   onLoadOlder?: () => void;
   onLoadNewer?: () => void;
@@ -110,6 +111,7 @@ export function ConversationDiffLayout({
   hasMoreAbove,
   hasMoreBelow,
   isLoadingOlder,
+  olderFailed,
   isLoadingNewer,
   onLoadOlder,
   onLoadNewer,
@@ -292,6 +294,7 @@ export function ConversationDiffLayout({
     hasMoreAbove,
     hasMoreBelow,
     isLoadingOlder,
+    olderFailed,
     isLoadingNewer,
     onLoadOlder,
     onLoadNewer,

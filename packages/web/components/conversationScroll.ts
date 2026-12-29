@@ -94,6 +94,8 @@ export interface LoadOlderInput {
    * tool calls folds to a single row in condensed and compact).
    */
   underfilled: boolean;
+  /** The last ask for older rows failed. */
+  failed?: boolean;
 }
 
 /**
@@ -111,8 +113,9 @@ export interface LoadOlderInput {
 export function shouldLoadOlder(i: LoadOlderInput): boolean {
   if (!i.hasMoreAbove || i.isLoadingOlder || i.isLoadingNewer || i.cooldownActive) return false;
   // Nothing on screen can move while the list cannot scroll, and loading stops
-  // once the content overflows, so filling the viewport needs no intent.
-  if (i.underfilled) return true;
+  // once the content overflows, so filling the viewport needs no intent. A
+  // read that failed would never fill it: that one waits for the reader.
+  if (i.underfilled) return !i.failed || i.userScrolled;
   if (!i.userScrolled) return false;
   return i.nearTop;
 }

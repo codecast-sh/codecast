@@ -5304,7 +5304,7 @@ html[lang="zh-CN"] {
   background: linear-gradient(to bottom, var(--sol-bg) calc(100% - 20px), color-mix(in srgb, var(--sol-bg) 0%, transparent));
 }
 /* The "earlier messages" pill pins to the same spot the bubble floats in. */
-.minimal-style [data-cc-conversation]:has([data-sv-sticky]) [data-cc-edge="up"] {
+.minimal-style [data-cc-conversation]:has([data-sv-sticky]) [data-cc-edge="up"]:not([data-failed]) {
   visibility: hidden;
 }
 
@@ -8397,8 +8397,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 }
 /* "N earlier messages" floated over the transcript's first lines and said
    only what the scroll position already says. It shows while a page of
-   earlier messages is loading, and not otherwise. */
-.modern-style [data-cc-edge="up"]:not([data-loading]) {
+   earlier messages is loading or could not be read, and not otherwise. */
+.modern-style [data-cc-edge="up"]:not([data-loading], [data-failed]) {
   visibility: hidden;
 }
 

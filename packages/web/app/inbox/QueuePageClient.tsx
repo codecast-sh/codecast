@@ -90,7 +90,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
     conversation,
     hasMoreAbove,
     hasMoreBelow,
-    isLoadingOlder,
+    isLoadingOlder, olderFailed,
     isLoadingNewer,
     loadOlder,
     loadNewer,
@@ -100,7 +100,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
     effectiveTargetMessageId,
     isJumpingToTarget,
     targetMode,
-  } = useConversationMessages(sessionId, targetMessageId, undefined, targetTimestamp, targetNonce);
+  } = useConversationMessages(sessionId, targetMessageId, undefined, targetTimestamp, targetNonce, undefined, seat?.layout.foldWorkingTurns);
 
   const convCommand = useInboxStore((s) => s.convCommand);
   const [resumeState, setResumeState] = useState<"idle" | "resuming" | "sent" | "failed">("idle");
@@ -245,7 +245,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
           headerExtra={shareControls}
           hasMoreAbove={hasMoreAbove && !shown?.reachedStart}
           hasMoreBelow={hasMoreBelow}
-          isLoadingOlder={isLoadingOlder}
+          isLoadingOlder={isLoadingOlder} olderFailed={olderFailed}
           isLoadingNewer={isLoadingNewer}
           onLoadOlder={loadOlder}
           onLoadNewer={loadNewer}

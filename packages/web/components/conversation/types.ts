@@ -222,6 +222,8 @@ export type ConversationViewProps = {
   hasMoreAbove?: boolean;
   hasMoreBelow?: boolean;
   isLoadingOlder?: boolean;
+  /** Reading the rows above failed; the view offers it again. */
+  olderFailed?: boolean;
   isLoadingNewer?: boolean;
   onLoadOlder?: () => void;
   onLoadNewer?: () => void;
