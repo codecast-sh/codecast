@@ -54,7 +54,7 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
 import { usePendingMessageStatus, useStuckSendGate } from "../hooks/useSyncPendingPermissions";
-import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
+import { afterSendsOwnedElsewhere, useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
 import { useChangedState } from "../hooks/useChangedState";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { soundSend } from "../lib/sounds";
@@ -1724,6 +1724,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
             useInboxStore.getState().stampPendingDispatchContent(resolvedId, clientId, expandedContent);
           }
         }
+        await afterSendsOwnedElsewhere(resolvedId, clientId);
         // typed: what the person typed in this box, before quotes, mentions and attachments (server composerChannel).
         sendMessage(resolvedId, expandedContent, ids.length > 0 ? ids : undefined, clientId, quoteIds.length > 0 ? quoteIds : undefined, typedWords);
         setSentAt(Date.now());
@@ -1822,6 +1823,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
             useInboxStore.getState().stampPendingDispatchContent(resolvedId, clientId, expanded);
           }
         }
+        await afterSendsOwnedElsewhere(resolvedId, clientId);
         sendMessage(resolvedId, expanded, undefined, clientId, undefined, next);
         setSentAt(Date.now());
         sentContentRef.current = next;

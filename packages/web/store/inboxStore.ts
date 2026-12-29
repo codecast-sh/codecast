@@ -8917,11 +8917,50 @@ const resolvedSessionPreparations = new Map<string, Promise<void>>();
 // (lib/composeHandoff). That window expands mentions and finishes uploads
 // before it dispatches, and the server keeps the first payload per client id,
 // so an automatic redrive from here could win with the wrong one. A person's
-// Retry here takes the send over (retryPendingSend). In memory only: after a
-// reload the journaled row is anyone's to send again.
+// Retry here takes the send over (retryPendingSend), and so does the end of
+// that window (recoverSendOwnedElsewhere). In memory only: after a reload the
+// journaled row is anyone's to send again.
 const sendsOwnedElsewhere = new Set<string>();
 export function noteSendOwnedElsewhere(clientId: string): void {
   sendsOwnedElsewhere.add(clientId);
+}
+
+/** Whether a send must hold because an earlier one in its conversation is
+ *  still on its way from another window. Sent now, the agent would start on
+ *  the follow-up without the words it follows. */
+function behindSendOwnedElsewhere(convId: string, clientId: string): boolean {
+  for (const m of useInboxStore.getState().pendingMessages[convId] ?? []) {
+    const id = m._clientId || m._id;
+    if (id === clientId) return false;
+    if (sendsOwnedElsewhere.has(id) && !m._isSettled && !m._isFailed) return true;
+  }
+  return false;
+}
+
+/** Resolves once every earlier send another window carries out has reached the
+ *  server, failed, or come back to this window. */
+export async function afterSendsOwnedElsewhere(convId: string, clientId: string): Promise<void> {
+  while (behindSendOwnedElsewhere(convId, clientId)) await new Promise((r) => setTimeout(r, 100));
+}
+
+/** The window carrying out a send is gone: an unfinished one goes out from
+ *  here under the same client id and the bytes that window recorded. A picture
+ *  it was still uploading went with it, so that send fails in sight, the rule
+ *  a reload follows. */
+export function recoverSendOwnedElsewhere(clientId: string): void {
+  if (!sendsOwnedElsewhere.delete(clientId)) return;
+  const store = useInboxStore.getState();
+  for (const convId in store.pendingMessages) {
+    const row = store.pendingMessages[convId].find((m: Message) => (m._clientId || m._id) === clientId);
+    if (!row) continue;
+    if (row._isFailed || row._isSettled) return;
+    if (pendingRowSendArgs(row).uploading) {
+      store.resolvePendingUploads(convId, clientId, (row.images as OptimisticImage[]).filter((i) => !i.uploading));
+      store.markOptimisticAsFailed(convId, clientId);
+    } else if (isConvexId(convId)) redrivePendingMessagesFor(convId, [row]);
+    else void retryPendingSend(convId, clientId, row.content ?? "");
+    return;
+  }
 }
 
 function notePendingMessageSendRequested(clientId?: string): void {
@@ -9026,7 +9065,7 @@ export function redrivePendingMessagesFor(convexId: string, messages?: Message[]
     // on "[Request interrupted by user]", 2026-09-29).
     if (isInterruptControlMessage(message.content)) continue;
     const clientId = message._clientId || message._id;
-    if (sendsOwnedElsewhere.has(clientId)) continue;
+    if (sendsOwnedElsewhere.has(clientId) || behindSendOwnedElsewhere(convexId, clientId)) continue;
     const requestedAt = recentlyRequestedPendingMessages.get(clientId);
     if (requestedAt && Date.now() - requestedAt < PENDING_MESSAGE_REDRIVE_COALESCE_MS) continue;
     const { content, imageIds, uploading } = pendingRowSendArgs(message);
@@ -12728,9 +12767,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // bubble pending: the stranded-stub sweep re-creates and re-sends it under
   // the same client id. Only a refused create fails the bubble.
   sendMessageWhenReady: (convId: string, content: string, imageIds?: string[], clientId?: string, typed?: string) => {
-    const send = (id: string) => typed
+    const sendNow = (id: string) => typed
       ? get().sendMessage(id, content, imageIds, clientId, undefined, typed)
       : get().sendMessage(id, content, imageIds, clientId);
+    const send = (id: string) => clientId && behindSendOwnedElsewhere(id, clientId)
+      ? void afterSendsOwnedElsewhere(id, clientId).then(() => sendNow(id))
+      : sendNow(id);
     if (isConvexId(convId)) {
       send(convId);
       return;
@@ -14680,7 +14722,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!isConvexId(realId)) return null;
     const pending = get().pendingMessages[realId] || [];
     for (const m of pending as any[]) {
-      if (m._isLocalQueue || m._isSettled || sendsOwnedElsewhere.has(m._clientId || m._id) || m.images?.some((image: any) => image.uploading)) continue;
+      if (m._isLocalQueue || m._isSettled || sendsOwnedElsewhere.has(m._clientId || m._id) || behindSendOwnedElsewhere(realId, m._clientId || m._id) || m.images?.some((image: any) => image.uploading)) continue;
       // Prefer the recorded dispatch bytes (see redrivePendingMessagesFor) —
       // a row that already sent once must replay identically to dedupe.
       const content = m._dispatchContent || m.content || "";
