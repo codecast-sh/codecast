@@ -80,6 +80,7 @@ export function WorkbenchSection({
   const pathname = usePathname();
   const workspace = useInboxStore((s) => s.workspace);
   const zen = useInboxStore((s) => s.clientState.ui?.zen_mode ?? false);
+  const inboxScope = useInboxStore((s) => s.clientState.ui?.inbox_scope ?? "mine");
   const savedViewRows = useInboxStore((s) => s.savedViews);
   const activeWorkbenchId = useInboxStore((s) => s.activeWorkbenchId);
   const deleteSavedView = useInboxStore((s) => s.deleteSavedView);
@@ -119,8 +120,8 @@ export function WorkbenchSection({
   // On screen as saved: the arrangement, in the workspace the layout opens in.
   const matches = useCallback(
     (v: SavedViewRow) => workbenchWorkspace(v) === (activeTeamId ?? null)
-      && matchesWorkbench(workspace, v.prefs as WorkbenchSnapshot, { zen, filter: liveFilter, buckets }),
-    [activeTeamId, workspace, zen, liveFilter, buckets],
+      && matchesWorkbench(workspace, v.prefs as WorkbenchSnapshot, { zen, filter: liveFilter, buckets, inboxScope }),
+    [activeTeamId, workspace, zen, liveFilter, buckets, inboxScope],
   );
 
   // The row you are "in". The stamped id (last switch) wins, so the highlight

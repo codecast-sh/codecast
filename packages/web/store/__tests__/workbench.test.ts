@@ -613,6 +613,16 @@ describe("the sidebar's pinned sections", () => {
 
 describe("each page's view", () => {
   afterEach(resetChipStore);
+  it("scope matching follows the saved value, default, and absent-key restore rules", () => {
+    const ws = createWorkspace();
+    for (const inbox_scope of ["mine", "team", null]) {
+      const snap = captureWorkbench(ws, { views: { inbox_scope } });
+      expect(matchesWorkbench(ws, snap, { inboxScope: "mine" })).toBe(inbox_scope !== "team");
+      expect(matchesWorkbench(ws, snap, { inboxScope: "team" })).toBe(inbox_scope === "team");
+    }
+    expect(matchesWorkbench(ws, captureWorkbench(ws), { inboxScope: "team" })).toBe(true);
+    expect(matchesWorkbench(ws, captureWorkbench(ws, { views: {} }), { inboxScope: "team" })).toBe(true);
+  });
   const PLANNING = { group_by: "workspace", compact: true, collapsed: ["done"], filters: { people: ["u1"] }, sort: "updated", hidden: ["team:x"], show_done: true };
   const TASKS = { view: "kanban", group: "assignee", sort: "updated", status: "open" };
   const saving = () => {
