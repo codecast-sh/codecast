@@ -419,6 +419,12 @@ export function hostLoginSetting(current: HostLogins | undefined, o: { off?: str
   return { off: (current?.off ?? []).filter((n) => !names.includes(n)), ...aws, ...also([...new Set([...kept, ...turnedOn])]) };
 }
 
+/** What to do about a login its gate refused, or null. An expired Codex access token is routine, and a new Codex sign-in ends the login on every machine that has it. */
+export function skippedLoginAdvice(s: { id: string; reason: string }): string | null {
+  if (s.id === "codex" && s.reason === "access token expired") return "Codex renews it the next time it runs on this machine; a new sign-in would end it on every machine that has it, so ask whoever looks after them first";
+  return s.reason === "access token expired" || s.reason === "logged-out stub" ? `run ${s.id} login on this machine` : null;
+}
+
 /** One kept file from the receiver (session-move parseAgentAuthReceiverOutput's `kept`), as the line that says why and what to do. */
 export function keptLoginNote(kept: string): string {
   const owned = /^(.*) host-owned$/.exec(kept);

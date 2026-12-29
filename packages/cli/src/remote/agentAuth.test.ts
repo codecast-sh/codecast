@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  skippedLoginAdvice,
   AGENT_AUTH_SOURCES, AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, codexAuthHealth,
   antigravityAuthHealth, collectAgentAuthBundle, withoutOptInLogins, describeBundle, filterProviderAuthMap, geminiAuthHealth, grokAuthHealth, mirrorEnvSkipReason,
   parseClientVersion, planAgentAuthPush, readClaudeSettingsEnvForMirror, readInstalledClientVersions, trustOnlyBundle, type AgentAuthBundle,
@@ -39,6 +40,15 @@ function write(rel: string, content: string | Buffer): void {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, content);
 }
+
+test("skippedLoginAdvice: no new Codex sign-in for a login that only ran out", () => {
+  const expired = skippedLoginAdvice({ id: "codex", reason: "access token expired" });
+  expect(expired).toContain("Codex renews it the next time it runs on this machine");
+  expect(expired).not.toContain("codex login");
+  expect(skippedLoginAdvice({ id: "codex", reason: "logged-out stub" })).toBe("run codex login on this machine");
+  expect(skippedLoginAdvice({ id: "gh", reason: "access token expired" })).toBe("run gh login on this machine");
+  expect(skippedLoginAdvice({ id: "pi", reason: "cannot be read" })).toBeNull();
+});
 
 describe("codexAuthHealth — the live-JWT gate", () => {
   test("a live access token ships, with last_refresh for the host-fresher rule", () => {
