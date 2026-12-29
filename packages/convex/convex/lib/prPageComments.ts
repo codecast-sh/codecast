@@ -94,7 +94,7 @@ export async function findPageEcho(
  * echo is, and `recordMirror` landing later writes the same id and link again,
  * which changes nothing. True when a new row was stored.
  */
-export async function storePageComment(ctx: { db: any }, pr: Doc<"pull_requests">, comment: any): Promise<boolean> {
+export async function storePageComment(ctx: { db: any }, pr: Doc<"pull_requests">, comment: any, arrived: number): Promise<boolean> {
   const echo = await findPageEcho(ctx, pr, comment);
   if (echo) {
     await ctx.db.patch(echo._id, {
@@ -112,6 +112,7 @@ export async function storePageComment(ctx: { db: any }, pr: Doc<"pull_requests"
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
     github_edited_at: new Date(comment.updated_at).getTime(),
+    github_arrived: arrived,
     // The link and the face, as a line comment keeps them. Not author_kind:
     // "github" rows cannot be edited or deleted through codeComments.update and
     // remove, a change for these rows that this ingest has no business making.
