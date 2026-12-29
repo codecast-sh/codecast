@@ -2,6 +2,7 @@ import { conversationIdFromPath } from "./desktopHandoff";
 import { applyShellVisibility, isCallPanelWindow, isPaletteWindow } from "./windowRole";
 import { useSyncExternalStore } from "react";
 import { naturalTier, type FaceTier, type FacesMode } from "./calls/faceCrop";
+import { isShellWindowRoute } from "../../electron/appWindows.mjs";
 import { BrowserBannerGate, bannerEntity } from "./notificationGate";
 import { PANE_EMBED } from "./browserPane";
 import type { DesktopMenuKeys } from "@codecast/shared/contracts/keyBindings";
@@ -1300,8 +1301,8 @@ export function shouldApplyAutoDeepLink(now: number = Date.now(), lastInputAt: n
 //    handoff card so the switch is theirs to make. This is the ONLY notice the
 //    link gets, so the caller must show it through a path that cannot fail
 //    quietly (a static import, not a lazy chunk).
-//  - ignore: the link names nothing navigable, or the user is already looking
-//    at the target.
+//  - ignore: the link names nothing navigable, or one of the shell's own
+//    windows, or the user is already looking at the target.
 export type DeepLinkArrival = { kind: "navigate" | "offer"; path: string } | { kind: "ignore" };
 
 export function planDeepLinkArrival(
@@ -1313,6 +1314,7 @@ export function planDeepLinkArrival(
   const raw = parseDesktopDeepLinkPath(url);
   if (!raw) return { kind: "ignore" };
   const { path, auto } = extractDeepLinkIntent(raw);
+  if (isShellWindowRoute(path)) return { kind: "ignore" };
   if (!auto || shouldApplyAutoDeepLink(now, lastInputAt)) return { kind: "navigate", path };
   const convId = conversationIdFromPath(path);
   if (convId && currentSessionId === convId) return { kind: "ignore" };
