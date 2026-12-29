@@ -22,7 +22,7 @@
  * agent's finger the way it draws its browser cursor.
  */
 
-import type { FrameSource, FrameSourceHandlers, FrameSourceOptions, WatchAction, WatchEngine, WatchInput } from "../browser/watchSource.js";
+import type { FrameSource, FrameSourceHandlers, FrameSourceOptions, WatchAction, WatchEngine, SimButton, WatchInput } from "../browser/watchSource.js";
 import { WatchOpenError } from "../browser/watchSource.js";
 import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -90,6 +90,8 @@ export function typeLines(text: string): string[] {
 
 const fmt = (n: number) => String(Math.round(n * 10) / 10);
 
+const BUTTONS: ReadonlySet<string> = new Set<SimButton>(["home", "lock", "side", "siri", "applepay"]);
+
 /** How long a pause ends a trackpad scroll and lifts its finger. */
 const WHEEL_SETTLE_MS = 140;
 
@@ -147,6 +149,7 @@ export class SimInputMapper {
         for (const l of typeLines(ev.text)) this.send(l);
         return;
       case "button":
+        if (!BUTTONS.has(ev.button)) return;
         this.endWheel();
         this.send(`button ${ev.button}`);
         return;
