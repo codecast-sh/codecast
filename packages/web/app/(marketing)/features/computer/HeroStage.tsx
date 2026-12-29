@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { useDocumentVisible } from "@/hooks/useDocumentVisible";
 import { useWatchEffect } from "@/hooks/useWatchEffect";
 import { SOL } from "../../blog/blogChrome";
 import { HERO_STEPS, HERO_TERM, HUMAN_NOTE } from "./data";
@@ -36,11 +37,14 @@ export function HeroStage() {
   const [typed, setTyped] = useState(0);
   const termRef = useRef<HTMLDivElement>(null);
 
+  // Both clocks stand still in a hidden tab (useStepClock in ../browser/kit says why).
+  const visible = useDocumentVisible();
+
   const s = still ? LAST : step;
 
   // The agent's steps.
   useWatchEffect(() => {
-    if (still || !playing) return;
+    if (still || !playing || !visible) return;
     const t = setTimeout(() => {
       if (step === LAST) {
         setStep(0);
@@ -48,15 +52,15 @@ export function HeroStage() {
       } else setStep(step + 1);
     }, HERO_STEPS[step].ms);
     return () => clearTimeout(t);
-  }, [step, playing, still]);
+  }, [step, playing, still, visible]);
 
   // The human's typing: its own clock, because the human never waits on the agent.
   useWatchEffect(() => {
-    if (still) return;
+    if (still || !visible) return;
     const done = typed >= HUMAN_NOTE.length;
     const t = setTimeout(() => setTyped(done ? 15 : typed + 1), done ? 2600 : HUMAN_NOTE[typed] === "\n" ? 420 : 75 + ((typed * 37) % 60));
     return () => clearTimeout(t);
-  }, [typed, still]);
+  }, [typed, still, visible]);
 
   // Keep the newest terminal line in view.
   useWatchEffect(() => {

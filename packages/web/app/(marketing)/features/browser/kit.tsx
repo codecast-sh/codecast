@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useDocumentVisible } from "@/hooks/useDocumentVisible";
 import { useWatchEffect } from "@/hooks/useWatchEffect";
 import { SOL } from "../../blog/blogChrome";
 import { C } from "../kit";
@@ -22,16 +23,20 @@ export { useStillMode } from "../kit";
 
 /**
  * A step clock: advances through `durations` (ms each) and loops, paused by
- * `playing`. In still mode it sits on the last step.
+ * `playing`. In still mode it sits on the last step. It stands still in a
+ * hidden tab: Chrome ends CSS animations and transitions only when it draws a
+ * frame, so a clock running behind other tabs keeps every element it removes
+ * (a setup page left open for three days held a million, in 4.5 GB).
  */
 export function useStepClock(durations: number[], still: boolean, playing = true): [number, (n: number) => void] {
   const [step, setStep] = useState(0);
   const last = durations.length - 1;
+  const visible = useDocumentVisible();
   useWatchEffect(() => {
-    if (still || !playing) return;
+    if (still || !playing || !visible) return;
     const t = setTimeout(() => setStep(step >= last ? 0 : step + 1), durations[step]);
     return () => clearTimeout(t);
-  }, [step, still, playing]);
+  }, [step, still, playing, visible]);
   return [still ? last : step, setStep];
 }
 

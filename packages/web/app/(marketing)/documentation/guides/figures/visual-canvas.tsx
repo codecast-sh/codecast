@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { HtmlSnippet } from "@/components/HtmlSnippet";
+import { useDocumentVisible } from "@/hooks/useDocumentVisible";
 import { useNearViewport } from "@/hooks/useNearViewport";
 import { useWatchEffect } from "@/hooks/useWatchEffect";
 import { SOL } from "../../../blog/blogChrome";
@@ -130,12 +131,13 @@ export function CanvasThemesFigure() {
   const [example, setExample] = useState(0);
   const [theme, setTheme] = useState(0);
   const [auto, setAuto] = useState(true);
+  const visible = useDocumentVisible();
 
   useWatchEffect(() => {
-    if (!seen || !auto) return;
+    if (!seen || !auto || !visible) return;
     const id = setInterval(() => setTheme((n) => (n + 1) % THEMES.length), CYCLE_MS);
     return () => clearInterval(id);
-  }, [seen, auto]);
+  }, [seen, auto, visible]);
 
   const th = THEMES[theme];
   return (
