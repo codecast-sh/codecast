@@ -1234,6 +1234,7 @@ export default defineSchema({
     // get a settle wake sent on its behalf (workerSettle.ts).
     reported_to_parent_at: v.optional(v.number()),
     // Most advanced routine report delivered for the parent's current request.
+    worker_request_id: v.optional(v.id("pending_messages")),
     worker_return: v.optional(v.union(v.literal("ended"), v.literal("done"))),
     // Absolute flag: a truthy value means dismissed until a user action clears
     // it. Never compare against `updated_at` — dozens of mutations bump that

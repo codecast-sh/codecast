@@ -367,6 +367,7 @@ export async function enqueuePendingMessage(
   fields: {
     content: string;
     parentRequest?: boolean;
+    parentReport?: { worker: Id<"conversations">; request?: Id<"pending_messages">; done: boolean };
     image_storage_id?: Id<"_storage">;
     image_storage_ids?: Id<"_storage">[];
     client_id?: string;
@@ -600,9 +601,21 @@ export async function enqueuePendingMessage(
     ...(answersThreadState ? answeredThreadStateFields() : {}),
     // Only a new request from the parent renews automatic delivery. This
     // runs after client-id deduplication, so a retry cannot reopen work.
-    ...(fields.parentRequest ? { worker_return: undefined } : {}),
+    ...(fields.parentRequest ? { worker_return: undefined, worker_request_id: messageId } : {}),
     ...(conversation.reported_to_parent_at ? { reported_to_parent_at: undefined } : {}),
   });
+  // Only a newly inserted report can cover a settle. If the parent's next
+  // request is still queued, this report belongs to the preceding assignment.
+  const report = fields.parentReport;
+  if (report) {
+    const request = report.request && await ctx.db.get(report.request);
+    if (!request || request.status === "injected" || request.status === "delivered") {
+      await ctx.db.patch(report.worker, {
+        reported_to_parent_at: Date.now(),
+        ...(report.done ? { worker_return: "done" as const } : {}),
+      });
+    }
+  }
   // "I messaged it, show it to me": a nested session through its parent, or
   // adopted on its own when that parent is never listed (a flow station).
   if (fields.human === true) await bringNestedThreadToInbox(ctx, conversation);
@@ -1137,6 +1150,9 @@ export async function performSessionSend(
   const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
+    parentReport: senderConversation && !args.raw && !args.direct && String(senderConversation.parent_conversation_id) === String(target._id)
+      ? { worker: senderConversation._id, request: senderConversation.worker_request_id, done: args.intent === "done" }
+      : undefined,
     parentRequest: !!senderConversation && !args.raw && !args.direct && (args.intent ?? "request") === "request" &&
       target.is_subagent === true && String(target.parent_conversation_id) === String(senderConversation._id),
     content: args.raw
@@ -1158,10 +1174,6 @@ export async function performSessionSend(
     // Only a session hands work over out of sight; a person's send always shows the session.
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,
   });
-  if (senderConversation && !args.raw && !args.direct && String(senderConversation.parent_conversation_id) === String(target._id)) {
-    await ctx.db.patch(senderConversation._id, { reported_to_parent_at: Date.now(), ...(args.intent === "done" && !senderConversation.has_pending_messages ? { worker_return: "done" as const } : {}) });
-  }
-
   // Immediate liveness signal so the CLI can warn "the session looks offline" right away,
   // rather than the sender only finding out via the cron's delayed notice. The
   // daemon that owns the session delivers it, and an idle session's own
