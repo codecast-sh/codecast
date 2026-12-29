@@ -208,6 +208,8 @@ const { ConvexProviderWithAuth } = await import("convex/react");
 const { getFunctionName } = await import("convex/server");
 const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../store/inboxStore");
+const { flushAnswers } = await import("../lib/queryAnswers");
+const { flushSyncPublishes } = await import("../store/syncTransaction");
 // The store hydrates from IndexedDB as its module loads and writes
 // draftsHydrated once the first keys land. Let that happen before any world is
 // built, or a slow machine lands the write inside a measured action.
@@ -344,8 +346,13 @@ const tally = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0)
 const railMounted = () => until(() => !!host.querySelector("[data-comment-rail]"), "the comments rail to mount");
 
 // Everything one action caused: React commits, store writes, Convex asks, DOM
-// mutations and forced layouts.
+// mutations and forced layouts. Query answers are written to the store a while
+// after they arrive (lib/queryAnswers): the setup's are written before the
+// count starts and the action's before it ends, so no timer decides which run
+// a write falls in.
+const landAnswers = () => act(async () => { flushAnswers(); flushSyncPublishes(); });
 async function measure(action: () => Promise<void>): Promise<Report> {
+  await landAnswers();
   commits = 0;
   renderMs = 0;
   commitMs = [];
@@ -369,6 +376,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   if (scanShadowRoots) for (const el of host.querySelectorAll("*")) if (el.shadowRoot) watch(el.shadowRoot);
   onShadowRoot = watch;
   await action();
+  await landAnswers();
   onShadowRoot = null;
   mutations += mo.takeRecords().length;
   mo.disconnect();
