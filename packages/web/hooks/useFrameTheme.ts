@@ -44,9 +44,9 @@ function surfaceBehind(el: Element | null): string | null {
  *  theme name, a published HTML page the token values too, any other page
  *  ignores it. It carries only colours, so it is posted to whatever origin the
  *  frame holds. */
-function postTheme(frame: HTMLIFrameElement | null, theme: string, blend: boolean) {
+function postTheme(frame: HTMLIFrameElement | null, theme: string, blend: boolean, inPlace: boolean) {
   try {
-    const tokens = liveTokens(frame);
+    const tokens = liveTokens(inPlace ? frame : null);
     const surface = blend ? surfaceBehind(frame) : null;
     if (surface) tokens["sol-bg"] = surface;
     frame?.contentWindow?.postMessage({ type: PAGE_THEME_MESSAGE, theme, tokens }, "*");
@@ -60,28 +60,31 @@ function postTheme(frame: HTMLIFrameElement | null, theme: string, blend: boolea
  * on every theme or style change, and returns the load handler that posts again
  * for each new document the frame commits, so a navigation inside the frame
  * keeps it too. `blend` makes --sol-bg the surface the frame sits on, for a
- * page shown frameless inside the thread.
+ * page shown frameless inside the thread. `inPlace` reads the colours where the
+ * frame stands, which a preview of another theme can change, not the window's:
+ * only for a frame that needs it, since jsdom takes twice as long per level of
+ * nesting to read one there and a test of a whole conversation never ends.
  */
-export function useFrameTheme(frameRef: RefObject<HTMLIFrameElement | null>, { blend = false } = {}) {
+export function useFrameTheme(frameRef: RefObject<HTMLIFrameElement | null>, { blend = false, inPlace = false } = {}) {
   const { theme, visualStyle } = useTheme();
   useWatchEffect(() => {
     // The provider swaps the root's classes in its own effect, which runs
     // after this one; read the tokens once that has painted. A colour theme
     // writes its variables inline on the root, so a change there posts too.
-    let raf = requestAnimationFrame(() => postTheme(frameRef.current, theme, blend));
+    let raf = requestAnimationFrame(() => postTheme(frameRef.current, theme, blend, inPlace));
     const observer =
       typeof MutationObserver === "undefined"
         ? null
         : new MutationObserver(() => {
             cancelAnimationFrame(raf);
-            raf = requestAnimationFrame(() => postTheme(frameRef.current, theme, blend));
+            raf = requestAnimationFrame(() => postTheme(frameRef.current, theme, blend, inPlace));
           });
     observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
     return () => {
       observer?.disconnect();
       cancelAnimationFrame(raf);
     };
-  }, [theme, visualStyle, blend]);
-  const onLoad = useCallback(() => postTheme(frameRef.current, theme, blend), [frameRef, theme, blend]);
+  }, [theme, visualStyle, blend, inPlace]);
+  const onLoad = useCallback(() => postTheme(frameRef.current, theme, blend, inPlace), [frameRef, theme, blend, inPlace]);
   return { theme, onLoad };
 }
