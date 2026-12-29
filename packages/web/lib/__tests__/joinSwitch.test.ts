@@ -19,6 +19,7 @@ const realAsrPipe = { ...await import("../calls/asrPipe") };
 afterAll(() => { mock.module("../calls/asrPipe", () => realAsrPipe); });
 let heard: ((text: string) => void) | null = null;
 let finishing: Promise<void> = Promise.resolve();
+let words = () => {};
 mock.module("../calls/asrPipe", () => ({
   ...realAsrPipe,
   openAsrPipe: (opts: any) => {
@@ -77,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  words();
   walkie.observeWalkie({ bursts: [], doorOpen: false });
   await walkie.endWalkie();
   restore();
@@ -243,6 +245,74 @@ describe("a plain Join pressed while an answered ring waits for the server", () 
   }
 });
 
+describe("an answer the server is slow to take, overtaken by a newer press", () => {
+  const CY = "dm:me:cy";
+  /** On a call with Cy, answers Ann's ring; `settle` is the server's reply. */
+  async function answerAnn() {
+    await join(CY);
+    let settle!: (reply: () => unknown) => void;
+    const held = new Promise<() => unknown>((r) => { settle = r; });
+    callManager.bindConvex({
+      ...convex,
+      mutation: async (fn: any, args: any) => {
+        if (args?.invite_id === "in1") return (await held)();
+        return convex.mutation(fn, args);
+      },
+    });
+    const answered = walkie.runVoiceCommand("acceptInvite", ["in1", A]);
+    await until("the answer going out", () => S().call.roomKey === A);
+    return async (reply: () => unknown) => { settle(reply); await answered; await new Promise((r) => setTimeout(r, 5)); };
+  }
+  const replies: Array<[string, () => unknown]> = [
+    ["taken", () => ({ room_key: A })],
+    ["too late, the room empty", () => ({ room_key: A, expired: true })],
+    ["refused", () => { throw new Error("no"); }],
+  ];
+  for (const [name, reply] of replies) {
+    test(`${name}: a switch stays switched`, async () => {
+      const settle = await answerAnn();
+      await join(B, { switchRoom: true });
+      await seatedIn(B);
+      const { error } = S().call;
+      await settle(reply);
+      expect(S().call).toMatchObject({ roomKey: B, phase: "connected", error });
+      await staysInB();
+      expect(named("joinRoom").filter((c) => c.args.room_key === A)).toEqual([]);
+    });
+
+    test(`${name}: End stays ended`, async () => {
+      const settle = await answerAnn();
+      await walkie.runVoiceCommand("leaveCall", [A, true]);
+      await settle(reply);
+      expect(S().call).toMatchObject({ phase: "idle", roomKey: null, error: null });
+    });
+  }
+
+  test("a second ring answered meanwhile is the one joined", async () => {
+    const settle = await answerAnn();
+    await walkie.runVoiceCommand("acceptInvite", ["in2", B]);
+    await settle(() => ({ room_key: A }));
+    await staysInB();
+  });
+
+  test("the walkie handing its seat back is no press: the answer still joins", async () => {
+    await listenToAnn();
+    let answer!: () => void;
+    const held = new Promise<void>((r) => { answer = r; });
+    callManager.bindConvex({ ...convex, mutation: async (fn: any, args: any) => {
+      if (getFunctionName(fn).endsWith("respondInvite")) await held;
+      return convex.mutation(fn, args);
+    } });
+    const answered = walkie.runVoiceCommand("acceptInvite", ["in1", A]);
+    // A brushed key: the seat goes back at once.
+    walkie.observeWalkie({ bursts: [], doorOpen: true });
+    await until("the seat going back", () => S().call.phase === "idle");
+    answer();
+    await answered;
+    await seatedIn(A);
+  });
+});
+
 describe("a Join pressed while the person is talking into a burst", () => {
   test("a plain Join raises the room and the words go on", async () => {
     await talk();
@@ -252,28 +322,68 @@ describe("a Join pressed while the person is talking into a burst", () => {
     expect(S().call).toMatchObject({ roomKey: A, muted: false });
   });
 
-  test("switchRoom lands the message first, and its release leaves the new huddle's microphone alone", async () => {
-    await talk();
-    await join(B, { switchRoom: true });
+  /** The message lands whole, and its release leaves the new huddle's
+   *  microphone alone, however long the last words take to come back. */
+  async function movesOn(press: () => Promise<unknown>) {
+    finishing = new Promise((r) => { words = r; });
+    const pressed = press();
     await seatedIn(B);
-    const order = mutations.map((m) => `${m.name.split(":")[1]} ${m.args.room_key ?? m.args.content ?? ""}`);
-    expect(order).toContain("finalizeVoiceBurst on my way");
-    expect(order.indexOf("finalizeVoiceBurst on my way")).toBeLessThan(order.indexOf(`joinRoom ${B}`));
-    expect(walkie.getWalkieStatus().sending).toBeNull();
+    expect(callManager.getRoom() as unknown).toBe(FakeRoom.made.at(-1));
+    expect(S().call.muted).toBe(false);
+    words();
+    await pressed;
+    await until("the message landing", () => named("finalizeVoiceBurst").length > 0 && !walkie.getWalkieStatus().sending);
+    expect(named("finalizeVoiceBurst").map((c) => c.args.content)).toEqual(["on my way"]);
     expect(S().call.muted).toBe(false);
     await staysInB();
     expect(S().call.muted).toBe(false);
+  }
+
+  const presses: Array<[string, () => Promise<unknown>]> = [
+    ["switchRoom from another window", () => join(B, { switchRoom: true })],
+    ["switchRoom pressed in this window", () => callManager.joinCall(B, { intent: "deliberate", switchRoom: true })],
+    ["a plain Join pressed in this window", () => callManager.joinCall(B, { intent: "deliberate" })],
+    ["a start", () => callManager.startHuddle({ roomKey: B, toUserIds: ["cy"] })],
+    ["an answered ring", () => callManager.acceptInvite("in1", B)],
+  ];
+  for (const [name, press] of presses) {
+    test(`${name} ends the burst and moves on`, async () => {
+      await talk();
+      await movesOn(press);
+    });
+  }
+
+  test("so does a switch pressed just after the key came up, the last words still on their way", async () => {
+    await talk();
+    await movesOn(async () => {
+      void walkie.runVoiceCommand("endBurst", []);
+      await new Promise((r) => setTimeout(r, 5));
+      expect(named("finalizeVoiceBurst")).toEqual([]);
+      await join(B, { switchRoom: true });
+    });
   });
 
-  test("End pressed while the message is landing wins over the switch", async () => {
-    await talk();
-    let release!: () => void;
-    finishing = new Promise((r) => { release = r; });
-    const switching = join(B, { switchRoom: true });
-    await walkie.runVoiceCommand("leaveCall", [A, true]);
-    release();
-    await switching;
-    expect(S().call.phase).toBe("idle");
-    expect(named("joinRoom").map((c) => c.args.room_key)).toEqual([A]);
-  });
+  for (const [name, end] of [
+    ["End", () => walkie.runVoiceCommand("leaveCall", [A, true])],
+    ["End on the walkie's card", () => walkie.runVoiceCommand("endWalkie", [])],
+  ] as const) {
+    test(`${name}, pressed while a burst still being set up holds the switch, wins over it`, async () => {
+      let opened!: () => void;
+      const held = new Promise<void>((r) => { opened = r; });
+      callManager.bindConvex(convex);
+      walkie.bindWalkie({ ...convex, mutation: async (fn: any, args: any) => {
+        if (getFunctionName(fn).endsWith("startVoiceBurst")) await held;
+        return convex.mutation(fn, args);
+      } });
+      void walkie.runVoiceCommand("startBurst", ["c1", A, "burst-1"]);
+      await until("heard live", () => !!walkie.getWalkieStatus().sending?.heardLive);
+      const switching = join(B, { switchRoom: true });
+      const ending = end();
+      opened();
+      await Promise.all([switching, ending]);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(S().call.phase).toBe("idle");
+      expect(named("joinRoom").map((c) => c.args.room_key)).toEqual([A]);
+    });
+  }
 });

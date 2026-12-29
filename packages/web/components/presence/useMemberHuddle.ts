@@ -7,6 +7,7 @@ import { useFaceRowSelect } from "../../hooks/useFaceRow";
 import type { LiveRoomRow } from "../../hooks/useLiveRooms";
 import { useDesktopWindowRole } from "../../hooks/useDesktopWindowRole";
 import { showCallPanel, voiceHostElsewhere } from "../../lib/desktop";
+import { JOIN_MEDIA } from "../../lib/calls/joinPrefs";
 import { huddleInOtherWindow } from "../../lib/calls/huddleWindow";
 import { getWalkieStatus, inOwnCall, walkieCallState } from "../../lib/calls/walkie";
 
@@ -25,7 +26,7 @@ const onOwnCall = (): boolean => {
 };
 
 export interface MemberHuddle {
-  /** The word on the control: Join huddle · In huddle · Huddle · Knock · Knocked. */
+  /** The word on the control: Join huddle · Switch huddle · In huddle · Huddle · Knock · Knocked. */
   label: string;
   title: string;
   /** The knock is already at the door: a state, not a gesture. */
@@ -156,7 +157,7 @@ export function memberHuddleGesture(f: {
     if (f.callHere === f.ownRoom) return { label: "In huddle", title: "You are in your huddle", waiting: true, act: { kind: "none" } };
     if (f.myCall && f.myCall !== f.ownRoom) return { label: "Huddle", title: "", waiting: true, hidden: true, act: { kind: "none" } };
     return f.ownRoomLive
-      ? { label: "Join huddle", title: "Join your huddle — you arrive muted", waiting: false, act: { kind: "join", roomKey: f.ownRoom } }
+      ? { label: "Join huddle", title: `Join your huddle ${JOIN_MEDIA}`, waiting: false, act: { kind: "join", roomKey: f.ownRoom } }
       : { label: "Huddle", title: "Start a huddle with just you", waiting: false, act: { kind: "start-own", roomKey: f.ownRoom } };
   }
   if (f.addTo) {
@@ -167,7 +168,10 @@ export function memberHuddleGesture(f: {
       return { label: "In huddle", title: `You are in this huddle with ${f.displayName}`, waiting: true, act: { kind: "none" } };
     }
     const switchRoom = !!f.callHere && f.callHere !== f.inRoomKey;
-    return { label: "Join huddle", title: "Join the huddle — you arrive muted", waiting: false, act: { kind: "join", roomKey: f.inRoomKey, ...(switchRoom ? { switchRoom } : {}) } };
+    const act: MemberHuddleAct = { kind: "join", roomKey: f.inRoomKey, ...(switchRoom ? { switchRoom } : {}) };
+    return switchRoom && f.ownCall
+      ? { label: "Switch huddle", title: `Leave your call and join theirs ${JOIN_MEDIA}`, waiting: false, act }
+      : { label: "Join huddle", title: `Join the huddle ${JOIN_MEDIA}`, waiting: false, act };
   }
   // "Knocked" is a state, not a gesture: the knock is already at the door and
   // there is nothing left to do but wait for it to open. LiveNow answers this
