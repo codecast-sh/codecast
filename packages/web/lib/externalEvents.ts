@@ -452,10 +452,11 @@ const FOLDED_IN_TRANSCRIPT: ReadonlySet<string> = new Set([
 /**
  * The runs of git activity in a transcript, each drawn as one row in the place
  * of its first event. `rows` is the timeline in order: a row that draws
- * nothing sits inside a run without ending it, and any other row ends it.
+ * nothing sits inside a run without ending it, and any other row ends it. A row
+ * is asked only while a run is open, so a transcript without git costs nothing.
  * `runs` is keyed by the first event's id; `folded` holds the rest.
  */
-export function foldExternalEventRuns(rows: { event?: ExternalEventRecord; invisible?: boolean }[]): {
+export function foldExternalEventRuns(rows: { event?: ExternalEventRecord; drawsNothing?: () => boolean }[]): {
   runs: Map<string, ExternalEventGroup>;
   folded: Set<string>;
 } {
@@ -470,9 +471,9 @@ export function foldExternalEventRuns(rows: { event?: ExternalEventRecord; invis
     }
     run = [];
   };
-  for (const { event, invisible } of rows) {
+  for (const { event, drawsNothing } of rows) {
     if (event && FOLDED_IN_TRANSCRIPT.has(event.kind ?? "")) run.push(event);
-    else if (!invisible) close();
+    else if (run.length && !drawsNothing?.()) close();
   }
   close();
   return { runs, folded };
