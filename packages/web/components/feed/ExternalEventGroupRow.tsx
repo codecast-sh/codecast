@@ -13,6 +13,7 @@ import {
   externalEventRowToExternalEvent,
   externalEventStyle,
   type ExternalEventGroup,
+  type ExternalEventPhrase,
 } from "../../lib/externalEvents";
 import { AccentWord, ActorFace, EventRefPills, ExternalEventRow } from "./ExternalEventRow";
 
@@ -64,6 +65,19 @@ export function ExternalEventGroupRow({
   const newest = events[0];
   const oldest = events[events.length - 1];
 
+  const phrase = (p: ExternalEventPhrase) =>
+    p.accent ? (
+      <AccentWord accent={p.accent}>{p.text}</AccentWord>
+    ) : p.title ? (
+      <>
+        <span className="text-sol-text-dim flex-shrink-0">{externalEventStyle(p.kind).verb}</span>
+        <span className="text-sol-text truncate min-w-0" title={p.title}>{p.title}</span>
+        {p.count > 1 ? <span className="text-sol-text-dim tabular-nums flex-shrink-0">×{p.count}</span> : null}
+      </>
+    ) : (
+      <span className={`text-sol-text ${transcript ? "truncate min-w-0" : ""}`}>{p.text}</span>
+    );
+
   return (
     <div className={`group relative ${className}`} data-event-group={group.key}>
       <div
@@ -102,28 +116,36 @@ export function ExternalEventGroupRow({
                 ) : null}
               </span>
             ) : null}
-            {group.phrases.map((p, i) => (
-              <React.Fragment key={p.kind}>
-                {i > 0 ? <span className="text-sol-text-dim/50">·</span> : null}
-                {p.accent ? (
-                  <AccentWord accent={p.accent}>{p.text}</AccentWord>
-                ) : p.title ? (
-                  <>
-                    <span className="text-sol-text-dim flex-shrink-0">{externalEventStyle(p.kind).verb}</span>
-                    <span className="text-sol-text truncate min-w-0" title={p.title}>{p.title}</span>
-                    {p.count > 1 ? <span className="text-sol-text-dim tabular-nums flex-shrink-0">×{p.count}</span> : null}
-                  </>
-                ) : (
-                  <span className={`text-sol-text ${transcript ? "flex-shrink-0" : ""}`}>{p.text}</span>
-                )}
-              </React.Fragment>
-            ))}
-            {branch ? (
-              <span className="font-mono text-meta text-sol-text-dim/80 flex-shrink-0 truncate max-w-[16rem]" title={branches.join("\n")}>{branch}</span>
-            ) : null}
-            <span className="inline-flex items-center self-center gap-0.5 text-meta text-sol-text-dim flex-shrink-0">
+            {transcript ? (
+              <>
+                {phrase(lead)}
+                {/* On a narrow pane the extras give way first, then the title. */}
+                <span className="truncate min-w-0 shrink-[9999]">
+                  {group.phrases.slice(1).map((p) => (
+                    <React.Fragment key={p.kind}>
+                      <span className="text-sol-text-dim/50 mr-1.5">·</span>
+                      <span className="text-sol-text mr-1.5">{p.text}</span>
+                    </React.Fragment>
+                  ))}
+                  {branch ? <span className="font-mono text-sol-text-dim/80" title={branches.join("\n")}>{branch}</span> : null}
+                </span>
+              </>
+            ) : (
+              <>
+                {group.phrases.map((p, i) => (
+                  <React.Fragment key={p.kind}>
+                    {i > 0 ? <span className="text-sol-text-dim/50">·</span> : null}
+                    {phrase(p)}
+                  </React.Fragment>
+                ))}
+                {branch ? (
+                  <span className="font-mono text-meta text-sol-text-dim/80 flex-shrink-0 truncate max-w-[16rem]" title={branches.join("\n")}>{branch}</span>
+                ) : null}
+              </>
+            )}
+            <span className="inline-flex items-center self-center gap-0.5 text-meta text-sol-text-dim tabular-nums flex-shrink-0" title={`${events.length} events`}>
               <ChevronRight className={`w-3 h-3 transition-transform ${open ? "rotate-90" : ""}`} />
-              {events.length} events
+              {transcript ? events.length : `${events.length} events`}
             </span>
             <span
               className="ml-auto text-meta text-sol-text-dim tabular-nums flex-shrink-0 pl-1"
