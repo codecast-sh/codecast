@@ -6,6 +6,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isRecordsReservation } from "@codecast/shared/contracts";
+import { isDeviceOnline } from "../ccAccountsShared";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./blockedWorkers";
 
 type Ctx = { db: any };
@@ -45,13 +46,16 @@ export async function noteKept(ctx: Ctx, left: readonly Conv[]): Promise<void> {
 
 /**
  * The reservation ended: the notes come off, and a recovery pass picks the stopped sessions up the normal way. Without
- * the pass nothing would, because each stop booked its check long ago.
+ * the pass nothing would, because each stop booked its check long ago. A machine that is offline now is left out of
+ * that pass, so its row gets a check that is already due: its next beat books the pass it missed (resumeRecovery).
  */
-export async function releaseRecordsMachine(ctx: Ctx & { scheduler: any }, userId: Id<"users">, deviceId: string): Promise<void> {
+export async function releaseRecordsMachine(ctx: Ctx & { scheduler: any }, userId: Id<"users">, device: Device): Promise<void> {
   const noted: Conv[] = await ctx.db
     .query("conversations")
     .withIndex("by_user_pending_api_error", (q: any) => q.eq("user_id", userId).eq("pending_api_error", true))
     .collect();
-  for (const c of noted) if (c.owner_device_id === deviceId && c.session_error === RECORDS_KEPT_NOTE) await ctx.db.patch(c._id, withoutKeptNote(c));
+  for (const c of noted) if (c.owner_device_id === device.device_id && c.session_error === RECORDS_KEPT_NOTE) await ctx.db.patch(c._id, withoutKeptNote(c));
+  const now = Date.now();
+  if (!isDeviceOnline(device, now)) await ctx.db.patch(device._id, { cc_auto_switch_state: { ...device.cc_auto_switch_state, next_check_at: now } });
   await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: userId });
 }
