@@ -453,8 +453,8 @@ async function pauseOnReturn(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Pa
  * person, `since` says which stop's triggers may come back (seatKill
  * wakeRearmsSince).
  *
- * The stop record stays on the row while a message no person wrote leaves
- * triggers down, and goes otherwise. So a record on a session that is not
+ * The stop record stays on the row while any stamped triggers remain down,
+ * including another owner's. So a record on a session that is not
  * stopped means triggers still wait for a person, and a send into any other
  * session reads nothing for this.
  */
@@ -466,8 +466,13 @@ export async function rearmStoppedTriggers(
   const person = "by" in wake ? wake.by : null;
   const own = await bringBackTaken(ctx, conv.user_id, conv._id, "since" in wake ? wake.since : 0);
   let rearmed = own.rearmed;
-  if (person && String(person) !== String(conv.user_id)) rearmed += await reactivateTasksCanceledOnKill(ctx, person, conv._id);
-  if (conv.stop_record && (person || !own.left)) await ctx.db.patch(conv._id, { stop_record: undefined });
+  let left = own.left;
+  if (person && String(person) !== String(conv.user_id)) {
+    const theirs = await bringBackTaken(ctx, person, conv._id, 0);
+    rearmed += theirs.rearmed;
+    left = theirs.left;
+  }
+  if (conv.stop_record && !left) await ctx.db.patch(conv._id, { stop_record: undefined });
   return rearmed;
 }
 
