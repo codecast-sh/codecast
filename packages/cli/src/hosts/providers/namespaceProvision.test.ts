@@ -18,7 +18,7 @@ const remote: RemoteHost = {
   address: "cast-box", user: "devbox", keyPath: "/k/cast-box.key", remoteBaseDir: "/home/devbox/work", homeDir: "/home/devbox",
   proxyCommand: "/b/devbox ssh-proxy cast-box",
 };
-const host: CloudHost = { id: "box123", provider: "namespace", region: "iad", platform: "linux", user: "devbox", keyPath: remote.keyPath, address: "cast-box", proxyCommand: remote.proxyCommand };
+const host: CloudHost = { id: "box123", provider: "namespace", region: "iad", platform: "linux", user: "devbox", keyPath: remote.keyPath, address: "cast-box", proxyCommand: remote.proxyCommand, reservationReadAt: 1 };
 const DAEMON_SCRIPT = `export CODECAST_REMOTE_DEVICE='1' CODECAST_CLOUD='1' HOME='/home/devbox' PATH='/usr/local/bin:/usr/bin:/bin:/home/devbox/.local/bin'; while :; do p=$(cat "$HOME/.codecast/daemon.pid" 2>/dev/null); [ -n "$p" ] && tr '\\0' ' ' 2>/dev/null < /proc/$p/cmdline | grep -q _daemon || /usr/local/bin/cast _daemon; sleep 5; done`;
 const IDLE_SCRIPT = "sleep 300; while :; do sudo -n /usr/local/bin/cast-idle-check; sleep 120; done";
 

@@ -40,7 +40,7 @@ import { parseHostMcpOverrides } from "../cloud/hostMcpOverrides.js";
 import { deviceId } from "../remote/device.js";
 import { ssh, sshDestination, sshIdentity, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { describeHostLogins, keptLoginNote } from "../remote/agentAuth.js";
-import { withReservation } from "../remote/recordsHost.js";
+import { withReservation, writesRefused } from "../remote/recordsHost.js";
 import { syncChoice } from "./syncChoice.js";
 import { ROOT_WORKSPACE_NAME, type AgentLoginsReport } from "../cloud/prepare.js";
 import { DANGLING_SEED_REFS_SCRIPT } from "../cloud/transfer.js";
@@ -915,6 +915,14 @@ function pick(id: string | undefined, what: string): CloudHost {
   return h;
 }
 
+/** pick, for a command that changes the host: one kept for its records is refused before it is woken or dialed, and no flag goes past that. */
+async function pickToChange(id: string | undefined, what: string): Promise<CloudHost> {
+  const h = pick(id, what);
+  const kept = await writesRefused(h);
+  if (kept) die(kept);
+  return h;
+}
+
 function displayHost(id: string | undefined): CloudHost {
   const h = pick(id, "no linux host registered");
   const refusal = displayRefusal(h);
@@ -1093,7 +1101,7 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--service-user <name>", "Create a separate Mac login with SSH and passwordless sudo; preserves the current login")
     .option("--base", "Build codecast's base Mac image on this fresh AWS Mac instead (codecast maintainers): nothing personal goes on it")
     .action(async (id: string | undefined, o: { idle?: string; daemon: boolean; gitIdentity?: string; serviceUser?: string; base?: boolean; shared?: boolean; addUser?: string; github?: string; team?: string; name?: string }) => {
-      const h = pick(id, "no cloud host registered");
+      const h = await pickToChange(id, "no cloud host registered");
       if (o.github && !o.addUser) die("--github requires --add-user");
       if (o.team && !o.shared) die("--team registers a shared host: pass --shared with it");
       if (o.name && !o.team) die("--name names a team machine: pass --team with it");
@@ -1199,7 +1207,7 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--no-restart", "Install and check the new cast, but leave the running daemon alone")
     .option("--force", "Restart even when that would end the sessions in the daemon's own tmux server")
     .action(async (id: string | undefined, o: { restart: boolean; force?: boolean; fromCheckout?: boolean }) => {
-      const h = pick(id, "no linux host registered");
+      const h = await pickToChange(id, "no linux host registered");
       const { hostIdleWatchdogCurrent } = await import("../browser/provisionLinux.js");
       const { hostCastPlatform, updateHostCast } = await import("./updateHost.js");
       console.log(`updating ${h.id} (${h.region})…`);
@@ -1282,7 +1290,7 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--check", "Report only; install nothing")
     .option("--json", "Machine-readable report")
     .action(async (id: string | undefined, o: { check?: boolean; json?: boolean }) => {
-      const h = pick(id, "no host registered");
+      const h = await pickToChange(id, "no host registered");
       const say = (m: string) => { if (!o.json) console.log(fmt.muted(`  ${m}`)); };
       try {
         const { toolsForPrepare } = await import("../cloud/prepare.js");
@@ -1351,6 +1359,9 @@ export function buildHostsCommand(parent: Command): Command {
           for (const line of publishBaseImages(opts, platform)) console.log(`  ${line}`);
           return;
         }
+        // From here on the host is scrubbed, or its disk written out and copied.
+        const kept = await writesRefused(h);
+        if (kept) die(kept);
         if (o.base) {
           if (platform !== "darwin") die("the base image is a Mac image");
           // AWS shares no encrypted snapshot publicly, and none can be decrypted later.
@@ -1393,7 +1404,7 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--force", "Apply again even when the host is in step")
     .option("--json", "Machine-readable report")
     .action(async (id: string | undefined, o: { force?: boolean; json?: boolean }) => {
-      const h = pick(id, "no host registered");
+      const h = await pickToChange(id, "no host registered");
       const say = (m: string) => { if (!o.json) console.log(fmt.muted(`  ${m}`)); };
       try {
         const { runHostSetup, describeHostSetup } = await import("../cloud/hostSetup.js");
@@ -1436,7 +1447,7 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--account", "With --grant: add it to your GitHub account instead, so the host reaches every repository you can (gh needs the admin:public_key scope)")
     .option("--git-identity <identity>", 'The identity commits on the host carry ("Name <email>"); default: this laptop\'s git config')
     .action(async (id: string | undefined, o: { repo?: string; check?: boolean; grant?: boolean; account?: boolean; gitIdentity?: string }) => {
-      const h = pick(id, "no linux host registered");
+      const h = await pickToChange(id, "no linux host registered");
       const localGitRoot = cwdGitRoot();
       const origin = o.repo ?? repoOrigin(localGitRoot);
       if (!origin) die("no repository here to probe against", "run it inside a repo, or pass --repo <origin>");
