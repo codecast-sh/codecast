@@ -396,6 +396,7 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
+    pressed_at?: number;
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -459,7 +460,15 @@ export async function enqueuePendingMessage(
     if (existing) return existing._id;
   }
 
-  if (fields.human) await cancelQuietTurn(ctx, conversation);
+  if (fields.human) {
+    await cancelQuietTurn(ctx, conversation);
+    // A queued request is accepted here too. Its release and transcript echo
+    // may follow another Stop, so neither should lift the hold then.
+    const stopped = conversation.quiet_turn_stopped_at;
+    if (stopped !== undefined && (fields.pressed_at === undefined || fields.pressed_at > stopped)) {
+      await ctx.db.patch(conversation._id, { quiet_turn_stopped_at: undefined });
+    }
+  }
 
   if (conversation.ended_at) {
     const messageId = await insertEnqueuedPendingMessage(ctx, {
@@ -610,7 +619,6 @@ export async function enqueuePendingMessage(
     ...(conversation.status === "completed" ? { status: "active" } : {}),
     ...wakeHideFields(conversation, { machine: hideWake }),
     ...(fields.origin !== "scheduler" && !fields.quiet && conversation.inbox_snoozed_until ? { inbox_snoozed_until: undefined } : {}),
-    ...(fields.human && conversation.quiet_turn_stopped_at ? { quiet_turn_stopped_at: undefined } : {}),
     ...(answersThreadState ? answeredThreadStateFields() : {}),
     // New input opens a new turn, which owes its own report (workerSettle.ts).
     ...(conversation.reported_to_parent_at ? { reported_to_parent_at: undefined } : {}),

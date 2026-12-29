@@ -7,6 +7,7 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import type { SettleVerdict } from "./idleSummary";
 import schema from "./schema";
+import { stopAndSendForUser } from "./daemonCommandUtils";
 import { writeMessageBatch } from "./messages";
 import { scheduleNeedsInputCheck } from "./managedSessions";
 import { scheduleParkCheck } from "./lib/parkCheck";
@@ -351,6 +352,29 @@ test("only a fresh terminal request releases Stop during transcript sync", async
   await w.settle("stalled");
   expect(await w.queued()).toHaveLength(1);
 }, 30_000);
+
+for (const fresh of [true, false]) {
+  test(`Stop and send ${fresh ? "releases an earlier" : "preserves a later"} Stop through queue release and echo`, async () => {
+    const w = await quiet("idle");
+    await pressStop(w);
+    const { user_id, quiet_turn_stopped_at: stopped } = await w.row();
+    const content = "Fix the second test";
+    const pressed = stopped + (fresh ? 10 : -10);
+    const result = await w.t.run(ctx => stopAndSendForUser(ctx, user_id, w.id, content, "replace", pressed, "replace-1"));
+    expect(result.interrupted).toBe(false);
+    const [sent] = await w.queued();
+    expect(sent?.status).toBe("pending");
+    await w.t.run(async ctx => {
+      await writeMessageBatch(ctx, (await ctx.db.get(w.id))!, {
+        conversation_id: w.id, echo_ids: true,
+        messages: [{ role: "user", content, timestamp: stopped + 20, delivery_ids: [sent!._id] }],
+      });
+    });
+    const row = await w.row();
+    expect(row.last_person_turn_at).toBe(stopped + 20);
+    expect(row.quiet_turn_stopped_at).toBe(fresh ? undefined : stopped);
+  }, 30_000);
+}
 
 test("a late echo of a send before Stop does not release it", async () => {
   const w = await quiet("idle");

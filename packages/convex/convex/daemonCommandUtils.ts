@@ -320,7 +320,7 @@ export async function stopAndSendForUser(
   const conv = await requireSessionCommandTarget(ctx, userId, conversationId);
   // A replay of a press that already stopped the turn queues neither the message nor a second stop.
   if (requestId !== undefined && await findSessionCommandByRequest(ctx, conv.user_id, requestId)) return { interrupted: true };
-  await enqueuePendingMessage(ctx, conv, userId, { content, client_id: clientId, human: true, queue: true });
+  await enqueuePendingMessage(ctx, conv, userId, { content, client_id: clientId, human: true, queue: true, pressed_at: pressedAt });
   const sessions: Array<{ agent_status?: string }> = await ctx.db.query("managed_sessions")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).collect();
   const turnRunning = sessions.some((s) => ACTIVE_AGENT_STATUSES.has(s.agent_status ?? "") || MID_TURN_AGENT_STATUSES.has(s.agent_status ?? ""));
