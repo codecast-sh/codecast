@@ -134,7 +134,7 @@ export async function sendGuestSuggestionFor(
     }
     const owner = await ctx.db.get(userId);
     const name = body === row.body ? row.guest_name : `${row.guest_name}, edited by ${personName(owner)}`;
-    await enqueuePendingMessage(ctx, conversation, row.author_user_id, { content: formatUserMessage(name, body), human: true, ...(row.queued ? { queue: true } : {}) });
+    await enqueuePendingMessage(ctx, conversation, row.author_user_id, { content: formatUserMessage(name, body), human: true });
   } else {
     await enqueuePendingMessage(ctx, conversation, userId, { content: guestMessageContent(row.guest_name, body), human: true });
   }

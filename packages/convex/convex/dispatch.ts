@@ -1543,12 +1543,12 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     reorderQueuedForUser(ctx, userId, convId as Id<"conversations">, { messageId, beforeId }),
   mergeQueued: async (ctx, userId, [convId, messageId, intoId]: [string, string, string]) =>
     mergeQueuedForUser(ctx, userId, convId as Id<"conversations">, { messageId, intoId }),
-  // The composer's "Queue for later": a row held for the end of the turn.
+  // For tabs opened before every send went in at once: an ordinary send. Delete with ct-121696.
   queueMessage: async (ctx, userId, [convId, content, clientId, typed]: [string, string, string, string | undefined]) => {
     const conversation = await ctx.db.get(convId as Id<"conversations">);
     if (!conversation) throw new Error("conversation_deleted");
     if (!(await canSendProductMessage(ctx, userId, conversation))) throw new Error("Unauthorized");
-    return await enqueuePendingMessage(ctx, conversation, userId, { content: await composerSendContent(ctx, conversation._id, userId, content), client_id: clientId, human: true, ...composerChannel(typed), queue: true });
+    return await enqueuePendingMessage(ctx, conversation, userId, { content: await composerSendContent(ctx, conversation._id, userId, content), client_id: clientId, human: true, ...composerChannel(typed) });
   },
   releaseQueued: async (ctx, userId, [convId]: [string]) =>
     releaseQueuedForUser(ctx, userId, convId as Id<"conversations">),

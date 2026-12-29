@@ -124,4 +124,12 @@ describe("dispatch composer sends carry no frame of their own", () => {
       expect(row.content).toContain('&lt;session-message from="jxlead01"');
     }
   });
+
+  test("queueMessage from an older tab is delivered at once, never held", async () => {
+    const { ctx, tables } = world();
+    await as(ctx, "uAlice", "queueMessage", ["convBob", "after this, run the tests", "c-queue", undefined]);
+    expect(tables.pending_messages).toHaveLength(1);
+    expect(tables.pending_messages[0].status).toBe("pending");
+    expect(tables.pending_messages[0].queued).toBeUndefined();
+  });
 });

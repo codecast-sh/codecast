@@ -28,7 +28,7 @@ A turn written by several people is consecutive `<user-message from="Name">` par
 
 - **Nothing waits for the end of a turn.** Every send, Enter or ⌘↵, goes in at once, and Claude takes it at the next tool step. "Queue for later" and the line above the composer (sd-462) were removed at Ashot's request on 2026-12-27.
 - **Stop and send** (⇧Esc) is the one message held on purpose: a row with `status: "held", queued: true` that goes in once the turn has stopped (`stopAndSendForUser`, released by `releaseQueuedRows`). Held rows never count as late: the primary row skips them and `inFlightPending` ignores them, so no "unresponsive" banner or auto-resume.
-- `queueMessage`, `reorderQueued`, `mergeQueued` and `releaseQueued` stay in `dispatch.ts` for tabs opened before the removal; delete them once no client calls them (ct-121696).
+- For tabs opened before the removal, `queueMessage` stays in `dispatch.ts` as an ordinary send, `sendSessionMessage` accepts `queue` and ignores it, and `reorderQueued`, `mergeQueued` and `releaseQueued` still work. Delete them once no client calls them (ct-121696).
 
 ## Testing with two people
 

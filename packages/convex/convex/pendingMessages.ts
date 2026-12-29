@@ -404,9 +404,9 @@ export async function enqueuePendingMessage(
     // caused, such as a role's own escalation divider, so the role is not
     // woken to read what it just wrote.
     hold?: boolean;
-    // The composer's "Queue for later": held for the end of the agent's
-    // turn in the session's shared queue (schema pending_messages.queued).
-    queue?: boolean;
+    // Stop and send only (stopAndSendForUser): held until the turn it stops
+    // has ended (schema pending_messages.queued). No other send waits.
+    until_stopped?: boolean;
     // Work a session hands another out of sight: a flow run's brief to the
     // session it runs for (flows.md FL4). A hidden stash and a snooze survive
     // it, as they survive a trigger's wake; everything else wakes as for any send.
@@ -488,7 +488,7 @@ export async function enqueuePendingMessage(
   // A screen recording rides this send: from now on it is sent, and kept.
   await noteScreenRecordingSent(ctx, conversation._id, fromUserId, fields.content);
 
-  if (fields.queue && !conversation.register_only) {
+  if (fields.until_stopped && !conversation.register_only) {
     return await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
       fromUserId,
@@ -955,7 +955,7 @@ export async function performSessionSend(
   // standing session behind `cast role wake`); it skips the `to` lookup.
   // `name`: what a send from no session reads as (the daemon's checkout sweep); a session or another person names itself.
   // `token_id`: the API token the sender came through, for the audit of a send that claims the session.
-  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string }
+  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string }
 ): Promise<{
   // null when the send waits as a suggestion for the owner (suggestion_id).
   message_id: Id<"pending_messages"> | null;
@@ -1025,7 +1025,7 @@ export async function performSessionSend(
   if (args.direct && !args.target && !args.raw && !args.image_storage_ids?.length && senderUser && !senderUser.is_bot) {
     const steeringOwner = await steeringOwnerFor(ctx, target, authUserId, Date.now());
     if (steeringOwner) {
-      const suggestionId = await suggestFromTeammate(ctx, target, senderUser, steeringOwner, body, !!args.queue);
+      const suggestionId = await suggestFromTeammate(ctx, target, senderUser, steeringOwner, body);
       return {
         message_id: null,
         suggestion_id: suggestionId,
@@ -1149,7 +1149,6 @@ export async function performSessionSend(
     // composer, a detached `cast send`). A raw send is the model/effort
     // picker's slash command, a gesture rather than a message.
     human: !fromRef && !args.raw, ...(args.direct && !fromRef && !args.raw && !args.token_id ? composerChannel(args.typed) : {}),
-    queue: !!args.queue && !!args.direct,
     // Only a session hands work over out of sight; a person's send always shows the session.
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,
   });
@@ -1163,7 +1162,7 @@ export async function performSessionSend(
   // heartbeat goes quiet while that daemon is still online and resumes it.
   // `arrives` says when it lands; `target_live` stays for CLIs that predate it.
   const now = Date.now();
-  const { arrives, live: targetLive } = await arrivalFor(ctx, target, !!args.queue && !!args.direct, now);
+  const { arrives, live: targetLive } = await arrivalFor(ctx, target, now);
 
   return {
     message_id: messageId,
@@ -1216,8 +1215,8 @@ export const sendSessionMessage = mutation({
     // false = hold the send when the target is killed or idle past the prompt
     // cache lifetime (the CLI's default); true or absent = deliver regardless.
     wake: v.optional(v.boolean()),
-    // A person's "Queue for later": held for the end of the agent's turn in
-    // the session's shared queue (enqueuePendingMessage.queue). Direct sends only.
+    // Accepted and ignored: composers opened before every send went in at
+    // once still pass it. Delete with dispatch.queueMessage (ct-121696).
     queue: v.optional(v.boolean()),
     // A session's send that leaves a hidden stash hidden, as a trigger's wake
     // does (enqueuePendingMessage.quiet). Ignored without a sender session.
@@ -2203,7 +2202,7 @@ function readsTypeAhead(target: any, s: any): boolean {
 // When a send to `target` will arrive, from its live managed sessions (status
 // after the same trust decay the inbox applies, so a stale "working" left by a
 // lost hook reads as settled) and its owner's daemon (sendArrival).
-async function arrivalFor(ctx: { db: any }, target: any, queued: boolean, now: number): Promise<{ arrives: SendArrival; live: boolean }> {
+async function arrivalFor(ctx: { db: any }, target: any, now: number): Promise<{ arrives: SendArrival; live: boolean }> {
   const live = (await ctx.db
     .query("managed_sessions")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", target._id))
@@ -2217,7 +2216,6 @@ async function arrivalFor(ctx: { db: any }, target: any, queued: boolean, now: n
       const status = trustedAgentStatus(s.agent_status, s.agent_status_updated_at, now);
       return { status, ready: managedSessionReady({ ...s, agent_status: status }, now), typeAhead: readsTypeAhead(target, s) };
     }),
-    queued,
     ownerOnline,
   });
   return { arrives, live: ownerOnline };
@@ -2309,7 +2307,7 @@ export async function notifyStuckSend(
   const body = reach === "gone"
     ? `Your message to session ${targetLabel} could not be delivered — that session no longer exists, so the message was dropped.\n\n> ${preview}`
     : reach === "terminal"
-    ? `Your message to session ${targetLabel} is held: that session ${msg.delivery_disposition_reason}. Its machine is up and keeps the message queued. It goes in once that terminal can be scripted, or once the agent there exits and codecast resumes the session in its own tmux.\n\n> ${preview}`
+    ? `Your message to session ${targetLabel} is held: that session ${msg.delivery_disposition_reason}. Its machine is up and keeps the message. It goes in once that terminal can be scripted, or once the agent there exits and codecast resumes the session in its own tmux.\n\n> ${preview}`
     : isWaitReach(reach) ? sendWaitNoticeBody(targetLabel, reach, now - msg.created_at, preview)
     : reach === "refused"
     ? `Your message to session ${targetLabel} never reached it: its terminal did not take the message after repeated tries, so it was dropped. That session needs a restart or a move to a healthier machine; send the message again after.\n\n> ${preview}`
