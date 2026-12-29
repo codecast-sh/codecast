@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { MACHINE_WAIT_MS, PERSON_AFTER_MS, SESSION_WAIT_MS, nextOwedMove, noRestartOn, personIsDue, type OwedFacts } from "./owedRules";
+import { ASK_AFTER_MS, PERSON_AFTER_MS, SESSION_WAIT_MS, nextOwedMove, noRestartOn, personIsDue, type OwedFacts } from "./owedRules";
 
 const NOW = 1_800_000_000_000;
 const GB = 1024 ** 3;
-const facts = (over: Partial<OwedFacts> = {}): OwedFacts => ({ now: NOW, since: NOW, then: null, restarts: 0, blockers: [], machine: null, session: true, ...over });
+const facts = (over: Partial<OwedFacts> = {}): OwedFacts => ({ now: NOW, since: NOW - ASK_AFTER_MS, then: null, restarts: 0, blockers: [], machine: null, machine_gone: false, session: true, ...over });
 
 describe("nextOwedMove", () => {
   test("a run cancelled for room restarts once its machine can take it, and only once", () => {
@@ -13,10 +13,15 @@ describe("nextOwedMove", () => {
   test("a blocker on the task holds it, whatever was said at the cancel", () => {
     expect(nextOwedMove(facts({ then: "requeue", blockers: ["ct-1", "sd-2"] }))).toEqual({ do: "wait", step: "blocked", why: "Waits for ct-1, sd-2" });
   });
-  test("a machine that cannot take it: wait an hour, then ask the session", () => {
+  test("a machine that cannot take it now is waited for, however long; one that is gone is not", () => {
     const full = { then: "requeue" as const, machine: "Worker 7 has 20 GB of free disk, a run needs 25" };
-    expect(nextOwedMove(facts(full))).toMatchObject({ do: "wait", step: "restart" });
-    expect(nextOwedMove(facts({ ...full, since: NOW - MACHINE_WAIT_MS })).do).toBe("ask");
+    for (const since of [NOW, NOW - 61 * 60_000, NOW - 48 * 3_600_000]) expect(nextOwedMove(facts({ ...full, since }))).toMatchObject({ do: "wait", step: "restart" });
+    expect(nextOwedMove(facts({ ...full, since: NOW - 48 * 3_600_000, machine: null }))).toEqual({ do: "restart" });
+    expect(nextOwedMove(facts({ ...full, machine_gone: true })).do).toBe("ask");
+  });
+  test("its session gets time to act before it is asked", () => {
+    expect(nextOwedMove(facts({ then: "unsaid", since: NOW }))).toMatchObject({ do: "wait", step: "session" });
+    expect(nextOwedMove(facts({ then: "unsaid", since: NOW - ASK_AFTER_MS })).do).toBe("ask");
   });
   test("a cancel that said nothing never restarts by itself: its session is asked once", () => {
     expect(nextOwedMove(facts({ then: "unsaid" })).do).toBe("ask");

@@ -11,8 +11,8 @@ const GB = 1024 ** 3;
 export const RESTART_MIN_DISK_BYTES = 25 * GB;
 /** How often a waiting change is looked at again. */
 export const LOOK_AGAIN_MS = 10 * MINUTE;
-/** How long a restart waits for its own machine before the change's session is asked to place it elsewhere. */
-export const MACHINE_WAIT_MS = HOUR;
+/** How long a stop is left to the change's session before it is asked: the one that stopped a run is often about to start its replacement. */
+export const ASK_AFTER_MS = 15 * MINUTE;
 /** How long an asked session has before a new one takes the change over. */
 export const SESSION_WAIT_MS = 2 * HOUR;
 /** How long a change stays stopped before the person who asked for it hears of it. */
@@ -52,6 +52,8 @@ export type OwedFacts = {
   blockers: string[];
   /** noRestartOn's answer for the run's machine. */
   machine: string | null;
+  /** The run's machine is no longer registered, so waiting for it would never end. */
+  machine_gone: boolean;
   /** The change's own session can still be reached. */
   session: boolean;
   /** When a session was asked about this stop, and whether one was already started to take the change over. */
@@ -67,9 +69,9 @@ export type OwedMove =
 
 /**
  * One look at an owed change. A blocker on its task comes first: it is the one way to hold a change, and nothing starts
- * under it. Only a cancel that said "requeue" restarts by itself, once per cause. Everything else goes to the change's
- * session, once; when there is none, or it did nothing in time, one new session takes over. After that a person knows
- * (personIsDue) and nothing more starts.
+ * under it. Only a cancel that said "requeue" restarts by itself, once per cause, on the machine that holds its work, and
+ * waits for that machine as long as it takes. Everything else goes to the change's session, once; when there is none, or
+ * it did nothing in time, one new session takes over. After that a person knows (personIsDue) and nothing more starts.
  */
 export function nextOwedMove(f: OwedFacts): OwedMove {
   if (f.blockers.length) return { do: "wait", step: "blocked", why: `Waits for ${f.blockers.join(", ")}` };
@@ -78,9 +80,11 @@ export function nextOwedMove(f: OwedFacts): OwedMove {
   if (f.asked_at === undefined) {
     const requeue = f.then === "requeue" && f.restarts === 0;
     if (requeue && !f.machine) return { do: "restart" };
-    if (requeue && f.now - f.since < MACHINE_WAIT_MS) return { do: "wait", step: "restart", why: `Restarts by itself once it can: ${f.machine}` };
+    if (requeue && !f.machine_gone) return { do: "wait", step: "restart", why: `Restarts by itself once it can: ${f.machine}` };
     const why = requeue ? `It cannot restart where it ran: ${f.machine}` : "Its run stopped";
-    return f.session ? { do: "ask", why } : takeOver(requeue ? why : "Its session is gone");
+    if (!f.session) return takeOver(requeue ? why : "Its session is gone");
+    if (f.now - f.since < ASK_AFTER_MS) return { do: "wait", step: "session", why: `${why}, and its session has it` };
+    return { do: "ask", why };
   }
   if (!f.took_over && f.now - f.asked_at >= SESSION_WAIT_MS) return takeOver("Its session did not ship it again");
   return { do: "wait", step: f.took_over ? "takeover" : "session", why: f.took_over ? "A new session has it" : "Its session was asked to ship it again" };

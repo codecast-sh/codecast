@@ -2,10 +2,12 @@
 // (workflow_runs.cancelCore).
 
 import { v } from "convex/values";
+import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./functions";
 import { LIVE_RUN_STATUSES, runParksSpawner } from "./lib/parkedWake";
+import { runWorkflowOf } from "./lib/runGraph";
 import { runNameOf, spawnerToTell, tellSpawner } from "./lib/runSpawnerTell";
 
 /** Whether the session waits on the run, on whatever machine it is (runParksSpawner counts only runs on the session's own). */
@@ -27,6 +29,16 @@ export async function tellSpawnerRunStopped(ctx: { db: any; scheduler?: any }, r
   await ctx.scheduler!.runAfter(0, internal.runStopTell.tell, { run: run._id, reason });
 }
 
+/** What the stop leaves the session with. A change a session stopped is still owed (owedChanges.ts), so its stop never reads as the end of it. */
+async function whatIsLeft(ctx: any, run: Doc<"workflow_runs">): Promise<string> {
+  const owed = (run.cancel_then === "requeue" || run.cancel_then === "unsaid") && run.task_id && !run.merge
+    && sourceTakesSessionChange((await runWorkflowOf(ctx, run) as { source?: string } | null)?.source);
+  if (!owed) return "Nothing more is waiting on this session for it.";
+  return run.cancel_then === "requeue"
+    ? "It starts again by itself on the same machine once that can take it."
+    : "Its change still has to ship: start it again when what stopped it is settled.";
+}
+
 /**
  * The tell, once the stop's transaction has committed: a caller that restarts the run (lineTrial rerunFromMainCore
  * cancels, then queues its replacement) has inserted the new run by now. A session with another live run for the same
@@ -44,7 +56,7 @@ export const tell = internalMutation({
     }
     const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
     const name = await runNameOf(ctx, run, task);
-    const text = `${name.replace(/^the /, "The ")} stopped: ${args.reason.replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. Nothing more is waiting on this session for it.`;
+    const text = `${name.replace(/^the /, "The ")} stopped: ${args.reason.replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. ${await whatIsLeft(ctx, run)}`;
     // A send refused leaves the stop as it is.
     await tellSpawner(ctx, run, spawner, { name, text, clientId: `run:${run._id}:end:stopped` });
   },

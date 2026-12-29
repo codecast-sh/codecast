@@ -37,6 +37,21 @@ const MINUTE = 60_000;
 export const RESUME_AFTER_MS = [2 * MINUTE, 30 * MINUTE] as const;
 const AUTHOR = "line";
 
+/** How far past its time a resume may start before it counts as not coming. */
+const RESUME_SLACK_MS = 10 * MINUTE;
+
+/**
+ * Whether a run its machine killed is still going to resume itself: its last death was read and that try's time has not
+ * passed, or the death is too fresh to have been read (`stopped_at`). False once it gave up, and also when no try will
+ * come: the death was never taken up (another run of the task is newer) or its resume was refused.
+ */
+export function resumesItself(run: Pick<Doc<"workflow_runs">, "fail_reason" | "machine_tries" | "updated_at">, stoppedAt: number, now: number): boolean {
+  if (!machineDeathOf(run.fail_reason)) return false;
+  const tried = run.machine_tries?.failed_at === run.updated_at ? run.machine_tries : undefined;
+  if (tried?.gave_up) return false;
+  return now < (tried ? tried.at + (RESUME_AFTER_MS[tried.tries - 1] ?? 0) : stoppedAt) + RESUME_SLACK_MS;
+}
+
 type Graph = { nodes?: Array<{ id: string; type?: string; label?: string }>; edges?: Array<{ from: string; to: string }> } | null;
 
 /** Where a run its machine killed resumes: the station its words name, else where it stood; the fan-out when that is a
