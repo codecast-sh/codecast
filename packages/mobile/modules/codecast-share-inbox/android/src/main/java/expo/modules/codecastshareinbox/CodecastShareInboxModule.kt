@@ -9,6 +9,7 @@
 
 package expo.modules.codecastshareinbox
 
+import android.content.ContentResolver
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import expo.modules.kotlin.modules.Module
@@ -30,6 +31,8 @@ class CodecastShareInboxModule : Module() {
 
   private fun copyToCache(uri: Uri, batch: Long, index: Int): String? {
     val context = appContext.reactContext ?: return null
+    // Only what another app hands over: a file path or our own provider would name this app's private files.
+    if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority?.startsWith(context.packageName) == true) return null
     val resolver = context.contentResolver
     val ext = resolver.getType(uri)?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } ?: "jpg"
     val dir = File(context.cacheDir, "share-inbox").apply { mkdirs() }
