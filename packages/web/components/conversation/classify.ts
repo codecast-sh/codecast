@@ -2,7 +2,7 @@ import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
 import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
-import { isAskTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
+import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
 import { isCompactionSummaryMessage, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { jointAuthors, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
@@ -368,6 +368,8 @@ export function classifyUserMessage(
   const t = stripPastedContent(content).trim();
   const tNoReminders = t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').replace(/<task-reminder>[\s\S]*?<\/task-reminder>/g, '').trim();
   const tStripped = stripSystemTags(t).trim();
+  // waitSetters.wakeSession stamps automatic task updates on the user rail.
+  if (msg.client_id?.startsWith("task-wait:")) return { kind: 'task_wait', body: tNoReminders };
   const handoff = parseSessionHandoff(tNoReminders);
   if (handoff) return { kind: 'session_handoff', handoff };
   const recovery = parseContextRecovery(tNoReminders);
@@ -502,10 +504,6 @@ export function classifyUserMessage(
     const echoCmd = commandExpansionName(immediatePrev, msg);
     if (echoCmd !== null) return { kind: 'skill_expansion', cmdName: echoCmd };
   }
-  if (contextPrev?.role === 'system' && contextPrev?.subtype === 'compact_boundary') {
-    if (!tStripped) return { kind: 'noise' };
-    return { kind: 'compaction_summary' };
-  }
   if (t.includes('<teammate-message')) {
     const leftover = t
       .replace(/<teammate-message\s+[^>]*>[\s\S]*?<\/teammate-message>/g, '')
@@ -529,7 +527,8 @@ export function classifyUserMessage(
     if (!immediatePrev && !contextPrev) return { kind: 'normal' };
     return hasUserImages ? { kind: 'normal' } : { kind: 'noise' };
   }
-  // The summary renders as the summary card wherever its boundary row sorts.
+  // The summary is known by its own words, never by following a boundary row:
+  // one stored before its boundary would leave the next prompt drawn as it.
   if (isCompactionSummaryMessage(displayable)) return { kind: 'compaction_summary' };
   if (displayable.startsWith("Please continue the conversation")) return { kind: 'continuation' };
   if (STICKY_NOISE_PREFIXES.some(p => displayable.startsWith(p))) {
@@ -609,8 +608,9 @@ export function isAlwaysVisibleToolCall(tc: ToolCall, result?: { content?: strin
   // live, a flow the session defined) stays visible like a running workflow.
   // A `cast vault request` card holds the field the person fills. A workflow
   // agent's StructuredOutput is what its whole session was run to produce.
+  // A plan handed in for approval holds the buttons that answer it.
   if (hasAgentSetupMarker(result?.content)) return true;
-  return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc) || isTextToolCall(tc);
+  return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || isExitPlanTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc) || isTextToolCall(tc);
 }
 
 /** A `cast text`: words sent to a person's phone, addressed to them like a sent file. */
@@ -630,11 +630,11 @@ export function isSayToolCall(tc: ToolCall): boolean {
 
 // What a clean thread keeps of an agent's tool calls beside its `cast say`s:
 // the ones addressed to the person or waiting on them (a question, a
-// decision, a field to fill, a delivered file, a setup card to act on).
+// plan, a decision, a field to fill, a delivered file, a setup card to act on).
 export function isCleanVisibleToolCall(tc: ToolCall, result?: { content?: string }): boolean {
   if (hasAgentSetupMarker(result?.content)) return true;
   const cast = parseCastCommand(tc);
-  return isAskTool(tc.name) || tc.name === "SendUserFile" || isDecideCastCommand(cast) || isVaultRequestCastCommand(cast) || textSendOf(cast) !== null;
+  return isAskTool(tc.name) || isExitPlanTool(tc.name) || tc.name === "SendUserFile" || isDecideCastCommand(cast) || isVaultRequestCastCommand(cast) || textSendOf(cast) !== null;
 }
 
 // A row that is nothing but tool calls: one-line receipts, not prose. The

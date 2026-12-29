@@ -184,6 +184,8 @@ test("single local machine avoids duplicate Kill buttons, never shows Move 0, an
     await act(async () => root.render(
       <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
     ));
+    // An online machine's waits show once the pill is pressed.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-blocked-pill]")!.click());
     const showBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Show list"))!;
     await act(async () => showBtn.click());
     const killBtns = [...host.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Kill 2");
@@ -247,10 +249,60 @@ test("mixed context-full + stuck-machine banner keeps Compact CTA and avoids stu
     await act(async () => root.render(
       <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
     ));
+    // An online machine's waits show once the pill is pressed.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-blocked-pill]")!.click());
     expect([...host.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Compact 1")).toBe(true);
     const macALane = host.querySelector("[data-stuck-machine-lane='mac-a']")!;
     await act(async () => (macALane.querySelector("button[aria-expanded]") as HTMLButtonElement).click());
     expect(macALane.textContent).toContain("Healthy Worker");
+  } finally {
+    await act(async () => root.unmount());
+    useInboxStore.setState(before, true);
+    host.remove();
+    void client.close();
+  }
+}, 60_000);
+
+test("work codecast brings back by itself never opens the banner, and the pill still leads to it", async () => {
+  const now = Date.now();
+  const HOUR = 3_600_000;
+  const before = useInboxStore.getState();
+  const mac: any = { device_id: "mac", label: "mac", display_name: "Main Mac", platform: "darwin", last_seen: now, is_remote: false, local_project_roots: ["/repo"], online: true };
+  const base = { status: "active", agent_type: "claude_code", message_count: 8, owner_device_id: "mac", user_id: VIEWER, owned_by_me: true, project_path: "/repo" };
+  const waiting: any = {
+    ...base, _id: "wq".padEnd(32, "0"), title: "Queued on the Mac",
+    updated_at: now - HOUR, agent_status: "stopped", last_heartbeat: now - 2 * HOUR,
+    has_pending: true, pending_since: now - HOUR, is_unresponsive: true,
+    thread_state: "Waiting on CI", thread_state_status: "dormant", thread_state_at: now - 2 * HOUR,
+  };
+  const parked = (id: string): any => ({
+    ...base, _id: id.padEnd(32, "0"), title: `Parked ${id}`, updated_at: now - 60_000,
+    pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now - 60_000,
+  });
+  const rows = [waiting, parked("p1"), parked("p2")];
+  const known = accounts([{ ...machine("Main Mac", "spare", "mac"), auto_switch: true, ask_first: false }]);
+  useInboxStore.setState({
+    clientStateInitialized: true,
+    currentUser: known.currentUser,
+    machineRoster: [mac],
+    settingsData: { ...known.settingsData, [settingsDataKey("devices", VIEWER)!]: { value: [mac] } } as any,
+    sessions: Object.fromEntries(rows.map((r) => [r._id, r])) as any,
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = offlineConvexClient("https://example.convex.cloud");
+  try {
+    await act(async () => root.render(
+      <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
+    ));
+    expect(host.querySelector("[data-blocked-banner]")).toBeNull();
+    const pill = host.querySelector<HTMLButtonElement>("[data-blocked-pill]")!;
+    expect(pill.textContent).toContain("3");
+    await act(async () => pill.click());
+    expect(host.querySelector("[data-blocked-banner]")).not.toBeNull();
+    expect(host.querySelector("[data-stuck-machine-lane='mac']")).not.toBeNull();
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Continue 2")).toBe(true);
   } finally {
     await act(async () => root.unmount());
     useInboxStore.setState(before, true);

@@ -30,7 +30,8 @@ import { MobileDrawer } from "./MobileDrawer";
 import { TeamSwitcher } from "./TeamSwitcher";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { ComposeHost } from "./ComposeHost";
-import { subscribeComposeOptimistic, subscribeComposeStarted } from "../lib/composeBridge";
+import { subscribeComposeStarted } from "../lib/composeBridge";
+import { receiveComposeHandoffs } from "../lib/composeHandoff";
 import { NEW_SESSION_EVENT } from "../lib/utils";
 import { PanelLeft, PanelRight, Menu, SquareTerminal, ChevronLeft, ChevronRight } from "lucide-react";
 import { SetupPromptBanner } from "./SetupPromptBanner";
@@ -142,8 +143,10 @@ import { useLocalAuth } from "../lib/localAuth";
 import { ModRuntimes } from "./mods/ModRuntimes";
 import { useSyncMods } from "../lib/mods/useMods";
 import { CommentsToggle } from "./CommentsToggle";
+import { OverviewToggle } from "./overview/OverviewToggle";
 import { lazyNamed } from "../lib/lazyNamed";
 import { InstalledAppsFacts } from "./installedApps/InstalledAppsFacts";
+import { ReadAloudRuntime } from "./readAloud/ReadAloudRuntime";
 
 const SettingsModal = lazyNamed(() => import("./settings/SettingsModal"), "SettingsModal");
 const CallSyncEffects = lazyNamed(() => import("./calls/CallSyncEffects"), "CallSyncEffects");
@@ -561,6 +564,8 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
         A component boundary rather than a conditional hook: PANE_EMBED cannot
         change while the document lives, but the rule stays visible. */}
     {windowEffects ? <WindowOnlyEffects /> : null}
+    {/* Per document, framed ones too: a pane's page draws the speaker button, and its voice plays in there. */}
+    <ReadAloudRuntime />
     <SessionCommandResultsFeeder />
     <LandedReachFeeder />
     <VisibleOwnersFeeder />
@@ -1035,18 +1040,11 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
     };
   });
 
-  // Main-window receiver for the compose popup's "send & open". The popup is a
-  // separate window/store, so it broadcasts the {conversationId, content, clientId}
-  // of the send it already dispatched; we paint the same message optimistically
-  // here so it's visible the instant we navigate onto the new conversation. The
-  // shared clientId dedupes it against the server echo (no duplicate bubble), and
-  // there's no send here — the popup owns delivery, so a missed broadcast just
-  // falls back to the server pending_messages rail (never a lost message).
-  useMountEffect(() => subscribeComposeOptimistic(({ conversationId, content, clientId }) => {
-    useInboxStore.getState().addOptimisticMessage(conversationId, content, undefined, clientId);
-  }));
-  // A session started from the popup joins this window's recents, opened or
-  // not. Its title is the label until the session's own row syncs here.
+  // A session started in the compose popup (a separate window and store) is
+  // here from the keypress: its row, its first message, and its place in
+  // recents. The popup owns the create and the send (lib/composeHandoff).
+  useMountEffect(() => receiveComposeHandoffs());
+  // One it shipped fire and forget has no page to open, only its recents row.
   useMountEffect(() => subscribeComposeStarted(({ conversationId, label }) => {
     useInboxStore.getState().recordRecentVisit({ kind: "session", key: conversationId, label }, { belowCurrent: true });
   }));
@@ -1432,6 +1430,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
           status={<HeaderStatus isOnInboxPage={isOnInboxPage} />}
           actions={<HeaderActions />}
           panels={<>
+            <OverviewToggle isOnConversationPage={isOnConversationPage} isOnInboxPage={isOnInboxPage} />
             <CommentsToggle isOnConversationPage={isOnConversationPage} isOnInboxPage={isOnInboxPage} />
             {!isMobile && (
               <ShortcutTooltip label="Toggle terminal" action="terminal.toggle">

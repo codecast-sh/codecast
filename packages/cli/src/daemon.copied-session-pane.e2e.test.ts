@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { hibernationConcurrencyForTests as h, resolveLiveTmuxTarget, trackSessionPaneForTests } from "./daemon.js";
+import { hibernationConcurrencyForTests as h, resolveLiveTmuxTarget, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
+import { deviceId } from "./remote/device.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { cleanupShimScript, installNamedClaude, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
@@ -74,20 +75,20 @@ describe.skipIf(!hasTmux())("a session copied inside a live pane", () => {
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 
-  function newSession(): string {
+  function newSession(ranIn = cwd): string {
     const id = crypto.randomUUID();
     ids.push(id);
     fs.writeFileSync(path.join(projectDir, `${id}.jsonl`), `${JSON.stringify({
-      type: "user", uuid: crypto.randomUUID(), parentUuid: null, sessionId: id, cwd,
+      type: "user", uuid: crypto.randomUUID(), parentUuid: null, sessionId: id, cwd: ranIn,
       timestamp: new Date().toISOString(), message: { role: "user", content: "hello" },
     })}\n`);
     return id;
   }
 
   /** One live claude started as `original`; `claim` writes what its SessionStart hook would. */
-  async function liveClaude() {
+  async function liveClaude(ranIn = cwd) {
     fs.rmSync(argsFile, { force: true });
-    const original = newSession();
+    const original = newSession(ranIn);
     const pane = `cc-own-${original.slice(0, 8)}`;
     panes.push(pane);
     expect(tmuxRun(["new-session", "-d", "-s", pane, "-c", cwd, `PATH='${bin}':"$PATH" HOME='${home}' exec '${bin}/claude' --resume ${original}`]).status).toBe(0);
@@ -99,8 +100,35 @@ describe.skipIf(!hasTmux())("a session copied inside a live pane", () => {
       fs.writeFileSync(claimFile(id), JSON.stringify({ pid: Number(pid), tty, ts: startedAt + order, term: "tmux" }));
     claim(original, 0);
     expect(await paneOf(original)).toBe(pane);
-    return { pane, claim };
+    return { original, pane, claim };
   }
+
+  // Resume and `cast wake` name no agent for a Claude session, and the web sends Resume by itself for a waiting message.
+  test("whose folder is gone is left alone while it runs, and says why once it has stopped", async () => {
+    const { original, pane } = await liveClaude(path.join(os.tmpdir(), `gone-${process.pid}`, "work"));
+    const conversation = `conv-gone-${process.pid}`;
+    const shown: Array<{ error?: string; force: boolean }> = [];
+    const known: Record<string, unknown> = {
+      getConversationOwner: async () => deviceId(), getConversationOwnerInfo: async () => ({ ownerDeviceId: deviceId(), ownerIsRemote: false, ownerOnline: true }),
+      setSessionError: async (_: string, error?: string, opts?: { force?: boolean }) => { shown.push({ error, force: !!opts?.force }); },
+    };
+    // Every other call of the server answers nothing.
+    setSyncServiceForTests(new Proxy({}, { get: (_, name) => name === "then" ? undefined : known[String(name)] ?? (async () => null) }) as never);
+    const resume = () => h.autoResumeSession(original, "", {}, undefined, conversation, undefined, { userInitiated: true });
+    try {
+      expect(await resume()).toBe(true);
+      expect(shown.filter((s) => s.error)).toEqual([]);
+
+      tmuxRun(["kill-session", "-t", pane]);
+      trackSessionPaneForTests(original, null);
+      await waitFor(async () => (await paneOf(original)) === null, { timeoutMs: 10_000, label: "the claude to stop" });
+      expect(await resume()).toBe(false);
+      expect(shown.filter((s) => s.error)).toEqual([{ error: expect.stringContaining("work"), force: true }]);
+      expect(launches()).toHaveLength(1);
+    } finally {
+      setSyncServiceForTests(null);
+    }
+  }, TIMEOUT);
 
   test("is found in its live pane under the copy's id, and its registration stays", async () => {
     const { pane, claim } = await liveClaude();

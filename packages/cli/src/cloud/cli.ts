@@ -158,7 +158,7 @@ export function registerCloudCommand(program: Command): void {
     .action(async (opts: { dryRun?: boolean; json?: boolean }) => {
       const path = await import("node:path");
       const { resolveSeedRoots } = await import("./prepare.js");
-      const { planLaptopSeed, cloudCopyFiles } = await import("./transfer.js");
+      const { planLaptopSeed, cloudCopyPlan } = await import("./transfer.js");
       const { manifestCopyEntries } = await import("../workspace/copyFiles.js");
       const { estimateUpload, fmtBytes } = await import("../run/client.js");
       const { seedCwd } = resolveSeedRoots(process.cwd());
@@ -167,9 +167,9 @@ export function registerCloudCommand(program: Command): void {
       if (!seed.snapshot) { console.error(`cast: ${seedCwd} has nothing to seed from`); process.exit(1); }
       const est = estimateUpload(seedCwd, seed.snapshot);
       const entries = manifestCopyEntries(seedCwd);
-      const copied = cloudCopyFiles(seedCwd);
+      const { files: copied, stays: left } = cloudCopyPlan(seedCwd, seed.skipped);
       const missing = entries.filter((e) => !/[*?[]/.test(e) && !fs.existsSync(path.join(seedCwd, e)));
-      const report = { checkout: seedCwd, snapshot: seed.snapshot, base: seed.base, branch: seed.branch ?? null, dirty: !!seed.dirty, upload: est, copy: { files: copied, missing }, left_behind: seed.skipped ?? [] };
+      const report = { checkout: seedCwd, snapshot: seed.snapshot, base: seed.base, branch: seed.branch ?? null, dirty: !!seed.dirty, upload: est, copy: { files: copied, missing }, left_behind: left };
       if (opts.json) { console.log(JSON.stringify(report, null, 2)); return; }
       console.log(`checkout  ${seedCwd}${seed.branch ? ` on ${seed.branch}` : ""}`);
       console.log(`snapshot  ${seed.snapshot?.slice(0, 10)} on ${seed.base.slice(0, 10)}${seed.dirty ? ", with uncommitted work" : ", clean"}`);
@@ -182,7 +182,6 @@ export function registerCloudCommand(program: Command): void {
         console.log(`missing   ${missing.length} [setup] copy entr${missing.length === 1 ? "y" : "ies"} not on this machine, so the host will not have ${missing.length === 1 ? "it" : "them"}:`);
         for (const m of missing) console.log(`            ${m}`);
       }
-      const left = seed.skipped ?? [];
       if (left.length) {
         console.log(`stays     ${left.length} path${left.length === 1 ? "" : "s"} left on this machine:`);
         for (const sk of left.slice(0, 15)) console.log(`            ${sk.path}  (${sk.reason}${sk.bytes ? `, ${fmtBytes(sk.bytes)}` : ""})`);
@@ -220,7 +219,7 @@ export function registerCloudCommand(program: Command): void {
       const { readyHostHome } = await import("./prepare.js");
       const { summarizeHostTools } = await import("./hostTools.js");
       const home = await readyHostHome(toRemoteHost(up), { cloudId: up.id, onProgress: say, skipLogins: !deviceId, toolsInstall: false });
-      // A host behind this laptop's cast is reported here, not fatal: the wake
+      // A host whose cast cannot take a session is reported here, not fatal: the wake
       // boots the box, and placements and moves refuse it themselves.
       console.log(JSON.stringify({
         host: up.id, address: up.address, device_id: deviceId ?? null,
@@ -429,7 +428,7 @@ export function registerCloudCommand(program: Command): void {
           // was. A throw here prints the server's message and exits 1 — the
           // daemon stamps it on the row as session_error, which by the
           // occupancy rule frees the checkout for the next claimant.
-          const prepared = await wakeCloudHost({ hostArg, seedCwd, repoRoot, startFrom, onProgress: say, onStep });
+          const prepared = await wakeCloudHost({ hostArg, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
           if (deviceId && deviceId !== prepared.deviceId) {
             console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${prepared.cloud.id} is device ${prepared.deviceId.slice(0, 8)}`);
             process.exit(1);
@@ -471,7 +470,7 @@ export function registerCloudCommand(program: Command): void {
           return;
         }
 
-        const prepared = await prepareCloudHost({ hostArg, seedCwd, repoRoot, startFrom, onProgress: say, onStep });
+        const prepared = await prepareCloudHost({ hostArg, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
         if (deviceId && deviceId !== prepared.deviceId) {
           console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${prepared.cloud.id} is device ${prepared.deviceId.slice(0, 8)}`);
           process.exit(1);
@@ -484,7 +483,7 @@ export function registerCloudCommand(program: Command): void {
         const name = target.worktree_name || freshWorktreeName();
         onStep("worktree");
         say(`acquiring worktree ${name} on the host (install runs there)`);
-        const ws = await acquireRemoteWorkspace(prepared.host, prepared.repoPath, name, prepared.seedCwd, seed, { onProgress: say });
+        const ws = await acquireRemoteWorkspace(prepared.host, prepared.repoPath, name, prepared.seedCwd, seed, { onProgress: say, moved: chosen.moved });
         onStep("start");
         const r = await client.mutation(api.cloud.placeConversation, {
           api_token: token,

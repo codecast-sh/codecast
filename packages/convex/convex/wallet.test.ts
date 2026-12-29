@@ -8,7 +8,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { addMonths, credit, ensureWallet, LEAK_GRACE_MS, periodAt, settleTurn, summaryAt } from "./lib/wallet";
+import { addMonths, alignPeriod, credit, ensureWallet, LEAK_GRACE_MS, periodAt, settleTurn, summaryAt } from "./lib/wallet";
 
 setDefaultTimeout(60_000);
 
@@ -324,5 +324,44 @@ describe("mine", () => {
     expect(summary.conversations.map((line) => [line.conversation_id, line.cost_usd, line.turns])).toEqual([[other, 0.05, 1], [conversation, 0.3, 2]]);
     expect(summary.account.map((line) => [line.kind, line.amount_usd])).toEqual([["grant", 1]]);
     expect(await t.query(api.wallet.mine, {})).toBeNull();
+  });
+
+  test("lists only the charges the meter counts, and keeps older credits", async () => {
+    const { t, user, conversation, walletId, turn } = await setup();
+    const spend = async (cost_usd: number) => t.mutation(internal.wallet.settle, { turn_id: await turn(), cost_usd });
+    const mine = async () => (await t.withIdentity({ subject: user }).query(api.wallet.mine, {}))!;
+    const costs = (summary: { conversations: { cost_usd: number; turns: number }[] }) => summary.conversations.map((line) => [line.cost_usd, line.turns]);
+
+    await spend(0.4);
+    await t.mutation(internal.wallet.grant, { user_id: user, amount_usd: 1 });
+    const held = await mine();
+    expect(costs(held)).toEqual([[0.4, 1]]);
+
+    // The moment the period ends, on the client's clock: the same object just
+    // before it, an empty meter and an empty list at it.
+    expect(summaryAt(held, held.period_end! - 1)).toBe(held);
+    expect(summaryAt(held, held.period_end!)).toMatchObject({ used_usd: 0, conversations: [], account: held.account });
+
+    // And on the server, before anything has written the new period.
+    await t.run((ctx) => ctx.db.patch(walletId, { period_end: Date.now() - 1 }));
+    expect(await mine()).toMatchObject({ used_usd: 0, conversations: [], account: [{ kind: "grant", amount_usd: 1 }] });
+
+    // A charge in the new period is listed alone, though the same conversation
+    // was also worked on last month.
+    await spend(0.1);
+    const now = await mine();
+    expect(now.used_usd).toBe(0.1);
+    expect(now.conversations).toMatchObject([{ conversation_id: conversation, cost_usd: 0.1, turns: 1 }]);
+    expect(now.account.map((line) => line.kind)).toEqual(["period_reset", "grant"]);
+  });
+
+  test("a charge made after a paid period starts and before its invoice arrives leaves the list with the meter", async () => {
+    const { t, user, turn, wallet } = await setup();
+    const start = Math.floor((await wallet()).period_start) + 1;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await t.mutation(internal.wallet.settle, { turn_id: await turn(), cost_usd: 0.4 });
+    expect(await t.run((ctx) => alignPeriod(ctx, user, { start, end: addMonths(start, 1) }))).toBe(true);
+
+    expect(await t.withIdentity({ subject: user }).query(api.wallet.mine, {})).toMatchObject({ period_start: start, used_usd: 0, conversations: [] });
   });
 });

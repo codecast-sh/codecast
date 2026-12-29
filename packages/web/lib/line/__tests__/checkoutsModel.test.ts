@@ -75,8 +75,8 @@ describe("every machine's checkouts of a repository", () => {
     });
     // The writer of the stuck file, by title, and already told by the earlier daemon.
     expect(c.asks).toEqual({ writers: [{ conversationId: "c-done", title: "Opt-out repair test", files: ["outreach/backend/tests/unit/ct94516Remediation.test.ts"], told: true }], nobody: { files: [], told: false } });
-    // Nobody is owed word before the daemon's 30 minutes are up.
-    expect(levelWords({ state: "stuck", files: ["a"], reason: "r", since: NOW - 10 * 60_000, told: [] }, NOW, titleOf).told).toBe("will tell its writers at 30m");
+    // Nobody is owed word before the daemon's 30 minutes are up; then it asks a writer who is around, else sets the edit aside.
+    expect(levelWords({ state: "stuck", files: ["a"], reason: "r", since: NOW - 10 * 60_000, told: [] }, NOW, titleOf).told).toBe("asks or sets aside at 30m");
     expect(levelWords({ state: "stuck", files: ["a", "b"], reason: "r", since: NOW - H, told: [] }, NOW, titleOf).told).toBe("nobody told yet");
     expect(levelWords({ state: "stuck", files: ["a"], reason: "r", since: NOW - H, told: [{ at: NOW, files: 1, to: "finding" }] }, NOW, titleOf).told).toBe("filed a finding");
     // Each writer about its own files: two sessions and a finding for the files nobody wrote.

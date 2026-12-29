@@ -14,8 +14,9 @@ import { DesktopProvider } from "@/components/DesktopProvider";
 import { OpenInDesktopHandoff } from "@/components/OpenInDesktopHandoff";
 import { ShortcutProvider, setKeyBindings, isMac } from "@/shortcuts";
 import { shortcutCatalog } from "@/shortcuts/registry";
+import { identifyTraits } from "@codecast/shared/analytics";
 import { desktopMenuKeys } from "@codecast/shared/contracts/keyBindings";
-import { dispatchRefusalReason } from "@/lib/dispatchBinding";
+import { describeDispatchFailure } from "@/lib/dispatchFailureText";
 import { bridge } from "@/lib/desktop";
 import { TipProvider } from "@/tips/TipProvider";
 import { useMountEffect } from "@/hooks/useMountEffect";
@@ -70,20 +71,6 @@ function GestureBridge() {
   return null;
 }
 
-// "Set session model didn't go through — not authorized". The command name
-// rides convCommand's args; the reason is the last server refusal in the
-// (possibly nested) error message, minus stack-frame and client-suffix noise.
-function describeDispatchFailure(f: { action: string; args: unknown; message: string }): string {
-  const command = f.action === "convCommand" && Array.isArray(f.args) ? String(f.args[1]) : f.action;
-  const label = command
-    .replace(/([A-Z])/g, " $1")
-    .toLowerCase()
-    .trim()
-    .replace(/^./, (c) => c.toUpperCase());
-  const friendly = dispatchRefusalReason(f.message);
-  return `${label} didn't go through — ${friendly}`;
-}
-
 // Turns a permanent dispatch rejection (recorded by useEnsureDispatch) into a
 // visible toast. Lives here rather than in the shared hook because sonner is
 // DOM-only and the hook is also bundled by the mobile app.
@@ -108,13 +95,11 @@ function AnalyticsIdentify() {
   const { user } = useCurrentUser();
   const lastId = useRef<string | null>(null);
   const id = user?._id ?? null;
-  if (id && id !== lastId.current) {
-    lastId.current = id;
-    identifyUser(id, {
-      email: user!.email,
-      name: user!.name,
-      github_username: user!.github_username,
-    });
+  // Hiding the address later identifies again, so the vendors learn the trait set without it.
+  const seen = id ? `${id}:${user!.hide_email ? "hidden" : "shown"}` : null;
+  if (id && seen !== lastId.current) {
+    lastId.current = seen;
+    identifyUser(id, identifyTraits(user!));
     // A person's first week is where the product loses them: every one of those sessions is worth watching.
     const createdAt = user!._creationTime as number | undefined;
     if (typeof createdAt === "number" && Date.now() - createdAt < NEW_USER_REPLAY_MS) keepReplay("new_user");

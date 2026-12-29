@@ -45,6 +45,7 @@ export function graphNodesPayload(graph: WorkflowGraph) {
     ...(n.whole_stop ? { whole_stop: true } : {}),
     ...(n.keep_subject ? { keep_subject: true } : {}),
     ...(n.hold_unchanged ? { hold_unchanged: true } : {}),
+    ...(n.dry_run ? { dry_run: true } : {}),
     // A station's machine slot and where no place goes, its silence clock, its refresh on resume, and the free entries
     // its free_visit edges give it: each changes how a run of this copy goes, so each is kept.
     ...(n.machine_slot ? { machine_slot: n.machine_slot } : {}),

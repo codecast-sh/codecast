@@ -8,7 +8,7 @@ import { pollUntil } from "./test-helpers/pollUntil";
 
 const run = promisify(execFile);
 
-// A user's agent ran in littlebird:2.1 while they looked at window 1. The route
+// A user's agent ran in meadowlark:2.1 while they looked at window 1. The route
 // check listed only the current window's panes, called the agent orphaned, and
 // delivery resumed the session a second time beside the live one.
 test.skipIf(process.platform === "win32")("a pane in a window that is not showing still routes to its agent", async () => {

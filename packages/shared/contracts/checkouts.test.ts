@@ -29,7 +29,8 @@ describe("a stuck level's asks", () => {
     expect(body).toContain("  src/b.ts\n  routes/[id].tsx\n");
     expect(body).not.toContain("The full list");
     expect(body).not.toContain("three-way merge");
-    expect(body).toContain("The other 1 conflicting file belongs to other sessions");
+    expect(body).toContain("The other 1 conflicting file is not yours: leave it alone.");
+    expect(body).toContain("Left unmerged for an hour, the edits are saved whole under refs/codecast/set-aside/ and origin/main's version takes their place");
     expect(body).toContain("  `git -C /Users/ashot/src/union-mobile show origin/main:src/b.ts`\n  `git -C /Users/ashot/src/union-mobile show 'origin/main:routes/[id].tsx'`\n");
     expect(body).not.toContain("src/a.ts");
     expectOneWayOut(body);

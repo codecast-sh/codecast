@@ -13,7 +13,7 @@ import { cleanTitle } from "../lib/conversationProcessor";
 import { copyToClipboard } from "../lib/utils";
 import { compactAge } from "../lib/threadState";
 import { machineWaitReason, machineWaitStatusLabel, type MachineWaitReason } from "../lib/machineWait";
-import { moveTargetsForWait, type MoveTargetOption } from "../lib/machineWaitMove";
+import { moveRefusal, moveTargetsForWait, type MoveTargetOption } from "../lib/machineWaitMove";
 import type { Device } from "../lib/deviceRow";
 import { DeviceDot, DeviceIcon, deviceWakesOnUse, useDevices } from "./DeviceBadge";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
@@ -123,6 +123,7 @@ export function StuckMachineLaneRow({
     (defaultTarget ? options.find((o) => o.device.device_id === defaultTarget.device_id) : undefined);
   const targetDevice = activeOption?.device ?? null;
   const hasAnyMovableOption = options.some((o) => o.movableCount > 0);
+  const refusal = moveRefusal(options);
   const movableCount = selectedSessions.length > 0 ? (activeOption?.movableCount ?? 0) : 0;
 
   const optionNames = listedDeviceNames(options.map((o) => o.device));
@@ -306,8 +307,8 @@ export function StuckMachineLaneRow({
               </div>
             ) : (
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <span className="truncate text-meta text-sol-text-muted">
-                  {reason === "offline" ? t("No online machine to move to") : t("No other machine available")}
+                <span className="truncate text-meta text-sol-text-muted" title={refusal ?? undefined}>
+                  {refusal ?? t("No other machine")}
                 </span>
                 <button
                   type="button"

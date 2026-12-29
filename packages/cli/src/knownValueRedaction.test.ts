@@ -14,6 +14,7 @@ import {
   qualifiesAsKnownValue,
   redactKnownValues,
   redactWithMatcher,
+  whenVaultSettled,
   setKnownValuesForTest,
 } from "./knownValueRedaction.js";
 import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
@@ -23,6 +24,11 @@ import { vaultRedactionSource } from "./secrets/redactionSource.js";
 const values = (list: Array<{ value: string }>) => list.map((v) => v.value);
 
 afterEach(() => setKnownValuesForTest(null));
+
+const emptyHome = () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kv-vault-"));
+  return { home, configDir: path.join(home, ".codecast") };
+};
 
 describe("length floors", () => {
   test("8 chars minimum for mixed values", () => {
@@ -140,6 +146,27 @@ describe("matcher", () => {
     expect(redactKnownValues(once)).toBe(once);
   });
 
+  test("a value that stands in any name's marker is not looked for, and another with the same encoded form keeps its own name", () => {
+    const m = buildMatcher([{ value: "billing_key9", name: "OTHER" }, { value: "opaque-Pw-7731xyz", name: "acme_billing_key9_live" }, { value: "a+b/c-Q7731", name: "FIRST", vault: true }]);
+    expect(redactWithMatcher("billing_key9 opaque-Pw-7731xyz a%2Bb%2Fc-Q7731", m)).toBe("billing_key9 [redacted:known:acme_billing_key9_live] [redacted:known:FIRST]");
+    expect(m.size).toBe(2);
+  });
+
+  test("loading grows with the number of values, not with its square", () => {
+    const load = (n: number) => {
+      const many = Array.from({ length: n }, (_, i) => ({ name: `demo${i}`, value: `made-up-${i}-Start-55qz71`, vault: true as const }));
+      // The fastest of a few: a busy machine slows some of them down, never speeds one up.
+      return Math.min(...Array.from({ length: 4 }, () => {
+        const t0 = performance.now();
+        expect(buildMatcher(many).size).toBe(n);
+        return performance.now() - t0;
+      }));
+    };
+    load(5_000); // warm up
+    // Four times the values: about 4 times the time, and about 16 when each value is searched for on its own.
+    expect(load(20_000) / load(5_000)).toBeLessThan(10);
+  }, 60_000);
+
   test("pass-through when no store is active", () => {
     expect(redactKnownValues("opaque-Pw-7731xyz")).toBe("opaque-Pw-7731xyz");
   });
@@ -253,10 +280,6 @@ describe("store", () => {
 });
 
 describe("vault values", () => {
-  const emptyHome = () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "kv-vault-"));
-    return { home, configDir: path.join(home, ".codecast") };
-  };
   const fixedVault = (list: Array<{ name: string; value: string }>) => ({ values: () => list, refresh: async () => false });
 
   test("a Vault value skips the shape floors but keeps a small minimum, and a Vault name beats an env name for the same value", () => {
@@ -359,6 +382,36 @@ describe("vault values", () => {
     }
   });
 
+  test("callers that waited on one Vault poll share one build, and a tick that changed nothing keeps the matcher", async () => {
+    let held = [{ name: "prod-db", value: "opaque-Db-Pw-7731xyz" }];
+    let land: (changed: boolean) => void = () => {};
+    const store = new KnownValueStore({
+      ...emptyHome(),
+      env: () => ({}),
+      vault: { values: () => held, refresh: () => new Promise<boolean>((r) => { const prev = land; land = (c) => { prev(c); r(c); }; }) },
+    });
+    try {
+      const first = store.rebuild();
+      expect(store.rebuild()).toBe(first);
+
+      const waiting = Array.from({ length: 20 }, () => store.refreshVault());
+      held = [{ name: "prod-db", value: "rotated-Db-Pw-000111" }];
+      const installs = spyOn(store as any, "install");
+      land(true);
+      await Promise.all(waiting);
+      expect(installs).toHaveBeenCalledTimes(1);
+      expect(store.rebuild()).not.toBe(first);
+      expect(redactKnownValues("opaque-Db-Pw-7731xyz rotated-Db-Pw-000111")).toBe("opaque-Db-Pw-7731xyz [redacted:known:prod-db]");
+
+      // A new name for the same value is a change too: the marker carries it.
+      held = [{ name: "prod-db-old", value: "rotated-Db-Pw-000111" }];
+      store.rebuild();
+      expect(redactKnownValues("rotated-Db-Pw-000111")).toBe("[redacted:known:prod-db-old]");
+    } finally {
+      store.stop();
+    }
+  });
+
   test("a refresh still in flight when the store stops installs nothing", async () => {
     let land: (changed: boolean) => void = () => {};
     const store = new KnownValueStore({
@@ -373,6 +426,167 @@ describe("vault values", () => {
     land(true);
     await pending;
     expect(redactKnownValues("late-Value-Pw-445566")).toBe("late-Value-Pw-445566");
+  });
+});
+
+// A build blocks the daemon's loop for about a second at 28,000 values, and twenty readers of one change once ran twenty.
+describe("one build per change of the Vault", () => {
+  const secret = (n: number) => `made-up-Pw-${n}-xq7731`;
+  const hidden = (n: number) => redactKnownValues(`see ${secret(n)} here`) === `see [redacted:known:s${n}] here`;
+  /** The real Vault source on a made-up server whose answers wait for `release` while `hold` is on. */
+  const setup = () => {
+    const server = { version: 1, secrets: [1], fail: false, hold: false, waiting: [] as Array<() => void> };
+    const release = () => { server.hold = false; for (const go of server.waiting.splice(0)) go(); };
+    const fetch = (async (url: string) => {
+      const answer = { version: String(server.version), values: server.secrets.map((n) => ({ name: `s${n}`, value: secret(n) })) };
+      if (server.hold) await new Promise<void>((r) => server.waiting.push(r));
+      if (server.fail) throw new Error("offline");
+      return Response.json(url.endsWith("/redaction-version") ? { version: answer.version } : answer);
+    }) as unknown as typeof globalThis.fetch;
+    // Each installed matcher is one build.
+    let builds = 0;
+    const during: { of: (() => void) | null } = { of: null };
+    const store = new KnownValueStore({
+      ...emptyHome(),
+      env: () => { during.of?.(); return {}; },
+      vault: vaultRedactionSource({ endpoint: () => ({ siteUrl: "https://b.test", apiToken: "t" }), fetch }),
+    });
+    const inner = store as any;
+    const install = inner.install.bind(store);
+    inner.install = (...args: unknown[]) => { builds++; install(...args); };
+    const change = (...secrets: number[]) => { server.version++; server.secrets = secrets; };
+    return { server, store, change, release, during, builds: () => builds, reset: () => { builds = 0; } };
+  };
+
+  test("twenty callers, one change: one build, and each resolves with the new value in force", async () => {
+    const t = setup();
+    try {
+      await t.store.refreshVault();
+      t.change(1, 2);
+      t.reset();
+      const seen = await Promise.all(Array.from({ length: 20 }, () => t.store.refreshVault().then(() => hidden(2) && hidden(1))));
+      expect(seen).toEqual(Array(20).fill(true));
+      expect(t.builds()).toBe(1);
+    } finally { t.store.stop(); }
+  });
+
+  test("twenty callers, no change: no build", async () => {
+    const t = setup();
+    try {
+      await t.store.refreshVault();
+      t.reset();
+      await Promise.all(Array.from({ length: 20 }, () => t.store.refreshVault()));
+      expect(t.builds()).toBe(0);
+      expect(hidden(1)).toBe(true);
+    } finally { t.store.stop(); }
+  });
+
+  test("a second change while the first is being read is not lost, and its caller waits for it", async () => {
+    const t = setup();
+    try {
+      await t.store.refreshVault();
+      t.change(1, 2);
+      t.reset();
+      t.server.hold = true;
+      const first = t.store.refreshVault().then(() => hidden(2));
+      await Promise.resolve();
+      const held = t.server.waiting.length;
+      t.change(1, 2, 3);
+      const later = Array.from({ length: 5 }, () => t.store.refreshVault().then(() => hidden(2) && hidden(3)));
+      expect(held).toBe(1);
+      t.release();
+      expect(await first).toBe(true);
+      expect(await Promise.all(later)).toEqual(Array(5).fill(true));
+      expect(t.builds()).toBeLessThanOrEqual(2);
+    } finally { t.store.stop(); }
+  });
+
+  test("a change that lands while a build runs gets a build of its own", async () => {
+    const t = setup();
+    try {
+      await t.store.refreshVault();
+      t.change(1, 2);
+      let next: Promise<boolean> | null = null;
+      t.during.of = () => { t.during.of = null; t.change(1, 2, 3); next = t.store.refreshVault().then(() => hidden(3)); };
+      await t.store.refreshVault();
+      expect(hidden(2)).toBe(true);
+      expect(await next!).toBe(true);
+    } finally { t.store.stop(); }
+  });
+
+  test("a poll that fails keeps every value in force, and the next one brings the change", async () => {
+    const t = setup();
+    try {
+      await t.store.refreshVault();
+      t.change(1, 2);
+      t.reset();
+      t.server.fail = true;
+      await Promise.all([t.store.refreshVault(), t.store.refreshVault()]);
+      expect([t.builds(), hidden(1), hidden(2)]).toEqual([0, true, false]);
+      t.server.fail = false;
+      await t.store.refreshVault();
+      expect([t.builds(), hidden(1), hidden(2)]).toEqual([1, true, true]);
+    } finally { t.store.stop(); }
+  });
+
+  test("a build that throws keeps every value in force, and the next poll builds again though nothing moved since", async () => {
+    const t = setup();
+    try {
+      await t.store.refreshVault();
+      t.change(1, 2);
+      t.during.of = () => { throw new Error("made up"); };
+      await t.store.refreshVault();
+      expect([hidden(1), hidden(2)]).toEqual([true, false]);
+      t.during.of = null;
+      await t.store.refreshVault();
+      expect([hidden(1), hidden(2)]).toEqual([true, true]);
+    } finally { t.store.stop(); }
+  });
+
+  test("every value already in the list is redacted at each moment of a refresh: polling, building, after", async () => {
+    const t = setup();
+    try {
+      t.server.secrets = [1, 2];
+      await t.store.refreshVault();
+      t.change(1, 2, 3);
+      t.server.hold = true;
+      const moments: boolean[] = [];
+      const look = () => moments.push(hidden(1) && hidden(2));
+      t.during.of = look;
+      const pending = t.store.refreshVault();
+      look();
+      t.release();
+      await pending;
+      look();
+      expect(moments).toEqual([true, true, true]);
+    } finally { t.store.stop(); }
+  });
+
+  test("a rebuild with the same values keeps the matcher; a changed value, name or removal makes a new one", async () => {
+    let env: Record<string, string> = { A_TOKEN: "zq7Kp2Lm9Xw4", B_TOKEN: "vb8Rt3Nn5Yc6" };
+    const store = new KnownValueStore({ ...emptyHome(), env: () => env });
+    try {
+      const first = store.rebuild();
+      expect(store.rebuild()).toBe(first);
+      env = { A_TOKEN: "zq7Kp2Lm9Xw4", B_TOKEN: "vb8Rt3Nn5Yc7" };
+      expect(store.rebuild()).not.toBe(first);
+      expect(redactKnownValues("vb8Rt3Nn5Yc7 vb8Rt3Nn5Yc6")).toBe("[redacted:known:B_TOKEN] vb8Rt3Nn5Yc6");
+      env = { A_TOKEN: "zq7Kp2Lm9Xw4", C_TOKEN: "vb8Rt3Nn5Yc7" };
+      store.rebuild();
+      expect(redactKnownValues("vb8Rt3Nn5Yc7")).toBe("[redacted:known:C_TOKEN]");
+      env = { A_TOKEN: "zq7Kp2Lm9Xw4" };
+      store.rebuild();
+      expect(redactKnownValues("vb8Rt3Nn5Yc7 zq7Kp2Lm9Xw4")).toBe("vb8Rt3Nn5Yc7 [redacted:known:A_TOKEN]");
+    } finally { store.stop(); }
+  });
+
+  test("a store started again after a stop builds afresh", async () => {
+    const t = setup();
+    await t.store.refreshVault();
+    t.store.stop();
+    expect(hidden(1)).toBe(false);
+    t.store.start();
+    try { expect(hidden(1)).toBe(true); } finally { t.store.stop(); }
   });
 });
 
@@ -480,5 +694,98 @@ describe("a session folder that hangs on open", () => {
       read.mockRestore();
       store.stop();
     }
+  });
+});
+
+// A daemon starts without the Vault's values; what syncs waits for its first poll. Every value is made up.
+describe("the first Vault poll after a start", () => {
+  const VALUE = "made-up-Start-55qz71";
+  type Answer = (route: string, call: number) => Promise<Response> | Response;
+  const boot = (answer: Answer, opts: { endpoint?: () => { siteUrl: string; apiToken: string; paused?: boolean } | null; warnMs?: number } = {}) => {
+    let calls = 0;
+    const warnings: string[] = [];
+    const fetch = (async (url: string) => answer(url.split("/").pop()!, ++calls)) as unknown as typeof globalThis.fetch;
+    const store = new KnownValueStore({
+      ...emptyHome(), env: () => ({}), warn: (l) => warnings.push(l),
+      settle: { retryMs: 5, warnMs: opts.warnMs ?? 60_000, warnAgainMs: 20 },
+      vault: vaultRedactionSource({ endpoint: opts.endpoint ?? (() => ({ siteUrl: "https://b.test", apiToken: "t" })), fetch }),
+    });
+    return { store, warnings };
+  };
+  const ok = (route: string, values = [{ name: "demo", value: VALUE }]) => Response.json(route === "redaction-version" ? { version: "1" } : { version: "1", values });
+  const waiting = async (store: KnownValueStore, ms = 60) => {
+    let done = false;
+    void store.whenVaultSettled().then(() => { done = true; });
+    await Bun.sleep(ms);
+    return !done && store.vaultWait() !== null;
+  };
+
+  test("a caller waits for a slow poll and finds its values in force", async () => {
+    const { store } = boot(async (r) => { await Bun.sleep(40); return ok(r); });
+    try {
+      store.start();
+      expect(store.vaultWait()).not.toBeNull();
+      await store.whenVaultSettled();
+      expect(redactKnownValues(VALUE)).toBe("[redacted:known:demo]");
+      expect(store.vaultWait()).toBeNull();
+    } finally { store.stop(); }
+  });
+
+  test("however long polls fail it waits, tries again, and says why in plain words", async () => {
+    let up = false;
+    const { store, warnings } = boot((r) => up ? ok(r) : new Response("secret detail", { status: 503 }), { warnMs: 10 });
+    try {
+      store.start();
+      expect(await waiting(store)).toBe(true);
+      expect(store.vaultWait()!.error).toBe("the server answered with an error (HTTP 503)");
+      up = true;
+      await store.whenVaultSettled();
+      expect(redactKnownValues(VALUE)).toBe("[redacted:known:demo]");
+      expect(warnings.length).toBeGreaterThan(2); // the first line, at least one more, and the last
+      expect(warnings[0]).toMatch(/syncing has waited \d+s for the Vault list; last error: the server answered/);
+      expect(warnings.at(-1)).toMatch(/Vault list loaded after \d+s; syncing goes on/);
+      expect(warnings.join()).not.toContain("secret detail");
+    } finally { store.stop(); }
+  });
+
+  test("a timeout, no connection and a paused endpoint keep it waiting too", async () => {
+    const timeout = Object.assign(new Error("x"), { name: "TimeoutError" });
+    for (const [answer, paused, error] of [
+      [() => { throw timeout; }, false, "the server did not answer in time"],
+      [() => { throw new TypeError("offline"); }, false, "the server could not be reached"],
+      [ok, true, "this machine's sign-in was refused"],
+    ] as Array<[Answer, boolean, string]>) {
+      const { store } = boot(answer, { endpoint: () => ({ siteUrl: "https://b.test", apiToken: "t", paused }) });
+      store.start();
+      expect(await waiting(store)).toBe(true);
+      expect(store.vaultWait()!.error).toBe(error);
+      store.stop();
+    }
+  });
+
+  test("an empty list, no sign-in, a refused token and a server without the Vault are answers", async () => {
+    for (const [answer, endpoint] of [
+      [(r: string) => ok(r, [])],
+      [ok, () => null],
+      [() => new Response("{}", { status: 401 })],
+      [() => new Response("{}", { status: 404 })],
+    ] as Array<[Answer, (() => null)?]>) {
+      const { store, warnings } = boot(answer, { endpoint });
+      store.start();
+      await store.whenVaultSettled();
+      expect(store.vaultWait()).toBeNull();
+      expect(warnings).toEqual([]);
+      store.stop();
+    }
+    await whenVaultSettled(); // nor does a process with no store wait
+  });
+
+  test("a store stopped while it waits lets nothing through", async () => {
+    let up = false;
+    const { store } = boot((r) => { if (!up) throw new TypeError("offline"); return ok(r); });
+    store.start();
+    store.stop();
+    up = true;
+    expect(await waiting(store)).toBe(true);
   });
 });

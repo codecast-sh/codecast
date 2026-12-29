@@ -13,6 +13,15 @@ const working = {
   updated_at: Date.now(),
 };
 
+describe("sessionLivenessState — the stored unresponsive flag", () => {
+  const quiet = { ...working, updated_at: Date.now() - 86_400_000, agent_status: null, is_unresponsive: true };
+  it("is dropped for a finished subagent inside its parent's process, kept for any other row", () => {
+    expect(sessionLivenessState({ ...quiet, session_id: "agent-ab12", runs_in_parent: true })).toBe("idle");
+    expect(sessionLivenessState({ ...quiet, session_id: "agent-ab12", runs_in_parent: true, has_pending: true })).toBe("unresponsive");
+    expect(sessionLivenessState({ ...quiet, session_id: "0b6e2c1a-uuid", runs_in_parent: false })).toBe("unresponsive");
+  });
+});
+
 describe("sessionLivenessState — killed rows never read active", () => {
   it("a session killed mid-turn stops pulsing immediately", () => {
     expect(sessionLivenessState({ ...working, inbox_killed_at: Date.now() })).toBe("idle");

@@ -1,3 +1,4 @@
+import { beforeOrNamed, namerFor, personNamer } from "./lib/personNaming";
 import { v, type ObjectType, type Validator } from "convex/values";
 import { predictionPatch } from "./predictions";
 import { paginationOptsValidator } from "convex/server";
@@ -217,10 +218,10 @@ async function findTeamMemberId(
   );
   if (exact) return exact._id;
   if (opts.exactOnly) return null;
+  // A part of an address its person hides finds nobody: only the whole address (above) names them.
   const partial = members.filter((u: any) =>
     u.name?.toLowerCase().includes(lower) ||
-    u.email?.toLowerCase().includes(lower) ||
-    u.alternate_emails?.some((e: string) => e.toLowerCase().includes(lower))
+    (!u.hide_email && (u.email?.toLowerCase().includes(lower) || u.alternate_emails?.some((e: string) => e.toLowerCase().includes(lower))))
   );
   return partial.length === 1 ? partial[0]._id : null;
 }
@@ -1467,13 +1468,17 @@ export const snippet = query({
 
     const userIds = [...new Set(activeTasks.map((t: any) => t.user_id as Id<"users">))] as Id<"users">[];
     const userMap = new Map<string, string>();
+    const namer = personNamer(ctx, auth.userId);
     for (const uid of userIds) {
       const u = await ctx.db.get(uid) as any;
-      if (u) userMap.set(uid.toString(), u.name || u.email || "unknown");
+      if (u) userMap.set(uid.toString(), await beforeOrNamed(namer, u, u.name || u.email || "unknown"));
     }
 
     let sessionPlans: { title: string; doc_type: string }[] = [];
     let activePlanSnippet = "";
+    // The session may be a teammate's shared one, so its plan, that plan's tasks and its task's parent are each named
+    // only when the caller may open them.
+    const mayRead = await accessJudgeFor(ctx, auth.userId);
     if (args.conversation_id) {
       const conv = await resolveSessionConversation(ctx, auth.userId, args.conversation_id);
       if (conv) {
@@ -1496,20 +1501,16 @@ export const snippet = query({
 
         if (conv.active_plan_id) {
           const plan = await ctx.db.get(conv.active_plan_id);
-          if (plan) {
+          if (plan && (await mayRead("plans", plan))) {
             const planLines: string[] = [];
             planLines.push(`Active Plan: ${inlineForeignText(plan.title)} (${plan.short_id}) [${plan.status}]`);
             if (plan.goal) planLines.push(`Goal: ${inlineForeignText(plan.goal)}`);
-            if (plan.progress) {
-              const p = plan.progress;
-              planLines.push(`Progress: ${p.done}/${p.total} done, ${p.in_progress} in progress, ${p.open} open`);
-            }
-            if (plan.task_ids) {
-              for (const tid of plan.task_ids.slice(0, 10)) {
-                const t = await ctx.db.get(tid);
-                // Skip subtasks that predate the task_ids exclusion rule.
-                if (t && !t.parent_id) planLines.push(`  - ${t.short_id}: ${inlineForeignText(t.title)} [${t.status}]`);
-              }
+            const p = plan.progress;
+            if (p) planLines.push(`Progress: ${p.done}/${p.total} done, ${p.in_progress} in progress, ${p.open} open`);
+            for (const tid of plan.task_ids?.slice(0, 10) ?? []) {
+              const t = await ctx.db.get(tid);
+              // Skip subtasks that predate the task_ids exclusion rule.
+              if (t && !t.parent_id && (await mayRead("tasks", t))) planLines.push(`  - ${t.short_id}: ${inlineForeignText(t.title)} [${t.status}]`);
             }
             activePlanSnippet = planLines.join("\n");
           }
@@ -1577,7 +1578,8 @@ export const snippet = query({
           // subtasks, so a session that claimed a leaf subtask would otherwise
           // never see the row it is working. Show its parent breadcrumb too.
           if (bound.parent_id) {
-            const bp: any = await ctx.db.get(bound.parent_id);
+            const parent: any = await ctx.db.get(bound.parent_id);
+            const bp = parent && (await mayRead("tasks", parent)) ? parent : null;
             lines.push(`Your task ${bound.short_id}: ${inlineForeignText(bound.title)} [${bound.status}]${bp ? ` — subtask of ${bp.short_id} ${inlineForeignText(bp.title)}` : ""}`);
           } else if (p.total > 0) {
             lines.push(`Your task ${bound.short_id} — ${p.done}/${p.total} subtasks done, open ones:`);
@@ -2992,6 +2994,7 @@ async function enrichTasks(ctx: any, userId: Id<"users">, result: any[], thread:
     if (t.assignee) allUserIds.add(t.assignee.toString());
   }
   const userMap = new Map<string, { name: string; image?: string; github_username?: string }>();
+  const namer = personNamer(ctx, userId);
   await Promise.all([...allUserIds].map(async (uid) => {
     // A role assignee (org-roles-run-work.md R5) is NOT read here. A role row
     // is patched on every message its sessions sync (the daily token counter),
@@ -3002,13 +3005,13 @@ async function enrichTasks(ctx: any, userId: Id<"users">, result: any[], thread:
     if (ctx.db.normalizeId("org_roles", uid)) return;
     try {
       const u = await ctx.db.get(uid as Id<"users">);
-      if (u) userMap.set(uid, { name: u.name || u.email || "Unknown", image: u.image || u.github_avatar_url, github_username: u.github_username });
+      if (u) userMap.set(uid, { name: await beforeOrNamed(namer, u, u.name || u.email || "Unknown"), image: u.image || u.github_avatar_url, github_username: u.github_username });
     } catch {
       const lower = uid.toLowerCase();
       const u = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", uid)).first()
         || await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", lower)).first();
       if (u) {
-        userMap.set(uid, { name: u.name || u.email || "Unknown", image: u.image || u.github_avatar_url, github_username: u.github_username });
+        userMap.set(uid, { name: await beforeOrNamed(namer, u, u.name || u.email || "Unknown"), image: u.image || u.github_avatar_url, github_username: u.github_username });
       }
     }
   }));
@@ -3428,7 +3431,7 @@ export const webTaskOrigins = query({
       const key = uid.toString();
       if (nameCache.has(key)) return nameCache.get(key);
       let name: string | undefined;
-      try { const u = await ctx.db.get(uid as Id<"users">); name = u ? (u.name || u.email || undefined) : undefined; } catch {}
+      try { const u = await ctx.db.get(uid as Id<"users">); name = u ? await beforeOrNamed(namerFor(ctx, userId), u, u.name || u.email || undefined) : undefined; } catch {}
       nameCache.set(key, name);
       return name;
     };
@@ -3485,7 +3488,7 @@ export async function performWebActiveSessions(ctx: { db: any }, userId: Id<"use
       const cached = nameCache.get(key);
       if (cached) return cached;
       const p: Promise<string | undefined> = ctx.db.get(uid as Id<"users">)
-        .then((u: any) => (u ? (u.name || u.email || undefined) : undefined))
+        .then(async (u: any) => (u ? await beforeOrNamed(namerFor(ctx, userId), u, u.name || u.email || undefined) : undefined))
         .catch(() => undefined);
       nameCache.set(key, p);
       return p;

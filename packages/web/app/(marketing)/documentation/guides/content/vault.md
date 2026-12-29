@@ -48,9 +48,9 @@ The right-hand column flags a secret that needs attention with a colored dot: a 
 
 Some secrets should never be used without someone saying yes: a production database, a live payment key. Open the secret and switch on **Ask first**.
 
-From then on, the first time an agent in a session needs it, the agent stops and a decision lands in your queue: which session wants which secret, and what for, with **Approve for this session** and **Deny**. The agent waits without reading anything and continues when you approve. One approval covers that session for up to 12 hours; a new session asks again, and after a denial the next attempt asks again too. Each request, approval and denial shows in the secret's **Activity**.
+From then on, the first time an agent in a session needs it, the agent stops and a decision lands in your queue: the session's reason in its own words, what could go wrong, and which session wants which secret, with **Approve for this session** and **Deny**. The agent waits without reading anything and continues when you approve. One approval covers that session for up to 12 hours; a new session asks again, and after a denial the next attempt asks again too. Each request, approval and denial shows in the secret's **Activity**.
 
-![The Ask first decision in the queue, naming the session and the secret, with Approve for this session and Deny](/documentation/vault/ask-first-decision.webp "An Ask first secret waits for a person's yes.")
+![The Ask first decision in the queue: the session's reason in quotes, then the risk, what Approve and Deny do, and the secret and session it names](/documentation/vault/ask-first-decision.webp "An Ask first secret waits for a person's yes.")
 
 Switching Ask first on takes one click. Switching it off asks you to confirm, shows which agents will then read the secret without asking, and then asks for a passkey. Revealing or copying an Ask first value asks for a passkey too. While Ask first is on, agents cannot change the secret either: replacing, restoring, renaming, editing its env vars or sites, and deleting it all happen on the Vault page, by a person.
 
@@ -64,7 +64,7 @@ Someone without access sees the secret's name, a lock, and who has it, nothing m
 
 Restricting a secret doesn't take back copies people already had. When someone who loses access had used the value, the secret shows **Old value out** until you **Rotate** it.
 
-If a teammate without access sends a message into your session and your agent then needs a restricted secret, it asks you first, as **Ask first** does. For a secret that must never be read without a yes, turn on Ask first and Passkey as well.
+Your agents can use any restricted secret you can, without asking you each time, even when a teammate without access has written in the session. For a secret that must never be read without a yes, turn on Ask first and Passkey as well.
 
 ## When an agent asks for a credential
 

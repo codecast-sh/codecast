@@ -6,7 +6,9 @@
 // directly, how they are renamed or normalized, which derived twins to recompute
 // from the merged row, and when the row still needs a byIds refetch for joins
 // the replica cannot derive (the enrichment audit's verdicts, pl-498).
+import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
 import {
+  INBOX_ACCOUNT_ROW_FIELDS,
   INBOX_FACT_FIELDS,
   isInboxRowField,
   INBOX_OWNER_ROW_FIELDS,
@@ -162,17 +164,19 @@ function planSessions(
   if ("inbox_rest" in changed || "inbox_rest_at" in changed) {
     fields.user_rest = userRestOf({ inbox_rest: merged.inbox_rest, inbox_rest_at: merged.inbox_rest_at, updated_at: updatedAt });
   }
-  if ("settle_verdict" in changed || "settle_verdict_at" in changed) {
-    fields.settle_verdict = isSettleVerdictCurrent({ settle_verdict_at: merged.settle_verdict_at, updated_at: updatedAt })
-      ? (merged.settle_verdict ?? null)
-      : null;
+  if ("settle_verdict" in changed || "settle_verdict_at" in changed || "settle_ask" in changed) {
+    const current = isSettleVerdictCurrent({ settle_verdict_at: merged.settle_verdict_at, updated_at: updatedAt });
+    fields.settle_verdict = current ? (merged.settle_verdict ?? null) : null;
+    fields.settle_ask = currentSettleAsk(merged, current);
   }
-  // The owner-only fields never land from cargo (INBOX_OWNER_ROW_FIELDS: it fans out
-  // to every viewer), so a CHANGE to one on the owner's own row refetches the
-  // viewer-aware row instead. Never presence (a coalesced cargo re-ships what
-  // it ever carried), and never a teammate's row, which never holds the field.
-  if (viewerId && existing?.user_id != null && String(existing.user_id) === String(viewerId)
-    && INBOX_OWNER_ROW_FIELDS.some((k) => k in changed && (existing[k] ?? null) !== (changed[k] ?? null))) refetch = true;
+  // The fields that depend on who reads never land from cargo (INBOX_OWNER_ROW_FIELDS:
+  // it fans out to every viewer), so a CHANGE to one refetches the viewer-aware row
+  // instead. Never presence (a coalesced cargo re-ships what it ever carried). A provider
+  // profile is on the owner's own row alone; an account can be on a teammate's too, and the
+  // server sends its change only to a reader who may read it.
+  const own = !!viewerId && existing?.user_id != null && String(existing.user_id) === String(viewerId);
+  const watched: readonly string[] = own ? INBOX_OWNER_ROW_FIELDS : INBOX_ACCOUNT_ROW_FIELDS;
+  if (existing && watched.some((k) => k in changed && (existing[k] ?? null) !== (changed[k] ?? null))) refetch = true;
   // A row leaving the inbox's admitted statuses would be OMITTED by byIds
   // (pruned), which a patch alone cannot express — refetch decides.
   if ("status" in raw && raw.status !== "active" && raw.status !== "completed") refetch = true;

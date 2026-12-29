@@ -57,6 +57,7 @@ export const FEATURE_VENDORS: Partial<Record<TeamFeatureKey, readonly ContentVen
   agent_realtime: ["openai"],
   close_advice: ["anthropic"],
   session_recap: ["anthropic"],
+  session_overview: ["anthropic"],
   voice_speakers: ["elevenlabs"],
 };
 

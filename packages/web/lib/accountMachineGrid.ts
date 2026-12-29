@@ -6,13 +6,12 @@
 // (which reaches the line hosts). Line hosts are one column, because they are
 // one fleet that moves together. Pure, so the grid and its toggles are tested
 // without a browser.
-import { lineHostsRefuse } from "@codecast/convex/convex/ccSwitchAhead";
 import { rankByHeadroom, type CcUsage } from "@codecast/shared/contracts";
 
 export type GridMachine = { device_id: string; label: string; is_remote: boolean; line_host?: boolean; online?: boolean };
-export type GridProfile = { name: string; email?: string; usage?: CcUsage; pool_share_id?: string };
+export type GridProfile = { name: string; email?: string; usage?: CcUsage; pool_share_id?: string; /** No line host is moved onto it, as the server says. */ line_refused?: boolean };
 export type GridDeviceAccounts = { device_id: string; profiles: GridProfile[] };
-export type GridPoolRow = { mine: boolean; team_id: string | null; email: string; device_ids?: string[] | null; pools?: string[]; usage?: CcUsage | null; holder_device_id?: string };
+export type GridPoolRow = { mine: boolean; team_id: string | null; email: string; device_ids?: string[] | null; pools?: string[]; usage?: CcUsage | null; holder_device_id?: string; line_refused?: boolean };
 
 /**
  * own: the machine's own saved login; it always keeps it.
@@ -33,11 +32,11 @@ export type GridRow = { email: string; usage?: CcUsage; shareable: boolean; devi
 
 const key = (e?: string | null) => (e ?? "").trim().toLowerCase();
 
-function machineState(email: string, m: GridMachine, held: Map<string, GridProfile[]>, personal: GridPoolRow | undefined, linePooled: boolean): CellState {
+function machineState(email: string, m: GridMachine, held: Map<string, GridProfile[]>, personal: GridPoolRow | undefined, linePooled: boolean, lineRefused: boolean): CellState {
   const profiles = held.get(m.device_id);
   const here = (profiles ?? []).filter((p) => key(p.email) === email);
   if (here.some((p) => !p.pool_share_id)) return "own";
-  if (m.line_host && lineHostsRefuse(email)) return "refused";
+  if (m.line_host && lineRefused) return "refused";
   if (!personal) return "local";
   const allowed = !personal.device_ids || personal.device_ids.includes(m.device_id);
   // A machine reporting no inventory (offline) cannot show its copy: allowed reads as on.
@@ -68,8 +67,9 @@ export function accountMachineGrid(input: {
     usage,
     personal: mine.find((r) => !r.team_id && key(r.email) === email),
     linePooled: mine.some((r) => r.team_id && key(r.email) === email && r.pools?.includes("line")),
+    lineRefused: [...input.pool, ...input.accounts.flatMap((a) => a.profiles)].some((x) => x.line_refused && key(x.email) === email),
   }));
-  const stateOf = (m: GridMachine, a: (typeof accounts)[number]) => machineState(a.email, m, held, a.personal, a.linePooled);
+  const stateOf = (m: GridMachine, a: (typeof accounts)[number]) => machineState(a.email, m, held, a.personal, a.linePooled, a.lineRefused);
 
   // Columns. Each laptop or desk machine is its own. Line hosts are one fleet.
   // Other cloud hosts that run exactly the same accounts read as one column.

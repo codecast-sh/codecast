@@ -27,4 +27,42 @@ describe("stuck-message healer on an already-pending row", () => {
     expect((await db.get("convBob"))?.has_pending_messages).toBe(true);
     expect(await collectDeliverableForOwner(ctx as any, "uBob" as any, "devBob")).toEqual([expect.objectContaining({ _id: msg._id })]);
   });
+
+  // The healer dropped the daemon's hold each minute and the daemon wrote it back on its next try,
+  // for weeks behind one open dialog: ~2,100 heals an hour on prod (2026-12-26).
+  test("a row its daemon holds keeps the hold, is not rewritten, and stays deliverable", async () => {
+    const now = Date.now();
+    const { ctx, db, tables } = world({ now });
+    await performSessionSend(ctx as any, "uBob" as any, { to: "jxbob01", body: "behind a dialog" });
+    const msg = tables.pending_messages[0];
+    const hold = { delivery_disposition_reason: "waiting for a human answer in the terminal", delivery_hold_screen: "❯ 1. Yes\n  2. No" };
+    await db.patch(msg._id, { created_at: now - 60 * 60_000, ...hold });
+    await db.patch("msBob", { agent_status: "idle" });
+
+    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 0, acted: [] });
+    expect(await db.get(msg._id)).toMatchObject({ status: "pending", ...hold });
+    expect(await collectDeliverableForOwner(ctx as any, "uBob" as any, "devBob")).toEqual([expect.objectContaining({ _id: msg._id })]);
+
+    // A spent retry count or a leftover claim is still cleared, once, under the same hold.
+    await db.patch(msg._id, { retry_count: 2, claimed_at: now - 30 * 60_000 });
+    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 1, acted: [msg._id] });
+    const healed = await db.get(msg._id);
+    expect(healed).toMatchObject({ status: "pending", retry_count: 0, ...hold });
+    expect(healed?.claimed_at).toBeUndefined();
+    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 0, acted: [] });
+  });
+
+  test("a row that left pending is re-pended without the old hold", async () => {
+    const now = Date.now();
+    const { ctx, db, tables } = world({ now });
+    await performSessionSend(ctx as any, "uBob" as any, { to: "jxbob01", body: "tried since" });
+    const msg = tables.pending_messages[0];
+    await db.patch(msg._id, { created_at: now - 60 * 60_000, status: "injected", delivery_disposition_reason: "waiting for terminal input confirmation" });
+    await db.patch("msBob", { agent_status: "idle" });
+
+    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 1 });
+    const healed = await db.get(msg._id);
+    expect(healed?.status).toBe("pending");
+    expect(healed?.delivery_disposition_reason).toBeUndefined();
+  });
 });

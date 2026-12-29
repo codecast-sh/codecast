@@ -1,4 +1,4 @@
-import { useState, type RefObject } from "react";
+import { useLayoutEffect, useState, type RefObject } from "react";
 import { useMountEffect } from "./useMountEffect";
 
 /**
@@ -10,14 +10,23 @@ import { useMountEffect } from "./useMountEffect";
  * column count, a layout mode — so the derive function runs inside the
  * observer and the state only moves when its answer does. `initial` supplies
  * the first-paint answer (from the window, a guess, a constant) so the right
- * shape is there before the observer's first callback.
+ * shape is there before the observer's first callback. `beforePaint` measures
+ * the element before the first paint instead, for a caller that has no good
+ * guess and would visibly move.
  */
 export function useDerivedSize<T>(
   ref: RefObject<HTMLElement | null>,
   derive: (width: number, height: number) => T,
   initial: () => T,
+  beforePaint = false,
 ): T {
   const [value, setValue] = useState<T>(initial);
+  useLayoutEffect(() => {
+    if (!beforePaint || !ref.current) return;
+    const r = ref.current.getBoundingClientRect();
+    setValue(derive(r.width, r.height));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useMountEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -28,8 +37,10 @@ export function useDerivedSize<T>(
       });
     // Measure NOW: the observer's first callback is async, and initial() was
     // a guess about an element that exists by this point.
-    const r = el.getBoundingClientRect();
-    apply(r.width, r.height);
+    if (!beforePaint) {
+      const r = el.getBoundingClientRect();
+      apply(r.width, r.height);
+    }
     const ro = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect;
       if (box) apply(box.width, box.height);

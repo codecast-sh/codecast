@@ -2,6 +2,7 @@ import type { CheckResult, ConvoMessage, Freeze, GateResult, ProductionReply, Sc
 
 import type { SurfaceRequest } from '../../convex/convex/lib/anthropic';
 import { DRY_RUN_SCRIPT_REL } from './paths';
+import type { WorldSeed } from './fakes/cast/world';
 
 export type { SurfaceRequest };
 
@@ -174,6 +175,13 @@ export interface AgentOptions {
    * dies mid-run still records the prompt it ran.
    */
   promptSha?: string;
+  /**
+   * The world this run's fake `cast` starts from, for a surface whose moment
+   * is made of a world (saved accounts and their readings). It turns the fake
+   * on for the run whether or not `check --fakes` was given, so the same
+   * world answers every arm.
+   */
+  fakeSeed?: WorldSeed;
   /** Run at the prompt's seat, so reps of one prompt share the model's prompt cache (SurfaceMeta.sharePromptCache). */
   sharePromptCache?: boolean;
 }

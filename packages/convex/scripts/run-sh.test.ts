@@ -1,0 +1,264 @@
+// run.sh while the production key is for deploy.sh alone: whom it refuses, before a key is fetched, and who goes on.
+// A copy of the script runs in a checkout of its own with npx and cast stubbed, so nothing here reaches production.
+import { afterAll, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const REPO = join(import.meta.dir, "../../..");
+const made: string[] = [];
+afterAll(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
+
+type Identity = { signedIn?: string; gitName?: string; cast?: string };
+const members = (handle: string) => JSON.stringify({ team: { id: "t", name: "T" }, people: [{ handle: "somebody" }, { handle, is_you: true }] });
+function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Identity) {
+  const root = mkdtempSync(join(tmpdir(), "run-sh-"));
+  made.push(root);
+  for (const dir of ["packages/convex/scripts", "scripts", "bin"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const file of ["packages/convex/run.sh", "packages/convex/scripts/rows-by-hash.mjs", "scripts/convex-prod-env.sh"]) cpSync(join(REPO, file), join(root, file));
+  // The file run.sh moves aside while it runs: `held` says whether that ever happened.
+  writeFileSync(join(root, "packages/convex/.env.local"), "CONVEX_DEPLOYMENT=other\n");
+  const stub = (name: string, body: string) => { writeFileSync(join(root, "bin", name), `#!/bin/bash\n${body}\n`); chmodSync(join(root, "bin", name), 0o755); };
+  stub("npx", `[ -f "${root}/packages/convex/.env.local" ] || : > "${root}/held"\necho "npx $*" >> "${root}/calls"\necho '{"ok":true}'`);
+  // Asking who is signed in is no key fetched.
+  stub("cast", `if [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"`);
+  stub("git", `case "$*" in *user.name) ${gitName ? `echo "${gitName}"` : "exit 1"} ;; *) echo someone@example.com ;; esac`);
+  return root;
+}
+type Opts = Identity & { env?: Record<string, string>; answer?: string };
+/** Runs run.sh with none of this shell's variables; with `answer`, on a terminal of its own that types it. */
+function run(args: string[], { env = {}, answer, ...who }: Opts = {}) {
+  const root = checkout(who);
+  const script = join(root, "packages/convex/run.sh");
+  const TERMINAL = "import os,pty,sys\npid,fd=pty.fork()\nif pid==0: os.execvp(sys.argv[2],sys.argv[2:])\nos.write(fd,sys.argv[1].encode())\nout=b''\nwhile True:\n  try: b=os.read(fd,4096)\n  except OSError: break\n  if not b: break\n  out+=b\nsys.stdout.buffer.write(out)\nsys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))";
+  const [cmd, argv] = answer === undefined ? ["bash", [script, ...args]] as const : ["python3", ["-c", TERMINAL, `${answer}\n`, "bash", script, ...args]] as const;
+  const r = spawnSync(cmd, argv, { encoding: "utf-8", timeout: 20_000, env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...env } });
+  const calls = existsSync(join(root, "calls")) ? readFileSync(join(root, "calls"), "utf-8").trim().split("\n") : [];
+  return { code: r.status, err: r.stderr, said: r.stdout + r.stderr, calls, held: existsSync(join(root, "held")), actor: calls.join("\n").match(/"actor":"([^"]*)"/)?.[1] };
+}
+const refused = (r: ReturnType<typeof run>) => {
+  expect(r.code).toBe(2);
+  expect(r.calls).toEqual([]);
+  expect(r.err.trim().split("\n")).toHaveLength(1);
+  expect(r.err).toContain("the production key is for deploy.sh alone until further notice, reading included");
+  expect(r.err).toContain("send the exact question or function to the Infra lead");
+};
+
+test("a call without a terminal is refused before a key is fetched, with or without an agent's variables", () => {
+  for (const env of [{}, { CLAUDECODE: "1" }, { CODEX_THREAD_ID: "x" }] as Record<string, string>[]) refused(run(["users:listUsers", "{}"], { env }));
+  refused(run(["data", "teams"]));
+  // Somebody else's sign-in decides, whether or not the git user can be read.
+  refused(run(["users:listUsers"], { gitName: "" }));
+});
+
+test("a refused sign-in for a dev server says to sign in on the page", () => {
+  const r = run(["verification:mintSession", "{}"]);
+  refused(r);
+  expect(r.err).toContain("Automatic local sign-in is off until further notice: sign in on the page itself.");
+});
+
+const TEAMS = ["data", "teams", "--limit", "5000", "--format", "jsonArray"];
+test("the named runs make their own calls, recorded under their name", () => {
+  for (const [name, args] of [["product-fit", TEAMS], ["product-fit", ["users:listUsers", "{}"]]] as const) {
+    const r = run([...args], { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: name } });
+    expect(r.code).toBe(0);
+    expect(r.held).toBe(true);
+    expect(r.actor).toStartWith(`${name}, someone@example.com on `);
+    expect(r.calls.at(-1)).toBe(`npx convex ${args[0] === "data" ? "" : "run "}${args.join(" ")}`);
+  }
+});
+
+test("a named run gets no other call, and an unknown name none at all", () => {
+  for (const [name, args] of [
+    ["product-fit", ["data", "users", "--limit", "5000", "--format", "jsonArray"]],
+    ["product-fit", ["teams:list", "{}"]],
+    ["product-fit", ["users:listUsers", "{}", "--push"]],
+    ["anything", ["users:listUsers", "{}"]],
+  ] as [string, string[]][]) {
+    const r = run(args, { env: { CODECAST_PROD_RUN: name } });
+    refused(r);
+    expect(r.err).toContain(`'${name}' is no named run that may make this call`);
+  }
+});
+
+test("the calls the weekly report makes are the ones named", () => {
+  const report = [...readFileSync(join(REPO, "scripts/product-fit-scorecard.ts"), "utf-8").matchAll(/convexRows\((\[.*?\])\)/g)].map((m) => JSON.parse(m[1]!) as string[]);
+  expect(report).toHaveLength(3);
+  for (const args of report) expect(run(args, { env: { CODECAST_PROD_RUN: "product-fit" } }).code).toBe(0);
+});
+
+const WARNED = readFileSync(join(REPO, "packages/convex/run.sh"), "utf-8").match(/^WARNS_ONLY=(\w+)/m)![1]!;
+for (const [name, who] of [
+  ["their sign-in with another git user", { signedIn: WARNED }],
+  ["their git user with another sign-in", { gitName: "Jason Benn" }],
+] as [string, Identity][]) {
+  test(`${name}: warned only, and marked in the access log`, () => {
+    const r = run(["users:listUsers", "{}"], { env: { CLAUDECODE: "1" }, ...who });
+    expect(r.code).toBe(0);
+    expect(r.err.trim().split("\n")).toHaveLength(1);
+    expect(r.err).toContain("This call goes on for now");
+    expect(r.err).not.toContain("@");
+    expect(r.actor).toStartWith(`warned only, someone@example.com on `);
+  });
+}
+
+const UNREAD: [string, Identity][] = [
+  ["cannot be read", { signedIn: "" }],
+  ["cannot be read, whatever the git user", { signedIn: "", gitName: "Jason Benn" }],
+  ["answers with something else", { cast: "echo oops" }],
+  ["takes too long", { cast: "exec sleep 20" }],
+];
+for (const [name, who] of UNREAD) {
+  test(`a sign-in that ${name}: refused in a few seconds with the reason, and the weekly report goes on`, () => {
+    const started = Date.now();
+    const r = run(["users:listUsers", "{}"], { env: { CLAUDECODE: "1" }, ...who });
+    expect(Date.now() - started).toBeLessThan(6_000);
+    refused(r);
+    expect(r.err).toContain("Who is signed in to cast here could not be read, so this call is refused: try again.");
+    const report = run(["users:listUsers", "{}"], { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: "product-fit" }, ...who });
+    expect(report.code).toBe(0);
+    expect(report.actor).toStartWith("product-fit, ");
+  });
+}
+
+test("a person at their own terminal is asked once, and only a yes goes on", () => {
+  const yes = run(["users:listUsers", "{}"], { answer: "y" });
+  expect(yes.said).toContain("Run it anyway? [y/N]");
+  expect(yes.code).toBe(0);
+  expect(yes.actor).toStartWith("someone@example.com on ");
+  for (const answer of ["n", ""]) {
+    const no = run(["users:listUsers", "{}"], { answer });
+    expect(no.code).toBe(2);
+    expect(no.calls).toEqual([]);
+  }
+  // Asked first, whoever they are.
+  expect(run(["users:listUsers", "{}"], { answer: "n", signedIn: "", gitName: "" }).code).toBe(2);
+  // An agent's shell on a terminal of its own is no person.
+  const agent = run(["users:listUsers", "{}"], { answer: "y", env: { CLAUDECODE: "1" } });
+  expect(agent.code).toBe(2);
+  expect(agent.calls).toEqual([]);
+  expect(agent.said).not.toContain("Run it anyway?");
+});
+
+// The named run that takes its hashes from a file. A server of its own stands in for production.
+const HASHES = ["a", "b", "c"].map((c) => c.repeat(64));
+const listFile = (text: string, mode = 0o600) => {
+  const dir = mkdtempSync(join(tmpdir(), "run-sh-list-"));
+  made.push(dir);
+  const file = join(dir, "list");
+  writeFileSync(file, text);
+  chmodSync(file, mode);
+  return file;
+};
+const ROWS = { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: "row-check" } };
+
+/** A row-check call against a stand-in server; `argv` holds every command line node was started with. */
+async function rowCheck(args: string[], answer: (body: any) => Response, npx?: string) {
+  const root = checkout({});
+  if (npx) writeFileSync(join(root, "bin/npx"), `#!/bin/bash\n${npx}\n`);
+  const asked: { path: string; auth: string | null; body: any }[] = [];
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
+    const body = await req.json();
+    asked.push({ path: new URL(req.url).pathname, auth: req.headers.get("authorization"), body });
+    return answer(body);
+  } });
+  writeFileSync(join(root, "bin/node"), `#!/bin/bash\necho "node $*" >> "${root}/argv"\nexec "${Bun.which("node")}" "$@"\n`);
+  chmodSync(join(root, "bin/node"), 0o755);
+  const p = Bun.spawn(["bash", join(root, "packages/convex/run.sh"), ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...ROWS.env, CONVEX_SELF_HOSTED_URL: `http://127.0.0.1:${server.port}`, CONVEX_SELF_HOSTED_ADMIN_KEY: "example" } });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  server.stop(true);
+  const read = (name: string) => (existsSync(join(root, name)) ? readFileSync(join(root, name), "utf-8") : "");
+  return { code, out, err, asked, calls: read("calls"), argv: read("argv") };
+}
+const ok = (value: unknown) => Response.json({ status: "success", value });
+
+test("row-check sends the file's hashes in the request alone, and logs the call and the count", async () => {
+  const file = listFile(`${HASHES[0]}\n${HASHES[1]}\n`);
+  const status = await rowCheck(["apiTokens:statusByHash", file], () => ok({ exists: false }));
+  expect(status.code).toBe(0);
+  expect(status.out).toBe('{"exists":false}\n{"exists":false}\n');
+  expect(status.asked.map((a) => [a.path, a.auth, a.body])).toEqual(HASHES.slice(0, 2).map((token_hash) => ["/api/query", "Convex example", { path: "apiTokens:statusByHash", args: { token_hash }, format: "json" }]));
+  const dry = await rowCheck(["apiTokens:endByHash", file], () => ok({ ended: 0 }));
+  const confirmed = await rowCheck(["apiTokens:endByHash", file, "confirm"], () => ok({ ended: 2 }));
+  for (const [r, confirm] of [[dry, false], [confirmed, true]] as const) {
+    expect(r.code).toBe(0);
+    expect(r.asked.map((a) => [a.path, a.body])).toEqual([["/api/mutation", { path: "apiTokens:endByHash", args: { token_hashes: HASHES.slice(0, 2), confirm }, format: "json" }]]);
+    expect(r.calls).toContain("accessLog:recordStaffRun");
+    expect(r.calls).toContain(`"args_json":"{\\"count\\":2,\\"confirm\\":${confirm}}"`);
+  }
+  for (const r of [status, dry, confirmed]) {
+    expect(r.argv).toContain("rows-by-hash.mjs call");
+    for (const hash of HASHES) expect(r.out + r.err + r.calls + r.argv).not.toContain(hash);
+  }
+});
+
+test("row-check shows no message of a failed call, which can quote the hashes", async () => {
+  const r = await rowCheck(["apiTokens:endByHash", listFile(HASHES[0]!), "confirm"], (body) => Response.json({ status: "error", errorMessage: JSON.stringify(body) }));
+  expect(r.code).toBe(2);
+  expect(r.asked).toHaveLength(1);
+  expect(r.err).toContain("the call failed (HTTP 200)");
+  expect(r.out + r.err).not.toContain(HASHES[0]!);
+});
+
+test("a confirmed ending stops when its log entry fails, the other calls only warn", async () => {
+  const file = listFile(HASHES[0]!);
+  for (const [args, code, asked] of [[["apiTokens:endByHash", file, "confirm"], 2, 0], [["apiTokens:endByHash", file], 0, 1], [["apiTokens:statusByHash", file], 0, 1]] as [string[], number, number][]) {
+    const r = await rowCheck(args, () => ok({}), "exit 1");
+    expect([r.code, r.asked.length]).toEqual([code, asked]);
+    expect(r.err).toContain("was not recorded in the access log");
+    expect(r.err.includes("nothing was ended")).toBe(code === 2);
+  }
+});
+
+test("row-check takes no other call and no other shape", () => {
+  const file = listFile(HASHES[0]!);
+  for (const args of [
+    ["apiTokens:statusByHash"],
+    ["apiTokens:statusByHash", file, "confirm"],
+    ["apiTokens:statusByHash", file, ""],
+    ["apiTokens:endByHash", file, "yes"],
+    ["apiTokens:endByHash", file, "confirm", "--push"],
+    ["apiTokens:endByHash", "--push", file],
+    ["apiTokens:endByHash", "list"],
+    ["apiTokens:endByHash", JSON.stringify({ token_hashes: [HASHES[0]] })],
+    ["apiTokens:endByHash", HASHES[0]!],
+    [`apiTokens:endByHash ${file}`],
+    ["apiTokens:revokeToken", file],
+    ["users:listUsers", "{}"],
+  ]) {
+    const r = run(args, ROWS);
+    refused(r);
+    expect(r.err).not.toContain(HASHES[0]!);
+  }
+  // The other named run has no part in it.
+  refused(run(["apiTokens:statusByHash", file], { env: { CODECAST_PROD_RUN: "product-fit" } }));
+});
+
+test("the calls by hash are refused outside row-check, to a person at a terminal too", () => {
+  for (const [args, opts] of [
+    [["apiTokens:endByHash", JSON.stringify({ token_hashes: [HASHES[0]] })], { answer: "y" }],
+    [["--push", "apiTokens.ts:endByHash", "{}"], { answer: "y" }],
+    [["apiTokens:statusByHash", "{}"], { signedIn: WARNED }],
+  ] as [string[], Opts][]) {
+    const r = run(args, opts);
+    expect(r.code).toBe(2);
+    expect(r.calls).toEqual([]);
+    expect(r.said).toContain("only for the named run row-check");
+    expect(r.said).not.toContain(HASHES[0]!);
+  }
+});
+
+test("row-check refuses a file that others can read, a link, and a list that is no one or two hashes", () => {
+  const good = listFile(HASHES[0]!);
+  const link = `${good}-link`;
+  symlinkSync(good, link);
+  for (const file of [listFile(HASHES[0]!, 0o640), listFile(HASHES[0]!, 0o644), link, `${good}-none`, join(good, ".."), listFile(""), listFile(HASHES.join("\n")), listFile(`${HASHES[0]}\n${HASHES[0]}`), listFile(`${HASHES[0]}\nnone`), listFile(HASHES[0]!.toUpperCase())]) {
+    const r = run(["apiTokens:endByHash", file, "confirm"], ROWS);
+    expect(r.code).toBe(2);
+    expect(r.calls).toEqual([]);
+    expect(r.held).toBe(false);
+    expect(r.err).toStartWith("rows-by-hash: ");
+    expect(r.err).not.toContain(HASHES[0]!);
+  }
+});

@@ -8,6 +8,7 @@
 // open pull request, it is mirrored there so the reviewer sees it where they
 // already work.
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
 import { internal } from "./_generated/api";
@@ -36,6 +37,7 @@ import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { isQuoteRow } from "./lib/quoteRows";
 import { isConversationComment, withoutBorrowedRows } from "./lib/conversationCommentRows";
 import { forgetRevokedMirrorToken, mirrorTokenFor, tokenForPR } from "./lib/prAppAccess";
+import { isAnchored, isThreaded } from "./lib/prPageComments";
 
 const GITHUB_API_BASE = "https://api.github.com";
 // The feed row clips a long summary and expands it on click, so keep the whole
@@ -241,7 +243,7 @@ async function fanOutCodeComment(
   opts: { teamId: Id<"teams">; actorId: Id<"users">; parent?: Doc<"review_comments"> | null },
 ): Promise<void> {
   const actor = await ctx.db.get(opts.actorId);
-  const actorName = actor?.name || actor?.github_username || actor?.email || "Someone";
+  const actorName = personNameFor(actor, null);
   const repository = comment.repository ?? "";
   const place = codeCommentPlace(comment);
   const entityId = await codeCommentEntityId(ctx, comment);
@@ -525,10 +527,10 @@ export const mirrorToGitHub = internalAction({
 
     // A line comment needs a commit to anchor to; without a line there is
     // nothing to anchor and the comment goes on the conversation instead.
-    const anchored = !!(comment.file_path && comment.line_number && pr.head_sha);
+    const anchored = isAnchored(comment, pr.head_sha);
     // GitHub threads review comments only; a reply on the conversation is
     // another conversation comment.
-    const threaded = !!(parent?.github_comment_id && parent.file_path);
+    const threaded = isThreaded(parent);
     const url = threaded
       ? `${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${pr.number}/comments/${parent!.github_comment_id}/replies`
       : anchored

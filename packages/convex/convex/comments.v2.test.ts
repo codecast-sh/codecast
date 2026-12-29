@@ -812,6 +812,38 @@ describe("comments write-choke coverage", () => {
     expect(commentsFor(gone)[0]).toMatchObject({ agent_status: "error" });
   });
 
+  // The refusals name a profile only in quotes: what is stored holds the words around it, and no account or profile of the session.
+  const refused = async (own: Record<string, string>, message: string) => {
+    const forkId = "conversation-comment-fork" as any;
+    const realEnqueue = askAgentDelivery.enqueue;
+    askAgentDelivery.enqueue = (async () => { throw new Error(message); }) as any;
+    try {
+      const ctx = context(OWNER, { conversations: [conversation(CONVERSATION, OWNER, own), conversation(forkId)] }, {
+        async runMutation() {
+          return { conversation_id: forkId };
+        },
+      });
+      await (askAgentInThreadV2 as any)._handler(ctx, { command_id: "ask-own-profile", conversation_id: CONVERSATION, client_id: "optimistic-own" });
+      return commentsFor(ctx)[0].content as string;
+    } finally {
+      askAgentDelivery.enqueue = realEnqueue;
+    }
+  };
+
+  for (const field of ["cc_account", "codex_account", "claude_profile", "codex_profile", "opencode_profile"]) {
+    test(`a refusal that names the session's ${field} is stored without it`, async () => {
+      const said = await refused({ [field]: "mia.cole" }, 'This machine has no Claude provider profile "mia.cole"');
+      expect(said).toBe('Could not reach the agent: This machine has no Claude provider profile "this session\'s profile"');
+    });
+  }
+
+  test("a profile named by a short word, or by part of a longer one, leaves the rest of the refusal as it was", async () => {
+    expect(await refused({ claude_profile: "a" }, 'This machine has no Claude provider profile "a" and a task'))
+      .toBe('Could not reach the agent: This machine has no Claude provider profile "this session\'s profile" and a task');
+    expect(await refused({ claude_profile: "mia.cole", codex_profile: "mia.cole@example.dev" }, 'Claude provider profile "mia.cole@example.dev" has no such model, nor "mia.cole"'))
+      .toBe('Could not reach the agent: Claude provider profile "this session\'s profile" has no such model, nor "this session\'s profile"');
+  });
+
   test("a file:line anchor scopes the agent thread and shows up in the prompt", async () => {
     const forkId = "conversation-comment-fork" as any;
     const ctx = context(OWNER, {

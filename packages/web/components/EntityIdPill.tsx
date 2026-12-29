@@ -117,6 +117,8 @@ import { replayFacts, replayTitle } from "./ops/opsModel";
 import { ModPaneEmbed } from "./mods/ModPaneEmbed";
 import { OBJECT_REF_PREFIX } from "@codecast/shared/contracts/mods";
 import { actionsRunKey } from "@codecast/shared/contracts/deploys";
+import { parseIssueLink } from "@codecast/shared/contracts/issueLinks";
+import { MessageIssueLink } from "./tasks/MessageIssueLink";
 import { DeployPillSuffix } from "./deploys/deployRefLook";
 import { OwnerFace, PriorityPill, RankMark } from "./priorities/PriorityRef";
 import { useTaskPriority } from "../hooks/useTaskPriority";
@@ -764,6 +766,10 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
       </span>
     );
   }
+  // A tracker's issue (GitHub, Linear, Jira, Basecamp): its logo and its name.
+  // The address is read before the words: a Jira key (`SD-12`) can look like one of our ids.
+  const issue = parseIssueLink(href);
+  if (issue) return <MessageIssueLink issue={issue} href={href}>{children}</MessageIssueLink>;
   const text = typeof children === "string" ? children : Array.isArray(children) ? children.map(String).join("") : String(children ?? "");
   // Docs have no short id, so a doc reference carries "doc:<convexId>" in the
   // link text (the entity:// href is stripped by react-markdown's url

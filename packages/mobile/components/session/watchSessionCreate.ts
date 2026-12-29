@@ -1,6 +1,7 @@
 // The new-session sheet's create, watched after the sheet has closed
 // (components/session/NewSessionSheet).
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { callerTells } from '@/lib/dispatchFailureNotice';
 import { appAlert } from '@/lib/popups';
 import { mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
 
@@ -14,6 +15,8 @@ export function watchSessionCreate(stubId: string, ready: Promise<string>, creat
     const store = useInboxStore.getState();
     if (store.getConvexId(stubId) || mobileCreateFailureDisposition(error) === "accepted-pending") return;
     console.warn("[session] create refused", error);
+    // The dialog holds the Retry, so it speaks and the root line does not.
+    callerTells(error);
     appAlert("Session didn't start", "The server didn't confirm the new session. Retrying is safe.", [
       { text: "Not now", style: "cancel" },
       {

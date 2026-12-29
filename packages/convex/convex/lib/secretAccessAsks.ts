@@ -54,7 +54,7 @@ export async function fileAccessAsk(
   const session = conversation && String(conversation.user_id) === String(asker) && conversation.session_id && !isHostedAgentType(conversation.agent_type) ? conversation : null;
   const had: Ask | null = await ctx.db.query("secret_access_asks").withIndex("by_secret_user", (q: any) => q.eq("secret_id", row._id).eq("user_id", asker)).first();
   if (had?.declined_at && now - had.declined_at < ACCESS_DECLINE_HOLD_MS) {
-    return { error: `${row.name}'s managers declined your ask for it today: ${await managerNames(ctx, row)} can give it on the Vault page if your task still needs it` };
+    return { error: `${row.name}'s managers declined your ask for it today: ${await managerNames(ctx, row, asker)} can give it on the Vault page if your task still needs it` };
   }
   const people = await answerers(ctx, row, asker);
   if (!people.length) return { error: `Nobody else can give ${row.name}: ask a team admin to manage it` };
@@ -66,14 +66,14 @@ export async function fileAccessAsk(
     const also = session && String(session._id) !== String(open.conversation_id) && !(open.also_from ?? []).some((c) => String(c) === String(session._id))
       ? [...(open.also_from ?? []), session._id] : open.also_from;
     await ctx.db.patch(open._id, { why, at: now, also_from: also });
-    return { ...base, decision: decision.short_id, message: `${row.name}: your ask is with ${await managerNames(ctx, row)} (${decision.short_id}). End your turn dormant naming ${decision.short_id}; the answer wakes you.` };
+    return { ...base, decision: decision.short_id, message: `${row.name}: your ask is with ${await managerNames(ctx, row, asker)} (${decision.short_id}). End your turn dormant naming ${decision.short_id}; the answer wakes you.` };
   }
   let decisionId: Id<"session_decisions"> | undefined;
   let decisionShort: string | undefined;
   if (session) {
     // Addressed to the people who answer it, never the asker: a card the asker's own inbox never sees.
     const asked = await askCore(ctx as any, { userId: asker }, {
-      session_id: session.session_id,
+      session_id: String(session._id),
       question: `${displayName(await ctx.db.get(asker))} asks to use ${row.name}`,
       options: ACCESS_ASK_OPTIONS.map((label) => ({ label })),
       context_md: `Why: ${why}\n\n${GIVE_FOR_SESSION} lets ${session.short_id ?? "this session"} and the sessions it starts read ${row.name} for at most 12 hours. To give it for good, add them in its Access section on the Vault page.`,
@@ -98,8 +98,8 @@ export async function fileAccessAsk(
     ...base,
     decision: decisionShort,
     message: decisionShort
-      ? `${row.name}: asked ${await managerNames(ctx, row)} in ${decisionShort}. End your turn dormant naming ${decisionShort}; the answer wakes you, then run the same command again.`
-      : `${row.name}: asked ${await managerNames(ctx, row)}. They answer on the Vault page.`,
+      ? `${row.name}: asked ${await managerNames(ctx, row, asker)} in ${decisionShort}. End your turn dormant naming ${decisionShort}; the answer wakes you, then run the same command again.`
+      : `${row.name}: asked ${await managerNames(ctx, row, asker)}. They answer on the Vault page.`,
   };
 }
 
@@ -127,7 +127,7 @@ export async function accessAskRefusal(
   if (verdict?.status === "withdrawn") return null;
   const secret: SecretRow | null = await ctx.db.get(ask.secret_id);
   if (!secret) return null;
-  const whoCan = async () => `Only ${await managerNames(ctx, secret)} can answer this: they manage ${secret.name}`;
+  const whoCan = async () => `Only ${await managerNames(ctx, secret, by.kind === "user" ? (by.user_id ?? null) : null)} can answer this: they manage ${secret.name}`;
   if (by.kind !== "user" || !by.signed_in || by.via || !by.user_id) return "An access ask is answered by a person who manages the secret, signed in on the web or the phone";
   if (String(by.user_id) === String(ask.user_id)) return "You asked for it: one of its managers answers";
   const judge = await vaultAccessFor(ctx, by.user_id);
@@ -180,7 +180,7 @@ export async function settleAccessAsk(
           const old = await ctx.db.get(had.decision_id);
           if (old?.status === "pending") await withdrawCore(ctx as any, old, now, undefined, `${secret.name} was given to this session`);
         }
-        const fields = { decision_id: row._id, status: "approved" as const, approved_by: actor, at: now, via: "give" as const, outside: undefined };
+        const fields = { decision_id: row._id, status: "approved" as const, approved_by: actor, at: now, via: "give" as const, outside: undefined, purpose: undefined, why: undefined };
         if (had) await ctx.db.patch(had._id, fields);
         else await ctx.db.insert("secret_approvals", { secret_id: secret._id, workspace: secret.workspace, conversation_id: c, ...fields });
       }
@@ -202,7 +202,7 @@ export async function settleAccessAsk(
 async function tell(ctx: Ctx, sessions: Id<"conversations">[], from: Id<"users">, content: string, clientId: string) {
   for (const id of sessions) {
     const conversation = await ctx.db.get(id);
-    if (conversation) await enqueuePendingMessage(ctx as any, conversation, from, { content, client_id: `${clientId}:${String(id)}`, human: true, wake_cause: "approval", server_notice: true });
+    if (conversation) await enqueuePendingMessage(ctx as any, conversation, from, { content, client_id: `${clientId}:${String(id)}`, human: true, wake_cause: "approval" });
   }
 }
 

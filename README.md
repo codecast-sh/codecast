@@ -427,7 +427,7 @@ To switch back to a released build, run `setup` and `restart --wait` using the i
 ### Type check
 
 ```bash
-cast check          # the programs in .codecast/check.toml this checkout's changes reach, through one shared tsc watcher each
+cast check          # the programs in .codecast/check.toml this checkout's changes reach, with the bun pinned there
 cast check --all    # every program
 cast check web      # one program
 ```

@@ -6,6 +6,7 @@ import { InboxView } from '@/app/(tabs)/inbox';
 import { goToTab } from '@/lib/tabNavigation';
 import { setAppMenuOpen } from '@/lib/appMenu';
 import { bindFocusedUndoBarOpen } from '@/lib/undoBar';
+import { useReadAloudCover } from '@/lib/readAloud/cover';
 
 const DrawerContext = createContext<{ open: () => void } | null>(null);
 
@@ -25,6 +26,8 @@ export function useConversationDrawer() {
 export function ConversationSlideOut({ id, children }: { id: string; children: ReactNode }) {
   const router = useRouter();
   const [open, setOpenState] = useState(false);
+  // The panel slides the conversation aside with its Stop pill: a voice it hides ends.
+  useReadAloudCover(open);
   const setOpen = useCallback((next: boolean) => {
     if (next) Keyboard.dismiss();
     setOpenState(next);

@@ -64,13 +64,14 @@ import {
   type CredentialPushOutcome,
   type RemoteHost,
 } from "../remote/session-move.js";
-import { ensureHostGitReady, grantAccountKey, noPushReason, parseOrigin, type HostGitState } from "./hostGit.js";
+import { copiesTo, withReservation } from "../remote/recordsHost.js";
+import { ensureHostGitReady, repoOrigin, grantAccountKey, noPushReason, parseOrigin, type HostGitState } from "./hostGit.js";
 import { isGitHubHost, originHost } from "./gitOrigin.js";
 
 const AUTO_GRANT_RETRY_MS = 24 * 3600_000;
 import { requiredHostTools, runHostTools, summarizeHostTools, type HostToolRequirement, type HostToolsReport } from "./hostTools.js";
 import { readProjectRegistrations } from "./mirror/projectRefresh.js";
-import type { HostCastPlatform } from "../hosts/updateHost.js";
+import type { HostCastPlatform, StartOnHost } from "../hosts/updateHost.js";
 import { HostCastBehind } from "../hosts/installRelease.js";
 import {
   cloudCopyFiles,
@@ -113,6 +114,8 @@ export interface PreparedHost {
   seedCwd: string;
   /** What the host git setup found: device key, access to the origin, identity. */
   git?: HostGitState;
+  /** The git setup was left out (a machine kept for its records) and its last probe pushed over https with the App's token: origin keeps that spelling. */
+  appOrigin?: boolean;
   /** origin/main's commit on the host after refreshCloudCheckout (unset until then). */
   mainHead?: string;
   /** The registry address before the wake, so the mirror's project registrations follow an address change. */
@@ -221,7 +224,8 @@ export async function mirrorForPrepare(
     // the session starts. Only a file that could not be written stops it.
     if (r.result?.errors.length) throw new Error(r.result.errors.map((e) => `${e.path}: ${e.error}`).join("; "));
     const hostEditsOnly = !r.pushed && !!r.result && !r.result.refused && !r.result.errors.length && r.result.host_edited.length > 0;
-    if (r.skipped === "in step") line = `config mirror in step (${(r.hash ?? "").slice(0, 8)})`;
+    if (r.skipped === "takes no home") line = `no instruction files or agent settings copied: ${r.reason}`;
+    else if (r.skipped === "in step") line = `config mirror in step (${(r.hash ?? "").slice(0, 8)})`;
     else if (r.pushed || hostEditsOnly) {
       const extra = [
         r.result?.host_edited.length ? `${r.result.host_edited.length} host-edited kept (${r.result.host_edited.slice(0, 3).join(", ")}${r.result.host_edited.length > 3 ? ", …" : ""})` : "",
@@ -262,7 +266,7 @@ async function mirrorProjectContext(
   const changed = await registerProjectContext(host, localGitRoot, targetRoot, { hostId: opts.cloudId, previousAddress: opts.previousAddress });
   // An already registered target was in the push readyHostHome just made; a
   // second full collect and sync of the home only repeats it.
-  if (changed || !opts.mirroredAlready) await mirrorForPrepare(host, opts.cloudId ?? host.address, log, { localGitRoot });
+  if (changed || !opts.mirroredAlready) await mirrorForPrepare(await withReservation(host), opts.cloudId ?? host.address, log, { localGitRoot });
 }
 
 // ---------------------------------------------------------------------------
@@ -344,6 +348,7 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
   } catch (err) {
     claude = { pushed: false, reason: `push failed: ${err instanceof Error ? err.message : String(err)}` };
   }
+  if (claude.said) log(claude.said);
   if (!claude.pushed) log(`claude credential not pushed: ${claude.reason} — sessions there need a healthy local login`);
   const base: Omit<AgentLoginsReport, "pushed" | "shipped"> = { skipped: [], envSkipped: [], kept: [], claude };
   if (!config?.user_id) {
@@ -375,7 +380,8 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
   for (const k of receiver.kept) log(keptLoginNote(k));
   for (const e of receiver.errors ?? []) log(`agent login not written on the host: ${e}`);
   if (receiver.unparseableSettings) log("the host's ~/.claude/settings.json is not valid JSON — provider keys not merged");
-  log(`agent logins pushed: ${shipped}${receiver.env?.length ? ` (env: ${receiver.env.join(", ")})` : ""}`);
+  if (receiver.said) log(receiver.said);
+  else log(`agent logins pushed: ${shipped}${receiver.env?.length ? ` (env: ${receiver.env.join(", ")})` : ""}`);
   return { ...base, skipped, envSkipped, kept: receiver.kept, pushed: true, receiver, shipped };
 }
 
@@ -440,7 +446,11 @@ export interface ReadyHostHomeOptions {
   toolsDeps?: ToolsForPrepareOptions["deps"];
   mirrorDeps?: MirrorForPrepareOptions["mirror"];
   /** Injection for tests: the host cast step (default: hosts/updateHost castForPrepare). */
-  castStep?: (host: RemoteHost, platform: HostCastPlatform, log: Progress) => string;
+  castStep?: CastStep;
+  /** The session this is for, named in the host's log if its daemon restarts (default: the one running this command). */
+  session?: string;
+  /** Injection for tests: the server's device rows (default: hostReservations asks it). */
+  reservations?: Parameters<typeof withReservation>[1];
   /** Injection for tests: free bytes in the host home (default: `df` over ssh). */
   diskStep?: (host: RemoteHost) => number;
 }
@@ -457,8 +467,10 @@ export interface ReadyHostHomeReport {
   mirror: string;
   /** The host cast step's line, when the host is one this laptop registered. */
   cast?: string;
-  /** Why the host is still behind this laptop's cast, when it could not be brought up (HostCastBehind). */
+  /** Why no work may start on the host with the cast it runs (HostCastBehind). */
   castBehind?: string;
+  /** Why only the sign-ins were looked at and every other step left out (recordsHost.ts copiesTo). */
+  signInsOnly?: string;
   /** The host git setup's result, when the step ran and the host answered. */
   git?: HostGitState;
   /** The agent logins push (step 1), when it ran. */
@@ -530,40 +542,45 @@ export function gitForPrepare(
   return git;
 }
 
+/** hosts/updateHost castForPrepare, or a test's stand-in. */
+type CastStep = (host: RemoteHost, platform: HostCastPlatform, log: Progress, from: StartOnHost) => string | Promise<string>;
+
 /**
- * The cast step, first of the host-home steps: a host runs at least this
- * laptop's cast before anything starts there
+ * The cast step, first of the host-home steps: the host's cast is new enough
+ * for work to start there, updated first when the host takes automatic updates
  * (hosts/updateHost castForPrepare, which throws HostCastBehind otherwise).
- * Only a host this laptop registered is one it provisions and so keeps
- * current; for any other this is undefined.
+ * Only a host this laptop registered is one it provisions; for any other this
+ * is undefined.
  */
 export async function readyHostCast(
   host: RemoteHost,
   cloudId: string,
   log: Progress,
-  step?: (host: RemoteHost, platform: HostCastPlatform, log: Progress) => string,
+  opts: { step?: CastStep; session?: string } = {},
 ): Promise<string | undefined> {
   // `cast remote move` knows a host by its address, not its id.
   const entry = readHosts().find((h) => h.id === cloudId || h.address === cloudId);
-  if (!entry) return undefined;
+  if (!entry || !copiesTo(host).home) return undefined;
   // Lazy: hosts/updateHost reaches browser/provisionLinux, which imports this module.
   const { castForPrepare, hostCastPlatform } = await import("../hosts/updateHost.js");
-  return (step ?? castForPrepare)(host, hostCastPlatform(entry), log);
+  return (opts.step ?? castForPrepare)(host, hostCastPlatform(entry), log, { hostId: entry.id, deviceId: entry.deviceId, session: opts.session });
 }
 
 /**
  * The host-home steps every wake/prepare runs, in a fixed order, each
- * non-fatal and logged: (0) the host's cast brought up to this laptop's, so
- * the host half of every later step is current, (1) agent logins (the Claude credential, the agent
+ * non-fatal and logged: (0) the host's cast checked, and updated when the host
+ * takes automatic updates, (1) agent logins (the Claude credential, the agent
  * auth bundle with the repo checkout as codex trust path, then the tools
  * the repo and the mirrored home need), (2) host git readiness, (3) the
  * home mirror. Callers: prepareCloudHost, `cast cloud wake`,
  * `cast hosts wake`, `cast hosts sync-auth`, provisionLinuxHost (with
- * force), performMoveToRemote.
+ * force), performMoveToRemote. A machine whose home this laptop does not
+ * ready (recordsHost.ts copiesTo) gets step (1)'s sign-ins alone, renewed.
  */
 export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions = {}): Promise<ReadyHostHomeReport> {
   const log = opts.onProgress ?? (() => {});
   const cloudId = opts.cloudId ?? host.address;
+  host = await withReservation(host, opts.reservations);
   // A full disk fails every later step, the last of them after many minutes
   // and as a crash (2026-10-05: a worktree install died as a bare Bun banner).
   const free = (opts.diskStep ?? hostFreeBytes)(host);
@@ -571,14 +588,27 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
     throw new Error(`the host's disk is full (${(free / 1024 ** 2).toFixed(0)} MiB free): remove old worktrees there with cast ws ls and cast ws destroy`);
   }
   let logins: AgentLoginsReport | undefined;
+  const pushLogins = () => {
+    try {
+      logins = pushAgentLoginsNow(host, { localGitRoot: opts.localGitRoot, onProgress: log, deps: opts.loginsDeps });
+    } catch (err) {
+      log(`agent logins step failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const { home, why } = copiesTo(host);
+  if (!home) {
+    log(`no codecast update, setup, tools, git or config files: ${why}`);
+    if (!opts.skipLogins && opts.pushLogins !== false) pushLogins();
+    return { mirror: "not mirrored", signInsOnly: why, ...(logins ? { logins } : {}) };
+  }
   let tools: HostToolsReport | undefined;
-  // A host behind this laptop's cast does not stop the other steps (the next
+  // A host whose cast is too old does not stop the other steps (the next
   // attempt needs them anyway); the report carries it, and what was about to
   // start there refuses on it (wakeCloudHost).
   let cast: string | undefined;
   let castBehind: string | undefined;
   try {
-    cast = await readyHostCast(host, cloudId, log, opts.castStep);
+    cast = await readyHostCast(host, cloudId, log, { step: opts.castStep, session: opts.session });
   } catch (err) {
     if (!(err instanceof HostCastBehind)) throw err;
     castBehind = err.message;
@@ -595,11 +625,7 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
     }
   }
   if (!opts.skipLogins && opts.pushLogins !== false) {
-    try {
-      logins = pushAgentLoginsNow(host, { localGitRoot: opts.localGitRoot, onProgress: log, deps: opts.loginsDeps });
-    } catch (err) {
-      log(`agent logins step failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    pushLogins();
     tools = toolsForPrepare(host, log, { localGitRoot: opts.localGitRoot, extraTools: opts.extraTools, install: opts.toolsInstall, deps: opts.toolsDeps });
   }
   const git = opts.skipGit ? undefined : gitForPrepare(host, cloudId, log, { localGitRoot: opts.localGitRoot, repoPath: opts.repoPath, gitIdentity: opts.gitIdentity });
@@ -620,6 +646,7 @@ export interface PrepareCloudHostOptions {
   onStep?: (step: CloudPlacementStep) => void;
   /** Injection for tests: the host cast step (readyHostHome's castStep). */
   castStep?: ReadyHostHomeOptions["castStep"];
+  session?: ReadyHostHomeOptions["session"];
 }
 
 /**
@@ -648,9 +675,11 @@ export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<Prep
   // Host-home steps BEFORE the checkout: the known_hosts pin and the device
   // key are what let the host's own clone/fetch succeed.
   opts.onStep?.("config");
-  const home = await readyHostHome(host, { localGitRoot: opts.repoRoot, repoPath, cloudId: up.id, onProgress: log, castStep: opts.castStep });
+  const home = await readyHostHome(host, { localGitRoot: opts.repoRoot, repoPath, cloudId: up.id, onProgress: log, castStep: opts.castStep, session: opts.session });
   if (home.castBehind) throw new HostCastBehind(home.castBehind);
-  return { cloud: { ...up, deviceId }, host, deviceId, repoPath, repoRoot: opts.repoRoot, seedCwd: opts.seedCwd, previousAddress: cloud.address, ...(home.git ? { git: home.git } : {}) };
+  const app = home.signInsOnly ? up.gitAppAccess : undefined;
+  const appOrigin = app?.write === true && sameGitOrigin(app.origin, repoOrigin(opts.repoRoot));
+  return { cloud: { ...up, deviceId }, host, deviceId, repoPath, repoRoot: opts.repoRoot, seedCwd: opts.seedCwd, previousAddress: cloud.address, ...(home.git ? { git: home.git } : {}), ...(appOrigin ? { appOrigin } : {}) };
 }
 
 /**
@@ -669,7 +698,7 @@ export function refreshCloudCheckout(
 ): ReturnType<typeof refreshRemoteCheckout> {
   const r = refreshRemoteCheckout(prepared.host, prepared.repoRoot, prepared.repoPath, onProgress, {
     moveHead: opts.moveHead,
-    appToken: prepared.git?.app?.write === true,
+    appToken: prepared.git?.app?.write === true || prepared.appOrigin === true,
   });
   prepared.mainHead = r.head;
   return r;
@@ -837,6 +866,8 @@ export function armInterruptGuard(signals: NodeJS.Signals[] = ["SIGINT", "SIGTER
 }
 
 export interface AcquireRemoteOptions {
+  /** The start went to another machine than the one asked for: credential files the project only had guessed stay behind. */
+  moved?: boolean;
   onProgress?: Progress;
   /**
    * The registration barrier: awaited with the acquired target (the worktree
@@ -882,7 +913,7 @@ export async function acquireRemoteWorkspace(
   // A checkout seed's ref name and branch names are checked here, before
   // any ssh: a name git would refuse must not reserve anything on the host.
   const names = seed?.source === "checkout" ? (cloudSeedRef(name), seedBranchNames(seed.branch, name)) : null;
-  const inputRoot = stageCloudInputs(host, seedCwd, repoPath, name, { warn: opts.onProgress });
+  const inputRoot = stageCloudInputs(host, seedCwd, repoPath, name, { warn: opts.onProgress, seed, moved: opts.moved });
   const sshRun = (command: string) => spawnSync("ssh", [...sshBase(host), sshDestination(host), command],
     { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 15 * 60_000, maxBuffer: 64 * 1024 * 1024 });
   const acquireArgs = `--input-root ${shq(inputRoot)} --skip-pool --json`;

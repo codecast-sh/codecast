@@ -51,12 +51,27 @@ export function decideEscape(input: {
 // (which is what says a permission prompt is INSIDE a turn). The pane never
 // vetoes a mid-turn hook: the text classifier only knows the shapes it has
 // seen, and on 2026-09-14 it read a running turn's composer as idle while the
-// hook said working, so a user's Escape was skipped. A stale "working" with
-// a truly idle pane costs a double Escape at the prompt, which opens the
-// Rewind dialog the delivery path already cancels before its next paste. Only
-// an exited pane vetoes: there is no process left to interrupt.
+// hook said working, so a user's Escape was skipped. Only an exited pane
+// vetoes: there is no process left to interrupt.
 export function turnLooksActive(hookStatus: string | null | undefined, paneState: string | null | undefined): boolean {
   if (paneState === "exited") return false;
   if (paneState === "busy") return true;
   return MID_TURN_AGENT_STATUSES.has(hookStatus ?? "");
+}
+
+// Tmux interrupt keys per agent client.
+// - OpenCode (verified in 1.18.31 binary): requires two Escape presses within
+//   5s to call session.abort() (after one press it shows "again to interrupt").
+// - Claude (verified live on a Claude Code pane + 2.1.358): single Escape
+//   interrupts the running turn; a second Escape aborts a queued message
+//   immediately dequeued on the first Escape (dropping it before a user turn
+//   is written) and opens Rewind when idle.
+// - Codex, Pi, Antigravity, Gemini, Cursor, Muse (assumed from TUI prompts and
+//   fixtures, not run live): single Escape.
+// - Grok (from Grok 1.0.106 docs, 03-keyboard-shortcuts.md:299, not run live):
+//   Escape does not cancel a running turn ("Press Ctrl+c to cancel the turn"),
+//   so Stop does not currently interrupt Grok. Left on Escape rather than
+//   sending C-c untested because a second C-c while cancelling moves toward quit.
+export function interruptKeysForClient(agentType: string | null | undefined): readonly string[] {
+  return agentType === "opencode" ? ["Escape", "Escape"] : ["Escape"];
 }

@@ -10,6 +10,8 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "skipLibCheck": true,
+    /* The testkits use bun's test types and handlers use node's `process`. */
+    "types": ["bun", "node"],
     "allowSyntheticDefaultImports": true,
 
     /* These compiler options are required by Convex */

@@ -24,7 +24,9 @@
 // is recorded as a dev push (`cast ship mark --via "dev watcher"`, never a
 // deploy) with this machine, the commit and uncommitted file count it pushed
 // and those changes, so a later push that drops this work can name who to
-// tell. Neither ever blocks a push.
+// tell. One drop blocks a push, the held list of the shared folders
+// (scripts/held-list.ts), and so does a prod that cannot be read when the tree
+// lacks that list (a diff that failed over the tree has prod asked by itself); nothing else in the diff or the record does.
 // Function logs keep streaming in the same pane through `convex logs`.
 //
 // The state machine is `Gate`, with every side effect injected, so the test
@@ -33,6 +35,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
+import { pushRefusal, type Refusal } from "./held-list";
 import { typecheck, type CheckResult } from "./typecheck";
 
 export const QUIET_MS = 3_000;
@@ -89,6 +92,8 @@ export type GateIO = {
   push: () => Promise<number>;
   /** What the push would change on prod, printed for the person; null when prod or the tree can't be read. */
   diff: () => Promise<PushChanges | null>;
+  /** Why this push must not go out (held-list.ts), or null. */
+  refusal: (changes: PushChanges | null) => Promise<Refusal | null>;
   /** Record a push that went out as a deploy. Must not throw: a push is never undone by its record. */
   record: (changes: PushChanges | null) => Promise<void>;
   log: (line: string) => void;
@@ -115,7 +120,7 @@ export class Gate {
   }
 
   /** One turn of the loop. Returns what it did, for the log and the tests. */
-  async tick(): Promise<"idle" | "quiet" | "stale" | "errors" | "pushed" | "failed" | "moved"> {
+  async tick(): Promise<"idle" | "quiet" | "stale" | "errors" | "refused" | "pushed" | "failed" | "moved"> {
     if (this.busy || !this.dirty) return "idle";
     const now = this.io.now();
     if (now - this.lastChangeAt < QUIET_MS || now < this.retryAt) return "quiet";
@@ -146,6 +151,16 @@ export class Gate {
       this.dirty = false;
       this.io.log("Typecheck green.");
       const changes = await this.io.diff();
+      const refusal = await this.io.refusal(changes);
+      if (refusal) {
+        this.io.log(refusal.reason);
+        // An unreadable prod is asked again by itself; a tree that lacks the list waits for the next save or pull.
+        if (refusal.prodUnread) {
+          this.dirty = true;
+          this.retryAt = this.io.now() + FAILED_PUSH_RETRY_MS;
+        }
+        return "refused";
+      }
       this.io.log("Pushing to prod…");
       const code = await this.io.push();
       // Read the tree before recording, so a save while the record runs is not taken for a mid-push edit.
@@ -263,7 +278,7 @@ async function diff(): Promise<PushChanges | null> {
     r.on("close", (c) => { clearTimeout(timer); resolve(c ?? 1); });
   });
   if (code !== 0) {
-    log("Could not read what this push changes on prod; pushing without that check.");
+    log("Could not read what this push changes on prod.");
     return null;
   }
   try {
@@ -325,7 +340,7 @@ function tailLogs(): void {
 async function main(): Promise<void> {
   if (!existsSync(FUNCTIONS)) throw new Error(`no functions directory at ${FUNCTIONS}`);
   const remote = await baseRemote();
-  const gate = new Gate({ now: Date.now, treeIsFresh: treeIsFreshAgainst(remote), base: `${remote}/main`, signature, typecheck, push, diff, record, log });
+  const gate = new Gate({ now: Date.now, treeIsFresh: treeIsFreshAgainst(remote), base: `${remote}/main`, signature, typecheck, push, diff, refusal: pushRefusal, record, log });
   for (const source of SOURCES) {
     if (!existsSync(source.dir)) continue;
     watch(source.dir, { recursive: true }, (_event, filename) => {

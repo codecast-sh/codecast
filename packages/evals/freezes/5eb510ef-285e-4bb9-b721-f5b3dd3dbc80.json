@@ -1,0 +1,26 @@
+{
+  "name": "limits near-limit-mid-task",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:near-limit-mid-task"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "limits:near-limit-mid-task",
+    "title": "limits near-limit-mid-task"
+  },
+  "asOf": "2026-12-01T10:00:00.000Z",
+  "trigger": {
+    "type": "limits"
+  },
+  "meta": {
+    "surface": "limits",
+    "visibility": "public",
+    "snapshot": "fixtures/limits/near-limit-mid-task.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "5eb510ef-285e-4bb9-b721-f5b3dd3dbc80",
+  "createdAt": "2026-12-22T12:00:00.000Z"
+}

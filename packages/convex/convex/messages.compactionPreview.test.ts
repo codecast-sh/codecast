@@ -9,6 +9,7 @@ import schema from "./schema";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
+import { hashToken } from "@platform/auth/convex";
 
 setDefaultTimeout(120_000);
 
@@ -58,5 +59,30 @@ describe("a compaction's summary never becomes the card preview", () => {
     await as.mutation(api.messages.addMessage, { conversation_id: conversation, role: "user", content: "run the deploy rehearsal", timestamp: 1_000 });
     await as.mutation(api.messages.addMessages, { conversation_id: conversation, messages: [{ role: "user", content: SUMMARY, timestamp: 9_001 }] } as any);
     expect((await row())?.last_message_preview).toBe("run the deploy rehearsal");
+  });
+});
+
+describe("a summary written ahead of its compaction", () => {
+  test("keeps what it covers through both writes and the export a rebuild reads", async () => {
+    const { as, conversation, row } = await setup();
+    const token = "s".repeat(64);
+    const user = (await row())!.user_id;
+    await as.run(async (ctx) => ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(token), name: "cli", created_at: Date.now(), last_used_at: Date.now() } as any));
+    await as.mutation(api.messages.addMessages, {
+      conversation_id: conversation,
+      messages: [
+        { role: "assistant", content: "kept beside the summary", timestamp: 5_000 },
+        { role: "system", subtype: "compact_boundary", content: "Conversation compacted", timestamp: 9_000 },
+        { role: "user", message_uuid: "s1", content: SUMMARY, timestamp: 9_000, covers_until: 4_000 },
+      ],
+    } as any);
+    await as.mutation(api.messages.addMessage, { conversation_id: conversation, role: "user", message_uuid: "s2", content: `${SUMMARY} again`, timestamp: 20_000, covers_until: 12_000 });
+    const page: any = await as.query(api.conversations.exportConversationMessagesPage, { api_token: token, conversation_id: String(conversation), limit: 50 });
+    expect(page.messages.map((m: any) => [m.role, m.covers_until])).toEqual([
+      ["assistant", undefined],
+      ["system", undefined],
+      ["user", new Date(4_000).toISOString()],
+      ["user", new Date(12_000).toISOString()],
+    ]);
   });
 });

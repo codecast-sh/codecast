@@ -74,6 +74,16 @@ describe("org.handsStartedBy", () => {
     expect(out).toEqual([]);
   });
 
+  test("a hand's task is named only to a reader who may open it", async () => {
+    const taskNamedTo = async (who: string) => {
+      const db: any = fixtures();
+      db._tables.tasks[0].workspace = `user:${ME}`;
+      return ((await (handsStartedBy as any)._handler(asUser(db, who), { conversation_id: STANDING })) as any[])[0].task_short_id;
+    };
+    expect(await taskNamedTo(ME)).toBe("ct-52058");
+    expect(await taskNamedTo(MATE)).toBeNull();
+  });
+
   test("a session that started nothing has no hands", async () => {
     const rows: any[] = await (handsStartedBy as any)._handler(asUser(fixtures(), ME), { conversation_id: "h".repeat(31) + "1" });
     expect(rows).toEqual([]);

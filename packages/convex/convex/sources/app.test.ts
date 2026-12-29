@@ -273,6 +273,16 @@ describe("read", () => {
     expect(JSON.stringify(audit)).not.toContain("PII");
   });
 
+  test("a person who hides their address reaches the product by id, shown or hidden after the fact", async () => {
+    const w = await world({ routes: { [`GET ${BASE}/codecast/history/c1`]: () => Response.json({}) } });
+    const call = () => app.appCall(w.actionCtx("u1"), "read", { ...TEAM, conversation_id: "sess-1", source: "union", name: "history.timeline", args_json: '{"contact_id":"c1"}' }, w.fetchImpl);
+    await call();
+    expect(header(w.calls.at(-1)!, "x-codecast-actor")).toBe("person=ada@acme.io; session=jx7abcd");
+    await w.db.patch("u1", { hide_email: true });
+    await call();
+    expect(header(w.calls.at(-1)!, "x-codecast-actor")).toBe("person=u1; session=jx7abcd");
+  });
+
   test("a response over 256 KB is refused; a hang is cut off", async () => {
     const big = "x".repeat(300 * 1024);
     const w = await world({ routes: { [`GET ${BASE}/codecast/history/c1`]: () => new Response(big) } });

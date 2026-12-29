@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 536" role="img" aria-labelledby="t d">
   <title id="t">How the owning session hears about its pull request</title>
-  <desc id="d">A reviewer submits a review from the pull request page or cast pr review. reviews.submitReviewWithNotes posts one GitHub review and then deliverSubmittedReview queues the whole review as one message to the owning session, stamping session_delivered_at. Everything GitHub reports (reviews, line comments, checks, review requests) arrives as a webhook in githubWebhooks.ts, the sole writer of pull_requests, which calls wakeShepherd. A review by a codecast user waits 20 seconds and is skipped if it was already delivered. A wake sets run_at on the standing pr_shepherd trigger with a fresh prompt, and the daemon runs it into the owning session, retrying every 20 seconds up to five times while the session is busy. cast pr shepherd on binds the session and creates the trigger; a merge or close retires it.</desc>
+  <desc id="d">A reviewer submits a review from the pull request page or cast pr review. reviews.submitReviewWithNotes posts one GitHub review and then deliverSubmittedReview queues the whole review as one message to the owning session, stamping session_delivered_at. Everything GitHub reports (reviews, line comments, page comments, checks, review requests) arrives as a webhook in githubWebhooks.ts, the sole writer of pull_requests, which calls wakeShepherd. A review by a codecast user waits 20 seconds and is skipped if it was already delivered. A wake sets run_at on the standing pr_shepherd trigger with a fresh prompt, and the daemon runs it into the owning session, retrying with waits that grow from 20 seconds to two minutes, for about 36 minutes, while the session is busy. cast pr shepherd on binds the session and creates the trigger; a merge or close retires it.</desc>
   <style>
     .page { fill: #FBF5E2 }
     .card { fill: #ffffff; stroke: #93a1a1; stroke-width: 1.25 }
@@ -69,7 +69,8 @@
   <rect class="card" x="24" y="308" width="200" height="100" rx="8"/>
   <text class="l" x="40" y="334">GitHub</text>
   <text class="n" x="40" y="356">reviews, line comments,</text>
-  <text class="n" x="40" y="374">checks, review requests</text>
+  <text class="n" x="40" y="374">page comments, checks,</text>
+  <text class="n" x="40" y="392">review requests</text>
 
   <rect class="card" x="296" y="308" width="300" height="120" rx="8"/>
   <text class="l" x="312" y="334">githubWebhooks.ts</text>
@@ -83,7 +84,7 @@
   <text class="n" x="676" y="356">agent_tasks row, event filter</text>
   <text class="n" x="676" y="374">pr_shepherd; a wake sets run_at</text>
   <text class="n" x="676" y="392">with a fresh buildWakePrompt</text>
-  <text class="n" x="676" y="410">busy: retry 20 s, up to 5 times</text>
+  <text class="n" x="676" y="410">busy: retries for about 36 min</text>
 
   <!-- Arrows -->
   <path class="cmd" d="M224 114 H292" marker-end="url(#aCmd)"/>

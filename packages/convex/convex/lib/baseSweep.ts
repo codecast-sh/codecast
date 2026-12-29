@@ -5,7 +5,7 @@ import { v } from "convex/values";
 
 /**
  * The push a base-branch sweep answers to. A busy repository pushes to main
- * several times a minute (littlebird, 2026-11-24: ~9 push webhooks a minute,
+ * several times a minute (meadowlark, 2026-11-24: ~9 push webhooks a minute,
  * most under 30s apart), and each sweep re-reads every open PR aimed at it and
  * rewrites its ~110 KB row because `behind_by` moved: 450 MB an hour of writes
  * that tripped the deployment's write limit and refused message deliveries, and
@@ -21,7 +21,7 @@ export const sweepBaseValidator = v.object({ branch: v.string(), sha: v.string()
  * schedules its sweep for the window's end, and there all but the sweep for
  * the branch's head stand down, so a branch is swept at most once a window
  * however often it is pushed. A fixed delay only merged pushes that landed
- * within it: littlebird's main, pushed every minute or two, still ran ~72
+ * within it: meadowlark's main, pushed every minute or two, still ran ~72
  * full sweeps an hour (2026-12-02: 6,900 of 8,900 merge state reads, two
  * GitHub calls each), which kept its installation out of its 5,000 an hour
  * rate limit and failed PR file syncs with it.

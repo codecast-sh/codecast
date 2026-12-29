@@ -22,6 +22,7 @@ import { dragCarriesPane } from "../lib/stage";
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useRef, useState, useMemo, useReducer, useImperativeHandle, forwardRef, useCallback, memo, useContext, Fragment, Suspense, type ForwardedRef } from "react";
 import { useTranscriptRowHolds } from "../hooks/useTranscriptRowHolds";
+import { useTapMessageActions } from "../hooks/useTapMessageActions";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useEventListener } from "../hooks/useEventListener";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -59,6 +60,8 @@ import { StableContextCards } from "./StableContextCards";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { cssZoomOf } from "../lib/cssZoom";
 import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useRevealAncestryWith } from "../lib/revealHost";
+import { useTranscriptShows } from "../lib/readAloud/useTranscriptShows";
+import { useBandComposer } from "./conversation/useBandComposer";
 import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { stashAfterSend, toggleSessionsLikeFirst } from "../store/undoActions";
 import { MenuTarget, noteRowVerbActed, rowVerbIds } from "../lib/hoverTarget";
@@ -73,6 +76,7 @@ import { deriveHostedRunningPhrase, deriveRunningPhrase, shouldShowIdleGap, work
 import { quoteToComposer, submitReview } from "../lib/reviewActions";
 import { quoteSelectionIntoReply } from "../lib/quoteSelection";
 import { enterReviewNearCenter } from "../lib/reviewNav";
+import { OverviewEdge } from "./overview/OverviewEdge";
 import { SelectionQuoteToolbar } from "./SelectionQuoteToolbar";
 import { ReviewComposerContext } from "./reviewContext";
 import { ReviewScrollIndicators } from "./ReviewNavigation";
@@ -105,6 +109,7 @@ import { LocalMirrorChip } from "./LocalMirror";
 import { PreviousRoleSeats } from "./conversation/PreviousRoleSeats";
 import { AssignedToYouBanner, useOwnersFromStore, type HandoffInfo } from "./OwnersBadge";
 import { useSyncSessionOwners } from "../hooks/useSyncSessionOwners";
+import { useSyncOpenSessionLiveness } from "../hooks/useSyncOpenSessionLiveness";
 import { OwnersMenuItem, OwnersSheet } from "./OwnersMenu";
 import { ThreadSuggestions } from "./org/SuggestionSet";
 import { TmuxAttachPill } from "./TmuxAttachPill";
@@ -186,7 +191,8 @@ import { useConversationIdentityRow } from "../hooks/useLiveIdentityRow";
 import { SessionIdentityLine } from "./identity/SessionIdentityLine";
 import { buildMentionItems } from "../hooks/useMentionQuery";
 import { ECHO_SKEW_MS, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
-import { provisionalLastUserRow } from "../lib/provisionalTranscript";
+import { firstMessageOnItsWay, provisionalLastUserRow } from "../lib/provisionalTranscript";
+import { untitledSessionName } from "../lib/sessionCard";
 import { sessionStartupState, SESSION_STARTING_GRACE_MS } from "../lib/sessionLifecycle";
 import { messageRowKey, uniqueRowKeys } from "../lib/messageRowKey";
 import { messageAgentTypes, sameMessageAuthor } from "../lib/messageAuthors";
@@ -199,10 +205,10 @@ import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedA
 import { UserIcon } from "./conversation/blocks/shared";
 import { agentColorMap } from "../lib/conversationBlockStyles";
 import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
-import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, WorkflowTaskBlock } from "./conversation/blocks/systemBlocks";
+import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, AutomationBlock } from "./conversation/blocks/systemBlocks";
 import { CompactTurnCard } from "./conversation/blocks/compactTurnCard";
 import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark, GitDiffPanel, StoryTimelineView, ThreadSummaryView, UserPrompt } from "./conversation/blocks/turnBlocks";
-import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, type MainLine } from "../lib/cleanThread";
+import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, readAloudSourceOf, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
@@ -316,7 +322,7 @@ function recordVirtHeight(key: string, size: number) {
 // that adds a hook here keeps the fiber and crashes on the shifted hook slot
 // ("Should have a queue"). The dev sizing happens inside the body instead.
 const ConversationViewInner = (
-  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
+  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hostsOverview = false, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
   devRenderCount("ConversationView2");
   const renderStart = performance.now();
   // Clean mode is the seat's own setting (anchors.clean_chat): the page asks
@@ -527,6 +533,7 @@ const ConversationViewInner = (
   const newItemIdsRef = useRef<Set<string>>(new Set());
   const mountTimeRef = useRef(Date.now());
   const [shareSelectionMode, setShareSelectionMode] = useState(false);
+  useTapMessageActions(containerRef, !shareSelectionMode);
   const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(new Set());
   const [isCreatingShareLink, setIsCreatingShareLink] = useState(false);
   const [shareIncludeConversation, setShareIncludeConversation] = useState(false);
@@ -727,6 +734,9 @@ const ConversationViewInner = (
   // scroll affordances left so nothing hides under the panel.
   // A host that docks the rail itself makes room for it outside this view.
   const commentRailW = useInboxStore((s) => (conversation && hostsCommentRail ? s.commentRailWidth[conversation._id] ?? 0 : 0));
+  // The overview takes the same edge when the comments do not hold it.
+  const [overviewW, setOverviewW] = useState(0);
+  const rightRailW = commentRailW || overviewW;
   // Pipe this conversation's comment thread into the inbox cache once; the dock
   // and the inline per-message threads all read from the store.
   useConversationCommentsSync(conversation?._id?.toString());
@@ -930,7 +940,7 @@ const ConversationViewInner = (
       preloadForkSessions(conversation.fork_siblings as ForkChild[], conversation.forked_from?.toString());
     }
     const ffd = conversation?.forked_from_details;
-    if (ffd?.conversation_id) {
+    if (ffd?.conversation_id && ffd.inbox_dismissed_at !== undefined) {
       // Pass the triage fields through: a stashed/dismissed parent must seed
       // as such, or it flashes into the inbox as an active card at boot.
       preloadForkSessions([{
@@ -1093,14 +1103,17 @@ const ConversationViewInner = (
   // heartbeat churn never re-renders this.
   const rowLastUser = useInboxStore((s) => s.sessions[pendingConvId]?.last_user_message ?? null);
   const rowStartedAt = useInboxStore((s) => s.sessions[pendingConvId]?.started_at ?? null);
+  const rowHasPending = useInboxStore((s) => !!s.sessions[pendingConvId]?.has_pending);
+  const firstSendOnItsWay = firstMessageOnItsWay(conversation && { message_count: conversation.message_count, has_pending: rowHasPending });
   const provisionalUserRow = useMemo(
     () => provisionalLastUserRow(pendingConvId, conversation ? {
       last_user_message: rowLastUser,
       message_count: conversation.message_count,
       started_at: rowStartedAt,
+      has_pending: rowHasPending,
       fork_status: conversation.fork_status,
     } : null, messages.length),
-    [pendingConvId, rowLastUser, rowStartedAt, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
+    [pendingConvId, rowLastUser, rowStartedAt, rowHasPending, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
   );
   // Slack-style "New" divider anchor: "seen up to" advances only when you leave
   // a session, so it holds steady for the whole visit. Everything strictly after
@@ -1269,6 +1282,7 @@ const ConversationViewInner = (
   const ownersApi = useOwnersFromStore(pendingConvId);
   // The owners model's read (session_owners): fed while open.
   useSyncSessionOwners(pendingConvId);
+  useSyncOpenSessionLiveness(pendingConvId);
   // The owners menu as a sheet, from the session menu on a narrow header.
   const [ownersSheetOpen, setOwnersSheetOpen] = useState(false);
   const handoffMeId = ownersApi.currentUser?._id?.toString?.();
@@ -1832,6 +1846,7 @@ const ConversationViewInner = (
         case 'scheduled_task': return 56;
         case 'goal_round': return 44;
         case 'role_brief': return 44;
+        case 'task_wait': return 100;
         case 'workflow_frame': return kind.frame === 'user request' ? 44 : 100;
         case 'teammate_events': return 80;
         case 'task_prompt': return 0;
@@ -2319,7 +2334,7 @@ const ConversationViewInner = (
     if (!useInboxStore.getState().sessions[targetId]) {
       if (convId === null) {
         const ffd = conversation?.forked_from_details;
-        if (ffd?.conversation_id) preloadForkSessions([{
+        if (ffd?.conversation_id && ffd.inbox_dismissed_at !== undefined) preloadForkSessions([{
           _id: ffd.conversation_id.toString(),
           title: ffd.title || "Parent session",
           inbox_dismissed_at: ffd.inbox_dismissed_at,
@@ -3569,7 +3584,7 @@ const ConversationViewInner = (
   // "New Session".
   const title = isHostedAgentType(conversation?.agent_type)
     ? hostedTitle(conversation as any, null, () => firstUserPromptOf(messages)) || conversationTitle(null)
-    : cleanTitle(conversation?.title || "New Session");
+    : cleanTitle(conversation?.title || untitledSessionName({}, firstUserPromptOf(messages)) || "New Session");
   const truncatedTitle = title.length > 60 ? title.slice(0, 57) + "..." : title;
   const latestMessageTimestamp = useMemo(() => {
     for (let i = timeline.length - 1; i >= 0; i--) {
@@ -3786,15 +3801,9 @@ const ConversationViewInner = (
   // in it checks before showing a conversation (lib/revealHost).
   const revealAncestry = useRevealAncestryWith(conversation?._id ?? "");
   const inRevealBand = useContext(RevealInBandCtx);
-  // Inside a reveal band the transcript is the point: the composer waits
-  // behind a small button until the reader means to write (or a draft exists).
-  const [bandComposerOpen, setBandComposerOpen] = useState(() => !!conversation?.draft_message);
-  const focusBandComposerRef = useRef(false);
-  useLayoutEffect(() => {
-    if (!bandComposerOpen || !focusBandComposerRef.current) return;
-    focusBandComposerRef.current = false;
-    messageInputRef.current?.querySelector("textarea")?.focus();
-  }, [bandComposerOpen]);
+  const [bandComposerOpen, openBandComposer] = useBandComposer(!!conversation?.draft_message, messageInputRef);
+  // Which conversation this transcript draws, for the voice that reads in it (lib/readAloud/transcripts).
+  const transcriptRef = useTranscriptShows(effectiveConversationId);
   // Keyed on the conversation as well as the band: one instance of this view
   // serves every session the inbox selects, and a fold left over from the
   // session that hosted a band used to follow the reader to the next one.
@@ -4153,18 +4162,20 @@ const ConversationViewInner = (
         case 'task_notification':
           return <TaskNotificationLine key={msg._id} content={msg.content!} timestamp={msg.timestamp} agentNameToChildMap={agentNameToChildMap} />;
         case 'scheduled_task':
-          return <ScheduledTaskBlock key={msg._id} content={msg.content!} timestamp={msg.timestamp} hosted={isHostedAgentType(conversation?.agent_type)} unanswered={turnEndedSilent(index)} />;
+          return <ScheduledTaskBlock key={msg._id} content={msg.content!} timestamp={msg.timestamp} hosted={isHostedAgentType(conversation?.agent_type)} unanswered={turnEndedSilent(index)} messageId={msg._id} conversationId={conversation?._id} />;
         case 'goal_round': {
           const line = goalFrameLine(kind.frame);
           return <FoldedPromptBlock key={msg._id} label={line.label} preview={line.detail} content={goalMessageBody(msg.content!)} timestamp={msg.timestamp} />;
         }
         case 'role_brief':
           return <FoldedPromptBlock key={msg._id} label="Role brief" preview={stripSystemTags(msg.content!).trim().split("\n")[0].replace(/\*\*/g, "")} content={stripSystemTags(msg.content!).trim()} timestamp={msg.timestamp} />;
+        case 'task_wait':
+          return <AutomationBlock key={msg._id} label="Automatic task update" body={kind.body} timestamp={msg.timestamp} />;
         case 'workflow_frame':
           // The launching session's ask is context, folded; the computed task
           // is this agent's brief from the workflow script, not the person's words.
           if (kind.frame === 'user request') return <FoldedPromptBlock key={msg._id} label="Request" preview={kind.body.split("\n")[0]} content={kind.body} timestamp={msg.timestamp} />;
-          return <WorkflowTaskBlock key={msg._id} body={kind.body} timestamp={msg.timestamp} />;
+          return <AutomationBlock label="Workflow task" key={msg._id} body={kind.body} timestamp={msg.timestamp} />;
         case 'session_message':
           // A hosted conversation reads a message sent into it as words in
           // the thread: no sender header, no jump to the sending turn, which
@@ -4172,7 +4183,7 @@ const ConversationViewInner = (
           if (isHostedAgentType(conversation?.agent_type)) {
             return <UserPrompt key={msg._id} content={kind.body} timestamp={msg.timestamp} messageId={msg._id} messageUuid={msg.message_uuid} conversationId={conversation?._id} collapsed={false} userName={conversation?.user?.name || conversation?.user?.email?.split("@")[0]} isHighlighted={highlightedMessageId === msg._id} />;
           }
-          return <SessionMessageBlock key={msg._id} variant={kind.variant === 'agent' ? "agent" : "session"} from={kind.from} name={kind.name} body={kind.body} timestamp={msg.timestamp} linkToConversationId={kind.variant === 'agent' ? agentNameToChildMap?.[kind.from] : undefined} intent={kind.intent} />;
+          return <SessionMessageBlock key={msg._id} variant={kind.variant === 'agent' ? "agent" : "session"} from={kind.from} name={kind.name} body={kind.body} timestamp={msg.timestamp} linkToConversationId={kind.variant === 'agent' ? agentNameToChildMap?.[kind.from] : undefined} intent={kind.intent} messageId={msg._id} conversationId={conversation?._id} />;
         case 'huddle_summary':
           return <HuddleSummaryBlock key={msg._id} huddle={kind.huddle} timestamp={msg.timestamp} />;
         case 'chat_wake':
@@ -4313,11 +4324,11 @@ const ConversationViewInner = (
       const onCollapseTurn = foldTurns && turnKey && isTurnFirst ? collapseTurnHandlerFor(msg, turnKey) : undefined;
 
       const relevantToolResults = relevantToolResultsFor(msg);
-
       const assistantBlock = (
         <AssistantBlock
           key={msg._id}
           content={clean ? clean.text : msg.content}
+          storedContent={readAloudSourceOf(msg, clean)}
           timestamp={msg.timestamp}
           thinking={clean ? undefined : msg.thinking}
           showThinking={showThinking}
@@ -4458,7 +4469,7 @@ const ConversationViewInner = (
   // project chips above it, the launch pickers in its foot and the project's
   // recent sessions below; NewSessionView fills the two slots by portal.
   const newSessionPage = !!conversation && timeline.length === 0 && !(leadNode && !leadPinned) && effectiveIsOwner && showMessageInput
-    && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !runLogEnded;
+    && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !firstSendOnItsWay && !runLogEnded;
   const [newSessionFootSlot, setNewSessionFootSlot] = useState<HTMLElement | null>(null);
   const [newSessionBelowSlot, setNewSessionBelowSlot] = useState<HTMLElement | null>(null);
   // The new-session page's send gate: a request to a role, or Ship it (hooks/useNewSessionGate).
@@ -4528,7 +4539,7 @@ const ConversationViewInner = (
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
-    <main data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+    <main ref={transcriptRef} data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={rightRailW ? { paddingRight: rightRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
       {isDragging && !isHostedAgentType(conversation?.agent_type) && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-sol-bg/95" style={{ animation: "fadeIn 150ms ease-out" }}>
           <div className="border-2 border-dashed border-sol-cyan rounded-xl p-12 text-center">
@@ -5345,7 +5356,7 @@ const ConversationViewInner = (
             {conversation && (
               summaryOnly ? (
                 <SummaryOnlyState conversation={conversation as any} />
-              ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0) ? (
+              ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0 || firstSendOnItsWay) ? (
                 <MessagesUnavailableState
                   messageCount={conversation.message_count ?? 0}
                   forkStatus={conversation.fork_status}
@@ -5629,10 +5640,7 @@ const ConversationViewInner = (
             <div className="flex justify-end px-4 pb-3 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  focusBandComposerRef.current = true;
-                  setBandComposerOpen(true);
-                }}
+                onClick={openBandComposer}
                 className="flex items-center gap-1.5 rounded-full border border-sol-border bg-sol-bg-alt px-3 py-1 text-xs text-sol-text-muted transition-colors hover:border-sol-blue/50 hover:text-sol-text"
               >
                 <MessageSquare className="h-3.5 w-3.5" />
@@ -5724,7 +5732,7 @@ const ConversationViewInner = (
       )}
 
       {timeline.length > 0 && (
-        <div data-cc-scroll-tools className="absolute right-3 sm:right-8 z-30 flex items-stretch gap-2.5" style={{ bottom: Math.max(messageInputHeight + 16, 115), transform: commentRailW ? `translateX(-${commentRailW}px)` : undefined, transition: "transform 160ms ease" }}>
+        <div data-cc-scroll-tools className="absolute right-3 sm:right-8 z-30 flex items-stretch gap-2.5" style={{ bottom: Math.max(messageInputHeight + 16, 115), transform: rightRailW ? `translateX(-${rightRailW}px)` : undefined, transition: "transform 160ms ease" }}>
           <div className="flex flex-col gap-2">
             <JumpEdgeButton
               edge="top"
@@ -5881,6 +5889,9 @@ const ConversationViewInner = (
         {(rows) => <CharacterPicker rows={rows as any} onDone={headerCharacterPicker.close} />}
       </CursorPopover>
       <SelectionQuoteToolbar conversationId={conversation?._id ?? ""} />
+      {conversation && hostsOverview && (
+        <OverviewEdge conversationId={conversation._id.toString()} onJumpToMessage={scrollToMessageById} onWidth={setOverviewW} />
+      )}
       {conversation && hostsCommentRail && (
         <Suspense fallback={null}>
           <CommentDock conversationId={conversation._id.toString()} onJumpToMessage={scrollToMessageById} />

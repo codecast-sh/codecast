@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { CheckFailure, deathKind, exportsName, phantomErrors, summarize, unjudgedOf } from "./checkOutcome.js";
+import { CheckFailure, deathKind, exportsName, missingBase, phantomErrors, summarize, unjudgedOf } from "./checkOutcome.js";
 import { EVICTED_LINE } from "./check.js";
 import { heapDeath, installNodeWords, noNodeLine } from "./checkHeap.js";
 import { memoryDeath } from "./repoNeed.js";
@@ -122,6 +122,14 @@ describe("a run's exit code and hint", () => {
 
   test("a project checked by the tsc on PATH says how to get the tree's own", () => {
     expect(summarize([{ project: "app", errors: 40, globalTsc: true }])).toEqual({ exit: 1, hint: expect.stringContaining("install this tree's dependencies, then run `cast check --fresh app`") });
+  });
+});
+
+describe("missingBase", () => {
+  test("the package a tsconfig extends, never a file the config lists or a base of the tree's own", () => {
+    expect(missingBase("a.tsx(1,1): error TS17004: no\ntsconfig.json(2,14): error TS6053: File 'expo/tsconfig.base' not found.\n", "apps/desk/tsconfig.json")).toEqual({ base: "expo/tsconfig.base", dir: "apps/desk" });
+    expect(missingBase("error TS6053: File '/r/src/gone.ts' not found.\n", "tsconfig.json")).toBeUndefined();
+    expect(missingBase("tsconfig.json(2,14): error TS6053: File '../base.json' not found.\n", "tsconfig.json")).toBeUndefined();
   });
 });
 

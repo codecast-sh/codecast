@@ -11,6 +11,8 @@ import Link from "next/link";
 import { Check, ChevronDown, FileText, MessagesSquare } from "lucide-react";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { useAddressedDecisionView } from "../../hooks/useDecisionView";
+import { withView } from "../../lib/decisions/decisionRows";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
 import { useDecisionParties, type DecisionPartyLabel } from "../../hooks/useDecisionParties";
@@ -18,6 +20,7 @@ import { formatTimeAgo } from "../../lib/messageNavigator";
 import { chosenOptions } from "../../lib/decisionLinks";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { ChangeCardHeadline } from "./ChangeCardView";
+import { RecordedFormAnswer } from "./DecisionFormFields";
 import { priorityCardAsk, priorityCardRecord } from "../../lib/priorityCardDecision";
 import "./decisions.css";
 
@@ -92,7 +95,7 @@ export function AnsweredFeed({ rows }: { rows: ReadonlyArray<SessionDecisionItem
 }
 
 function FeedEntry({ d, now, answerer }: { d: SessionDecisionItem; now: number; answerer: DecisionPartyLabel | null }) {
-  const href = `/decisions/${d.short_id ?? d._id}`;
+  const href = withView(`/decisions/${d.short_id ?? d._id}`, useAddressedDecisionView());
   const jump = useJumpToDecisionAsk(d.conversation_id, d._id, d.question);
   const picked = new Set(chosenOptions(d));
   const by = d.answered_by;
@@ -123,9 +126,7 @@ function FeedEntry({ d, now, answerer }: { d: SessionDecisionItem; now: number; 
             <span className="text-sol-text font-medium whitespace-pre-wrap">{d.answer_text}</span>
           </div>
         ) : d.kind === "form" && d.answer_json && typeof d.answer_json === "object" ? (
-          <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-            {Object.entries(d.answer_json).map(([k, v]) => <div key={k} className="contents"><dt className="text-sol-text-dim">{k}</dt><dd className="text-sol-text">{String(v)}</dd></div>)}
-          </dl>
+          <RecordedFormAnswer decision={d} />
         ) : null}
       </div>
 

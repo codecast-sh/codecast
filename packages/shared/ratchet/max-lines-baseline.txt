@@ -19,7 +19,7 @@ packages/cli/src/capabilities/inventory.ts 1150
 packages/cli/src/capabilities/manifests.ts 1100
 packages/cli/src/capabilities/nativeCatalog.ts 1050
 packages/cli/src/ccAccounts.test.ts 2450
-packages/cli/src/ccAccounts.ts 3300
+packages/cli/src/ccAccounts.ts 3250
 packages/cli/src/check.ts 1100
 packages/cli/src/cloud/hostTools.ts 1200
 packages/cli/src/cloud/mirror/apply.ts 1300
@@ -182,7 +182,7 @@ packages/web/app/meet/[token]/page.tsx 900
 packages/web/app/sessions/page.tsx 950
 packages/web/app/settings/sync/page.tsx 1050
 packages/web/app/tasks/[id]/page.tsx 850
-packages/web/app/tasks/page.tsx 1500
+packages/web/app/tasks/page.tsx 1350
 packages/web/app/triggers/page.tsx 1250
 packages/web/components/ActivityFeed.tsx 1000
 packages/web/components/CommandPalette.tsx 3950

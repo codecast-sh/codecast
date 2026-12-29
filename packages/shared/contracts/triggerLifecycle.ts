@@ -25,10 +25,12 @@ function silentLeadNote(waiting: WaitingSession | null | undefined): string | nu
   return lead ? `This session reports to @${lead}. Its decision comes to you because @${lead} has written nothing on it for an hour.` : null;
 }
 
-/** A trigger run's body as a person reads it: without the agent-only note. */
+const LIFECYCLE_OPENING = "Trigger lifecycle defaults (";
+
+/** A trigger run's body as a person reads it: without the note and the defaults that are only for the agent. */
 export function withoutStashedRunNote(body: string): string {
-  const i = body.indexOf(STASHED_RUN_NOTE.trim());
-  return (i >= 0 ? body.slice(0, i) : body).trim();
+  const ends = [body.indexOf(STASHED_RUN_NOTE.trim()), body.startsWith(LIFECYCLE_OPENING) ? 0 : body.indexOf(`\n${LIFECYCLE_OPENING}`)].filter((i) => i >= 0);
+  return (ends.length ? body.slice(0, Math.min(...ends)) : body).trim();
 }
 
 // The defaults a trigger's run reads after its prompt. A role's routine gets
@@ -37,7 +39,7 @@ export function triggerLifecycleInstructions(task: { _id: string; short_id?: str
   if (task.role_id) return null;
   const handle = task.short_id || task._id;
   return [
-    "Trigger lifecycle defaults (subordinate to this trigger's prompt, explicit user instructions, and the session's existing permissions):",
+    LIFECYCLE_OPENING + "subordinate to this trigger's prompt, explicit user instructions, and the session's existing permissions):",
     `Save this run's verified outcome with cast trigger complete ${handle} --summary - <<'EOF', the outcome and evidence on stdin. Completing one recurring run alone does not retire its trigger.`,
     "A spawned run is its parent session's worker, never an independent inbox thread. Put findings on the task or plan the work already belongs to and name that work in the completion summary. Do not file a new task merely because a run found something: the parent owns follow-up and escalation. The next firing replaces the trigger's summary, so preserve evidence on the existing work before completing.",
     "--needs-attention claims the human's eyes, so pass it only when they themselves must act, and then open the summary with the ask: what you need them to do, and by when if that matters. Work you have already given an owner does not need their eyes. A summary that leads with what passed, or that says something needs a look without naming the action, spends their attention instead of directing it.",

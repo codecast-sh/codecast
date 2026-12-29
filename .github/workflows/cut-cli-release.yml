@@ -430,13 +430,14 @@ jobs:
           # Python disagree about libexpat (packages/cli/scripts/r2-put.ts).
           # Under the version's own staging prefix, so a cut that overlaps the previous release's finalize never
           # writes the keys that finalize reads.
-          # zstd-compressed (.zst, about 43% of the bytes): this Mac's uplink sets the upload's time, and finalize unpacks
-          # them and checks the manifest's sha256 on the unpacked bytes.
+          # Packed by staging-delta.ts, as a delta against the published binary when this Mac still holds it: this Mac's
+          # uplink sets the upload's time. Finalize rebuilds them and checks the manifest's sha256.
           staging="cli/staging/v$RELEASE_VERSION"
           cd packages/web/binaries
-          bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" --zstd \
-            "$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64" \
-            "$staging/codecast-darwin-x64.zst=codecast-darwin-x64" &
+          (bun ../../cli/scripts/staging-delta.ts pack codecast-darwin-arm64 codecast-darwin-x64 &&
+            bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" \
+              "$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64.zst" \
+              "$staging/codecast-darwin-x64.zst=codecast-darwin-x64.zst") &
           darwin_pid=$!
           failed=0
           for pid in "$imsg_pid" "$darwin_pid"; do wait "$pid" || failed=1; done

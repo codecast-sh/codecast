@@ -86,7 +86,7 @@ export interface ExtractorOutput {
   blocks: MomentBlock[];
   refs: MomentRef[];
   at?: number;
-  /** Who the moment is about, as a person names it in a list ("Marilyn Priest, called by Logan"). Absent: codecast
+  /** Who the moment is about, as a person names it in a list ("Rosalie Fenton, called by Logan"). Absent: codecast
    *  reads it off the first facts block's Name or Contact (momentWho). */
   who?: string;
   /** The moment rendered whole for an agent judge's review (agentJudges.agentJudgePrompt): everything the review reads, with long pieces folded to the
@@ -397,7 +397,7 @@ export interface ExtractorInput {
 /**
  * The marks an extractor adds to a moment's text for its judge, which nobody
  * outside codecast ever saw: an entry's match tag ("[About the match with ...
- * (match 1f3dc6ed)]", "[this match]", "[another match: ...]", "[On a thread
+ * (match 1f2f3f4f)]", "[this match]", "[another match: ...]", "[On a thread
  * linked ...]"), its window marker ("[NEW]", "[history]", "[NEW, under
  * judgment]") and a cut ("[...truncated]"). A surface that quotes what a
  * contact received removes them first, so a card never presents a judge's

@@ -52,6 +52,16 @@ describe("buildCleanThread", () => {
     expect(rows.get("a2")!.tools).toHaveLength(1);
   });
 
+  test("a plan handed in for approval stays: its buttons are how the agent goes on", () => {
+    const rows = build([
+      row({ _id: "u1", role: "user", content: "plan it first" }),
+      row({ _id: "a1", role: "assistant", content: "", tool_calls: [{ id: "enter", name: "EnterPlanMode", input: "{}" }] }),
+      row({ _id: "a2", role: "assistant", content: "", tool_calls: [{ id: "exit", name: "ExitPlanMode", input: JSON.stringify({ plan: "# Ship it" }) }] }),
+    ]);
+    expect([...rows.keys()]).toEqual(["a2"]);
+    expect(rows.get("a2")!.tools.map((t) => t.name)).toEqual(["ExitPlanMode"]);
+  });
+
   test("a trigger that lands after the person's answer starts its own exchange, so their answer still shows", () => {
     const items = [
       row({ _id: "d1", role: "user", content: "Decision: Yes, both" }),

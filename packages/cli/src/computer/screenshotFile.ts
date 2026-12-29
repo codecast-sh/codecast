@@ -19,6 +19,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mayDelete } from "../workspace/recordHold.js";
 import type { ComputerSnapshotResult } from "./types.js";
 
 export const SCREENSHOT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -30,7 +31,7 @@ export function screenshotDir(): string {
   return path.join(os.tmpdir(), "codecast-computer");
 }
 
-/** Delete captures older than the TTL, at most once an hour. */
+/** Delete captures older than the TTL, at most once an hour, and none on a held machine. */
 export function sweepScreenshots(dir = screenshotDir(), now = Date.now()): void {
   const marker = path.join(dir, CLEANUP_MARKER);
   try {
@@ -38,6 +39,7 @@ export function sweepScreenshots(dir = screenshotDir(), now = Date.now()): void 
   } catch {
     /* no marker yet: this is the first sweep */
   }
+  if (!mayDelete(dir)) return;
   try {
     for (const name of fs.readdirSync(dir)) {
       if (!name.endsWith(SUFFIX)) continue;

@@ -7,9 +7,9 @@ import { makeFakeDb } from "./testDb";
 // visits the owner's sessions in that repository after the two path passes.
 const OWNER = "u_owner" as any;
 const TEAM = "t_team" as any;
-const ROOT = "/Users/d/Desktop/LB-codex/littlebird";
-const CLONE2 = "/Users/d/Desktop/LB1/littlebird";
-const REPO = "littlebirdai/littlebird";
+const ROOT = "/Users/d/Desktop/ML-codex/meadowlark";
+const CLONE2 = "/Users/d/Desktop/ML1/meadowlark";
+const REPO = "meadowlarkai/meadowlark";
 
 const run = (fn: any, ctx: any, args: any) => ((fn as any)._handler ?? (fn as any).handler)(ctx, args);
 function ctxWith(db: any) {
@@ -24,8 +24,8 @@ const base = (conversations: any[]) =>
     directory_team_mappings: [],
     conversations,
   });
-const inRoot = { _id: "c_root", user_id: OWNER, project_path: ROOT, git_root: ROOT, git_remote_url: "https://github.com/littlebirdai/littlebird.git", is_private: true, updated_at: 5 };
-const inClone2 = { _id: "c_clone2", user_id: OWNER, project_path: CLONE2, git_root: CLONE2, git_remote_url: "git@github.com:littlebirdai/littlebird.git", is_private: true, updated_at: 4 };
+const inRoot = { _id: "c_root", user_id: OWNER, project_path: ROOT, git_root: ROOT, git_remote_url: "https://github.com/meadowlarkai/meadowlark.git", is_private: true, updated_at: 5 };
+const inClone2 = { _id: "c_clone2", user_id: OWNER, project_path: CLONE2, git_root: CLONE2, git_remote_url: "git@github.com:meadowlarkai/meadowlark.git", is_private: true, updated_at: 4 };
 const elsewhere = { _id: "c_other", user_id: OWNER, project_path: "/Users/d/src/other", git_root: "/Users/d/src/other", git_remote_url: "https://github.com/o/other.git", is_private: true, updated_at: 3 };
 
 describe("repositoryOfCheckout", () => {
@@ -93,7 +93,7 @@ describe("backfill reaches the other clone through the repository pass", () => {
 // rule away, or locking the folder, puts it back to private.
 describe("the authored pass reaches the owner's sessions on a team box", () => {
   const BOX = "u_agent_box" as any;
-  const onBox = { _id: "c_box", user_id: BOX, author_user_id: OWNER, project_path: "/Users/ec2-user/src/littlebird", git_root: "/Users/ec2-user/src/littlebird", git_remote_url: "https://github.com/littlebirdai/littlebird.git", team_id: TEAM, is_private: false, auto_shared: true, updated_at: 6 };
+  const onBox = { _id: "c_box", user_id: BOX, author_user_id: OWNER, project_path: "/Users/ec2-user/src/meadowlark", git_root: "/Users/ec2-user/src/meadowlark", git_remote_url: "https://github.com/meadowlarkai/meadowlark.git", team_id: TEAM, is_private: false, auto_shared: true, updated_at: 6 };
   const someoneElses = { ...onBox, _id: "c_box_other", author_user_id: "u_other" };
   const passOn = async (db: any) => {
     const r = await run(backfillDirectoryTeamMappingConversations, ctxWith(db), { user_id: OWNER, path_prefix: ROOT, repository: REPO, source: "authored" });
@@ -116,10 +116,10 @@ describe("the authored pass reaches the owner's sessions on a team box", () => {
   test("a rule the box's own account changes leaves the person's box session alone", async () => {
     const lockedByAuthor = { ...onBox, is_private: true, auto_shared: false, team_id: undefined };
     const db = base([lockedByAuthor]);
-    db._tables.directory_team_mappings.push({ _id: "dm_box", user_id: BOX, path_prefix: "/Users/ec2-user/src/littlebird", team_id: TEAM, auto_share: true, repository: REPO, created_at: 3 });
+    db._tables.directory_team_mappings.push({ _id: "dm_box", user_id: BOX, path_prefix: "/Users/ec2-user/src/meadowlark", team_id: TEAM, auto_share: true, repository: REPO, created_at: 3 });
     const ctx = ctxWith(db);
     for (const source of ["git_root", "project_path", "repository"]) {
-      await run(backfillDirectoryTeamMappingConversations, ctx, { user_id: BOX, path_prefix: "/Users/ec2-user/src/littlebird", repository: REPO, source });
+      await run(backfillDirectoryTeamMappingConversations, ctx, { user_id: BOX, path_prefix: "/Users/ec2-user/src/meadowlark", repository: REPO, source });
     }
     expect(db._patched.filter((p: any) => String(p._id) === "c_box")).toEqual([]);
   });

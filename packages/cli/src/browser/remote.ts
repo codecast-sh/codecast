@@ -17,6 +17,7 @@
 
 import { execFileSync } from "node:child_process";
 import * as os from "node:os";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { spawn } from "../proc.js";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -165,9 +166,10 @@ export function remoteExecAsync(host: RemoteHost, command: string, opts: { input
  * checks directly.
  */
 function launchDetached(host: RemoteHost, command: string): void {
-  const child = spawn("ssh", [...sshArgs(host), "-n", sshDestination(host), command], {
+  const child = spawn("ssh", [...ownConnectionArgs(host), "-n", sshDestination(host), command], {
     stdio: ["ignore", "ignore", "ignore"],
     detached: true,
+    cwd: homedir(),
   });
   child.on("error", () => {});
   child.unref();
@@ -292,7 +294,7 @@ export async function startRemoteBrowser(
 
   // Bind the remote CDP port to loopback here. `-N` runs no command, so the
   // process exists only to hold the forward open.
-  const tunnel = (opts.spawn ?? spawn)("ssh", cdpTunnelArgs(host, opts.localPort, remotePort), { stdio: ["ignore", "ignore", "ignore"], detached: true });
+  const tunnel = (opts.spawn ?? spawn)("ssh", cdpTunnelArgs(host, opts.localPort, remotePort), { stdio: ["ignore", "ignore", "ignore"], detached: true, cwd: homedir() });
   tunnel.unref();
   if (!tunnel.pid) throw new Error("could not start the SSH tunnel");
 
@@ -320,17 +322,19 @@ export async function startRemoteBrowser(
 }
 
 /**
- * The argv of a CDP port forward to `host`: loopback on both ends, `-N`.
+ * SSH options for a process that lives as long as the remote browser: the CDP
+ * forward and the launch. NOT the multiplexed args, for two reasons:
  *
- * NOT the multiplexed args. A long-lived forward wants a connection of its
- * own: one that rides the shared master dies with the CLI process that made
+ * A forward that rides the shared master dies with the CLI process that made
  * it, and the browser then looks "not running" on the very next command,
- * having worked perfectly a second earlier. Short exec calls want
- * multiplexing; a forward does not. Shared by the remote browser launch
- * (which keeps its tunnel open past this process) and the cookie carry into
- * a cloud host's Chrome (withCdpTunnel, which closes it when done).
+ * having worked perfectly a second earlier.
+ *
+ * A launch that rides it keeps the master open past its idle limit, in the
+ * directory of whichever command opened it, and `cast ws destroy` refuses that
+ * worktree until the browser stops. The two start in the home directory for
+ * the same reason.
  */
-export function cdpTunnelArgs(host: RemoteHost, localPort: number, remotePort: number): string[] {
+function ownConnectionArgs(host: RemoteHost): string[] {
   return [
     ...sshIdentity(host),
     "-o", "IdentitiesOnly=yes",
@@ -340,6 +344,18 @@ export function cdpTunnelArgs(host: RemoteHost, localPort: number, remotePort: n
     // Notice a dead peer instead of holding a tunnel to nothing.
     "-o", "ServerAliveInterval=30",
     "-o", "ServerAliveCountMax=3",
+  ];
+}
+
+/**
+ * The argv of a CDP port forward to `host`: loopback on both ends, `-N`, on a
+ * connection of its own. Shared by the remote browser launch (which keeps its
+ * tunnel open past this process) and the cookie carry into a cloud host's
+ * Chrome (withCdpTunnel, which closes it when done).
+ */
+export function cdpTunnelArgs(host: RemoteHost, localPort: number, remotePort: number): string[] {
+  return [
+    ...ownConnectionArgs(host),
     "-N",
     // Bind the near end to IPv4 explicitly. Left to itself ssh may listen on
     // [::1] only, and every probe of 127.0.0.1 then misses a tunnel that is

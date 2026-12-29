@@ -191,6 +191,9 @@ function createBrowserPanes({
   // all: the shell opts in (main.js passes defaultRegistryPath()), so a
   // manager built anywhere else — a test — never touches the real file.
   cdpPort = null, registryPath = null,
+  // Runs once on the panes' session before any pane loads (main.js adds the
+  // access headers a self-hosted server's proxy asks for).
+  prepareSession = null,
 }) {
   /** key `${hostWebContentsId}:${paneId}` → pane record. */
   const panes = new Map();
@@ -261,6 +264,7 @@ function createBrowserPanes({
     paneSession = session.fromPartition(PANE_PARTITION);
     paneSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     paneSession.setPermissionCheckHandler(() => false);
+    prepareSession?.(paneSession);
     return paneSession;
   }
 

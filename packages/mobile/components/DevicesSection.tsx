@@ -16,6 +16,7 @@ import { AgentProfileLookRows, ClaudeProfileLookRows } from '@/components/Claude
 import { MachineWaitingSessions } from '@/components/MachineWaitingSessions';
 import { useMachineWaits } from '@codecast/web/hooks/useMachineWaits';
 import { machineWaitReason, waitingFirst } from '@codecast/web/lib/machineWait';
+import { type CloudAgentSetupBlock, syncHoldOf } from '@codecast/shared/contracts';
 import { describeDeviceFreeze } from '@codecast/web/lib/daemonHealthCopy';
 
 /**
@@ -39,6 +40,8 @@ export type Device = {
   loop_freeze_1h_ms?: number | null;
   loop_freeze_max_ms?: number | null;
   loop_freeze_top?: string | null;
+  /** Among them, why its sync waits (syncHoldOf). */
+  cloud_agent_blocks?: CloudAgentSetupBlock[];
   /** Claude provider profiles the machine reports, and the looks a person gave them. */
   claude_profiles?: DeviceClaudeProfileInventory;
   claude_profile_looks?: ClaudeProfileLooks;
@@ -115,6 +118,7 @@ export function DevicesSection({ showTitle = true }: { showTitle?: boolean } = {
           sorted.map((d, i) => {
             const color = deviceColor(d);
             const freeze = describeDeviceFreeze(d);
+            const hold = d.online ? syncHoldOf(d) : undefined;
             const wait = waits.find((w) => w.deviceId === d.device_id);
             return (
               <RNView key={d.device_id}>
@@ -141,6 +145,7 @@ export function DevicesSection({ showTitle = true }: { showTitle?: boolean } = {
                         {opencodeStoreNote(d)}
                       </RNText>
                     )}
+                    {hold && <RNText style={[styles.sub, { color: Theme.orange }]}>{hold}</RNText>}
                     {freeze && (
                       <RNText style={[styles.sub, freeze.colorVar === '--sol-orange' ? { color: Theme.orange } : null]} numberOfLines={1}>{freeze.text}</RNText>
                     )}

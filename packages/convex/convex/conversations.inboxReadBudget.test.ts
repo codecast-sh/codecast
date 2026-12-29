@@ -97,8 +97,8 @@ function account(perWindow: (w: Window) => number, world: { model?: boolean; dec
     { _id: OTHER, name: "Bot", email: "bot@example.com" },
   ];
   for (let k = 0; k < 20; k++) {
-    plans.push({ _id: `plans_${k}`, short_id: `pl-${k}`, title: `Plan ${k}`, status: "active" });
-    tasks.push({ _id: `tasks_${k}`, short_id: `ct-${k}`, title: `Task ${k}`, status: "in_progress" });
+    plans.push({ _id: `plans_${k}`, user_id: OTHER, workspace: `team:${TEAM}`, short_id: `pl-${k}`, title: `Plan ${k}`, status: "active" });
+    tasks.push({ _id: `tasks_${k}`, user_id: OTHER, workspace: `team:${TEAM}`, short_id: `ct-${k}`, title: `Task ${k}`, status: "in_progress" });
   }
   let n = 0;
   const conv = (window: Window | null, extra: any, opts: { parked?: boolean; owner?: { user: string; by: string; seen: boolean } } = {}) => {
@@ -277,8 +277,10 @@ describe("listInboxSessions read budget on a full account", () => {
       // Team membership is read once per team, not once per escalated row
       // (every escalation here lives in one team and runs on one account):
       // the viewer's teams for the flag, then the window's access check, the
-      // viewer's membership and the runner's.
-      expect(queriesOf("team_memberships")).toBe(3);
+      // viewer's membership and the runner's, then the namer's proof that the
+      // viewer and the author share a team: the viewer's teams and the author's,
+      // once for the whole request (never once per row).
+      expect(queriesOf("team_memberships")).toBe(5);
       // One execution reads a conversation once: the enrichment shares the
       // owners read's memo (inboxMemoGet), so a parent the owners rule read
       // for its child is not read again.
@@ -287,13 +289,41 @@ describe("listInboxSessions read budget on a full account", () => {
     }
   });
 
+  // A heartbeat rewrites a machine's `devices` row about every 45 seconds and a person's `users` row about as often. The
+  // live list leaves liveness to the overlay so that no beat re-runs it, and naming the account a session runs under
+  // must not bring the read back.
+  test("the live list reads no device row, whatever account its sessions run under", async () => {
+    for (const cc_account of [undefined, "work", "pool-me", "pool-mia", "pool-teammate", "pool-gone"]) {
+      const fixture = light();
+      const owned = fixture.data.conversations.filter((c: any) => c.user_id === ME);
+      for (const c of owned) Object.assign(c, { cc_account, owner_device_id: "mac" });
+      Object.assign(fixture.data, {
+        users: [...fixture.data.users, { _id: "users_mia", email: "mia@example.com", hide_email: true }],
+        team_memberships: [ME, "users_mia"].map((u, i) => ({ _id: `team_memberships_${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1, visibility: "full" })),
+        account_shares: [["me", ME], ["mia", "users_mia"]].map(([n, user_id]) => ({ _id: `account_shares_${n}`, user_id, team_id: TEAM, provider: "claude", email: `${n}@example.com`, shared_at: 1 })),
+        devices: [{ _id: "devices_1", user_id: ME, device_id: "mac", last_seen: Date.now(), cc_accounts: { profiles: [{ name: "pool-teammate", email: "mia@example.com", pool_share_id: "account_shares_mia" }] } }],
+        device_account_names: [{ _id: "device_account_names_1", user_id: ME, device_id: "mac", profiles: [{ name: "pool-me", email: "me@example.com", pool_share_id: "account_shares_me" }, { name: "pool-teammate", email: "mia@example.com", pool_share_id: "account_shares_mia" }] }],
+      });
+      const { result, queriesOf } = await run(fixture, WEB);
+      const pooled = !!cc_account?.startsWith("pool-");
+      expect({ cc_account, devices: queriesOf("devices"), names: queriesOf("device_account_names") }).toEqual({ cc_account, devices: 0, names: pooled ? 1 : 0 });
+      const shown = new Set(result.sessions.filter((r: any) => r.user_id === ME).map((r: any) => r.cc_account));
+      expect(shown.size).toBe(1);
+      const [label] = [...shown];
+      if (!pooled) expect(label).toBe(cc_account ?? null);
+      else if (cc_account === "pool-me") expect(label).toBe("pool-me");
+      else if (cc_account === "pool-gone") expect(label).toBe("pool-removed");
+      else expect(label).toMatch(/^pool-teammate-[a-z0-9]{6}$/);
+    }
+  });
+
   test("no row a window admits goes missing without its window in truncated, and the rows match the pre-change code", async () => {
     const fixture = full();
     expectNoSilentDrop(fixture, (await run(fixture, { ...WEB, show_all: true })).result);
     expectNoSilentDrop(fixture, (await run(fixture, { ...CLI, show_all: true })).result);
     // The same rows the pre-change code (798caddd8) returns on this account.
-    expect(snapshot((await run(fixture, WEB)).result)).toEqual(FULL_BEFORE.web);
-    expect(snapshot((await run(fixture, CLI)).result)).toEqual(FULL_BEFORE.cli);
+    expect(snapshot(fixture, (await run(fixture, WEB)).result)).toEqual(FULL_BEFORE.web);
+    expect(snapshot(fixture, (await run(fixture, CLI)).result)).toEqual(FULL_BEFORE.cli);
   });
 
   test("a light account (20 per window) returns every row, the same as before the change", async () => {
@@ -303,13 +333,20 @@ describe("listInboxSessions read budget on a full account", () => {
     expectNoSilentDrop(fixture, (await run(fixture, { ...WEB, show_all: true })).result);
     // Recorded from the pre-change code (798caddd8) on this fixture: the
     // returned ids (sorted, hashed), hidden_count and truncated.
-    expect(snapshot(web)).toEqual(LIGHT_BEFORE.web);
-    expect(snapshot(cli)).toEqual(LIGHT_BEFORE.cli);
+    expect(snapshot(fixture, web)).toEqual(LIGHT_BEFORE.web);
+    expect(snapshot(fixture, cli)).toEqual(LIGHT_BEFORE.cli);
   });
 });
 
-function snapshot(result: { sessions: any[]; hidden_count: number; truncated: string[] }) {
-  const ids = result.sessions.map((r) => r._id.toString()).sort();
+// The one difference from that code: a child another account runs and shares
+// with nobody stays off my list (lib/ownedChildRows listingRule). Those are
+// checked to be absent, and counted back in for the comparison.
+function snapshot(fixture: ReturnType<typeof account>, result: { sessions: any[]; hidden_count: number; truncated: string[] }) {
+  const returned = new Set(result.sessions.map((r) => r._id.toString()));
+  const unshared = fixture.data.conversations.filter((c) => c.user_id === OTHER && c.is_subagent && returned.has(c.parent_conversation_id)).map((c) => c._id);
+  expect(unshared.length).toBeGreaterThan(0);
+  expect(unshared.filter((id) => returned.has(id))).toEqual([]);
+  const ids = [...returned, ...unshared].sort();
   return { rows: ids.length, ids: Bun.hash(ids.join(",")).toString(16), hidden_count: result.hidden_count, truncated: result.truncated };
 }
 

@@ -78,13 +78,13 @@ describe("resolveAccountChip", () => {
   });
 
   test("an email-less snapshot whose name is the current login is the active account", () => {
-    const profile = { name: "joannagerkin" };
+    const profile = { name: "pool-extra" };
     const resolved = resolveAccountChip({
       localDeviceId: "local",
       devices: [
         claude({
-          active_email: "joannagerkin@gmail.com",
-          profiles: [profile, { name: "fresh", email: "freshraisin@gmail.com" }],
+          active_email: "pool-extra@example.com",
+          profiles: [profile, { name: "fresh", email: "fresh@example.com" }],
         }),
       ],
       currentAgentType: "claude_code",
@@ -92,7 +92,7 @@ describe("resolveAccountChip", () => {
       now: 0,
     });
     expect(resolved?.active).toEqual(profile);
-    expect(resolved?.claudeLabel).toBe("joannagerkin");
+    expect(resolved?.claudeLabel).toBe("pool-extra");
   });
 
   test("follows a Claude session even without an email match", () => {

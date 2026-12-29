@@ -41,7 +41,7 @@ const scribe = createPhoneScribe({
     read();
     return stop;
   },
-  openTap: openMicTap,
+  openTap: () => openMicTap(),
   openSession: openAsrPcmSession,
   flush: (id) => convex.mutation(api.transcripts.flush, { transcript_id: id as Id<"transcripts"> }),
   release: (roomKey) => convex.mutation(api.scribeSeat.releaseScribe, { room_key: roomKey }),

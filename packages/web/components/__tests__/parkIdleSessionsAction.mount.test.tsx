@@ -11,8 +11,8 @@ const overload = {
   type: "machine_overloaded",
   entity_type: "machine",
   entity_id: "mac-1",
-  actor_name: "Puneet's MacBook",
-  message: "Puneet's MacBook is overloaded. Memory pressure for 12 min.",
+  actor_name: "Dana's MacBook",
+  message: "Dana's MacBook is overloaded. Memory pressure for 12 min.",
   created_at: 1000,
   read: false,
 };

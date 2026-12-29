@@ -23,7 +23,7 @@ import { armedTriggerKindFor } from "@codecast/convex/convex/dormancy";
 import { visibleAnchorsForUser } from "@codecast/convex/convex/anchors";
 import { MENTION_WAKES_PER_SENDER_HOUR, MENTION_WAKES_PER_TARGET_HOUR } from "@codecast/convex/convex/chat";
 import { canonical } from "@codecast/shared/contracts/orgChange";
-import { INBOX_FACT_FIELDS, isInboxRowField } from "@codecast/shared/contracts";
+import { INBOX_FACT_FIELDS, INBOX_OWNER_ROW_FIELDS, isInboxRowField } from "@codecast/shared/contracts";
 import { snapshotEntries } from "@platform/engine";
 import { placeInboxRows, syncLogScopeMetaKey, useInboxStore } from "../../inboxStore";
 import { HIDDEN_OVERRIDE_SETTLE_MS } from "../../inboxOverlays";
@@ -78,8 +78,8 @@ import {
 // ── The catalog ─────────────────────────────────────────────────────────────
 
 // A sessions row holds what the base feeders write: the row's body
-// (INBOX_ROW_FIELDS) and the facts.
-const FACT_FIELD_SET: ReadonlySet<string> = new Set(INBOX_FACT_FIELDS);
+// (INBOX_ROW_FIELDS), the facts and, on the owner's own row, the owner-only fields (the profile and account it runs on).
+const FACT_FIELD_SET: ReadonlySet<string> = new Set([...INBOX_FACT_FIELDS, ...INBOX_OWNER_ROW_FIELDS]);
 const inRowShape = (k: string) => isInboxRowField(k) || FACT_FIELD_SET.has(k);
 
 export const INVARIANTS: readonly Invariant[] = [

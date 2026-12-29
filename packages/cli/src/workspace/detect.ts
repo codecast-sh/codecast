@@ -173,7 +173,8 @@ export function detectProject(repoRoot: string): WorkspaceManifest {
   // ---------------------------------------------------------------------
   // Share list: dependency directories a worktree can borrow from this
   // checkout instead of installing its own. Only what exists here, is
-  // gitignored, and holds no workspace links back into the repo.
+  // gitignored, and holds no workspace links back into the repo. The merge
+  // with workspace.toml drops those the setup that will run may fill.
   // ---------------------------------------------------------------------
   const share = resolveSharedDirectories(repoRoot, SHARE_CANDIDATES);
 

@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileMachineStop } from "./machineOwner.js";
 import { parseWorkflowFile } from "./parser.js";
-import { repoFlowAtDefault } from "./repoFlowAtDefault.js";
+import { fetchDefaultBranch, repoFlowAtDefault } from "./repoFlowAtDefault.js";
 import type { ResumeRow } from "./runResume.js";
 import type { WorkflowGraph } from "./types.js";
 
@@ -73,11 +73,12 @@ export function freshRunArgs(run: Pick<GoneRun, "flow" | "taskId" | "branch" | "
  * often a worktree cut before the flow was rewritten, so its own graph still has the station: today's flow is the one
  * `cast flow run` would start here (repoFlowAtDefault.ts). One this cast cannot parse says nothing.
  */
-export function flowWithoutStation(run: { current_node_id?: string | null }, wf: { slug?: string | null; origin?: { file: string } | null; library?: unknown } | null | undefined, cwd: string): WorkflowGraph | null {
+export async function flowWithoutStation(run: { current_node_id?: string | null }, wf: { slug?: string | null; origin?: { file: string } | null; library?: unknown } | null | undefined, cwd: string): Promise<WorkflowGraph | null> {
   const rel = `.codecast/flows/${wf?.slug}.cast`;
   if (!run.current_node_id || !wf?.slug || wf.library || wf.origin?.file !== rel) return null;
   const here = path.join(cwd, rel);
   try {
+    await fetchDefaultBranch(cwd);
     const at = repoFlowAtDefault(wf.slug, cwd, fs.existsSync(here) ? here : null);
     const file = at.use === "default" ? at.file : at.use !== "unparsed" && fs.existsSync(here) ? here : null;
     const graph = file ? parseWorkflowFile(file) : null;

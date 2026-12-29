@@ -14,8 +14,8 @@ let dir: string;
 let root: string;
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
-const write = (cwd: string, file: string, text: string) => fs.writeFileSync(path.join(cwd, file), text);
-const commit = (cwd: string, file: string, text: string) => { write(cwd, file, text); git(cwd, "add", "-A"); git(cwd, "commit", "-qm", `change ${file}`); return git(cwd, "rev-parse", "HEAD"); };
+const write = (cwd: string, file: string, text: string | Buffer) => fs.writeFileSync(path.join(cwd, file), text);
+const commit = (cwd: string, file: string, text: string | Buffer) => { write(cwd, file, text); git(cwd, "add", "-A"); git(cwd, "commit", "-qm", `change ${file}`); return git(cwd, "rev-parse", "HEAD"); };
 const cut = (name: string, from = "HEAD") => { const p = path.join(dir, name); git(root, "worktree", "add", "-q", "-b", name, p, from); return p; };
 /** Main takes `n` commits of its own and pushes them. */
 const mainMoves = (n = 3) => { for (let i = 0; i < n; i++) commit(root, `main${i}.ts`, `main ${i} ${Math.random()}\n`); git(root, "push", "-q", "origin", "HEAD:main"); };
@@ -176,7 +176,7 @@ test("when main reworked the file a tree was cut with, that file is measured fro
   commit(child, "feature.ts", "both\n");
   const t = await scanned(child);
   expect(names(t)).toEqual(["feature.ts", "own.ts"]);
-  expect(await treePatch(t)).not.toContain("<<<<<<<");
+  expect(String(await treePatch(t))).not.toContain("<<<<<<<");
 });
 
 test("a commit the tree landed by id stays its work without main's commits since, also when main reworked the same lines", async () => {
@@ -273,4 +273,30 @@ test("a tree whose first reflog entry has no message is measured from whole comm
   mainMoves();
   git(tree, "reset", "-q", "--hard", "origin/main");
   expect((await scanned(tree)).base).toBe(git(root, "rev-parse", "origin/main"));
+});
+
+test("an edit in another encoding is not judged landed because main made one that decodes alike", async () => {
+  const latin = (text: string) => Buffer.from(text, "latin1");
+  commit(root, "menu.txt", "one\ntwo\n");
+  mainMoves(1);
+  const tree = cut("latin");
+  write(tree, "menu.txt", latin("one\ntwo\nth\xe9\n"));
+  commit(root, "menu.txt", latin("ONE\ntwo\nth\xe8\n"));
+  mainMoves(1);
+  const t = await scanned(tree);
+  expect(t.counts).toMatchObject({ absorbed: 0, both: 1 });
+  expect(t.verdict).toBe("review");
+});
+
+test("a commit in another encoding the tree revised while rebasing stays its work", async () => {
+  const latin = (text: string) => Buffer.from(text, "latin1");
+  const parent = cut("parent");
+  commit(parent, "menu.txt", latin("th\xe9\n"));
+  const tree = cut("worker", "parent");
+  mainMoves();
+  git(tree, "reset", "-q", "--hard", "origin/main");
+  commit(tree, "menu.txt", latin("th\xe8\n"));
+  git(tree, "push", "-q", "origin", "HEAD:main");
+  git(root, "fetch", "-q");
+  expect(names(await scanned(tree))).toEqual(["menu.txt"]);
 });

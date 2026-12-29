@@ -11,6 +11,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import { displayName } from "./displayNames";
+import { namerFor } from "./personNaming";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import {
   accessOf,
@@ -220,11 +221,12 @@ async function groupIdsOf(ctx: Ctx, teamId: string, userId: Id<"users">): Promis
   return new Set(rows.map((r) => String(r.group_id)));
 }
 
-const nameOf = async (ctx: Ctx, id: Id<"users">) => displayName(await ctx.db.get(id));
+/** `viewer`: who reads the sentence, or null for one that is stored or has no reader (no address then). */
+const nameOf = async (ctx: Ctx, id: Id<"users">, viewer: Id<"users"> | null) => viewer ? namerFor(ctx, viewer).name(await ctx.db.get(id)) : displayName(await ctx.db.get(id));
 
 /** "Payments, Ana and Raj": who a restricted secret is open to, short. */
-async function whoHas(ctx: Ctx, row: Pick<SecretRow, "access">): Promise<string> {
-  const s = await accessSummary(ctx, row, (id) => nameOf(ctx, id));
+async function whoHas(ctx: Ctx, row: Pick<SecretRow, "access">, viewer: Id<"users"> | null): Promise<string> {
+  const s = await accessSummary(ctx, row, (id) => nameOf(ctx, id, viewer));
   const names = s.grants.map((g) => g.name);
   if (s.team !== "none") names.unshift(`everyone in the team (${ROLE_LABEL[s.team].toLowerCase()})`);
   return listNames(names) || "nobody yet";
@@ -234,9 +236,9 @@ const listNames = (names: string[]) =>
   names.length <= 3 ? names.join(names.length === 2 ? " and " : ", ") : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 
 /** "Ana and Raj": who manages it, for the line that says whom to ask. */
-export async function managerNames(ctx: Ctx, row: Pick<SecretRow, "workspace" | "access">): Promise<string> {
+export async function managerNames(ctx: Ctx, row: Pick<SecretRow, "workspace" | "access">, viewer: Id<"users"> | null): Promise<string> {
   const ids = await peopleWith(ctx, row, "manage");
-  const names = await Promise.all((ids.length ? ids : await teamAdmins(ctx, row.workspace)).map((id) => nameOf(ctx, id)));
+  const names = await Promise.all((ids.length ? ids : await teamAdmins(ctx, row.workspace)).map((id) => nameOf(ctx, id, viewer)));
   return listNames(names) || "the team's admins";
 }
 
@@ -244,11 +246,11 @@ export async function managerNames(ctx: Ctx, row: Pick<SecretRow, "workspace" | 
  * The sentence a caller below `need` gets: what the secret is open to, who
  * manages it, and the one command that asks (never a way around it).
  */
-export async function accessRefusal(ctx: Ctx, row: Pick<SecretRow, "name" | "workspace" | "access">, role: VaultRole, need: VaultRole): Promise<string> {
+export async function accessRefusal(ctx: Ctx, row: Pick<SecretRow, "name" | "workspace" | "access">, role: VaultRole, need: VaultRole, viewer: Id<"users"> | null): Promise<string> {
   if (role === "none") {
-    return `${row.name} is restricted to ${await whoHas(ctx, row)} (managed by ${await managerNames(ctx, row)}): if your task needs it, ask with cast vault request ${row.name} --why "<what for>"`;
+    return `${row.name} is restricted to ${await whoHas(ctx, row, viewer)} (managed by ${await managerNames(ctx, row, viewer)}): if your task needs it, ask with cast vault request ${row.name} --why "<what for>"`;
   }
-  return `${row.name} is managed by ${await managerNames(ctx, row)}: ask one of them to change it on the Vault page`;
+  return `${row.name} is managed by ${await managerNames(ctx, row, viewer)}: ask one of them to change it on the Vault page`;
 }
 
 /**
@@ -280,18 +282,18 @@ export const accessInputOf = (a: StoredAccess): AccessInput => ({
 /** What one viewer may see of a row beyond its metadata: their role, who has access, the asks they may answer. */
 export type RowView = { role: VaultRole; access?: AccessSummary; asks?: SecretMeta["access_asks"] };
 
-const nameFrom = (ctx: any, names: Map<string, string>) => async (id: Id<"users">) => names.get(String(id)) ?? displayName(await ctx.db.get(id));
+const nameFrom = (ctx: any, names: Map<string, string>, viewer: Id<"users">) => async (id: Id<"users">) => names.get(String(id)) ?? namerFor(ctx, viewer).name(await ctx.db.get(id));
 
 export async function viewOf(ctx: any, row: SecretRow, judge: VaultJudge, names: Map<string, string>): Promise<RowView> {
   const role = judge.roleOf(row);
   if (!isRestricted(row.access as any)) return { role };
-  const access = await accessSummary(ctx, row, nameFrom(ctx, names));
+  const access = await accessSummary(ctx, row, nameFrom(ctx, names, judge.userId));
   // An ask is its asker's and its answerers': the managers and the admins.
   const answers = role === "manage" || judge.isAdminOf(row);
   const open = (await ctx.db.query("secret_access_asks").withIndex("by_secret_user", (q: any) => q.eq("secret_id", row._id)).collect())
     .filter((a: Doc<"secret_access_asks">) => !a.declined_at && (answers || String(a.user_id) === String(judge.userId)));
   const asks = await Promise.all(open.map(async (a: Doc<"secret_access_asks">) => ({
-    by: String(a.user_id), by_name: await nameFrom(ctx, names)(a.user_id), why: a.why, at: a.at, mine: String(a.user_id) === String(judge.userId),
+    by: String(a.user_id), by_name: await nameFrom(ctx, names, judge.userId)(a.user_id), why: a.why, at: a.at, mine: String(a.user_id) === String(judge.userId),
     decision_id: a.decision_id ? String(a.decision_id) : undefined,
     // The asking session, by short id, so an answerer can open it before giving it the secret.
     session: a.conversation_id ? ((await ctx.db.get(a.conversation_id)) as Doc<"conversations"> | null)?.short_id ?? undefined : undefined,

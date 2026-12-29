@@ -150,15 +150,25 @@ describe("personNameFor", () => {
     });
   });
 
-  test("a viewer who is not on a team with them, and a null viewer, never get an address", async () => {
+  test("a viewer who is not on a team with them never gets an address, and a null viewer gets none of a person who hides it", async () => {
     await withReaders(async ({ rows, strangerViewer, crossViewer, ctx }) => {
     for (const hide_email of [true, false, undefined]) {
-      for (const viewer of [null, undefined, {}, { userId: NOBODY }, strangerViewer, crossViewer]) {
+      for (const viewer of [{}, { userId: NOBODY }, strangerViewer, crossViewer, ...(hide_email === true ? [null, undefined] : [])]) {
         const name = personNameFor(hidden(rows.mia, hide_email), viewer);
         expect(name).toBe("Teammate");
         expect(name).not.toContain("@");
         expect(name).not.toContain("mia");
       }
+    }
+    });
+  });
+
+  test("with no viewer, text stored for nobody in particular names a person who hides nothing as it did before", async () => {
+    await withReaders(async ({ rows, ctx }) => {
+    for (const hide_email of [false, undefined]) {
+      expect(personNameFor(hidden(rows.mia, hide_email), null)).toBe(MIA);
+      expect(personNameFor({ ...hidden(rows.mia, hide_email), github_username: "miac" }, null)).toBe("miac");
+      expect(personNameFor({ ...hidden(rows.mia, hide_email), name: MIA }, undefined)).toBe(MIA);
     }
     });
   });
@@ -194,10 +204,12 @@ describe("personNameFor", () => {
     await withReaders(async ({ rows, mia, memberViewer, adminViewer, strangerViewer, crossViewer }) => {
       const named = { ...rows.mia, name: MIA };
       // a null viewer, a stranger, another team's owner and a teammate of a person who hides it
-      for (const viewer of [null, undefined, {}, strangerViewer, crossViewer]) {
+      for (const viewer of [{}, strangerViewer, crossViewer]) {
         expect(personNameFor(named, viewer)).toBe("Teammate");
         expect(personNameFor({ ...named, hide_email: true }, viewer)).toBe("Teammate");
       }
+      expect(personNameFor({ ...named, hide_email: true }, null)).toBe("Teammate");
+      expect(personNameFor({ ...named, hide_email: true }, undefined)).toBe("Teammate");
       expect(personNameFor({ ...named, hide_email: true }, memberViewer)).toBe("Teammate");
       expect(personNameFor({ ...named, hide_email: true, github_username: "miac" }, memberViewer)).toBe("miac");
       expect(personNameFor({ ...named, github_username: "miac" }, strangerViewer)).toBe("miac");

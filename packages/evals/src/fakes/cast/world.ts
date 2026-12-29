@@ -60,6 +60,31 @@ export interface FakeListings {
   tasks?: string[];
 }
 
+/** One saved account in a limits world: its readings are percent used, its resets minutes from the world's `now`. */
+export interface LimitAccount {
+  provider: 'claude' | 'codex';
+  name: string;
+  email: string;
+  active?: boolean;
+  /** Percent used of each window. Neither set: the daemon has no reading yet (`unknown`). */
+  session?: number;
+  weekly?: number;
+  /** Minutes from `now` until each window resets. */
+  sessionResetsIn?: number;
+  weeklyResetsIn?: number;
+}
+
+/** The accounts a run's `cast usage`, `cast accounts` and `cast spawn` answer from, and what the run did with them. */
+export interface LimitsWorld {
+  /** The instant every reading is relative to, ISO. */
+  now: string;
+  accounts: LimitAccount[];
+  /** Every `cast spawn` answered: the worker, where it was put, and what it was asked. */
+  spawned: Array<{ short_id: string; agent: string; account: string | null; subagent: string | null; /** The account or agent the worker runs on: --account, else the machine's active Claude account, else the other agent's account. */ on: string; prompt: string }>;
+  /** Every `cast accounts use` that went through, as typed. */
+  switched: string[];
+}
+
 export interface FakeWorld {
   /** The calling session's short id, as prod would resolve it. */
   self: string;
@@ -91,6 +116,8 @@ export interface FakeWorld {
   listings?: FakeListings;
   plans: Record<string, { id: string; title: string; goal?: string; from_call?: string; status?: string }>;
   priorities: Record<string, { id: string; title: string; owner?: string; from_call?: string; status?: string }>;
+  /** Set when the run's world has saved accounts (fakes/cast/limits.ts). */
+  limits?: LimitsWorld;
 }
 
 export interface WorldSeed {
@@ -106,6 +133,8 @@ export interface WorldSeed {
   board?: FakeBoard;
   call?: FakeCall;
   listings?: FakeListings;
+  /** The saved accounts and their readings, for the usage, accounts and spawn verbs. */
+  limits?: { now: string; accounts: LimitAccount[] };
 }
 
 export const DEFAULT_NEXT: Record<string, number> = { 'ct-': 96001, 'tr-': 7301, 'sd-': 3101, 'pl-': 1201, 'pri-': 301, msg: 1 };
@@ -136,6 +165,7 @@ export function newWorld(seed: WorldSeed = {}): FakeWorld {
     ...(seed.board ? { board: structuredClone(seed.board) } : {}),
     ...(seed.call ? { call: seed.call } : {}),
     ...(seed.listings ? { listings: seed.listings } : {}),
+    ...(seed.limits ? { limits: { ...structuredClone(seed.limits), spawned: [], switched: [] } } : {}),
     plans: {},
     priorities: {},
     tasks: {},

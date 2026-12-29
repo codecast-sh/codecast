@@ -7,14 +7,16 @@
  * the box itself (the admin daemon's claim/report calls, every daemon's
  * heartbeat through linkTeamHostBeat).
  */
+import { poolMasks, type PoolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { mintSetupToken, splitPresentedToken } from "@platform/auth/convex";
 import { cpuBusy, type MachineResourceSnapshot } from "@codecast/shared/contracts";
-import { TEAM_HOST_ADMIN_DOWN_MS, TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser } from "@codecast/shared/contracts/teamHosts";
+import { TEAM_HOST_ADMIN_DOWN_MS, TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser, teamMachineGitIdentity } from "@codecast/shared/contracts/teamHosts";
 import { mutation, query } from "./functions";
 import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, isTeamMember } from "./privacy";
+import { personNamer } from "./lib/personNaming";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
 import { deviceMayHold, mayDraw } from "./accountPool";
@@ -23,6 +25,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { isHostKey, membersOf } from "./lib/teamHostBeat";
+import { setDeviceAccountNames } from "./lib/deviceAccountNames";
 
 type Ctx = { db: any };
 
@@ -141,7 +144,7 @@ export async function performJoinTeamHost(
   const user = await ctx.db.get(userId);
   // A failed join keeps its Linux user: the box may already have made it.
   const linux_user = mine?.linux_user ?? pickLinuxUser(
-    { requested: opts.linux_user, github: user?.github_username, email: user?.email, name: user?.name },
+    { requested: opts.linux_user, github: user?.github_username, email: user?.email, name: user?.name, hide_email: user?.hide_email },
     [host.admin_linux_user, ...members.filter((m) => m.user_id !== userId).map((m) => m.linux_user)],
   );
   if (opts.linux_user && !mine && linux_user !== opts.linux_user) throw new Error(`The Linux user ${opts.linux_user} is taken on ${host.name}`);
@@ -248,13 +251,16 @@ export const unregister = mutation({
  * commit as themselves, never the placeholder.
  */
 function accountGitIdentity(user: Doc<"users"> | null): { name?: string; email?: string } {
-  const email = user?.email ?? undefined;
-  return { name: user?.name || user?.github_username || email?.split("@")[0] || undefined, email };
+  return teamMachineGitIdentity({ name: user?.name, github: user?.github_username, github_id: user?.github_id, email: user?.email, hide_email: user?.hide_email });
 }
 
 export const memberGitIdentity = query({
   args: { api_token: v.optional(v.string()) },
-  handler: async (ctx, args) => accountGitIdentity(await ctx.db.get(await requireUserOrToken(ctx, args.api_token))),
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get(await requireUserOrToken(ctx, args.api_token));
+    // Their own daemon only: the address a git identity written before they hid it carries, so it is replaced (never sent to the admin's daemon).
+    return { ...accountGitIdentity(user), replace_email: user?.hide_email ? user.email ?? undefined : undefined };
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -320,6 +326,7 @@ async function revokeDeviceLogins(ctx: MutationCtx, userId: Id<"users">, deviceI
   for (const t of tokens) if (t.device_id === deviceId) await ctx.db.delete(t._id);
   const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
   if (device) await ctx.db.delete(device._id);
+  await setDeviceAccountNames(ctx, userId, deviceId, null);
   await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, { user_id: userId, device_id: deviceId });
 }
 
@@ -408,6 +415,8 @@ function machineLoad(rows: Array<{ received_at: number; snapshot: MachineResourc
 export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
   const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const now = Date.now();
+  const namer = personNamer(ctx, userId);
+  let masksOf: Promise<PoolMasks> | undefined; // the viewer's own sign-in lines only, read once
   const out = [];
   for (const membership of memberships) {
     const team = await ctx.db.get(membership.team_id);
@@ -431,7 +440,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
         rows.push({
           _id: m._id,
           user_id: m.user_id,
-          name: person?.name ?? person?.email ?? "Someone",
+          name: person ? await namer.name(person) : "Someone",
           image: person?.image ?? undefined,
           linux_user: m.linux_user,
           status: m.status,
@@ -446,16 +455,16 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           // The account its sessions run on (fleetAccount): a pooled copy on
           // the fleet store counts the same as a login of its own.
           claude_signed_in: !!fleet.email,
-          claude_email: m.user_id === userId ? fleet.email : undefined,
+          claude_email: m.user_id === userId ? (await (masksOf ??= poolMasks(ctx, userId))).email(fleet.email) : undefined,
           // The pooled accounts the viewer's user there holds and can switch onto.
-          pool_accounts: m.user_id === userId ? poolAccountsOf(device, now) : undefined,
+          pool_accounts: m.user_id === userId ? await poolAccountsOf(ctx, userId, device, now) : undefined,
           // Whether any pooled account can reach the viewer's user there (a
           // team share, or one of their own), so a join knows to wait for it.
           pool_expected: m.user_id === userId ? await poolExpected(ctx, userId, host.team_id, device) : undefined,
           // The viewer's own Claude sign-in on the box, while one runs: the
           // code-paste page to open and the flow to answer (submitLoginCode).
           login_flow: m.user_id === userId && device?.cc_login_flow
-            ? { status: device.cc_login_flow.status, url: device.cc_login_flow.url, started_at: device.cc_login_flow.started_at, reason: device.cc_login_flow.reason }
+            ? (await (masksOf ??= poolMasks(ctx, userId))).flow({ status: device.cc_login_flow.status, url: device.cc_login_flow.url, started_at: device.cc_login_flow.started_at, reason: device.cc_login_flow.reason })
             : undefined,
           usage: online && report ? memberUsage((report as any).snapshot) : null,
           is_admin: m.user_id === host.admin_user_id && m.linux_user === host.admin_linux_user,
@@ -493,11 +502,11 @@ export const list = query({
 });
 
 /** The pooled copies a device holds that can carry a session now, by email. */
-function poolAccountsOf(device: Doc<"devices"> | null, now: number): string[] {
-  const emails = (device?.cc_accounts?.profiles ?? [])
-    .filter((p) => p.pool_share_id && p.email && !p.login_expired_at && (profileHasSetupToken(p, now) || (p.token?.expires_at ?? 0) > now))
-    .map((p) => p.email!);
-  return [...new Set(emails)].sort();
+async function poolAccountsOf(ctx: QueryCtx, userId: Id<"users">, device: Doc<"devices"> | null, now: number): Promise<string[]> {
+  // A login its sharer hides reads as the label the viewer's PoolMasks gives that share, so two sharers of one name stay two rows.
+  const masks = await poolMasks(ctx, userId);
+  const copies = (device?.cc_accounts?.profiles ?? []).filter((p) => p.pool_share_id && p.email && !p.login_expired_at && (profileHasSetupToken(p, now) || (p.token?.expires_at ?? 0) > now));
+  return [...new Set(copies.map((p) => masks.login(p)!))].sort();
 }
 
 /** Some pooled account would reach this member's device on the team's

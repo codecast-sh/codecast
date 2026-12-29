@@ -91,7 +91,7 @@ describe("labels", () => {
 describe("shareImpactKey / readShareImpact", () => {
   const summary = { count: 3, first_started_at: 1, last_started_at: 2, truncated: false };
   test("a folder Convex cannot take as a field name round-trips through its encoded key", () => {
-    const path = "/Users/shahzad/littlebird-art-motion/代码工程";
+    const path = "/Users/dana/meadowlark-art-motion/代码工程";
     const key = shareImpactKey(path);
     expect(/^[\x20-\x7e]*$/.test(key)).toBe(true);
     expect(key.startsWith("%")).toBe(true);

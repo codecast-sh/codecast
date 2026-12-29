@@ -14,6 +14,7 @@ import { useOpenSession } from "../hooks/useOpenSession";
 import { goBackInTrail } from "../hooks/useNavTrail";
 import { isModernStyle } from "../lib/visualStyle";
 import { usePathname, useRouter } from "next/navigation";
+import { toggleOverview } from "../store/overviewRailStore";
 import { useInboxStore, selectCommentRailOpen, selectNavCollapsed, type InboxWalk } from "../store/inboxStore";
 import type { InboxGroup, InboxSort } from "../store/clientPrefsTypes";
 import { walkPick } from "../store/priorityOrder";
@@ -398,6 +399,8 @@ export function useGlobalShortcutActions() {
     const store = useInboxStore.getState();
     store.setCommentRailOpen(!selectCommentRailOpen(store));
   }, []));
+
+  useShortcutAction('sidebar.toggleOverview', useCallback(() => { toggleOverview(); }, []));
 
   useShortcutAction('terminal.toggle', useCallback(() => {
     const store = useInboxStore.getState();

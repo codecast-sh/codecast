@@ -114,7 +114,8 @@ function harness() {
     liveClaudePaneOf: (conv: string) => state.panes.get(conv),
     paneOnCurrentFleet,
     shortId: (id: string) => id.slice(0, 8),
-    killConversationBackends: async (conv: string, session?: string) => {
+    killConversationBackends: async (conv: string, fate: string, session?: string) => {
+      expect(fate).toBe("continues"); // the same session resumes on the new account
       events.push(`kill:${conv}`);
       await hooks.kill(conv, session);
       return { result: "killed_tmux" };

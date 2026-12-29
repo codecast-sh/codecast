@@ -41,6 +41,9 @@ const deletedCaches: string[] = [];
 mock.module('@/lib/cacheFiles', () => ({ deleteCacheFiles: async (ns: string) => { deletedCaches.push(ns); } }));
 
 let updateReloads = 0;
+let viewerClosedBeforeReload: boolean | null = null;
+let viewerCloses = 0;
+mock.module('./fileViewerConfig', () => ({ closeFileViewerForSignOut: () => { viewerCloses++; viewerClosedBeforeReload ??= updateReloads + devReloads === 0; } }));
 mock.module('expo-updates', () => ({ reloadAsync: async () => { updateReloads++; } }));
 
 type PendingDelete = { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void };
@@ -96,6 +99,8 @@ beforeEach(() => {
   serverReadFails = false;
   updateReloads = 0;
   devReloads = 0;
+  viewerCloses = 0;
+  viewerClosedBeforeReload = null;
   BOOT_SERVER.readFailed = false;
   prefetch.tokens.length = 0;
   prefetch.saved.length = 0;
@@ -171,6 +176,9 @@ test('a rejected deletion alerts and never reloads', async () => {
   await flush();
   deletions.get('codecast.server_web_origin')!.resolve();
   deletions.get('codecast.server_url')!.reject(new Error('keychain unavailable'));
+  // The failed switch puts back what it wrote, which deletes again.
+  await new Promise((r) => setTimeout(r, 0));
+  for (const pending of deletions.values()) pending.resolve();
   await switching;
   await flush();
   expect(alerts).toEqual(["Couldn't switch server"]);
@@ -309,4 +317,17 @@ test('the stamp a server reports is kept on its list entry, and a server added b
   expect(asked.some((u) => u.startsWith('https://one.example.com'))).toBe(true);
   expect(asked.some((u) => u.startsWith('https://two.example.com'))).toBe(false);
   expect(JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === 'https://one.example.com').stamp).toBe('internal.one.test');
+});
+
+test('switching server brings an open document down before the restart, and a failed switch leaves it', async () => {
+  await switchServer('https://two.example.com', null);
+  await flush();
+  expect(viewerCloses).toBe(1);
+  expect(viewerClosedBeforeReload).toBe(true);
+  expect(updateReloads + devReloads).toBe(1);
+  serverReadFails = false;
+  viewerCloses = 0;
+  deferDeletes = false;
+  await switchServer('http://insecure.example.com', null); // refused: no switch, no restart
+  expect(viewerCloses).toBe(0);
 });

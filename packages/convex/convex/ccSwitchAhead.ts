@@ -12,7 +12,7 @@ import {
   resolveDeviceProfile,
   type AutoSwitchProfile,
 } from "./ccAccountsShared";
-import { headroomScore, limitWindows, type CcUsage } from "@codecast/shared/contracts";
+import { DAEMON_COMMAND_TTL_MS, headroomScore, limitWindows, type CcUsage } from "@codecast/shared/contracts";
 
 // Switch-ahead thresholds: the fleet moves off an account while its windows
 // still have room, before Claude Code's grace window (at 100%) and its
@@ -34,6 +34,12 @@ export const SWITCH_AHEAD_COOLDOWN_MS = 3 * 60 * 1000;
 // drain, and an unmeasured meter ranks behind every known percent, so the
 // loop was leaving the account they picked for one at 80%.
 export const MANUAL_TARGET_HOLD_MS = 2 * 60 * 60 * 1000;
+// How long that switch can still be on its way: the daemon command expires
+// after DAEMON_COMMAND_TTL_MS, and the heartbeat after it reports the account.
+// Past this, a machine on another account was moved again or never moved, and
+// waiting for the old target only stops its recovery (three hosts moved again
+// after a banner press left their sessions parked for over an hour, 2026-12-28).
+export const MANUAL_SWITCH_FLIGHT_MS = 2 * DAEMON_COMMAND_TTL_MS;
 
 type ManualTargetInput = {
   now: number;
@@ -70,7 +76,7 @@ export function holdsManualTarget(input: ManualTargetInput): boolean {
  *  email yet. The meter still describes the account they are leaving, so it
  *  must not pick the next hop, and it must not resume sessions there. */
 export function awaitsManualTarget(input: ManualTargetInput): boolean {
-  if (!manualSwitchFresh(input)) return false;
+  if (!manualSwitchFresh(input) || input.now - input.lastActionAt! > MANUAL_SWITCH_FLIGHT_MS) return false;
   return input.decision!.target_email !== input.fleetEmail;
 }
 
@@ -133,12 +139,31 @@ export function decideSwitchAhead(input: {
   return target ? { profile: target.name } : null;
 }
 
-// This token draws Cloudflare's "Attention Required" 403 when the line hosts
-// present it together (2026-11-13: 39 sessions, while a plain request from
-// each host passed and another account on those hosts kept working). The
-// account stays usable everywhere else. A line host already on it can still
-// leave; it is only kept out of the next choice.
-const LINE_HOST_EDGE_REFUSED = new Set(["r.cameron.musgrave@gmail.com"]);
+// Some accounts' tokens draw Cloudflare's "Attention Required" 403 when the
+// line hosts present them together (2026-11-13: 39 sessions, while a plain
+// request from each host passed and another account on those hosts kept
+// working). Such an account stays usable everywhere else. A line host already
+// on it can still leave; it is only kept out of the next choice.
+//
+// LINE_HOST_REFUSED_EMAILS on the deployment lists them, separated by commas,
+// or says "none". Without a readable list nobody knows which account is safe,
+// so a line host keeps the one it runs and is moved onto no other.
+const LINE_HOST_REFUSED_SETTING = "LINE_HOST_REFUSED_EMAILS";
+
+function lineHostRefusedEmails(): Set<string> | null {
+  const entries = (process.env.LINE_HOST_REFUSED_EMAILS ?? "").split(",").map(emailKey).filter(Boolean);
+  if (entries.length === 1 && entries[0] === "none") return new Set();
+  return entries.length > 0 && entries.every((e) => e.includes("@")) ? new Set(entries) : null;
+}
+
+let warnedUnreadable = false;
+
+/** Says once per isolate that line hosts stay put for want of the setting. Never prints what it holds. */
+function warnUnreadableSetting(): void {
+  if (warnedUnreadable || lineHostRefusedEmails()) return;
+  warnedUnreadable = true;
+  console.warn(`${LINE_HOST_REFUSED_SETTING} is missing or unreadable: line hosts keep their current account until it lists addresses or says "none"`);
+}
 
 function emailKey(email: string | undefined | null): string {
   return (email ?? "").trim().toLowerCase();
@@ -154,12 +179,14 @@ export function lineHostRefusesEmail(
   device: { is_remote?: boolean; line_slots?: readonly unknown[] | null } | null | undefined,
   email: string | undefined | null,
 ): boolean {
-  return hostsLineWork(device) && lineHostsRefuse(email);
+  if (!hostsLineWork(device)) return false;
+  warnUnreadableSetting();
+  return lineHostsRefuse(email);
 }
 
-/** An email no line host is moved onto (LINE_HOST_EDGE_REFUSED). */
+/** An email no line host is moved onto: one the setting lists, or any while it is unreadable. */
 export function lineHostsRefuse(email: string | undefined | null): boolean {
-  return LINE_HOST_EDGE_REFUSED.has(emailKey(email));
+  return lineHostRefusedEmails()?.has(emailKey(email)) ?? true;
 }
 
 /** Profiles a line host may be ranked onto. The account it is already on
@@ -171,11 +198,9 @@ export function dropLineHostRefused<P extends { email?: string | null }>(
   currentEmail?: string | null,
 ): P[] {
   if (!hostsLineWork(device)) return profiles as P[];
+  warnUnreadableSetting();
   const current = emailKey(currentEmail);
-  return profiles.filter((p) => {
-    const email = emailKey(p.email);
-    return !email || email === current || !lineHostsRefuse(email);
-  });
+  return profiles.filter((p) => emailKey(p.email) === current || !lineHostsRefuse(p.email));
 }
 
 /** Whether a cloud host that keeps its own fleet should follow a switch onto

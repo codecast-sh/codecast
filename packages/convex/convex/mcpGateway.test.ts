@@ -4,6 +4,7 @@
 // call is a row of the log, and no row holds the arguments or the answer.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { ADMIN_TOKEN, KEY, MEMBER_TOKEN, OUTSIDER_TOKEN, TOOLS, URL_, api, installFakeInternet, seed, useMcpTestEnv } from "./mcpServers.testkit";
+import { pruneOldCalls } from "./mcpGateway";
 import { MCP_CALLS_PER_PERSON_PER_MINUTE, MCP_CALLS_PER_SESSION_PER_MINUTE, MCP_CALLS_PER_WORKSPACE_PER_MINUTE, MCP_MAX_RESULT_CHARS } from "@codecast/shared/contracts/mcpGateway";
 
 setDefaultTimeout(60_000);
@@ -281,7 +282,7 @@ test("the log is kept thirty days: older rows are pruned and newer ones stay, an
     const server = await ctx.db.query("mcp_servers").first();
     await ctx.db.insert("mcp_calls", { workspace: server.workspace, server_id: server._id, server_name: server.name, tool: "old", user_id: w.ben, via: "token", status: "ok", ms: 1, bytes: 1, arg_bytes: 0, created_at: Date.now() - 31 * 24 * 60 * 60 * 1000 });
   });
-  expect(await w.t.mutation((await import("./_generated/api")).internal.mcpGateway.prune as any, {})).toBe(1);
+  expect(await w.t.run((ctx: any) => pruneOldCalls(ctx, false))).toBe(1);
   expect((await w.rows()).map((r) => r.tool)).toEqual(["list_groups"]);
   await w.as(w.ana).mutation(api.mcpServers.remove, { name: "azure" });
   expect(await w.rows()).toHaveLength(1);

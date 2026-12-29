@@ -1,0 +1,18 @@
+/* The shared queue's row buttons on a screen with no hover (SharedQueue.tsx).
+   A closed row gives its whole width to the message; a tapped one opens a line
+   of buttons under it. Closed, they stay reachable by keyboard and screen
+   reader (focus opens the line) and take no taps. !important because a tap
+   leaves :hover stuck on the row, and group-hover would win. */
+@media (hover: none) {
+  [data-sv-queue-row] { position: relative; }
+  [data-sv-queue-row]:not([data-tapped]) > [data-sv-queue-actions]:not(:focus-within) { position: absolute; right: 0; opacity: 0 !important; pointer-events: none; }
+  [data-sv-queue-row]:is([data-tapped], :focus-within) { flex-wrap: wrap; }
+  [data-sv-queue-row]:is([data-tapped], :focus-within) > [data-sv-queue-text] { flex: 1 1 0; }
+  [data-sv-queue-row]:is([data-tapped], :focus-within) > [data-sv-queue-actions] { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-end; opacity: 1 !important; }
+}
+/* Thumb-size targets. The heading grows to hold a 44px "Send now". */
+@media (hover: none) and (pointer: coarse) {
+  [data-sv-queue-row] { min-height: 44px; }
+  [data-sv-queue-actions] > button { min-width: 44px; height: 44px; justify-content: center; }
+  [data-sv-queue-release] { min-width: 44px; min-height: 44px; margin-block: -6px -4px; }
+}

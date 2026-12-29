@@ -36,7 +36,7 @@ import {
 import { engineBrowserFor, hostOwnsBrowser, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
 import { desktopPaneCtx, DesktopPaneUnavailable, PANE_TAB_NOTE } from "./desktopPane.js";
 import { modelJudge, registerBrowserSubscriptions, subscriptionSession, type BrowserSubDeps } from "./subscribe.js";
-import { registerHandoffCommand } from "./handoff.js";
+import { registerHandoffCommand, resolveHandoffSession } from "./handoff.js";
 import { bridgeEndpoint, grantTab, requestBrowserProfile } from "./bridge/host.js";
 import { readCdpJson, listTargets, type CdpEndpoint } from "./cdp.js";
 import { BROWSER_START_HELP, prepareRealBrowserStart, registerBridgeCommands, targetFlags } from "./bridge/commands.js";
@@ -79,7 +79,7 @@ import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
 import { isCloudBrowserHost } from "./hostScreen.js";
-import { recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
+import { linkedLoopbackNote, recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
 import { deviceId, isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
@@ -968,6 +968,8 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
     if (res.status !== 0) {
+      const note = linkedLoopbackNote(call.args, res.stderr + res.stdout);
+      if (note) console.error(`  ${note}`);
       const msg = engineFailureMessage(res.stderr, res.stdout);
       await emitFailureBlock(engineSource(o), msg, { disabled: !capture });
       return res.status;
@@ -1712,7 +1714,10 @@ export function registerEngineCommands(br: Command, deps: PublishDeps): void {
     ),
   };
   registerBrowserSubscriptions(br, subscriptionDeps);
-  registerHandoffCommand(br, subscriptionDeps);
+  registerHandoffCommand(br, {
+    ...subscriptionDeps,
+    resolveSession: (session) => resolveHandoffSession(session, { publishDeps: deps }),
+  });
 
   // Any verb that reaches the page can be the one that starts this session's
   // daemon, and a daemon attaching with no live bound tab creates one in the
@@ -2093,6 +2098,7 @@ sessions' tabs).`,
   targetFlags(br.command("viewport [size] [height]"))
     .description("Resize the page, or emulate a device: desktop, laptop, wide, tablet, mobile, mobile-small")
     .option("--reset", "Back to the default size")
+    .option("--no-shot", "Accepted like on the other verbs; a resize takes no screenshot")
     .addHelpText(
       "after",
       `

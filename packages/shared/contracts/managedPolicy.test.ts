@@ -8,7 +8,7 @@ import {
   policyTeamOf,
 } from "./managedPolicy";
 
-const team = { kind: "team" as const, team_id: "t1", team_name: "Littlebird" };
+const team = { kind: "team" as const, team_id: "t1", team_name: "Meadowlark" };
 
 describe("parseManagedProfile", () => {
   test("maps profile keys, drops unknown and mistyped values", () => {
@@ -78,7 +78,7 @@ describe("mergePolicies", () => {
 });
 
 test("refusal names who turned it off", () => {
-  expect(policyBlockedMessage("public_sharing_disabled", team)).toBe("Public sharing is turned off by Littlebird's admins.");
+  expect(policyBlockedMessage("public_sharing_disabled", team)).toBe("Public sharing is turned off by Meadowlark's admins.");
   expect(policyBlockedMessage("browser_control_disabled", { kind: "profile" })).toBe("Agent browser control is turned off by your device's management profile.");
 });
 

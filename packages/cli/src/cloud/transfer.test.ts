@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { LEFT_BEHIND_BY_DEFAULT } from "../remote/leaveBehind";
 import { cloudCopyFiles, copyCloudFiles, CloudSeedNameError, CloudSeedUnavailable, finishSeededWorktree, listDanglingSeedRefs, planLaptopSeed, refreshRemoteCheckout, stageCloudInputs, type CloudSeed } from "./transfer";
 import { hostProbeOrigin } from "./gitOrigin";
 import { acquireRemoteRootCheckout, acquireRemoteWorkspace, forgetHostCapabilities, hostSupportsStartPoint, prepareCloudHost, ROOT_WORKSPACE_NAME, seedForHost, type PreparedHost } from "./prepare";
@@ -11,6 +12,7 @@ import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
+import { git, snapshotRealHome, write } from "./transfer.testkit";
 
 // Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
 setDefaultTimeout(30_000);
@@ -18,38 +20,6 @@ setDefaultTimeout(30_000);
 let dir: string, origin: string, laptop: string, publisher: string, remote: string, host: RemoteHost, home: string;
 let savedEnv: NodeJS.ProcessEnv;
 let realHomeBefore: Record<string, string | null>;
-
-// The developer's real HOME must be untouched by anything the fake ssh runs
-// (it executes remote commands locally): every test pins HOME, XDG_CONFIG_HOME,
-// GIT_CONFIG_GLOBAL and CODEX_HOME to a temp dir, and these files are compared
-// byte for byte afterwards.
-const REAL_HOME_WATCH = [".ssh/known_hosts", ".ssh/config", ".gitconfig", ".codecast/git"];
-
-function snapshotRealHome(realHome: string): Record<string, string | null> {
-  const out: Record<string, string | null> = {};
-  for (const rel of REAL_HOME_WATCH) {
-    const p = path.join(realHome, rel);
-    const st = fs.lstatSync(p, { throwIfNoEntry: false });
-    if (!st) out[rel] = null;
-    else if (st.isDirectory()) {
-      const files = fs.readdirSync(p, { recursive: true, encoding: "utf-8" }).sort();
-      out[rel] = files.map((f) => {
-        const fp = path.join(p, f);
-        return `${f}:${fs.lstatSync(fp).isFile() ? fs.readFileSync(fp).toString("base64") : "dir"}`;
-      }).join("\n");
-    } else out[rel] = fs.readFileSync(p).toString("base64");
-  }
-  return out;
-}
-
-function git(repo: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", repo, ...args], { encoding: "utf-8", stdio: "pipe" }).trim();
-}
-
-function write(root: string, rel: string, content: string): void {
-  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
-  fs.writeFileSync(path.join(root, rel), content);
-}
 
 function commit(repo: string, rel: string, content: string): string {
   write(repo, rel, content);
@@ -405,14 +375,15 @@ await program.parseAsync(process.argv);
     // reads the version over execFileSync ssh, which the PATH-shimmed fake ssh never sees).
     const currentCast = () => "cast current on the host";
     let work: string;
+    const prepare = async (lines: string[] = []) => ({ lines, prepared: await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) }) });
     beforeEach(() => {
       work = path.join(dir, "work");
-      writeHosts([{ id: hostId, provider: "scaleway-mac", region: "test", user: `u/../..${dir}`, keyPath: "/k", address: "cloud-test.invalid" }]);
+      // The server has answered that nobody reserved it: a host never asked about counts as kept for its records.
+      writeHosts([{ id: hostId, provider: "scaleway-mac", region: "test", user: `u/../..${dir}`, keyPath: "/k", address: "cloud-test.invalid", reservationReadAt: Date.now() }]);
     });
 
     test("the hostGit command runs BEFORE any git clone/fetch, records the probe in the registry, and the checkout follows", async () => {
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.repoPath).toBe(path.join(work, "laptop repo"));
       expect(prepared.deviceId).toBe("0123456789abcdef");
       expect(prepared.git?.access).toEqual({ origin, read: true, write: true });
@@ -433,6 +404,16 @@ await program.parseAsync(process.argv);
       expect(lines.some((l) => l.includes("cast hosts key"))).toBe(false);
     }, 30_000);
 
+    test("a host whose reservation was never read gets the checkout and no git setup", async () => {
+      writeHosts([{ ...readHosts()[0]!, reservationReadAt: undefined }]);
+      const { lines, prepared } = await prepare();
+      expect(prepared.git).toBeUndefined();
+      expect(sshLog().some((l) => l.includes(JSON.stringify(HOST_GIT_REMOTE_COMMAND).slice(1, -1)))).toBe(false);
+      expect(fs.existsSync(path.join(home, ".codecast/git/id_ed25519.pub"))).toBe(false);
+      expect(lines.some((l) => l.includes("its reservation could not be read yet"))).toBe(true);
+      expect(git(prepared.repoPath, "rev-parse", "HEAD")).toBe(git(publisher, "rev-parse", "HEAD"));
+    }, 30_000);
+
     test("prepareCloudHost is fetch-only: an existing checkout on another branch keeps its HEAD while origin/main advances", async () => {
       const repoPath = path.join(work, "laptop repo");
       git(dir, "clone", "-q", origin, repoPath);
@@ -448,8 +429,7 @@ await program.parseAsync(process.argv);
 
     test("a transport-failing hostGit step is non-fatal: prepareCloudHost still returns the checkout", async () => {
       process.env.CLOUD_TEST_FAIL_HOSTGIT = "1";
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.repoPath).toBe(path.join(work, "laptop repo"));
       expect(prepared.git).toBeUndefined();
       expect(lines.some((l) => l.startsWith("host git setup skipped: host git setup on") && l.includes("Connection refused"))).toBe(true);
@@ -463,8 +443,7 @@ await program.parseAsync(process.argv);
 case "$*" in *ls-remote*) echo "git@github.com: Permission denied (publickey)." >&2; exit 128;; esac
 exec ${realGit} "$@"
 `, { mode: 0o755 });
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.git?.access).toEqual({ origin, read: false, write: false, error: "git@github.com: Permission denied (publickey)." });
       expect(lines).toContain(`host has no push access to ${origin} (git@github.com: Permission denied (publickey).) — cast hosts key ${hostId}`);
       expect(fs.existsSync(path.join(prepared.repoPath, "app.txt"))).toBe(true);
@@ -1001,12 +980,11 @@ await program.parseAsync(process.argv);
     expect(status).toContain("?? new-untracked.txt");
     expect(fs.readFileSync(path.join(ws.path, "tracked.txt"), "utf8")).toBe("tracked v2 (uncommitted)\n");
     expect(fs.readFileSync(path.join(ws.path, "feature.txt"), "utf8")).toBe("unpushed feature commit\n");
-    // Gitignored files travel with the seed (the person's own host, over ssh),
-    // and arrive as they are on the laptop: present, still untracked.
+    // The manifest names .env, so it arrives by the setup copy, still untracked; the seed itself does not hold it.
     expect(fs.readFileSync(path.join(ws.path, ".env"), "utf8")).toBe("SECRET_VALUE\n");
     expect(git(ws.path, "ls-files").split("\n")).not.toContain(".env");
     expect(git(ws.path, "status", "--porcelain")).not.toContain(".env");
-    expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd").split("\n")).toContain(".env");
+    expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd").split("\n")).not.toContain(".env");
     // The Chrome profile is excluded by the seed, not by any ignore file.
     expect(fs.existsSync(path.join(ws.path, ".codecast/workspaces/w1"))).toBe(false);
     expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd")).not.toContain("Cookies");
@@ -1022,6 +1000,54 @@ await program.parseAsync(process.argv);
     expect(state).toMatchObject({ branch: "feat/x", startPoint: "refs/codecast/cloud/cloud-ab12cd", seedBase: head });
     expect(listDanglingSeedRefs(host, remote)).toEqual([]);
   }, 60_000);
+
+  test("the credential files stay on the laptop, by the seed and by [setup] copy, and the start says so", async () => {
+    const [CONVEX, SECOND] = LEFT_BEHIND_BY_DEFAULT as [string, string];
+    dirtyFeatureLaptop();
+    write(laptop, ".git/info/exclude", ".env.local\n");
+    write(laptop, ".codecast/workspace.toml", `[setup]\ncopy = [".env", "${CONVEX}"]\ninstall = ["true"]\n`);
+    write(laptop, CONVEX, "ADMINKEY\n");
+    write(laptop, SECOND, "ADMINKEY\n");
+    const mainHead = refreshRemoteCheckout(host, laptop, remote).head;
+    const seed = await seedForHost(prepared(mainHead), { startFrom: "checkout" });
+    const said: string[] = [];
+    const ws = await acquireRemoteWorkspace(host, remote, "cloud-keys01", laptop, seed, { onProgress: (m) => said.push(m) });
+    expect(fs.readFileSync(path.join(ws.path, ".env"), "utf8")).toBe("SECRET_VALUE\n");
+    expect(spawnSync("grep", ["-rlF", "ADMINKEY", remote], { encoding: "utf-8" }).stdout).toBe("");
+    expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-keys01").split("\n").filter((f) => f === CONVEX || f === SECOND)).toEqual([]);
+    const line = said.filter((l) => l.startsWith("left on this machine: "));
+    expect(line).toHaveLength(1);
+    expect(line[0]!.slice("left on this machine: ".length).split(", ").sort()).toEqual([CONVEX, SECOND].map((f) => path.join(fs.realpathSync(laptop), f)).sort());
+    // A start from origin/main copies only [setup] copy, and leaves it too.
+    const said2: string[] = [];
+    await acquireRemoteWorkspace(host, remote, "cloud-keys02", laptop, await seedForHost(prepared(mainHead), { startFrom: "origin_main" }), { onProgress: (m) => said2.push(m) });
+    expect(said2.some((l) => l.startsWith("left on this machine: ") && l.includes(CONVEX))).toBe(true);
+    expect(spawnSync("grep", ["-rlF", "ADMINKEY", remote], { encoding: "utf-8" }).stdout).toBe("");
+  }, 90_000);
+
+  test.each([
+    [true, false], [true, true], [false, false], [false, true],
+  ])("credential files stay except the setup files, and guessed ones stay too when the start moved to another machine (named: %p, moved: %p)", async (named, moved) => {
+    const sent = named || !moved;
+    dirtyFeatureLaptop();
+    write(laptop, "app/.env.staging", "OTHER_VALUE\n");
+    write(laptop, "app/notes.txt", "notes\n");
+    write(laptop, ".codecast/workspace.toml", `[setup]\n${named ? 'copy = [".env"]\n' : ""}install = ["true"]\n`);
+    const mainHead = refreshRemoteCheckout(host, laptop, remote).head;
+    for (const startFrom of ["checkout", "origin_main"] as const) {
+      const said: string[] = [];
+      const ws = await acquireRemoteWorkspace(host, remote, `cloud-names-${startFrom === "checkout" ? 1 : 2}`, laptop, await seedForHost(prepared(mainHead), { startFrom }), { onProgress: (m) => said.push(m), moved });
+      expect(fs.existsSync(path.join(ws.path, ".env"))).toBe(sent);
+      expect(fs.existsSync(path.join(ws.path, "app/.env.staging"))).toBe(false);
+      expect(fs.existsSync(path.join(ws.path, "app/notes.txt"))).toBe(startFrom === "checkout");
+      const root = fs.realpathSync(laptop);
+      const expected = [...(sent ? [] : [".env"]), ...(startFrom === "checkout" ? ["app/.env.staging"] : [])].map((f) => path.join(root, f)).sort();
+      const line = said.find((l) => l.startsWith("left on this machine: "));
+      expect(line ? line.slice("left on this machine: ".length).split(", ").sort() : []).toEqual(expected);
+      expect(said.some((l) => l.includes("copy under [setup]"))).toBe(expected.length > 0);
+    }
+    expect(spawnSync("grep", ["-rlF", "OTHER_VALUE", remote], { encoding: "utf-8" }).stdout).toBe("");
+  }, 90_000);
 
   test("the seed ref is pushed only after the name is reserved, and dropped when the acquire fails after the push", async () => {
     dirtyFeatureLaptop();

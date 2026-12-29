@@ -1,7 +1,7 @@
-// The composer's dictation buttons, beside send: a mic and the small chevron
-// that picks the language; while recording, Cancel in their place (Send finishes
-// the words and sends them).
+// The composer's dictation button, beside send: a mic; while recording, Cancel
+// in its place (Send finishes the words and sends them).
 // The behavior is lib/dictation (the shared controller); this only draws it.
+// The language it listens for is picked in Settings › Voice.
 //
 // - Hidden unless the person turned dictation on (Settings › Voice).
 // - A team whose BAA does not cover OpenAI gets a dimmed mic; a tap says why.
@@ -13,13 +13,10 @@
 // so a box already full of words still says the mic is on (still under
 // Reduce Motion; not shown while starting or finishing).
 //
-// Every target is 44pt and none overlaps another, send's included: the row is
-// 90pt wide in every state (blocked included) and ends in the gap before
-// send, whose left slop beside it is 0 (DICTATE_SEND_SLOP). Idle: mic [2,46],
-// chevron [46,90].
-// Recording: the dot's slot [0,10] (no target; ✕ reaches over it), ✕ [2,46]
-// under the thumb that pressed the mic, then empty to 90. Send's own target
-// then starts at 90.
+// The row is 58pt wide in every state (blocked included), so nothing beside it
+// moves: the dot's slot [0,10], the 32pt button [10,42], then 16pt of space
+// before send. The button's target is 44pt, [2,46]; send's starts at its own
+// edge (DICTATE_SEND_SLOP), so 12pt between them belong to neither.
 //
 // ✕ never outweighs send: beside a filled send (the session and chat
 // composers) it is a quiet circle like attach; beside a bare send glyph
@@ -28,18 +25,15 @@
 import { useEffect, useRef } from 'react';
 import { AccessibilityInfo, Animated, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
-import { DICTATION_LANGUAGES } from '@codecast/shared/contracts/dictation';
 import { MOBILE_SESSION_STYLE as S } from '@codecast/shared/render/mobileSessionStyle';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { mixColor } from '@/lib/solColor';
-import { appAlert, showActionSheet } from '@/lib/popups';
+import { appAlert } from '@/lib/popups';
 import { explainDictationFailure, type PhoneDictation } from '@/lib/dictation';
-import { setDictationLanguage, useDictationLanguage } from '@/lib/dictationLanguage';
 
-// 32pt buttons like attach and send, with hitSlop to a 44pt target. The first
-// button sits 10pt into the row (the live dot's slot) and reaches 8pt left of
-// itself and 4pt right.
-const FIRST_SLOP = { top: 6, bottom: 6, left: 8, right: 4 };
+// A 32pt button like attach and send, with hitSlop to a 44pt target: 8pt to
+// the left, over the live dot's slot, and 4pt toward send.
+const BUTTON_SLOP = { top: 6, bottom: 6, left: 8, right: 4 };
 /** The glyph size of the row's other icons (attach, @, emoji). */
 const ICON = 18;
 /** The live dot's faded floor: lower and it all but vanishes on a dark ground. */
@@ -58,7 +52,6 @@ export function sendSlotIsStop(canSend: boolean, canStop: boolean): boolean {
 
 export function DictateControls({ dictation, look = 'quiet' }: { dictation: PhoneDictation; look?: 'quiet' | 'bare' }) {
   const Theme = useTheme();
-  const language = useDictationLanguage();
   const { shown, blocked, state } = dictation;
   if (!shown) return null;
 
@@ -67,7 +60,7 @@ export function DictateControls({ dictation, look = 'quiet' }: { dictation: Phon
     // behind it (3.4:1 or more on the page in every palette).
     const glyph = look === 'bare' ? Theme.textDim : Theme.textMuted;
     return (
-      <RNView style={[styles.row, styles.recording]}>
+      <RNView style={styles.row}>
         <RNView style={styles.liveSlot} pointerEvents="none">
           {state.phase === 'listening' && <LiveDot color={Theme.red} />}
         </RNView>
@@ -75,7 +68,7 @@ export function DictateControls({ dictation, look = 'quiet' }: { dictation: Phon
           style={look === 'bare' ? styles.bare : styles.quiet}
           onPress={dictation.cancel}
           activeOpacity={0.6}
-          hitSlop={FIRST_SLOP}
+          hitSlop={BUTTON_SLOP}
           accessibilityRole="button"
           accessibilityLabel="Cancel dictation"
         >
@@ -97,25 +90,13 @@ export function DictateControls({ dictation, look = 'quiet' }: { dictation: Phon
     if (failed) return explainDictationFailure(state.error!, dictation.start);
     dictation.start();
   };
-  const openSettings = () => {
-    if (blocked) return explainBlocked();
-    showActionSheet(
-      'Dictation settings',
-      DICTATION_LANGUAGES.map((l) => ({
-        label: l.label,
-        selected: l.code === language,
-        onPress: () => setDictationLanguage(l.code),
-      })),
-    );
-  };
-
   return (
     <RNView style={[styles.row, !!blocked && styles.dim]}>
       <TouchableOpacity
         style={[styles.mic, failed && { backgroundColor: mixColor(Theme.red, 16, Theme.bg) }]}
         onPress={pressMic}
         activeOpacity={0.6}
-        hitSlop={FIRST_SLOP}
+        hitSlop={BUTTON_SLOP}
         accessibilityRole="button"
         accessibilityLabel="Dictate"
         accessibilityHint={blocked ?? state.error ?? undefined}
@@ -123,18 +104,6 @@ export function DictateControls({ dictation, look = 'quiet' }: { dictation: Phon
         {/* The struck-through mic says "failed" or "not available here" without
             colour (the grayscale tablet). */}
         <Feather name={failed || blocked ? 'mic-off' : 'mic'} size={ICON} color={failed ? Theme.red : Theme.textMuted} />
-      </TouchableOpacity>
-      <TouchableOpacity
-        style={styles.chevron}
-        onPress={openSettings}
-        activeOpacity={0.6}
-        hitSlop={{ top: 6, bottom: 6, left: 0, right: 0 }}
-        accessibilityRole="button"
-        accessibilityLabel="Dictation settings"
-        accessibilityHint={blocked ?? undefined}
-        accessibilityValue={{ text: DICTATION_LANGUAGES.find((l) => l.code === language)?.label ?? 'Auto' }}
-      >
-        <Feather name="chevron-down" size={13} color={Theme.textMuted0} />
       </TouchableOpacity>
     </RNView>
   );
@@ -180,14 +149,10 @@ function LiveDot({ color }: { color: string }) {
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  // The same 90pt in every state, so nothing beside it moves.
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-  },
-  // Recording: the idle row's width, so the box and send stay put.
-  recording: {
-    width: 90,
+    width: 58,
   },
   mic: {
     ...S.imageButton,
@@ -205,18 +170,9 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     height: 6,
     borderRadius: 3,
   },
-  // Blocked: both dimmed, both still say why on a tap.
+  // Blocked: dimmed, and still says why on a tap.
   dim: {
     opacity: 0.4,
-  },
-  // The chevron's box is its whole 44pt target, running toward send; the
-  // glyph sits in its middle.
-  chevron: {
-    width: 44,
-    height: 32,
-    marginLeft: 4,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
   // ✕ is quiet, like attach: send stays the one primary button.
   quiet: {

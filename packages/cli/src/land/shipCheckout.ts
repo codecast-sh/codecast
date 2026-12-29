@@ -596,7 +596,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     out.base = upstreamSha;
     if (tip === upstreamSha) {
       log("nothing to ship: upstream already holds everything");
-      if (spec.mode === "direct") out.level = await levelCheckout(root, tip, { rewritten: true });
+      if (spec.mode === "direct") out.level = await levelCheckout(root, tip, { rewritten: true, from: head });
       return { ...out, ok: true, stage: "done" };
     }
     log(`replayed ${(await linearCommits(root, upstreamSha, tip)).length} commit(s) onto ${upstream} (${upstreamSha.slice(0, 9)})`);
@@ -636,7 +636,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     // 4. Level the checkout onto the tip: the check below reads these files.
     out.stage = "level";
     const worktreeBase = new Map(changes.map((c) => [c.path, c.blob] as const));
-    const lv = await levelCheckout(root, tip, { rewritten: true, worktreeBase });
+    const lv = await levelCheckout(root, tip, { rewritten: true, from: head, worktreeBase });
     out.level = lv;
     if (!lv.ok) return fail("level", `${lv.reason}${lv.conflicts.length ? `: ${lv.conflicts.join(", ")}` : ""}`);
     log(`levelled the checkout to ${tip.slice(0, 9)} (${lv.written.length} written, ${lv.merged.length} merged, ${lv.absorbed.length + lv.kept.length} already here${lv.kept.length ? `, ${lv.kept.length} with newer edits kept` : ""})`);
@@ -694,9 +694,10 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
       if (now === before) return fail("push", `push to ${upstream} failed and upstream did not move: ${pushed.error}`);
       const again = await replayOnto(root, before, tip, upstream);
       if (!again.ok) return fail("push", `upstream moved and conflicts: ${again.reason}`);
+      const levelled = tip;
       tip = again.tip;
       landedFrom = now;
-      const lv2 = await levelCheckout(root, tip, { rewritten: true });  // the checkout already sits on the shipped content
+      const lv2 = await levelCheckout(root, tip, { rewritten: true, from: levelled });  // the checkout already sits on the shipped content
       if (!lv2.ok) return fail("level", `upstream moved; ${lv2.reason}`);
       log(`upstream moved; replayed onto ${now.slice(0, 9)}`);
     }

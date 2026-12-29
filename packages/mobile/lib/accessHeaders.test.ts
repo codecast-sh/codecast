@@ -198,6 +198,17 @@ describe('proxy denial classification', () => {
     expect(isProxyDenial({ status: 200, contentType: 'text/html', finalUrl: `${SERVER}/cli/a/page` }, SERVER)).toBe(false);
   });
 
+  test('a redirect that was not followed, by where it points', () => {
+    const at = (status: number, location: string | null) => isProxyDenial({ status, contentType: 'text/html', location }, SERVER);
+    expect(at(302, 'https://team.cloudflareaccess.com/cdn-cgi/access/login')).toBe(true);
+    expect(isProxyDenial({ status: 303, contentType: null, location: '//login.example.org/' }, SERVER)).toBe(true);
+    expect(at(302, '/login')).toBe(false);
+    expect(at(302, `${SERVER}/login`)).toBe(false);
+    expect(at(302, null)).toBe(false);
+    expect(at(302, 'http://[')).toBe(false);
+    expect(at(201, 'https://team.cloudflareaccess.com/')).toBe(false);
+  });
+
   test('a refused socket handshake is the proxy', () => {
     expect(isProxySocketError('Received bad response code from server: 403.')).toBe(true);
     expect(isProxySocketError('The operation could not be completed. Connection refused')).toBe(false);

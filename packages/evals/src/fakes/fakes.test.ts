@@ -159,8 +159,35 @@ describe('the fake cast', () => {
 
   test('trigger receipts follow prod, --at included', () => {
     const w = newWorld({ open: true });
+    const shown = (iso: string) => new Date(iso).toLocaleString(undefined, { timeZoneName: 'short' });
     expect(ask(w, ['trigger', 'add', 'Check the nightly\nthen report', '--in', '40m']).out).toBe('+ Trigger tr-7301 in 40m: Check the nightly\n');
-    expect(ask(w, ['trigger', 'add', 'Later', '--at', '12:40']).out).toBe('+ Trigger tr-7302 queued now: Later\n');
+    // The CLI confirms the time --at names, never "queued now" (a bare time is the next one on the clock).
+    expect(ask(w, ['trigger', 'add', 'Later', '--at', '2099-01-02T03:04:00Z']).out).toBe(`+ Trigger tr-7302 at ${shown('2099-01-02T03:04:00Z')}: Later\n`);
+    expect(ask(w, ['trigger', 'add', 'Later', '--at', '12:40']).out).toMatch(/^\+ Trigger tr-7303 at .*12:40.*: Later\n$/);
+    expect(ask(w, ['trigger', 'add', 'Sweep', '--every', '4h']).out).toBe('+ Trigger tr-7304 every 4h: Sweep\n');
+    expect(ask(w, ['trigger', 'add', 'Now']).out).toBe('+ Trigger tr-7305 queued now: Now\n');
+    expect(ask(w, ['trigger', 'add', 'Now', '--at', 'soonish'])).toMatchObject({ exit: 1 });
+    expect(ask(w, ['trigger', 'add', 'Now', '--at', '2001-01-02T03:04:00Z']).out).toBe('--at "2001-01-02T03:04:00Z" is in the past.\n');
+    expect(ask(w, ['trigger', 'add', 'Now', '--in', '1h', '--at', '23:00']).out).toBe('--in and --at both name the first run. Pass one.\n');
+  });
+
+  test('the receipts the fake prints are the ones the CLI prints', () => {
+    // The CLI's receipt is inline in its action (index.ts), so it cannot be imported: read the five templates from the source.
+    const src = readFileSync(join(import.meta.dir, '../../../cli/src/index.ts'), 'utf8');
+    const tails = [...src.matchAll(/Trigger \$\{c\.cyan\}\$\{shortId\}\$\{c\.reset\} (.*?): \$\{c\.bold\}\$\{title\}/g)].map((m) => m[1]);
+    expect(tails).toEqual([
+      'every ${options.every}',
+      '${fmt.highlight(describeEventScope({ ...event_filter!, ...(event_filter!.page_id ? { page_slug: event_filter!.page_id } : {}) }))}',
+      'in ${options.in}',
+      'at ${new Date(run_at!).toLocaleString(undefined, { timeZoneName: "short" })}',
+      'queued now',
+    ]);
+    const w = newWorld({ open: true });
+    const receipt = (...flags: string[]) => ask(w, ['trigger', 'add', 'T', ...flags]).out.replace(/^\+ Trigger tr-\d+ (.*): T\n$/, '$1');
+    expect(receipt('--every', '2h')).toBe('every 2h');
+    expect(receipt('--in', '30m')).toBe('in 30m');
+    expect(receipt('--at', '2099-01-02T03:04:00Z')).toBe(`at ${new Date('2099-01-02T03:04:00Z').toLocaleString(undefined, { timeZoneName: 'short' })}`);
+    expect(receipt()).toBe('queued now');
   });
 });
 

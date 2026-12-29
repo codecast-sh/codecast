@@ -1,5 +1,5 @@
+import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
-import { recordOutsideInput } from "./lib/outsideInput";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
@@ -30,7 +30,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -55,7 +55,7 @@ import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendR
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
+import { composerSendContent, jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
@@ -384,7 +384,6 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
-    server_notice?: boolean; // The Vault's own fixed line (ready, declined): it records nobody's input (lib/outsideInput.ts).
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -442,8 +441,6 @@ export async function enqueuePendingMessage(
   // A Run on a `cast decide --run` card reaches the session only from the server, with the output (lib/commandRuns.ts).
   const runRefusal = await clientRunAnswerRefusal(ctx, fields.content, fields.client_id);
   if (runRefusal) throw new Error(runRefusal);
-  // Someone else's words or another session's work entered it: the Vault's tripwire reads this (lib/secretReadGate.ts).
-  if (!fields.server_notice) await recordOutsideInput(ctx, conversation, fromUserId, fields.from_conversation_id);
   if (fields.client_id) {
     const existing = await ctx.db.query("pending_messages")
       .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)).first();
@@ -1133,14 +1130,14 @@ export async function performSessionSend(
   // attributed by its own session pill. A send from no session into the caller's
   // own (the daemon's checkout sweep) may name its source; across users the
   // person's own name stands, so a caller cannot speak as someone else.
-  const senderName = senderUser?.name || senderUser?.github_username || senderUser?.email?.split("@")[0] || undefined;
+  const senderName = publicPersonName(senderUser) ?? undefined;
   const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
     content: args.raw
       ? body
       : args.direct
-      ? (await jointTurnVouched(ctx, target._id, senderName, body) ? body : formatUserMessage(senderName ?? "a teammate", body))
+      ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? "a teammate", body))
       : formatSessionMessage(fromShortId, body, { name: fromName, intent: args.intent }),
     image_storage_ids: args.image_storage_ids?.length ? args.image_storage_ids : undefined,
     client_id: args.client_id,
@@ -1273,7 +1270,8 @@ export async function cancelSendsFor(
   const { sender, target } = await sendPair(ctx, authUserId, args);
   const rows = await sendRowsInto(ctx, sender._id, target, SEND_HISTORY_READ_LIMIT);
   const picked = rows.filter((row) => (args.ref ? sendRef(row) === args.ref : !isTerminalPendingStatus(row.status)));
-  if (args.ref && picked.length !== 1) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
+  if (args.ref && picked.length > 1) throw new Error(`${picked.length} sends from this session to "${args.to}" have ref ${args.ref}, so none was cancelled; cast send ${args.to} --cancel without a ref cancels every one still waiting`);
+  if (args.ref && !picked.length) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
   return { to_short_id: await distinctShortRef(ctx, target), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
 }
 
@@ -1306,8 +1304,10 @@ export const updateMessageStatus = mutation({
       v.literal("undeliverable")
     ),
     delivered_at: v.optional(v.number()),
-    // The daemon saw its paste in the composer and the Enter accepted. Only a
-    // row stamped this way may be terminalized by an observed working status.
+    // The daemon saw its paste in the composer and the Enter accepted. Marks
+    // that delivery happened (so the healer fails it as unconfirmed rather than
+    // silently re-pasting, and a later echoed send can flag it bypassed); real
+    // delivery is settled only by the transcript echo.
     paste_verified: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
     device_id: v.optional(v.string()),
@@ -1378,7 +1378,15 @@ export async function retryPendingMessageForUser(
   if ((message.kill_generation ?? 0) < (conversation.pending_kill_generation ?? 0)) {
     throw new Error("This message was stopped when the session was killed");
   }
-  if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) await wakeHostedConversation(ctx, conversation, "message");
+  const wasUnconfirmed = isUnconfirmedRow(message);
+  if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) {
+    // Only stamp user_retried_at when the row was failed as unconfirmed:
+    // retrying a still-pending row (whose "injected" write may merely have been
+    // lost while it sits in the agent's type-ahead) must keep the daemon's
+    // local dedup and receipt guard intact.
+    if (wasUnconfirmed) await ctx.db.patch(message._id, { user_retried_at: Date.now() });
+    await wakeHostedConversation(ctx, conversation, "message");
+  }
   await ctx.db.patch(conversationId, { has_pending_messages: true });
   return "pending";
 }
@@ -1475,7 +1483,7 @@ export async function mergeQueuedForUser(
   const [keep, absorb] = [...pair].sort(byQueueOrder) as any[];
   const nameOf = async (m: any) => {
     const u: any = await ctx.db.get(m.from_user_id);
-    return u?.name || u?.github_username || u?.email?.split("@")[0] || "Someone";
+    return publicPersonName(u) ?? "Someone";
   };
   const parts = [
     ...jointPartsOf(keep.content, await nameOf(keep)),
@@ -1881,7 +1889,7 @@ export const cliQueue = query({
       .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
       .collect();
     const level = await checkConversationAccess(ctx, userId, conv as any);
-    const names = await pendingAuthors(ctx, rows, level);
+    const names = await pendingAuthors(ctx, rows, level, userId);
     const readAs = await publicTranscriptOf(ctx, conv, level, rows.map((m) => m.content), rows.map((m) => m.from_user_id));
     const shown = (m: (typeof rows)[number]) => ({
       message_id: m._id, created_at: m.created_at, status: m.status as string, content: readAs(m.content),
@@ -1935,7 +1943,7 @@ export const getConversationPendingMessage = query({
     // message the transcript does not hold yet, and each must render. A
     // session that stays down queues several; showing only the oldest hid
     // the rest for 33 hours on 2026-09-30.
-    const authors = await pendingAuthors(ctx, msgs, level);
+    const authors = await pendingAuthors(ctx, msgs, level, authUserId);
     const readAs = conversation ? await publicTranscriptOf(ctx, conversation, level, msgs.map((m) => m.content), msgs.map((m) => m.from_user_id)) : (t: any) => t;
     const shown = (m: (typeof msgs)[number]) => ({
       message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, queue_at: m.queue_at, retry_count: m.retry_count,
@@ -2090,6 +2098,34 @@ async function failUnconfirmed(ctx: { db: any }, msg: any): Promise<void> {
   await clearHasPendingIfQuiet(ctx, msg.conversation_id);
   // A session that sent it is told, so it can check before sending again.
   if (msg.from_conversation_id) await notifyStuckSend(ctx, msg, "unconfirmed");
+}
+
+// When a newer send echoes into the transcript while an earlier paste-verified
+// "injected" row for the same conversation still has no echo, that earlier row
+// was bypassed (e.g. dropped on an interrupt). Fail it visibly as unconfirmed
+// right away instead of leaving it looking queued while the new turn runs.
+// Non-terminal: if a late echo does arrive later, settleEchoedPending still
+// promotes it cleanly to "delivered".
+export async function failBypassedInjectedMessages(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  maxEchoedCreatedAt: number,
+): Promise<number> {
+  const injected = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("status", "injected")
+    )
+    .collect();
+  let failed = 0;
+  for (const row of injected) {
+    if (isFencedPendingMessage(row) || isControlMessage(row.content) || row.echo_message_id) continue;
+    if (typeof row.paste_verified_at !== "number") continue;
+    if (row.paste_verified_at >= maxEchoedCreatedAt) continue;
+    await failUnconfirmed(ctx, row);
+    failed++;
+  }
+  return failed;
 }
 
 // A session with no live process never becomes ready on its own. The daemon resumes a dead
@@ -2545,7 +2581,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       const action = planStuckMessageHeal(msg, now);
       if (action.kind === "skip") continue;
       // Rewriting an already-repended row only fans out a sync row (~240/min on prod, 2026-12-09); fix its flag.
-      if (action.kind === "repend" && isAlreadyRepended(msg)) {
+      if (action.kind === "repend" && isAlreadyRepended(msg, 0, heldAs(msg))) {
         if (!pendingFlag.get(conversationId)) { acted.add(msg._id); reflag.add(msg.conversation_id); }
         continue;
       }
@@ -2560,7 +2596,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         failedUnconfirmed++;
         continue;
       }
-      if (await rependPendingMessage(ctx, msg, 0)) {
+      if (await rependPendingMessage(ctx, msg, 0, heldAs(msg))) {
         reflag.add(msg.conversation_id);
         revived++;
       }

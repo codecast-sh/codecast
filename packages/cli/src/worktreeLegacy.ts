@@ -101,6 +101,14 @@ export function halfMadeWorktree(worktreePath: string, name: string): string {
   return `${worktreePath} exists but git does not see it as a checkout of its own (a half-made worktree, with no .git link); remove it (cast ws destroy ${name}) and start again`;
 }
 
+/**
+ * Throw when the folder at `worktreePath` is there and is no checkout of its own. Asked before anything resets, cleans or
+ * commits in a worktree found by its path: git would do it to the checkout around the folder. One that is gone passes.
+ */
+export function requireOwnCheckout(worktreePath: string, name = path.basename(worktreePath)): void {
+  if (fs.existsSync(worktreePath) && !ownCheckout(worktreePath)) throw new Error(halfMadeWorktree(worktreePath, name));
+}
+
 export function createWorktreeLegacy(repoRoot: string, name: string, log: (message: string) => void): WorktreeResult | { error: string } {
   const worktreeDir = path.join(repoRoot, CODECAST_WORKTREE_DIR);
   const worktreePath = path.join(worktreeDir, name);

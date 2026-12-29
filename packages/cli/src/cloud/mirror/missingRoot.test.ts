@@ -119,6 +119,21 @@ test("the standing mirror goes on, says so once, and picks the folder up when it
   expect(logged.filter((l) => l.startsWith(`skipped ${gone}:`))).toHaveLength(2);
 });
 
+test("a listed key changed while its folder was gone reaches the host when the folder is back", async () => {
+  deps.readConfig = () => ({ ...config, cloud_mirror_include: "disk/gone/conf/token" });
+  write(gone, "conf/token", "v1\n");
+  await tick();
+  expect(read(goneTarget, "conf/token")).toBe("v1\n");
+  leave();
+  write(app, "AGENTS.md", "edited\n");
+  expect((await tick()).pushed).toHaveLength(1);
+  expect(readStamp(remote)?.files["disk-work/gone/conf/token"]?.held).toBe(true);
+  fs.renameSync(away, gone);
+  write(gone, "conf/token", "v2\n");
+  await tick();
+  expect(read(goneTarget, "conf/token")).toBe("v2\n");
+});
+
 test("ENOTDIR counts as gone too: a parent that became a file, and a file where the folder was", async () => {
   leave();
   fs.writeFileSync(gone, "a file now");

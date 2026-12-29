@@ -10,7 +10,7 @@ import { allModules } from "./testModules.testkit";
 import { conversationForAccess } from "./conversations";
 import { buildCargo, projectAction } from "./syncLog";
 import { INBOX_OWNER_ROW_FIELDS } from "@codecast/shared/contracts";
-import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
+import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
 import { collectInboxSessionsByIds, _resetChildAuqProbeCacheForTests } from "./conversations";
 import { NOW, EPOCH, H, conv as inboxConv, db as inboxDb } from "./conversations.projection.testkit";
 
@@ -19,15 +19,15 @@ setDefaultTimeout(120_000);
 const PROFILE = { opencode_profile: "go", opencode_profile_model: "opencode-go/kimi-k2.6" };
 
 describe("conversationForAccess", () => {
-  const conversation = { _id: "c", title: "x", ...PROFILE };
+  const conversation = { _id: "c", user_id: "owner1", title: "x", ...PROFILE };
 
   test("the owner keeps the profile", () => {
-    expect(conversationForAccess(conversation, "owner")).toMatchObject(PROFILE);
+    expect(conversationForAccess(conversation, "owner", conversation.user_id)).toMatchObject(PROFILE);
   });
 
   test("a teammate, a summary viewer and a share link never get it", () => {
     for (const access of ["team", "summary", "shared"] as const) {
-      const seen = conversationForAccess(conversation, access) as Record<string, unknown>;
+      const seen = conversationForAccess(conversation, access, conversation.user_id) as Record<string, unknown>;
       expect(seen).not.toHaveProperty("opencode_profile");
       expect(seen).not.toHaveProperty("opencode_profile_model");
       expect(seen.title).toBe("x");
@@ -128,8 +128,8 @@ describe("the owner-only field lists", () => {
 
 describe("a share link", () => {
   test("never names the profile, and the shared view hides both fields", () => {
-    expect(SHARE_HIDDEN_CONVERSATION_FIELDS).toContain("opencode_profile");
-    expect(SHARE_HIDDEN_CONVERSATION_FIELDS).toContain("opencode_profile_model");
+    expect(SHARE_LINK_CONVERSATION_FIELDS as readonly string[]).not.toContain("opencode_profile");
+    expect(SHARE_LINK_CONVERSATION_FIELDS as readonly string[]).not.toContain("opencode_profile_model");
   });
 });
 

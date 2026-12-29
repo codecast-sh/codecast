@@ -64,13 +64,13 @@ function seed(queued: boolean, ownerId = "u-me") {
   } as any);
 }
 
-function mount() {
+function mount(agentStatus?: string) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   // Synchronous acts only: an awaited act hands its flush to setImmediate, which fake timers hold.
   act(() => root.render(
-    <MemoryRouter><UserPrompt content="please review" timestamp={Date.now()} messageId="pm-1" conversationId={CONV as any} isPending /></MemoryRouter>,
+    <MemoryRouter><UserPrompt content="please review" timestamp={Date.now()} messageId="pm-1" conversationId={CONV as any} isPending agentStatus={agentStatus as any} /></MemoryRouter>,
   ));
   return {
     host,
@@ -97,6 +97,34 @@ test("a queued session's pending message says it waits to start, at once and aft
   check();
   advance(60_000);
   check();
+  unmount();
+});
+
+// 2026-12-28, Ashot: "please get rid of this message".
+test("a message on its way to a live or idle agent draws no status line", () => {
+  jest.useFakeTimers();
+  for (const status of [undefined, "idle", "connected", "waiting", "dormant", "done"]) {
+    seed(false);
+    const { host, advance, unmount } = mount(status);
+    let offersCancel = false;
+    // Up to the grace nothing is drawn; past it the stuck line carries Cancel.
+    for (let i = 0; i < 600 && !offersCancel; i++) {
+      expect([status, host.textContent]).toEqual([status, expect.not.stringMatching(/queued|delivering|cancel/i)]);
+      advance(1_000);
+      offersCancel = !!host.querySelector("[data-testid=pending-message-retry]");
+    }
+    expect([status, offersCancel]).toEqual([status, true]);
+    expect(host.textContent).toContain("Cancel");
+    unmount();
+  }
+});
+
+test("a session that is starting still says so", () => {
+  jest.useFakeTimers();
+  seed(false);
+  const { host, advance, unmount } = mount("starting");
+  for (let i = 0; i < 30 && !host.querySelector("[data-testid=pending-message-starting]"); i++) advance(1_000);
+  expect(host.querySelector("[data-testid=pending-message-starting]")?.textContent).toContain("Starting up");
   unmount();
 });
 

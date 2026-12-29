@@ -31,6 +31,7 @@ export type ForkMessage = {
   images?: unknown;
   files?: unknown;
   subtype?: string;
+  covers_until?: number;
   model?: string;
   timestamp: number;
   tokens_used?: unknown;
@@ -181,6 +182,7 @@ export async function advanceForkCopy(
       subtype: msg.subtype,
       model: msg.model,
       timestamp: msg.timestamp,
+      covers_until: msg.covers_until,
       tokens_used: msg.tokens_used,
       usage: msg.usage,
       nav_prompt: msg.nav_prompt,

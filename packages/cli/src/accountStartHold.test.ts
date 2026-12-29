@@ -78,7 +78,7 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
     resumeOrRepair: async (_: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) => ((await resume()) || (await repair()) ? "resumed" : null),
     resolveResumeCwdOrRefuse: async () => repo, clearConversationDeliveryAndResumeState: async (id: string) => { cleared.push(id); },
     // No transcript of the session is here, and the server has none to rebuild it from.
-    autoResumeSession: async () => false, repairAndResumeSession: async () => false,
+    autoResumeSession: async () => false, repairAndResumeSession: async () => false, keepsUnsentTranscript: async () => false,
     registerManagedStartedSession: () => {}, ensureManagedSessionHeartbeat: () => {},
     freshDeliveryStartVerdict: async () => ({ kind: "start" }),
     findLiveTmuxForConversation: async () => { await opts.lookup?.(); return opts.live ?? null; },
@@ -146,7 +146,7 @@ describe("the first message of a spawn refused for its account", () => {
     await d.start("cmd-1", spawnArgs("nope"));
     const hold = await held(d.deliver());
     expect(hold.holdReason).toBe(
-      'no saved account named "nope" on this machine (saved: none). Sign into it, then run: cast accounts save nope; it is sent within 5 minutes of signing in',
+      'no saved account named "nope" on this machine (saved: none). Sign into it, then run: cast accounts save nope; it is sent within 5 minutes of the account being ready here',
     );
     expect(hold.recheckMs).toBe(BLANK_START_HOLD_RECHECK_MS);
     expect(BLANK_START_HOLD_RECHECK_MS).toBe(5 * 60_000);
@@ -180,6 +180,14 @@ describe("the first message of a spawn refused for its account", () => {
     expect(d.claims).toEqual([]);
   });
 
+  test("moved off the account it named, it reports that account, so the server takes it off the session", async () => {
+    const d = await daemon();
+    const { cc_account: _named, cc_account_required: _required, ...rest } = spawnArgs("pool-a");
+    recordAccountStart(conv, { id: "cmd-1", args: JSON.stringify({ ...rest, cc_account_left: "pool-a" }), at: 1 });
+    await d.deliver();
+    expect(d.results["cmd-1"]).toMatchObject({ cc_account_left: "pool-a" });
+  });
+
   test("starts on the account it named even when the server cannot say which that is", async () => {
     const d = await daemon();
     await d.start("cmd-1", spawnArgs("late"));
@@ -193,7 +201,7 @@ describe("the first message of a spawn refused for its account", () => {
     const d = await daemon();
     recordIsolatedStart(conv, "fix-login");
     await d.start("cmd-1", spawnArgs("late", { isolated: true, worktree_name: "fix-login" }));
-    expect((await held(d.deliver())).holdReason).toContain("within 5 minutes of signing in");
+    expect((await held(d.deliver())).holdReason).toContain("within 5 minutes of the account being ready here");
     signIn("late");
     expect((await d.deliver())?.worktreePath).toEndWith("fix-login");
   });

@@ -18,7 +18,7 @@ import type { IdentityRow } from "./sessionIdentity";
 import { attachmentKind, type ChatAuthor, type ChatChannelView, type ChatMessageView, type ChatReaction } from "../components/chat/chatTypes";
 import { botHandle } from "@codecast/convex/convex/chatText";
 import { chatRoomKey, titleLine } from "@codecast/shared/contracts";
-import { dmOtherIds, isClosedAgentPlaceholder, isSessionPartyId, mentionUserIds, threadFaceKey } from "@codecast/shared/chat";
+import { dmOtherIds, hiddenHandle, isClosedAgentPlaceholder, isSessionPartyId, mentionUserIds, threadFaceKey } from "@codecast/shared/chat";
 import { isAgentMember, isPerson } from "@codecast/shared/team/memberKind";
 
 export type ChatMember = {
@@ -28,11 +28,29 @@ export type ChatMember = {
   image?: string;
   github_avatar_url?: string;
   github_username?: string;
+  hide_email?: boolean | null;
   is_bot?: boolean;
   bot_kind?: string | null;
 };
 
 const UNKNOWN: ChatAuthor = { id: "", name: "Someone" };
+
+/** The message a reader of this thread has read down to: the newest one shown,
+ *  or the root when there are no replies. It stops above an answer still being
+ *  written, whose row keeps its stamp when the text lands, and skips a send the
+ *  server has not named yet. */
+export function threadViewMarker(rootId: string, replies: ChatMessageView[]): string | undefined {
+  let marker = isConvexId(rootId) ? rootId : undefined;
+  for (const m of replies) {
+    if (isWritingAnswer(m)) break;
+    if (isConvexId(m.id)) marker = m.id;
+  }
+  return marker;
+}
+
+export function isWritingAnswer(m: Pick<ChatMessageView, "agentStatus">): boolean {
+  return m.agentStatus === "thinking" || m.agentStatus === "streaming";
+}
 
 /** What a room is called where a name is shown.
  *
@@ -209,6 +227,11 @@ export function memberHandles(m: ChatMember): string[] {
   }
   const out: string[] = [];
   if (m.github_username) out.push(m.github_username.toLowerCase());
+  // A person who hides their address answers to their name and the end of their id (shared/chat hiddenHandle), never to the part before the @.
+  if (m.hide_email) {
+    const hidden = m.github_username ? null : hiddenHandle(m);
+    return hidden ? [hidden] : out;
+  }
   const email = emailHandle(m);
   // A GitHub handle that matches the email local part is one handle, not two —
   // authorFor takes the first as the member's display handle.

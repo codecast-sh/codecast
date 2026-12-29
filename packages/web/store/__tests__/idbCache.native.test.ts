@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { create } from "zustand";
+import type { RailFilterState } from "../railFilterPersist";
 
 // jsdom/node has no native expo-sqlite, so back the kv-store with an in-memory
 // AsyncStorage-compatible shim that mirrors the methods idbCache.native uses.
@@ -76,7 +78,9 @@ const {
   writeConversationMessages,
   purgeLocalCache,
   setCachePrincipalSource,
+  deviceStorage,
 } = await import("../idbCache.native");
+const { watchRailFilter } = await import("../railFilterPersist");
 
 const { noteSnapshotSync, _resetSnapshotLedger } = await import("../idbCollectionDiff");
 
@@ -94,6 +98,27 @@ describe("idbCache.native", () => {
 
   it("reports persistence available on native", () => {
     expect(PERSISTENCE_AVAILABLE).toBe(true);
+  });
+
+  it("the inbox filter survives an app relaunch, and clearing it does too", async () => {
+    const launch = () => {
+      const store = create<RailFilterState>(() => ({ activeBucketFilter: null, activeProjectFilter: null, showFavorites: false }));
+      return { store, quit: watchRailFilter(store, deviceStorage()) };
+    };
+    const first = launch();
+    first.store.setState({ activeProjectFilter: "codecast", activeProjectPath: "/src/codecast", showFavorites: true });
+    await flushPersistence(); // what backgrounding the app does
+    first.quit();
+
+    const second = launch();
+    expect(second.store.getState()).toMatchObject({ activeProjectFilter: "codecast", activeProjectPath: "/src/codecast", showFavorites: true });
+    second.store.setState({ activeProjectFilter: null, activeProjectPath: null, showFavorites: false });
+    await flushPersistence();
+    second.quit();
+
+    const third = launch();
+    expect(third.store.getState()).toMatchObject({ activeProjectFilter: null, showFavorites: false });
+    third.quit();
   });
 
   it("matches the web persisted-key whitelist", () => {
@@ -508,6 +533,18 @@ describe("idbCache.native cache ownership", () => {
     expect(loadPaintCacheSync()?.sessions).toEqual({ s1: { _id: "s1", title: "userA's session" } });
     expect((await loadCache())?.sessions?.s1?.title).toBe("userA's session");
     expect((await loadConversationMessages("c1"))?.messages?.[0]?.content).toBe("userA's message");
+  });
+
+  it("serves device settings to their owner, never to another account", async () => {
+    await writeCacheFor("userA");
+    deviceStorage()!.setItem("setting", "A's");
+    await flushPersistence();
+    signedInAs("userA");
+    expect(deviceStorage()!.getItem("setting")).toBe("A's");
+    signedInAs("userB");
+    expect(deviceStorage()!.getItem("setting")).toBeNull();
+    await purgeLocalCache(); // joins the purge that read started
+    expect(ownedKeys()).toEqual([]);
   });
 
   it("never serves another account's cache, and deletes it", async () => {

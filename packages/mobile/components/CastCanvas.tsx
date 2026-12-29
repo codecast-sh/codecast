@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Modal,
   StyleSheet,
   TouchableOpacity,
   View as RNView,
 } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
+import { RecordingMask } from '@/components/RecordingMask';
 import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -14,6 +15,8 @@ import { openLink } from '@/lib/links';
 import { Theme, CHROME_FONT_CAP, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
 import { buildCanvasShell } from '@/lib/canvasShell';
 import { CONVEX_ORIGIN } from '@/lib/convex';
+import { useClosedPictures } from '@codecast/web/hooks/useClosedPicture';
+import { closedPicturesDrawn, fillClosedPictures } from '@/lib/canvasClosedPictures';
 import { solTokens } from '@/lib/solColor';
 import { optionalNative } from '@/lib/optionalNative';
 
@@ -94,10 +97,15 @@ export function CastCanvas({ code }: { code: string }) {
 
   const title = useMemo(() => extractCanvasTitle(code), [code]);
   const excerpt = useMemo(() => extractExcerpt(code), [code]);
+  // The canvas document may load nothing but inline and stored images, so a
+  // closed picture goes in as the bytes fetched with the reader's sign-in.
+  const closed = useMemo(() => (fullscreen ? closedPicturesDrawn(code) : []), [fullscreen, code]);
+  const pictures = useClosedPictures(closed);
+  const drawn = fillClosedPictures(code, closed, pictures, { surface: Theme.bgAlt, text: Theme.textMuted });
   // Build the document only when the modal opens; it bakes the palette's
   // --sol-* tokens, so a scheme or look flip rebuilds it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const shell = useMemo(() => (fullscreen ? buildCanvasShell(code, solTokensCss(), CONVEX_ORIGIN) : null), [fullscreen, code, appearance]);
+  const shell = useMemo(() => (fullscreen ? buildCanvasShell(drawn, solTokensCss(), CONVEX_ORIGIN) : null), [fullscreen, drawn, appearance]);
 
   if (!code.trim() || !WebViewComp) return null;
 
@@ -138,7 +146,7 @@ export function CastCanvas({ code }: { code: string }) {
         <FontAwesome name="expand" size={12} color={Theme.textDim} />
       </TouchableOpacity>
 
-      <Modal
+      <CoverModal
         visible={fullscreen}
         animationType="slide"
         onRequestClose={() => setFullscreen(false)}
@@ -171,20 +179,25 @@ export function CastCanvas({ code }: { code: string }) {
             </RNView>
           ) : (
             shell != null && (
-              <WebViewComp
-                originWhitelist={['about:blank']}
-                source={{ html: shell }}
-                onShouldStartLoadWithRequest={onShouldStart}
-                javaScriptEnabled={true}
-                domStorageEnabled={false}
-                allowsInlineMediaPlayback={false}
-                setSupportMultipleWindows={false}
-                style={{ backgroundColor: 'transparent' }}
-              />
+              // The document may hold closed pictures. The recording already
+              // paints over every web view while it masks text inputs; the mask
+              // keeps that true without the setting.
+              <RecordingMask style={styles.canvas}>
+                <WebViewComp
+                  originWhitelist={['about:blank']}
+                  source={{ html: shell }}
+                  onShouldStartLoadWithRequest={onShouldStart}
+                  javaScriptEnabled={true}
+                  domStorageEnabled={false}
+                  allowsInlineMediaPlayback={false}
+                  setSupportMultipleWindows={false}
+                  style={{ backgroundColor: 'transparent' }}
+                />
+              </RecordingMask>
             )
           )}
         </RNView>
-      </Modal>
+      </CoverModal>
     </>
   );
 }
@@ -242,6 +255,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     lineHeight: 16,
     color: Theme.textSecondary,
   },
+  canvas: { flex: 1 },
   fullscreenWrap: {
     flex: 1,
     backgroundColor: Theme.bg,

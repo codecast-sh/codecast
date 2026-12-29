@@ -208,7 +208,7 @@ describe("startedSessionGuard", () => {
     const body = source.slice(start, start + 3000);
     expect(body).toContain("startedSessionGuard(");
     expect(body).toContain('"replace_stale"');
-    expect(body.indexOf("teardownConversationBackendsLive(conversationId)")).toBeGreaterThan(body.indexOf('"replace_stale"'));
+    expect(body.indexOf('teardownConversationBackendsLive(conversationId, "continues")')).toBeGreaterThan(body.indexOf('"replace_stale"'));
   });
 
   test("the blank restart shares the boot window and reschedules delivery", () => {

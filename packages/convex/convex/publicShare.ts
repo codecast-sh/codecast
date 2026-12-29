@@ -30,10 +30,11 @@ import { canReadRun } from "./workflow_runs";
 import { CALL_LINK_REFUSED_WORDS, isRecRoomKey, RECORDING_LINK_REFUSED_WORDS } from "@codecast/shared/contracts";
 import { publicPersonLabel } from "./lib/personLabel";
 import { publicTaskComments } from "./lib/commentAuthors";
-import { lineSpeakerNames } from "./lib/callSpeakers";
+import { callNames } from "./lib/callSpeakers";
 import { publicWeekCard, weeklyCardAllowed, type WeekCardStats } from "@codecast/shared/contracts/weeklyCard";
 import { runWorkflowOf } from "./lib/runGraph";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
+import { storageUrl } from "./lib/storageUrl";
 
 export { SHARE_TOKEN_SHAPE, type ShareTable };
 
@@ -195,7 +196,7 @@ export const getSharedCall = query({
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .collect();
     // A voice note's diarized lines show who each voice is (lib/callSpeakers).
-    const nameOf = await lineSpeakerNames(ctx, t);
+    const names = await callNames(ctx, t, segs);
     // Speakers are told apart by position, never by their user ids.
     const speakerKey = new Map<string, string>();
     const keyOf = (id: string) => {
@@ -208,7 +209,7 @@ export const getSharedCall = query({
       status: t.status,
       started_at: t.started_at,
       ended_at: t.ended_at ?? null,
-      participants: (t.participants ?? []).map((p) => ({ id: keyOf(p.id), name: p.name })),
+      participants: names.people().map((p) => ({ id: keyOf(p.id), name: p.name })),
       summary: t.summary ?? null,
       action_items: t.action_items ?? [],
       // Through the link-checked audio route, never a storage URL: a storage
@@ -224,7 +225,7 @@ export const getSharedCall = query({
       segments: segs.map((s) => ({
         seq: s.seq,
         speaker_id: keyOf(s.speaker_id),
-        speaker_name: nameOf(s),
+        speaker_name: names.line(s),
         text: s.text,
         t0: s.t0,
         t1: s.t1,
@@ -245,7 +246,7 @@ export const sharedCallAudioSource = internalQuery({
   handler: async (ctx, args): Promise<string | null> => {
     const t = await byShareToken(ctx, "transcripts", args.share_token);
     if (!t?.recording_storage_id || (await callTeamRetired(ctx, t))) return null;
-    return await ctx.storage.getUrl(t.recording_storage_id);
+    return await storageUrl(ctx, t.recording_storage_id);
   },
 });
 

@@ -189,6 +189,27 @@ export async function sweepLinks(o: Opts, run: Run, trying: (ids: string[]) => v
   return total;
 }
 
+/** A function of prod's, through run.sh, which records the call in the access log. */
+export const convexRun: Run = (fn, args) => {
+  const r = spawnSync(path.join(import.meta.dir, "../run.sh"), [fn, JSON.stringify(args)], { encoding: "utf-8", timeout: 120_000, maxBuffer: 1 << 26 });
+  // Its output may quote the arguments, so none of it is shown, except for the one warning it gives, in words of our own.
+  if (/not recorded in the access log/.test(r.stderr ?? "")) console.error(`warning: a call of ${fn} was not recorded in the access log`);
+  if (r.status !== 0) throw new Error(`${fn} failed (${r.status ?? "timeout"})`);
+  return JSON.parse(r.stdout.slice(r.stdout.search(/^[[{]/m)));
+};
+
+/** Appends lines to files in <dir>, which only its owner can read. */
+export function privateFiles(dir: string): (name: string, lines: object[]) => void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  return (name, lines) => {
+    if (!lines.length) return;
+    const file = path.join(dir, name);
+    appendFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""), { mode: 0o600 });
+    chmodSync(file, 0o600);
+  };
+}
+
 if (import.meta.main) {
   const { positionals, values: f } = parseArgs({ allowPositionals: true, options: { user: { type: "string" }, team: { type: "string" }, out: { type: "string" }, first: { type: "string" }, only: { type: "string" }, go: { type: "boolean", default: false } } });
   const mode = positionals[0];
@@ -197,27 +218,14 @@ if (import.meta.main) {
     process.exit(2);
   }
   const read = (file?: string) => (file ? idsIn(readFileSync(file, "utf-8")) : undefined);
-  mkdirSync(f.out, { recursive: true, mode: 0o700 });
-  chmodSync(f.out, 0o700);
-  const run: Run = (fn, args) => {
-    const r = spawnSync(path.join(import.meta.dir, "../run.sh"), [fn, JSON.stringify(args)], { encoding: "utf-8", timeout: 120_000, maxBuffer: 1 << 26 });
-    // Its output may quote the arguments, so none of it is shown, except for the one warning it gives, in words of our own.
-    if (/not recorded in the access log/.test(r.stderr ?? "")) console.error(`warning: a call of ${fn} was not recorded in the access log`);
-    if (r.status !== 0) throw new Error(`${fn} failed (${r.status ?? "timeout"})`);
-    return JSON.parse(r.stdout.slice(r.stdout.search(/^[[{]/m)));
-  };
-  const write = (name: string, lines: object[]) => {
-    if (!lines.length) return;
-    const file = path.join(f.out!, `session-links-${name}.jsonl`);
-    appendFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""), { mode: 0o600 });
-    chmodSync(file, 0o600);
-  };
+  const file = privateFiles(f.out);
+  const write = (name: string, lines: object[]) => file(`session-links-${name}.jsonl`, lines);
   const trying = (ids: string[]) => write(`${mode}-sent`, [{ sent_at: Date.now(), ids }]);
   const keepOpen = (rows: Open[]) => write(`${mode}-open`, rows);
   const keep = (rows: Row[]) => {
     for (const [name, lines] of Object.entries(records(mode as Mode, rows))) write(name, lines);
   };
-  await sweepLinks({ mode: mode as Mode, user: f.user, team: f.team, go: f.go!, first: read(f.first), only: read(f.only) }, run, trying, keep, keepOpen, (l) => console.log(l)).catch((e) => {
+  await sweepLinks({ mode: mode as Mode, user: f.user, team: f.team, go: f.go!, first: read(f.first), only: read(f.only) }, convexRun, trying, keep, keepOpen, (l) => console.log(l)).catch((e) => {
     console.error(`stopped: ${e.message}. Batches sent before this are done and listed in <dir>. One that failed after it was sent may have gone through: its ids end the -sent file, and the audit rows say.`);
     process.exit(1);
   });

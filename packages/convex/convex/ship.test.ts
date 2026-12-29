@@ -35,6 +35,19 @@ function world(extra: Record<string, any[]> = {}) {
   return { db } as any;
 }
 
+/** The same world with a teammate who may open the session and its pull request, but not their task. */
+const MATE = "users_mate" as any;
+function hiddenTask() {
+  const pr = { _id: "pull_requests_p9", team_id: TEAM, repository: "acme/app", number: 9, title: "Fix login", state: "open", head_ref: "fix-login", base_ref: "main", linked_session_ids: ["conversations_work"], updated_at: NOW };
+  const ctx = world({
+    pull_requests: [pr],
+    pull_request_sessions: [{ _id: "prs1", pull_request_id: pr._id, conversation_id: "conversations_work" }],
+    team_memberships: [OWNER, MATE].map((u, i) => ({ _id: `m${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1 })),
+  });
+  ctx.db._tables.tasks[0].workspace = `user:${OWNER}`;
+  return ctx;
+}
+
 describe("gatherShipFacts", () => {
   test("a task ships from its working session's branch, under its project's profile", async () => {
     const got: any = await gatherShipFacts(world(), OWNER, { kind: "task", id: "ct-7" });
@@ -68,6 +81,18 @@ describe("gatherShipFacts", () => {
     const fromPr: any = await gatherShipFacts(ctx, OWNER, { kind: "pull_request", id: pr._id });
     expect(fromPr.facts).toMatchObject({ label: "acme/app#9 Fix login", taskShortId: "ct-7", sessionShortId: "jxwork0" });
     expect(resolveShipPlan(fromPr.facts).merge).toMatchObject({ will: true, method: "rebase" });
+  });
+
+  test("a session's ship names its task only to a person who may open the task", async () => {
+    const ctx = hiddenTask();
+    const shipOf = async (who: any): Promise<any> => gatherShipFacts(ctx, who, { kind: "conversation", id: "conversations_work" });
+    expect((await shipOf(OWNER)).facts.taskShortId).toBe("ct-7");
+    expect(await shipOf(MATE)).toMatchObject({ task: null, facts: { taskShortId: null, sessionShortId: "jxwork0", branch: "fix-login" } });
+    // The folder's profile does not stand in for the one of a task they may not open.
+    expect((await shipOf(OWNER)).facts.profile).not.toBeNull();
+    for (const target of [{ kind: "conversation", id: "conversations_work" }, { kind: "pull_request", id: "pull_requests_p9" }] as const) {
+      expect(await gatherShipFacts(ctx, MATE, target)).toMatchObject({ task: null, facts: { taskShortId: null, profile: null } });
+    }
   });
 
   test("a line run parked at its change card makes Ship answer the card", async () => {
@@ -109,6 +134,14 @@ describe("startShipCore", () => {
     const ctx = world();
     await ctx.db.patch("projects_p1", { line_trial: { by: OWNER, at: 1 } });
     await expect(startShipCore(ctx, OWNER, { kind: "task", id: "ct-7" })).rejects.toThrow(/trial/);
+  });
+
+  test("a trial's change is refused to a person who may open its session or pull request but not its task", async () => {
+    const ctx = hiddenTask();
+    await ctx.db.patch("projects_p1", { line_trial: { by: OWNER, at: 1 } });
+    for (const target of [{ kind: "conversation", id: "conversations_work" }, { kind: "pull_request", id: "pull_requests_p9" }] as const) {
+      await expect(startShipCore(ctx, MATE, target)).rejects.toThrow(/trial/);
+    }
   });
 });
 

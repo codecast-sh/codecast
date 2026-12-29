@@ -25,6 +25,7 @@ import { approvalHolds } from "./lib/secretAskFirst";
 import { consumePresence } from "./lib/presence";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { displayName } from "./lib/displayNames";
+import { personNamer } from "./lib/personNaming";
 import { accessChange, accessOf, isRestricted } from "@codecast/shared/contracts/secretAccess";
 
 type SecretRow = Doc<"secrets">;
@@ -106,7 +107,8 @@ export const accessPreview = query({
     const after = await usersWithUse(ctx, { workspace: row.workspace, access: set.access });
     const gains = [...after].filter((u) => !before.has(u));
     const loses = [...before].filter((u) => !after.has(u));
-    const nameAll = async (ids: string[]) => Promise.all(ids.map(async (id) => displayName(await ctx.db.get(id as Id<"users">))));
+    const namer = personNamer(ctx, userId);
+    const nameAll = async (ids: string[]) => Promise.all(ids.map(async (id) => namer.name(await ctx.db.get(id as Id<"users">))));
     // Who losing use holds the current value, and which of their sessions read it lately.
     const since = row.value_updated_at ?? row.updated_at;
     let holders = 0;
@@ -141,6 +143,7 @@ export const gives = query({
     if ("error" in row) return [];
     if (judge.roleOf(row) === "none" && !judge.isAdminOf(row)) return [];
     const now = Date.now();
+    const namer = personNamer(ctx, userId);
     const out = [];
     for (const a of await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect()) {
       if (a.via !== "give") continue;
@@ -149,8 +152,8 @@ export const gives = query({
       out.push({
         conversation_id: String(a.conversation_id),
         session_short_id: conversation.short_id as string | undefined,
-        person: displayName(await ctx.db.get(conversation.user_id as Id<"users">)),
-        given_by: a.approved_by ? displayName(await ctx.db.get(a.approved_by)) : undefined,
+        person: await namer.name(await ctx.db.get(conversation.user_id as Id<"users">)),
+        given_by: a.approved_by ? await namer.name(await ctx.db.get(a.approved_by)) : undefined,
         at: a.at,
       });
     }
@@ -213,12 +216,13 @@ export const listGroups = query({
     const userId = await getAuthUserId(ctx);
     if (!userId || !(await requireMember(ctx, userId, args.team_id))) return [];
     const groups: Doc<"team_groups">[] = await ctx.db.query("team_groups").withIndex("by_team", (q: any) => q.eq("team_id", args.team_id)).collect();
+    const namer = personNamer(ctx, userId);
     return await Promise.all(groups.sort((a, b) => a.name.localeCompare(b.name)).map(async (g) => ({
       _id: String(g._id),
       // Filed like every Vault row: by the team's workspace key (web store, useWorkspacesCollection).
       workspace: `team:${String(g.team_id)}`,
       name: g.name,
-      people: await Promise.all((await groupPeople(ctx, g._id)).map(async (id) => ({ _id: String(id), name: displayName(await ctx.db.get(id)) }))),
+      people: await Promise.all((await groupPeople(ctx, g._id)).map(async (id) => ({ _id: String(id), name: await namer.name(await ctx.db.get(id)) }))),
       secrets: (await secretsReached(ctx, g)).map((s) => ({ _id: String(s._id), short_id: s.short_id, name: s.name })),
     })));
   },

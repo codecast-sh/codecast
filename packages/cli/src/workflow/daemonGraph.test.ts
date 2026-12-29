@@ -41,6 +41,17 @@ describe("graphForDaemonRun", () => {
     expect(failed).toMatchObject({ stop: "The deploy failed", machine: true, whole_stop: true, keep_subject: true });
   });
 
+  test("a segment composed with dry_run marks its stations, in the source and in the stored copy, and only then", () => {
+    const seg = (attrs: string, params = "dry_run=") => parseWorkflowSource(`digraph g { start [shape=Mdiamond]; drive [flow="drive"${attrs}]; exit [shape=Msquare]; start -> drive -> exit }`, undefined,
+      { resolveFlow: (slug) => (slug === "drive" ? { src: `digraph drive { graph [kind="segment", params="${params}"]; start [shape=Mdiamond]; drive [prompt="Land it. $dry_run"]; done [shape=Msquare]; start -> drive -> done }` } : null) });
+    const marked = (g: ReturnType<typeof seg>) => {
+      const wf = { name: "g", nodes: graphNodesPayload(g), edges: graphEdgesPayload(g) };
+      return [g, graphForDaemonRun({ workflow_name: "g", goal_override: null, project_path: null }, wf)!].map((x) => ["drive", "drive__drive", "drive__done"].map((id) => x.nodes.get(id)!.dry_run ?? false));
+    };
+    expect(marked(seg(', dry_run="--dry-run"'))).toEqual([[true, true, true], [true, true, true]]);
+    for (const real of [seg(""), seg(', dry_run=""'), seg(', dry_run="false"'), seg("", "into=main")]) expect(marked(real)).toEqual([[false, false, false], [false, false, false]]);
+  });
+
   test("every attribute a shipped flow sets on a station or route survives the stored copy, but the ones only drawings read", () => {
     // Drawing and editing only (rawGraph, pipeline, flowEdit): a run never reads them.
     const DRAWN = new Set(["asks_if", "segment_flow", "segment_entry", "segment_description"]);

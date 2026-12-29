@@ -14,6 +14,7 @@
 // which does nothing once the card was answered, raised again, or the wait
 // moved on.
 
+import { personNameFor } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { askCore, peopleFor, withdrawCore, type AnsweredBy } from "../sessionDecisions";
 import { enqueuePendingMessage } from "../pendingMessages";
@@ -33,7 +34,7 @@ import { armEscalation, type PersonAsk } from "./personWaitArm";
  *  (askCore's re-ask) and raises it again. Throws the refusal the CLI prints. */
 export async function askPerson(ctx: Ctx, conv: Conv, person: string, ask: PersonAsk): Promise<Id<"session_decisions">> {
   const asked = await askCore(ctx, { userId: conv.user_id }, {
-    session_id: conv.session_id,
+    session_id: String(conv._id),
     question: ask.question,
     options: ask.options,
     ...(ask.options.length ? {} : { kind: "form" as const, form: { fields: [{ key: "answer", label: "Your answer", type: "text" as const }] } }),
@@ -72,7 +73,7 @@ export async function escalatePersonWaitCore(
   // A wait on the session's own person is already in their queue.
   if (!owners.length || owners.every((o) => asked.has(String(o)))) return { escalated: false };
   const res = await askCore(ctx, { userId: conv.user_id }, {
-    session_id: conv.session_id,
+    session_id: String(conv._id),
     question: `${w.ref} hasn't answered ${quoted(card.question)} for a day`,
     options: escalationOptions(w.ref),
     context_md: `This session went to sleep until ${w.ref} answers that question, and nothing else will wake it.`,
@@ -105,7 +106,7 @@ export async function withdrawPersonCards(ctx: Ctx, w: { decision_id?: Id<"sessi
 
 async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string> {
   const u = userId ? await ctx.db.get(userId) : null;
-  return u?.name || u?.email || "Your person";
+  return u ? personNameFor(u, null) : "Your person";
 }
 
 /** A person wait's card, or its escalation, was resolved (every path:

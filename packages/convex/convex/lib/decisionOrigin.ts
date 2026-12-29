@@ -285,10 +285,13 @@ async function briefOf(ctx: Ctx, walk: Walk, i: number, until: number, memo: Ori
   return given && walk.many[i] && (await turnedSince(ctx, conv, given, until, memo)) ? undefined : given;
 }
 
-async function sessionHop(ctx: Ctx, walk: Walk, i: number, readable: boolean, until: number, memo: OriginMemo): Promise<DecisionOriginHop> {
+async function sessionHop(ctx: Ctx, walk: Walk, i: number, readable: boolean, until: number, viewerId: Id<"users">, memo: OriginMemo): Promise<DecisionOriginHop> {
   const conv = walk.hops[i].conversation;
   const brief = readable ? await briefOf(ctx, walk, i, until, memo) : undefined;
-  return { kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched: walk.launched[i], readable, ...(brief ? { brief } : {}) };
+  // Named here, not read from the hop above: the search stops at the first session a person typed in.
+  const above = brief && walk.hops[i + 1]?.conversation;
+  const by_title = above && (await mayOpen(ctx, viewerId, above, memo)) ? above.title : undefined;
+  return { kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched: walk.launched[i], readable, ...(brief ? { brief: { ...brief, ...(by_title ? { by_title } : {}) } } : {}) };
 }
 
 const TRACKERS: Record<string, string> = { linear: "Linear", github: "GitHub", kaneo: "Kaneo" };
@@ -316,7 +319,7 @@ async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row
     const readable = await mayOpen(ctx, viewerId, conv, memo);
     // The asking session may have been started on a task filed earlier: there, what the person typed up to the card counts.
     const until = conv._id === row.conversation_id ? row.created_at : before;
-    hops.unshift(await sessionHop(ctx, walk!, i, readable, until, memo));
+    hops.unshift(await sessionHop(ctx, walk!, i, readable, until, viewerId, memo));
     if (!readable) return { raw: null, hops, whole: false, exhausted: false, setAside };
     let own = await personWords(ctx, conv, walk!.launched[i], before, until, i > 0, memo);
     // An agent's standing session (a lead, a trigger's) works through many people's asks and its own wakes: what
@@ -400,7 +403,7 @@ async function resolve(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMe
       hops.push(...asker.hops.filter((h) => !has(h)));
     } else {
       const walk = await walkOf(ctx, row.conversation_id, memo);
-      const hop = walk && (await sessionHop(ctx, walk, 0, await mayOpen(ctx, viewerId, walk.hops[0].conversation, memo), row.created_at, memo));
+      const hop = walk && (await sessionHop(ctx, walk, 0, await mayOpen(ctx, viewerId, walk.hops[0].conversation, memo), row.created_at, viewerId, memo));
       if (hop && !has(hop)) hops.push(hop);
     }
   }

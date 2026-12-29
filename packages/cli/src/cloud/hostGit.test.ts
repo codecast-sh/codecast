@@ -516,7 +516,12 @@ exec ${realGit} "$@"`);
     expect(helpers()).toEqual([`!${bin}/cast git-credential`]);
     expect(git(hostHome, "config", "--file", gc, "credential.https://github.com.useHttpPath")).toBe("true");
     // No prompt can block an agent's pane when the helper has nothing.
-    expect(git(hostHome, "config", "--file", gc, "--includes", "core.askPass")).toBe("/bin/true");
+    expect(git(hostHome, "config", "--file", gc, "--includes", "core.askPass")).toBe("/usr/bin/true");
+    expect(fs.existsSync("/usr/bin/true")).toBe(true);
+    // The path an earlier version wrote does not exist on macOS; a rerun replaces it.
+    git(hostHome, "config", "--file", hostFile(".codecast/git/host.gitconfig"), "core.askPass", "/bin/true");
+    ready({ origin: makeBareOrigin() });
+    expect(git(hostHome, "config", "--file", gc, "--includes", "core.askPass")).toBe("/usr/bin/true");
     // A helper the human configured is not ours to remove, and a second run
     // leaves exactly one of ours.
     // The helpers git itself ships carry "git-credential" in their own names,

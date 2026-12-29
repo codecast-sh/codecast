@@ -14,10 +14,10 @@
  * A checkout whose disk is full (diskFull.ts) is offered with no runs until
  * it has room again, so admission places nothing there.
  */
-import { execFileSync } from "./proc.js";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import type { Config } from "./config/types.js";
 import { diskFullHold } from "./diskFull.js";
+import { originUrlOf } from "./gitPlane.js";
 
 export interface LineSlot {
   root: string;
@@ -25,7 +25,7 @@ export interface LineSlot {
   runs: number;
 }
 
-export function readLineSlots(config: Pick<Config, "line"> | null | undefined, originOf: (root: string) => string | undefined = gitOrigin): LineSlot[] {
+export function readLineSlots(config: Pick<Config, "line"> | null | undefined, originOf: (root: string) => string | null | undefined): LineSlot[] {
   const checkouts = config?.line?.checkouts;
   if (!Array.isArray(checkouts)) return [];
   const slots: LineSlot[] = [];
@@ -39,14 +39,6 @@ export function readLineSlots(config: Pick<Config, "line"> | null | undefined, o
     slots.push({ root, ...(origin ? { origin } : {}), runs: Math.floor(runs) });
   }
   return slots;
-}
-
-function gitOrigin(root: string): string | undefined {
-  try {
-    return execFileSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -63,9 +55,12 @@ export class LineSlotsReporter {
 
   constructor(private log: (m: string) => void = () => {}) {}
 
-  next(config: Pick<Config, "line"> | null | undefined, now = Date.now(), originOf?: (root: string) => string | undefined, holdOf: (root: string) => string | null = diskFullHold): LineSlot[] | undefined {
+  async next(config: Pick<Config, "line"> | null | undefined, now = Date.now(), originOf: (root: string) => Promise<string | null | undefined> = originUrlOf, holdOf: (root: string) => string | null = diskFullHold): Promise<LineSlot[] | undefined> {
+    const roots = readLineSlots(config, () => undefined).map((s) => s.root);
+    // Together, and before anything below reads or keeps state: two beats can overlap here.
+    const origins = new Map(await Promise.all(roots.map(async (root) => [root, await originOf(root)] as const)));
     const held = new Map<string, string>();
-    const slots = readLineSlots(config, originOf).map((s) => {
+    const slots = readLineSlots(config, (root) => origins.get(root)).map((s) => {
       const hold = holdOf(s.root);
       if (!hold) return s;
       held.set(s.root, hold);

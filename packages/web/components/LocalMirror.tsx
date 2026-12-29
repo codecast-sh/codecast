@@ -18,7 +18,7 @@ import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { FolderSync } from "lucide-react";
 import { toast } from "sonner";
-import { describeSyncSkipped, groupSyncSkipped, mirrorLaptops, repoNameOf, type LocalMirror, type LocalMirrorMode } from "@codecast/shared/contracts";
+import { describeSyncSkipped, groupSyncSkipped, mirrorLaptops, repoNameOf, syncFetchable, type LocalMirror, type LocalMirrorMode } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { openExternalUrl } from "../lib/desktop";
 import { useCoarseNow } from "../hooks/useCoarseNow";
@@ -297,10 +297,14 @@ export function LocalMirrorChip({ conversationId, compact = false }: { conversat
                   </div>
                 );
               })}
-              <DropdownMenuSeparator />
-              <div className="px-2 py-1 text-meta leading-snug text-sol-text-dim">
-                An agent fetches any of these with <code className="font-mono">cast sync pull &lt;path&gt;</code>. To sync one always, add it under <code className="font-mono">[sync] always</code> in <code className="font-mono">.codecast/workspace.toml</code>.
-              </div>
+              {syncFetchable(skipped) !== "none" && (
+                <>
+                  <DropdownMenuSeparator />
+                  <div className="px-2 py-1 text-meta leading-snug text-sol-text-dim">
+                    An agent fetches any of these{syncFetchable(skipped) === "some" ? ", except credential files," : ""} with <code className="font-mono">cast sync pull &lt;path&gt;</code>. To sync one always, add it under <code className="font-mono">[sync] always</code> in <code className="font-mono">.codecast/workspace.toml</code>.
+                  </div>
+                </>
+              )}
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}

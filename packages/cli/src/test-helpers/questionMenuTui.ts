@@ -4,7 +4,8 @@
 // menu is up, picks the highlighted option).
 import { renameSync, writeFileSync } from "node:fs";
 
-const [statePath] = process.argv.slice(2);
+// The menu's last row is the agent's own free-text row; its wording changes between Claude Code builds ("Type something." in older builds, "Type something else" in 2.1.357 and 2.1.358).
+const [statePath, freeTextRow = "Type something."] = process.argv.slice(2);
 const state = { menuOpen: true, declined: 0, picked: [] as string[], delivered: [] as string[] };
 let composer = "";
 let input = "";
@@ -18,7 +19,7 @@ const MENU = [
   "     Do just change 2.",
   "  3. Both: cap 2 + slow tier",
   "     Cap full suites at two at once, and build the slow-test tier.",
-  "  4. Type something.",
+  `  4. ${freeTextRow}`,
   "",
   "Enter to select · ↑/↓ to navigate · Esc to cancel",
 ].join("\n");

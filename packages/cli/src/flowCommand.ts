@@ -25,16 +25,19 @@ import { registerFlowEditCommand } from "./flowEditCommand.js";
 import { registerFlowAwaitDeployCommand } from "./flowAwaitDeployCommand.js";
 import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
-import { fetchPool, findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
+import { fetchPool, findFlow, flowAsDefaultHasIt, libraryForWrite, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
-import { boundOpenTask, callingSubject, changeTitleOf, pendingStart, spawnerArgs, taskChange } from "./flowRunSubject.js";
-import { checkFlowStart, runLiveVia, workspaceTree } from "./flowStartChecks.js";
+import { boundOpenTask, branchSessions, callingSubject, changeTaskDescription, changeTitleOf, pendingStart, spawnerArgs, taskChange, writersOf } from "./flowRunSubject.js";
+import { checkFlowStart, workspaceTree } from "./flowStartChecks.js";
+import { runLiveVia } from "./workflow/liveRuns.js";
 import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
 export interface FlowDeps {
   cliPost: (urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }) => Promise<any>;
   /** The session this `cast` runs inside (its codecast id or agent session id), or undefined at a plain shell. */
   callingSession: () => string | undefined;
+  /** Whether an agent runs this `cast` when callingSession names none: its workspace is then unknown, never the person's. */
+  unnamedAgent?: () => boolean;
   /** The agent session id `cast task start` writes this session's task pulse under, when it differs (index.ts detectCurrentSessionId). */
   pulseSession?: () => string | null | undefined;
   /** The session a run started here is about (flows.md FL4): callingSession when that session's own agent runs this
@@ -46,8 +49,9 @@ export interface FlowDeps {
   readWorkspace: (team?: string) => Promise<Workspace>;
   /** The workspace this directory's flows are read from when no team is named (directoryTeam.ts). */
   directoryWorkspace: (subjects?: () => Promise<ReadonlyArray<string>>) => Promise<import("./directoryTeam.js").DirectoryWorkspace>;
-  /** The workspace a write names outright (a team, or it stops with why). */
-  writeWorkspace: (team?: string) => Promise<Workspace>;
+  /** The workspace a write names outright: the team given, else the calling session's own. It stops with why when there
+   *  is none, and when that is personal unless `teamRequired` is false. */
+  writeWorkspace: (team?: string, opts?: { teamRequired?: boolean }) => Promise<Workspace>;
   /** Stops with the team feature's own words unless Flows is on for the workspace (the team given, else this shell's).
    *  The commands that start work call it; reading and a run already going are left alone. */
   /** Stops the command, saying why, when Flows is off in this workspace. */
@@ -177,7 +181,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         console.log(dim(`\nIts flow ${name} is not in this team's library, so its stations cannot be read here.`));
         return;
       }
-      const found = flowAsDefaultHasIt(name, await findFlow(name, deps, pool), deps.realCwd(), { fetch: false, reading: true });
+      const found = await flowAsDefaultHasIt(name, await findFlow(name, deps, pool), deps.realCwd(), { fetch: false, reading: true });
       // The shipped personal Ship stands in for `change`: a checkout cut before the repo's own change flow landed says so.
       const stale = found.slug === PERSONAL_FLOW_SLUG ? staleShipFlow(found, deps.realCwd()) : null;
       if (stale) console.error(`! ${stale}`);
@@ -231,7 +235,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
   flow
     .command("pipeline")
     .description("This repository's pipeline: the change flow a session's Ship runs here and the release flow each deploy runs, every station with who does it, own or inherited, when it runs and what it runs, and the targets a release goes out to")
-    .option("--team <name>", "Resolve the team's default flow and published flows for this team (default: the workspace this directory reads)")
+    .option("--team <name>", "Resolve the team's default flow and published flows for this team (default: the workspace this directory reads; with --publish, the team this directory is mapped to, else this session's team; a personal session must name one; else your active team)")
     .option("--publish", "Also publish it for the app's pipeline page (every deploy targets publish does this too)")
     .option("--json", "Print the pipeline as JSON (contracts/pipeline.ts)")
     .action(async (opts: { team?: string; publish?: boolean; json?: boolean }) => {
@@ -240,8 +244,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const root = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
       if (!root) { console.error("Not inside a repository: run from the checkout whose pipeline this is"); process.exit(1); }
       // A checkout established as personal ships through the personal Ship; any other reads the workspace as it always has.
-      const personal = !opts.team && (await deps.directoryWorkspace().then((at) => at.personal, () => false));
-      const ws = personal ? null : await deps.readWorkspace(opts.team).catch(() => null);
+      // Publishing writes to a team, so it shows and publishes the one the other library writes change.
+      const target = opts.publish
+        ? await libraryForWrite(deps, opts.team).catch((err: unknown) => { console.error(`✗ not published: ${err instanceof Error ? err.message : String(err)}`); process.exit(1); })
+        : null;
+      const personal = target ? target.personal : !opts.team && (await deps.directoryWorkspace().then((at) => at.personal, () => false));
+      const ws = personal ? null : target ? target.ws : await deps.readWorkspace(opts.team).catch(() => null);
       const teamId = ws?.kind === "team" ? ws.teamId : null;
       const post = (p: string, b: Record<string, unknown>) => deps.cliPost(p, b, { throwOnError: true });
       const { deviceId } = await import("./remote/device.js");
@@ -279,9 +287,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
   flow
     .command("publish <flow>")
     .description("Publish a repo flow to the team's pool, where every member sees and runs it (cast flow ls, the Flows page)")
-    .option("--team <name>", "The team whose pool it joins (default: your active team; personal keeps it yours)")
+    .option("--team <name>", "The team whose pool it joins (default: this session's own, else your active team; personal keeps it yours)")
     .action(async (slug: string, opts: { team?: string }) => {
-      await deps.requireFlows(await deps.readWorkspace(opts.team));
+      // Resolved once and named to the push below, so the workspace checked is the one written to.
+      const ws = await deps.writeWorkspace(opts.team, { teamRequired: false });
+      const team = ws.kind === "team" ? ws.teamId : "personal";
+      await deps.requireFlows(ws);
       const found = await findFlow(slug, deps);
       if (!found.file) { console.error(`${found.slug} ships with codecast; it is in every pool already`); process.exit(1); }
       if (found.where === "team" || found.where === "pushed") {
@@ -293,8 +304,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         process.exit(1);
       }
       if (found.errors.length) { for (const e of found.errors) console.error(`✗ ${e}`); process.exit(1); }
-      const pool = await fetchPool(deps, poolWorkspace(deps, opts.team)).then((p) => p.flows, () => []);
-      const r = await cast(["workflow", "push", found.file, "--publish", ...(opts.team ? ["--team", opts.team] : [])], deps.realCwd());
+      const pool = await fetchPool(deps, poolWorkspace(deps, team)).then((p) => p.flows, () => []);
+      const r = await cast(["workflow", "push", found.file, "--publish", "--team", team], deps.realCwd());
       if (r.code !== 0) { console.error((r.err || r.out).trim()); process.exit(1); }
       const { flowPathWords } = await import("@codecast/shared/contracts/flowPool");
       console.log(`✓ ${found.label} published: ${flowPathWords(found).path}`);
@@ -350,7 +361,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // --library names the library's flow of that name: `change` stays the shipped change, never the personal Ship.
       const listed = await findFlow(slug, deps, opts.library ? read.library : read.flows, { exact: !!opts.library });
       // A repo flow runs as the default branch has it; the shipped personal Ship is checked against the repo's own gate below.
-      const found = opts.library || listed.slug === PERSONAL_FLOW_SLUG ? listed : flowAsDefaultHasIt(slug, listed, cwd);
+      const found = opts.library || listed.slug === PERSONAL_FLOW_SLUG ? listed : await flowAsDefaultHasIt(slug, listed, cwd);
       // The shipped personal Ship, or a flow built on it, runs only where personal is established.
       const { ships: shipsPersonal, refusal } = personalShipOf(found, cwd, where.personal);
       if (refusal) { console.error(`✗ ${refusal}`); process.exit(1); }
@@ -458,7 +469,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // One pass through a flow per checkout at a time: a second would freeze, brief and land the same files again.
       if (opts.checkout) {
         const { claimCheckoutRun } = await import("./workflow/checkoutRunHold.js");
-        await claimCheckoutRun(checkoutGitDir, runLiveVia(deps)).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
+        await claimCheckoutRun(checkoutGitDir, runLiveVia(deps.cliPost)).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
       }
       // The branch is this run's alone before anything moves or checks it out, and before a task is made for a run
       // that would be refused (workflow/runBranch.ts, ct-98893). A task not made yet has no branch or tree of its own.
@@ -472,7 +483,11 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         if (freed) console.error(dim(`  ${freed}`));
       }
       if (!task) {
-        const made = await cast(["task", "create", changeTitle, "-d", `A change run through the ${found.label} flow (${found.slug}).`, "--found-during", "none"], top);
+        // Commits the change carries from the checkout ship under this task too, so their writers are named with it.
+        const carried = writersOf(preview?.unpushed ?? pass?.unpushed ?? []);
+        const writers = branch ? await branchSessions(top, branch).catch(() => [])
+          : [...new Set([...(preview ? [preview.session] : pass?.groups.flatMap((g) => g.session?.id ?? []) ?? []), ...carried])];
+        const made = await cast(["task", "create", changeTitle, "-d", changeTaskDescription(found, writers, !!branch), "--found-during", "none"], top);
         task = (made.out + made.err).match(/\bct-\d+\b/)?.[0];
         if (!task) { console.error(`Could not make the task for this change: ${(made.err || made.out).trim()}`); process.exit(1); }
         // Kept until a run starts on it: whatever stops this start from here on leaves it for the retry.
@@ -563,6 +578,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const runId = started.out.match(/"run_id"\s*:\s*"([^"]+)"/)?.[1];
       if (started.code !== 0 || !runId) { console.error((started.err || started.out).trim()); process.exit(1); }
       if (startFile) pendingStart.forget(startFile);
+      // Another run of this session's asks by it whether this one still holds its files (claimedByOtherRuns).
+      if (change && changeFile) (await import("./workflow/flowChangeFile.js")).writePlacedChange(runDir, { ...change, run: runId });
       if (opts.checkout) {
         try {
           (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, runId, task);
@@ -673,7 +690,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .command("hold <until> <why>")
     .description("Hold a live flow's new runs until a time (90m, 6h, 2d or a date and time, at most 48h): a second hold keeps the later end; cast flow unhold clears it")
     .option("--flow <flow>", "The live flow (default: the team's one)")
-    .option("--team <name>", "The team whose live flow it is (default: the workspace this directory reads)")
+    .option("--team <name>", "The team whose live flow it is (default: this session's team; a personal session must name one; else your active team)")
     .option("--json", "Print the hold as JSON")
     .action(async (until: string, why: string, opts: { flow?: string; team?: string; json?: boolean }) => {
       const at = holdUntil(until);
@@ -690,7 +707,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
   flow
     .command("unhold [flow]")
     .description("Clear a live flow's hold: its queue starts runs again (a team admin's act)")
-    .option("--team <name>", "The team whose live flow it is (default: the workspace this directory reads)")
+    .option("--team <name>", "The team whose live flow it is (default: this session's team; a personal session must name one; else your active team)")
     .option("--json", "Print the live flow as JSON")
     .action(async (name: string | undefined, opts: { team?: string; json?: boolean }) => {
       const ws = await deps.writeWorkspace(opts.team);
@@ -708,7 +725,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .option("--findings <n>", "The findings that run a problem whatever it scored")
     .option("--quiet-days <n>", "Days a problem under the bar waits for another finding before it closes", "14")
     .option("--off", "Take the bar off: every problem runs, in score order")
-    .option("--team <name>", "The team whose live flow it is (default: the workspace this directory reads)")
+    .option("--team <name>", "The team whose live flow it is (default: this session's team; a personal session must name one; else your active team)")
     .option("--json", "Print the result as JSON")
     .action(async (name: string | undefined, opts: { score?: string; findings?: string; quietDays: string; off?: boolean; team?: string; json?: boolean }) => {
       const num = (v: string | undefined) => (v === undefined ? NaN : Number(v));
@@ -725,12 +742,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     flow
       .command(`${on ? "on" : "off"} [flow]`)
       .description(on ? "Switch a live flow on: its queue starts problems by itself (a team admin's switch)" : "Switch a live flow off: nothing starts from its queue until it is on again (a team admin's switch)")
-      .option("--team <name>", "The team whose live flow it is (default: the workspace this directory reads)")
+      .option("--team <name>", "The team whose live flow it is (default: this session's team; a personal session must name one; else your active team)")
       .option("--json", "Print the live flow as JSON")
       .action(async (name: string | undefined, opts: { team?: string; json?: boolean }) => {
         // A switch is a write: it names its team outright, and the server decides who may turn it.
-        if (on) await deps.requireFlows(await deps.readWorkspace(opts.team));
         const ws = await deps.writeWorkspace(opts.team);
+        if (on) await deps.requireFlows(ws);
         const l: LiveFlow | null = await deps.cliPost(`/cli/flow/live/${on ? "on" : "off"}`, { ...(ws.kind === "team" ? { team_id: ws.teamId } : {}), ...(name ? { flow: name } : {}), from_session: deps.callingSession() });
         if (opts.json) { console.log(JSON.stringify(l, null, 2)); return; }
         if (!l) { console.error("No live flow to switch"); process.exit(1); }

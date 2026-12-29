@@ -574,11 +574,13 @@ describe("duplicate (TG5)", () => {
 });
 
 describe("status moves outside tasks.ts (TG5)", () => {
-  const external = { provider: "linear", id: "issue_1", identifier: "LIN-1", url: "", synced_at: 1, remote_updated_at: 1 };
-  const sync = async (ctx: any, state?: { type: string; name: string }) => {
+  const source = { _id: "source_1", provider: "linear", kind: "linear_team", external_id: "team_lin", user_id: USER, workspace: `user:${USER}`, status: "active", auto_spawn: false, push_new_tasks: false };
+  const external = { provider: "linear", id: "issue_1", identifier: "LIN-1", url: "", synced_at: 1, remote_updated_at: 1, source_id: source._id };
+  const sync = async (ctx: any, tables: Record<string, any[]>, state?: { type: string; name: string }) => {
+    tables.issue_sync_sources = [source];
     ctx.db.normalizeId ??= (_t: string, id: string) => id;
     const issue = normalizeLinearIssue({ id: "issue_1", identifier: "LIN-1", title: "Title ct-1", ...(state ? { state } : { trashed: true }) });
-    await (applyRemote as any)._handler(ctx, { issue });
+    await (applyRemote as any)._handler(ctx, { source_id: source._id, issue });
   };
 
   test("a duplicate dropped by an issue sync moves its dependents to the canonical, as the system", async () => {
@@ -587,7 +589,7 @@ describe("status moves outside tasks.ts (TG5)", () => {
       task("ct-2", { blocked_by: ["ct-1"] }),
       task("ct-7"),
     ]);
-    await sync(ctx);
+    await sync(ctx, tables);
     expect(row(tables, "ct-1").status).toBe("dropped");
     expect([row(tables, "ct-2").blocked_by, row(tables, "ct-7").blocks]).toEqual([["ct-7"], ["ct-2"]]);
     expect(commentsOn(tables, "ct-2")).toEqual([]);
@@ -602,7 +604,7 @@ describe("status moves outside tasks.ts (TG5)", () => {
     ]);
     await call(supersede, ctx, { short_id: "ct-1", by: "ct-5" });
     expect(row(tables, "ct-2").blocked_by).toEqual(["ct-5"]);
-    await sync(ctx, { type: "unstarted", name: "Todo" });
+    await sync(ctx, tables, { type: "unstarted", name: "Todo" });
     expect([row(tables, "ct-1").status, row(tables, "ct-1").superseded_by]).toEqual(["open", undefined]);
     expect(row(tables, "ct-2").blocked_by).toEqual(["ct-1"]);
   });

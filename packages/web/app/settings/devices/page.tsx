@@ -33,7 +33,7 @@ import { MachineWaitingSessions } from "../../../components/settings/MachineWait
 import { useSyncTeamMachines } from "../../../hooks/useSyncTeamMachines";
 import { useMachineWaits } from "../../../hooks/useMachineWaits";
 import { waitingFirst } from "../../../lib/machineWait";
-import { checkoutMeasured } from "@codecast/shared/contracts";
+import { checkoutMeasured, syncHoldOf } from "@codecast/shared/contracts";
 
 type RepoPlane = NonNullable<Device["git_plane"]>[number];
 
@@ -366,6 +366,8 @@ function SshHostField({
 // never drift.
 function DeviceFreezeLine({ d }: { d: Device }) {
   const freeze = describeDeviceFreeze(d);
+  const hold = d.online ? syncHoldOf(d) : undefined;
+  if (hold) return <div className="mt-1 text-meta text-sol-yellow">{hold}</div>;
   if (!freeze) return null;
   return (
     <div className="mt-1 text-meta font-mono truncate" style={{ color: `var(${freeze.colorVar})` }}>

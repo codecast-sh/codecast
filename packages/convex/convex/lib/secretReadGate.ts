@@ -1,19 +1,37 @@
 // The access half of a value leaving the Vault (docs/architecture/vault.md,
 // Access): run inside secrets.recordReads, beside the event, before any value
 // is decrypted. A reveal on the web needs use. An agent's read needs use, or a
-// session give a manager made; a restricted secret read from a session that
-// holds input from someone without use on it needs a person's approval for
-// that session (the same card as Ask first, lib/secretAskFirst.ts).
+// session give a manager made. Ask first (lib/secretAskFirst.ts) runs after it.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { atLeast, isRestricted } from "@codecast/shared/contracts/secretAccess";
 import type { SecretNeedsApproval, SecretReadPurpose } from "@codecast/shared/contracts/secrets";
 import { accessRefusal, vaultAccessFor, type VaultJudge } from "./secretAccess";
 import { approvalHolds, askFirstGate } from "./secretAskFirst";
-import { lineage, outsideInput } from "./outsideInput";
 
 type Ctx = { db: any };
 type SecretRow = Doc<"secrets">;
+
+/** Links from a session to the session it came from: a subagent, a fork, a spawn, a handoff. */
+const LINEAGE_LINKS = ["parent_conversation_id", "forked_from", "spawned_by_conversation_id", "handed_off_from_conversation_id"] as const;
+const LINEAGE_MAX = 8;
+
+/** The session and every session it came from, nearest first, at most LINEAGE_MAX. */
+async function lineage(ctx: Ctx, conversation: Doc<"conversations">): Promise<Doc<"conversations">[]> {
+  const out: Doc<"conversations">[] = [conversation];
+  const seen = new Set([String(conversation._id)]);
+  for (let i = 0; i < out.length && out.length < LINEAGE_MAX; i++) {
+    for (const link of LINEAGE_LINKS) {
+      const id = (out[i] as any)[link] as Id<"conversations"> | undefined;
+      if (!id || seen.has(String(id))) continue;
+      seen.add(String(id));
+      const next = await ctx.db.get(id);
+      if (next) out.push(next);
+      if (out.length >= LINEAGE_MAX) break;
+    }
+  }
+  return out;
+}
 
 /**
  * A live give that lets this session read the row: a manager answered an
@@ -53,7 +71,7 @@ export async function readGate(
   if (kind === "revealed") {
     for (const row of rows) {
       const role = judge.roleOf(row);
-      if (!atLeast(role, "use")) return { error: await accessRefusal(ctx, row, role, "use") };
+      if (!atLeast(role, "use")) return { error: await accessRefusal(ctx, row, role, "use", userId) };
     }
     return null;
   }
@@ -61,7 +79,7 @@ export async function readGate(
   for (const row of rows) {
     if (isRestricted(row.access as any)) continue;
     const role = judge.roleOf(row);
-    if (!atLeast(role, "use")) return { error: await accessRefusal(ctx, row, role, "use") };
+    if (!atLeast(role, "use")) return { error: await accessRefusal(ctx, row, role, "use", userId) };
   }
   const restricted = rows.filter((r) => isRestricted(r.access as any));
   // Only a restricted secret needs the session and where it came from: an open one reads as before.
@@ -71,19 +89,7 @@ export async function readGate(
   const given = new Set<string>();
   for (const row of restricted) {
     if (await givenFor(ctx, row, chain, userId, now)) given.add(String(row._id));
-    else if (!atLeast(judge.roleOf(row), "use")) return { error: await accessRefusal(ctx, row, judge.roleOf(row), "use") };
+    else if (!atLeast(judge.roleOf(row), "use")) return { error: await accessRefusal(ctx, row, judge.roleOf(row), "use", userId) };
   }
-  // Teammates' input: a restricted secret someone in this session's context cannot use asks a person first.
-  const outsideBy = new Map<string, Id<"users">[]>();
-  const asking = restricted.filter((r) => !given.has(String(r._id)));
-  if (conversation && asking.length) {
-    const outside = await outsideInput(ctx, conversation, userId);
-    const judges = new Map<string, VaultJudge>();
-    for (const p of outside) judges.set(p, await vaultAccessFor(ctx, p as Id<"users">));
-    for (const row of asking) {
-      const lacking = [...outside].filter((p) => !atLeast(judges.get(p)!.roleOf(row), "use"));
-      if (lacking.length) outsideBy.set(String(row._id), lacking as Id<"users">[]);
-    }
-  }
-  return await askFirstGate(ctx, userId, rows, conversationId, purpose, why, outsideBy, given);
+  return await askFirstGate(ctx, userId, rows, conversationId, purpose, why, given);
 }

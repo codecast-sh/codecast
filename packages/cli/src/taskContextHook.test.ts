@@ -72,6 +72,13 @@ describe("task-context.sh gates before a node boot", () => {
       fs.writeFileSync(log, "x".repeat(70_000));
       runScript(TASK_CONTEXT_HOOK, { session_id: "s-5", source: "compact" });
       expect(fs.readFileSync(log, "utf-8")).toMatch(/^\S+Z s-5 codecast _task-context exited 1\n$/);
+      // Not on a host with a never-touch list: the CLI sets the log aside there.
+      const list = path.join(codecastDir(), "host-trees.json");
+      fs.writeFileSync(list, JSON.stringify({ hold: { host: "records are being kept" } }));
+      fs.writeFileSync(log, "x".repeat(70_000));
+      runScript(TASK_CONTEXT_HOOK, { session_id: "s-5", source: "compact" });
+      expect(fs.statSync(log).size).toBeGreaterThan(70_000);
+      fs.rmSync(list);
     } finally {
       fs.writeFileSync(stub, ok, { mode: 0o755 });
     }

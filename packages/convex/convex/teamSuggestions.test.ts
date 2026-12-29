@@ -177,7 +177,8 @@ describe("proposed answers", () => {
     expect(pending.map((r: any) => [r.kind, r.tool_use_id, JSON.parse(r.body).display])).toEqual([["answer", "toolu_1", "SQLite"]]);
     await sendGuestSuggestionFor(w.as("uRiley") as any, "uRiley" as any, String(suggestion_id));
     const [row] = await w.db.query("pending_messages").collect();
-    expect(JSON.parse(row.content)).toEqual({ __cc_poll: true, keys: ["2"], display: "SQLite" });
+    // The owner's reply names the question's call, so the daemon presses it only while that question waits.
+    expect(JSON.parse(row.content)).toEqual({ __cc_poll: true, keys: ["2"], display: "SQLite", tool_use_id: "toolu_1" });
     expect(row.from_user_id).toBe("uRiley");
     expect((await run(listMine)(w.as("uJordan"), { conversation_id: "c1" }))[0].status).toBe("sent");
   });
@@ -198,6 +199,16 @@ describe("proposed answers", () => {
     await propose(JSON.stringify({ __cc_poll: true, text: "neither, use DuckDB", display: "SQLite" }));
     const [row] = await run(listPending)(w.as("uRiley"), { conversation_id: "c1" });
     expect(JSON.parse(row.body).display).toBe("neither, use DuckDB");
+  });
+
+  test("an answer rebuilt for the owner names the call it answers, so a late press is refused", () => {
+    const qs = [{ question: "a", options: [{ label: "A1" }, { label: "A2" }] }];
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, keys: ["2"] }), qs, "toolu_9")!.body)).toEqual({ __cc_poll: true, keys: ["2"], display: "A2", tool_use_id: "toolu_9" });
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, text: "neither" }), qs, "toolu_9")!.body)).toEqual({ __cc_poll: true, text: "neither", display: "neither", tool_use_id: "toolu_9" });
+    // A call the proposer's client names is never taken from it, and a scraped dialog names none.
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, keys: ["2"], tool_use_id: "toolu_other" }), qs, "toolu_9")!.body).tool_use_id).toBe("toolu_9");
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, keys: ["2"] }), qs, "interactive-prompt-1")!.body).tool_use_id).toBeUndefined();
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, keys: ["2"] }), qs)!.body).tool_use_id).toBeUndefined();
   });
 
   test("multi-question and multi-select keys read back as the labels they press", () => {

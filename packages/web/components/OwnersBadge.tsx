@@ -381,7 +381,7 @@ function SeatReportsToItems({ people, currentUserId, ownerId, roles, parentRoleI
       </DropdownMenuLabel>
       <div className="max-h-[320px] overflow-y-auto">
         {people.map((m: any) => {
-          const name = m.name || m.email?.split("@")[0];
+          const name = m.name || m.display_name || m.email?.split("@")[0];
           return (
             <DropdownMenuCheckboxItem
               key={m._id}

@@ -43,13 +43,13 @@ export function newDispatchAckState(): DispatchAckState {
 }
 
 /**
- * The locks this write's acknowledgement settles. An owners change and a
- * priority control settle all of theirs. A decision's answer, which the server
+ * The locks this write's acknowledgement settles. An owners change, a priority
+ * control and a model preference operation settle all of theirs. A decision's answer, which the server
  * drops when it comes late, is known by its locks, whichever action gave it:
  * the decision's own page, Ship on a change card, Apply or Keep on a proposal.
  */
 function locksSettledByAck(action: string, locks: ReadonlyArray<{ key: string; lock: string }> = []): string[] {
-  const all = action === "applySessionOwners" || PRIORITY_ACTIONS.has(action);
+  const all = action === "applySessionOwners" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action);
   return locks.filter((l) => all || (l.key.startsWith("sessionDecisions:") && isAckSettledLockKey(l.key))).map((l) => l.lock);
 }
 
@@ -163,7 +163,9 @@ const CALLER_REPORTED_ACTIONS = new Set([
 // composer's batch is the person's state and works the same without them, so
 // a refusal (a backend from before quoteDrafts, a conversation since lost) is
 // news to nobody: no toast, no failure mark, no error report.
-const QUIET_ACTIONS = new Set(["saveQuoteDrafts", "removeQuoteDrafts"]);
+// A thread's read mark is bookkeeping too: a refusal (the room or the message
+// is gone) leaves the old mark standing.
+const QUIET_ACTIONS = new Set(["saveQuoteDrafts", "removeQuoteDrafts", "markChatThreadViewed"]);
 
 // chat.markRead's refusal of a marker that was deleted or sits in another
 // room, from servers deployed before markRead stopped refusing it.
@@ -175,11 +177,17 @@ const CHAT_OFF = featureOffMessage(TEAM_FEATURE_CATALOG, "chat");
 // has already told the person about. The engine hands the caller the same
 // error object it reported, so a caller's own catch can stay quiet instead of
 // toasting the raw server text a second time.
-const reportedFailures = new WeakSet<object>();
+const reportedFailures = new WeakMap<object, DispatchFailureRecord>();
+
+type DispatchFailureRecord = { action: string; args: any; message: string; at: number };
+
+/** The store's record of this dispatch error (`lastDispatchFailure`), when the failure toast was told of it. */
+export const reportedDispatchFailure = (error: unknown): DispatchFailureRecord | undefined =>
+  typeof error === "object" && error !== null ? reportedFailures.get(error) : undefined;
 
 /** Whether the person already heard about this dispatch error from the failure toast. */
 export function wasDispatchFailureReported(error: unknown): boolean {
-  return typeof error === "object" && error !== null && reportedFailures.has(error);
+  return reportedDispatchFailure(error) !== undefined;
 }
 
 import { dispatchRefusalReason } from "./dispatchRefusal";
@@ -276,10 +284,9 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
     if (SESSION_COMMAND_ACTIONS.has(action) && Array.isArray(args) && typeof args[0] === "string") {
       recordSessionCommandDispatchError(args[0], error);
     }
-    if (typeof error === "object" && error !== null) reportedFailures.add(error);
-    useInboxStore.setState({
-      lastDispatchFailure: { action, args, message: String((error as Error)?.message ?? error), at: Date.now() },
-    });
+    const failure = { action, args, message: String((error as Error)?.message ?? error), at: Date.now() };
+    if (typeof error === "object" && error !== null) reportedFailures.set(error, failure);
+    useInboxStore.setState({ lastDispatchFailure: failure });
   }
   if (action === "sendMessage" && Array.isArray(args)) {
     // Args mirror dispatch.sendMessage: [conversation_id, content, image_ids, client_id].
