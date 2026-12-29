@@ -34,6 +34,7 @@ import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
 import { byStartOrder, startValue } from "./lib/linePriority";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { accessJudgeFor, canAccessTask } from "./lib/access";
+import { flowBySlug } from "./lib/flowOwner";
 import { trialProjectOf } from "./lineTrial";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
@@ -291,7 +292,7 @@ export async function flowOfStart(ctx: Ctx, seatId: Id<"users">, slug: string, t
   // A line run on a problem takes its live flow's family member, else the version that serves its scenario (workflows.lineRouteFor).
   const route = isLineRunSlug(slug) ? await lineRouteFor(ctx, seatId, task) : null;
   if (route?.waiting) return { workflow: null, waiting: route.waiting };
-  return { workflow: route?.workflow ?? await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", seatId).eq("slug", slug)).first() };
+  return { workflow: route?.workflow ?? await flowBySlug(ctx, seatId, slug) };
 }
 
 /** The flow a role's run of `slug` (its own line by default) on `task` takes. With no task, the one its workspace's
