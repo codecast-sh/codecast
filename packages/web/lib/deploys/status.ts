@@ -255,7 +255,7 @@ function runStatus(run: ShippingRun, o: { now: number; pulse?: ShipPulse | null;
     if (stop) {
       return {
         kind: "held", state: { word: "Stopped on purpose", tone: "muted" }, why: stop.why ?? "No reason was recorded", owner: session(stop.session) ?? starter,
-        next: hold ? hold.next + moreHolds : "Stays stopped until someone ships it again", since: run.updated_at,
+        next: hold ? hold.next + moreHolds : run.owed?.why ?? "Stays stopped until someone ships it again", since: run.updated_at,
       };
     }
     // The flow's own exits: its driver dropped the change, or ended the attempt and said why.
@@ -263,9 +263,9 @@ function runStatus(run: ShippingRun, o: { now: number; pulse?: ShipPulse | null;
     const reason = base.detail && base.detail !== "Not merged" && base.detail !== "Not merged: dropped" ? base.detail : null;
     if (exit === "dropped") return { kind: "held", state: { word: "Dropped", tone: "muted" }, why: reason ?? "No reason was recorded", owner: starter, next: "Nothing: it was decided not to land it", since: run.updated_at };
     if (hold) return { kind: "held", state: { word: "On hold", tone: "muted" }, why: hold.why + moreHolds, owner: hold.owner ?? starter, next: hold.next, since: hold.since ?? run.updated_at };
-    if (exit === "stopped") return { kind: "failed", state: { word: "Ended by its driver", tone: "orange" }, why: reason ?? "No reason was recorded", owner: starter, next: "Nothing until someone ships it again", since: run.updated_at };
+    if (exit === "stopped") return { kind: "failed", state: { word: "Ended by its driver", tone: "orange" }, why: reason ?? "No reason was recorded", owner: starter, next: run.owed?.why ?? "Nothing until someone ships it again", since: run.updated_at };
     const at = station?.label ?? run.current_node_label;
-    return { kind: "failed", state: { word: at ? `Failed at ${at}` : "Failed", tone: "red" }, why: base.detail ?? null, owner: starter, next: "Its session fixes it and ships it again", since: run.updated_at };
+    return { kind: "failed", state: { word: at ? `Failed at ${at}` : "Failed", tone: "red" }, why: base.detail ?? null, owner: starter, next: run.owed?.why ?? "Its session fixes it and ships it again", since: run.updated_at };
   }
 
   // A person it waits on comes before anything the machines are doing.

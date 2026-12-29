@@ -526,6 +526,9 @@ crons.interval("codecast's deploy queue: send what waits once nothing is going o
 crons.interval("deploy sends no daemon picked up: move them to a standby machine or cut them on GitHub", { minutes: 2 }, (internal as any).deploySenders.sweepUnclaimedSends, {});
 crons.interval("production pauses: lift what a green commit ended, remind who lifts the rest", { minutes: 5 }, (internal as any).deployRollback.sweep, {});
 
+// A change sent to ship whose run stopped stays owed: restarted, asked of its session, or handed to a new one (owedChanges.ts).
+crons.interval("changes sent to ship that stopped: move each to its next step", { minutes: 2 }, (internal as any).owedChanges.sweep, {});
+
 // CI statuses GitHub has not taken yet are posted again (ciStatus.ts), and how late scheduled jobs start is measured (jobLag.ts).
 crons.interval("post CI statuses GitHub has not taken", { minutes: 2 }, internal.ciStatus.repostDue, {});
 // GitHub deliveries whose own scheduled job has not started after two minutes (lateWebhooks.ts).

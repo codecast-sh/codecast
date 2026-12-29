@@ -15,7 +15,7 @@ import { canAccessConversation } from "./access";
 
 // A session that touched the conversation this recently is treated as working
 // even without a daemon heartbeat (a cloud agent, a session between turns).
-const RECENT_ACTIVITY_MS = 15 * 60 * 1000;
+export const RECENT_ACTIVITY_MS = 15 * 60 * 1000;
 
 export interface TaskOwnerRef {
   conversation_id: Id<"conversations">;
