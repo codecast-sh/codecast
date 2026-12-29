@@ -1038,6 +1038,7 @@ export const listDevices = query({
         tailnet: d.tailnet ?? undefined,
         direct_links_off: d.direct_links_off ?? undefined,
         reserved_for: d.reserved_for ?? undefined,
+        records_allow: d.records_allow,
         peer_links: peerLinksFrom(d.device_id),
         online: now - d.last_seen < DEVICE_ONLINE_MS,
       }))

@@ -121,3 +121,14 @@ describe("an account switch with every local machine reserved", () => {
     expect(res.devices).toBe(1);
   });
 });
+
+test("the list of sessions a kept machine lets go on is read back with the machine", async () => {
+  const { t, conv } = await seed();
+  const set = (args: Record<string, unknown>) => t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "line-4", ...args } as any);
+  const row = async () => (await t.query(api.devices.listDevices, { api_token: TOKEN })).find((d: any) => d.device_id === "line-4");
+  await t.run(async (ctx) => { await ctx.db.patch(conv, { owner_device_id: "line-4" }); });
+  await set({ purpose: "records, for a test" });
+  expect((await row())?.records_allow).toBeUndefined();
+  await set({ allow: [{ conversation_id: conv, move: true }] });
+  expect(await row()).toMatchObject({ reserved_for: "records, for a test", records_allow: [{ conversation_id: conv, move: true }] });
+});
