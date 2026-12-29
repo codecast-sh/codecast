@@ -7,6 +7,7 @@
 // owner-or-team shape but routes through privacy.ts because conversation access
 // is materially more nuanced than tasks/docs/plans (see below).
 
+import { asOpened, workspacePatch } from "./docLimit";
 import type { Scheduler } from "convex/server";
 import { internal } from "../_generated/api";
 import { Doc, Id } from "../_generated/dataModel";
@@ -272,11 +273,11 @@ export async function requireTeamAdmin(
 }
 
 /** Store a row's new key. A stray one it replaces, or the one the caller names, is kept first, for the owner alone (workspaceKeySchema). */
-export async function rewriteWorkspaceKey(ctx: AccessCtx, table: string, row: any, key: string, kept: string | null = strayWorkspaceKey(row)): Promise<void> {
+export async function rewriteWorkspaceKey(ctx: AccessCtx, table: string, row: any, key: string, kept: string | null = strayWorkspaceKey(asOpened(row))): Promise<void> {
   if (kept && kept !== key) {
     await ctx.db.insert("replaced_workspace_keys", { user_id: row.user_id, row_table: table, row_id: String(row._id), workspace: kept, replaced_at: Date.now() });
   }
-  await ctx.db.patch(row._id, { workspace: key });
+  await ctx.db.patch(row._id, workspacePatch(row, key) ?? {});
 }
 
 /**
@@ -333,8 +334,9 @@ export async function recomputeWorkspaceForConversation(
   const pageLinks = { conversation: conv._id, tasks: [] as Id<"tasks">[], plans: [] as Id<"plans">[] };
   for (const { table, row } of rows) {
     if (linkedConversationId(row) !== convId) continue;
-    const key = currentWorkspaceKey(row, conv);
-    if (row.workspace !== key) {
+    // For a doc limited to its owner the rules read and move the key it opens with.
+    const key = currentWorkspaceKey(asOpened(row), conv);
+    if (workspacePatch(row, key)) {
       await rewriteWorkspaceKey(ctx, table, row, key);
       updated++;
       if (/^ct-\d+$/.test(row.short_id ?? "")) movedTasks.push(row._id);

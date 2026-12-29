@@ -60,7 +60,7 @@ import {
 } from "@codecast/shared/contracts/orgProposal";
 import { orgAppliedDiff } from "@codecast/shared/contracts/orgChange";
 import { humanizeConvexError } from "@codecast/shared/contracts/convexErrors";
-import { roleCharterOf } from "./lib/roleCharter";
+import { charterToEdit } from "./lib/roleCharter";
 
 // Staffing proposals (docs/architecture/org-staffing.md S4): a set of changes
 // to the chart with a rationale each, authored by an agent or a person and
@@ -129,7 +129,7 @@ async function requireAdmin(ctx: Ctx, userId: Id<"users">, proposal: ProposalRow
  * than at accept, where it could only fail; a ref that is not a short id is
  * left as written for the apply step to resolve.
  */
-async function checkedRecordChange<T extends OrgChange>(ctx: Ctx, change: T, seat: Boundary): Promise<T> {
+async function checkedRecordChange<T extends OrgChange>(ctx: Ctx, userId: Id<"users">, change: T, seat: Boundary): Promise<T> {
   // A profile names a member of this team. Who it is and the profile as it
   // stands travel with the change, so the card reads before and after, and the
   // person it describes can approve it (requireAdmin).
@@ -146,7 +146,7 @@ async function checkedRecordChange<T extends OrgChange>(ctx: Ctx, change: T, sea
   // role this proposal creates has no charter yet; its apply checks it.
   if (change.kind === "charter_edit") {
     const role = roleByRef(await rolesInBoundary(ctx, seat), change.handle);
-    const edited = role ? applyCharterEdits(await roleCharterOf(ctx, role), change.edits) : null;
+    const edited = role ? applyCharterEdits(await charterToEdit(ctx, role, userId), change.edits) : null;
     if (edited?.error !== undefined) throw new Error(`@${role.handle}'s charter: ${edited.error}`);
     return change;
   }
@@ -264,7 +264,7 @@ export async function performCreateProposal(
   const changes = [];
   const seat: Boundary = args.team_id ? { team_id: args.team_id } : { scope_user_id: userId };
   const checked: OrgChange[] = [];
-  for (const c of spec.changes) checked.push(await checkedRecordChange(ctx, c.change, seat));
+  for (const c of spec.changes) checked.push(await checkedRecordChange(ctx, userId, c.change, seat));
   // A task the author did not place under its plan may still sit under one
   // this proposal closes: the records say so, and the refusal is the parser's.
   const covered = orgRecordRedundancyErrors(checked.map((change) => ({ change })));
@@ -1052,7 +1052,7 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
       writes.push(() => ctx.db.patch(c._id, { status: "removed", revision }));
     } else if (op.op === "amend") {
       const c = undecided(op.seq, "amend");
-      const merged = await checkedRecordChange(ctx, editedChange(c.change, op.edits), boundaryOf(proposal));
+      const merged = await checkedRecordChange(ctx, userId, editedChange(c.change, op.edits), boundaryOf(proposal));
       release(c.change, c.seq);
       claim(merged, c.seq, "amend");
       const was = describeOrgChange(c.change);
@@ -1066,7 +1066,7 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
       writes.push(() => ctx.db.patch(c._id, patch));
     } else {
       const added = normalizeOrgSpecChange(op.change);
-      added.change = await checkedRecordChange(ctx, added.change, boundaryOf(proposal));
+      added.change = await checkedRecordChange(ctx, userId, added.change, boundaryOf(proposal));
       const seq = nextSeq++;
       claim(added.change, seq, "add");
       const line = describeOrgChange(added.change);
@@ -1340,7 +1340,7 @@ async function requireCaller(ctx: any, apiToken: string | undefined, teamId: Id<
 export const BREACH_WINDOW_MS = STABILITY.move_cooldown_days.value * 86_400_000;
 
 export async function performBreachSnapshot(ctx: any, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number): Promise<Array<{ role_id: Id<"org_roles">; overload_streak: number }>> {
-  const health = await computeOrgHealth(ctx, userId, teamId, now);
+  const health = await computeOrgHealth(ctx, userId, teamId, now, { for_others: true });
   const out: Array<{ role_id: Id<"org_roles">; overload_streak: number }> = [];
   for (const row of health.roles as any[]) {
     const role = await ctx.db.get(row.role_id);

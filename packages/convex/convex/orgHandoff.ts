@@ -18,6 +18,7 @@
 // The move itself is read from the one ownership rule (contracts/orgLead
 // ownerOf): a snapshot of who owns each area before the write, and who after.
 
+import { NOBODY, openRoleDoc, readRoleDoc, roleDocToWrite } from "./lib/roleDocs";
 import { internalMutation, mutation } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
@@ -95,15 +96,12 @@ async function areaTitle(ctx: Ctx, a: AreaRef): Promise<{ title: string; short_i
   return { title: row?.title ?? (a.project_id ? "a project" : "a plan"), short_id: row?.short_id ?? null };
 }
 
-async function briefOf(ctx: Ctx, role: any): Promise<{ doc: any | null; content: string }> {
-  const doc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
-  return { doc, content: doc?.content ?? "" };
-}
-
-/** Write a brief's content through the one mirror every brief write uses,
- *  creating the doc when the role has none yet. */
-export async function writeBrief(ctx: Ctx, role: any, content: string, now: number): Promise<void> {
-  const doc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
+/** Rewrite a role's brief for `userId` through the one mirror every brief
+ *  write uses, creating the doc when the role has none yet. Refused, with
+ *  nothing written, for a brief they can't open (lib/roleDocs). */
+export async function writeBrief(ctx: Ctx, userId: Id<"users">, role: any, next: (current: string) => string, now: number): Promise<void> {
+  const doc = await roleDocToWrite(ctx, role, "brief", userId);
+  const content = next(doc?.content ?? "");
   if (doc) {
     // Computed in this transaction from the brief as stored, so no base. A
     // handoff must not fail because someone has the brief open mid-edit:
@@ -144,7 +142,8 @@ export async function beginAreaHandoff(
   if (!mine.length) return null;
   const now = opts.now ?? Date.now();
   const deadline = now + (opts.deadline_ms ?? HANDOFF_DEADLINE_MS);
-  const lines = parseStandingSection((await briefOf(ctx, from)).content);
+  // The lines go into another role's brief, which others read: a brief limited to its owner gives none.
+  const lines = parseStandingSection((await openRoleDoc(ctx, from, "brief", NOBODY))?.content ?? "");
   const byReceiver = new Map<string, { role: any; moves: AreaMove[] }>();
   for (const m of mine) {
     const slot = byReceiver.get(String(m.to._id)) ?? { role: m.to, moves: [] };
@@ -175,9 +174,13 @@ export async function beginAreaHandoff(
       succeeded.push({ ...(m.project_id ? { project_id: m.project_id } : {}), ...(m.plan_id ? { plan_id: m.plan_id } : {}), from_role_id: from._id, from_handle: from.handle, from_name: from.name, at: now, lines: line ? 1 : 0 });
     }
     if (!anyNamed) continue;
-    if (copied.length) await writeBrief(ctx, receiver, withStandingLines((await briefOf(ctx, receiver)).content, copied), now);
+    // The area moves even when the receiver's brief is one this person can't
+    // open; then nothing is copied, and the outgoing role hands over in words.
+    const writable = copied.length > 0 && (await readRoleDoc(ctx, receiver, "brief", userId)).state !== "closed";
+    if (writable) await writeBrief(ctx, userId, receiver, (current) => withStandingLines(current, copied), now);
+    else for (const s of succeeded) if (s.at === now && String(s.from_role_id) === String(from._id)) s.lines = 0;
     await ctx.db.patch(receiver._id, { succeeded, updated_at: now });
-    receivers.push({ role_id: String(receiver._id), handle: receiver.handle, areas: titles, lines: copied.length });
+    receivers.push({ role_id: String(receiver._id), handle: receiver.handle, areas: titles, lines: writable ? copied.length : 0 });
     specs.push({ handle: receiver.handle, areas: titles });
     stored.push({ role_id: receiver._id, handle: receiver.handle, project_ids: mv.flatMap((m) => (m.project_id ? [m.project_id] : [])), plan_ids: mv.flatMap((m) => (m.plan_id ? [m.plan_id] : [])) });
   }
@@ -252,8 +255,10 @@ export async function performHandoffWrite(ctx: Ctx, userId: Id<"users">, args: {
   for (const id of slot?.plan_ids ?? []) areas.push((await ctx.db.get(id))?.title ?? "a plan");
   const day = new Date(now).toISOString().slice(0, 10);
   const heading = `## Handed over from @${from.handle} (${day})${areas.length ? `: ${areas.join(", ")}` : ""}`;
-  const current = (await briefOf(ctx, receiver)).content.replace(/\s+$/, "");
-  await writeBrief(ctx, receiver, `${current}${current ? "\n\n" : ""}${heading}\n${body}`, now);
+  await writeBrief(ctx, userId, receiver, (stored) => {
+    const current = stored.replace(/\s+$/, "");
+    return `${current}${current ? "\n\n" : ""}${heading}\n${body}`;
+  }, now);
   // The receiver's succession rows for these areas now carry when the words came.
   const succeeded = (receiver.succeeded ?? []).map((s: any) => String(s.from_role_id) === String(from._id) && !s.handed_at ? { ...s, handed_at: now } : s);
   await ctx.db.patch(receiver._id, { succeeded, updated_at: now });

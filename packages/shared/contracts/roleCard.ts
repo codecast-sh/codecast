@@ -11,6 +11,8 @@ export interface RoleCard {
   /** What it looks after, by title; empty when the role names no scope. */
   scope: string[];
   charter?: string;
+  /** What to know of its brief when that is limited to its owner; absent otherwise. */
+  brief?: string;
   /** The goals written on the projects it looks after. */
   goals: string[];
   /** The initiatives its work feeds (the ones it owns, and the ones its
@@ -54,6 +56,7 @@ export function roleCardLines(r: RoleCard): string[] {
   return [
     r.scope.length ? `Looks after: ${r.scope.join(", ")}` : "Looks after no area of its own: it runs its routine and answers what it is asked.",
     r.charter ? `Charter: ${r.charter}` : "",
+    r.brief ? `Brief: ${r.brief}` : "",
     r.goals.length ? `Goals: ${r.goals.join("; ")}` : "",
     ...(r.initiatives ?? []).map((i) => `Serves: ${roleCardInitiativeLine(i)}`),
     ...(r.people ?? []).map((p) => `Reports to it: ${roleCardPersonLine(p)}`),
@@ -176,6 +179,7 @@ export function parseScheduledTask(rawContent: string | null | undefined): Sched
       reports_to: tagAttr(rc[1], "reports-to"),
       scope: scope ? scope.split(", ") : [],
       ...(line("Charter") ? { charter: line("Charter") } : {}),
+      ...(line("Brief") ? { brief: line("Brief") } : {}),
       goals: line("Goals") ? line("Goals").split("; ") : [],
     };
     const serves = rc[2].split("\n").filter((l) => l.startsWith("Serves: ")).map((l) => parseRoleCardInitiativeLine(l.slice("Serves: ".length)));

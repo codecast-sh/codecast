@@ -3,6 +3,7 @@ import type { MutationCtx } from "../_generated/server";
 import { resolveSessionConversation } from "./access";
 import { computeWorkspaceKey } from "./accessKeys";
 import { cliDocWriter, writeDocBody } from "./docBody";
+import { openRoleDoc, readRoleDoc, roleDocToWrite, shownRoleDoc, type RoleDocViewer } from "./roleDocs";
 
 // A role's charter has one home: its charter doc (org-roles-standing.md T2).
 // The role row holds only `charter_doc_id`. Every surface that shows the
@@ -11,10 +12,32 @@ import { cliDocWriter, writeDocBody } from "./docBody";
 // writes the doc through these two functions, so what a person edits is what
 // the role reads at its next run.
 
-/** The charter's text: its doc's content, or "" for a role without one. */
-export async function roleCharterOf(ctx: { db: any }, role: { charter_doc_id?: Id<"docs"> | string | null }): Promise<string> {
-  const doc = role.charter_doc_id ? await ctx.db.get(role.charter_doc_id) : null;
-  return String(doc?.content ?? "").trim();
+/** The charter's text as `viewer` may read it (lib/roleDocs): its doc's
+ *  content, or "" for a role without one and for one they can't open. A
+ *  surface that shows it, or writes from it, tells the two apart through
+ *  shownCharterOf and charterToEdit. */
+export async function roleCharterOf(ctx: { db: any }, role: any, viewer: RoleDocViewer): Promise<string> {
+  return String((await openRoleDoc(ctx, role, "charter", viewer))?.content ?? "").trim();
+}
+
+/** The charter as a page shows it to `viewer`: a fixed line when they can't open it. */
+export async function shownCharterOf(ctx: { db: any }, role: any, viewer: RoleDocViewer): Promise<string> {
+  return shownRoleDoc(await readRoleDoc(ctx, role, "charter", viewer), "charter").trim();
+}
+
+/** The text an edit starts from. Refused when `viewer` can't open the charter. */
+export async function charterToEdit(ctx: { db: any }, role: any, viewer: RoleDocViewer): Promise<string> {
+  return String((await roleDocToWrite(ctx, role, "charter", viewer))?.content ?? "").trim();
+}
+
+/** Add a line to the charter's timeline, for a change to the role `userId`
+ *  made. A charter they can't open gets none; the org log has the change. */
+export async function noteOnCharter(ctx: { db: any }, userId: Id<"users">, role: any, words: (name: string | undefined) => string): Promise<void> {
+  const charter: any = await openRoleDoc(ctx, role, "charter", userId);
+  if (!charter) return;
+  const now = Date.now();
+  const user = await ctx.db.get(userId);
+  await ctx.db.patch(charter._id, { entries: [...(charter.entries ?? []), { type: "note", timestamp: now, content: words(user?.name), author: user?.name ?? "a person" }], updated_at: now });
 }
 
 /** The charter a role is born with when nobody wrote one: its job, in a sentence. */
@@ -63,7 +86,7 @@ export async function refuseRoleCharterWrite(ctx: any, userId: Id<"users">, doc:
 export async function writeRoleCharter(ctx: MutationCtx, userId: Id<"users">, role: any, text: string, fromSession?: string): Promise<Id<"docs"> | null> {
   const content = text.trim();
   await refuseRoleCharterWrite(ctx, userId, { doc_type: "charter" }, fromSession);
-  const doc = role.charter_doc_id ? await ctx.db.get(role.charter_doc_id as Id<"docs">) : null;
+  const doc = await roleDocToWrite(ctx, role, "charter", userId);
   if (!doc) return await insertCharterDoc(ctx, userId, role, content);
   if ((doc.content ?? "").trim() === content) return null;
   await writeDocBody(ctx, doc, { content, title: doc.title }, {

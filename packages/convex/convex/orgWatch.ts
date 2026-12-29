@@ -147,7 +147,7 @@ export const workPart = internalQuery({
 /** The plan for one workspace: health computed, the rows' watch state read
  *  beside it, the rule applied. */
 export async function performPlanAreaWatch(ctx: { db: any }, userId: Id<"users">, teamId: Id<"teams"> | undefined, headId: Id<"org_roles">, now: number, parts?: { decisions?: HealthDecisions; work?: WorkTasks; unplaced?: OrgUnplaced | null }): Promise<WatchPlan> {
-  const health = await computeOrgHealth(ctx, userId, teamId, now, parts);
+  const health = await computeOrgHealth(ctx, userId, teamId, now, { ...parts, for_others: true });
   const roles: WatchRoleInput[] = [];
   for (const row of health.roles as any[]) {
     const role = await ctx.db.get(row.role_id);
