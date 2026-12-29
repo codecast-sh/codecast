@@ -208,16 +208,19 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
         if (others && avoiding(String(lease.sha), lane)) continue;
         const id = `${String(lease.sha).slice(0, 12)}-${Date.now().toString(36)}`;
         const claim = await post("/cli/ci/lease/claim", { repository: marker.repo, sha: lease.sha, lane, event: lease.event ?? "push", host: marker.host, run_id: id });
+        // The server refuses this host any job (it holds its share, or is benched): no other sha would do better.
+        if (claim?.reason === "host_full" || claim?.reason === "host_benched") break;
         if (!claim?.claimed) continue;
         const leaseKey = { repository: marker.repo, sha: lease.sha, lane, event: lease.event ?? "push", host: marker.host, run_id: id };
         // A push lease runs only a commit on the pool's branch: anything else in the queue did not come from main, and
         // this host would run it with the repository's secrets. It ends as refused, so it stops waking the pool.
         const landed = (lease.event ?? "push") === "push" ? await onBranch(mirror, branch, String(lease.sha)) : true;
         if (landed === null) {
-          // The mirror could not be brought up to date: give the sha back rather than refuse a commit main may hold.
-          await post("/cli/ci/lease/release", leaseKey);
+          // The mirror could not be brought up to date: give the sha back rather than refuse a commit main may hold. The
+          // next one would go the same way here, so this is a host that cannot start a run, as below.
+          await post("/cli/ci/lease/release", { ...leaseKey, unstarted: true });
           log(`ci pool: gave back ${String(lease.sha).slice(0, 10)} (${lane}): fetching ${branch} failed, so whether it is on ${branch} is unknown`);
-          continue;
+          return;
         }
         if (!landed) {
           await post("/cli/ci/lease/finish", { ...leaseKey, conclusion: "refused" });
@@ -233,9 +236,11 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
         const logFile = path.join(home(), "ci", "runs", `${lease.sha}-${lane}.dispatch.log`);
         const pid = (o.spawnRun ?? spawnDetached)(argv, logFile, log);
         if (pid === null) {
-          // Nothing started: give the sha back for the next free slot rather than hold it under a run that never was.
-          await post("/cli/ci/lease/release", leaseKey);
-          continue;
+          // Nothing started: the sha goes to another host, and this one, which could not start the next one either, claims
+          // no more now. The server gives it none for a while (ciLeases.ts benchHost).
+          await post("/cli/ci/lease/release", { ...leaseKey, unstarted: true });
+          log(`ci pool: gave back ${String(lease.sha).slice(0, 10)} (${lane}): its run could not be started`);
+          return;
         }
         state.runs.push({ sha: lease.sha, lane, id, pid, started_at: Date.now() });
         free--;
