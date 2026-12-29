@@ -10,12 +10,20 @@ export {
   FOREIGN_TEXT_TRUNCATION_MARKER,
   capForeignText,
   escapeForeignControlChars,
-  fenceForeignText,
   fenceNonce,
-  inlineForeignText,
   type FenceOptions,
 } from "@platform/fence";
-import { fenceForeignText } from "@platform/fence";
+import { fenceForeignText as fenceText, inlineForeignText as inlineText, type FenceOptions } from "@platform/fence";
+import { neutralizeFrameTags } from "./frameTags";
+
+// The nonce keeps the text from closing its fence. The tags that say who is
+// speaking (frameTags.ts) come out of it too, so nothing inside reads as one.
+
+/** Wrap one foreign string with its provenance (@platform/fence). */
+export const fenceForeignText = (text: string, provenance: string, opts?: FenceOptions): string => fenceText(neutralizeFrameTags(text), provenance, opts);
+
+/** One foreign value on one line: a title, an author, a criterion (@platform/fence). */
+export const inlineForeignText = (value: unknown): string => neutralizeFrameTags(inlineText(value));
 
 /**
  * Fence only when the text needs it.
