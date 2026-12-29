@@ -324,9 +324,17 @@ describe("foldExternalEventRuns", () => {
     expect(run.events.map((e) => e._id)).toEqual(["c3", "c2", "p1", "c1"]);
     expect(run.at).toBe(4);
     expect(run.phrases).toEqual([
-      { kind: "commit", count: 1, text: "1 commit", title: "fix(web): a retry never hides a hold" },
+      { kind: "commit", count: 3, text: "3 commits", title: "fix(web): a retry never hides a hold" },
       { kind: "push", count: 1, text: "pushed 1 commit" },
     ]);
+  });
+
+  it("counts commits by sha, whatever their titles say", () => {
+    const phrases = (...rows: { event: ExternalEventRecord }[]) => summarizeExternalEvents(rows.map((r) => r.event));
+    expect(phrases(git("a", "commit", 1, { title: "fix", sha: "s1" }), git("b", "commit", 2, { title: "fix", sha: "s2" }), git("c", "commit", 3, { title: "docs", sha: "s3" })))
+      .toEqual([{ kind: "commit", count: 3, text: "3 commits" }]);
+    expect(phrases(git("a", "commit", 1, { title: "fix", sha: "s1" }), git("b", "commit", 2, { title: "fix", sha: "s1" })))
+      .toEqual([{ kind: "commit", count: 1, text: "1 commit", title: "fix" }]);
   });
 
   it("counts different changes instead of naming one", () => {
