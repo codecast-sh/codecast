@@ -88,6 +88,19 @@ test("once recovery has tried every account of a machine, an old reading does no
   expect([lane.state, lane.accounts, lane.unavailable]).toEqual(["wait", [], [["other@example.com", "no room when last tried"]]]);
 });
 
+test("a session on a machine kept for its records cannot be continued, so only its review stops are asked for", () => {
+  const mac = machine("mac", { current: 5, other: 5 }, auto);
+  const host = machine("host", { current: 5, other: 5 }, { is_remote: true });
+  const rows = ["limit", "auth", "connection", "safety"].map((kind) => parked(kind, kind, 120, "host"));
+  const on = (reserved_for: string | null, machines: RecoveryAccounts | undefined = [mac, host]) => blockedForPerson(rows, machines, [], now, () => ({ reserved_for })).rows.map((r) => r._id);
+  expect(on("records, until lifted")).toEqual(["safety"]);
+  // The same with recovery off, and before the accounts are known.
+  expect(on("records, until lifted", [machine("mac", { current: 5, other: 5 }), host])).toEqual(["safety"]);
+  expect(on("records, until lifted", undefined)).toEqual(["safety"]);
+  // Any other reservation, or none, keeps no session stopped.
+  for (const other of ["Union CI", null]) expect(on(other)).toEqual(["limit", "auth", "connection", "safety"]);
+});
+
 test("a Codex park is judged on the ChatGPT login it runs on, never on Claude's meters", () => {
   const codex = { ...parked("c", "limit", 180), agent_type: "codex" };
   const login = (percent: number, name = "chatgpt") => ({ name, email: `${name}@example.com`, usage: usage(percent) });

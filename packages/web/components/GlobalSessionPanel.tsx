@@ -1545,10 +1545,10 @@ function SessionListPanelImpl({
   const { rows: blockedToAct, atReset: blockedAtReset } = useMemo(
     () => {
       const st = useInboxStore.getState();
-      return blockedForPerson(blockedSessions, accountsKnown ? accountProfilesOf(st)?.devices : undefined, Object.values(st.accountPool ?? {}) as PoolAccount[], Date.now());
+      return blockedForPerson(blockedSessions, accountsKnown ? accountProfilesOf(st)?.devices : undefined, Object.values(st.accountPool ?? {}) as PoolAccount[], Date.now(), (id) => rosterDeviceOf(st.machineRoster as Device[], id));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the clock re-reads the account and pool rows
-    [blockedSessions, accountsKnown, poolSize, coarseNow],
+    [blockedSessions, accountsKnown, poolSize, s.machineRoster, coarseNow],
   );
   // Sessions waiting on an offline, overloaded, or unresponsive machine
   // (contracts/machineWait.ts): unified into the same inbox pill + banner as
