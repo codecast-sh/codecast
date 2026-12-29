@@ -107,6 +107,24 @@ test("count gives each group its own number, one per address, and sends nothing"
   expect(mails).toEqual([]);
 });
 
+test("one opt-out counts for every account with that address", async () => {
+  const { t } = await world([{ email: "sam@people.dev", optedOut: true }, { email: "Sam@people.dev", synced: true }]);
+  const counted = await t.action(internal.accountNotice.count, NO_TESTS);
+  expect(counted.everyone).toEqual({ normal: 0, opted_out: 1, deleted: 0, never_signed_in: 0 });
+  expect(counted.synced).toEqual(counted.everyone);
+});
+
+test("a line of the test list that names nobody is refused without showing it", async () => {
+  const { t, ids } = await world(PEOPLE);
+  const count = async (test_list: string) => t.action(internal.accountNotice.count, { test_list, test_list_sum: await sha256Hex(test_list) });
+  for (const line of ["qa@people.dev", "not-an-id"]) {
+    const said = await count(line).then(() => "counted", (e) => String(e));
+    expect(said).toContain("The list of test accounts has a line");
+    expect(said).not.toContain(line);
+  }
+  expect((await count(`${ids[1]}\n`)).everyone.normal).toBe(2); // ada, and y@probe.dev now that its domain is not listed
+});
+
 describe("send", () => {
   test("goes once to each address of the named groups, as approved, and logs no address", async () => {
     const { t, ids, text, settled } = await world(PEOPLE);
@@ -129,7 +147,7 @@ describe("send", () => {
     await t.mutation(internal.accountNotice.resume, text);
     await settled();
     expect(mails).toHaveLength(3);
-    expect(await t.query(internal.accountNotice.status, {})).toEqual({ queued: 0, claimed: 0, sent: 3, failed: 0, changed: 0, total: 3 });
+    expect(await t.query(internal.accountNotice.status, {})).toEqual({ queued: 0, claimed: 0, sent: 3, failed: 0, stopped: 0, changed: 0, total: 3 });
     expect(logged).not.toContain("@");
     expect(JSON.stringify(await t.run((ctx) => ctx.db.query("account_notice_mails").collect()))).not.toContain("@");
   });
@@ -190,7 +208,7 @@ describe("send", () => {
     await settled();
     expect(stopped).toEqual({ stopped: 5 });
     expect(mails).toHaveLength(2);
-    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ sent: 2, failed: 5, queued: 0 });
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ sent: 2, stopped: 5, failed: 0, queued: 0 });
     expect(await t.mutation(internal.accountNotice.resume, text)).toEqual({ queued: 5 });
     await settled();
     expect(mails.map((m) => m.to[0]).sort()).toEqual(seven.map((p) => p.email));
@@ -216,11 +234,39 @@ describe("send", () => {
     // A day later.
     const age = () => t.run(async (ctx) => { for (const m of await ctx.db.query("account_notice_mails").collect()) await ctx.db.patch(m._id, { updated_at: m.updated_at - 25 * 3_600_000 }); });
     await age();
-    await t.action(internal.accountNotice.pass, text);
+    await t.action(internal.accountNotice.pass, { ...text, pass_no: 2 });
     expect(mails).toHaveLength(6);
     await age();
-    await t.action(internal.accountNotice.pass, text);
+    await t.action(internal.accountNotice.pass, { ...text, pass_no: 2 });
     expect(new Set(mails.map((m) => m.to[0])).size).toBe(7);
+    expect(mails).toHaveLength(7);
+  });
+
+  const optOut = (t: any, id: any) => t.run((ctx: any) => ctx.db.patch(id, { notification_preferences: { email_notifications: false } }));
+
+  test("who left the named groups while waiting gets nothing", async () => {
+    const { t, ids, text, settled } = await tested([...seven.slice(0, 4), { email: "P4@people.dev" }]);
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, scope: "everyone", groups: ["normal"], approved_number: 4, per_day: 1 });
+    await settled();
+    expect(mails.map((m) => m.to[0])).toEqual(["p1@people.dev"]);
+    await optOut(t, ids[1]);
+    await t.run(async (ctx) => { for (const a of await ctx.db.query("authAccounts").collect()) if (a.userId === ids[2]) await ctx.db.delete(a._id); });
+    await optOut(t, ids[4]); // the second account of p4's address
+    await t.mutation(internal.accountNotice.resume, text);
+    await settled();
+    expect(mails).toHaveLength(1);
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ sent: 1, changed: 3, queued: 0 });
+  });
+
+  test("a resume takes over from the pass before it, so one pass runs", async () => {
+    const { t, text, settled } = await tested(seven);
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 7, per_day: 1 });
+    await settled();
+    await t.mutation(internal.accountNotice.stop, {});
+    await t.run(async (ctx) => { for (const m of await ctx.db.query("account_notice_mails").collect()) if (m.state === "stopped") await ctx.db.patch(m._id, { state: "queued", pass_no: 2, per_day: undefined }); });
+    await t.action(internal.accountNotice.pass, { ...text, pass_no: 1 });
+    expect(mails).toHaveLength(1);
+    await t.action(internal.accountNotice.pass, { ...text, pass_no: 2 });
     expect(mails).toHaveLength(7);
   });
 

@@ -37,15 +37,15 @@ const testListArgs = { test_list: v.string(), test_list_sum: v.string() };
 
 type Group = Infer<typeof groupValidator>;
 type Scope = Infer<typeof scopeValidator>;
-type Listed = { user_id: Id<"users">; address_hash: string; group: Group; synced: boolean };
+type Listed = { user_ids: Id<"users">[]; address_hash: string; group: Group; synced: boolean };
 type Claimed = { id: Id<"account_notice_mails">; to: string; name?: string };
 type Page = { listed: Listed[]; tests: number; no_address: number; cursor: string; done: boolean };
 type PerGroup = Record<Group, number>;
 type Counted = { everyone: PerGroup; synced: PerGroup; tests: number; no_address: number };
-type Status = { queued: number; claimed: number; sent: number; failed: number; changed: number; total: number };
+type Status = { queued: number; claimed: number; sent: number; failed: number; stopped: number; changed: number; total: number };
 
-// An address several accounts share is counted once, in the first of these groups that holds it.
-const GROUPS: Group[] = ["normal", "opted_out", "deleted", "never_signed_in"];
+// An address several accounts share is counted once, in the first of these groups that holds it: one opt-out counts for all.
+const GROUPS: Group[] = ["opted_out", "normal", "deleted", "never_signed_in"];
 const NEVER_A_PERSON = /(^|[@.])(example\.(com|org|net)|test|example|invalid|localhost|local)$/;
 
 const normal = (address: string | undefined) => (address ?? "").trim().toLowerCase();
@@ -67,14 +67,20 @@ export async function assertApprovedText(text: { subject: string; body: string; 
 export async function testAccounts(list: { test_list: string; test_list_sum: string }): Promise<{ domains: string[]; user_ids: string[] }> {
   if ((await sha256Hex(list.test_list)) !== list.test_list_sum) throw new Error("The list of test accounts does not match its sum");
   const entries = list.test_list.split("\n").map((line) => line.split("#")[0].trim()).filter(Boolean);
-  return { domains: entries.filter((e) => e.includes(".")).map((e) => e.toLowerCase()), user_ids: entries.filter((e) => !e.includes(".")) };
+  const domains = entries.filter((e) => e.includes(".")).map((e) => e.toLowerCase());
+  // A line that would match nobody is an error, and the error does not show it.
+  if (domains.some((d) => !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))) throw new Error("The list of test accounts has a line that is no domain");
+  return { domains, user_ids: entries.filter((e) => !e.includes(".")) };
 }
+
+const hasSynced = async (ctx: QueryCtx, user_id: Id<"users">) =>
+  !!(await ctx.db.query("conversations").withIndex("by_user_id", (q) => q.eq("user_id", user_id)).first());
 
 async function groupOf(ctx: QueryCtx, user: Doc<"users">, synced: boolean): Promise<Group> {
   // Deleting an account takes its sign-in away before its row. A row that is gone holds no address to count.
   const login = await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q) => q.eq("userId", user._id)).first();
   if (!login) {
-    const signedInOnce = synced || user.emailVerificationTime || user.github_id || user.github_username || user.github_access_token;
+    const signedInOnce = synced || user.emailVerificationTime || user.github_id || user.github_username;
     return signedInOnce ? "deleted" : "never_signed_in";
   }
   return user.notification_preferences?.email_notifications === false ? "opted_out" : "normal";
@@ -83,6 +89,12 @@ async function groupOf(ctx: QueryCtx, user: Doc<"users">, synced: boolean): Prom
 export const page = internalQuery({
   args: { cursor: v.union(v.string(), v.null()), domains: v.array(v.string()), user_ids: v.array(v.string()) },
   handler: async (ctx, args): Promise<Page> => {
+    if (args.cursor === null) {
+      for (const id of args.user_ids) {
+        const user_id = ctx.db.normalizeId("users", id);
+        if (!user_id || !(await ctx.db.get(user_id))) throw new Error("The list of test accounts has a line that is no account");
+      }
+    }
     const found = await ctx.db.query("users").paginate({ cursor: args.cursor, numItems: USERS_PER_PAGE });
     const out: Page = { listed: [], tests: 0, no_address: 0, cursor: found.continueCursor, done: found.isDone };
     for (const user of found.page) {
@@ -92,8 +104,8 @@ export const page = internalQuery({
       } else if (!/^[^\s@]+@[^\s@]+$/.test(address)) {
         out.no_address++;
       } else {
-        const synced = await ctx.db.query("conversations").withIndex("by_user_id", (q) => q.eq("user_id", user._id)).first();
-        out.listed.push({ user_id: user._id, address_hash: await sha256Hex(address), group: await groupOf(ctx, user, !!synced), synced: !!synced });
+        const synced = await hasSynced(ctx, user._id);
+        out.listed.push({ user_ids: [user._id], address_hash: await sha256Hex(address), group: await groupOf(ctx, user, synced), synced });
       }
     }
     return out;
@@ -107,7 +119,7 @@ export function onePerAddress(listed: Listed[]): Listed[] {
     for (const entry of listed) {
       if (entry.group !== group) continue;
       const kept = byHash.get(entry.address_hash);
-      byHash.set(entry.address_hash, kept ? { ...kept, synced: kept.synced || entry.synced } : entry);
+      byHash.set(entry.address_hash, kept ? { ...kept, user_ids: [...kept.user_ids, ...entry.user_ids], synced: kept.synced || entry.synced } : entry);
     }
   }
   return [...byHash.values()];
@@ -239,7 +251,7 @@ export const send = internalAction({
     return await ctx.runMutation(internal.accountNotice.start, {
       subject: args.subject, body: args.body, sum: args.sum,
       test_list_sum: args.test_list_sum, scope: args.scope, groups: args.groups, approved_number: args.approved_number, per_day: args.per_day,
-      mails: chosen.map(({ user_id, address_hash }) => ({ user_id, address_hash })),
+      mails: chosen.map(({ user_ids, address_hash }) => ({ user_ids, address_hash })),
     });
   },
 });
@@ -248,7 +260,7 @@ export const start = internalMutation({
   args: {
     ...textArgs, test_list_sum: v.string(), scope: scopeValidator, groups: v.array(groupValidator), approved_number: v.number(),
     per_day: v.optional(v.number()),
-    mails: v.array(v.object({ user_id: v.id("users"), address_hash: v.string() })),
+    mails: v.array(v.object({ user_ids: v.array(v.id("users")), address_hash: v.string() })),
   },
   handler: async (ctx, args): Promise<{ queued: number }> => {
     assertPerDay(args.per_day);
@@ -260,21 +272,23 @@ export const start = internalMutation({
     if (args.approved_number > number) throw new Error(`The approved ${args.approved_number} is above the ${number} counted`);
     const tests = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "test").eq("state", "sent")).collect();
     if (!tests.some((t) => t.sum === args.sum)) throw new Error("No test copy of this text went out");
-    for (const m of args.mails) {
-      await ctx.db.insert("account_notice_mails", { kind: "send", ...m, sum: args.sum, state: "queued", per_day: args.per_day, updated_at: Date.now() });
+    for (const { user_ids: [user_id, ...same_address], address_hash } of args.mails) {
+      await ctx.db.insert("account_notice_mails", {
+        kind: "send", user_id, same_address, address_hash, groups: args.groups, sum: args.sum, state: "queued", per_day: args.per_day, pass_no: 1, updated_at: Date.now(),
+      });
     }
-    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum });
+    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum, pass_no: 1 });
     return { queued: args.mails.length };
   },
 });
 
 /** Takes the next mail off the queue before it is sent, so a pass that dies never sends it again. */
 export const claimNext = internalMutation({
-  args: {},
-  handler: async (ctx): Promise<Claimed | { wait_ms: number } | "skipped" | null> => {
+  args: { pass_no: v.number() },
+  handler: async (ctx, args): Promise<Claimed | { wait_ms: number } | "skipped" | null> => {
     const next = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", "queued")).first();
-    if (!next) return null;
-    // The limit sits on the mail, so a pass still running from before a resume keeps to the new one.
+    // A resume hands the queue to a new pass, and the one before it ends here.
+    if (!next || next.pass_no !== args.pass_no) return null;
     if (next.per_day !== undefined) {
       const since = Date.now() - DAY_MS;
       const taken: number[] = [];
@@ -285,14 +299,22 @@ export const claimNext = internalMutation({
       // Enough of the day's mails must be a day old before the next one goes.
       if (taken.length >= next.per_day) return { wait_ms: taken.sort((a, b) => a - b)[taken.length - next.per_day] - since + 1000 };
     }
-    const user = await ctx.db.get(next.user_id);
-    // Gone or moved to another address since the list was made: counted, not mailed.
-    if (!user?.email || (await sha256Hex(normal(user.email))) !== next.address_hash) {
+    // The list can be days old: read again who holds the address and which group they are in now.
+    let claimed: Claimed | null = null;
+    const now = new Set<Group>();
+    for (const id of [next.user_id, ...(next.same_address ?? [])]) {
+      const user = await ctx.db.get(id);
+      if (!user?.email || (await sha256Hex(normal(user.email))) !== next.address_hash) continue;
+      claimed ??= { id: next._id, to: user.email, name: user.name };
+      now.add(await groupOf(ctx, user, await hasSynced(ctx, user._id)));
+    }
+    const group = GROUPS.find((g) => now.has(g));
+    if (!claimed || !group || !next.groups?.includes(group)) {
       await ctx.db.patch(next._id, { state: "changed", updated_at: Date.now() });
       return "skipped";
     }
     await ctx.db.patch(next._id, { state: "claimed", updated_at: Date.now() });
-    return { id: next._id, to: user.email, name: user.name };
+    return claimed;
   },
 });
 
@@ -304,13 +326,13 @@ export const settle = internalMutation({
 });
 
 export const pass = internalAction({
-  args: textArgs,
+  args: { ...textArgs, pass_no: v.number() },
   handler: async (ctx, args): Promise<void> => {
     await assertApprovedText(args);
     assertCanMail();
     let failures = 0;
     for (let i = 0; i < MAILS_PER_PASS; i++) {
-      const next: Claimed | { wait_ms: number } | "skipped" | null = await ctx.runMutation(internal.accountNotice.claimNext, {});
+      const next: Claimed | { wait_ms: number } | "skipped" | null = await ctx.runMutation(internal.accountNotice.claimNext, { pass_no: args.pass_no });
       if (!next) return;
       if (next === "skipped") continue;
       if ("wait_ms" in next) {
@@ -335,23 +357,23 @@ export const status = internalQuery({
   args: {},
   handler: async (ctx): Promise<Status> => {
     const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send")).collect();
-    const out: Status = { queued: 0, claimed: 0, sent: 0, failed: 0, changed: 0, total: rows.length };
+    const out: Status = { queued: 0, claimed: 0, sent: 0, failed: 0, stopped: 0, changed: 0, total: rows.length };
     for (const row of rows) out[row.state]++;
     return out;
   },
 });
 
-/** Halts the send: every waiting mail becomes "failed", so a running pass finds nothing more. One already handed over still goes. */
+/** Halts the send: every waiting mail becomes "stopped", so a running pass finds nothing more. One already handed over still goes. */
 export const stop = internalMutation({
   args: {},
   handler: async (ctx): Promise<{ stopped: number }> => {
     const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", "queued")).collect();
-    for (const row of rows) await ctx.db.patch(row._id, { state: "failed", updated_at: Date.now() });
+    for (const row of rows) await ctx.db.patch(row._id, { state: "stopped", updated_at: Date.now() });
     return { stopped: rows.length };
   },
 });
 
-/** Queues the stopped and the refused mails again and carries on, with this daily limit or none. */
+/** Queues the stopped and the refused mails again and carries on, with this daily limit or none. One pass at a time: the new one takes over. */
 export const resume = internalMutation({
   args: { ...textArgs, per_day: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ queued: number }> => {
@@ -359,9 +381,10 @@ export const resume = internalMutation({
     if (!rows.length) throw new Error("Nothing was started");
     if (rows.some((r) => r.sum !== args.sum)) throw new Error("The text is not the one the send started with");
     assertPerDay(args.per_day);
-    const waiting = rows.filter((r) => r.state === "queued" || r.state === "failed");
-    for (const row of waiting) await ctx.db.patch(row._id, { state: "queued", per_day: args.per_day, updated_at: Date.now() });
-    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum });
+    const waiting = rows.filter((r) => r.state === "queued" || r.state === "failed" || r.state === "stopped");
+    const pass_no = Math.max(...rows.map((r) => r.pass_no ?? 0)) + 1;
+    for (const row of waiting) await ctx.db.patch(row._id, { state: "queued", per_day: args.per_day, pass_no, updated_at: Date.now() });
+    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum, pass_no });
     return { queued: waiting.length };
   },
 });
