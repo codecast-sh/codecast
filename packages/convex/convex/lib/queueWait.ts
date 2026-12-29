@@ -9,7 +9,7 @@
 // machine may deliver the message (canDeliverPendingMessage).
 //   - A plain send, a trigger's run, a message for a session that is stopped,
 //     snoozed or whose priority is paused: deliverable at once, so from the send.
-//   - A held row (a deferred note, "Queue for later"): from its release.
+//   - A held row (a deferred note, a stop and send): from its release.
 //   - A stopped or unconfirmed row a person sends again: from then.
 //   - A retry of a failed delivery: the first clock runs on, or a machine that
 //     keeps failing would never read as stuck.

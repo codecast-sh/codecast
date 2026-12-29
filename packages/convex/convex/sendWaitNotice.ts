@@ -15,5 +15,5 @@ function waitedPhrase(ms: number): string {
 
 // The receipt for a send still waiting past STUCK_SEND_WAIT_NOTIFY_MS.
 export function sendWaitNoticeBody(targetLabel: string, reach: WaitReach, waitedMs: number, preview: string): string {
-  return `Your message to session ${targetLabel} has waited ${waitedPhrase(waitedMs)} and is not delivered yet: that session reads as ${reach}. The message stays queued and goes in when it can. cast send ${targetLabel} --status shows where it stands.\n\n> ${preview}`;
+  return `Your message to session ${targetLabel} has waited ${waitedPhrase(waitedMs)} and is not delivered yet: that session reads as ${reach}. The message is kept and goes in when it can. cast send ${targetLabel} --status shows where it stands.\n\n> ${preview}`;
 }

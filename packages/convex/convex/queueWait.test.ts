@@ -76,7 +76,7 @@ describe("the clock starts when the machine may deliver", () => {
     expect(await s.waits()).toEqual([LATER, null]);
   });
 
-  test("a person's message queued for later counts from the end of the turn it waited out", async () => {
+  test("a person's message held by a stop and send counts from the end of the turn it waited out", async () => {
     const s = await setup();
     const later = await held(s, true);
     at(LATER);
