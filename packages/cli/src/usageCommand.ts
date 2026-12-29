@@ -10,6 +10,7 @@
 // discovering the wall as a failed tool call.
 
 import {
+  UNSAVED_LOGIN_NAME,
   USAGE_WARN_PERCENT,
   describeLimitRecovery,
   fallbackProfiles,
@@ -138,7 +139,7 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
   const activeKey = active?.uuid || active?.email;
   if (active && activeKey && !profiles.some((p) => p.active)) {
     profiles.push({
-      name: "(active login)",
+      name: UNSAVED_LOGIN_NAME,
       email: active.email,
       active: true,
       usage: cache[activeKey],
@@ -148,7 +149,7 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
   return profiles;
 }
 
-/** One pool copy as the server ranks it (accountPool.poolMetersForDevice, read through poolUsageOverlay). */
+/** One of this machine's accounts as the server ranks it (accountPool.poolMetersForDevice, read through poolUsageOverlay). */
 export interface PoolMeter {
   name: string;
   usage: CcUsage | null;
@@ -159,23 +160,25 @@ export interface PoolMeter {
  * fleet runs on it (ccUsagePoll.ts), and auto-switch ranks copies on the
  * server's overlay. A copy the server leaves out is one this person may no
  * longer draw, so it is left out here too. When the server could not be
- * asked, each copy says why it has no meter. */
+ * asked, each copy says why it has no meter. An account saved here keeps the
+ * reading of this machine unless the server's is newer: a session refused on
+ * another machine is news this one's meter does not have. */
 export function withServerPoolMeters(profiles: UsageProfile[], meters: readonly PoolMeter[] | { error: string }): UsageProfile[] {
   if ("error" in meters) return profiles.map((p) => (p.pool_share_id ? { ...p, pool_unread: meters.error } : p));
   const byName = new Map(meters.map((m) => [m.name, m]));
   return profiles.flatMap((p) => {
-    if (!p.pool_share_id) return [p];
     const m = byName.get(p.name);
+    if (!p.pool_share_id) return [m?.usage && m.usage.fetched_at > (p.usage?.fetched_at ?? 0) ? { ...p, usage: m.usage } : p];
     if (!m) return [];
     const { retry: _local, usage: _local2, ...rest } = p;
     return [m.usage ? { ...rest, usage: m.usage } : rest];
   });
 }
 
-/** loadLocalUsageProfiles with each pool copy's meter from the server (withServerPoolMeters). */
+/** loadLocalUsageProfiles with what the server knows of each account (withServerPoolMeters). */
 export async function loadUsageProfiles(): Promise<UsageProfile[]> {
   const profiles = loadLocalUsageProfiles();
-  if (!profiles.some((p) => p.pool_share_id)) return profiles;
+  if (!profiles.some((p) => p.email)) return profiles;
   let meters: PoolMeter[] | { error: string };
   try {
     const { convexClient } = await import("./remote/convexClient.js");

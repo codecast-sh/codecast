@@ -63,8 +63,9 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountPool.ts:eligibleTargets", account(2)],
   ["accountPool.ts:fillUnmeasuredSharedUsage", account(8)],
   ["accountPool.ts:holderProfile", account(2)],
-  ["accountPool.ts:listPool", split(named(1), other(6, "a pool share's login: read through loginFor, which names the person who shared it instead when the login is their own address and they hide it"))],
+  ["accountPool.ts:listPool", split(named(1), other(7, "a pool share's login: read through loginFor, which names the person who shared it instead when the login is their own address and they hide it"))],
   ["accountPool.ts:poolForDevice", split(account(7), named(1))], // the daemon of the device that draws on the pool needs the login to install and meter it; the name shown is built through loginFor
+  ["accountPool.ts:poolMetersForDevice", match(2)],
   ["accountPool.ts:poolUsageOverlay", account(6)],
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],
@@ -223,9 +224,9 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/accountSpread.ts:accountOf", account(2)], // counts the machines on each login, on the server only
   ["lib/accountSpread.ts:placementOf", account(1)], // looks up how many machines are on the login; sends the count alone
   ["lib/accountSpread.ts:keptAccounts", account(1)], // the logins kept for a person's own computers, compared on the server only
-  ["lib/limitMarks.ts:accountAtLimit", account(3)], // finds which login a limit message is about, on the server only
+  ["lib/limitMarks.ts:accountAtLimit", account(4)], // finds which login a limit message is about, on the server only
   ["lib/limitMarks.ts:applyLimitMarks", account(1)], // finds the login a limit message is about, on the server only
-  ["lib/limitMarks.ts:markLimits", account(2)], // matches a login to its share rows, which get the time its limit ends
+  ["lib/limitMarks.ts:markLimits", account(3)], // matches a login to its share rows, which get the time its limit ends
   ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
   ["lib/spawnAccount.ts:accountSpawnProblem", account(4)],
   ["lib/recoveryRecord.ts:recoveryDecision", account(4)], // the switch notice names the logins to the device's owner only

@@ -18,7 +18,7 @@ import { newestSignificantMessage, isBannerTurn } from "../inboxFilters";
 import { blockedAt, profileHasToken, runsPushedLogin, fleetAccount } from "../ccAccountsShared";
 import { poolUsageOverlay } from "../accountPool";
 import { fallbackProfiles, fleetRunsFamily, modelLimitFamily, type CcUsage } from "@codecast/shared/contracts";
-import { hasModelRoom, modelRoomPercent, type ModelPin } from "./modelRoom";
+import { hasModelRoom, modelRoomPercent, repin, type ModelPin } from "./modelRoom";
 
 /** An account a session was pinned to and parked on again is not tried again for that model this week. */
 const TRIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -116,7 +116,7 @@ export async function pinModelLimitParks(
     const target = modelPinTarget(profiles, family, parkedOn, tried.map((t) => t.profile), now);
     if (!target) continue;
     const pin: ModelPin = { family, profile: target.name, at: now, tried: [...tried, { profile: target.name, at: now }] };
-    await ctx.db.patch(conv._id, { cc_account: target.name, cc_account_auto: true, cc_account_model_pin: pin });
+    await ctx.db.patch(conv._id, { ...repin(conv, target.name), cc_account_model_pin: pin });
     byDevice.set(device.device_id, [...(byDevice.get(device.device_id) ?? []), conv]);
     moved.push({ conversation_id: conv._id, profile: target.name, family });
   }

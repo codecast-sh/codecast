@@ -588,6 +588,16 @@ describe("pool copies read the server's meter", () => {
     ]);
   });
 
+  test("a login saved here takes the server's reading only when it is newer, as a refusal elsewhere is", () => {
+    const full = { fetched_at: now - 60_000, session: { percent: 100, resets_at: now + H } };
+    const saved = (fetched_at: number) => ({ name: "spare", email: "s@x.com", usage: week(20, fetched_at) });
+    const read = (p: any, usage: any) => withServerPoolMeters([p], [{ name: p.name, usage }])[0];
+    expect(buildAccountUsage([read(saved(now - H), full)!], now)[0]).toMatchObject({ status: "exhausted", switch_target: false });
+    const fresh = saved(now);
+    expect(read(fresh, full)).toBe(fresh);
+    expect(read({ name: "(active login)", email: "a@x.com", active: true }, full)?.usage).toBe(full as any);
+  });
+
   test("when the server cannot be asked, each copy says so instead of blaming the daemon", () => {
     const rows = buildAccountUsage(withServerPoolMeters(
       [{ name: "pool-arc", email: "arc@x.com", pool_share_id: "sh1" }, { name: "spare", email: "s@x.com" }],
