@@ -15,18 +15,20 @@ export type ViewerTriage = Partial<Record<(typeof VIEWER_TRIAGE_FIELDS)[number],
 /** The stamps that put a session away or bring it back, as every inbox row
  *  carries them. inbox_killed_at is the retired marker: classifyWorkState keeps
  *  a killed row out of Working whatever stale flags it still carries. */
-export const putAwayRowFields = (conv: Doc<"conversations">) => ({
-  inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
-  inbox_stashed_at: conv.inbox_stashed_at ?? null,
-  inbox_snoozed_until: conv.inbox_snoozed_until ?? null,
-  inbox_stash_hidden: conv.inbox_stash_hidden ?? null,
-  fire_and_forget: conv.fire_and_forget ?? null,
-  inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
-  inbox_killed_at: conv.inbox_killed_at ?? null,
-  inbox_closed_at: conv.inbox_closed_at ?? null,
-  inbox_adopted_at: conv.inbox_adopted_at ?? null,
-  inbox_stash_ride: conv.inbox_stash_ride ?? null,
-});
+export function putAwayRowFields(conv: Doc<"conversations">) {
+  return {
+    inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
+    inbox_stashed_at: conv.inbox_stashed_at ?? null,
+    inbox_snoozed_until: conv.inbox_snoozed_until ?? null,
+    inbox_stash_hidden: conv.inbox_stash_hidden ?? null,
+    fire_and_forget: conv.fire_and_forget ?? null,
+    inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
+    inbox_killed_at: conv.inbox_killed_at ?? null,
+    inbox_closed_at: conv.inbox_closed_at ?? null,
+    inbox_adopted_at: conv.inbox_adopted_at ?? null,
+    inbox_stash_ride: conv.inbox_stash_ride ?? null,
+  };
+}
 
 /** False when a full conversation doc says no team owns it (its
  *  team_owner_team_id copy), so the caller skips the read. */
