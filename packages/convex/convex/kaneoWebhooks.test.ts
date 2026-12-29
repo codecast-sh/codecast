@@ -525,7 +525,7 @@ describe("what a delivery skips", () => {
   test("an event we do not sync, an unknown source and a paused source do nothing and call nothing", async () => {
     const w = await world();
     const fake = kaneo();
-    expect(await w.deliver("task.due_date_changed")).toEqual({ skipped: "unhandled_event" });
+    expect(await w.deliver("task.reminder_sent")).toEqual({ skipped: "unhandled_event" });
     const paused = await world({ status: "paused" });
     expect(await paused.deliver("task.created")).toEqual({ skipped: "source_paused" });
     const gone = await world();

@@ -353,6 +353,7 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   priorityShips: detailRetention(DETAIL_ROW_CAPS.priorityShips),
   commitCi: detailRetention(DETAIL_ROW_CAPS.commitCi),
   cleanThreads: detailRetention(DETAIL_ROW_CAPS.cleanThreads),
+  trackerFields: detailRetention(DETAIL_ROW_CAPS.trackerFields),
   messageGists: detailRetention(MAX_CACHED_MESSAGE_GISTS),
   codeChangeDetails: detailRetention(DETAIL_ROW_CAPS.codeChangeDetails),
   codeChanges: partitionCodeChangeRetention,
