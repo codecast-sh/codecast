@@ -472,16 +472,17 @@ test("a lane shared by any two machines offers and does what each would alone", 
   expect(shared).toBeGreaterThan(50);
 });
 
-test("a sign-in is offered only for a login with room for the model its sessions run", () => {
+test("a sign-in ends the wait only of sessions whose model has room on that login", () => {
   const scoped = (percent: number) => ({ ...read("spare", 30, 1), login_expired_at: NOW - H, usage: { ...read("spare", 30, 1).usage, scoped: [{ label: "Fable", percent, resets_at: NOW + 50 * H }] } });
   const signIn = (percent: number, model: string) => {
     const mac: LaneDevice = { ...rented, profiles: [{ ...rented.profiles[0], pool_share_id: "s1" }, scoped(percent)] };
     const [lane] = blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", pending_api_error_kind: "limit", model }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac], NOW), pool: [], now: NOW });
-    return [lane.state, lane.signIn?.email];
+    return [lane.state, lane.signIn?.email, lane.signIn?.ends];
   };
-  expect(signIn(100, "claude-fable-5-2")).toEqual(["wait", undefined]);
-  expect(signIn(100, "claude-opus-5-6")).toEqual(["wait", "spare@x.com"]);
-  expect(signIn(10, "claude-fable-5-2")).toEqual(["wait", "spare@x.com"]);
+  // The daemon waits for that login whatever the sessions run, so it is offered either way.
+  expect(signIn(100, "claude-fable-5-2")).toEqual(["wait", "spare@x.com", []]);
+  expect(signIn(100, "claude-opus-5-6")).toEqual(["wait", "spare@x.com", ["a"]]);
+  expect(signIn(10, "claude-fable-5-2")).toEqual(["wait", "spare@x.com", ["a"]]);
 });
 
 test("machines given different accounts keep rows of their own once their readings agree", () => {
@@ -500,13 +501,13 @@ test("a signed-out machine whose only login is spent for its sessions' model wai
   const lane = (kind: string, model: string, now = NOW) =>
     blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", pending_api_error_kind: kind, model }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac], now), pool: [], now })[0];
   for (const kind of ["auth", "limit", "connection", "context"]) {
-    expect([kind, lane(kind, "claude-fable-5-2").state, lane(kind, "claude-fable-5-2").signIn]).toEqual([kind, "wait", undefined]);
+    expect([kind, lane(kind, "claude-fable-5-2").state, lane(kind, "claude-fable-5-2").signIn?.ends]).toEqual([kind, "wait", []]);
     // For a model it still has room for, the sign-in is what brings them back.
-    expect([kind, lane(kind, "claude-opus-5-6").state, lane(kind, "claude-opus-5-6").signIn?.email]).toEqual([kind, "wait", "me@x.com"]);
+    expect([kind, lane(kind, "claude-opus-5-6").state, lane(kind, "claude-opus-5-6").signIn?.ends]).toEqual([kind, "wait", ["a"]]);
   }
   // So it is once the week has reset.
   const reset = lane("auth", "claude-fable-5-2", NOW + 51 * H);
-  expect([reset.state, reset.signIn?.email]).toEqual(["wait", "me@x.com"]);
+  expect([reset.state, reset.signIn?.ends]).toEqual(["wait", ["a"]]);
 });
 
 test("a kept-off account with a current reading for the sessions' model is offered before one without", () => {
