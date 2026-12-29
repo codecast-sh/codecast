@@ -3,7 +3,7 @@
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
 import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
-import { type TaskCtx, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
+import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { roleCharterOf } from "./roleCharter";
@@ -19,6 +19,41 @@ import { isSpawnedWorker } from "./workerSettleTrigger";
 import type { PendingEvent } from "./eventFilterValidator";
 import { notPriorityCard } from "./priorityCardAccess";
 import { ensureRoleEventTrigger } from "./triggerInsert";
+
+/** The stored claim and its reply carry the same identity, including retries by one daemon. */
+export function nextFiringClaim(task: Pick<Doc<"agent_tasks">, "firing_generation" | "schedule_type" | "requested_run_source">, daemonId: string, now: number, leaseMs: number) {
+  return {
+    ...claimRunSourceFields(task),
+    status: "running" as const,
+    lease_holder: daemonId,
+    lease_expires_at: now + leaseMs,
+    firing_claimed_at: now,
+    firing_generation: (task.firing_generation ?? 0) + 1,
+    firing_message_id: undefined,
+  };
+}
+
+export async function daemonCompletionAllowed(ctx: TaskCtx, task: Doc<"agent_tasks">, args: { daemon_id?: string; firing_generation?: number }): Promise<boolean> {
+  if (args.firing_generation !== undefined && args.firing_generation !== task.firing_generation) return false;
+  if (!args.daemon_id) return true;
+  if (task.lease_holder !== args.daemon_id) return false;
+  // Old daemons complete even when send returned null. Only an accepted
+  // message can complete an inject firing; a rejected send stays retryable.
+  return !task.originating_conversation_id || (task.status === "running"
+    && task.firing_claimed_at !== undefined && await hasAcceptedInject(ctx, task));
+}
+
+async function hasAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<boolean> {
+  return task.firing_message_id !== undefined || (task.firing_generation === undefined
+    && (await messagesForFiring(ctx, task)).length > 0);
+}
+
+/** A lost send reply must not turn its accepted message into another firing. */
+export async function completeAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<boolean> {
+  if (!task.originating_conversation_id || !(await hasAcceptedInject(ctx, task))) return false;
+  await patchTask(ctx, task, completedTaskRunFields(task, now, {}, false));
+  return true;
+}
 
 export function claimRunSourceFields(task: { schedule_type?: string; requested_run_source?: string }) {
   return {

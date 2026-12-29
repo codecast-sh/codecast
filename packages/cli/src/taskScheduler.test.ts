@@ -185,6 +185,28 @@ describe("TaskScheduler device affinity", () => {
   });
 });
 
+describe("inject claim receipt", () => {
+  for (const outcome of ["accepted", "rejected", "unanswered"] as const) {
+    it(`carries the claim and only completes an accepted send: ${outcome}`, async () => {
+      const task = { ...spawnTask("receipt"), originating_conversation_id: "home", firing_generation: 7 };
+      const { scheduler, calls } = makeScheduler([task], { claimResult: t => t });
+      const sent: any[][] = [], completed: any[][] = [];
+      scheduler.syncService.sendMessageToSession = async (...args: any[]) => {
+        sent.push(args);
+        if (outcome === "unanswered") throw new Error("connection lost");
+        return outcome === "accepted" ? "receipt" : null;
+      };
+      scheduler.syncService.completeTaskRun = async (...args: any[]) => { completed.push(args); return true; };
+      await scheduler.poll();
+      expect(sent).toHaveLength(1);
+      expect(sent[0][4]).toEqual({ task_id: "receipt", generation: 7, daemon_id: scheduler.daemonId });
+      expect(completed).toHaveLength(outcome === "accepted" ? 1 : 0);
+      if (outcome === "accepted") expect(completed[0][5]).toBe(7);
+      expect(calls.failed).toEqual([]);
+    });
+  }
+});
+
 describe("wake-time self-knowledge", () => {
   const injectTask = () => ({
     ...spawnTask("t1"),

@@ -55,3 +55,17 @@ describe("text fields of the daemon's writes", () => {
     expect(withCleanText({ seq: 1 })).toEqual({ seq: 1 });
   });
 });
+
+test("scheduler writes carry the claim identity through the wire", async () => {
+  const { sync, sent } = service();
+  const claim = { task_id: "t1", generation: 7, daemon_id: "d1" };
+  await sync.sendMessageToSession("c1", "check", "scheduler", undefined, claim);
+  await sync.completeTaskRun("t1", "d1", undefined, "c1", undefined, 7);
+  expect(sent[0].trigger_claim).toEqual(claim);
+  expect(sent[0].origin).toBe("scheduler");
+  expect(sent[1].firing_generation).toBe(7);
+  await sync.sendMessageToSession("c1", "hello");
+  await sync.completeTaskRun("t2", "d1");
+  expect(sent[2].trigger_claim).toBeUndefined();
+  expect(sent[3].firing_generation).toBeUndefined();
+});

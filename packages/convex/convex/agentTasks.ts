@@ -41,7 +41,7 @@ import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, rearmStoppedTriggers, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
@@ -1034,7 +1034,7 @@ export const claimTask = mutation({
     }
 
     const now = Date.now();
-    const sourceFields = claimRunSourceFields(task);
+    const claim = nextFiringClaim(task, args.daemon_id, now, LEASE_DURATION_MS);
     const continues = triggerFiringContinues(task);
     // Through patchTask (scheduled → running are both armed statuses, so the
     // home's armed_trigger_kind is unchanged — but every lifecycle writer
@@ -1042,10 +1042,7 @@ export const claimTask = mutation({
     // The parked session uuid rides out on the claimed task (the daemon
     // resumes it) and clears on the row: a run is resumed once.
     await patchTask(ctx, task, {
-      status: "running",
-      lease_holder: args.daemon_id,
-      lease_expires_at: now + LEASE_DURATION_MS,
-      firing_claimed_at: now,
+      ...claim,
       parked_run_session_uuid: undefined,
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
@@ -1056,10 +1053,9 @@ export const claimTask = mutation({
       ...(task.pending_events?.some((e) => e.after_claim)
         ? { pending_events: task.pending_events!.map(({ after_claim: _late, ...e }) => e) }
         : {}),
-      ...sourceFields,
     });
 
-    return { ...task, status: "running" as const, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
+    return { ...task, ...claim, ...(continues ? {} : { precheck_message: undefined }) };
   },
 });
 
@@ -1200,6 +1196,7 @@ export const completeTaskRun = mutation({
     api_token: v.string(),
     task_id: v.id("agent_tasks"),
     daemon_id: v.optional(v.string()),
+    firing_generation: v.optional(v.number()),
     summary: v.optional(v.string()),
     conversation_id: v.optional(v.string()),
     // Claude session UUID of the spawned run (from `claude --session-id`). Stored
@@ -1221,7 +1218,7 @@ export const completeTaskRun = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return false;
-    if (args.daemon_id && task.lease_holder !== args.daemon_id) return false;
+    if (!(await daemonCompletionAllowed(ctx, task, args))) return false;
 
     // Inject path: the daemon auto-completes the task on injection (without a
     // summary) so the lease doesn't expire and re-fire. The agent in the
@@ -2685,6 +2682,10 @@ export const reclaimStaleTasks = internalMutation({
     let reclaimed = 0;
     for (const task of runningTasks) {
       if (task.lease_expires_at && task.lease_expires_at < now) {
+        if (await completeAcceptedInject(ctx, task, now)) {
+          reclaimed++;
+          continue;
+        }
         // The device the trigger is bound to stopped beating (a laptop asleep, a machine offline): its daemon holds
         // the run and renews the lease when it wakes, and nothing else may serve the trigger. Wait for it; a re-fire
         // would duplicate the run on wake, and counting the lapse retired healthy triggers (ct-92447).

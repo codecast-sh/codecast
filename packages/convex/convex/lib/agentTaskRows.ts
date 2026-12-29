@@ -168,7 +168,7 @@ export function eventBatchAfterFiring(task: Pick<Doc<"agent_tasks">, "pending_ev
   return { pending_events: late.length ? late : undefined, run_at: late.length ? now : undefined };
 }
 
-const clearedFiringLease = { lease_holder: undefined, lease_expires_at: undefined, firing_claimed_at: undefined };
+const clearedFiringLease = { lease_holder: undefined, lease_expires_at: undefined, firing_claimed_at: undefined, firing_message_id: undefined };
 
 // Re-arm a retired schedule. Exists for the hide-gesture affordance: killing a
 // session cancels its injecting schedules as a side effect (see
@@ -432,11 +432,20 @@ async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId:
  *  cancelled before any machine took it never landed. */
 async function firingLanded(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<boolean> {
   if ((task.schedule_type !== "once" && task.schedule_type !== "event") || task.canceled_on_kill_from !== "running" || task.firing_claimed_at === undefined) return false;
-  const since: Doc<"pending_messages">[] = await ctx.db.query("pending_messages")
-    .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", task.originating_conversation_id).gte("created_at", task.firing_claimed_at))
-    .collect();
-  return since.some((m) => m.origin === "scheduler" && m.content.includes(`task-id="${task._id}"`)
-    && (m.status !== "cancelled" || !!(m.claimed_at || m.paste_verified_at || m.delivered_at || m.echo_message_id)));
+  return (await messagesForFiring(ctx, task)).some((m) => m.status !== "cancelled"
+    || !!(m.claimed_at || m.paste_verified_at || m.delivered_at || m.echo_message_id));
+}
+
+/** New claims name their receipt; pre-deployment claims use the existing timestamp lookup. */
+export async function messagesForFiring(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"pending_messages">[]> {
+  if (!task.originating_conversation_id || task.firing_claimed_at === undefined) return [];
+  const rows: Array<Doc<"pending_messages"> | null> = task.firing_generation !== undefined
+    ? (task.firing_message_id ? [await ctx.db.get(task.firing_message_id)] : [])
+    : await ctx.db.query("pending_messages")
+      .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", task.originating_conversation_id).gte("created_at", task.firing_claimed_at))
+      .collect();
+  return rows.filter((m): m is Doc<"pending_messages"> => m !== null && m.origin === "scheduler"
+    && m.content.includes(`task-id="${task._id}"`));
 }
 
 /** The pause a trigger returns under, or null when it returns armed. A project

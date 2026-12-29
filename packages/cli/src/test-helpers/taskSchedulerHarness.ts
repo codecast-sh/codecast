@@ -57,6 +57,7 @@ export function makeScheduler(
     sendMessageToSession: async (conversationId: string, prompt: string) => {
       calls.injected.push(conversationId);
       calls.prompts.push(prompt);
+      return `pending-${calls.injected.length}`;
     },
     completeTaskRun: async (taskId: string) => {
       calls.completed.push(taskId);
