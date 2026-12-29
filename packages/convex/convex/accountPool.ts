@@ -36,7 +36,7 @@ import { lineHostsRefuse } from "./ccSwitchAhead";
 import { applyLimitMarks, noteMark, withLimitMark, type LimitMark, type LimitMarks } from "./lib/limitMarks";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
-import { isCiReservation, POOL_PROFILE_PREFIX } from "@codecast/shared/contracts";
+import { isCiReservation, POOL_PROFILE_PREFIX, UNSAVED_LOGIN_NAME } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
 import { poolMasks } from "./lib/poolLogins";
 
@@ -700,9 +700,8 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
 }
 
 /**
- * The pool copies one of the caller's machines holds, each with the meter
- * auto-switch ranks it on (poolUsageOverlay), for `cast usage`. A copy the
- * caller may no longer draw is left out, as the overlay leaves it out.
+ * One machine's accounts, each with the meter auto-switch ranks it on, for
+ * `cast usage`. A copy the caller may no longer draw is left out.
  */
 export const poolMetersForDevice = query({
   args: { api_token: v.optional(v.string()), device_id: v.string() },
@@ -710,8 +709,9 @@ export const poolMetersForDevice = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const device = (await ownerDevices(ctx, userId)).find((d) => d.device_id === args.device_id);
-    const copies = (device?.cc_accounts?.profiles ?? []).filter((p) => p.pool_share_id);
-    const overlaid = await poolUsageOverlay(ctx, userId, copies);
+    const { profiles = [], active_email } = device?.cc_accounts ?? {};
+    const unsaved = active_email && !profiles.some((p) => p.email === active_email) ? [{ name: UNSAVED_LOGIN_NAME, email: active_email }] : [];
+    const overlaid = await poolUsageOverlay(ctx, userId, [...profiles, ...unsaved] as typeof profiles);
     return overlaid.map((p) => ({ name: p.name, pool_share_id: p.pool_share_id, usage: p.usage ?? null }));
   },
 });
@@ -730,7 +730,7 @@ export const listPool = query({
     if (!userId) return [];
     const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
     const cutoff = dayStartUtc(Date.now() - (POOL_SPLIT_DAYS - 1) * 24 * 3600_000);
-    const [namer, masks] = [personNamer(ctx, userId), await poolMasks(ctx, userId)];
+    const [namer, masks, reads] = [personNamer(ctx, userId), await poolMasks(ctx, userId), new PoolReads(ctx)];
     const names = new Map<string, string>();
     const nameOf = async (id: Id<"users">) => {
       const key = String(id);
@@ -774,7 +774,7 @@ export const listPool = query({
         profile_name: holder?.name ? masks.profileLabel(String(share._id)) ?? holder.name : null, // a profile is named for a login the reader may not read, so it reads as its label
         tier: holder?.tier ?? null,
         subscription: holder?.subscription ?? null,
-        usage: holder?.usage ?? null,
+        usage: withLimitMark(holder?.usage, await reads.limit(share.user_id, share.email), Date.now()) ?? null,
         machines: copies.filter((c: any) => memberIds.has(String(c.user_id))).length,
         shared_at: share.shared_at,
         split,

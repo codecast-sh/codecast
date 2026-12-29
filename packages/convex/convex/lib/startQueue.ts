@@ -5,6 +5,7 @@
 import type { QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { workspaceHasFeature } from "./teamFeatureGuard";
+import { limitLeft, repin } from "./modelRoom";
 import { startRank } from "./startQueueRank";
 import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot } from "../deviceRouting";
 import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
@@ -534,12 +535,12 @@ export async function enqueueStartSession(
   // machine is on now, and the row names no account the session is not on.
   if (ccAccount && accountOffStore(targetDevice?.cc_accounts, ccAccount, Date.now())) {
     ccAccount = undefined;
-    if (conv?.cc_account) await ctx.db.patch(opts.conversationId, { cc_account: undefined, cc_account_auto: undefined });
+    if (conv?.cc_account) await ctx.db.patch(opts.conversationId, { cc_account: undefined, cc_account_auto: undefined, ...limitLeft(conv) });
   }
   if (!ccAccount && targetDevice) {
     ccAccount = activeTokenProfile(targetDevice?.cc_accounts, Date.now());
     if (ccAccount && conv && (conv.cc_account !== ccAccount || conv.cc_account_auto !== true)) {
-      await ctx.db.patch(opts.conversationId, { cc_account: ccAccount, cc_account_auto: true });
+      await ctx.db.patch(opts.conversationId, repin(conv, ccAccount));
     }
   }
   if (ccAccount) args.cc_account = ccAccount;

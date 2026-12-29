@@ -1,4 +1,5 @@
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
+import { limitLeft } from "./lib/modelRoom";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
@@ -862,7 +863,7 @@ async function stampStarted(ctx: any, commandArgs: string | undefined, result: s
   const conv = id ? await ctx.db.get(id) : null;
   if (!conv) return;
   if (started.cc_account_left && conv.cc_account === started.cc_account_left) {
-    await ctx.db.patch(conv._id, { cc_account: undefined, cc_account_auto: undefined });
+    await ctx.db.patch(conv._id, { cc_account: undefined, cc_account_auto: undefined, ...limitLeft(conv) });
   }
   if (!started.worktree_path || conv.worktree_path === started.worktree_path) return;
   await ctx.db.patch(conv._id, {

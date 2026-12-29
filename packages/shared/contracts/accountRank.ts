@@ -3,6 +3,9 @@
 // spread out over the others.
 import { headroomScore, type CcUsage } from "./usageLimits";
 
+/** The row for a login a machine is signed in to but has not saved as a profile. */
+export const UNSAVED_LOGIN_NAME = "(active login)";
+
 /** Past this, an account is a last resort however few machines are on it. */
 export const ROOMY_PERCENT = 80;
 

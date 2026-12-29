@@ -86,7 +86,7 @@ import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines, type 
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
-import { usageMayBlockAnyModel } from "./lib/modelRoom";
+import { repin, usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
@@ -2273,7 +2273,7 @@ export const pinForResume = mutation({
     const pin = conv.claude_profile ? undefined : resumePinFor(conv, device ?? undefined, Date.now());
     const rewritten = (conv.cc_account ?? undefined) !== pin;
     if (rewritten) {
-      await ctx.db.patch(conv._id, { cc_account: pin, cc_account_auto: true });
+      await ctx.db.patch(conv._id, repin(conv, pin));
       console.log(
         `pinForResume: ${conv._id} parked (${conv.pending_api_error_kind}) on pin "${conv.cc_account}" — resuming under ${pin ? `"${pin}"` : "the keychain login"}`,
       );

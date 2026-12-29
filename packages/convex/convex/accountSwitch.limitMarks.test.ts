@@ -5,6 +5,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { pendingProposal } from "@codecast/shared/contracts";
 import { convexTest } from "convex-test";
 import { api, internal } from "./_generated/api";
+import { repin } from "./lib/modelRoom";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -36,12 +37,13 @@ async function world() {
     insert("account_shares", { user_id, provider: "claude", email, holder_device_id, shared_at: 1, ...extra });
   const as = (user: any) => t.withIdentity({ subject: `${user}|session` });
   /** A session on a machine whose transcript syncs a limit banner. */
-  const refuse = async (device_id: string, at: number, content: string, user = ada) => {
+  const refuse = async (device_id: string, at: number, content: string, user = ada, extra = {}) => {
     const id = await insert("conversations", {
       user_id: user, agent_type: "claude_code", session_id: crypto.randomUUID(), owner_device_id: device_id,
-      started_at: 1, updated_at: 1, message_count: 0, status: "active", skip_title_generation: true,
+      started_at: 1, updated_at: 1, message_count: 0, status: "active", skip_title_generation: true, ...extra,
     });
     await as(user).mutation(api.messages.addMessages, { conversation_id: id, messages: [{ role: "assistant", content, timestamp: at }] } as any);
+    return id;
   };
   const pass = (user = ada) => t.mutation(internal.accountSwitch.autoSwitchCheck, { user_id: user });
   const roster = async (user = ada) => (await as(user).query(api.accountSwitch.listAccountProfiles, {}))!.devices as any[];
@@ -50,7 +52,7 @@ async function world() {
     (await roster(user)).find((d) => d.device_id === device_id)?.profiles.find((p: any) => p.name === name)?.usage?.session?.percent;
   const rows = (table: string) => t.run(async (ctx) => ctx.db.query(table as any).collect()) as Promise<any[]>;
   const patch = (id: any, fields: any) => t.run(async (ctx) => ctx.db.patch(id, fields));
-  return { t, now, ada, resetIn, banner, person, insert, usage, profile, device, share, refuse, pass, roster, percent, rows, patch };
+  return { t, as, now, ada, resetIn, banner, person, insert, usage, profile, device, share, refuse, pass, roster, percent, rows, patch };
 }
 
 /** The account signed in on a Mac, and a cloud host that draws it from the pool. */
@@ -96,6 +98,47 @@ describe("a 5 hour refusal takes the account out everywhere", () => {
     expect(await w.percent("one", "j")).toBe(100);
     expect(await w.percent("two", "mine")).toBe(100);
     expect(await w.percent("bobs", "j", bob)).toBe(12);
+  });
+
+  test("a pinned session names its own account, a pin the machine cannot place names nobody", async () => {
+    const w = await world();
+    const old = w.usage(15, w.now - HOUR);
+    const accounts = () => [w.profile("a", "a@x.com", { ...old, session: { percent: 15, resets_at: w.now - 1000 } }), w.profile("j", "j@x.com", { ...old, session: { percent: 15, resets_at: w.now - 1000 } })];
+    await w.device(w.ada, "one", accounts(), { active_email: "a@x.com" });
+    await w.device(w.ada, "two", accounts());
+    await w.refuse("one", w.now - 2000, w.banner(w.resetIn(2)), w.ada, { cc_account: "gone" });
+    await w.pass();
+    expect(await w.rows("account_limits")).toEqual([]);
+    await w.refuse("one", w.now - 1000, w.banner(w.resetIn(3)), w.ada, { cc_account: "j" });
+    await w.pass();
+    expect((await w.rows("account_limits")).map((r) => r.email)).toEqual(["j@x.com"]);
+    expect([await w.percent("two", "a"), await w.percent("two", "j")]).toEqual([15, 100]);
+  });
+
+  test("a session on the pool copy its machine runs marks the account; one pinned elsewhere since the refusal marks no wrong one", async () => {
+    const w = await pooled();
+    const moved = await w.refuse("host", w.now - 2000, w.banner(w.resetIn(3)));
+    await w.patch(moved, repin((await w.t.run(async (ctx) => ctx.db.get(moved))) as any, "pool-j"));
+    await w.pass();
+    expect(await w.rows("account_limits")).toEqual([]);
+    await w.refuse("host", w.now - 1000, w.banner(w.resetIn(2)), w.ada, { cc_account: "pool-j" });
+    await w.pass();
+    expect((await w.rows("account_limits")).map((r) => r.limit_until)).toEqual([w.resetIn(2)]);
+    expect(await w.percent("mac", "j")).toBe(100);
+  });
+
+  test("the pool list and cast usage read it too, until a newer reading", async () => {
+    const w = await pooled();
+    await w.device(w.ada, "two", [w.profile("mine", "j@x.com")]);
+    await w.device(w.ada, "three", [], { active_email: "j@x.com" });
+    await w.refuse("host", w.now - 1000, w.banner(w.resetIn(2)));
+    await w.pass();
+    const usage = async (device_id: string) => (await w.as(w.ada).query(api.accountPool.poolMetersForDevice, { device_id }))!.map((r: any) => [r.name, r.usage?.session?.percent]);
+    const listed = async () => (await w.as(w.ada).query(api.accountPool.listPool, {})).map((r: any) => r.usage?.session?.percent);
+    expect([await usage("two"), await usage("three"), await usage("host")]).toEqual([[["mine", 100]], [["(active login)", 100]], [["pool-j", 100]]]);
+    expect(await listed()).toEqual([100]);
+    await w.patch(w.mac, { cc_accounts: { profiles: [w.profile("j", "j@x.com", w.usage(5, w.now))] } });
+    expect(await listed()).toEqual([5]);
   });
 
   test("a machine that went offline before the pass still takes the account out for the others", async () => {

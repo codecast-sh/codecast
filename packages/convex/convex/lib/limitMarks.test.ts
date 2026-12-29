@@ -66,6 +66,11 @@ describe("accountAtLimit", () => {
     expect(accountAtLimit({ until, at, profiles, fleetEmail: "fleet@x.com", fleetSince: at - 1 })).toBe("fleet@x.com");
     expect(accountAtLimit({ until, at, profiles, fleetEmail: "fleet@x.com", fleetSince: at + 1 })).toBeUndefined();
   });
+  test("a pinned session's own account, unless its live window resets at another time", () => {
+    const profiles = [p("pinned", at - HOUR), p("other", until), p("fleet")];
+    expect(accountAtLimit({ until, at, profiles, pinned: "Pinned@x.com" })).toBe("pinned@x.com");
+    expect(accountAtLimit({ until, at, profiles: [p("pinned", at + HOUR), p("other", until)], pinned: "pinned@x.com" })).toBe("other@x.com");
+  });
   test("nobody when the machine's account has a live window that resets at another time", () => {
     expect(accountAtLimit({ until, at, profiles: [p("fleet", at + HOUR)], fleetEmail: "fleet@x.com" })).toBeUndefined();
   });

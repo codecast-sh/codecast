@@ -8,6 +8,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { CcUsage } from "@codecast/shared/contracts";
 import { fleetAccount } from "../ccAccountsShared";
 import { runsOnClaudeProfile } from "../sessionLaunch";
+import { pooledPinOffStore } from "./modelRoom";
 import { SESSION_RESET_MATCH_MS } from "./spendCaps";
 
 const key = (email?: string | null) => (email ?? "").trim().toLowerCase();
@@ -15,14 +16,19 @@ const key = (email?: string | null) => (email ?? "").trim().toLowerCase();
 type Metered = { email?: string; usage?: CcUsage | null };
 
 /**
- * The account a banner is about. A running session keeps the account it
- * started with after its machine moves, so the machine's account is not proof.
+ * The account a banner is about. A session pinned to an account ran on it,
+ * unless its meter shows a live window that resets at another time. Without a
+ * pin, a running session keeps the account it started with after its machine
+ * moves, so the machine's account is not proof.
  * The account whose own window resets then is. With no such window the
  * machine's account is taken, but only when the machine was already on it and
  * its meter does not show a live window that resets at another time.
  */
-export function accountAtLimit(input: { until: number; at: number; profiles: readonly Metered[]; fleetEmail?: string; fleetSince?: number }): string | undefined {
+export function accountAtLimit(input: { until: number; at: number; profiles: readonly Metered[]; fleetEmail?: string; fleetSince?: number; pinned?: string }): string | undefined {
   const { until, at, profiles } = input;
+  const pinned = key(input.pinned);
+  const elsewhere = (resets?: number) => resets !== undefined && resets > at && Math.abs(resets - until) > SESSION_RESET_MATCH_MS;
+  if (pinned && !profiles.some((p) => key(p.email) === pinned && elsewhere(p.usage?.session?.resets_at))) return pinned;
   const fleet = key(input.fleetEmail);
   const onFleet = !!fleet && (input.fleetSince === undefined || input.fleetSince <= at);
   const matches = new Set(profiles
@@ -74,14 +80,23 @@ export async function markLimits(
   now: number,
 ): Promise<void> {
   const limits = parks
-    .filter((c) => c.owner_device_id === machine.device_id && c.pending_api_error_kind === "limit" && c.agent_type !== "codex" && !c.cc_account && !runsOnClaudeProfile(c))
-    .flatMap((c) => (c.session_limit && c.session_limit.until > now ? [c.session_limit] : []));
+    .filter((c) => c.owner_device_id === machine.device_id && c.pending_api_error_kind === "limit" && c.agent_type !== "codex" && !runsOnClaudeProfile(c))
+    .flatMap((c) => (c.session_limit && c.session_limit.until > now ? [{ ...c.session_limit, pin: c.cc_account }] : []));
   if (!limits.length) return;
   const profiles = await readProfiles();
   const fleet = fleetAccount(machine.cc_accounts, now);
   const marks: LimitMarks = new Map();
-  for (const { until, at } of limits) {
-    const email = accountAtLimit({ until, at, profiles, fleetEmail: fleet.email, fleetSince: machine.cc_accounts?.active_since });
+  const fleetSince = machine.cc_accounts?.active_since;
+  for (const { until, at, pin, repinned } of limits) {
+    // A pooled copy runs only while it is the machine's own account, so a pin
+    // on one the machine is off says no more than no pin.
+    const pinned = pooledPinOffStore(pin, machine.cc_accounts?.profiles, fleet.profile) ? undefined : pin;
+    const email = accountAtLimit(repinned
+      ? { until, at, profiles }
+      : pinned
+        // A pin this machine has no login for says nothing about its own account.
+        ? { until, at, profiles, pinned: machine.cc_accounts?.profiles.find((p) => p.name === pinned)?.email }
+        : { until, at, profiles, fleetEmail: fleet.email, fleetSince });
     if (email) noteMark(marks, email, { limit_until: until, limit_seen_at: at });
   }
   for (const [email, mark] of marks) {

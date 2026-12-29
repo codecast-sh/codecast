@@ -54,3 +54,16 @@ export function pooledPinOffStore(
   const profile = profiles.find((p) => p.name === pin);
   return profile ? !!profile.pool_share_id : isPoolProfileName(pin);
 }
+
+type Limited = { session_limit?: { until: number; at: number; repinned?: boolean } };
+
+/** Goes with every rewrite of a session's pin. A limit it is parked on was the
+ *  account it leaves, which its pin stops naming here. */
+export function limitLeft(conv: Limited): Limited {
+  return conv.session_limit ? { session_limit: { ...conv.session_limit, repinned: true } } : {};
+}
+
+/** The patch by which the server pins a session to another account. */
+export function repin(conv: Limited, pin: string | undefined) {
+  return { cc_account: pin, cc_account_auto: true, ...limitLeft(conv) };
+}

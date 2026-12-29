@@ -1462,7 +1462,9 @@ export default defineSchema({
     // names resets, and when it was printed. Written and cleared with limit_resets.
     // Every park carries its own, so a recovery pass weighs all of them for the
     // accounts they name (lib/limitMarks.ts) without reading a transcript.
-    session_limit: v.optional(v.object({ until: v.number(), at: v.number() })),
+    // repinned: the session was pinned to another account since, so its pin no
+    // longer says which one refused it.
+    session_limit: v.optional(v.object({ until: v.number(), at: v.number(), repinned: v.optional(v.boolean()) })),
     // When codecast last restarted this session after its context filled and
     // could not be compacted (handoff.recoverContext). A second overflow
     // inside the cooldown after a brief stays parked for a person.

@@ -17,6 +17,7 @@ import {
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
 import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
+import { repin } from "./modelRoom";
 import { keptStopped, recordsMachines } from "./recordsHold";
 
 export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: Id<"conversations">): Promise<boolean> {
@@ -252,7 +253,7 @@ export async function insertSwitchCommands(
         ? tokenBackedProfile(device?.cc_accounts, { profile: localProfile }, opts.now)
         : continueTargetPin(device, opts.now);
       for (const c of restart) {
-        if ((c.cc_account ?? undefined) !== pin) await ctx.db.patch(c._id, { cc_account: pin, cc_account_auto: true });
+        if ((c.cc_account ?? undefined) !== pin) await ctx.db.patch(c._id, repin(c, pin));
       }
     }
     if (restart.length === 0 && !(switchRequested && !isRemote)) continue;
