@@ -1,4 +1,4 @@
-import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
+import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText, neutralizeFrameTags } from "@codecast/shared/contracts";
 import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
 import { makeFunctionReference } from "convex/server";
@@ -43,6 +43,7 @@ import {
   nameOutside,
 } from "./lib/access";
 import { planReadersReadDoc } from "./lib/planDoc";
+import { publicPersonName } from "./lib/personNaming";
 import { notFound } from "./lib/auth";
 import { claimShareToken } from "./lib/shareToken";
 import { cliDocWriter, docLiveState, docRevision, markdownToDoc, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
@@ -2063,11 +2064,16 @@ export const expandMentions = query({
         } else if (mention.type === "doc" && mention.id) {
           const doc = await ctx.db.get(mention.id as Id<"docs">);
           if (doc && (await canAccessDoc(ctx, userId, doc))) {
-            let md = `\n\n---\n### Doc: ${doc.title}\n`;
+            let md = `\n\n---\n### Doc: ${inlineForeignText(doc.title)}\n`;
             md += `Type: ${doc.doc_type || "note"}`;
-            if ((doc as any).labels?.length) md += ` | Labels: ${(doc as any).labels.join(", ")}`;
+            if ((doc as any).labels?.length) md += ` | Labels: ${inlineForeignText((doc as any).labels.join(", "))}`;
             md += `\n\n`;
-            if (doc.content) md += `${renderDocMentionExcerpt(doc.content, String(doc._id))}\n`;
+            if (doc.content) {
+              const excerpt = renderDocMentionExcerpt(doc.content, String(doc._id));
+              // Their own doc may be the brief itself; one somebody else wrote is marked as theirs.
+              const own = String(doc.user_id) === String(userId);
+              md += `${own ? excerpt : fenceForeignText(excerpt, `a doc ${publicPersonName(await ctx.db.get(doc.user_id)) ?? "someone else"} wrote`)}\n`;
+            }
             // Related conversations
             const linkedConvs = await ctx.db.query("conversations")
               .withIndex("by_user_updated", (c: any) => c.eq("user_id", userId))
@@ -2077,7 +2083,7 @@ export const expandMentions = query({
             if (docSessions.length > 0) {
               md += `#### Related Sessions\n\n`;
               for (const s of docSessions) {
-                md += `- **${s.title || "Untitled"}** \`${(s as any).short_id}\` (${(s as any).message_count || 0} msgs)\n`;
+                md += `- **${inlineForeignText(s.title) || "Untitled"}** \`${(s as any).short_id}\` (${(s as any).message_count || 0} msgs)\n`;
               }
               md += `\n`;
             }
@@ -2110,8 +2116,8 @@ export const expandMentions = query({
             let md = `\n\n---\n### Label: ${(bucket as any).name}\n`;
             md += `${convs.length} session${convs.length === 1 ? "" : "s"} filed under this label\n\n`;
             for (const s of convs as any[]) {
-              md += `- **${s.title || "Untitled"}** \`${s.short_id}\` (${s.message_count || 0} msgs${s.project_path ? `, ${s.project_path}` : ""})`;
-              if (s.idle_summary) md += ` — ${s.idle_summary.slice(0, 150)}`;
+              md += `- **${inlineForeignText(s.title) || "Untitled"}** \`${s.short_id}\` (${s.message_count || 0} msgs${s.project_path ? `, ${s.project_path}` : ""})`;
+              if (s.idle_summary) md += ` — ${inlineForeignText(s.idle_summary.slice(0, 150))}`;
               md += `\n`;
             }
             md += `\n> \`cast sessions --label "${(bucket as any).name}" -a\` for live state · \`cast read <id>\` for a transcript\n---\n`;
@@ -2123,6 +2129,8 @@ export const expandMentions = query({
         }
       } catch {}
     }
+    // The composer puts this under the person's own words: no text in it opens or ends a frame there.
+    for (const r of results) r.markdown = neutralizeFrameTags(r.markdown, ["untrusted"]);
     return results;
   },
 });
