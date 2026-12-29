@@ -212,10 +212,11 @@ export async function treeWithRetries(make: () => Promise<ScratchTree>, why: str
  *  station's trees. */
 export async function acquiredTree(repo: string, at: string): Promise<ScratchTree> {
   const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("../workspace/lifecycle.js");
+  const { makingFirst } = await import("../workspace/materializeSlot.js");
   const name = `${SCRATCH_PREFIX}${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
   const branch = `codecast/${name}`;
   const purpose = { kind: "merge-scratch" as const, pid: process.pid, started_at: Date.now() };
-  const { workspace } = await acquireWorkspace(repo, name, { branch, startPoint: at, purpose, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true });
+  const { workspace } = await makingFirst(() => acquireWorkspace(repo, name, { branch, startPoint: at, purpose, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true }));
   let released = false;
   const release = async () => {
     if (released) return;
@@ -237,7 +238,7 @@ export async function acquiredTree(repo: string, at: string): Promise<ScratchTre
   let setUp = false;
   return {
     path: workspace.path,
-    setup: async (again = false) => { if (!setUp || again) { await healWorkspace(repo, name); setUp = true; } },
+    setup: async (again = false) => { if (!setUp || again) { await makingFirst(() => healWorkspace(repo, name)); setUp = true; } },
     release,
   };
 }

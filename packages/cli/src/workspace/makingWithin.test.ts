@@ -12,7 +12,8 @@ import { machineSlotDir } from "../machineSlot.js";
 import { machineMemoryProbe } from "../watcherMemory.js";
 import { stepCheckout } from "../deployAtCommit.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
-import { makingWithin, materializing, NoRoomToMake } from "./materializeSlot.js";
+import { makingFirst, makingWithin, materializing, NoRoomToMake } from "./materializeSlot.js";
+import { acquiredTree } from "../workflow/mergeScratch.js";
 
 isolateCodecastDirEachTest("cast-materialize-");
 
@@ -81,6 +82,41 @@ describe("making a deploy's tree while change runs hold every place", () => {
     await changeRunMaking();
     let made = false;
     await makingWithin(1_500, () => materializing("worktree deploy-cli", async () => { made = true; }));
+    expect(made).toBe(true);
+  }, 30_000);
+
+  // 2026-12-29: a landing holding the repository's lease waited over 28 minutes behind other sessions' worktrees.
+  test("a landing's tree takes that place too, checkout and setup both, while change runs hold the rest and queue for more", async () => {
+    plenty();
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "landing-tree-"));
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.t", ...args], { encoding: "utf-8" }).trim();
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "base");
+    await changeRunMaking();
+    await changeRunMaking();
+    let queuedRan = false;
+    const changeRun = materializing("worktree change-run-3", async () => { queuedRan = true; });
+    await queued(1);
+    const tree = await acquiredTree(repo, git("rev-parse", "HEAD"));
+    await tree.setup();
+    expect(fs.existsSync(tree.path)).toBe(true);
+    expect(queuedRan).toBe(false);
+    await tree.release();
+    holders.pop()!();
+    await changeRun;
+    fs.rmSync(repo, { recursive: true, force: true });
+  }, 60_000);
+
+  test("a landing waits for its place however long, never failing for want of one", async () => {
+    shortOfMemory();
+    await someoneMaking();
+    let made = false;
+    const landing = makingFirst(() => materializing("worktree merge-scratch", async () => { made = true; }));
+    await Bun.sleep(2_500);
+    expect(made).toBe(false);
+    held!();
+    held = null;
+    await landing;
     expect(made).toBe(true);
   }, 30_000);
 
