@@ -32,7 +32,8 @@ export async function requestTargetDeployCore(
   args: { api_token?: string; finalize?: Doc<"deploys">["finalize_inputs"]; team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; auto?: boolean; client_key?: string; request_id?: string; actor?: string; paused?: boolean },
 ): Promise<{ _id: string; short_id: string; target: string; action: string; sha: string | null; commits: number }> {
   const workspace = teamKey(args.team_id);
-  if (!(await workspaceGrantsAccess(ctx, userId, workspace))) throw new Error("Not a member of that team");
+  // An automatic send asks as the publisher, who may have left since (leftTeam below).
+  if (!args.auto && !(await workspaceGrantsAccess(ctx, userId, workspace))) throw new Error("Not a member of that team");
   const name = args.target.trim().toLowerCase();
   const candidates = (await targetRows(ctx, workspace, args.repository ? repositoryArg(args.repository) : undefined)).filter((r) => r.name === name);
   if (!candidates.length) throw new Error(`No deploy target ${name}: declare it as a [[target]] in .codecast/deploy.toml and publish (cast line deploy targets --publish)`);
@@ -66,6 +67,8 @@ export async function requestTargetDeployCore(
   // Refused before anything is written: a deploy written first stays "requested" with nothing to run it once an
   // automatic send catches the throw, and refuses every send after it (codecast's cli target, 2026-12-16).
   const sender: Id<"users"> = action === "rollback" && args.paused ? t.publisher_user_id : userId;
+  // A target is only its publisher's to run while they are on the team: the machine of someone who left gets nothing.
+  if (!args.here && !viaGithub && !(await workspaceGrantsAccess(ctx, sender, workspace))) throw new Error(`${name} runs on the machine of someone who left the team: publish it from a member's machine (cast line deploy targets --publish)`);
   const notYours = (why: string) => new Error(`${name} runs on the machine that published it, ${NOT_YOUR_MACHINE}: ask its owner, or run \`cast line deploy --target ${name} --go\` there (${why})`);
   if (!args.here && !viaGithub && !(await ownDevice(ctx, sender, t.device_id!))) throw notYours("That machine is not yours: only its owner can send it commands");
   const deploys = await targetDeploys(ctx, workspace, name);

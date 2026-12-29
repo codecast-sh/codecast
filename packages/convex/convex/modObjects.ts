@@ -3,6 +3,7 @@ import { mutation, query } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamMember } from "./privacy";
+import { modsSharedWith } from "./modLocal";
 import { accessStampFromDoc, authorizedFor, computeWorkspaceKey, heldKeysFor } from "./lib/accessKeys";
 import {
   OBJECT_PREFIX_RE, OBJECT_SHORT_ID_RE, RESERVED_OBJECT_PREFIXES,
@@ -22,8 +23,7 @@ const LIST_PER_WORKSPACE = 1000;
 
 async function kindFor(ctx: any, userId: Id<"users">, teamId: Id<"teams"> | undefined, prefix: string): Promise<ModObjectKind | null> {
   const mine = await ctx.db.query("mods").withIndex("by_user_name", (q: any) => q.eq("user_id", userId)).collect();
-  const team = teamId ? await ctx.db.query("mods").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect() : [];
-  for (const row of [...mine, ...team.filter((r: any) => r.shared)]) {
+  for (const row of [...mine, ...(teamId ? await modsSharedWith(ctx, teamId) : [])]) {
     const kind = ((row.manifest as ModManifest)?.objects ?? []).find((k) => k.prefix === prefix);
     if (kind) return kind;
   }
@@ -248,8 +248,7 @@ export const cliKinds = query({
     const rows = await ctx.db.query("mods").withIndex("by_user_name", (q: any) => q.eq("user_id", userId)).collect();
     for (const key of held) {
       if (!key.startsWith("team:")) continue;
-      const teamRows = await ctx.db.query("mods").withIndex("by_team_id", (q: any) => q.eq("team_id", key.slice(5))).collect();
-      rows.push(...teamRows.filter((r: any) => r.shared && String(r.user_id) !== String(userId)));
+      rows.push(...(await modsSharedWith(ctx, key.slice(5) as Id<"teams">)).filter((r) => String(r.user_id) !== String(userId)));
     }
     const kinds: (ModObjectKind & { mod: string })[] = [];
     for (const r of rows) for (const k of (r.manifest as ModManifest)?.objects ?? []) if (!kinds.some((x) => x.prefix === k.prefix)) kinds.push({ ...k, mod: r.name });

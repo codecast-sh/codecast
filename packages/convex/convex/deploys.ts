@@ -497,6 +497,7 @@ async function askForDeploy(
     // A person's press runs on their own machine; the role's runs on the
     // machine of whoever published the profile, the checkout the path lives in.
     const runner = asker.kind === "person" ? asker.userId : (profile.publisher_user_id as Id<"users">);
+    if (!(await workspaceGrantsAccess(ctx, runner, workspace))) throw new Error("The machine that publishes this flow belongs to someone who left the team: publish the flow from a member's machine");
     try {
       await enqueueConfigCommand(ctx, runner, "line_deploy", JSON.stringify({ deploy: shortId, root: profile.root }), profile.device_id, opts.requestId);
     } catch (err) {

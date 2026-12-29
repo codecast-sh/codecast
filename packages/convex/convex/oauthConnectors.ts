@@ -568,8 +568,9 @@ export const deleteConnection = internalMutation({
 
 /**
  * The connection a piece of work acts through: the work's team's, else the
- * acting user's personal one. Credential fields only, for the refresh action;
- * nothing hands a token to a client. A pending (unconfirmed) row is no
+ * acting user's personal one, while that person is on the team: a grant lent to
+ * a team's work ends when its owner leaves. Credential fields only, for the
+ * refresh action; nothing hands a token to a client. A pending (unconfirmed) row is no
  * connection.
  */
 export async function connectionForWork(
@@ -580,6 +581,7 @@ export async function connectionForWork(
   const confirmed = (row: any) => (row && !row.pending_confirm_hash ? row : null);
   const team = scope.team_id ? confirmed(await connectionRowFor(ctx, provider, { team_id: scope.team_id })) : null;
   if (team) return team;
+  if (scope.team_id && scope.user_id && !(await stillAuthorized(ctx, { team_id: scope.team_id }, scope.user_id))) return null;
   return scope.user_id ? confirmed(await connectionRowFor(ctx, provider, { user_id: scope.user_id })) : null;
 }
 
