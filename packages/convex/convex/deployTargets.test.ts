@@ -750,6 +750,27 @@ describe("rolling production back (DP19)", () => {
     expect(p.lifted_at).toBeUndefined();
   });
 
+  test("a pause counted from a commit of another team's says it may not lift by itself", async () => {
+    const { t, ctx } = await rolledBack(["api/b.ts"]);
+    t.teams[0].timezone = "America/Los_Angeles";
+    // With no Release Captain the reminder goes to whoever paused, as a notification.
+    t.org_roles.length = 0;
+    const wednesday = Date.parse("2026-11-25T18:00:00Z");
+    const said = async () => {
+      t.notifications = [];
+      Object.assign(t.deploy_pauses[0], { created_at: wednesday - 5 * 3_600_000, reminded_at: undefined });
+      expect(await remindCore(ctx, wednesday)).toBe(1);
+      expect(t.notifications.map((n) => [n.type, String(n.recipient_user_id)])).toEqual([["production_paused", ME]]);
+      return t.notifications[0].message.includes("this pause may not lift by itself: lift it by hand");
+    };
+    expect(await endingOf(ctx, t.deploy_pauses[0])).toBe("waiting");
+    expect(await said()).toBe(false);
+    for (const c of t.commits) c.team_id = "another_team";
+    expect(await endingOf(ctx, t.deploy_pauses[0])).toBe("unreadable");
+    expect(await said()).toBe(true);
+    expect(await liftEndedPauses(ctx, REPO)).toEqual([]);
+  });
+
   test("a standing pause reminds whoever lifts it only inside the team's working hours", async () => {
     const { t, ctx } = await rolledBack(["api/b.ts"]);
     t.teams[0].timezone = "America/Los_Angeles";

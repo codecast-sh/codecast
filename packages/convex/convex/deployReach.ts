@@ -10,13 +10,12 @@ import { requireUserOrToken } from "./lib/auth";
 import { canAccessPullRequest, workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
 import { withPrParts } from "./lib/prParts";
-import { commitBySha, landingFiles } from "./lib/commitOnMain";
+import { commitBySha, landingFiles, rowsOfSha } from "./lib/commitOnMain";
 import { reachOf } from "./lib/deployReachRead";
-import { accessibleCommits } from "./commits";
 import type { DeployReach } from "@codecast/shared/contracts/deployReach";
 
 // The reading itself is a leaf (lib/deployReachRead); every importer keeps this path.
-export { EARLY_SLACK_MS, placedWindow, placesIn, reachDeployOf, reachOf, reachTargets } from "./lib/deployReachRead";
+export { EARLY_SLACK_MS, placedWindow, placesIn, reachDeployOf, reachOf, reachTargets, type PlaceOf } from "./lib/deployReachRead";
 
 const PR_REF = /^([^/\s#@]+\/[^/\s#@]+)#(\d+)$/;
 const COMMIT_REF = /^([^/\s#@]+\/[^/\s#@]+)@([0-9a-f]{7,40})$/i;
@@ -41,10 +40,11 @@ export const get = query({
         .first();
       if (!row || row.state !== "merged" || !(await canAccessPullRequest(ctx, userId, row))) return null;
       const sha = row.merge_commit_sha ?? null;
-      const commit = sha ? await commitBySha(ctx, repository, sha) : null;
+      const canRead = (w: string) => workspaceGrantsAccess(ctx, userId, w);
+      const commit = sha ? await commitBySha(ctx, `user:${userId}`, repository, sha) : null;
       const { files: prFiles } = await withPrParts(ctx, row, ["files"]);
       const files = prFiles?.length ? prFiles.map((f) => f.filename) : commit?.files?.map((f) => f.filename) ?? null;
-      const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, userId, w), repository, { sha, main_at: commit?.main_at ?? null, merged_at: row.merged_at ?? null }, files);
+      const reach = await reachOf(ctx, canRead, repository, { sha, main_at: commit?.main_at ?? null, merged_at: row.merged_at ?? null }, files);
       return reach ? { ...reach, _id: ref, ref } : null;
     }
     const c = COMMIT_REF.exec(ref);
@@ -68,18 +68,16 @@ export const many = query({
 
 /** A main commit's reach, by a sha prefix in a named repository, or by a full sha in whichever repository main ordered it. */
 async function commitReach(ctx: any, userId: any, ref: string, sha: string, repository: string | null): Promise<(DeployReach & { _id: string; ref: string }) | null> {
-  const prefix = sha.toLowerCase();
-  // Every row of the commit (a session's and the webhook's): readable through any, ordered on main by the one that is.
-  const rows: Doc<"commits">[] = (await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.gte("sha", prefix).lt("sha", `${prefix}~`)).take(20))
-    .filter((r: Doc<"commits">) => r.sha.startsWith(prefix) && (!repository || !r.repository || normalizeRepository(r.repository) === repository));
+  const canRead = (w: string) => workspaceGrantsAccess(ctx, userId, w);
+  // The rows of the viewer's teams: main's order is each team's own, so the row that places the commit is one of theirs.
+  const rows = (await rowsOfSha(ctx, `user:${userId}`, sha)).filter((r) => !repository || !r.repository || normalizeRepository(r.repository) === repository);
   // A commit main never ordered is on a branch: nothing deploys it. A full sha alone may sit on main in more than one
   // repository (a fork beside its upstream): each is tried in turn, through the rows of that repository only.
   const repos = repository ? [repository] : [...new Set(rows.filter((r) => r.main_at != null && r.repository).map((r) => normalizeRepository(r.repository!)))];
   for (const repo of repos) {
-    const mine = repository ? rows : rows.filter((r) => r.repository && normalizeRepository(r.repository) === repo);
-    const commit = mine.find((r) => r.main_at != null);
-    if (!commit || !(await accessibleCommits(ctx, userId, mine)).length) continue;
-    const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, userId, w), repo, { sha: commit.sha, main_at: commit.main_at!, merged_at: commit.main_at! }, await landingFiles(ctx, commit));
+    const commit = rows.find((r) => r.main_at != null && (repository || (r.repository && normalizeRepository(r.repository) === repo)));
+    if (!commit) continue;
+    const reach = await reachOf(ctx, canRead, repo, { sha: commit.sha, main_at: commit.main_at!, merged_at: commit.main_at! }, await landingFiles(ctx, commit));
     if (reach) return { ...reach, _id: ref, ref };
   }
   return null;

@@ -33,9 +33,9 @@ function ctxAs(userId: string, o: { priorities?: boolean } = {}) {
     // Main's rows: a checkout's numstat counts its lines, a push webhook names files with none (its insertions count
     // files), and a squash merge's lines are its pull request's.
     commits: [
-      { _id: "c_a", sha: SHA_A, repository: "o/r", message: "one", files: [{ filename: "x.ts", status: "modified", additions: 7, deletions: 2, changes: 9 }, { filename: "y.ts", status: "added", additions: 3, deletions: 0, changes: 3 }], insertions: 10, deletions: 2, pr_number: 41 },
-      { _id: "c_b", sha: SHA_B, repository: "o/r", message: "two (#42)", files: [{ filename: "z.ts", status: "modified", additions: 0, deletions: 0, changes: 0 }], insertions: 1, deletions: 0 },
-      { _id: "c_c", sha: SHA_C, repository: "o/r", message: "three", files: [{ filename: "w.ts", status: "modified", additions: 0, deletions: 0, changes: 0 }], insertions: 1, deletions: 0 },
+      { _id: "c_a", sha: SHA_A, repository: "o/r", team_id: TEAM, message:"one", files: [{ filename: "x.ts", status: "modified", additions: 7, deletions: 2, changes: 9 }, { filename: "y.ts", status: "added", additions: 3, deletions: 0, changes: 3 }], insertions: 10, deletions: 2, pr_number: 41 },
+      { _id: "c_b", sha: SHA_B, repository: "o/r", team_id: TEAM, message:"two (#42)", files: [{ filename: "z.ts", status: "modified", additions: 0, deletions: 0, changes: 0 }], insertions: 1, deletions: 0 },
+      { _id: "c_c", sha: SHA_C, repository: "o/r", team_id: TEAM, message:"three", files: [{ filename: "w.ts", status: "modified", additions: 0, deletions: 0, changes: 0 }], insertions: 1, deletions: 0 },
     ],
     pull_requests: [{ _id: "pr_42", repository: "o/r", number: 42, head_ref: "ana/two", additions: 120, deletions: 30, merge_commit_sha: SHA_B }],
     tasks: [

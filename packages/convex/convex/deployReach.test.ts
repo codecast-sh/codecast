@@ -153,6 +153,17 @@ describe("a commit's reach", () => {
     expect(await w.reach(`acme/app@${sha(3)}`, STRANGER)).toBeNull();
   });
 
+  test("other teams' rows of a commit never crowd out the viewer's, on the commit or its pull request", async () => {
+    const w = await world();
+    const row = w.t.commits.find((c: any) => c.sha === sha(3));
+    w.t.commits.unshift(...Array.from({ length: 201 }, (_, i) => ({ ...row, _id: `theirs_${i}`, team_id: `team_x${i}`, main_at: undefined })));
+    expect((await w.reach(`acme/app@${sha(3).slice(0, 10)}`)).targets.map((x: any) => x.target)).toEqual(["api"]);
+    expect((await w.reachMany([sha(3)])).map((r: any) => r.targets[0].target)).toEqual(["api"]);
+    w.t.pull_requests[0].files = undefined;
+    w.t.pull_requests[0].merge_commit_sha = sha(3);
+    expect((await w.reach("acme/app#12")).targets.map((x: any) => x.target)).toEqual(["api"]);
+  });
+
   // What a target exempts (its `unless`, published with it) ships nothing there: the CLI's duties and this reach agree.
   test("a commit's files that a target exempts reach no deploy of it", async () => {
     const w = await world("admin");

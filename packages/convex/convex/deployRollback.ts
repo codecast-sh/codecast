@@ -65,7 +65,7 @@ export async function rollbackCore(ctx: any, userId: Id<"users">, args: { team_i
   const asked = await requestTargetDeployCore(ctx, userId, { team_id: args.team_id, target: t.name, repository: t.repository, action: "rollback", ...(args.of ? { of: args.of } : {}), ...(args.client_key ? { client_key: args.client_key } : {}), actor: by.name.split(/\s+/)[0], paused: true });
   const row: Doc<"deploys"> = await ctx.db.get(asked._id as Id<"deploys">);
   // What it takes off production: the commits on main after the commit it puts back, up to what was live.
-  const range = row.previous_sha ? await mainCommitsAfter(ctx, t.repository, asked.sha!, row.previous_sha) : { commits: [], known: false, truncated: false };
+  const range = row.previous_sha ? await mainCommitsAfter(ctx, t.workspace, t.repository, asked.sha!, row.previous_sha) : { commits: [], known: false, truncated: false };
   // A range codecast could not read whole (unknown, or past its scan) is never called a safe revert.
   const readWhole = range.known && !range.truncated;
   const ending = readWhole ? rollbackEnding(range.commits.map((c) => ({ files: (c.files ?? []).map((f: any) => f.filename) }))) : { kind: "fix_forward" as const, migrations: [] };
@@ -103,7 +103,7 @@ export async function rollbackCore(ctx: any, userId: Id<"users">, args: { team_i
   // A pause already standing is replaced by the rollback's, which says what ends it.
   const standing = await activePauseOf(ctx, workspace, t.repository);
   if (standing) await liftCore(ctx, standing, `rollback ${asked.short_id}`);
-  const head = (await mainCommitsAfter(ctx, t.repository, row.previous_sha ?? null)).commits.at(-1)?.sha ?? row.previous_sha ?? asked.sha!;
+  const head = (await mainCommitsAfter(ctx, t.workspace, t.repository, row.previous_sha ?? null)).commits.at(-1)?.sha ?? row.previous_sha ?? asked.sha!;
   await ctx.db.insert("deploy_pauses", {
     workspace,
     team_id: args.team_id,
@@ -146,13 +146,14 @@ async function standingPauses(ctx: any, repository?: string): Promise<Doc<"deplo
 /**
  * What ends a rollback's pause, as main reads now: the green commit (the first commit after the rollback that names
  * its task, or a commit after it, whose CI passed; a newer push can cancel the ending commit's own run), still
- * waiting, or unreadable: main's commits after the rollback are more than codecast reads at once, and the task's
- * commit is not among those it read, so it may have been missed. An unreadable pause stays, and its reminder says so.
+ * waiting, or unreadable: main's commits after the rollback are more than codecast reads at once and the task's commit
+ * is not among those it read, or the commit they are counted from is not on main as the team has it, so the ending may
+ * be missed. An unreadable pause stays, and its reminder says so.
  */
 export async function endingOf(ctx: any, p: Doc<"deploy_pauses">): Promise<{ green: string } | "waiting" | "unreadable"> {
   if (!p.until) return "waiting";
-  const after = await mainCommitsAfter(ctx, p.repository, p.until.from_sha);
-  if (!after.known) return "waiting";
+  const after = await mainCommitsAfter(ctx, p.workspace, p.repository, p.until.from_sha);
+  if (!after.known) return "unreadable";
   const at = after.commits.findIndex((c) => (c.task_ids ?? []).some((id) => String(id) === String(p.until!.task_id)));
   if (at < 0) return after.truncated ? "unreadable" : "waiting";
   const ciWorkflow = (await targetRows(ctx, p.workspace, p.repository)).find((t) => t.ci_workflow)?.ci_workflow;
@@ -186,7 +187,7 @@ async function rollbackOwner(ctx: any, p: Doc<"deploy_pauses">): Promise<ChangeO
   const assignee: Doc<"users"> | null = assigneeId ? await ctx.db.get(assigneeId) : null;
   const commits: Doc<"commits">[] = [];
   for (const sha of until.shas.slice(-MAX_BRIEFED_CANDIDATES)) {
-    const c = await commitBySha(ctx, p.repository, sha);
+    const c = await commitBySha(ctx, p.workspace, p.repository, sha);
     if (c) commits.push(c);
   }
   const lead = (await ownersTakenOff(ctx, commits, { workspace: p.workspace, team_id: p.team_id }))[0];
@@ -207,7 +208,7 @@ export async function remindCore(ctx: any, now = Date.now()): Promise<number> {
     const view = await pauseViewOf(ctx, p);
     const unreadable = (await endingOf(ctx, p)) === "unreadable";
     const lost = unreadable
-      ? ` Codecast could not find the commit naming ${view.until?.task ?? "its task"} among main's commits since the rollback (more than it reads at once), so it will not lift by itself: lift it by hand once that commit is green on main.`
+      ? ` Codecast could not find the commit naming ${view.until?.task ?? "its task"} in what it can read of main since the rollback, so this pause may not lift by itself: lift it by hand once that commit is green on main.`
       : "";
     const message = `Production is still paused (${p.repository}): ${p.reason}. ${view.lifts}${lost}`;
     const owner: ChangeOwner = p.until ? await rollbackOwner(ctx, p) : { user_id: p.by.user_id, session: null };

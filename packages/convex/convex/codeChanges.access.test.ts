@@ -112,9 +112,16 @@ describe("reading one", () => {
     });
     const page = (await w.as(w.bob).query(api.codeChanges.get, { ref: "chg-2" }))!;
     expect(page._id).toBe(id);
-    expect(page.commits).toEqual([{ sha: hidden, subject: null, at: 49 }, { sha, subject: "Say it plainly", at: 50 }]);
-    expect(page.reach!.targets.map((t) => [t.target, t.state])).toEqual([["web", "live"]]);
+    // Another team's row, which the change's owner is not on either, says neither its words nor its place.
+    expect(page.commits).toEqual([{ sha: hidden, subject: null, at: null }, { sha, subject: "Say it plainly", at: 50 }]);
+    // What it changed is not known here, so it may touch any of the team's targets.
+    expect(page.reach!.targets.map((t) => [t.target, t.state])).toEqual([["api", "waiting"], ["web", "live"]]);
     expect([page.reach_read, page.deploys]).toEqual(["read", true]);
+    // A push to a team its owner is on lands the change too: that row places it, and its words stay that team's.
+    await w.run((db) => db.insert("team_memberships", { user_id: w.ann, team_id: w.other, role: "member", joined_at: 1 }));
+    const both = (await w.as(w.bob).query(api.codeChanges.get, { ref: "chg-2" }))!;
+    expect(both.commits[0]).toEqual({ sha: hidden, subject: null, at: 49 });
+    expect(both.reach!.targets.map((t) => [t.target, t.state])).toEqual([["web", "live"]]);
     expect(page.later).toEqual([{ kind: "fixed", sha: fix, at: 90, change: { short_id: "chg-1", title: "The fix" } }]);
     await w.run((db) => db.patch(next, { workspace: `user:${w.ann}` }));
     expect((await w.as(w.bob).query(api.codeChanges.get, { ref: "chg-2" }))!.later).toEqual([{ kind: "fixed", sha: fix, at: 90, change: null }]);

@@ -13,7 +13,7 @@ import { Doc, Id } from "../_generated/dataModel";
 import { inferEntityTypeFromShortId, shortIdSource } from "@codecast/shared/entities";
 import { extractSessionTrailer } from "@codecast/shared/blame";
 import { makePermanent } from "./accessKeys";
-import { isConversationOwner, isConversationTeamVisible } from "../privacy";
+import { isConversationOwner, isConversationTeamVisible, isTeamMember } from "../privacy";
 import { normalizeRepository } from "@codecast/shared/contracts";
 // accessKeys, not ./access: access.ts pulls in function modules, and this file
 // loads inside webhook modules (an import cycle there breaks module init).
@@ -138,14 +138,26 @@ export async function linkableSessionsOnBranch(ctx: Db, branch: string, scope: L
 
 // ── The session a commit names ──
 
-/** The session whose own edit row names this sha: the strong evidence. */
-export async function commitRecordedBy(ctx: Db, sha: string): Promise<Id<"conversations"> | undefined> {
+/**
+ * The session whose own edit row names this sha: the strong evidence. Anyone's
+ * transcript may print any sha, so with a `scope` only a session of the
+ * reporting user, or of a member of its team, counts.
+ */
+export async function commitRecordedBy(ctx: Db, sha: string, scope?: LinkScope): Promise<Id<"conversations"> | undefined> {
   const prefix = sha.slice(0, 7);
   const candidates = await ctx.db
     .query("file_changes")
     .withIndex("by_commit_hash", (q: any) => q.gte("commit_hash", prefix).lte("commit_hash", sha))
     .take(50);
-  return candidates.find((row: any) => row.commit_hash && sha.startsWith(row.commit_hash))?.conversation_id;
+  for (const row of candidates) {
+    if (!row.commit_hash || !sha.startsWith(row.commit_hash)) continue;
+    if (!scope) return row.conversation_id;
+    const conv = await ctx.db.get(row.conversation_id);
+    if (!conv) continue;
+    if (scope.userId && String(conv.user_id) === String(scope.userId)) return conv._id;
+    if (scope.teamId && (await isTeamMember(ctx, conv.user_id, scope.teamId))) return conv._id;
+  }
+  return undefined;
 }
 
 export { extractSessionTrailer };

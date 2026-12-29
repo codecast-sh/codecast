@@ -126,7 +126,7 @@ export async function fallbackCuts(ctx: any, recent: Doc<"deploys">[], sha: stri
   if (!reader || !sha || !repository) return { candidates, cutHolds };
   for (const d of recent) {
     if (d.target !== target || !d.dispatch?.workflow || !OPEN.has(d.status) || !d.sha) continue;
-    const [at, own] = [await mainAtOf(ctx, repository, sha), await mainAtOf(ctx, repository, d.sha)];
+    const [at, own] = [await mainAtOf(ctx, d.workspace, repository, sha), await mainAtOf(ctx, d.workspace, repository, d.sha)];
     if (at != null && own != null && at >= own) cutHolds.add(d.short_id);
   }
   return { candidates, cutHolds };

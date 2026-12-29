@@ -14,7 +14,7 @@ import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } fr
 import { addRoleTokens } from "./lib/orgCaps";
 import { calibrationSlot } from "./usageCalibration";
 import { weightedTokens } from "@codecast/shared/contracts";
-import { linkLocalCommitToConversation } from "./lib/commitLink";
+import { linkLocalCommitToConversation } from "./lib/commitRows";
 import {
   deleteFileChange,
   FILE_CHANGE_BODY_KEYS_LIMIT,

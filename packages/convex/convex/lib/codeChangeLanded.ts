@@ -203,7 +203,7 @@ export async function recordBranchHead(ctx: Ctx, push: { ref: string; after?: st
   await ctx.db.patch(change._id, { head_sha: push.after, head_at: push.at, updated_at: now, ...(push.commits && !change.started_at ? { started_at: now } : {}) });
   const repository = normalizeRepository(push.repository);
   // A new branch cut at a commit of main brings no commits, and lands nothing.
-  const commit = push.commits ? await commitBySha(ctx, repository, push.after) : null;
+  const commit = push.commits ? await commitBySha(ctx, `team:${team_id}`, repository, push.after) : null;
   if (commit?.main_at != null) await recordChangeLanded(ctx, { repository, sha: commit.sha, at: commit.main_at, team_id, message: commit.message, branch });
 }
 
@@ -275,7 +275,7 @@ export async function recordPushLanded(
 /** The landed changes a commit is part of: by its landed sha, else as an earlier commit of the same landing. */
 async function landedIn(ctx: Ctx, repository: string, sha: string, team_id?: Id<"teams">): Promise<CodeChange[]> {
   const last: CodeChange[] = await ctx.db.query("code_changes").withIndex("by_repository_landed", (q: any) => q.eq("repository", repository).eq("landed_sha", sha)).collect();
-  const commit = await commitBySha(ctx, repository, sha);
+  const commit = team_id ? await commitBySha(ctx, `team:${team_id}`, repository, sha) : null;
   const rest = commit ? (await changesOfLanding(ctx, { repository, sha, at: 0, message: commit.message, branch: commit.branch })).filter((c) => c.landed_shas?.includes(sha) && !last.some((l) => same(l._id, c._id))) : [];
   const mine: CodeChange[] = [];
   for (const c of [...last, ...rest]) if (!team_id || (await changeMayFollow(ctx, c, { team_id }))) mine.push(c);

@@ -13,11 +13,15 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { commitCiState, decidingCi, deployDeadlineMs } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { activePauseOf } from "./deployPause";
+import { sendersOf } from "./deploySenders";
 import { deployCiRows } from "./deployTargetsCi";
-import { runningOf, targetDeploys, waitingOn } from "./deployTargetsState";
+import { QUEUE_UNKNOWN, runningOf, targetDeploys, waitingOn } from "./deployTargetsState";
 import { recordExternalEventOnce } from "./externalEvents";
 import { emitNotification } from "./notificationRouter";
 import { runsForWorkspace } from "./lib/accessKeys";
+
+/** Whether the automatic pass sends this target (autoDeployTargetsCore), and so says why it sent nothing. */
+export const sentByPass = (t: Doc<"deploy_targets">): boolean => t.policy === "auto" && t.runs === "here" && !t.retired_at && !!t.command && sendersOf(t).length > 0;
 
 /** Keep why an automatic pass sent this target nothing, from when it first said so; cleared when a pass gives no reason. */
 export async function noteAutoHeld(ctx: any, t: Doc<"deploy_targets">, why: string | undefined): Promise<void> {
@@ -45,16 +49,19 @@ type Judged = {
   waiting: boolean;
   /** Production is paused, or was within the deadline, and the pause is what holds this target. */
   quiet: boolean;
+  /** Why what waits cannot be told: what it runs is not placed on main. Nothing else is judged then. */
+  unknown?: string;
 };
 
-/** Whether a target is past its deadline behind main; null when what it runs is not known, or not placed on main. */
+/** Whether a target is past its deadline behind main; null when what it runs is not known. */
 export async function judgeTarget(ctx: any, t: Doc<"deploy_targets">, now: number): Promise<Judged | null> {
   const deploys = (await targetDeploys(ctx, t.workspace, t.name)).filter((d) => !d.repository || d.repository === t.repository);
   const live = liveDeployOf(deploys) ?? null;
-  const { sha, version } = runningOf(t, live);
+  const { sha, version, live_by } = runningOf(t, live);
   if (!sha) return null;
-  const { after, waiting } = await waitingOn(ctx, t, sha, version);
-  if (!after.known) return null;
+  const { after, waiting } = await waitingOn(ctx, t, sha, version, live_by);
+  const deploy = (deploys.find((d) => d.sha === sha) ?? live)?.short_id ?? null;
+  if (!after.known) return { running: sha, deploy, late: null, waiting: false, quiet: true, unknown: QUEUE_UNKNOWN };
   const since = now - deployDeadlineMs(t, t.runs === "here" && t.policy === "press");
   // A runner tests the whole tree, so any later main commit it passed vouches for the oldest waiting one; a GitHub
   // workflow vouches only for the commit it ran on (greenCommitHolding).
@@ -70,7 +77,7 @@ export async function judgeTarget(ctx: any, t: Doc<"deploy_targets">, now: numbe
   const lifted = () => ctx.db.query("deploy_pauses").withIndex("by_workspace_repository_lifted", (q: any) => q.eq("workspace", t.workspace).eq("repository", t.repository).gt("lifted_at", since)).first();
   return {
     running: sha,
-    deploy: (deploys.find((d) => d.sha === sha) ?? live)?.short_id ?? null,
+    deploy,
     late,
     waiting: waiting.length > 0,
     quiet: t.runs === "here" && (!!(await activePauseOf(ctx, t.workspace, t.repository)) || !!(await lifted())),
@@ -81,6 +88,11 @@ const hours = (ms: number) => (ms < 90 * 60_000 ? `${Math.round(ms / 60_000)} mi
 
 /** Raise a target's event and tell its owner, once, or clear it once the target caught up. */
 export async function noteBehind(ctx: any, t: Doc<"deploy_targets">, j: Judged, now: number): Promise<"raised" | "cleared" | null> {
+  // A target the automatic pass sends says this for itself. Not knowing is neither late nor caught up, so an alert stands.
+  const ours = !sentByPass(t) && (j.unknown || t.auto_held?.why === QUEUE_UNKNOWN);
+  if (ours) await noteAutoHeld(ctx, t, j.unknown);
+  if (j.unknown) return null;
+  const held = ours ? undefined : t.auto_held;
   const event = (kind: string, title: string, sha: string, at: number) => recordExternalEventOnce(ctx, {
     ...(t.team_id ? { team_id: t.team_id } : {}), workspace: t.workspace, source: "codecast", repository: t.repository,
     kind, title, sha, dedupe_key: `${kind}:${t._id}:${at}`, created_at: now,
@@ -106,7 +118,7 @@ export async function noteBehind(ctx: any, t: Doc<"deploy_targets">, j: Judged, 
     entity_type: "deploy",
     entity_id: j.deploy ?? t.name,
     link: `/deploys?target=${encodeURIComponent(t.name)}&repo=${encodeURIComponent(t.repository)}`,
-    message: `${title}.${t.auto_held ? ` The automatic deploy last said: ${t.auto_held.why}.` : ""}`,
+    message: `${title}.${held ? ` The automatic deploy last said: ${held.why}.` : ""}`,
     recipient_ids: (await runsForWorkspace(ctx, t.publisher_user_id, t.workspace)) ? [t.publisher_user_id] : [],
   });
   return "raised";
@@ -126,7 +138,7 @@ export const judge = internalQuery({
 });
 
 export const note = internalMutation({
-  args: { target_id: v.id("deploy_targets"), now: v.number(), judged: v.object({ running: v.string(), deploy: v.union(v.null(), v.string()), late: v.union(v.null(), v.object({ sha: v.string(), passed_at: v.number() })), waiting: v.boolean(), quiet: v.boolean() }) },
+  args: { target_id: v.id("deploy_targets"), now: v.number(), judged: v.object({ running: v.string(), deploy: v.union(v.null(), v.string()), late: v.union(v.null(), v.object({ sha: v.string(), passed_at: v.number() })), waiting: v.boolean(), quiet: v.boolean(), unknown: v.optional(v.string()) }) },
   handler: async (ctx, args): Promise<"raised" | "cleared" | null> => {
     const t = await ctx.db.get(args.target_id);
     return t ? await noteBehind(ctx, t, args.judged, args.now) : null;

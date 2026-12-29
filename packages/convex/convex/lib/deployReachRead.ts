@@ -51,24 +51,26 @@ export async function reachTargets(ctx: any, canRead: (workspace: string) => Pro
  * once live; the live one stamped before main ordered its sha, and any newer one still going out or failed, is placed
  * by its sha here, so a rollback is never read by time. `full`: the window read the most it reads (older deploys exist).
  */
-export async function placedWindow(ctx: any, repository: string, t: Doc<"deploy_targets">, placeOf: (sha: string) => Promise<number | null>): Promise<{ docs: Doc<"deploys">[]; placed: ReachDeploy[]; full: boolean }> {
+export async function placedWindow(ctx: any, repository: string, t: Doc<"deploy_targets">, placeOf: PlaceOf): Promise<{ docs: Doc<"deploys">[]; placed: ReachDeploy[]; full: boolean }> {
   const newest = await targetDeploys(ctx, t.workspace, t.name, REACH_DEPLOYS);
   const docs = newest.filter((d) => !d.repository || d.repository === repository);
   const live = liveDeployOf(docs);
   const placed: ReachDeploy[] = [];
   for (const d of docs) {
     const unplaced = d.cut_at == null && d.sha && (!live || d.created_at >= live.created_at) && d.status !== "cancelled";
-    placed.push(reachDeployOf(d, unplaced ? await placeOf(d.sha!) : null));
+    placed.push(reachDeployOf(d, unplaced ? await placeOf(t.workspace, d.sha!) : null));
   }
   return { docs, placed, full: newest.length >= REACH_DEPLOYS };
 }
 
-/** A memoized place on main for the shas of one repository's deploys. */
-export function placesIn(ctx: any, repository: string): (sha: string) => Promise<number | null> {
+/** A memoized place on main for the shas of one repository's deploys, each on the main of the deploy's workspace. */
+export type PlaceOf = (workspace: string, sha: string) => Promise<number | null>;
+export function placesIn(ctx: any, repository: string): PlaceOf {
   const places = new Map<string, Promise<number | null>>();
-  return (sha) => {
-    if (!places.has(sha)) places.set(sha, commitBySha(ctx, repository, sha).then((c) => c?.main_at ?? null));
-    return places.get(sha)!;
+  return (workspace, sha) => {
+    const key = `${workspace} ${sha}`;
+    if (!places.has(key)) places.set(key, commitBySha(ctx, workspace, repository, sha).then((c) => c?.main_at ?? null));
+    return places.get(key)!;
   };
 }
 
@@ -96,7 +98,7 @@ export async function reachOf(ctx: any, canRead: (workspace: string) => Promise<
         .take(EARLY_DEPLOYS);
       for (const d of early) {
         if (seen.has(d.short_id) || (d.repository && d.repository !== repository)) continue;
-        out.push(reachDeployOf(d, d.cut_at == null && d.sha && d.status === "live" ? await placeOf(d.sha) : null));
+        out.push(reachDeployOf(d, d.cut_at == null && d.sha && d.status === "live" ? await placeOf(t.workspace, d.sha) : null));
       }
     }
     targets.push({ target: t.name, deploys: out });

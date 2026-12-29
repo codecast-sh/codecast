@@ -238,7 +238,7 @@ export const deployLines = query({
     };
     const rows: Array<{ sha: string; insertions?: number; deletions?: number; pr_number: number | null; branch: string | null }> = [];
     for (const c of (d.commits ?? []).slice(0, COMMIT_ROWS)) {
-      const row = d.repository ? await commitBySha(ctx, d.repository, c.sha) : null;
+      const row = d.repository ? await commitBySha(ctx, d.workspace, d.repository, c.sha) : null;
       rows.push({ sha: c.sha, ...(row ? await commitFacts(ctx, row, c.conversation_id ? await readable(c.conversation_id) : null) : { pr_number: null, branch: null }) });
     }
     return { rows };

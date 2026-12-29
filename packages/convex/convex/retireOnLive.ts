@@ -272,7 +272,7 @@ export async function askDaemonToRetire(ctx: any, conv: Doc<"conversations">, no
  * (deploys.ts onDeployStatus); reading the commit rows instead would read every one's patches.
  */
 export async function carriedSessions(ctx: any, d: Doc<"deploys">): Promise<Id<"conversations">[]> {
-  const own = await commitBySha(ctx, d.repository!, d.sha!);
+  const own = await commitBySha(ctx, d.workspace, d.repository!, d.sha!);
   const ids = [own?.conversation_id, ...(d.commits ?? []).map((c) => c.conversation_id)];
   return [...new Set(ids.flatMap((id) => (id ? [String(id)] : [])))].slice(0, SESSIONS_MAX) as Id<"conversations">[];
 }

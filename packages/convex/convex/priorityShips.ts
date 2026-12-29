@@ -18,7 +18,7 @@ import { linkReads, readable, refReach } from "./priorityRead";
 import { readerFor } from "./lib/priorityAccess";
 import { workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
-import { EARLY_SLACK_MS, placedWindow, placesIn, reachDeployOf, reachTargets } from "./deployReach";
+import { EARLY_SLACK_MS, placedWindow, placesIn, reachDeployOf, reachTargets, type PlaceOf } from "./deployReach";
 import { commitRowFiles, commitTouchesTarget } from "@codecast/shared/contracts/deployTargets";
 import { deployHolds, targetReach, type ReachChange } from "@codecast/shared/contracts/deployReach";
 import { PRIORITY_SHIPS_MAX, type PriorityShip, type PriorityShips, type PriorityShipTarget } from "@codecast/shared/contracts/priorities";
@@ -66,7 +66,7 @@ async function targetsOf(ctx: any, viewer: any, repository: string) {
 }
 
 /** One target's reads: its newest deploys placed on main (deployReach placedWindow), and the batches read for older pushes. */
-async function targetState(ctx: any, repository: string, t: Doc<"deploy_targets">, placeOf: (sha: string) => Promise<number | null>) {
+async function targetState(ctx: any, repository: string, t: Doc<"deploy_targets">, placeOf: PlaceOf) {
   const ours = (d: Doc<"deploys">) => !d.repository || d.repository === repository;
   const { docs, placed: newest } = await placedWindow(ctx, repository, t, placeOf);
   const versions = new Map<string, string>();

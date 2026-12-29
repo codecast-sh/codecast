@@ -36,7 +36,7 @@ export async function noteRunnerMainRun(ctx: any, ci: Omit<CiRun, "team_id">, jo
   const sha = ci.sha.toLowerCase();
   const run = await ctx.db.insert("main_ci_runs", {
     workspace, team_id: team, repository, branch: ci.branch ?? "main", workflow: ci.workflow, path: `.github/workflows/${RUNNER_MIRROR_WORKFLOW}`,
-    run_id: ci.run_id, attempt: 1, sha, seq: (await commitBySha(ctx, repository, sha))?.main_at ?? ci.at,
+    run_id: ci.run_id, attempt: 1, sha, seq: (await commitBySha(ctx, workspace, repository, sha))?.main_at ?? ci.at,
     url: `${siteUrl()}/ci/${repository}/${sha}`, runner: true, state: "judging", jobs: [], failed: [], failing: [], at: ci.at, updated_at: now,
   });
   const ran = jobs.filter((j) => j.counts && !NOT_RUN.has(j.conclusion));

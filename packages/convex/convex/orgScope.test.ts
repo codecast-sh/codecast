@@ -66,8 +66,8 @@ function fixtures(extra: Record<string, any[]> = {}) {
       { _id: "pu1", project_id: P, short_id: "pu-1", user_id: ME, author: "Me", author_user_id: ME, author_kind: "user", kind: "update", body: "Landing page is up", created_at: NOW - 7 * H, updated_at: NOW - 7 * H },
     ],
     commits: [
-      { _id: "cm1", sha: "abcdef1234567", message: "feat: hero\n\nbody", author_name: "Me", author_email: "me@x.ai", timestamp: NOW - 8 * H, files_changed: 2, insertions: 10, deletions: 1, repository: "acme/growth", branch: "main" },
-      { _id: "cm2", sha: "0123456789abc", message: "old commit", author_name: "Me", author_email: "me@x.ai", timestamp: NOW - 20 * 24 * H, files_changed: 1, insertions: 1, deletions: 1, repository: "acme/growth", branch: "main" },
+      { _id: "cm1", sha: "abcdef1234567", message: "feat: hero\n\nbody", author_name: "Me", author_email: "me@x.ai", timestamp: NOW - 8 * H, files_changed: 2, insertions: 10, deletions: 1, team_id: TEAM, repository: "acme/growth", branch: "main" },
+      { _id: "cm2", sha: "0123456789abc", message: "old commit", author_name: "Me", author_email: "me@x.ai", timestamp: NOW - 20 * 24 * H, files_changed: 1, insertions: 1, deletions: 1, team_id: TEAM, repository: "acme/growth", branch: "main" },
     ],
     artifacts: [
       { _id: "art1", slug: "x1", user_id: ME, title: "Launch report", storage_id: "st1", size: 1, version: 2, kind: "html", session_short_id: "jx1", session_conversation_id: S1, created_at: 1, updated_at: NOW - 9 * H },

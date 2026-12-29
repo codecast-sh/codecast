@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { commitRowFor, outsideRoom } from "./lib/commitRows";
 import { internalMutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -312,12 +313,14 @@ async function linkCommittingSessions(ctx: any, prId: Id<"pull_requests">, shas:
   if (!pr) throw new Error(`PR with id ${prId} not found`);
   const authorId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId ?? pr.author_github_id);
   const found = new Map<string, Id<"conversations">>();
+  const outside = outsideRoom();
   for (const sha of shas.slice(0, COMMIT_LINK_CAP)) {
-    const commit = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)).first();
-    const id = (await commitRecordedBy(ctx, sha)) ?? commit?.conversation_id;
+    const scope = { userId: authorId, teamId: pr.team_id };
+    const commit = pr.team_id ? await commitRowFor(ctx, { sha, repository: pr.repository, teamId: pr.team_id, outside }) : null;
+    const id = (await commitRecordedBy(ctx, sha, scope)) ?? commit?.conversation_id;
     if (!id || found.has(String(id))) continue;
     const conv = await ctx.db.get(id);
-    if (conv && (await isConversationLinkable(ctx, conv, { userId: authorId, teamId: pr.team_id }))) found.set(String(id), id);
+    if (conv && (await isConversationLinkable(ctx, conv, scope))) found.set(String(id), id);
   }
   const after = await linkPullRequestSessions(ctx, prId, [...found.values()], "committed");
   return after?.linked_session_ids ?? pr.linked_session_ids;

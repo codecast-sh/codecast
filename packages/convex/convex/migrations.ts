@@ -336,6 +336,7 @@ export const unlinkMergedCommits = internalMutation({
       const event = await ctx.db
         .query("external_events")
         .withIndex("by_dedupe_key", (q) => q.eq("dedupe_key", `commit:${row.sha}`))
+        .filter((q) => q.eq(q.field("team_id"), row.team_id))
         .first();
       if (!event || event.conversation_id === row.conversation_id) continue;
       unlinked++;

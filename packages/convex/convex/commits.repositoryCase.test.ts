@@ -23,7 +23,7 @@ describe("commit repository case", () => {
   });
 
   test("commitFilesState does not mistake a case difference for another repository", async () => {
-    const state = await (commitFilesState as any)._handler(context(), { repository: "Codecast-SH/Codecast", sha });
+    const state = await (commitFilesState as any)._handler(context(), { repository: "Codecast-SH/Codecast", sha, team_ids: ["team_1"] });
     expect(state?.commit_id).toBe("k1");
   });
 

@@ -14,14 +14,18 @@ export async function installationToken(ctx: any, access: any): Promise<string> 
   return tokenResult.token;
 }
 
+/** The teams whose commit row a reader with this access means: the installation's, then the publishing checkouts'. */
+export const commitTeams = (access: { team_id: Id<"teams">; local_team_id?: Id<"teams"> }): Id<"teams">[] =>
+  [...new Set([access.team_id, ...(access.local_team_id ? [access.local_team_id] : [])])];
+
 /** A commit's diff from GitHub, written onto its row. Throws when the row is gone or GitHub has no such commit. */
 export async function fetchCommitFromGitHub(
   ctx: any,
   repository: string,
   sha: string,
-  access: { team_id: Id<"teams">; installation_id?: number },
+  access: { team_id: Id<"teams">; installation_id?: number; local_team_id?: Id<"teams"> },
 ): Promise<void> {
-  const state = await ctx.runQuery(internal.commits.commitFilesState, { repository, sha });
+  const state = await ctx.runQuery(internal.commits.commitFilesState, { repository, sha, team_ids: commitTeams(access) });
   if (!state) throw new Error(`${sha.slice(0, 7)} is not a commit of ${repository} this workspace knows`);
   if (state.has_files) return;
   const data = await ctx.runAction(internal.githubApi.getCommit, {
@@ -34,6 +38,9 @@ export async function fetchCommitFromGitHub(
     files: data.files,
     additions: data.additions,
     deletions: data.deletions,
+    message: data.message,
+    author_name: data.author_name,
+    author_email: data.author_email,
     author_login: data.author_login,
     author_avatar_url: data.author_avatar_url,
     repository: state.needs_repository ? repository : undefined,
