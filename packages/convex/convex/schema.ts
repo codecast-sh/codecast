@@ -61,6 +61,7 @@ import { stopRecordValidator } from "./stopRecordSchema";
 import { dataSyncTables } from "./dataSyncSchema";
 import { oauthConnectorTables } from "./oauthConnectorsSchema";
 import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } from "./issueSyncSchema";
+import { planVersionTables } from "./planVersionsSchema";
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
@@ -6882,6 +6883,7 @@ export default defineSchema({
       v.literal("plan_mode"),
       v.literal("imported"),
     ),
+    plan_mode_key: v.optional(v.string()), // The key an ExitPlanMode plan was saved under (its doc's source_file): it outlives the doc. A Plan subagent's plan has none.
     owner_id: v.optional(v.id("users")),
     task_ids: v.optional(v.array(v.id("tasks"))),
     progress: v.optional(v.object({
@@ -10197,6 +10199,7 @@ export default defineSchema({
   }),
 
   ...issueSyncTables,
+  ...planVersionTables,
   ...agentTables,
   ...expectationTables,
   ...assistantTables,
