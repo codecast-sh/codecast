@@ -1,6 +1,7 @@
 // The daemon's half of a session migration that outlived its first send:
 // waiting migrations re-sent on a heartbeat, and a resume that landed late.
 // A leaf, so users.ts (every heartbeat) does not load sessionMigrations.ts.
+import { RESUME_STILL_QUEUED } from "@codecast/shared/contracts/moveRehearsal";
 import type { Id } from "../_generated/dataModel";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { isOffReservation } from "../deviceRouting";
@@ -92,6 +93,16 @@ export async function reissueWaitingMigrations(ctx: { db: any }, userId: Id<"use
   return issued;
 }
 
+/** One of the user's batches by its public id; null when it is not theirs. */
+export async function loadBatch(ctx: { db: any }, userId: Id<"users">, batchId: string): Promise<any | null> {
+  const batch = await ctx.db
+    .query("migration_batches")
+    .withIndex("by_batch_id", (q: any) => q.eq("batch_id", batchId))
+    .first();
+  if (!batch || batch.user_id.toString() !== userId.toString()) return null;
+  return batch;
+}
+
 export async function batchRowsOf(ctx: { db: any }, batchId: string): Promise<any[]> {
   return await ctx.db
     .query("session_migrations")
@@ -102,7 +113,8 @@ export async function batchRowsOf(ctx: { db: any }, batchId: string): Promise<an
 /**
  * The destination's resume reported after the runner stopped waiting for it
  * (a loaded machine can take longer than RESUME_CONFIRM_TIMEOUT_MS): the move
- * landed, so its row says done rather than the "not confirmed" failure.
+ * landed, so its row says done rather than the "not confirmed" failure, and a done row
+ * stops saying the resume is still queued.
  */
 export async function settleLateResume(ctx: { db: any }, command: { _id: any; user_id: any; args?: string }, now = Date.now()) {
   let conversationId: string | undefined;
@@ -113,7 +125,7 @@ export async function settleLateResume(ctx: { db: any }, command: { _id: any; us
     .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
     .collect();
   for (const row of rows) {
-    if (row.resume_command_id?.toString() !== command._id.toString() || row.status === "done") continue;
+    if (row.resume_command_id?.toString() !== command._id.toString() || (row.status === "done" && !row.stage?.endsWith(RESUME_STILL_QUEUED))) continue;
     if (row.user_id.toString() !== command.user_id.toString()) continue;
     await ctx.db.patch(row._id, { status: "done" as const, stage: "running on the destination", error: undefined, finished_at: now, updated_at: now });
   }

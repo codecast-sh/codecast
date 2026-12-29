@@ -41,6 +41,7 @@ import { exitIfPolicyBlocks } from "../config/managedPolicy.js";
 import { formatBytes, rehearseMove, unreachableRehearsal } from "./rehearse.js";
 import { awaitCommand, runBatch } from "./runner.js";
 import { exitNotFound, wrongKindIdError } from "../argChecks.js";
+import { retryWriteConflicts } from "../cliHttp.js";
 import { getGitLocation } from "../gitLocation.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 
@@ -209,7 +210,7 @@ export function registerMigrateCommand(program: Command): void {
         console.error("name sessions (short ids) or pick them with --label / --from / --project / --all");
         process.exit(1);
       }
-      const res = await client.mutation(api.sessionMigrations.createBatch, {
+      const res = await retryWriteConflicts<any>(() => client.mutation(api.sessionMigrations.createBatch, {
         api_token: token,
         ...(sessions.length ? { conversation_ids: sessions } : {}),
         ...(selector ? { selector } : {}),
@@ -219,7 +220,7 @@ export function registerMigrateCommand(program: Command): void {
         ...(opts.bring?.length ? { bring_paths: opts.bring.map((p) => path.resolve(p)) } : {}),
         ...(opts.leaveFiles ? { leave_files: true } : {}),
         dry_run: !!opts.dryRun,
-      });
+      }));
       if (opts.json) { console.log(JSON.stringify(res, null, 2)); if (!res.batch_id && !res.dry_run) process.exit(1); return; }
       const name = (r: any) => `${(r.short_id ?? r.conversation_id.slice(0, 8)).padEnd(9)} ${r.title ? r.title.slice(0, 60) : ""}`.trimEnd();
       for (const r of res.rows) console.log(`  ${res.dry_run ? "would move" : "moving"}  ${name(r)}  (${deviceName(devices, r.from_device_id)} → ${deviceName(devices, r.to_device_id)})${r.waits_for ? `, starts when ${r.waits_for} comes online` : ""}`);
@@ -277,7 +278,7 @@ export function registerMigrateCommand(program: Command): void {
       }
       let moved: { command_id: string; cross_user?: boolean };
       try {
-        moved = await client.mutation(api.devices.reassignToDevice, { api_token: token, conversation_id: session, device_id: to.device_id, allow_cross_user: opts.take === true, request_id: randomUUID() });
+        moved = await retryWriteConflicts<any>(() => client.mutation(api.devices.reassignToDevice, { api_token: token, conversation_id: session, device_id: to.device_id, allow_cross_user: opts.take === true, request_id: randomUUID() }));
       } catch (err) {
         const message = humanizeConvexError(err);
         console.error(`${session}: ${message}${/another account|team machine/.test(message) ? " (pass --take to move it anyway)" : ""}`);
@@ -338,7 +339,7 @@ export function registerMigrateCommand(program: Command): void {
     .action(async (batchId: string) => {
       requireBatchId(batchId);
       const { client, token, api } = await convexClient();
-      const r = await client.mutation(api.sessionMigrations.cancelBatch, { api_token: token, batch_id: batchId });
+      const r = await retryWriteConflicts<any>(() => client.mutation(api.sessionMigrations.cancelBatch, { api_token: token, batch_id: batchId }));
       console.log(`cancelled ${r.cancelled} queued row(s)`);
     });
 
@@ -357,15 +358,15 @@ export function registerMigrateCommand(program: Command): void {
         const failed = b.rows.filter((r: any) => r.status === "failed" || r.status === "cancelled");
         if (!failed.length) { console.log("no failed rows to retry"); return; }
         const bring = [...new Set(failed.flatMap((r: any) => b.resource_offload.selections.find((sel: any) => sel.conversation_id === r.conversation_id)?.bring ?? []))];
-        const res = await client.mutation(api.sessionMigrations.createBatch, {
+        const res = await retryWriteConflicts<any>(() => client.mutation(api.sessionMigrations.createBatch, {
           api_token: token, conversation_ids: failed.map((r: any) => r.conversation_id), to_device_id: b.to_device_id,
           wait_for_idle_ms: b.wait_for_idle_ms, ...(bring.length ? { bring_paths: bring } : {}),
-        });
+        }));
         for (const s of res.skipped) console.log(`  skip ${s.conversation_id}: ${s.reason}`);
         console.log(res.batch_id ? `moving ${res.rows.length} session(s) again as ${res.batch_id}\n  watch: cast migrate show ${res.batch_id}` : "nothing to retry");
         return;
       }
-      const r = await client.mutation(api.sessionMigrations.retryFailed, { api_token: token, batch_id: batchId });
+      const r = await retryWriteConflicts<any>(() => client.mutation(api.sessionMigrations.retryFailed, { api_token: token, batch_id: batchId }));
       console.log(`re-queued ${r.requeued} row(s)`);
     });
 

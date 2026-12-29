@@ -532,6 +532,7 @@ import type * as lib_modelRoom from "../lib/modelRoom.js";
 import type * as lib_modelSpend from "../lib/modelSpend.js";
 import type * as lib_momentBody from "../lib/momentBody.js";
 import type * as lib_momentJudging from "../lib/momentJudging.js";
+import type * as lib_moveNow from "../lib/moveNow.js";
 import type * as lib_moveTally from "../lib/moveTally.js";
 import type * as lib_movedSessions from "../lib/movedSessions.js";
 import type * as lib_mp4Audio from "../lib/mp4Audio.js";
@@ -1775,6 +1776,7 @@ declare const fullApi: ApiFromModules<{
   "lib/modelSpend": typeof lib_modelSpend;
   "lib/momentBody": typeof lib_momentBody;
   "lib/momentJudging": typeof lib_momentJudging;
+  "lib/moveNow": typeof lib_moveNow;
   "lib/moveTally": typeof lib_moveTally;
   "lib/movedSessions": typeof lib_movedSessions;
   "lib/mp4Audio": typeof lib_mp4Audio;

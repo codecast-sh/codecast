@@ -120,3 +120,11 @@ test("a teammate's shared machine is offered, and the old install never comes ba
   expect(rows.some((r) => r.startsWith("Continue on team-mac-mini"))).toBe(true);
   expect(rows.filter((r) => r.includes("Armens-MacBook-Air"))).toHaveLength(1);
 });
+
+test("a session in the middle of a turn on a cloud host: Move to says the turn is cut after a minute", async () => {
+  storeState.sessions = { conv1: { _id: "conv1", agent_status: "working" } };
+  expect((await renderMenu(cloudBox.device_id)).find((r) => r.startsWith("Move to Armens-MacBook-Air"))).toContain("waits 1m, then interrupts");
+  storeState.sessions = { conv1: { _id: "conv1", agent_status: "idle" } };
+  expect((await renderMenu(cloudBox.device_id)).join()).not.toContain("interrupts");
+  storeState.sessions = {};
+});

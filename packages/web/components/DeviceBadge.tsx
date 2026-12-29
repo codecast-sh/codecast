@@ -9,6 +9,7 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
@@ -25,9 +26,13 @@ import { useSyncCollection } from "../hooks/useSyncCollection";
 import {
   conversationMigrationOf,
   isRowTerminal,
+  landedUnstarted,
   MIGRATION_FAILED_LINGER_MS,
   migrationMoveView,
+  MOVE_STEPS,
   ROW_STATUS_LABEL,
+  runHereWaitHint,
+  settledAtOf,
   type MigrationBatch,
   type MigrationBatchRow,
   type MigrationMoveView,
@@ -385,6 +390,8 @@ export function RunOnDeviceItems({
   // Team machines out of service stay out too, as they do in the composer.
   const teamRoster = useTeamMachines(devices);
   const team = useMemo(() => listedMachines(teamRoster, [ownerDeviceId, moving?.to_device_id], now), [teamRoster, ownerDeviceId, moving?.to_device_id, now]);
+  const agentStatus = useInboxStore((s) => s.sessions[conversationId]?.agent_status);
+  const fromCloud = !!ownerDeviceId && !!byId.get(ownerDeviceId)?.is_remote;
   const fromName = ownerDeviceId && byId.get(ownerDeviceId) ? deviceDisplayName(byId.get(ownerDeviceId)!) : null;
   const teamNames = useMemo(() => teamRowNames([...locals, ...remotes], team), [locals, remotes, team]);
 
@@ -420,7 +427,7 @@ export function RunOnDeviceItems({
           </span>
         ) : isOwner ? <RunningHereTag online={d.online} /> : (
           <span className="ml-2 flex shrink-0 items-center gap-1 whitespace-nowrap text-meta text-sol-text-muted">
-            {d.online ? "" : usable ? "asleep, wakes on move" : "offline"}
+            {d.online ? (offered && runHereWaitHint({ fromCloud, toCloud: isRemote, agentStatus })) : usable ? "asleep, wakes on move" : "offline"}
             <DeviceDot online={d.online} />
           </span>
         )}
@@ -519,6 +526,13 @@ export function useDeviceMoveStatus(conversationId: string | undefined): {
   restoredLabel: string | undefined;
   retry: () => void;
   cancel?: () => void;
+  /** A move between a cloud host and a laptop: its place in MOVE_STEPS, the end of the wait for the turn, and the way to skip it. */
+  step?: number;
+  waitEndsAt?: number | null;
+  /** Whether the turn is cut when that wait ends. */
+  waitInterrupts?: boolean;
+  /** `key` names the attempt it ends the wait of, so a review opened on one never acts on the next. */
+  moveNow?: { key: string; dest: string; run: () => void };
 } {
   const gesture = useInboxStore((s) =>
     conversationId ? latestSessionCommand(s.sessionCommands, (r) => r.conversation_id === conversationId && r.kind === "move") : undefined);
@@ -526,7 +540,7 @@ export function useDeviceMoveStatus(conversationId: string | undefined): {
   const open = !!gesture && !gesture.confirmed_at && gesture.result !== DISPATCH_REFUSED;
   // Tick fast only while the strip shows something; a settled move is idle.
   const busy = deviceMoveStatusOf(gesture, [], Date.now()).phase !== "idle" || (!!migration && !isRowTerminal(migration.row.status));
-  const recentMigration = !!migration && Date.now() - (migration.row.finished_at ?? migration.row.updated_at) < MIGRATION_FAILED_LINGER_MS;
+  const recentMigration = !!migration && Date.now() - settledAtOf(migration.row) < MIGRATION_FAILED_LINGER_MS;
   const now = useCoarseNow(busy || recentMigration ? 1_000 : 60_000);
   const rows = useConversationCommands(conversationId, open && !sessionCommandTimedOut(gesture!, now) && !migration);
   const { phase, stage, failure, resumed } = deviceMoveStatusOf(gesture, rows, now);
@@ -540,20 +554,25 @@ export function useDeviceMoveStatus(conversationId: string | undefined): {
   // reader of the move takes as "running there now". A click answered by a
   // migration settles with it: confirmed when it lands, dropped when it was
   // refused (a press while the move was already under way) or the move failed,
-  // since the migration line says what happened.
+  // since the migration line says what happened. A move that landed on a
+  // machine that has not started the session confirms nothing: its click waits
+  // for the late start, and is dropped once the notice has run out.
+  const landedExpired = !!gesture && !!migration && !view && landedUnstarted(migration.row)
+    && migration.row.to_device_id === gesture.to_device_id && gesture.requested_at < settledAtOf(migration.row);
   useWatchEffect(() => {
     if (!gesture || gesture.confirmed_at) return;
+    if (landedExpired) { useInboxStore.getState().dismissSessionCommand(gesture._id); return; }
     if (resumed && !migrationSpeaks) { useInboxStore.getState().confirmSessionCommand(gesture._id); return; }
     if (!migrationSpeaks || !view) return;
     if (view.phase === "done") useInboxStore.getState().confirmSessionCommand(gesture._id);
     else if (view.phase === "failed" || gesture.result === DISPATCH_REFUSED) useInboxStore.getState().dismissSessionCommand(gesture._id);
-  }, [gesture, resumed, migrationSpeaks, view?.phase]);
+  }, [gesture, resumed, migrationSpeaks, landedExpired, view?.phase]);
 
   const batchId = migration?.batch.batch_id;
   return useMemo(() => {
     const idle = { phase: "idle" as RestartPhase, stage: null, failure: null, startedAt: null, restoredLabel: undefined, retry: () => {} };
     if (!conversationId) return idle;
-    if (migrationSpeaks && view) return migrationStatus(view, batchId!);
+    if (migrationSpeaks && view) return migrationStatus(view, batchId!, names.dest);
     if (!gesture || phase === "idle") return idle;
     const dest = gesture.to_label ?? gesture.to_device_id ?? "";
     return {
@@ -567,12 +586,16 @@ export function useDeviceMoveStatus(conversationId: string | undefined): {
         void requestSessionMove(conversationId, { device_id: gesture.to_device_id, is_remote: !!gesture.to_remote, label: dest }).catch(() => {});
       },
     };
-  }, [conversationId, gesture, phase, stage?.label, stage?.tone, failure, migrationSpeaks, view?.phase, view?.label, (view as any)?.detail, (view as any)?.tone, (view as any)?.cancellable, (view as any)?.startedAt, batchId]);
+  }, [conversationId, gesture, phase, stage?.label, stage?.tone, failure, migrationSpeaks, view?.phase, view?.label, (view as any)?.detail, (view as any)?.tone, (view as any)?.cancellable, (view as any)?.startedAt, (view as any)?.step, (view as any)?.waitEndsAt, (view as any)?.canMoveNow, (view as any)?.interrupts, (view as any)?.attempt, names.dest, batchId]);
 }
 
-function migrationStatus(view: MigrationMoveView, batchId: string) {
+function migrationStatus(view: MigrationMoveView, batchId: string, dest: string) {
   const store = () => useInboxStore.getState();
   if (view.phase === "done") return { phase: "restored" as RestartPhase, stage: null, failure: null, startedAt: null, restoredLabel: view.label, retry: () => {} };
+  if (view.phase === "landed") {
+    return { phase: "restarting" as RestartPhase, stage: { label: view.label, tone: "warn" as const }, failure: null, startedAt: null, restoredLabel: undefined,
+      retry: () => {}, step: MOVE_STEPS.indexOf("Start") };
+  }
   if (view.phase === "failed") {
     return { phase: "failed" as RestartPhase, stage: null, failure: view.label, startedAt: null, restoredLabel: undefined,
       retry: () => void store().retryMigrationBatch(batchId).catch(() => {}) };
@@ -585,6 +608,14 @@ function migrationStatus(view: MigrationMoveView, batchId: string) {
     restoredLabel: undefined,
     retry: () => {},
     cancel: view.cancellable ? () => void store().cancelResourceOffload(batchId).catch(() => {}) : undefined,
+    step: view.step,
+    waitEndsAt: view.waitEndsAt,
+    waitInterrupts: view.interrupts,
+    moveNow: view.canMoveNow ? {
+      key: `${batchId}:${view.attempt}`,
+      dest,
+      run: () => void store().moveMigrationNow(batchId, view.attempt).catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err))),
+    } : undefined,
   };
 }
 
@@ -592,17 +623,20 @@ function migrationStatus(view: MigrationMoveView, batchId: string) {
  * The conversation's newest migration (a move between a cloud host and a
  * laptop), read from the store. The batch list is fed only while one could be
  * under way: the conversation carries a migration fence, the caller has a
- * move in flight (`asked`), or the cached copy still shows one running.
+ * move in flight (`asked`), or the cached copy still shows one running, or
+ * landed on a machine that has yet to start the session.
  */
 export function useConversationMigration(conversationId: string | undefined, asked = false): { batch: MigrationBatch; row: MigrationBatchRow } | null {
   const fenced = useInboxStore((s) =>
     conversationId ? !!(s.sessions[conversationId]?.migration_batch_id ?? (s.conversations[conversationId] as any)?.migration_batch_id) : false);
   const sig = useInboxStore((s) => {
     const m = conversationMigrationOf(s.migrationBatches, conversationId);
-    return m ? [m.batch.batch_id, m.batch.cancelled_at, m.row.status, m.row.stage, m.row.error, m.row.started_at, m.row.finished_at, m.row.updated_at].join("|") : "";
+    return m ? [m.batch.batch_id, m.batch.cancelled_at, m.batch.wait_for_idle_ms, m.batch.interrupt_on_timeout, m.batch.move_now_attempt, m.row.attempt, m.row.status, m.row.stage, m.row.error, m.row.started_at, m.row.finished_at, m.row.updated_at].join("|") : "";
   });
   const cached = useMemo(() => conversationMigrationOf(useInboxStore.getState().migrationBatches, conversationId), [conversationId, sig]);
-  const live = !!cached && !isRowTerminal(cached.row.status) && !cached.batch.cancelled_at;
+  const live = !!cached && (landedUnstarted(cached.row)
+    ? Date.now() - settledAtOf(cached.row) < MIGRATION_FAILED_LINGER_MS
+    : !isRowTerminal(cached.row.status) && !cached.batch.cancelled_at);
   useSyncCollection("migrationBatches", (api as any).sessionMigrations.listBatches, conversationId && (fenced || asked || live) ? {} : "skip");
   return cached;
 }

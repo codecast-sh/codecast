@@ -21,6 +21,7 @@ import { useStoreOwnersEnv, useSessionRoleFacts } from '@codecast/web/hooks/useO
 import { useSyncOrgTreeFeeder } from '@codecast/web/hooks/useSyncOrgTree';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { requestSessionMove } from '@codecast/web/lib/sessionCommands';
+import { runHereWaitHint } from '@codecast/web/lib/migrationPlan';
 import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { Theme, Spacing, chipText, CHROME_FONT_CAP, CHIP_HEIGHT, themedStyles, useTheme } from '@/constants/Theme';
 import {
@@ -110,6 +111,7 @@ export function AssignmentChip({
   const currentUser = useInboxStore((s) => s.currentUser) as any;
   const teamMembers = useInboxStore(teamMembersOf) as any[];
   const activeTeamId = useInboxStore((s) => (s.clientState.ui?.active_team_id ?? null)) as string | null;
+  const agentStatus = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.agent_status : null));
   // The store binding web uses: every owner change and role move rides the one
   // reparent path, so the inbox refiles and open questions follow the owners.
   const owners = useOwners(conversationId ?? '', useStoreOwnersEnv(conversationId ?? '', {
@@ -248,7 +250,7 @@ export function AssignmentChip({
                         : dev.online
                           ? dev.is_remote
                             ? 'Online · moves the worktree'
-                            : 'Online'
+                            : ['Online', runHereWaitHint({ fromCloud: !!d?.is_remote, toCloud: false, agentStatus })].filter(Boolean).join(' · ')
                           : `Offline · ${relativeSeen(dev.last_seen)}`}
                     </Text>
                   </View>

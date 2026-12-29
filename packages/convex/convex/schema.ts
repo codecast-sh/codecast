@@ -1994,6 +1994,8 @@ export default defineSchema({
     // interrupts the turn and moves anyway. 0 = interrupt immediately.
     wait_for_idle_ms: v.number(),
     interrupt_on_timeout: v.optional(v.boolean()),
+    // The attempt a person pressed Move now on: that one waits no longer (lib/moveNow).
+    move_now_attempt: v.optional(v.number()),
     // A move back from a cloud host that brings the conversation and leaves
     // the host checkout's files where they are (other sessions' work there).
     leave_files: v.optional(v.boolean()),
