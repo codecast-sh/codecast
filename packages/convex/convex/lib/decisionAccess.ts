@@ -4,6 +4,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessTask } from "./access";
 import { roleGrants } from "./orgAccess";
+import { isTeamAdmin } from "../privacy";
 import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
 import { conversationOfSessionRef } from "../conversationSessionLookup";
 import { answerLabel } from "./decisionVerdict";
@@ -112,19 +113,74 @@ export function resolvedSummary(row: any): { status: string; answer_index?: numb
   };
 }
 
+type Handed = Pick<DecisionRow, "user_id" | "asked_user_ids" | "passed_to">;
+
+// Whether the card's last hand-off came from someone who had it to give. A row passed before `by_holder` existed
+// says only who passed it, so it counts when the card was first asked of them.
+const handedByHolder = (row: Handed): boolean =>
+  !!row.passed_to && (row.passed_to.by_holder ?? (row.passed_to.from ?? [row.user_id]).some((id) => String(id) === String(row.passed_to!.by)));
+
 /**
- * Whether an answer to a run's gate card is a merge yes from someone outside the card's owner set (the people it
- * asks, else its owner). Such a yes is no answer to the gate: the run goes back to its presenting station, which
+ * The people whose Ship a card takes: those it was asked of, and whoever one of them handed it to. Anyone who can read
+ * a card may take it over to answer it, which moves it to their queue (passCore) and gives their Ship no weight.
+ */
+export function answerOwners(row: Handed): Id<"users">[] {
+  const asked = row.asked_user_ids ?? [row.user_id];
+  if (!row.passed_to) return asked;
+  const from = row.passed_to.from ?? [row.user_id];
+  return row.passed_to.kind === "user" && handedByHolder(row) ? [...from, ...asked] : from;
+}
+
+type Shippable = Pick<DecisionRow, "options" | "workflow_run_id" | "card">;
+const canShip = (row: Shippable): boolean => !!row.workflow_run_id || !!row.card || row.options.some((o) => shipOption(o) || optionIsShip(o.label));
+
+/** The people who may group a card into a stack, whose delegate role can then answer it: on a card that can Ship, its owners. */
+export const stackableBy = (row: Handed & Shippable): Id<"users">[] => [...(canShip(row) ? answerOwners(row) : row.asked_user_ids ?? []), row.user_id];
+
+/** Whether a card passed to a role is the role's to answer on the passer's word: on a card that can Ship, only a holder's. */
+export const passGivesAnswer = (row: Handed & Shippable, roleId: Id<"org_roles">): boolean =>
+  row.passed_to?.kind === "role" && row.passed_to.id === String(roleId) && (handedByHolder(row) || !canShip(row));
+
+/**
+ * Whether a role is on a card that can Ship only because someone who did not hold it passed it there. Such a role hears
+ * the card and recommends; it does not answer, whatever it is granted. One its own ladder reaches is not affected.
+ */
+export function roleOnlyHears(row: Handed & Shippable & Pick<DecisionRow, "hops">, roleId: Id<"org_roles">): boolean {
+  if (!canShip(row)) return false;
+  const hop = (row.hops ?? []).find((h) => String(h.role_id) === String(roleId));
+  if (hop) return !!hop.by_reader;
+  return row.passed_to?.kind === "role" && row.passed_to.id === String(roleId) && !handedByHolder(row);
+}
+
+/**
+ * Whether this person has the card to give: one whose Ship it takes, the account a role holding it runs as, or an admin
+ * of its team, who shares its cards out (decisionShareOut).
+ */
+export async function mayHandOn(ctx: Ctx, userId: Id<"users">, row: Handed & Pick<DecisionRow, "holder">, teamId: Id<"teams"> | undefined): Promise<boolean> {
+  if (answerOwners(row).some((id) => String(id) === String(userId))) return true;
+  if (teamId && (await isTeamAdmin(ctx as any, userId, teamId))) return true;
+  if (row.holder?.kind !== "role" || (row.passed_to && !handedByHolder(row))) return false;
+  const role = await ctx.db.get(row.holder.id as Id<"org_roles">);
+  return !!role && String(role.host_user_id) === String(userId);
+}
+
+/**
+ * Whether an answer to a run's gate card is a merge yes from someone outside the card's owner set
+ * (answerOwners). Such a yes is no answer to the gate: the run goes back to its presenting station, which
  * asks the right people again (sessionDecisions settleGateRun). A role or policy answering under a grant is the
  * owners' own delegation, so only a person's answer is read here.
  */
 export function approvalOutsideOwners(
-  row: Pick<DecisionRow, "user_id" | "asked_user_ids" | "options">,
+  row: Handed & Pick<DecisionRow, "options">,
   verdict: { status: string; answer_index?: number },
   by: { kind: string; user_id?: Id<"users"> },
 ): boolean {
   if (verdict.status !== "answered" || by.kind !== "user" || !by.user_id) return false;
   const chosen = row.options[verdict.answer_index ?? -1]; // a Ship by its route or its words: the stricter reading
   if (!shipOption(chosen) && !optionIsShip(chosen?.label)) return false;
-  return !(row.asked_user_ids ?? [row.user_id]).some((id) => String(id) === String(by.user_id));
+  return !answerOwners(row).some((id) => String(id) === String(by.user_id));
 }
+
+/** The same of a card already answered, for a reader that comes to it later. */
+export const shippedByOutsider = (card: DecisionRow): boolean =>
+  card.answered_by?.kind === "user" && approvalOutsideOwners(card, card, { kind: "user", user_id: card.answered_by.id as Id<"users"> });

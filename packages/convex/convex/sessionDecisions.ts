@@ -36,7 +36,7 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, passGivesAnswer, resolvedSummary, roleOnlyHears, runAsksThrough, userMayRead } from "./lib/decisionAccess";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
@@ -609,7 +609,7 @@ export async function refreshHolder(
   const roleIds = (row.hops ?? [])
     // A role that passed the question up gave up its hold ("escalated" is
     // the same fact on rows from before S28).
-    .filter((h) => !h.note?.startsWith("skipped") && !h.note?.startsWith("escalated") && !h.passed_at)
+    .filter((h) => !h.note?.startsWith("skipped") && !h.note?.startsWith("escalated") && !h.passed_at && !h.by_reader)
     .map((h) => h.role_id)
     .filter((id) => !excluded.has(String(id)));
   const delegate = await stackDelegateRoleId(ctx, row.stack_id);
@@ -1503,6 +1503,9 @@ export const ask = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
+    // A run's card approves or takes back its change (settleCardApproval), so only the account driving the run ties one to it.
+    const forRun = args.workflow_run_id ? await ctx.db.get(args.workflow_run_id) : null;
+    if (args.workflow_run_id && String(forRun?.user_id ?? "") !== String(auth.userId)) return { error: "Unauthorized: not your run" };
     const pageless = pagelessCardRefusal(args); if (pageless) return { error: pageless };
     const closed = args.workflow_run_id ? null : await closedTaskRefusal(ctx, args.task); if (closed) return { error: closed };
     const { api_token: _t, proposal: proposalRef, ...rest } = args;
@@ -2014,9 +2017,8 @@ export async function recommendCore(
   }
   const now = Date.now();
   const hops = [...(row.hops ?? [])];
-  hops[found.hopIndex] = passes
-    ? { role_id: found.role._id, note: args.note, at: now, passed_at: now }
-    : { role_id: found.role._id, recommendation: args.recommendation, note: args.note, at: now };
+  const { by_reader } = hops[found.hopIndex]; // recommending never turns a hearing role into an answering one (roleOnlyHears)
+  hops[found.hopIndex] = { role_id: found.role._id, note: args.note, at: now, ...(passes ? { passed_at: now } : { recommendation: args.recommendation }), ...(by_reader ? { by_reader } : {}) };
   await ctx.db.patch(row._id, { hops, updated_at: now });
   await handUp(ctx, row, now);
   return {
@@ -2083,6 +2085,7 @@ async function answererFor(
     }
     const role = await roleOfConversation(ctx, conversation);
     if (!role) return { error: SESSION_CANNOT_ANSWER_AS_PERSON };
+    if (roleOnlyHears(row, role._id)) return { error: `${role.name} was passed this by someone who does not hold it, so it recommends rather than answers: cast decide recommend` };
     // A line run's change card: the lead on its ladder answers it when the
     // lead starts work on its own, whatever its category; the session that
     // asked it never does.
@@ -2095,7 +2098,7 @@ async function answererFor(
     }
     // A person handed it to this role: their word is the authority, so no
     // grant or switch is needed.
-    if (row.passed_to?.kind === "role" && row.passed_to.id === String(role._id)) return { kind: "role", id: String(role._id) };
+    if (passGivesAnswer(row, role._id)) return { kind: "role", id: String(role._id) };
     // The switch (org-staffing.md S23.1): a role that does not start work on
     // its own reads and recommends; it may not answer, grant or no grant, and
     // it never asks a person to change its own settings.

@@ -7,7 +7,7 @@ import { roleManagers } from "@codecast/shared/contracts/orgLead";
 
 type Ctx = { db: any };
 
-export type Hop = { role_id: Id<"org_roles">; recommendation?: number; note?: string; at: number; passed_at?: number };
+export type Hop = { role_id: Id<"org_roles">; recommendation?: number; note?: string; at: number; passed_at?: number; by_reader?: boolean };
 
 // The ladder (D2): the roles from the asker up to the people its lines end
 // at. A role may report to several managers, all equal (org-people.md P3), so
