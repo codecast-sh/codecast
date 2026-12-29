@@ -150,6 +150,20 @@ describe("sanitizeCanvasHtml", () => {
   });
 });
 
+test("a diagram keeps its labels and drops every outside address", async () => {
+  const { sanitizeDiagramSvg } = await import("../canvasSanitize");
+  const out = sanitizeDiagramSvg(
+    '<svg id="mermaid-1" xmlns="http://www.w3.org/2000/svg"><style>#mermaid-1 .node{fill:red;background:url(https://out.example/a)}</style>' +
+    '<g class="node"><foreignObject width="80" height="20"><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">Start<img src="https://out.example/b.png"></span></div></foreignObject></g>' +
+    '<image href="https://out.example/c.png"></image><path marker-end="url(#arrow)" d="M0 0L9 9"></path></svg>',
+  );
+  expect(out).not.toContain("out.example");
+  expect(out).toContain("Start");
+  expect(out.toLowerCase()).toContain("<foreignobject");
+  expect(out).toContain("fill:red");
+  expect(out).toContain("url(#arrow)");
+});
+
 test("normalizes DOM-created SVG namespace hrefs before links are mounted", async () => {
   const { sanitizeCanvasElement } = await import("../canvasSanitize");
   const doc = window.document.implementation.createHTMLDocument("");
