@@ -11,9 +11,9 @@ import * as path from "node:path";
 /** One setting of a folder's config, key as `git config --list` prints it. */
 export type GitSetting = [key: string, value: string];
 
-/** Where the contents come from, how files are written on disk, and blame's own settings. None names a program. */
+/** Where the contents come from, how files are written on disk, and blame's own settings. None names a program: the attributes file and blame's list are only read. */
 const CARRIED = new RegExp("^(" + [
-  "core\\.(repositoryformatversion|filemode|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|checkstat|trustctime)",
+  "core\\.(repositoryformatversion|filemode|ignorecase|precomposeunicode|symlinks|autocrlf|eol|attributesfile|safecrlf|checkstat|trustctime)",
   "extensions\\.(objectformat|refstorage|partialclone)",
   "remote\\..+\\.(url|promisor|partialclonefilter)",
   "blame\\.[a-z]+",
@@ -54,10 +54,12 @@ export async function throughOwnGitDir<T>(
   const own = await fs.mkdtemp(path.join(os.tmpdir(), "codecast-git-"));
   try {
     await fs.writeFile(path.join(own, "config"), configFile(folder));
-    const head = path.join(at.gitDir, "HEAD");
-    // A pipe in its place would never end.
-    if (!(await fs.stat(head)).isFile()) throw new Error("HEAD is not a file");
-    await fs.copyFile(head, path.join(own, "HEAD"));
+    // A pipe in the place of one would never end. MERGE_HEAD tells blame the other side of a merge being made.
+    for (const name of ["HEAD", "MERGE_HEAD"]) {
+      const file = path.join(at.gitDir, name);
+      if (await fs.stat(file).then((s) => s.isFile(), () => false)) await fs.copyFile(file, path.join(own, name));
+      else if (name === "HEAD") throw new Error("HEAD is not a file");
+    }
     for (const name of ["objects", "refs", "packed-refs", "reftable", "info", "shallow"]) {
       const target = path.join(at.commonDir, name);
       if (await fs.stat(target).then(() => true, () => false)) await fs.symlink(target, path.join(own, name));

@@ -37,7 +37,9 @@ async function answer(cwd: string, args: string[], opts: GitRunOptions): Promise
   const command = [args[0], ...(NO_PROGRAMS[args[0]] ?? []), ...args.slice(1)];
   if (READS_NO_CONTENT.has(args[0])) return run(cwd, command, opts);
   const config = settings(await run(cwd, ["config", "--list", "--show-scope", "--includes", "-z"], { timeoutMs: opts.timeoutMs }));
-  if (!READS_OLD_CONTENT.has(args[0]) || !isPartialClone(config.folder)) return run(cwd, command, opts, withoutOwnFilters(config));
+  const partial = isPartialClone(config.folder);
+  if (partial && args[0] === "status") return partialStatus(cwd, command, opts, withoutOwnFilters(config));
+  if (!partial || !READS_OLD_CONTENT.has(args[0])) return run(cwd, command, opts, withoutOwnFilters(config));
   // Not tried without a fetch first: in a large clone git takes minutes to say what it lacks.
   // Where the repository is, is asked of the folder itself, so git's check of who owns it still counts.
   const where = await run(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"], {});
@@ -49,6 +51,26 @@ async function answer(cwd: string, args: string[], opts: GitRunOptions): Promise
     if (args[0] === "blame") await fetchVersions(ask, promisor(config.folder), args[args.length - 1]).catch(() => {});
     return ask(command, opts.input);
   });
+}
+
+/** Folders whose status needs content that is not here, until when they are not tried again. */
+const exactOnly = new Map<string, number>();
+const EXACT_ONLY_MS = 5 * 60_000;
+const onlyExact = (root: string) => (exactOnly.get(root) ?? 0) > Date.now();
+
+/**
+ * Status in a partial clone. It fetches nothing, being asked for all the time, and fails when a staged rename can only
+ * be recognised by content that is not here. Then only a rename that changed nothing is told as one, which takes no
+ * content. Remembered, as a large clone is slow to fail.
+ */
+async function partialStatus(cwd: string, command: string[], opts: GitRunOptions, env: NodeJS.ProcessEnv): Promise<Buffer> {
+  if (!onlyExact(cwd)) {
+    const out = await run(cwd, command, opts, env).catch(() => null);
+    if (out) return out;
+  }
+  const out = await run(cwd, [command[0], "--find-renames=100%", ...command.slice(1)], opts, env);
+  if (!onlyExact(cwd)) exactOnly.set(cwd, Date.now() + EXACT_ONLY_MS);
+  return out;
 }
 
 /** Fetch at once every version of a file that HEAD's history has and this clone does not. */
@@ -325,11 +347,11 @@ export async function defaultBranch(root: string): Promise<string | null> {
   return null;
 }
 
-/** A ref as git can read it: `@merge-base` resolved to its commit, anything
- *  else as given. Null when it names nothing (no default branch, no common
- *  history). */
+/** The commit a ref names, asked of the folder itself: its branches' upstreams
+ *  and its reflog are known only there. Null when it names none (`@merge-base`
+ *  also without a default branch or common history). */
 export async function resolveRef(root: string, ref: string): Promise<string | null> {
-  if (ref !== MERGE_BASE_REF) return ref;
+  if (ref !== MERGE_BASE_REF) return git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).then((o) => o.trim() || null, () => null);
   const branch = await defaultBranch(root);
   if (!branch) return null;
   const sha = await git(root, ["merge-base", "HEAD", branch]).then((o) => o.trim(), () => "");
@@ -353,7 +375,10 @@ export async function renamedFromAtHead(vault: VaultInfo, repo: RepoLocation, re
   const hit = statuses.get(vault.id);
   if (hit && Date.now() - hit.at < STATUS_TTL_MS) {
     const status = await hit.status.catch(() => null);
-    if (status) return status.renamedFrom.get(rel) ?? null;
+    const from = status?.renamedFrom.get(rel);
+    if (from) return from;
+    // Such a status may have missed the rename; the diff below can fetch.
+    if (status && !onlyExact(vault.root)) return null;
   }
   const out = await git(repo.top, ["diff", "--cached", "-M", "--name-status", "-z", "HEAD"]).catch(() => "");
   // R<score> NUL from NUL to NUL, repeated; other entries carry one path.
@@ -377,17 +402,14 @@ export async function gitBase(vault: VaultInfo, rel: string, ref: string): Promi
   const rev = await resolveRef(vault.root, ref);
   if (!rev) return { error: "unknown ref" };
   const lookup = async (repoPath: string) => {
-    const check = await git(vault.root, ["cat-file", "--batch-check"], { input: `${rev}^{commit}\n${rev}:${repoPath}\n` });
-    const [commitLine = "", blobLine = ""] = check.split("\n");
-    return { commit: / commit \d+$/.test(commitLine), blob: blobLine.match(/^([0-9a-f]+) blob (\d+)$/) };
+    const check = await git(vault.root, ["cat-file", "--batch-check"], { input: `${rev}:${repoPath}\n` });
+    return check.split("\n")[0].match(/^([0-9a-f]+) blob (\d+)$/);
   };
-  let found = await lookup(repo.prefix + rel);
-  if (!found.commit) return { error: "unknown ref" };
-  if (!found.blob && ref === "HEAD") {
+  let blob = await lookup(repo.prefix + rel);
+  if (!blob && ref === "HEAD") {
     const from = await renamedFromAtHead(vault, repo, rel);
-    if (from) found = await lookup(from);
+    if (from) blob = await lookup(from);
   }
-  const blob = found.blob;
   if (!blob) return { path: rel, ref, exists: false };
   const size = Number(blob[2]);
   if (size > VAULT_MAX_SERVE_BYTES) return { error: "too large", size };
