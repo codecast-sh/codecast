@@ -20,6 +20,7 @@ import { READER_ANGLES, readerBrief, type ReaderAngle } from "@codecast/shared/c
 import { formatWaitTime, isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { artifactUrl } from "./lib/artifactRules";
 import { untoldClosedPages } from "./lib/cardPageClose";
+import { cardRecipients } from "./lib/cardRecipients";
 import { readerPages } from "./lib/cardPages";
 import { askerCanAct, limitWaitOver, openDecisions } from "./lib/cardReaders";
 import { everyMemberMayRead, teamMayRead } from "./lib/decisionAccess";
@@ -187,6 +188,7 @@ async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): 
     pages,
     task: task?.short_id,
     asked_in: asker.short_id,
+    recipients: angle === "record" ? await cardRecipients(ctx, card) : undefined,
     prior_checks: card.prior_checks,
     check_reply: card.check_reply,
   }, "Read it before you start, whatever your brief says about the repository: `git show origin/HEAD:.codecast/presenter.md` in this checkout. When that prints nothing, the team has none.");
