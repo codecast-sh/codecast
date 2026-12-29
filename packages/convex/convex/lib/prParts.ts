@@ -12,7 +12,6 @@
 //   checks   checks                (the CI drain)
 //   files    files                 (a push's file sync)
 //   commits  commits               (a push's commit sync)
-//   heads    checks_aside, passed_heads (lib/checkEntries.ts: read only when asked for, no client draws them)
 //
 // Reads overlay the parts onto the row. A field still present on the row wins
 // over its part: it is either a row from before the move or a newer raw write,
@@ -27,7 +26,6 @@ export const PR_PARTS = {
   checks: ["checks"],
   files: ["files"],
   commits: ["commits"],
-  heads: ["checks_aside", "passed_heads"],
 } as const;
 
 export type PrPart = keyof typeof PR_PARTS;
@@ -55,14 +53,13 @@ async function partRows(ctx: Ctx, prId: Id<"pull_requests">, parts?: readonly Pr
   return rows.filter(Boolean);
 }
 
-/** The row with its parts laid on (all of them but `heads`, or only `parts`). */
+/** The row with its parts laid on (all of them, or only `parts`). */
 export async function withPrParts<T extends Row | null | undefined>(ctx: Ctx, pr: T, parts?: readonly PrPart[]): Promise<T> {
   if (!pr) return pr;
   const rows = await partRows(ctx, pr._id, parts);
   if (!rows.length) return pr;
   const out: Row = { ...pr };
   for (const row of rows) {
-    if (!parts && row.part === "heads") continue;
     for (const field of PR_PARTS[row.part as PrPart]) {
       if (out[field] === undefined && row[field] !== undefined) out[field] = row[field];
     }

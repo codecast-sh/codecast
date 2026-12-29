@@ -63,11 +63,11 @@ async function history() {
         requested_reviewers: truth.reviewers.map((login) => ({ login })), labels: truth.labels.map((name) => ({ name })), assignees: [], auto_merge: null, updated_at: second(),
       } });
     },
-    run: (head: number, name: string, conclusion: string) => {
+    run: (head: number, name: string, conclusion: string, named = true) => {
       checks.set(`${head} ${name}`, { name, status: "completed", conclusion, sha: sha(head) });
       if (conclusion === "failure") failed.add(`${name} ${sha(head)}`);
       const id = ++runs;
-      return deliver("check_run", "completed", { check_run: { id, name, status: "completed", conclusion, head_sha: sha(head), html_url: `https://ci/${id}`, pull_requests: [{ number: 12 }], app: { slug: "other-ci" }, check_suite: { id: 900 + head } } });
+      return deliver("check_run", "completed", { check_run: { id, name, status: "completed", conclusion, head_sha: sha(head), html_url: `https://ci/${id}`, pull_requests: named ? [{ number: 12 }] : [], app: { slug: "other-ci" }, check_suite: { id: 900 + head } } });
     },
     status: (head: number, context: string, state: string) => {
       checks.set(`${head} ${context}`, { name: context, status: state === "pending" ? "in_progress" : "completed", ...(state === "pending" ? {} : { conclusion: state }), sha: sha(head) });
@@ -171,19 +171,25 @@ async function randomHistory(seed: number): Promise<void> {
   const later: (() => Promise<unknown>)[] = [];
   const log: string[] = [];
   let pushes = 0;
+  let commits = 1;
   for (let step = 0; step < 14; step++) {
     // Several things happen within one of GitHub's seconds.
     h.tick(pick([10, 10, 400, 1_100]));
     const what = truth.state === "open" ? pick(["push", "push", "edit", "label", "draft", "reviewer", "check", "check", "check", "status", "status", "end", "read", "sync"])
       : truth.state === "closed" ? pick(["reopen", "reopen", "edit", "label", "sync"]) : pick(["edit", "label", "sync"]);
-    const on = 1 + Math.floor(next() * truth.head);
+    const on = 1 + Math.floor(next() * commits);
     let job: () => Promise<unknown>;
-    if (what === "push") { job = await h.pull("synchronize", { head: truth.head + 1 }); pushes++; }
+    if (what === "push") {
+      // Now and then one that puts an earlier commit back.
+      const back = 1 + Math.floor(next() * commits);
+      job = await h.pull("synchronize", { head: next() < 0.25 && back !== truth.head ? back : ++commits });
+      pushes++;
+    }
     else if (what === "edit") job = await h.pull("edited", { title: `T${step + 1}` });
     else if (what === "label") job = await h.pull("labeled", { labels: [...truth.labels, `l${step}`] });
     else if (what === "draft") job = await h.pull(truth.draft ? "ready_for_review" : "converted_to_draft", { draft: !truth.draft });
     else if (what === "reviewer") job = truth.reviewers.length ? await h.pull("review_request_removed", { reviewers: [] }) : await h.pull("review_requested", { reviewers: ["bob"] }, { requested_reviewer: { login: "bob" } });
-    else if (what === "check") job = await h.run(on, pick(["test", "build"]), pick(["success", "failure"]));
+    else if (what === "check") job = await h.run(on, pick(["test", "build"]), pick(["success", "failure"]), next() < 0.7);
     else if (what === "status") job = await h.status(on, pick(["lint", "types"]), pick(["pending", "success", "failure"]));
     else if (what === "end") job = await h.pull("closed", { state: pick(["closed", "closed", "merged"] as const) });
     else if (what === "reopen") job = await h.pull("reopened", { state: "open" });

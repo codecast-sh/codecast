@@ -73,8 +73,8 @@ import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, push
 import { arrivedAt, isOlderText, landedBy, lateMadeAt } from "./lib/lateNews";
 import { type Actor, isFailingCheck, tellFailure, tellGreen, tellHeardBefore } from "./lib/checksGreen";
 import { countFailedTry, githubProcessorOf } from "./lib/githubProcessors";
-import { headReadSince, hearNews, holdCheck, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
-import { foldCheck, type HeldChecks, isSyntheticSuite } from "./lib/checkEntries";
+import { headReadSince, hearNews, keepCheck, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
+import { isSyntheticSuite, upsertCheck } from "./lib/checkEntries";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -183,7 +183,7 @@ async function prsForSha(
     const pr = await prByNumber(ctx, repository, ref.number);
     if (pr) found.push(pr);
   }
-  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks", "heads"])));
+  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks"])));
   if (found.length) return await withChecks(found);
   if (!headSha) return [];
 
@@ -194,15 +194,6 @@ async function prsForSha(
     .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
     .collect();
   return await withChecks(atHead.filter((pr) => pr.state === "open"));
-}
-
-/**
- * The pull requests a check names that have no row yet: their `opened` is still to come, and the check is held for it.
- * None where no team would get one.
- */
-async function namedWithoutRow(ctx: any, repository: string, prRefs: Array<{ number: number }> | undefined, prs: Doc<"pull_requests">[]): Promise<number[]> {
-  const unknown = (prRefs ?? []).map((ref) => ref.number).filter((number) => !prs.some((pr) => pr.number === number));
-  return unknown.length && (await resolveTeamForRepository(ctx, repository)) ? unknown : [];
 }
 
 /** The triggering event recorded for a check suite, if its workflow_run reached us. */
@@ -584,10 +575,8 @@ export const applyPRSynchronize = internalMutation({
     const payload = event && parsePayload(event);
     const said = event && (await hearPull(ctx, event, payload, held));
     const passedOver = !!said && (said.old || said.headKnown) && held.head_sha !== args.head_sha;
-    // A push names the head it replaced. That one is passed over, and so is its own when a newer is known.
-    const passed_heads = [payload?.before, ...(passedOver ? [args.head_sha] : [])].filter((s) => typeof s === "string");
     if (passedOver) {
-      const kept = await patchPullRequest(ctx, args.pr_id, { ...said.fields, passed_heads });
+      const kept = await patchPullRequest(ctx, args.pr_id, said.fields);
       if (kept) await releaseDropped(ctx, held, kept.pr);
       // Pushed over since. GitHub is asked for the head all the same, should its times ever mislead.
       await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, { pr_id: args.pr_id, attempt: 0 });
@@ -601,7 +590,6 @@ export const applyPRSynchronize = internalMutation({
         draft: args.draft,
         ...(args.author_github_username && args.author_github_id ? { author_github_username: args.author_github_username, author_github_id: args.author_github_id } : {}),
       }),
-      passed_heads,
     });
     if (!result) return { ok: false };
     const pr = result.pr;
@@ -1151,16 +1139,19 @@ async function applyChecksToPR(
   again = false,
 ): Promise<void> {
   const before = pr.checks_state;
-  let held = pr as HeldChecks;
+  let checks = pr.checks ?? [];
   const news: CheckItem[] = [];
   for (const item of items) {
     const { entry, sha } = item;
-    const next = foldCheck(held, sha ? { ...entry, sha } : entry);
-    if (next !== held && (!sha || !pr.head_sha || sha === pr.head_sha)) news.push(item);
-    held = next;
+    // Among the head's own, another commit's could turn a failure into a pass. It is kept by its commit (keepCheck).
+    if (sha && pr.head_sha && sha !== pr.head_sha) continue;
+    const next = upsertCheck(checks, sha ? { ...entry, sha } : entry);
+    if (next !== checks) news.push(item);
+    checks = next;
   }
-  const result = await patchPullRequest(ctx, pr._id, { checks: held.checks ?? [], ...(held.checks_aside?.length ? { checks_aside: held.checks_aside } : {}) });
-  if (!result || !news.length) return;
+  if (!news.length) return;
+  const result = await patchPullRequest(ctx, pr._id, { checks });
+  if (!result) return;
   const updated = result.pr;
 
   // When the checks settle, ask GitHub to recompute whether the branch merges.
@@ -1182,7 +1173,7 @@ async function applyChecksToPR(
   if (updated.checks_state === "success" && before !== "success") await tellGreen(ctx, updated, news[news.length - 1].actor);
 }
 
-/** A check_run delivery as the check entry it adds and the PRs it belongs to. */
+/** A check_run delivery, kept by its commit, as the check entry it adds and the PRs it belongs to. */
 async function readCheckRun(
   ctx: any,
   payload: any,
@@ -1192,8 +1183,6 @@ async function readCheckRun(
   if (!run || !repository) return null;
 
   const prs = await prsForSha(ctx, repository, run.pull_requests, run.head_sha);
-  const unknown = await namedWithoutRow(ctx, repository, run.pull_requests, prs);
-  if (prs.length === 0 && !unknown.length) return { prs };
 
   const suiteId = run.check_suite?.id != null ? String(run.check_suite.id) : undefined;
   const entry: CheckEntry = {
@@ -1207,7 +1196,7 @@ async function readCheckRun(
     event: await checkSuiteEvent(ctx, repository, suiteId),
     app: run.app?.slug ?? undefined,
   };
-  if (unknown.length && run.head_sha) await holdCheck(ctx, repository, run.head_sha, entry);
+  if (run.head_sha) await keepCheck(ctx, repository, run.head_sha, entry);
   if (prs.length === 0) return { prs };
   return { prs, item: { entry, actor: actorFrom(payload), sha: run.head_sha ?? undefined } };
 }
@@ -1279,24 +1268,23 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
   if (!suite || !repository || suite.status !== "completed") return { success: true, skipped: true };
 
   const prs = await prsForSha(ctx, repository, suite.pull_requests, suite.head_sha);
-  const entryOn = (number: number): CheckEntry => ({
+  const entry = (url: string): CheckEntry => ({
     name: suite.app?.name ? `${suite.app.name} checks` : "checks",
     status: "completed",
     conclusion: suite.conclusion ?? undefined,
-    url: prUrl(repository, number),
+    url,
     updated_at: Date.now(),
     external_id: `suite:${suite.id}`,
   });
-  const [unknown] = await namedWithoutRow(ctx, repository, suite.pull_requests, prs);
-  if (unknown !== undefined && suite.head_sha) await holdCheck(ctx, repository, suite.head_sha, entryOn(unknown));
+  if (suite.head_sha) await keepCheck(ctx, repository, suite.head_sha, entry(prs.length ? prUrl(repository, prs[0].number) : commitUrl(repository, suite.head_sha)));
   let applied = 0;
   for (const pr of prs) {
     // Webhook order is not guaranteed. Standing aside means standing aside for
     // REAL per-run detail, whether it arrived before this suite or after: a
     // previous synthetic entry of our own is no reason to stay quiet.
-    const known = [...(pr.checks ?? []), ...((pr as HeldChecks).checks_aside ?? [])];
-    if (known.some((c) => !isSyntheticSuite(c) && (!c.sha || c.sha === (suite.head_sha ?? pr.head_sha)))) continue;
-    await applyChecksToPR(ctx, pr, [{ entry: entryOn(pr.number), actor: actorFrom(payload), sha: suite.head_sha ?? undefined }], settled);
+    if (suite.head_sha && pr.head_sha && suite.head_sha !== pr.head_sha) continue;
+    if ((pr.checks ?? []).some((c) => !isSyntheticSuite(c) && (!c.sha || c.sha === (suite.head_sha ?? pr.head_sha)))) continue;
+    await applyChecksToPR(ctx, pr, [{ entry: entry(prUrl(repository, pr.number)), actor: actorFrom(payload), sha: suite.head_sha ?? undefined }], settled);
     applied++;
   }
   return { success: true, prs: applied };
@@ -2311,7 +2299,8 @@ const WEBHOOK_EVENT_PRUNE_KEY = "github-webhook-events-prune";
 const WEBHOOK_EVENT_PRUNE_STALE_MS = 10 * 60_000;
 
 export const pruneWebhookEvents = internalMutation({
-  args: { after: v.optional(v.number()) },
+  // news_after: where the page of github_news starts, null once those are done.
+  args: { after: v.optional(v.number()), news_after: v.optional(v.union(v.number(), v.null())) },
   handler: async (ctx, args) => {
     if (args.after === undefined && !(await claimDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY, { staleMs: WEBHOOK_EVENT_PRUNE_STALE_MS }))) return 0;
     const cutoff = Date.now() - WEBHOOK_EVENT_RETENTION_MS;
@@ -2321,10 +2310,11 @@ export const pruneWebhookEvents = internalMutation({
         args.after === undefined ? q.lt("_creationTime", cutoff) : q.gt("_creationTime", args.after).lt("_creationTime", cutoff))
       .take(WEBHOOK_EVENT_PRUNE_PAGE);
     for (const row of old) await ctx.db.delete(row._id);
-    await pruneNews(ctx, WEBHOOK_EVENT_PRUNE_PAGE);
-    if (old.length === WEBHOOK_EVENT_PRUNE_PAGE) {
+    const news_after = args.news_after === null ? null : await pruneNews(ctx, WEBHOOK_EVENT_PRUNE_PAGE, args.news_after);
+    if (old.length === WEBHOOK_EVENT_PRUNE_PAGE || news_after !== null) {
       await ctx.scheduler.runAfter(WEBHOOK_EVENT_PRUNE_PACE_MS, internal.githubWebhooks.pruneWebhookEvents, {
-        after: old[old.length - 1]._creationTime,
+        after: old.at(-1)?._creationTime ?? args.after ?? 0,
+        news_after,
       });
       await renewDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY, { staleMs: WEBHOOK_EVENT_PRUNE_STALE_MS });
     } else {
