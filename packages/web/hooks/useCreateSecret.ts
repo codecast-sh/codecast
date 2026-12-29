@@ -15,6 +15,26 @@ export const ADMINS_PICK: OnlyPick = { to: { admins: true }, name: ADMINS_NAME, 
 /** The access a write carries for its picks. */
 export const accessOfPicks = (picks: OnlyPick[]) => ({ team: "none" as const, grants: picks.map((p) => ({ to: p.to, role: p.role ?? ("use" as const) })) });
 
+/**
+ * The person who asked for a team secret, while it is still a request: the
+ * server keeps them at Can use whatever the fill's access says
+ * (accessForWrite), so a surface naming who gets the value names them too.
+ * Null for the viewer's own request, and for someone who has left the team.
+ */
+export function useRequestAsker(row: SecretMeta | undefined): { pick: OnlyPick; admin: boolean } | null {
+  const teamId = row?.workspace.startsWith("team:") ? row.workspace.slice(5) : null;
+  const id = row?.status === "requested" ? row.requested_by : undefined;
+  const mine = useInboxStore((s) => String(s.currentUser?._id ?? "") === id);
+  const seat = useInboxStore((s) => {
+    const roster = (s.teamMembers ?? []).filter((m: any) => m?.roster_team === teamId);
+    if (!teamId || !id || !roster.length) return "unknown";
+    const m: any = roster.find((m: any) => String(m._id) === id);
+    return !m ? "gone" : m.role === "admin" ? "admin" : "member";
+  });
+  if (!teamId || !id || mine || seat === "gone") return null;
+  return { pick: { to: { user: id }, name: row!.requested_by_name ?? "Someone", role: "use" }, admin: seat === "admin" };
+}
+
 /** Paint the row, create it, and settle the stub on the answer. Resolves with the error sentence, or null. A sample Vault adds it to the sample. */
 export function useCreate(scope: VaultScope) {
   const create = useAction(api.secrets.create);

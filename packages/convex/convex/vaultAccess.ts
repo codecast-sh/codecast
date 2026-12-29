@@ -352,7 +352,8 @@ const closingOf = (ctx: any, teamId: Id<"teams">): Promise<Closing | null> =>
  * What turning on admins only would do, for its confirm: the secrets it
  * narrows, and who loses use. Once pressed, how far that got (`closing`): the
  * secrets still open, 0 when only following it through is left, and whether it
- * stopped, which an admin resumes. An admin's.
+ * stopped, which an admin resumes. While it is on with nothing under way,
+ * `shared` names what the whole team can still use. An admin's.
  */
 export const adminsOnlyPreview = query({
   args: { team_id: v.id("teams") },
@@ -376,7 +377,8 @@ export const adminsOnlyPreview = query({
     const job = row?.job ? await ctx.db.system.get(row.job) : null;
     const closing = row ? { left: row.cursor === undefined ? 0 : open.length, stopped: job?.state.kind !== "pending" && job?.state.kind !== "inProgress" } : null;
     const on = !!(await ctx.db.get(args.team_id))?.vault_admins_only;
-    return { on, closing, open: open.length, restricted: rows.length - open.length - everyone, everyone, loses, stored: open.some((r) => r.status === "ready") };
+    const shared = on && !closing ? rows.filter((r) => closesToAdmins(r) || r.access?.team === "use").map((r) => ({ short_id: r.short_id, name: r.name })) : [];
+    return { on, closing, shared, open: open.length, restricted: rows.length - open.length - everyone, everyone, loses, stored: open.some((r) => r.status === "ready") };
   },
 });
 

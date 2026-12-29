@@ -624,6 +624,46 @@ test("admins only: a request the switch has not reached is filled for the admins
   }
 });
 
+test("admins only: a request the switch has not reached names its asker beside the admins, unless they are one", async () => {
+  const { ValueEditor } = await import("../secrets/ValueForm");
+  adminsOnlyVault();
+  const asked = (requested_by: string, requested_by_name: string) => row({ workspace: `team:${TEAM}`, team_id: TEAM, requested_by, requested_by_name } as any);
+  for (const [id, name, line] of [["user_third", "Third", "Third asked for it · Can use"], ["user_other", "Other", null], ["user_gone", "Gone", null], [USER, "Tester", null]] as const) {
+    const fake = fakeConvex();
+    const t = await mount(<ValueEditor row={asked(id, name)} mode="fulfill" />, fake.client);
+    try {
+      expect(t.q("[data-vault-only-admins]")).not.toBeNull();
+      expect(t.q("[data-vault-fill-proposal]")?.textContent ?? null).toBe(line);
+      await fillAndSave(t);
+      // The server keeps the asker; the fill sends what was picked.
+      expect(fake.calls[0]!.args.access).toEqual({ team: "none", grants: [{ to: { admins: true }, role: "manage" }] });
+    } finally {
+      await t.unmount();
+    }
+  }
+});
+
+test("admins only: a sign-in request the switch has not reached is reviewed with its asker among who signs in", async () => {
+  adminsOnlyVault();
+  const fake = fakeConvex();
+  const t = await mount(<SigninRequestFill row={signinRow({ requested_by: "user_third", requested_by_name: "Third" })} />, fake.client);
+  try {
+    await pressChrome(t);
+    await act(async () => fake.calls[0]!.answer({ command_id: "cmd-asker-check", label: "mbp" }));
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-asker-check" }, { claimed_at: 1, result: JSON.stringify({ host: "vercel.com", cookies: 2 }) }));
+    await settle();
+    const review = t.q("[data-switch-review]")!;
+    expect(review.textContent).toContain("Only Team admins, Third");
+    // Tester, who saves it, the one admin, and Third.
+    expect(review.querySelector(`[data-switch-figure="people's agents sign in as you"]`)!.textContent).toBe("3");
+    await act(async () => (t.q("[data-switch-confirm]") as HTMLButtonElement).click());
+    await settle();
+    expect(fake.calls[1]!.args.access).toEqual({ team: "none", grants: [{ to: { admins: true }, role: "manage" }] });
+  } finally {
+    await t.unmount();
+  }
+});
+
 test("admins only: saving a sign-in that names nobody is reviewed as shared with the admins", async () => {
   const { SaveSigninDialog } = await import("../secrets/SaveSignin");
   adminsOnlyVault();
