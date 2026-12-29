@@ -3634,7 +3634,7 @@ diffs-container {
 .cc-overview-step[data-end="replaced"] .cc-overview-ask { font-weight: 500; color: var(--sol-text-muted); }
 .cc-overview-story { margin: 4px 0 0; font-size: var(--fs-ui); line-height: 1.55; color: var(--sol-text-muted); text-wrap: pretty; }
 .cc-overview-typed { display: block; white-space: pre-line; overflow-wrap: anywhere; }
-.cc-overview-typed[data-folded] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
+.cc-overview-typed[data-folded] { max-height: 8lh; overflow: hidden; mask-image: linear-gradient(#000 calc(100% - 2lh), transparent); }
 .cc-overview-fold { display: grid; place-items: center; width: 26px; height: 20px; margin: 3px 0 0 -6px; border-radius: 5px; color: var(--sol-text-dim); }
 .cc-overview-fold:hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-border) 45%, transparent); }
 .cc-overview-fold svg { width: 14px; height: 14px; transition: transform 0.15s ease; }
