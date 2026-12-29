@@ -83,28 +83,34 @@ export const INLINE_DECISIONS = 2;
 
 /** The Decisions section, as web's rail has it (InboxDecisionQueue): each
  *  authored ask in the queue by its question, then the sessions asking
- *  something with no question to show (`asking`: a terminal prompt, or an ask
- *  the queue does not hold). The number is the queue's length, web's own. A
- *  decision a role's lead holds is in the queue but is not the person's yet,
- *  so it lists after theirs and says so. */
+ *  something with no authored question (`asking`: a terminal prompt, or an ask
+ *  the queue does not hold). A terminal prompt whose session is not in `asking`
+ *  (snoozed or closed, so the inbox files it elsewhere) is still in the queue,
+ *  and draws as its own line. The number is the queue's length, web's own, so
+ *  every item it counts is drawn. A decision a role's lead holds is in the
+ *  queue but is not the person's yet, so it lists after theirs and says so. */
 export function decisionItems(opts: { queue: readonly QueueItem[]; asking: readonly InboxSession[]; collapsed: boolean; color?: string; titleOf?: (session: InboxSession) => string }): InboxListItem[] {
   const { queue, collapsed, color, titleOf } = opts;
   const asks = queue.filter((d) => d.source === 'decide');
   const asking = askingOutsideQueue(asks, opts.asking);
+  const drawnAsRow = new Set(asking.map((s) => s._id));
+  const prompts = queue.filter((d) => d.source !== 'decide' && !drawnAsRow.has(d.conversationId));
   if (queue.length === 0 && asking.length === 0) return [];
   // A long queue would bury the sections under it, so past a couple it is one
   // line that opens the Decisions screen; the queue's order puts first the one
   // to answer first.
+  const line = (item: QueueItem): InboxListItem => ({ kind: 'decision', key: `decision:${item.key}`, item });
   const lines = (items: readonly QueueItem[], key: string, withLead?: boolean): InboxListItem[] =>
     items.length > INLINE_DECISIONS ? [{ kind: 'decisions', key, count: items.length, next: items[0], ...(withLead ? { withLead } : {}) }]
-      : items.map((item) => ({ kind: 'decision', key: `decision:${item.key}`, item }));
-  const peek = collapsed && titleOf ? foldedPeek([...asks.map((d) => d.question), ...asking.map(titleOf)]) : undefined;
+      : items.map(line);
+  const peek = collapsed && titleOf ? foldedPeek([...asks, ...prompts].map((d) => d.question).concat(asking.map(titleOf))) : undefined;
   const header: InboxListItem = { kind: 'header', key: 'h:questions', section: 'questions', label: 'Decisions', color, count: queue.length, collapsed, ...(peek ? { peek } : {}) };
   if (collapsed) return [header];
   return [
     header,
     ...lines(asks.filter((d) => !d.heldByRole), 'decisions:mine'),
     ...lines(asks.filter((d) => d.heldByRole), 'decisions:with_lead', true),
+    ...prompts.map(line),
     ...asking.map((session): InboxListItem => ({ kind: 'row', key: `questions:${session._id}`, session })),
   ];
 }
