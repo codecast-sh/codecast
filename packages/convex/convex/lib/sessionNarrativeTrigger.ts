@@ -12,9 +12,24 @@ export const BUSY_WAIT_MS = 20 * 60_000;
 export const SETTLE_MS = 20_000;
 /** Quick back and forth is written together: settled turns this close to the last write wait it out. */
 export const SETTLED_WAIT_MS = 4 * 60_000;
-/** The overview is written only while someone has it open: the panel says so every five minutes
- *  (OVERVIEW_LOOK_MS in web/hooks/useSessionNarrative.ts). A session closed since waits for its next look. */
+/** Someone has it open: the panel says so every five minutes (OVERVIEW_LOOK_MS in web/hooks/useSessionNarrative.ts). */
 export const VIEWED_MS = 6 * 60_000;
+/** A session a person wrote in this recently keeps an overview ready, so opening it never waits for one. */
+export const READY_MS = 3 * 24 * 60 * 60_000;
+/** With nobody looking and nothing new from a person, what the agent did since is written this seldom. */
+export const READY_WAIT_MS = 3 * 60 * 60_000;
+
+type Followed = Pick<Doc<"conversations">, "message_count" | "last_person_turn_at" | "is_subagent" | "is_workflow_sub" | "agent_task_id" | "inbox_dismissed_at" | "inbox_killed_at">;
+type Written = Pick<Doc<"session_narratives">, "written_at" | "narrative">;
+
+/** Whether a session nobody has open should have an overview written for whoever opens it next. */
+export function keepsReady(c: Followed, row: Written | null | undefined, now: number): boolean {
+  if (c.is_subagent || c.is_workflow_sub || c.agent_task_id || c.inbox_dismissed_at || c.inbox_killed_at) return false;
+  const wrote = c.last_person_turn_at;
+  if (!wrote || !c.message_count || now - wrote > READY_MS) return false;
+  if (row?.written_at === undefined || (row.narrative && !toldInFull(row.narrative))) return true;
+  return wrote > row.written_at || now - row.written_at > READY_WAIT_MS;
+}
 
 /** When the overview should next be written (now or earlier: it is due), or null when nothing calls for it. */
 export function narrativeDueAt(s: { count: number; writtenCount?: number; writtenAt?: number; working: boolean; quietSince: number }): number | null {
@@ -68,9 +83,13 @@ export async function retractFromNarrative(ctx: { db: any }, conversationId: Id<
   if (row.written_count !== undefined) await ctx.db.patch(row._id, { written_count: Math.max(0, row.written_count - removed.length) });
 }
 
-/** Called from applyAgentStatus when a turn ends: a session someone reads beside its overview gets it refreshed. */
+/** Called from applyAgentStatus when a turn ends: a session someone reads beside its overview gets it refreshed, and one a person is following gets it ready. */
 export async function scheduleNarrativeRefresh(ctx: MutationCtx, conversationId: Id<"conversations">): Promise<void> {
   const row = await readNarrativeRow(ctx, conversationId);
-  if (!row || Date.now() - row.viewed_at > VIEWED_MS) return;
+  const now = Date.now();
+  if (!row || now - row.viewed_at > VIEWED_MS) {
+    const conversation = await ctx.db.get(conversationId);
+    if (!conversation || !keepsReady(conversation, row, now)) return;
+  }
   await ctx.scheduler.runAfter(SETTLE_MS, (internal as any).sessionNarratives.refresh, { conversation_id: conversationId });
 }

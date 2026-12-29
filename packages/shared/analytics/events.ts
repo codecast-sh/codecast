@@ -79,6 +79,8 @@ export const CODECAST_EVENTS = defineCatalog({
     model: { type: "string", max: 48 },
     ok: { type: "boolean" },
     estimated: { type: "boolean" },
+    // Why it gave no answer.
+    error: { type: "string", max: 120, optional: true },
     input_tokens: COUNT,
     output_tokens: COUNT,
   },
