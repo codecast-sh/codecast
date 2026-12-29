@@ -325,9 +325,13 @@ Settings > Vault access (`teams.vault_admins_only`, `vaultAccess.setAdminsOnly`,
 a person signed in). Every secret open to the whole team narrows to
 `{ team: none, admins: manage }` in pages (`narrowToAdminsPage`), then
 settled as any narrowing is, so a value someone losing use held is marked
-exposed. Settling reads per person and per kept value, so it runs apart from the
-narrowing and in steps of its own (`settleLost`), and a large team cannot stop
-the secrets from closing. A secret already restricted keeps the people it names, one with `team: use` included: the whole team still reads it, and the review counts those apart (`adminsOnlyPreview`). From then on a secret
+exposed. Settling reads per person and per kept value, so it runs after every
+page has closed and in steps of its own (`settleLost`), and a large team cannot
+stop the secrets from closing. One `vault_closings` row per team records how far
+both got and the scheduled next step (`closeVault`); it goes when all is done.
+A step that failed or was canceled reads as stopped: Settings shows what is
+still open with Resume, which sends the switch's own value again. With no row,
+the same value again does nothing, so a secret an admin opened since stays open. A secret already restricted keeps the people it names, one with `team: use` included: the whole team still reads it, and the review counts those apart (`adminsOnlyPreview`). From then on a secret
 that names nobody lands the same way (`defaultAccessFor`, at create and at
 request); its author keeps manage, and a request's asker keeps use. Turning it
 off changes only what lands next. Becoming an admin, stopping, or leaving is

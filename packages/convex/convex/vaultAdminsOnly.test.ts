@@ -62,7 +62,7 @@ test("on, every open secret closes to members and stays readable by admins; one 
   await add(s, s.ana, "prod-db");
   await add(s, s.ana, "shared-with-ben", { access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
   await benRead(s, "prod-db");
-  expect(await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toEqual({ open: 2, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
+  expect(await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toEqual({ on: false, closing: null, open: 2, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
 
   expect(await switchOn(s)).toEqual({ on: true });
   // His own too: the switch closes what was open, whoever added it.
@@ -81,14 +81,14 @@ test("on, every open secret closes to members and stays readable by admins; one 
 test("the preview names only who loses use of something that closes, and says when a value was there to copy", async () => {
   const s = await setup();
   const preview = () => s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme });
-  expect(await preview()).toEqual({ open: 0, restricted: 0, everyone: 0, loses: [], stored: false });
+  expect(await preview()).toEqual({ on: false, closing: null, open: 0, restricted: 0, everyone: 0, loses: [], stored: false });
   await add(s, s.ana, "shared-with-ben", { access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
-  expect(await preview()).toEqual({ open: 0, restricted: 1, everyone: 0, loses: [], stored: false });
+  expect(await preview()).toEqual({ on: false, closing: null, open: 0, restricted: 1, everyone: 0, loses: [], stored: false });
   // A request he made closes and keeps him.
   await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "asked", why: "deploy", team_id: s.acme });
-  expect(await preview()).toEqual({ open: 1, restricted: 1, everyone: 0, loses: [], stored: false });
+  expect(await preview()).toEqual({ on: false, closing: null, open: 1, restricted: 1, everyone: 0, loses: [], stored: false });
   await add(s, s.ana, "prod-db");
-  expect(await preview()).toEqual({ open: 2, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
+  expect(await preview()).toEqual({ on: false, closing: null, open: 2, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
   // Everyone can use is a restriction the switch leaves alone, so the preview counts it apart.
   await add(s, s.ana, "team-can-use", { access: { team: "use", grants: [{ to: { user: String(s.ana) }, role: "manage" }] } });
   expect(await preview()).toMatchObject({ open: 2, restricted: 1, everyone: 1 });
@@ -142,6 +142,62 @@ test("a sign-in confirmed for the admins stays theirs when the switch goes off b
   await s.t.action(api.secrets.create, { api_token: ANA_TOKEN, name: "bank", kind: "signin", payload: { cookies: [cookie], captured_from: "chrome" }, sites: ["bank.test"], team_id: s.acme });
   expect((await show(s, s.ana, "bank")).access).toEqual({ team: "none", grants: [ADMINS] });
   expect((await benRead(s, "bank")).error).toMatch(/restricted to Team admins/);
+});
+
+/** Runs `fn` with the jobs it schedules held back, and returns them: each starts when called. */
+async function held(fn: () => Promise<unknown>): Promise<(() => void)[]> {
+  const real = globalThis.setTimeout;
+  const jobs: (() => void)[] = [];
+  globalThis.setTimeout = ((f: () => void) => { jobs.push(f); return 0; }) as any;
+  try { await fn(); } finally { globalThis.setTimeout = real; }
+  return jobs;
+}
+
+/** A Vault of more than a page, prod-db in the first and read by Ben, whose closing stopped after that page. */
+async function stoppedAfterOnePage() {
+  const s = await setup();
+  await add(s, s.ana, "prod-db");
+  await benRead(s, "prod-db");
+  await s.t.run(async (ctx: any) => {
+    for (let i = 0; i < VAULT_PAGE + 5; i++) {
+      await ctx.db.insert("secrets", { workspace: `team:${s.acme}`, team_id: s.acme, short_id: `sec-9${i}`, name: `filler-${i}`, kind: "key", status: "requested", created_by: s.ana, created_at: 1, updated_by: s.ana, updated_at: 1 });
+    }
+  });
+  await settle(s);
+  const preview = () => s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme });
+  const first = await held(() => s.as(s.ana).mutation(api.vaultAccess.setAdminsOnly, { team_id: s.acme, on: true }));
+  expect(await preview()).toMatchObject({ on: true, closing: { left: VAULT_PAGE + 6, stopped: false } });
+  const later = await held(async () => { for (const job of first) job(); await s.t.finishInProgressScheduledFunctions(); });
+  expect(await preview()).toMatchObject({ on: true, closing: { left: 6, stopped: false } });
+  await s.t.run(async (ctx: any) => ctx.scheduler.cancel((await ctx.db.query("vault_closings").first()).job));
+  for (const job of later) job();
+  await settle(s);
+  expect(await preview()).toMatchObject({ on: true, closing: { left: 6, stopped: true } });
+  return { s, preview };
+}
+
+test("a closing that stopped partway says so with what is still open, and pressing on again finishes it", async () => {
+  const { s, preview } = await stoppedAfterOnePage();
+  expect((await benRead(s, "prod-db")).error).toMatch(/restricted/);
+  expect((await show(s, s.ana, "prod-db")).exposed).toBeUndefined();
+
+  await switchOn(s);
+  expect(await preview()).toMatchObject({ on: true, closing: null, open: 0 });
+  // The value Ben read before the stop is marked out too.
+  expect((await show(s, s.ana, "prod-db")).exposed).toBe(true);
+
+  // Finished, on again closes nothing: a secret an admin opened since stays open.
+  await s.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("secrets").collect()).find((r: any) => r.name === "filler-3")._id, { access: undefined }));
+  await switchOn(s);
+  expect(await preview()).toMatchObject({ on: true, closing: null, open: 1 });
+});
+
+test("off partway closes nothing more, and what had closed is still followed through", async () => {
+  const { s, preview } = await stoppedAfterOnePage();
+  await switchOn(s, false);
+  expect(await preview()).toMatchObject({ on: false, closing: null, open: 6 });
+  expect((await benRead(s, "prod-db")).error).toMatch(/restricted/);
+  expect((await show(s, s.ana, "prod-db")).exposed).toBe(true);
 });
 
 test("off opens nothing: closed secrets stay closed and the next one lands open", async () => {

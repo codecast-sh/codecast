@@ -29,9 +29,15 @@ const restoreGlobals = replaceGlobals({
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 
+// What the server's query answers: the real feeder carries it through the store.
 let preview: unknown;
+let failure: Error | undefined;
+let retries = 0;
+const retry = () => { retries++; };
 const realQuery = { ...(await import("../../hooks/useQueryNoThrow")) };
-mock.module("../../hooks/useQueryNoThrow", () => ({ ...realQuery, useQueryNoThrow: (_q: unknown, args: unknown) => ({ data: args === "skip" ? undefined : preview }) }));
+mock.module("../../hooks/useQueryNoThrow", () => ({ ...realQuery, useQueryNoThrow: (_q: unknown, args: unknown) => (args === "skip" ? { data: undefined, error: undefined, retry } : { data: failure ? undefined : preview, error: failure, retry }) }));
+const realAuth = { ...(await import("../../hooks/useServerAuthSettled")) };
+mock.module("../../hooks/useServerAuthSettled", () => ({ ...realAuth, useServerAuthSettled: () => true, useServerIdentityLost: () => false }));
 
 const { VaultAdminsOnly } = await import("./VaultAdminsOnly");
 const { useInboxStore } = await import("../../store/inboxStore");
@@ -39,32 +45,37 @@ const { createRoot } = await import("react-dom/client");
 
 afterAll(() => {
   mock.module("../../hooks/useQueryNoThrow", () => realQuery);
+  mock.module("../../hooks/useServerAuthSettled", () => realAuth);
   closeDomWindow(dom);
   restoreGlobals();
 });
 
-const PREVIEW = { open: 5, restricted: 2, everyone: 1, loses: ["Ben", "Cat"], stored: true };
+const TEAM = "t".repeat(32);
+const PREVIEW = { on: false, closing: null, open: 5, restricted: 2, everyone: 1, loses: ["Ben", "Cat"], stored: true };
 
 async function mount({ on = false, edits = true, fail = false } = {}) {
   const calls: [string, boolean][] = [];
   const errors: unknown[] = [];
   const state = { fail };
   useInboxStore.setState({
-    teams: [{ _id: "team1", name: "Acme", vault_admins_only: on }],
+    currentUser: { _id: "me" },
+    settingsData: {},
+    teams: [{ _id: TEAM, name: "Acme", vault_admins_only: on }],
     setVaultAdminsOnly: async (id: string, next: boolean) => {
       calls.push([id, next]);
       if (state.fail) throw new Error("refused");
-      useInboxStore.setState({ teams: [{ _id: "team1", name: "Acme", vault_admins_only: next }] } as any);
+      useInboxStore.setState({ teams: [{ _id: TEAM, name: "Acme", vault_admins_only: next }] } as any);
     },
   } as any);
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(() => root.render(<VaultAdminsOnly teamId="team1" edits={edits} onError={(e) => errors.push(e)} />));
+  await act(() => root.render(<VaultAdminsOnly teamId={TEAM} edits={edits} onError={(e) => errors.push(e)} />));
   const sw = () => container.querySelector('[aria-label="Admins only"]') as HTMLButtonElement;
   const press = (el: HTMLElement) => act(async () => { el.click(); });
   const confirm = () => document.querySelector("[data-switch-confirm]") as HTMLButtonElement;
-  return { calls, errors, state, sw, press, confirm, unmount: () => act(() => root.unmount()) };
+  const status = () => container.querySelector("[data-vault-closing]") as HTMLElement | null;
+  return { calls, errors, state, status, sw, press, confirm, unmount: () => act(() => root.unmount()) };
 }
 
 test("turning it on shows what closes and who loses use, and only the review's button writes", async () => {
@@ -80,13 +91,13 @@ test("turning it on shows what closes and who loses use, and only the review's b
   expect(review.querySelector('[data-switch-row="Everyone can use"]')!.textContent).toContain("1 stay readable by the whole team");
   expect(m.confirm().textContent).toContain("Make admins only");
   await m.press(m.confirm());
-  expect(m.calls).toEqual([["team1", true]]);
+  expect(m.calls).toEqual([[TEAM, true]]);
   expect(m.sw().getAttribute("aria-checked")).toBe("true");
   await m.unmount();
 });
 
 test("with nothing stored in what closes, the review asks nobody to rotate", async () => {
-  preview = { open: 0, restricted: 0, everyone: 0, loses: [], stored: false };
+  preview = { on: false, closing: null, open: 0, restricted: 0, everyone: 0, loses: [], stored: false };
   const m = await mount();
   await m.press(m.sw());
   const review = document.querySelector("[data-switch-review]")!;
@@ -108,7 +119,7 @@ test("turning it off is one press", async () => {
   const m = await mount({ on: true });
   await m.press(m.sw());
   expect(document.querySelector("[data-switch-review]")).toBeNull();
-  expect(m.calls).toEqual([["team1", false]]);
+  expect(m.calls).toEqual([[TEAM, false]]);
   await m.unmount();
 });
 
@@ -128,5 +139,57 @@ test("a failed press reports its error, and the next press clears it first", asy
   await m.press(m.sw());
   expect(m.errors.slice(2)).toEqual([null]);
   expect(m.sw().getAttribute("aria-checked")).toBe("false");
+  await m.unmount();
+});
+
+test("a count that failed says so and is asked again from the review; nothing can be confirmed meanwhile", async () => {
+  failure = new Error("timed out");
+  retries = 0;
+  const m = await mount();
+  expect(m.status()!.textContent).toContain("Status didn't load");
+  await m.press(m.sw());
+  expect(m.confirm().disabled).toBe(true);
+  expect(m.confirm().textContent).toContain("Count didn't load");
+  await m.press(document.querySelector("[data-switch-row-act]") as HTMLElement);
+  expect(retries).toBe(1);
+  expect(m.calls).toEqual([]);
+  failure = undefined;
+  await m.unmount();
+});
+
+test("someone the server no longer takes for an admin is told so, not left waiting", async () => {
+  preview = null;
+  const m = await mount();
+  await m.press(m.sw());
+  expect(m.confirm().disabled).toBe(true);
+  expect(m.confirm().textContent).toContain("Admins only can do this");
+  await m.unmount();
+});
+
+test("on is not yet closed: the row counts what is left, and a closing that stopped resumes", async () => {
+  // Pressed, and the server's answer still from before.
+  preview = PREVIEW;
+  let m = await mount({ on: true });
+  expect(m.status()!.textContent).toBe("Closing · 5 left");
+  await m.unmount();
+
+  preview = { ...PREVIEW, on: true, closing: { left: 3, stopped: true } };
+  m = await mount({ on: true });
+  expect(m.status()!.dataset.vaultClosing).toBe("stopped");
+  expect(m.status()!.textContent).toContain("Stopped · 3 still open");
+  await m.press(m.status()!.querySelector("button")!);
+  expect(m.calls).toEqual([[TEAM, true]]);
+  await m.unmount();
+
+  // Turned off while the last of it was followed through: resuming keeps it off.
+  preview = { ...PREVIEW, closing: { left: 0, stopped: true } };
+  m = await mount({ on: false });
+  await m.press(m.status()!.querySelector("button")!);
+  expect(m.calls).toEqual([[TEAM, false]]);
+  await m.unmount();
+
+  preview = { ...PREVIEW, on: true };
+  m = await mount({ on: true });
+  expect(m.status()).toBeNull();
   await m.unmount();
 });
