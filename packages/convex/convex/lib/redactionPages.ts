@@ -27,7 +27,7 @@ const PLAIN_BYTES = 18 * 1024 * 1024;
 const SENT_BYTES = 20 * 1024 * 1024 - 1024;
 
 /** What a person's feed holds, as refs: opening one takes redactionPart, which asks again whether it is still theirs. */
-export type RedactionPlan = { user_id: Id<"users">; version: string; rows: { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; values: ValueRef[] }[] };
+export type RedactionPlan = { user_id: Id<"users">; version: string; rows: { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; seal_row?: string; values: ValueRef[] }[] };
 /** The values of the first `read` refs: a JSON object a line (JSON holds no raw line break), one string since an array stops at 8,192. */
 export type RedactionPart = { text: string; read: number };
 

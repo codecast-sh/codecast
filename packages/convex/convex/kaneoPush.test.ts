@@ -4,12 +4,12 @@
 // takes a lease on the task before it reads the task's values; a push that finds
 // the lease taken queues its fields and the holder pushes them when it ends
 // (issue-sync.md S13). These run the real pushTask against a faked Kaneo.
+import { connectionEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { encryptConnectionSecret } from "./tokenConnectors";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { normalizeKaneoTask, seenHash as hash, type KaneoContext } from "./lib/issueProviders/kaneoMapping";
 import { COLUMNS, TOKEN, fakeKaneo, task as kaneoTask, type KaneoCall } from "./lib/issueProviders/kaneo.testkit";
@@ -67,8 +67,8 @@ async function world() {
     const project = await ctx.db.insert("projects", { user_id: user, team_id: team, workspace: `team:${team}`, short_id: "pj-1", title: "Kanban", status: "active" } as any);
     await ctx.db.insert("app_installations", {
       provider: "kaneo", team_id: team, connected_by: user,
-      access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-      endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ base_url: `https://${HOST}`, headers: {} }), KEY),
+      access_token_enc: await connectionEnc(TOKEN, KEY),
+      endpoint_enc: await connectionEnc(serializeEndpoint({ base_url: `https://${HOST}`, headers: {} }), KEY),
       endpoint_has: { base_url: true, headers: true }, config: {}, granted_scopes: [], created_at: NOW, updated_at: NOW,
     } as any);
     const source = await ctx.db.insert("issue_sync_sources", {

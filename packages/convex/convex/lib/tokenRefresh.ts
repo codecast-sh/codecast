@@ -8,6 +8,7 @@
 // are a lost token, not a harmless duplicate. The lease makes the grant
 // single flight; the fenced outcome write makes a late finish harmless.
 
+import { KeyServiceError } from "./keyService";
 import { v } from "convex/values";
 
 /** The failure a refresh records on its row as `last_error_kind`, next to
@@ -158,6 +159,8 @@ export type RefreshFailure = "no_connection" | "undecryptable" | "revoked" | "he
 
 export type RefreshResult = { ok: boolean; token?: string; expires_at?: number; error?: string; kind?: RefreshFailure };
 
+export type TokenField = "access_token_enc" | "refresh_token_enc";
+
 export type RefreshDeps = {
   /** Provider name for messages ("Linear", "Gmail"). */
   provider: string;
@@ -165,8 +168,10 @@ export type RefreshDeps = {
   read: () => Promise<RefreshRow | null>;
   claim: (id: any, expectedEnc: string, now: number) => Promise<ClaimResult>;
   write: (id: any, args: OutcomeArgs) => Promise<WriteResult>;
-  decrypt: (enc: string) => Promise<string | null>;
-  encrypt: (plain: string) => Promise<string>;
+  decrypt: (enc: string, field: TokenField) => Promise<string | null>;
+  encrypt: (plain: string, field: TokenField) => Promise<string>;
+  /** Asked just before the grant is spent: throws when the new pair could not be stored (lib/sealed.readyToSeal). */
+  ready?: () => Promise<void>;
   /** One refresh grant at the provider's token endpoint. */
   request: (refreshToken: string) => Promise<{ ok: boolean; status: number; tok: any }>;
   /** Refresh even if the recorded expiry says the token is fresh. */
@@ -190,10 +195,20 @@ export type RefreshDeps = {
  * yields the owner's.
  */
 export async function singleFlightRefresh(deps: RefreshDeps): Promise<RefreshResult> {
+  try {
+    return await refreshOnce(deps);
+  } catch (error) {
+    // The key service gave no answer: that says nothing about the connection, so nothing is recorded against it.
+    if (error instanceof KeyServiceError) return { ok: false, error: error.message, kind: "transient" };
+    throw error;
+  }
+}
+
+async function refreshOnce(deps: RefreshDeps): Promise<RefreshResult> {
   const noConnection: RefreshResult = { ok: false, error: deps.errors.noConnection, kind: "no_connection" };
   const undecryptable: RefreshResult = { ok: false, error: deps.errors.undecryptable, kind: "undecryptable" };
   const tokenOf = async (row: RefreshRow): Promise<RefreshResult> => {
-    const token = row.access_token_enc ? await deps.decrypt(row.access_token_enc) : null;
+    const token = row.access_token_enc ? await deps.decrypt(row.access_token_enc, "access_token_enc") : null;
     return token ? { ok: true, token, expires_at: row.access_expires_at } : undecryptable;
   };
   /** Wait for another claimant's write. Resolves with the new credentials,
@@ -253,7 +268,7 @@ export async function singleFlightRefresh(deps: RefreshDeps): Promise<RefreshRes
     return await tokenOf(latest);
   };
 
-  const refreshToken = mine.refresh_token_enc ? await deps.decrypt(mine.refresh_token_enc) : null;
+  const refreshToken = mine.refresh_token_enc ? await deps.decrypt(mine.refresh_token_enc, "refresh_token_enc") : null;
   if (!refreshToken) {
     // No refresh token (or undecryptable): the access token is all we have.
     // Releasing the lease is an outcome write like any other, so a reconnect
@@ -275,6 +290,11 @@ export async function singleFlightRefresh(deps: RefreshDeps): Promise<RefreshRes
   };
   let res: { ok: boolean; status: number; tok: any };
   try {
+    await deps.ready?.();
+  } catch (error) {
+    return await fail(error instanceof KeyServiceError ? error.message : `${deps.provider} token could not be stored; the next call retries`, "transient");
+  }
+  try {
     res = await deps.request(refreshToken);
   } catch {
     return await fail(`${deps.provider} token endpoint unreachable; the next call retries`, "transient");
@@ -294,8 +314,8 @@ export async function singleFlightRefresh(deps: RefreshDeps): Promise<RefreshRes
   const written = await deps.write(mine._id, {
     expected_enc: stamp,
     lease,
-    access_token_enc: await deps.encrypt(tok.access_token),
-    refresh_token_enc: typeof tok.refresh_token === "string" ? await deps.encrypt(tok.refresh_token) : undefined,
+    access_token_enc: await deps.encrypt(tok.access_token, "access_token_enc"),
+    refresh_token_enc: typeof tok.refresh_token === "string" ? await deps.encrypt(tok.refresh_token, "refresh_token_enc") : undefined,
     access_expires_at: expiresAt,
   });
   return written.ok ? { ok: true, token: tok.access_token, expires_at: expiresAt } : await deferToOwner(written.reason);

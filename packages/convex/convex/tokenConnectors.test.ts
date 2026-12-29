@@ -1,3 +1,4 @@
+import { connectionDec, connectionEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { getFunctionName } from "convex/server";
@@ -7,8 +8,6 @@ import {
   TOKEN_CONNECTIONS_NOT_CONFIGURED,
   connectTarget,
   connectWithToken,
-  decryptConnectionSecret,
-  encryptConnectionSecret,
   getTokenCredential,
   normalizeBaseUrl,
   parseToken,
@@ -221,13 +220,13 @@ describe("validateToken", () => {
 
 describe("encryption", () => {
   test("round trips under the token info string, and is separated from the OAuth key family", async () => {
-    const enc = await encryptConnectionSecret("sntrys_abc", KEY);
-    expect(await decryptConnectionSecret(enc, KEY)).toBe("sntrys_abc");
+    const enc = await connectionEnc("sntrys_abc", KEY);
+    expect(await connectionDec(enc, KEY)).toBe("sntrys_abc");
     // Same secret, default (Google refresh-token) info: does not decrypt.
     expect(await decryptRefreshToken(enc, KEY)).toBeNull();
     // And an OAuth ciphertext does not decrypt as a token connection.
     const oauth = await encryptRefreshToken("refresh", KEY);
-    expect(await decryptConnectionSecret(oauth, KEY)).toBeNull();
+    expect(await connectionDec(oauth, KEY)).toBeNull();
     expect(await decryptRefreshToken(oauth, KEY)).toBe("refresh");
     expect(TOKEN_CONNECTION_HKDF_INFO).toBe("codecast-token-connection-v1");
   });
@@ -346,7 +345,7 @@ describe("connectWithToken", () => {
     expect(fetched).toEqual(["https://sentry.io/api/0/organizations/acme/"]);
     const row = t.app_installations[0];
     expect(row.access_token_enc).not.toContain("sntrys_SECRET");
-    expect(await decryptConnectionSecret(row.access_token_enc, KEY)).toBe("sntrys_SECRET");
+    expect(await connectionDec(row.access_token_enc, KEY)).toBe("sntrys_SECRET");
     expect(row.account_label).toBe("Acme Inc");
   });
 
@@ -443,7 +442,7 @@ describe("resolve and read", () => {
 
   test("getTokenCredential decrypts a token row and refuses OAuth and pending rows", async () => {
     process.env.CONNECTION_SECRETS_KEY = KEY;
-    const enc = await encryptConnectionSecret("phx_SECRET", KEY);
+    const enc = await connectionEnc("phx_SECRET", KEY);
     const rows = [
       { _id: "ai_ph", provider: "posthog", team_id: TEAM, connected_by: OWNER, access_token_enc: enc, config: { project_id: "7", host: "https://us.posthog.com" }, granted_scopes: [], created_at: 1, updated_at: 1 },
       { _id: "ai_lin", provider: "linear", team_id: TEAM, connected_by: OWNER, access_token_enc: enc, granted_scopes: [], created_at: 1, updated_at: 1 },

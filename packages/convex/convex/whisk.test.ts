@@ -2,13 +2,14 @@
 // convex-test, with Whisk faked at fetch: the connect URL, the return's state
 // binding to the signed-in person, the server-side code exchange, the token
 // sealed at rest, a reconnect, and a disconnect that ends the token at Whisk.
+import { whiskDec } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import { allModules as modules } from "./testModules.testkit";
 import schema from "./schema";
 import { signStateWith, verifyStateWith } from "./lib/hmac";
-import { openWhiskToken, whiskAccessFor, whiskConnectUrl } from "./whisk";
+import { whiskAccessFor, whiskConnectUrl } from "./whisk";
 import { WHISK_PROVIDER } from "./lib/whisk";
 
 setDefaultTimeout(120_000);
@@ -126,7 +127,7 @@ describe("connect", () => {
     const [row] = await rows(t);
     expect(row).toMatchObject({ provider: WHISK_PROVIDER, scope_user_id: me, account_label: "me@example.com", account_id: "whisk-user-1", config: { mailboxes: "me@example.com,me@work.example" } });
     expect(JSON.stringify(row)).not.toContain("app-token-1");
-    expect(await openWhiskToken(row.access_token_enc, SECRET)).toBe("app-token-1");
+    expect(await whiskDec(row.access_token_enc, SECRET)).toBe("app-token-1");
     expect(await as(me).query(whisk.connection, {})).toMatchObject({
       connected: true,
       email: "me@example.com",
@@ -165,7 +166,7 @@ describe("connect", () => {
     await as(me).action(whisk.finishConnect, { state: await stateFor(me), code: "b" });
     const all = await rows(t);
     expect(all).toHaveLength(1);
-    expect(await openWhiskToken(all[0].access_token_enc, SECRET)).toBe("second");
+    expect(await whiskDec(all[0].access_token_enc, SECRET)).toBe("second");
     expect(seen.filter((s) => s.body?.path === "connect:disconnect").map((s) => s.body.args.token)).toEqual(["first"]);
   });
 });

@@ -3,13 +3,13 @@
 // called, a caller with no connection is told where to connect, a send files
 // an approval card instead of sending, and a send naming the answered card
 // reaches Whisk once with exactly the message the card showed.
+import { whiskEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { presentToken } from "@platform/auth/convex";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { sealWhiskToken } from "./whisk";
 import { WHISK_PROVIDER } from "./lib/whisk";
 import { approvalContext, listQuery } from "./mailCli";
 
@@ -78,7 +78,7 @@ async function setup(opts: { connected?: boolean; conversation?: Record<string, 
         provider: WHISK_PROVIDER,
         scope_user_id: me,
         connected_by: me,
-        access_token_enc: await sealWhiskToken("app-token-1", SECRET),
+        access_token_enc: await whiskEnc("app-token-1", SECRET),
         account_label: "me@example.com",
         granted_scopes: SCOPES,
         created_at: 1,

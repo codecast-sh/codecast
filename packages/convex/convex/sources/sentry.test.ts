@@ -1,3 +1,4 @@
+import { connectionEnc } from "../credentials.testkit";
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import schema from "../schema";
@@ -7,7 +8,6 @@ import { HOUR_MS, hourStart } from "../lib/ingestGroups";
 import { applyMirrorBatch, createSource } from "../ingest";
 import { mirrorGroups } from "../lib/groupWrite";
 import { sourceStats } from "../lib/sourceStats";
-import { encryptConnectionSecret } from "../tokenConnectors";
 import * as tokenConnectorsModule from "../tokenConnectors";
 import * as ingestModule from "../ingest";
 import * as sentry from "./sentry";
@@ -128,7 +128,7 @@ const TARGET: SentryTarget = { host: "https://sentry.io", org: "acme", projects:
 const KEY = "test-connection-secrets-key-at-least-32-bytes!!";
 process.env.CONNECTION_SECRETS_KEY = KEY;
 async function sentryConnectionRow(token: string, provider = "sentry") {
-  return { provider, access_token_enc: await encryptConnectionSecret(token, KEY), config: { org: "acme" }, pending: false };
+  return { provider, access_token_enc: await connectionEnc(token, KEY), config: { org: "acme" }, pending: false };
 }
 
 describe("parsing", () => {

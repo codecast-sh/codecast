@@ -34,7 +34,8 @@ import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDeci
 import { renewalOf } from "./lib/secretRenewal";
 import { countUses, dropUses, usesOf } from "./lib/secretUses";
 import { notifyAsked } from "./lib/secretAskNotice";
-import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
+import { decryptSecret, encryptSecret, otherDigestsOf, sealRowOf, secretDigestOf } from "./lib/secretCrypto";
+import { orKeyServiceError } from "./lib/keyService";
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
 import { readPart, type RedactionPart, type RedactionPlan } from "./lib/redactionPages";
@@ -513,6 +514,7 @@ export const insertSecret = internalMutation({
     team_id: v.optional(v.id("teams")),
     name: v.string(),
     kind: kindValidator,
+    seal_id: v.optional(v.string()), // the name the value was sealed for (sealRowOf); a call begun before it sends none
     value_enc: v.string(),
     ...valueFieldValidators,
     env: v.optional(v.array(v.string())),
@@ -572,15 +574,21 @@ export const create = action({
     }
     const where = await ctx.runQuery(internal.secrets.resolveCreate, { user_id: userId, name, team_id: args.team_id, personal: args.personal });
     if ("error" in where) return where;
+    const seal_id = crypto.randomUUID();
+    const sealed = await orKeyServiceError(async () => ({
+      value_enc: await encryptSecret(ctx, checked.payload, where.workspace, seal_id),
+      value_digest: await secretDigestOf(ctx, args.kind, checked.payload, where.workspace),
+    }));
+    if ("error" in sealed) return sealed;
     return await ctx.runMutation(internal.secrets.insertSecret, {
       user_id: userId,
+      seal_id,
       workspace: where.workspace,
       team_id: where.team_id,
       name,
       kind: args.kind,
-      value_enc: await encryptSecret(checked.payload, where.workspace),
       ...valueFields(args.kind, checked.payload),
-      value_digest: await secretDigestOf(args.kind, checked.payload),
+      ...sealed,
       env,
       sites,
       note,
@@ -610,7 +618,7 @@ export const valueTarget = internalQuery({
     }
     // A sign-in saved again from the person's own Chrome at their press (lib/secretCapture) is the person's write.
     const vouched = row.kind === "signin" ? (args.vouch ? await vouchFor(ctx, args.user_id, args.vouch, row) : null) ?? (await runVouchFor(ctx, args.user_id, row)) : null;
-    return { renew, vouched: vouched ? String(vouched) : undefined, id: row._id, workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
+    return { renew, vouched: vouched ? String(vouched) : undefined, id: row._id, seal_row: sealRowOf(row), workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
   },
 });
 
@@ -621,7 +629,8 @@ export const storeValue = internalMutation({
     workspace: v.string(),
     value_enc: v.string(),
     ...valueFieldValidators,
-    previous_digest: v.optional(v.string()), // previousDigestOf: compared, never stored
+    other_digests: v.optional(v.array(v.string())), // otherDigestsOf: compared, never stored
+    previous_digest: v.optional(v.string()), // what a call begun before other_digests sends
     event: v.union(v.literal("rotated"), v.literal("fulfilled"), v.literal("refreshed")),
     need: v.union(v.literal("use"), v.literal("manage")),
     person: v.boolean(),
@@ -680,7 +689,7 @@ export const storeValue = internalMutation({
       access = set.access;
     }
     // Exposure belongs to the value: only a different one clears it; a cookie refresh never does.
-    const sameValue = !!row.value_digest && (row.value_digest === args.value_digest || row.value_digest === args.previous_digest);
+    const sameValue = !!row.value_digest && [args.value_digest, args.previous_digest, ...(args.other_digests ?? [])].includes(row.value_digest);
     const clearsExposure = args.event !== "refreshed" && !sameValue;
     // A sign-in's cookie refresh replaces in place; every other value write
     // keeps the one it replaces, and ends the approvals given for it.
@@ -781,12 +790,12 @@ function mergeLogin(stored: LoginPayload, raw: unknown): unknown {
 /** How many times a login rotate merges again after another write landed between its read and its write. */
 const MERGE_ATTEMPTS = 3;
 
-async function writeValue(
-  ctx: any,
-  args: { api_token?: string; ref: string; payload: unknown; expected_updated_at?: number; access?: AccessInput; vouch?: string },
-  want: "ready" | "requested",
-  event: "rotated" | "fulfilled" | "refreshed",
-) {
+type WriteArgs = { api_token?: string; ref: string; payload: unknown; expected_updated_at?: number; access?: AccessInput; vouch?: string };
+type WriteEvent = "rotated" | "fulfilled" | "refreshed";
+
+const writeValue = (ctx: any, args: WriteArgs, want: "ready" | "requested", event: WriteEvent): Promise<any> => orKeyServiceError(() => sealAndStore(ctx, args, want, event));
+
+async function sealAndStore(ctx: any, args: WriteArgs, want: "ready" | "requested", event: WriteEvent) {
   const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
   if (!userId) return { error: "Unauthorized: sign in, or run `cast auth` on this machine" };
   for (let attempt = 1; ; attempt++) {
@@ -806,7 +815,7 @@ async function writeValue(
     if (event === "rotated" && target.kind === "login" && hasValue(target)) {
       // One that no longer decrypts is replaced whole: rotate is how it gets fixed.
       const [enc] = await loadCiphertexts(ctx, [target]);
-      const stored = enc ? await decryptSecret(enc, target.workspace) : null;
+      const stored = enc ? await decryptSecret(enc, target.workspace, target.seal_row) : null;
       if (stored) {
         raw = mergeLogin(stored as LoginPayload, raw);
         expected = target.value_updated_at;
@@ -822,10 +831,10 @@ async function writeValue(
       user_id: userId,
       id: target.id,
       workspace: target.workspace,
-      value_enc: await encryptSecret(checked.payload, target.workspace),
+      value_enc: await encryptSecret(ctx, checked.payload, target.workspace, target.seal_row),
       ...valueFields(target.kind, checked.payload),
-      value_digest: await secretDigestOf(target.kind as SecretKind, checked.payload),
-      previous_digest: await previousDigestOf(target.kind as SecretKind, checked.payload),
+      value_digest: await secretDigestOf(ctx, target.kind as SecretKind, checked.payload, target.workspace),
+      other_digests: await otherDigestsOf(target.kind as SecretKind, checked.payload, target.workspace),
       event,
       need,
       person: await isPerson(ctx),
@@ -1264,7 +1273,7 @@ export const requestSigninCapture = mutation({
 export const readTargets = internalQuery({
   args: { user_id: v.id("users"), refs: v.array(v.string()), conversation: v.optional(v.string()), prefer: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const rows: ({ id: Id<"secrets">; short_id: string; name: string; kind: SecretKind; workspace: string; env?: string[]; sites?: string[]; sites_by_token?: Id<"users">; value_updated_at: number } & ValueRef)[] = [];
+    const rows: ({ id: Id<"secrets">; seal_row: string; short_id: string; name: string; kind: SecretKind; workspace: string; env?: string[]; sites?: string[]; sites_by_token?: Id<"users">; value_updated_at: number } & ValueRef)[] = [];
     for (const ref of args.refs) {
       const row = await findSecret(ctx, args.user_id, ref, "see", { prefer: args.prefer });
       if ("error" in row) return row;
@@ -1273,7 +1282,7 @@ export const readTargets = internalQuery({
       if (row.status !== "ready" || !hasValue(row)) {
         return { error: `${row.name} has no value yet (${row.short_id} is a request): wait for a person to fill it on the Vault page` };
       }
-      rows.push({ id: row._id, short_id: row.short_id, name: row.name, kind: row.kind, workspace: row.workspace, ...valueRefOf(row), env: row.env, sites: row.sites, sites_by_token: row.sites_by_token, value_updated_at: valueVersion(row) });
+      rows.push({ id: row._id, seal_row: sealRowOf(row), short_id: row.short_id, name: row.name, kind: row.kind, workspace: row.workspace, ...valueRefOf(row), env: row.env, sites: row.sites, sites_by_token: row.sites_by_token, value_updated_at: valueVersion(row) });
     }
     const asking = await resolveConversation(ctx, args.user_id, args.conversation);
     if ("error" in asking) return { error: asking.error };
@@ -1342,11 +1351,14 @@ export const tallyUse = internalMutation({
 });
 
 /** Decrypt rows whose read was already recorded; one that no longer decrypts refuses the whole read. */
-async function openRows(ctx: any, rows: ({ name: string; workspace: string } & ValueRef)[]): Promise<{ payloads: SecretPayload[] } | { error: string }> {
+const openRows = (ctx: any, rows: SealedRow[]): Promise<{ payloads: SecretPayload[] } | { error: string }> => orKeyServiceError(() => openEach(ctx, rows));
+type SealedRow = { name: string; workspace: string; seal_row: string } & ValueRef;
+
+async function openEach(ctx: any, rows: SealedRow[]): Promise<{ payloads: SecretPayload[] } | { error: string }> {
   const encs = await loadCiphertexts(ctx, rows);
   const out: SecretPayload[] = [];
   for (const [i, row] of rows.entries()) {
-    const payload = encs[i] ? await decryptSecret(encs[i], row.workspace) : null;
+    const payload = encs[i] ? await decryptSecret(encs[i], row.workspace, row.seal_row) : null;
     if (!payload) return { error: undecryptable(row) };
     out.push(payload);
   }
@@ -1491,7 +1503,7 @@ export const redactionPlan = internalAction({
     const byRole = got.rows.filter((r) => r.byRole).map((r) => r.id);
     const dropped = new Set<string>(unsent.length || byRole.length ? await ctx.runMutation(internal.secrets.recordRedactionSync, { user_id: userId, unsent, by_role: byRole }) : []);
     // A row judged away keeps only the kept versions that reached this user; its current value stays.
-    const rows = got.rows.map(({ id, name, kind, workspace, values, ifDropped }) => ({ id, name, kind, workspace, values: dropped.has(String(id)) ? values.filter((_, i) => ifDropped.includes(i)) : values }));
+    const rows = got.rows.map(({ id, name, kind, workspace, seal_row, values, ifDropped }) => ({ id, name, kind, workspace, seal_row, values: dropped.has(String(id)) ? values.filter((_, i) => ifDropped.includes(i)) : values }));
     return { user_id: userId, version: got.version, rows };
   },
 });

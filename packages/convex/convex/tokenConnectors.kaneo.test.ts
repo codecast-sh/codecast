@@ -1,12 +1,13 @@
 // Connecting Kaneo: the base URL is required, the key is checked against the
 // instance through the guarded request, and the card learns only whether the
 // address and the headers are set, never what they are (issue-sync.md S13).
+import { connectionDec } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { decryptConnectionSecret, tokenFor } from "./tokenConnectors";
+import { tokenFor } from "./tokenConnectors";
 import { parseStoredEndpoint } from "./lib/issueEndpoint";
 import { BASE, GATEWAY_ID, GATEWAY_SECRET, HEADERS, SECRETS, TOKEN, fakeKaneo } from "./lib/issueProviders/kaneo.testkit";
 
@@ -76,8 +77,8 @@ describe("connecting Kaneo", () => {
     expect(row).toMatchObject({ provider: "kaneo", endpoint_has: { base_url: true, headers: true } });
     const stored = JSON.stringify(row);
     for (const secret of SECRETS) expect(stored).not.toContain(secret);
-    expect(await decryptConnectionSecret(row.access_token_enc, KEY)).toBe(TOKEN);
-    expect(parseStoredEndpoint((await decryptConnectionSecret(row.endpoint_enc!, KEY))!)).toEqual({ base_url: BASE, headers: HEADERS });
+    expect(await connectionDec(row.access_token_enc, KEY)).toBe(TOKEN);
+    expect(parseStoredEndpoint((await connectionDec(row.endpoint_enc!, KEY))!)).toEqual({ base_url: BASE, headers: HEADERS });
   });
 
   test("a rejected key is reported without the token or any header value, and nothing is stored", async () => {

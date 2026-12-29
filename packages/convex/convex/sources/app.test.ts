@@ -1,3 +1,4 @@
+import { connectionEnc } from "../credentials.testkit";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import schema from "../schema";
@@ -6,7 +7,6 @@ import * as ingest from "../ingest";
 import * as tokenConnectors from "../tokenConnectors";
 import * as app from "./app";
 import { appHttp } from "../lib/appHttp";
-import { encryptConnectionSecret } from "../tokenConnectors";
 import { hashToken } from "../apiTokens";
 import { publishedKeys } from "../lib/codecastSigning";
 import { generateSigningKey, pathAndQueryOf, verifyCodecastRequest } from "@codecast/shared/contracts/codecastSignature";
@@ -68,7 +68,7 @@ async function world(opts: { manifest?: unknown; routes?: Record<string, (call: 
           provider: "app",
           team_id: "team_1",
           connected_by: "u1",
-          access_token_enc: await encryptConnectionSecret(SECRET, KEY),
+          access_token_enc: await connectionEnc(SECRET, KEY),
           config: { base_url: BASE },
           granted_scopes: [],
           created_at: 1,

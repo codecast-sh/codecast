@@ -1,3 +1,4 @@
+import { connectionEnc } from "./credentials.testkit";
 import { afterEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import schema from "./schema";
@@ -8,7 +9,7 @@ import { createWatch, getWatch, historyInputs, listWatches, loadHistory, pollDue
 import { fetchMetricHistory, insightSeries, sourceForPoll } from "./sources/posthog";
 import { bindHogqlNow } from "./lib/hogqlNow";
 import { METRIC_HISTORY_READS, historyInstants, mergeMetricHistory } from "./lib/watchSeries";
-import { encryptConnectionSecret, tokenConnectionRow } from "./tokenConnectors";
+import { tokenConnectionRow } from "./tokenConnectors";
 
 const h = (fn: any) => fn._handler;
 
@@ -235,7 +236,7 @@ describe("pollWatch end to end", () => {
       provider: "posthog",
       team_id: "team_1",
       connected_by: "u1",
-      access_token_enc: await encryptConnectionSecret("phx_SECRET", KEY),
+      access_token_enc: await connectionEnc("phx_SECRET", KEY),
       config: { host: "https://us.posthog.com", project_id: "77" },
       granted_scopes: [],
       created_at: 1,
@@ -289,7 +290,7 @@ describe("pollWatch end to end", () => {
       provider: "posthog",
       team_id: "team_1",
       connected_by: "u1",
-      access_token_enc: await encryptConnectionSecret("phx_REVOKED", KEY),
+      access_token_enc: await connectionEnc("phx_REVOKED", KEY),
       config: { host: "https://us.posthog.com", project_id: "77" },
       granted_scopes: [],
       created_at: 1,
@@ -318,7 +319,7 @@ describe("pollWatch end to end", () => {
       provider: "posthog",
       team_id: "team_1",
       connected_by: "u1",
-      access_token_enc: await encryptConnectionSecret("phx_OK", KEY),
+      access_token_enc: await connectionEnc("phx_OK", KEY),
       config: { host: "https://us.posthog.com", project_id: "77" },
       granted_scopes: [],
       created_at: 1,
@@ -426,7 +427,7 @@ describe("history", () => {
       provider: "posthog",
       team_id: "team_1",
       connected_by: "u1",
-      access_token_enc: await encryptConnectionSecret("phx_SECRET", KEY),
+      access_token_enc: await connectionEnc("phx_SECRET", KEY),
       config: { host: "https://us.posthog.com", project_id: "77" },
       granted_scopes: [],
       created_at: 1,
@@ -549,7 +550,7 @@ describe("HogQL history end to end", () => {
       provider: "posthog",
       team_id: "team_1",
       connected_by: "u1",
-      access_token_enc: await encryptConnectionSecret("phx_SECRET", KEY),
+      access_token_enc: await connectionEnc("phx_SECRET", KEY),
       config: { host: "https://us.posthog.com", project_id: "77" },
       granted_scopes: [],
       created_at: 1,
