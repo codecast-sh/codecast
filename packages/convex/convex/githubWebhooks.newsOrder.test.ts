@@ -119,6 +119,93 @@ test("a push whose head came with a later delivery is still told, and leaves the
   expect(await w.triggers()).toContain("pr_synchronize");
 });
 
+/** CI's own way in: a check run on `n`, folded by the drain. */
+const ci = async (w: World, n: number, id: number, conclusion = "success", name = `job ${id}`) => {
+  await w.deliver("check_run", "completed", { check_run: {
+    id, name, status: "completed", conclusion, head_sha: sha(n), html_url: `https://ci/${id}`, pull_requests: [{ number: 12 }], app: { slug: "other-ci" }, check_suite: { id: 900 + n },
+  } });
+  // The drain leaves a delivery to settle for a second.
+  setSystemTime(new Date(Date.now() + 2_000));
+  await w.t.mutation(internal.githubWebhooks.drainCiEvents, { repository: REPO });
+};
+/** The merge state read from GitHub at `second`, saying head `n`. */
+const mergeRead = (w: World, n: number, second: number) => w.t.mutation(internal.prShepherd.applyMergeState, {
+  pr_id: w.pr, mergeable: true, head_sha: sha(n), base_sha: sha(9), draft: false, requested_reviewers: [], said_at: Date.parse(time(second)), read_at: Date.now() + 1_000,
+});
+const names = (row: any) => row.checks.map((c: any) => c.name);
+
+test("a push left over keeps the checks that ran on its own head, whatever brought that head", async () => {
+  const brought: Record<string, (w: World) => Promise<unknown>> = {
+    "nothing yet": async () => {},
+    "a sync in the same second": (w) => w.t.mutation(internal.pull_requests.syncPRFromGitHub, {
+      team_id: w.team, github_pr_id: 1012, repository: REPO, number: 12, title: "First", body: "", state: "open", author_github_username: "ana",
+      head_ref: "ana/pr-12", base_ref: "main", head_sha: sha(2), created_at: 0, updated_at: Date.parse(time(1)),
+    }),
+    "a merge state read": (w) => mergeRead(w, 2, 1),
+    "an edit": async (w) => w.job(await w.pull("edited", 5, head(2))),
+  };
+  for (const [how, bring] of Object.entries(brought)) for (const checksFirst of [true, false]) {
+    const w = await world();
+    await ci(w, 1, 10, "failure");
+    await w.pull("synchronize", 1, head(2));
+    if (!checksFirst) await bring(w);
+    await ci(w, 2, 20);
+    await ci(w, 2, 21);
+    if (checksFirst) await bring(w);
+    await w.sweep();
+    const row = await w.row();
+    expect([how, checksFirst, row.head_sha, names(row), row.checks_state]).toEqual([how, checksFirst, sha(2), ["job 20", "job 21"], "success"]);
+    expect(await w.triggers()).toContain("pr_synchronize");
+  }
+});
+
+test("pushes left over do not take back a head that a merge state read brought, nor its checks", async () => {
+  for (const left of [[2, 3], [2]]) {
+    const w = await world();
+    for (const n of left) await w.pull("synchronize", n, head(n));
+    await w.pull("edited", 2, { ...head(2), title: "Second", draft: true });
+    await mergeRead(w, 3, 3);
+    await ci(w, 3, 30);
+    expect(await w.sweep()).toBe(left.length + 1);
+    const row = await w.row();
+    expect([left, row.head_sha, names(row), row.checks_state, row.draft]).toEqual([left, sha(3), ["job 30"], "success", false]);
+    // The read brought no title, so the edit's still counts.
+    if (left.length === 1) expect(row.title).toBe("Second");
+  }
+});
+
+test("a read GitHub answered from before the last push does not take the head back", async () => {
+  const w = await world();
+  await w.job(await w.pull("synchronize", 5, head(2)));
+  await ci(w, 2, 20);
+  await mergeRead(w, 1, 1);
+  expect(await w.row()).toMatchObject({ head_sha: sha(2), checks_state: "success", mergeable: true });
+});
+
+test("a check of the old head heard after the new head's does not replace it", async () => {
+  const w = await world();
+  await w.job(await w.pull("synchronize", 1, head(2)));
+  await ci(w, 2, 20, "success", "test");
+  await ci(w, 1, 10, "cancelled", "test");
+  expect((await w.row()).checks).toMatchObject([{ external_id: "20", conclusion: "success", sha: sha(2) }]);
+  // A run started again on the same commit still does.
+  await ci(w, 2, 25, "failure", "test");
+  expect((await w.row()).checks).toMatchObject([{ external_id: "25", conclusion: "failure" }]);
+});
+
+test("the deploy backfill records a status heard before a target read it, and not one that is older", async () => {
+  const w = await world();
+  const row = (state: string, second: number) => ({ repository: REPO, sha: sha(1), context: "app - web", state, at: Date.parse(time(second)) });
+  const backfill = (r: ReturnType<typeof row>) => w.t.mutation(internal.deployTargets.backfillStatuses, { rows: [r] });
+  await w.job(await w.deliver("status", undefined, { sha: sha(1), context: "app - web", state: "success", branches: [{ name: "main" }], created_at: time(5), updated_at: time(5) }));
+  await target(w, "app - web");
+  expect(await w.all("deploys")).toHaveLength(0);
+  at(1);
+  expect(await backfill(row("success", 5))).toHaveLength(1);
+  expect(await backfill(row("pending", 1))).toHaveLength(0);
+  expect((await w.all("deploys")).map((d) => d.status)).toEqual(["live"]);
+});
+
 test("an edit left over does not bring back the old title, also within one second", async () => {
   for (const second of [5, 1]) {
     const w = await world();
