@@ -48,7 +48,6 @@ import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
 import { CARD_GATE_MESSAGE, editLinkOpens, gateFailure, isExpired, isGated, isMemberGated, isReaderKey, mTokenHolder, READER_KEY_READS, teamGateMessage } from "./lib/artifactGates";
 import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, startsClosed, audienceChange } from "./lib/cardPages";
-import { readShown } from "./lib/pagesShown";
 import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow, pageStanding } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { isRegulatedTeam } from "./lib/accessLog";
@@ -918,12 +917,6 @@ export const ownPage = internalQuery({
     const page = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", args.slug)).first();
     return page && page.user_id === args.user_id ? page._id : null;
   },
-});
-
-/** One stretch of the look for this account's pages that another decision shows (lib/pagesShown). */
-export const shownElsewhere = internalQuery({
-  args: { user_id: v.id("users"), slugs: v.array(v.string()), limit: v.number(), at: v.object({ team: v.union(v.id("teams"), v.null()), status: v.number(), cursor: v.union(v.string(), v.null()) }) },
-  handler: (ctx, args) => readShown(ctx, args.user_id, new Set(args.slugs), args.at, args.limit),
 });
 
 type AudienceAnswer = Awaited<ReturnType<typeof pageStanding>> & Awaited<ReturnType<typeof audienceChange>>["said"] & { done: boolean };
