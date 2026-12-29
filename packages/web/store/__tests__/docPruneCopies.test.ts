@@ -57,6 +57,27 @@ describe("a doc the server no longer shows this person", () => {
     expect(await db().docDetails.get(ID)).toBeUndefined();
   });
 
+  it("stays attached to its decision with fixed words, in the list, the open card and on disk, until the decision is fetched again", async () => {
+    await held();
+    const decision = { _id: "sd_a", question: "Paint the pier?", status: "pending", reexplain: { status: "done", text: "the whole text, shorter" } };
+    const doc = { _id: ID, title: "Pier notes", content: "the whole text", updated_at: 1 };
+    const other = { _id: "sd_b", decision: { _id: "sd_b", question: "Now?" }, doc: { ...doc, _id: "another", content: "other words" } };
+    st().syncTable("sessionDecisions", [decision], { isDelta: true });
+    st().syncTable("decisionDetails", [{ _id: "sd_a", decision, doc }, other], { isDelta: true });
+    st().syncTable("trialCards", [{ _id: "tc_a", workspace: "team:t", decision: { _id: "sd_a" }, doc_md: "the whole text" }, { _id: "tc_b", workspace: "team:t", decision: { _id: "sd_b" }, doc_md: "other words" }]);
+    await settle();
+    await feed([]);
+    await settle();
+    const words = "a document limited to its owner";
+    for (const row of [st().decisionDetails.sd_a, await db().decisionDetails.get("sd_a")]) expect(row.doc).toMatchObject({ _id: ID, title: words, content: words });
+    expect(st().trialCards.tc_a.doc_md).toBe(words);
+    expect(JSON.stringify([st().decisionDetails.sd_a, st().sessionDecisions.sd_a])).not.toContain("the whole text");
+    expect(st().decisionDetails.sd_b.doc.content).toBe("other words");
+    expect(st().trialCards.tc_b.doc_md).toBe("other words");
+    st().syncTable("decisionDetails", [{ _id: "sd_a", decision, doc }], { isDelta: true });
+    expect(st().decisionDetails.sd_a.doc.content).toBe("the whole text");
+  });
+
   it("comes back whole when it is opened again", async () => {
     await held();
     await feed([]);

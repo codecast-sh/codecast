@@ -10,6 +10,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessDoc, requireAccessibleDoc } from "./lib/access";
 import { resolveWorkspaceKey, workspaceKey } from "./lib/accessKeys";
+import { userMayRead } from "./lib/decisionAccess";
 import { isLimitedToOwner } from "./lib/docLimit";
 import { forbidden } from "./lib/auth";
 import { LIMITED_BRIEF_STATE, type RoleDocKind } from "./lib/roleDocs";
@@ -37,6 +38,9 @@ export type LimitResult = {
   plan_link_off?: string;
   /** Limited while it was its owner's alone already: it now also stays so when its session is shared. */
   was_personal?: boolean;
+  /** The decisions it is attached to that the caller may read. Whoever wrote one may have copied from the document into its
+   *  question, context, options or answer in other words, which no comparison finds, so each is named. Nothing in them changes. */
+  decisions?: string[];
   /** On opening: whom it opened for, as the kind of workspace. */
   opened_for?: "team" | "personal";
 };
@@ -69,6 +73,13 @@ async function sharedPlanShowing(ctx: MutationCtx, doc: Doc<"docs">, ownKey: str
   return plans.filter((p) => p.share_token && p.workspace === ownKey);
 }
 
+async function decisionsHolding(ctx: MutationCtx, userId: Id<"users">, doc: Doc<"docs">): Promise<string[]> {
+  const rows = await ctx.db.query("session_decisions").withIndex("by_doc", (q) => q.eq("doc_id", doc._id)).collect();
+  const out: string[] = [];
+  for (const row of rows) if (await userMayRead(ctx, userId, row)) out.push(row.short_id ?? String(row._id));
+  return out;
+}
+
 const HISTORY_PAGE = 500;
 
 export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, args: { id: Id<"docs">; off?: boolean; confirm?: boolean }): Promise<LimitResult> {
@@ -93,7 +104,9 @@ export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, arg
   }
 
   const roles = await rolesLosing(ctx, doc, held);
-  if (roles.length && !args.confirm) return { ...base, roles, limited: false, changed: false, needs_confirmation: true };
+  const attached = await decisionsHolding(ctx, userId, doc);
+  const decisions = attached.length ? { decisions: attached } : {};
+  if (roles.length && !args.confirm) return { ...base, ...decisions, roles, limited: false, changed: false, needs_confirmation: true };
 
   const key = await resolveWorkspaceKey(ctx, doc);
   const own = workspaceKey({ type: "personal", userId: doc.user_id });
@@ -113,7 +126,7 @@ export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, arg
   }
   if (isArtifactDocType(doc.doc_type)) await ensureLiveSearch(ctx, doc._id);
   return {
-    ...base, roles, limited: true, changed: true,
+    ...base, ...decisions, roles, limited: true, changed: true,
     ...(doc.share_token ? { link_off: true } : {}),
     ...(plans[0] ? { plan_link_off: plans[0].short_id } : {}),
     ...(key === own ? { was_personal: true } : {}),
