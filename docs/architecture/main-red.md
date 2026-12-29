@@ -61,7 +61,7 @@ A run whose verdict never comes is read back from GitHub 45 minutes after it was
 - `red_shas` grows on the culprit's row (`main_reds`) as later reds join it; the event carries it as it stood when it fired.
 - Every sha is the full 40 characters.
 
-The session that broke main fixes it. When it does not, or none is named, `@eng` (codecast) and `@ops` (Union) answer for it with a fix forward or a revert. Codecast never reverts a commit itself.
+The session that broke main fixes it. When it does not, or none is named, whoever pushed the commit answers for it on codecast with a fix forward or a revert; no role takes it over. On Union, `@ops` answers for it. Codecast never reverts a commit itself.
 
 ## Who is told
 
