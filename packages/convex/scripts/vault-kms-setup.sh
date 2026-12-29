@@ -1,0 +1,149 @@
+#!/bin/bash
+# Sets up the Vault's key service in AWS: one KMS key, one user that may only
+# make and unwrap data keys with it from the backend's address, and the alarms.
+# docs/architecture/vault.md "Moving to the key service" says when to run it.
+#
+#   scripts/vault-kms-setup.sh --profile <aws profile> --account <12 digits> --ip <backend address> --alarm-email <address> --env-file <new file> [--apply]
+#
+# Without --apply it reads who it would run as and prints the policies, and
+# creates nothing. With it, each thing that exists already is kept as it is, so
+# a run that stopped half way can be repeated. The user's access key goes from
+# AWS straight into --env-file (mode 600, for `convex env set --from-file`) and
+# is never printed. Undo: "Undoing it" in the same document.
+set -euo pipefail
+
+NAME=codecast-vault
+REGION=us-east-1
+PROFILE="" ACCOUNT="" IP="" EMAIL="" ENV_FILE="" APPLY=no
+# Unwraps in five minutes that set off the volume alarm. A guess until a week of
+# real use is on the graph: then set it to about three times the busiest five minutes.
+VOLUME=20000
+usage() { sed -n '2,16p' "$0" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --profile) PROFILE="${2:-}"; shift 2 ;;
+        --account) ACCOUNT="${2:-}"; shift 2 ;;
+        --ip) IP="${2:-}"; shift 2 ;;
+        --alarm-email) EMAIL="${2:-}"; shift 2 ;;
+        --env-file) ENV_FILE="${2:-}"; shift 2 ;;
+        --region) REGION="${2:-}"; shift 2 ;;
+        --volume) VOLUME="${2:-}"; shift 2 ;;
+        --apply) APPLY=yes; shift ;;
+        *) usage ;;
+    esac
+done
+[ -n "$PROFILE" ] && [ -n "$ENV_FILE" ] || usage
+[[ "$ACCOUNT" =~ ^[0-9]{12}$ ]] || { echo "--account takes the 12 digit account the key goes in" >&2; exit 2; }
+[[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "--ip takes one IPv4 address" >&2; exit 2; }
+[[ "$EMAIL" == *@*.* ]] || { echo "--alarm-email takes an address" >&2; exit 2; }
+[[ "$VOLUME" =~ ^[0-9]+$ ]] || { echo "--volume takes a number" >&2; exit 2; }
+[ ! -e "$ENV_FILE" ] || { echo "$ENV_FILE exists: name a new file" >&2; exit 2; }
+if git -C "$(dirname "$ENV_FILE")" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "--env-file is inside a checkout, where a commit could publish it" >&2; exit 2
+fi
+
+cloud() { aws --profile "$PROFILE" --region "$REGION" --output text "$@"; }
+here=$(cloud sts get-caller-identity --query Account)
+[ "$here" = "$ACCOUNT" ] || { echo "profile $PROFILE is account $here, not $ACCOUNT" >&2; exit 1; }
+
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+USER_ARN="arn:aws:iam::$ACCOUNT:user/$NAME"
+TRAIL="$NAME" LOGS="/$NAME/cloudtrail" BUCKET="$NAME-trail-$ACCOUNT" TOPIC_ARN="arn:aws:sns:$REGION:$ACCOUNT:$NAME"
+TRAIL_ARN="arn:aws:cloudtrail:$REGION:$ACCOUNT:trail/$TRAIL"
+
+# The key's own policy is the whole grant: the user has no IAM policy, and the
+# account's administrators can manage the key but not use it. An administrator
+# can still rewrite this policy, which sets off an alarm.
+cat > "$work/key.json" <<EOF
+{ "Version": "2012-10-17", "Statement": [
+  { "Sid": "ManageNotUse", "Effect": "Allow", "Principal": { "AWS": "arn:aws:iam::$ACCOUNT:root" }, "Resource": "*",
+    "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:PutKeyPolicy", "kms:EnableKey", "kms:DisableKey", "kms:EnableKeyRotation", "kms:RotateKeyOnDemand",
+      "kms:UpdateKeyDescription", "kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias", "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion"] },
+  { "Sid": "BackendDataKeys", "Effect": "Allow", "Principal": { "AWS": "$USER_ARN" }, "Resource": "*",
+    "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
+    "Condition": {
+      "IpAddress": { "aws:SourceIp": "$IP/32" },
+      "Bool": { "aws:SecureTransport": "true" },
+      "StringEquals": { "kms:EncryptionContext:app": "codecast", "kms:EncryptionContext:purpose": ["value", "digest"] },
+      "Null": { "kms:EncryptionContext:workspace": "false" },
+      "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": ["app", "workspace", "purpose"] } } }
+] }
+EOF
+cat > "$work/bucket.json" <<EOF
+{ "Version": "2012-10-17", "Statement": [
+  { "Effect": "Allow", "Principal": { "Service": "cloudtrail.amazonaws.com" }, "Action": "s3:GetBucketAcl", "Resource": "arn:aws:s3:::$BUCKET", "Condition": { "StringEquals": { "aws:SourceArn": "$TRAIL_ARN" } } },
+  { "Effect": "Allow", "Principal": { "Service": "cloudtrail.amazonaws.com" }, "Action": "s3:PutObject", "Resource": "arn:aws:s3:::$BUCKET/AWSLogs/$ACCOUNT/*", "Condition": { "StringEquals": { "s3:x-amz-acl": "bucket-owner-full-control", "aws:SourceArn": "$TRAIL_ARN" } } }
+] }
+EOF
+cat > "$work/assume.json" <<EOF
+{ "Version": "2012-10-17", "Statement": [ { "Effect": "Allow", "Principal": { "Service": "cloudtrail.amazonaws.com" }, "Action": "sts:AssumeRole" } ] }
+EOF
+cat > "$work/logs.json" <<EOF
+{ "Version": "2012-10-17", "Statement": [ { "Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "arn:aws:logs:$REGION:$ACCOUNT:log-group:$LOGS:*" } ] }
+EOF
+
+if [ "$APPLY" = no ]; then
+    echo "Account $ACCOUNT, region $REGION. Nothing was created. The key's policy:"
+    cat "$work/key.json"
+    echo "Also: user $NAME with one access key, trail $TRAIL to bucket $BUCKET and log group $LOGS, topic $NAME to the address given, and four alarms: refused, elsewhere, changed, volume (over $VOLUME unwraps in 5 minutes)."
+    exit 0
+fi
+
+echo "user"
+cloud iam get-user --user-name "$NAME" >/dev/null 2>&1 || { cloud iam create-user --user-name "$NAME" >/dev/null; cloud iam wait user-exists --user-name "$NAME"; sleep 15; }
+
+echo "key"
+KEY_ID=$(cloud kms list-aliases --query "Aliases[?AliasName=='alias/$NAME'].TargetKeyId | [0]")
+if [ "$KEY_ID" = None ]; then
+    KEY_ID=$(cloud kms create-key --description "Codecast Vault master key" --policy "file://$work/key.json" --query KeyMetadata.KeyId)
+    cloud kms create-alias --alias-name "alias/$NAME" --target-key-id "$KEY_ID"
+fi
+# AWS replaces the key's material each year under the same id: nothing stored changes.
+cloud kms enable-key-rotation --key-id "$KEY_ID"
+KEY_ARN="arn:aws:kms:$REGION:$ACCOUNT:key/$KEY_ID"
+
+echo "trail"
+if ! cloud s3api head-bucket --bucket "$BUCKET" >/dev/null 2>&1; then
+    if [ "$REGION" = us-east-1 ]; then cloud s3api create-bucket --bucket "$BUCKET" >/dev/null
+    else cloud s3api create-bucket --bucket "$BUCKET" --create-bucket-configuration "LocationConstraint=$REGION" >/dev/null; fi
+fi
+cloud s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+cloud s3api put-bucket-policy --bucket "$BUCKET" --policy "file://$work/bucket.json"
+cloud logs create-log-group --log-group-name "$LOGS" 2>/dev/null || true
+cloud logs put-retention-policy --log-group-name "$LOGS" --retention-in-days 90
+cloud iam get-role --role-name "$NAME-trail" >/dev/null 2>&1 || { cloud iam create-role --role-name "$NAME-trail" --assume-role-policy-document "file://$work/assume.json" >/dev/null; sleep 15; }
+cloud iam put-role-policy --role-name "$NAME-trail" --policy-name logs --policy-document "file://$work/logs.json"
+cloud cloudtrail get-trail --name "$TRAIL" >/dev/null 2>&1 || cloud cloudtrail create-trail --name "$TRAIL" --s3-bucket-name "$BUCKET" --is-multi-region-trail --enable-log-file-validation \
+    --cloud-watch-logs-log-group-arn "arn:aws:logs:$REGION:$ACCOUNT:log-group:$LOGS:*" --cloud-watch-logs-role-arn "arn:aws:iam::$ACCOUNT:role/$NAME-trail" >/dev/null
+cloud cloudtrail start-logging --name "$TRAIL"
+
+echo "alarms"
+cloud sns create-topic --name "$NAME" >/dev/null
+cloud sns list-subscriptions-by-topic --topic-arn "$TOPIC_ARN" --query "Subscriptions[].Endpoint" | tr '\t' '\n' | grep -qxF "$EMAIL" ||
+    cloud sns subscribe --topic-arn "$TOPIC_ARN" --protocol email --notification-endpoint "$EMAIL" >/dev/null
+alarm() { # name, threshold, filter pattern
+    cloud logs put-metric-filter --log-group-name "$LOGS" --filter-name "$1" --filter-pattern "$3" \
+        --metric-transformations "metricName=$1,metricNamespace=$NAME,metricValue=1,defaultValue=0"
+    cloud cloudwatch put-metric-alarm --alarm-name "$NAME-$1" --namespace "$NAME" --metric-name "$1" --statistic Sum --period 300 --evaluation-periods 1 \
+        --threshold "$2" --comparison-operator GreaterThanThreshold --treat-missing-data notBreaching --alarm-actions "$TOPIC_ARN"
+}
+# The user's key tried from another address, on another key, or for anything else.
+alarm refused 0 "{ (\$.userIdentity.arn = \"$USER_ARN\") && (\$.errorCode = \"*AccessDenied*\") }"
+# Anyone else unwrapping with this key.
+alarm elsewhere 0 "{ (\$.eventSource = \"kms.amazonaws.com\") && (\$.eventName = \"Decrypt\") && (\$.resources[0].ARN = \"$KEY_ARN\") && (\$.userIdentity.arn != \"$USER_ARN\") }"
+# The key's policy or life, the user's access keys, or the trail itself changed.
+alarm changed 0 "{ (\$.eventName = \"PutKeyPolicy\") || (\$.eventName = \"DisableKey\") || (\$.eventName = \"ScheduleKeyDeletion\") || (\$.eventName = \"CreateGrant\" && \$.eventSource = \"kms.amazonaws.com\") || (\$.eventName = \"CreateAccessKey\" && \$.requestParameters.userName = \"$NAME\") || (\$.eventName = \"StopLogging\") || (\$.eventName = \"DeleteTrail\") || (\$.eventName = \"UpdateTrail\") }"
+alarm volume "$VOLUME" "{ (\$.eventName = \"Decrypt\") && (\$.userIdentity.arn = \"$USER_ARN\") }"
+
+echo "access key"
+HELD=$(cloud iam list-access-keys --user-name "$NAME" --query "length(AccessKeyMetadata)")
+if [ "$HELD" != 0 ]; then
+    echo "The user already has an access key, so none was made and $ENV_FILE was not written. To replace it, follow \"Replacing the access key\" in the document."
+else
+    (umask 077; printf "VAULT_KMS_KEY_ARN='%s'\n" "$KEY_ARN" > "$ENV_FILE"
+     cloud iam create-access-key --user-name "$NAME" --query "AccessKey.[AccessKeyId,SecretAccessKey]" |
+        while IFS=$'\t' read -r id secret; do printf "VAULT_KMS_ACCESS_KEY_ID='%s'\nVAULT_KMS_SECRET_ACCESS_KEY='%s'\n" "$id" "$secret"; done >> "$ENV_FILE")
+    [ "$(grep -c "='..*'$" "$ENV_FILE")" = 3 ] || { echo "$ENV_FILE is incomplete: delete the user's access key and run this again" >&2; exit 1; }
+    echo "Wrote VAULT_KMS_KEY_ARN and the access key to $ENV_FILE. Delete it once it is set."
+fi
+echo "Done. Confirm the subscription AWS just mailed to $EMAIL, or the alarms reach nobody."

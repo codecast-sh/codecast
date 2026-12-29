@@ -250,6 +250,13 @@ network and the VPC resolver `172.31.0.2` port 53, which the containers' DNS use
 The instance has an IAM role, so keep them in place, and keep `HttpTokens=required`
 with a hop limit of 1, which keeps containers from instance metadata by itself.
 
+Once the Vault uses AWS KMS (docs/architecture/vault.md "Moving to the key
+service"), the backend calls `kms.us-east-1.amazonaws.com` from this host's
+Elastic IP, and the key's policy admits that address alone. Change the policy
+before the address changes. `guardedFetch` refuses KMS hosts, so no request a
+user wrote reaches it from here. A KMS VPC endpoint would change the address KMS
+sees: do not add one without changing the policy.
+
 ## Stopping and starting the machine
 
 Downtime is about two and a half minutes. Do it in the overnight trough (the box
