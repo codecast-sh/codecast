@@ -20,6 +20,7 @@ import type {
   PriorityStatus,
 } from "@codecast/shared/contracts/priorities";
 import { PRIORITY_NEW_TASKS_MAX, effectivePriorityOrder, personHeld } from "@codecast/shared/contracts/priorities";
+import { heardCallStart, passHeld } from "./priorityPassHeld";
 import type { SurfaceRequest } from "./anthropic";
 import { STRONG_MODEL } from "./anthropic";
 import { MODEL_CALL_LIMITS } from "@codecast/shared/contracts/modelCall";
@@ -147,15 +148,6 @@ export type PassPriority = {
   /** It lost a session that left the workspace or was deleted: the reply must write its title and summary again from what is shown. */
   needs_rewrite?: boolean;
 };
-
-/**
- * A priority the pass writes nothing of but its place and what is filed under
- * it: the person holds it (personHeld), its orchestrator runs it, or it is
- * evaluating, which its orchestrator or its path settles. Its status, words and
- * links stay, nothing moves off it, and it merges with nothing. The words of
- * one marked needs_rewrite are still written again.
- */
-export const passHeld = (p: Parameters<typeof personHeld>[0] & { session_run?: boolean }): boolean => personHeld(p) || !!p.session_run || p.status === "evaluating";
 
 export type PriorityPassInput = {
   person: string;
@@ -348,7 +340,7 @@ function priorityBlock(p: PassPriority, position: number | undefined): string {
   const c = PRIORITY_PASS_CAPS;
   const rank = position == null ? "unranked" : `rank ${position}${p.person_pos != null ? " (placed by the person)" : ""}`;
   const hide = !!p.needs_rewrite; // its words may tell of sessions gone from view: withheld, so a rewrite cannot copy them back
-  const status = p.status === "set_aside" ? "set aside by the person" : p.status_set_by === "person" ? `${p.status} (set by the person)` : p.archived ? `${p.status}, hidden by the person` : p.snoozed_until ? `${p.status}, snoozed by the person until ${day(p.snoozed_until)}` : p.session_run ? `${p.status}, run by its own session (it keeps its title, summary, status, tasks and plans; file sessions under it, start nothing that is its work)` : p.status;
+  const status = p.status === "set_aside" ? "set aside by the person" : p.status_set_by === "person" ? `${p.status} (set by the person)` : p.archived ? `${p.status}, hidden by the person` : p.snoozed_until ? `${p.status}, snoozed by the person until ${day(p.snoozed_until)}` : p.session_run ? `${p.status}, run by its own session (return its title, summary and status as they are, with tasks, plans and new_tasks empty: that session plans its work; file sessions under it as usual)` : p.status;
   const head = `${p.short_id} · ${hide ? "(title withheld: write it again)" : `"${p.title}"`} · ${status} · ${rank}${p.serves ? ` · serves ${p.serves}` : ""} · last active ${day(p.last_active_at)}`;
   const lines = [`${head}${hide ? " · rewrite" : ""}`, `  Where it stands: ${hide ? "(withheld: write it again from what is shown)" : p.summary}`];
   const tasks = [...p.tasks].sort((a, b) => taskOrder(a) - taskOrder(b)).slice(0, c.tasks_per_priority);
@@ -671,24 +663,6 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
 
   linkWork(input, rows, mergedAway, plan);
   return plan;
-}
-
-/**
- * Whether a proposed new priority rests on a call the listener has (PassCall
- * `heard`) and nothing else: it holds no session, plan or merge and no task but
- * one made from such a call, and cites an item of one (or, citing none, a heard
- * call is all that could have named it). The listener starts what a call names,
- * so the same call never starts it twice.
- */
-function heardCallStart(input: PriorityPassInput): (prop: PriorityProposal) => boolean {
-  const heard = shownCalls(input.calls).filter((c) => c.heard);
-  const items = new Set(heard.flatMap((c) => c.action_items.map((_, i) => callItemId(c, i))));
-  const tasks = new Set(heard.flatMap((c) => (c.tasks ?? []).map((t) => t.short_id)));
-  return (prop) => {
-    if (!heard.length || prop.sessions.length || prop.plans.length || prop.merges?.length || prop.tasks.some((t) => !tasks.has(t.id))) return false;
-    const cited = prop.calls ?? [];
-    return cited.length ? cited.every((id) => items.has(id)) : heard.length === input.calls.length && !input.corrections?.length;
-  };
 }
 
 /**

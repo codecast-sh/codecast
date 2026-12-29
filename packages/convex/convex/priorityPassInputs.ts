@@ -65,8 +65,6 @@ const INITIATIVES_READ = 200;
 const UNFILED_READ = 200;
 /** The newest runs read for the cursor and the failures in a row. */
 const RECENT_RUNS = 30;
-/** A reservation older than this belongs to a run that died (an action stops at 10 minutes). */
-export const RESERVATION_TTL_MS = 15 * MINUTE;
 
 export type PassInputs = {
   input: PriorityPassInput;
@@ -154,12 +152,19 @@ export async function filedAcrossFrom(ctx: { db: any }, conv: Doc<"conversations
   return !!held && held.workspace !== workspace;
 }
 
-/** The pair's newest runs by start, newest first; runs started in one millisecond in creation order (the index's own tie-break). */
+/**
+ * A call listener's run. It shares the pass's table and its daily spend, and is no pass: it reads no
+ * session activity, so it moves no cursor, holds no reservation and supersedes no plan.
+ */
+export const isListen = (r: Pick<Doc<"priority_pass_runs">, "transcript_id">): boolean => r.transcript_id !== undefined;
+
+/** The pair's newest passes (no listener run, isListen) by start, newest first; runs started in one millisecond in creation order (the index's own tie-break). */
 export const recentRuns = (ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<Doc<"priority_pass_runs">[]> =>
   ctx.db
     .query("priority_pass_runs")
     .withIndex("by_user_workspace_started", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
     .order("desc")
+    .filter((q: any) => q.eq(q.field("transcript_id"), undefined))
     .take(RECENT_RUNS);
 
 /**

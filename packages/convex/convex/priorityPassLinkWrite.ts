@@ -13,7 +13,8 @@ import { bySystem, recordTaskChange } from "./lib/taskHistory";
 import { createTaskAs } from "./tasks";
 import { isTeamMember } from "./privacy";
 import { sessionRun } from "./lib/prioritySessionGate";
-import { passHeld, sameTitle, type PriorityLinks } from "./lib/priorityPass";
+import { sameTitle, type PriorityLinks } from "./lib/priorityPass";
+import { passHeld } from "./lib/priorityPassHeld";
 import { PRIORITY_NEW_TASKS_MAX, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 
 /** The workspace a new task goes to, as createTaskAs names it. */

@@ -80,16 +80,20 @@ export async function listenerReadsCall(ctx: { db: any }, vis: SessionVisibility
 export const listenerRun = (ctx: { db: any }, userId: Id<"users">, transcriptId: Id<"transcripts">): Promise<Doc<"priority_pass_runs"> | null> =>
   ctx.db.query("priority_pass_runs").withIndex("by_transcript_user", (q: any) => q.eq("transcript_id", transcriptId).eq("user_id", userId)).first();
 
+/** A run (a pass or a listener's) still marked running this long after it started died (an action stops at 10 minutes). */
+export const RESERVATION_TTL_MS = 15 * 60_000;
+
 /** A listener run that has not shown up this long after the call's summary landed is not coming: the job failed or skipped. */
 export const LISTEN_GRACE_MS = 30 * 60_000;
 
 /**
  * The listener has the call for the person, so the pass starts no priority
  * from it: its run finished or is under way, or the summary landed so lately
- * that the run may still come. One it failed on, or skipped at the day's
- * ceiling, is the pass's to start from.
+ * that the run may still come. One it failed on, died on (still running
+ * RESERVATION_TTL_MS after it started), or skipped at the day's ceiling, is
+ * the pass's to start from.
  */
 export async function listenerHasCall(ctx: { db: any }, userId: Id<"users">, t: Doc<"transcripts">, landed: number, now: number): Promise<boolean> {
   const run = await listenerRun(ctx, userId, t._id);
-  return run ? run.status === "ok" || run.status === "running" : now - landed < LISTEN_GRACE_MS;
+  return run ? run.status === "ok" || (run.status === "running" && run.started_at > now - RESERVATION_TTL_MS) : now - landed < LISTEN_GRACE_MS;
 }

@@ -371,7 +371,7 @@ describe("the pass beside the listener", () => {
     expect((await w.t.mutation((api as any).priorities.cliRun, { api_token: ANA_TOKEN, team_id: w.acme })).scheduled).toEqual([w.ws]);
   });
 
-  test("a call the listener read is marked for the pass; one its run failed on, or past the grace with none, is not", async () => {
+  test("a call the listener read is marked for the pass; one its run failed or died on, or past the grace with none, is not", async () => {
     const w = await world();
     w.reply({});
     await w.land();
@@ -382,7 +382,13 @@ describe("the pass beside the listener", () => {
     const read: any = await w.t.query(fn.priorityPassInputs.passInputs, { user_id: w.ana, workspace: w.ws, window_start: Date.now() - 24 * H });
     expect(read.input.calls.map((c: any) => [c.id, c.heard])).toEqual([["cl-9", true]]);
     expect(read.input.priorities.filter((p: any) => p.session_run).map((p: any) => p.short_id).sort()).toEqual(["pri-101", "pri-102"]);
-    await w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("priority_pass_runs").collect()) await ctx.db.patch(r._id, { status: "error" }); });
+    const setRun = (fields: Record<string, unknown>) => w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("priority_pass_runs").collect()) await ctx.db.patch(r._id, fields); });
+    await setRun({ status: "error" });
+    expect(await heard()).toBe(false);
+    // Still at it holds the call; one that died partway, however long ago, does not.
+    await setRun({ status: "running", started_at: Date.now() });
+    expect(await heard()).toBe(true);
+    await setRun({ started_at: Date.now() - 2 * 24 * H });
     expect(await heard()).toBe(false);
     await w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("priority_pass_runs").collect()) await ctx.db.delete(r._id); });
     expect(await heard()).toBe(true);

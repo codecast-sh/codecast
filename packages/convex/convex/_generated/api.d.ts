@@ -625,6 +625,7 @@ import type * as lib_priorityLinks from "../lib/priorityLinks.js";
 import type * as lib_priorityListener from "../lib/priorityListener.js";
 import type * as lib_priorityNotes from "../lib/priorityNotes.js";
 import type * as lib_priorityPass from "../lib/priorityPass.js";
+import type * as lib_priorityPassHeld from "../lib/priorityPassHeld.js";
 import type * as lib_priorityPassParse from "../lib/priorityPassParse.js";
 import type * as lib_priorityPassSchedule from "../lib/priorityPassSchedule.js";
 import type * as lib_priorityPassText from "../lib/priorityPassText.js";
@@ -1885,6 +1886,7 @@ declare const fullApi: ApiFromModules<{
   "lib/priorityListener": typeof lib_priorityListener;
   "lib/priorityNotes": typeof lib_priorityNotes;
   "lib/priorityPass": typeof lib_priorityPass;
+  "lib/priorityPassHeld": typeof lib_priorityPassHeld;
   "lib/priorityPassParse": typeof lib_priorityPassParse;
   "lib/priorityPassSchedule": typeof lib_priorityPassSchedule;
   "lib/priorityPassText": typeof lib_priorityPassText;

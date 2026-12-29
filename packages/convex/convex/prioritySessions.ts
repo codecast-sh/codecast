@@ -21,6 +21,7 @@ import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { prioritySessionTitle } from "./lib/prioritySessionTitle";
+import { PRIORITY_SESSION_MODEL } from "@codecast/shared/contracts/prioritySessionBrief";
 import { prioritySpendFor } from "./lib/prioritySpend";
 import { restampParkedWake } from "./lib/parkedWake";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
@@ -89,20 +90,30 @@ export async function orchestratorStart(ctx: Ctx, userId: Id<"users">, ref: stri
 }
 
 /**
+ * createSession's options for a start from a goal line: what it runs on, where and who reads it are fixed,
+ * whatever a composer sent. Where the priority takes no orchestrator (orchestratorStart: it has one, a closed one
+ * included, or is not theirs to start), they make an ordinary session, still private: the person was told it would be.
+ */
+export async function orchestratorOpts(ctx: any, userId: Id<"users">, opts: { session_id?: string; priority?: string; first_message?: string }) {
+  return {
+    session_id: opts.session_id, priority: opts.priority, first_message: opts.first_message, private: true,
+    agent_type: "claude_code", model: PRIORITY_SESSION_MODEL, target_device_id: (await alwaysOnHost(ctx, userId, Date.now())) ?? undefined,
+  };
+}
+
+/**
  * Make `conv` the priority's orchestrator: its session_id points at it, and it
  * is persistent and filed under the priority at the person's strength, which
- * the classifier and the pass never move.
+ * the classifier and the pass never move. `named` gives it the name an
+ * orchestrator keeps: neither the titler nor the daemon replaces it.
  */
-export async function makeOrchestrator(ctx: any, p: Priority, conv: Conv): Promise<void> {
+export async function makeOrchestrator(ctx: any, p: Priority, conv: Conv, opts: { named?: boolean } = {}): Promise<void> {
   const { move, recount } = sessionMover(ctx);
   await move(conv, p._id, "person", (await sessionVisibility(ctx).workspaceOf(conv)) !== p.workspace);
   await recount();
-  await ctx.db.patch(conv._id, { persistent: true });
+  await ctx.db.patch(conv._id, { persistent: true, ...(opts.named ? { title: prioritySessionTitle(p.title), title_is_custom: true, skip_title_generation: true } : {}) });
   await ctx.db.patch(p._id, { session_id: conv._id, session_deleted_at: undefined });
 }
-
-/** The name an orchestrator keeps: neither the titler nor the daemon replaces it. */
-export const orchestratorName = (p: Pick<Priority, "title">) => ({ title: prioritySessionTitle(p.title), title_is_custom: true, skip_title_generation: true });
 
 export type AdoptOut = { priority: string; conversation: string; adopted: boolean; already: boolean; dry_run: boolean } | { error: string };
 
@@ -180,7 +191,7 @@ export async function tellPriority(
   if (!noteId) return { error: `no priority ${p.short_id}` };
   const live = await liveOrchestrator(ctx, p);
   // One whose owner has not sent its first message yet is not running: a note would start it, and take the brief's place.
-  const target = live && (await hasFirstMessage(ctx, live)) ? live : null;
+  const target = live && (await hasFirstMessage(ctx, live, { byPerson: true })) ? live : null;
   const delivered = !!target && args.wake && (args.source.kind === "session" || awake(p, args.now ?? Date.now()));
   if (delivered) {
     const from: Conv | null = args.source.kind === "session" ? await ctx.db.get(args.source.conversation_id) : null;

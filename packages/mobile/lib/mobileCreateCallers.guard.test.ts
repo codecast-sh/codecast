@@ -124,7 +124,8 @@ describe("mobile new-session launch options", () => {
     const builder = sourceBetween("const launchStampsForCreate", "const finishSessionCreate");
     // A pick equal to the heuristic default is left to routing; intent is stamped.
     expect(builder).toContain("(deviceId && deviceId !== defaultDeviceId ? deviceId : intendedDeviceId) ?? undefined");
-    expect(builder).toContain('model: model !== "default" ? model : undefined');
+    // An orchestrator's model is fixed; anything else stamps only a pick.
+    expect(builder).toContain('model: orchestrates ? PRIORITY_SESSION_MODEL : model !== "default" ? model : undefined');
     expect(builder).toContain('effort: effort !== "default" ? effort : undefined');
     expect(builder).toContain('stable_mode: stableMode !== "auto" ? stableMode : undefined');
     expect(builder).toContain("isolated: isolated || undefined");

@@ -8,7 +8,7 @@ import { api } from "./_generated/api";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { LISTEN_GRACE_MS } from "./priorityCallReads";
 import { WAIT_OPEN, callWait } from "./priorityListener";
-import { RESERVATION_TTL_MS } from "./priorityPassInputs";
+import { RESERVATION_TTL_MS } from "./priorityCallReads";
 import { H, world as passWorld } from "./priorityPassRun.testkit";
 
 setDefaultTimeout(60_000);

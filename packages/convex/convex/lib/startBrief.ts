@@ -21,7 +21,8 @@ import { buildOrchestratorStart, startLead } from "@codecast/shared/contracts/pr
  *
  * A priority's orchestrator (priorities.session_id, set as createSession makes
  * it) gets its brief the same way, with the body of the priority's plan as its
- * memory: an earlier orchestrator, or a teammate's, may have left one.
+ * memory: an earlier orchestrator, or a teammate's, may have left one. Only a
+ * person's message carries it, so what a machine queued does not count as first.
  */
 export async function withStartBrief(
   ctx: { db: any },
@@ -30,25 +31,28 @@ export async function withStartBrief(
   clientId?: string,
 ): Promise<string> {
   const taskId = conversation?.task_start ? conversation.active_task_id : undefined;
-  if (!conversation || !(taskId || conversation.priority_id) || (await hasFirstMessage(ctx, conversation, clientId))) return content;
+  if (!conversation || !(taskId || conversation.priority_id)) return content;
   const p: Doc<"priorities"> | null = conversation.priority_id ? await ctx.db.get(conversation.priority_id) : null;
-  if (p && String(p.session_id ?? "") === String(conversation._id)) return orchestratorStart(ctx, p, content);
+  const orchestrates = !!p && String(p.session_id ?? "") === String(conversation._id);
+  if (await hasFirstMessage(ctx, conversation, { exceptClientId: clientId, byPerson: orchestrates })) return content;
+  if (orchestrates) return orchestratorStart(ctx, p, content);
   const task = taskId ? await ctx.db.get(taskId) : null;
   return task ? buildTaskSpawnPrompt(task, content) : content;
 }
 
-/** Something is in the session or on its way to it, `exceptClientId` aside. A message cancelled while it waited never was. */
-export async function hasFirstMessage(ctx: { db: any }, conversation: { _id: Id<"conversations">; message_count?: number }, exceptClientId?: string): Promise<boolean> {
+/** Something is in the session or on its way to it, `exceptClientId` aside, and what a machine queued with `byPerson`. A message cancelled while it waited never was. */
+export async function hasFirstMessage(ctx: { db: any }, conversation: { _id: Id<"conversations">; message_count?: number }, opts: { exceptClientId?: string; byPerson?: boolean } = {}): Promise<boolean> {
   if ((conversation.message_count ?? 0) > 0) return true;
   const queued: Doc<"pending_messages">[] = await ctx.db
     .query("pending_messages")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversation._id))
-    .filter((q: any) => q.neq(q.field("status"), "cancelled"))
+    .filter((q: any) => q.and(q.neq(q.field("status"), "cancelled"), ...(opts.byPerson ? [q.eq(q.field("human"), true)] : [])))
     .take(2);
-  return queued.some((row) => !exceptClientId || row.client_id !== exceptClientId);
+  return queued.some((row) => !opts.exceptClientId || row.client_id !== opts.exceptClientId);
 }
 
-async function orchestratorStart(ctx: { db: any }, p: Doc<"priorities">, content: string): Promise<string> {
+/** `content`, the owner's first message to the priority's orchestrator, with its brief under it. */
+export async function orchestratorStart(ctx: { db: any }, p: Doc<"priorities">, content: string): Promise<string> {
   const owner: Doc<"users"> | null = await ctx.db.get(p.user_id);
   const plan: Doc<"plans"> | null = p.plan_id ? await ctx.db.get(p.plan_id) : null;
   const doc: Doc<"docs"> | null = plan?.doc_id ? await ctx.db.get(plan.doc_id) : null;

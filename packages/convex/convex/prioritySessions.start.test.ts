@@ -79,6 +79,33 @@ describe("the first message starts it", () => {
     expect((await queued(w, conv._id)).map(startLead)).toEqual(["Ship ti", "Ship it"]);
   });
 
+  test("a note queued behind a first message that is then cancelled neither starts it nor takes the brief", async () => {
+    const w = await world();
+    const conv = await start(w, "stub-1");
+    await send(w, conv._id, "Ship ti", "c1");
+    expect(await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "ten people is the bar", wake: true, source_kind: "listener", call_line: "cl-9:1" })).toMatchObject({ delivered: true });
+    await as(w, "ada").mutation(api.dispatch.dispatch, { action: "cancelPendingMessage", args: [String(conv._id), { clientId: "c1" }] } as any);
+    const waiting = () => w.t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.status !== "cancelled").map((m: any) => m.content));
+    expect(await waiting()).toEqual([]);
+    await send(w, conv._id, "Ship it", "c2");
+    expect((await waiting()).map(startLead)).toEqual(["Ship it"]);
+    expect((await w.notes(w.p1)).map((n) => n.text)).toEqual(["ten people is the bar"]);
+  });
+
+  test("cancelling one of two waiting messages leaves the other with the brief, and the note behind it", async () => {
+    for (const cancelled of ["c1", "c2"]) {
+      const w = await world();
+      const conv = await start(w, "stub-1");
+      await send(w, conv._id, "Ship it", "c1");
+      await send(w, conv._id, "Keep it small", "c2");
+      await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "ten people is the bar", wake: true, source_kind: "listener", call_line: "cl-9:1" });
+      await as(w, "ada").mutation(api.dispatch.dispatch, { action: "cancelPendingMessage", args: [String(conv._id), { clientId: cancelled }] } as any);
+      const waiting = await w.t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.status !== "cancelled").map((m: any) => m.content));
+      expect(waiting).toHaveLength(2);
+      expect(waiting.map(startLead)).toEqual([cancelled === "c1" ? "Keep it small" : "Ship it", null]);
+    }
+  });
+
   test("the receipt send briefs it the same way", async () => {
     const w = await world();
     const conv = await start(w, "stub-1");

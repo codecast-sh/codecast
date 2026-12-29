@@ -4,7 +4,8 @@
 import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
 import { PRIORITY_NEW_TASKS_MAX } from "@codecast/shared/contracts/priorities";
 import { parseJsonBlock } from "./anthropic";
-import { passHeld, type PriorityPassInput } from "./priorityPass";
+import type { PriorityPassInput } from "./priorityPass";
+import { passHeld } from "./priorityPassHeld";
 
 /** Every task and plan the input shows, by short id: a reply may link only these. */
 function knownWork(input: PriorityPassInput): { tasks: Set<string>; plans: Set<string> } {

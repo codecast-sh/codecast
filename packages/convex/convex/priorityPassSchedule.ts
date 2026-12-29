@@ -8,7 +8,8 @@ import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { PASS_DEBOUNCE_MS, nextPassDue, passOn, pending, scheduleRow } from "./lib/priorityPassSchedule";
-import { DAY, MINUTE, RESERVATION_TTL_MS } from "./priorityPassInputs";
+import { RESERVATION_TTL_MS } from "./priorityCallReads";
+import { DAY, MINUTE } from "./priorityPassInputs";
 import { PRIORITY_PASS_DAILY_USD, isPaidRun, runsOfDay } from "./priorityPassRun";
 
 // Codegen catches up on the next push.

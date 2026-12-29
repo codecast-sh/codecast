@@ -36,7 +36,8 @@ import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import { personHeld } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { followPriorityRename } from "./lib/prioritySessionTitle";
-import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
+import { RESERVATION_TTL_MS } from "./priorityCallReads";
+import { DAY, LATE_MARGIN_MS, MINUTE, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, isListen, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
 
 /** Runs one pass chains for work that did not fit, the first included: the rest waits for the next pass. */
 export const MAX_CHAINED_RUNS = 6;
@@ -99,11 +100,11 @@ export const runsOfDay = (ctx: { db: any }, userId: Id<"users">, workspace: stri
     .take(RUNS_OF_DAY_READ);
 
 
-/** Whether the pair has finished a run that wrote a plan: before one, a run is its first catch-up. */
+/** Whether the pair has finished a pass that wrote a plan (a listener run is none): before one, a run is its first catch-up. */
 export async function hasOkRun(ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<boolean> {
   return !!(await ctx.db
     .query("priority_pass_runs")
-    .withIndex("by_user_workspace_status", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("status", "ok"))
+    .withIndex("by_user_workspace_status_transcript", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("status", "ok").eq("transcript_id", undefined))
     .first());
 }
 
@@ -127,12 +128,13 @@ export async function catchUpSpent(ctx: { db: any }, userId: Id<"users">, worksp
 /**
  * Why a run of the pair may not start now, or null; `catch_up` true when it
  * runs on the first catch-up's allowance. The daily ceiling counts only runs
- * outside the catch-up.
+ * outside the catch-up, the listener's included; only a pass is busy or throttles.
  */
 export async function runBlocker(ctx: { db: any }, userId: Id<"users">, workspace: string, now: number, runNow: boolean, catchUp = false): Promise<{ kind: BlockerKind; reason: string } | { catch_up: boolean } | null> {
   const day = await runsOfDay(ctx, userId, workspace, now);
-  if (day.some((r) => r.status === "running" && r.started_at > now - RESERVATION_TTL_MS)) return { kind: "busy", reason: "A pass is already running here." };
-  const paid = day.filter(isPaidRun).map((r) => r.started_at);
+  const passes = day.filter((r) => !isListen(r));
+  if (passes.some((r) => r.status === "running" && r.started_at > now - RESERVATION_TTL_MS)) return { kind: "busy", reason: "A pass is already running here." };
+  const paid = passes.filter(isPaidRun).map((r) => r.started_at);
   const last = paid.length ? Math.max(...paid) : null;
   if (runNow && last !== null && now - last < RUN_NOW_EVERY_MS) {
     return { kind: "throttled", reason: `A pass ran here ${plural(minutes(now - last), "minute")} ago; run it again in ${plural(minutes(last + RUN_NOW_EVERY_MS - now), "minute")}.` };

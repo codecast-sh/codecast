@@ -13,7 +13,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { PRIORITY_PASS_CAPS } from "./lib/priorityPass";
-import { LATE_MARGIN_MS, RESERVATION_TTL_MS, activitySince, cursorFor, cursorState, inWorkspace, livePriorities, strayFrom } from "./priorityPassInputs";
+import { RESERVATION_TTL_MS } from "./priorityCallReads";
+import { LATE_MARGIN_MS, activitySince, cursorFor, cursorState, inWorkspace, livePriorities, recentRuns, strayFrom } from "./priorityPassInputs";
 import { scheduledPassAt } from "./priorityPassSchedule";
 
 /** (person, workspace) pairs one team's sweep runs; the rest wait for the next sweep. */
@@ -57,11 +58,7 @@ type Pair = { user_id: Id<"users">; workspace: string };
  */
 export async function passTiming(ctx: { db: any }, userId: Id<"users">, workspace: string, now: number): Promise<{ behind_by_ms: number | null; next_pass_at: number | null }> {
   const state = await cursorState(ctx, userId, workspace);
-  const latest: Doc<"priority_pass_runs"> | null = await ctx.db
-    .query("priority_pass_runs")
-    .withIndex("by_user_workspace_started", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
-    .order("desc")
-    .first();
+  const [latest] = await recentRuns(ctx, userId, workspace);
   const running = latest?.status === "running" && latest.started_at > now - RESERVATION_TTL_MS;
   return { behind_by_ms: state ? Math.max(0, now - state.cursor_at) : null, next_pass_at: running ? now : ((await scheduledPassAt(ctx, userId, workspace, now)) ?? nextDailyPass(now)) };
 }
