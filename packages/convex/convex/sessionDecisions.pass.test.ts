@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { answerCore, listForUserCore, personMayResolve, recommendCore, reroutePendingDecisionsForConversation } from "./sessionDecisions";
+import { answerCore, askCore, listForUserCore, personMayResolve, recommendCore, rehearSilentCore, reroutePendingDecisionsForConversation } from "./sessionDecisions";
+import { answerOwners, passGivesAnswer } from "./lib/decisionAccess";
 import { passCore, unassignCore } from "./decisionHandoff";
 import { addToStackCore, createStackCore } from "./decisionStacks";
-import { HOST, BOSS, OWNER2, NOW, seed, askApproach, seated, linesIn } from "./testDecisions";
+import { HOST, BOSS, OWNER2, NOW, TEAM, seed, askApproach, seated, linesIn } from "./testDecisions";
 
 // A person hands an open question to someone else (passCore): a teammate takes
 // it into their queue, a role is woken on it and may answer it without a grant,
@@ -120,6 +121,48 @@ describe("passing a run's card to a role", () => {
       if (answers) expect(out.error).toBeUndefined();
       else expect(out.error).toContain("does not start work on its own");
       expect(run().status).toBe(answers ? "running" : "paused");
+    }
+  });
+
+  test("the role told next, when the one a reader passed it to stays silent, only hears too", async () => {
+    for (const [by, answers] of [[HOST, false], [BOSS, true]] as const) {
+      const { ctx, tables, ship, run } = await world();
+      // The head of people leads the card's project, so it is told after the silent lead.
+      tables.org_roles.find((r: any) => r._id === "org_roles_head").handle = "head-of-people";
+      tables.projects = [{ _id: "projects_p1", team_id: TEAM, owner_role_id: "org_roles_head" }];
+      Object.assign(tables.session_decisions[0], { task_id: "tasks_t1", team_id: TEAM });
+      expect(await passCore(ctx, by, "sd-1", { kind: "role", id: "org_roles_lead" })).toEqual({ passed: true });
+      expect(await rehearSilentCore(ctx, tables.session_decisions[0]._id, "org_roles_lead" as any, NOW)).toBe("org_roles_head" as any);
+      expect(tables.session_decisions[0].hops.map((h: any) => [h.role_id, !!h.by_reader])).toEqual([["org_roles_lead", !answers], ["org_roles_head", !answers]]);
+      if (!answers) {
+        expect((await ship()).error).toContain("passed this by someone who does not hold it");
+        expect(run().status).toBe("paused");
+      }
+    }
+  });
+
+  test("asked again while a role holds it, its Ship is the people's it asks now, and a reader's pass stays one", async () => {
+    for (const by of [HOST, BOSS] as const) {
+      const { ctx, tables } = await seated();
+      const row = () => tables.session_decisions[0];
+      const ask = () => askCore(ctx, { userId: HOST }, { session_id: "sess-ask", question: "Ship it?", options: [{ label: "Ship" }, { label: "Revise" }], context_md: "x", category: "approach" });
+      await ask();
+      const before = row().asked_user_ids;
+      Object.assign(row(), { asked_user_ids: [BOSS] });
+      for (const m of tables.team_memberships) if (m.user_id === HOST) m.role = "member";
+      expect(await passCore(ctx, by, "sd-1", { kind: "role", id: "org_roles_head" })).toEqual({ passed: true });
+      // A pass from before the mark says who made it only by the people it was asked of then.
+      if (by === BOSS) delete row().passed_to.by_holder;
+      tables.users.push({ _id: "users_new", name: "New" });
+      tables.team_memberships.push({ _id: "m9", user_id: "users_new", team_id: TEAM, role: "member" });
+      tables.session_owners = [{ _id: "so9", conversation_id: "conversations_ask", user_id: "users_new", added_by: HOST, added_at: NOW }];
+      tables.conversations.find((c: any) => c._id === "conversations_ask").owner_user_id = "users_new";
+      await ask();
+      expect(before).not.toContain("users_new");
+      expect(row().asked_user_ids).toContain("users_new");
+      expect(answerOwners(row())).toEqual(row().asked_user_ids);
+      expect(row().passed_to).toMatchObject({ kind: "role", id: "org_roles_head", by });
+      expect(passGivesAnswer(row(), "org_roles_head" as any)).toBe(by === BOSS);
     }
   });
 

@@ -175,7 +175,7 @@ export async function personAuthorized(ctx: any, run: any): Promise<PersonAuthor
     const who = own.answered_by?.kind && own.answered_by.kind !== "user" ? `a ${own.answered_by.kind}` : "a person";
     throw new Error(`No role started this run and ${who} ${verdictWords(own, `its card ${cardRef(own)}`)}, ${NOTHING_AUTHORIZES}`);
   }
-  const earlier = decided.find((d) => byPerson(d) && !shippedByOutsider(d));
+  const earlier = decided.find(byPerson);
   if (earlier) {
     if (isShipAnswer(earlier)) return { user_id: String(earlier.answered_by.id), why: `ship on earlier run's card ${cardRef(earlier)}` };
     throw new Error(`No role started this run and a person ${verdictWords(earlier)}, the task's newest verdict, ${NOTHING_AUTHORIZES}`);
@@ -245,7 +245,7 @@ async function personShippedRun(ctx: any, run: any, attempt: number): Promise<bo
     if (own) rows.push(own);
   }
   return rows.some((d) => (String(d.workflow_run_id ?? "") === String(run._id) || String(d._id) === String(run.gate_decision_id ?? ""))
-    && isShipAnswer(d) && d.answered_by?.kind === "user" && (d.resolved_at ?? 0) >= attempt);
+    && isShipAnswer(d) && byPerson(d) && (d.resolved_at ?? 0) >= attempt);
 }
 
 /** Whether an edge path leads from station `from` to station `to` in the run's graph. */
