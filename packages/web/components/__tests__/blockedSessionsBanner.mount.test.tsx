@@ -168,6 +168,47 @@ test("a recommended switch asks only for an account its machine can still use, a
   }, false);
 }, 60_000);
 
+test("a recommended switch moves only the machine that recommends it, in any order and beside a machine with the same accounts", async () => {
+  const now = Date.now();
+  const pair = (label: string, current: number, third: number) => ({
+    ...machine(label, "spare"),
+    profiles: Object.entries({ current, spare: 30, third }).map(([name, percent]) => ({
+      name, email: name + "@example.com", usage: { fetched_at: now, weekly: { percent, resets_at: now + 3600000 } },
+    })),
+  });
+  const asks = (d: ReturnType<typeof pair>) => ({
+    ...d, auto_switch: true, ask_first: true,
+    auto_switch_state: { last_decision: { at: now - 60_000, kind: "propose", from_email: "current@example.com", target_name: "spare", target_email: "spare@example.com", target_percent: 30, parked_count: 1 } },
+  });
+  const cases = [
+    // The machines read the third account differently, so they never shared a row.
+    { mac: asks(pair("Mac", 100, 75)), host: pair("Host", 100, 100), stop: "limit" },
+    { mac: asks(pair("Mac", 100, 75)), host: { ...pair("Host", 100, 100), is_remote: true }, stop: "limit" },
+    // The same accounts, readings and stops: only the recommendation tells them apart.
+    { mac: asks(pair("Mac", 40, 75)), host: pair("Host", 40, 75), stop: "connection" },
+  ];
+  for (const { mac, host, stop } of cases) for (const hostFirst of [true, false]) {
+    const rows = [parked("h1", "Host", { pending_api_error_kind: "connection" }), parked("m1", "Mac", { pending_api_error_kind: stop })];
+    const order = <T,>(list: T[]) => (hostFirst ? list : [...list].reverse());
+    await withBanner(order([host, mac] as object[]), order(rows), async (el) => {
+      const button = (label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!;
+      const sent: any[] = [];
+      useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+      await act(async () => button("Continue 2").click());
+      expect(sent.flatMap((a) => a.conversation_ids.map((id: string) => [id, a.email])).sort()).toEqual([["h1", undefined], ["m1", "spare@example.com"]]);
+    });
+    // Staying put is the recommending machine's choice too, and leaves the other where it was.
+    await withBanner(order([host, mac] as object[]), order(rows), async (el) => {
+      const button = (label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!;
+      await act(async () => button("stay on").click());
+      const sent: any[] = [];
+      useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+      await act(async () => button("Continue 2").click());
+      expect(sent.flatMap((a) => a.conversation_ids.map((id: string) => [id, a.email])).sort()).toEqual([["h1", undefined], ["m1", undefined]]);
+    });
+  }
+}, 60_000);
+
 test("a full context is compacted only where its machine's account can take the /compact", async () => {
   const now = Date.now();
   const full = ["c1", "c2"].map((id) => parked(id, "Mac", { pending_api_error_kind: "context" }));
