@@ -85,7 +85,7 @@ import { jobLagMs } from "./lib/optionalWork";
 import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines, type RecoveryAsk } from "./lib/recordsHold";
 import { refusesResume } from "./pendingMessageWrites";
 import { withoutKeptNote } from "./lib/blockedWorkers";
-import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
+import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, releaseInFlight, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { repin, usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
@@ -2682,6 +2682,8 @@ export const listAccountProfiles = query({
                 last_action_at: d.cc_auto_switch_state.last_action_at,
                 last_action: masks.text(d.cc_auto_switch_state.last_action),
                 exhausted_at: d.cc_auto_switch_state.exhausted_at,
+                // The sessions being woken a few at a time, and when the next go: not the person's to continue yet.
+                releasing: releaseInFlight(d.cc_auto_switch_state),
                 // Why the account moved (or should move) — the park card and
                 // the settings page read this instead of guessing from the
                 // action string.

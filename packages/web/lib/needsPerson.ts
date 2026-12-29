@@ -2,8 +2,9 @@
 // they act, so it lists only what a press of theirs ends. Work codecast is
 // already bringing back stays on its own card and behind the header pill:
 //   - a session parked on a usage limit while recovery switches accounts by
-//     itself, until recovery has had its time and an account has room. A
-//     signed-out machine whose own login has room waits for a sign-in, which
+//     itself, until recovery has had its time and an account has room. While a
+//     machine wakes its parks a few at a time, those still in line are
+//     recovery's for as long as the line moves (inWakeLine). A signed-out machine whose own login has room waits for a sign-in, which
 //     recovery cannot do, so its parks are listed at once;
 //   - a session another error stopped, while every account its machine can use
 //     is spent: a continue would only stop again, until one reopens;
@@ -31,6 +32,7 @@ export const RECOVERY_TIME_MS = 30 * 60 * 1000;
 /** The account rows as `accountSwitch.listAccountProfiles` reports them. */
 type AccountDevice = LaneDevice & {
   auto_switch?: boolean; ask_first?: boolean; auto_continue?: boolean;
+  auto_switch_state?: LaneDevice["auto_switch_state"] & { releasing?: { ids: readonly string[]; since: number; next_at: number } };
   codex_accounts?: { active_email?: string; profiles: LaneDevice["profiles"] } | null;
 };
 export type RecoveryAccounts = readonly AccountDevice[];
@@ -98,6 +100,17 @@ export function fullContexts<S extends Parked>(full: S[], devices: readonly Lane
   return { ready: full.filter((s) => !held.has(s._id)), signIn: behind[0]?.signIn, signInEnds: new Set(behind.flatMap((lane) => lane.signIn!.ends)) };
 }
 
+/** The parks a machine is about to wake. One refused again since the release
+ *  began has left the line, and a line whose next step is overdue has stopped. */
+function inWakeLine(accounts: RecoveryAccounts, now: number): (s: Parked) => boolean {
+  const since = new Map<string, number>();
+  for (const { auto_switch_state: state } of accounts) {
+    const line = state?.releasing;
+    if (line && now - line.next_at < RECOVERY_TIME_MS) for (const id of line.ids) since.set(id, line.since);
+  }
+  return (s) => (s.pending_api_error_at ?? s.updated_at ?? 0) <= (since.get(s._id) ?? -1);
+}
+
 /** `rows`: the parks that are the person's now. `atReset`: some wait for an
  *  account to reopen, so the pool has to be read: an account of the person's
  *  with room, kept off those machines, is one they can open to them. Only a
@@ -110,6 +123,7 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   if (!accounts || !person || blocked.length === 0) return { rows: blocked, atReset: false };
   if (recoveryModeOf({ cc_auto_switch: person.auto_switch, cc_recovery_ask: person.ask_first, cc_auto_continue: person.auto_continue }) !== "auto") return { rows: blocked, atReset: false };
   const executorFor = laneExecutor(accounts);
+  const inLine = inWakeLine(accounts, now);
   // Judged apart: a meter that shows an account spent holds a limit park, and
   // need not hold a session another error stopped (blockedLanes).
   const waiting = [limited, others].flatMap((sessions) => blockedLanes({ sessions, executorFor, loginMachineFor: loginMachine(accounts, now), pool, now })).filter((lane) => lane.state === "wait");
@@ -119,7 +133,7 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   const contexts = fullContexts(full, accounts, now);
   const reachable = new Set([...contexts.ready.map((s) => s._id), ...contexts.signInEnds]);
   const rows = blocked.filter((s) => (s.pending_api_error_kind !== "context" || reachable.has(s._id)) && (signInEnds.has(s._id) || (!spent.has(s._id)
-    && (s.pending_api_error_kind !== "limit" || now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS))));
+    && (s.pending_api_error_kind !== "limit" || (!inLine(s) && now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS)))));
   return { rows, atReset: waiting.length > 0 };
 }
 

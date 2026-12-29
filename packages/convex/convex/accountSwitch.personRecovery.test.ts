@@ -57,3 +57,23 @@ test("the inbox sees a machine's waiting sessions until the queue drains", async
   expect(await read()).toBeUndefined();
   expect(await seenAt()).toBeUndefined();
 });
+
+test("the inbox sees which stopped sessions a machine is waking, until the last has gone", async () => {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const { userId, device, ids } = await t.run(async ctx => {
+    const userId = await ctx.db.insert("users", { name: "Ada", email: "ada@example.com" } as any);
+    const conv = () => ctx.db.insert("conversations", { user_id: userId, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: now, updated_at: now, message_count: 1, is_private: true, status: "active" } as any);
+    const ids = [await conv(), await conv()];
+    const device = await ctx.db.insert("devices", {
+      user_id: userId, device_id: "mac", last_seen: now, cc_accounts: { profiles: [] },
+      cc_auto_switch_state: { throttle_check_at: now + 120_000, limit_probe: { conversation_id: ids[0], at: now, kind: "limit", bucket: 1, staged: ids } },
+    } as any);
+    return { userId, device, ids };
+  });
+  const viewer = t.withIdentity({ subject: `${userId}|session` });
+  const read = async () => (await viewer.query(api.accountSwitch.listAccountProfiles, {}))?.devices[0]?.auto_switch_state?.releasing;
+  expect(await read()).toEqual({ ids, since: now, next_at: now + 120_000 });
+  await t.run(ctx => ctx.db.patch(device, { cc_auto_switch_state: { last_action: "continue" } }));
+  expect(await read()).toBeUndefined();
+});

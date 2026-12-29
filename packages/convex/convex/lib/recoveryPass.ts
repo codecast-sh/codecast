@@ -73,6 +73,13 @@ export async function reserveWake(ctx: { db: any }, userId: Id<"users">, after: 
   return at;
 }
 
+/** The staged limit release a machine has under way, as the clients read it (blockedForPerson). */
+export function releaseInFlight(state: Doc<"devices">["cc_auto_switch_state"]): { ids: Id<"conversations">[]; since: number; next_at: number } | undefined {
+  const probe = state?.limit_probe;
+  if (!probe?.staged?.length || !state?.throttle_check_at) return undefined;
+  return { ids: probe.staged, since: probe.at, next_at: state.throttle_check_at };
+}
+
 export type RecoveryDelivery = {
   sentIds: Id<"conversations">[];
   restartIds?: Map<Id<"conversations">, Id<"daemon_commands">>;

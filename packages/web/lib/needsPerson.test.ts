@@ -21,6 +21,21 @@ test("with recovery on, a limit park is recovery's until it has had its time", (
   expect(asked(rows, [mac])).toEqual(["late", "safety", "auth", "dropped"]);
 });
 
+test("a park still in its machine's wake line is recovery's, however long the line is, while the line moves", () => {
+  const line = (next: number, since = 60) => machine("mac", { current: 100, other: 30 }, {
+    ...auto, auto_switch_state: { releasing: { ids: ["waiting", "refused"], since: now - since * 60_000, next_at: now - next * 60_000 } },
+  });
+  const rows = [parked("waiting", "limit", 300), parked("refused", "limit", 45), parked("outside", "limit", 300)];
+  // "refused" was woken and stopped again after the release began.
+  expect(asked(rows, [line(-10)])).toEqual(["refused", "outside"]);
+  // Jobs run late, so a step a few minutes overdue is still coming.
+  expect(asked(rows, [line(20)])).toEqual(["refused", "outside"]);
+  expect(asked(rows, [line(RECOVERY_TIME_MS / 60_000)])).toEqual(["waiting", "refused", "outside"]);
+  // A cloud host's line counts too, and only its own sessions.
+  const host = { ...line(-10), device_id: "host", is_remote: true };
+  expect(asked([parked("waiting", "limit", 300, "host"), parked("here", "limit", 300)], [machine("mac", { current: 100, other: 30 }, auto), host])).toEqual(["here"]);
+});
+
 test("with every account of the machine spent, no press can end the wait, so none is asked", () => {
   const mac = machine("mac", { current: 100, other: 30 }, auto);
   const host = machine("host", { current: 100, other: 100 }, { is_remote: true });
