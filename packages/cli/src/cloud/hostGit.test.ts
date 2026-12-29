@@ -508,6 +508,18 @@ exec ${realGit} "$@"`);
     expect(hostGitScript({ knownHostLines: [], sshHost: "github.com", identity: undefined, keyComment: "c", identitiesOnly: false })).toContain("+ 60 ))");
   });
 
+  test("a lock that can never be made (its folder is gone) stops at the deadline and sleeps between tries", () => {
+    fs.writeFileSync(laptopGitconfig, "[user]\n\tname = G\n\temail = g@example.com\n");
+    // A dangling link fails the exclusive create and reads as no lock, the same as a deleted home, also as root.
+    fs.mkdirSync(hostFile(".codecast"), { recursive: true });
+    fs.symlinkSync(path.join(dir, "gone", "mirror.lock"), hostFile(".codecast/mirror.lock"));
+    const naps = path.join(dir, "naps");
+    fakeBin("sleep", `echo nap >> "${naps}"; exec ${Bun.which("sleep")} "$@"`);
+    const state = ready({ origin: makeBareOrigin(), lockWaitSeconds: 2 });
+    expect(state.identity).toBe("mirrored");
+    expect(fs.readFileSync(naps, "utf8").trim().split("\n").length).toBeGreaterThanOrEqual(1);
+  }, 30_000);
+
   test("the github.com credential helper is written once, keeps another helper, and turns on useHttpPath", () => {
     fakeBin("cast", "exit 1");
     const gc = hostFile(".gitconfig");
