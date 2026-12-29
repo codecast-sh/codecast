@@ -436,7 +436,7 @@ describe("the daemon's login rounds", () => {
     expect(agents.match(/\w*Hosts\(/g)).toEqual(["pushAgentAuthToRemoteHosts(", "reachableTransferHosts("]);
     expect(agents).toContain("of agentAuthPushGroups(reachable, remoteHome)");
     expect(agents).toContain("const hosts = planAgentAuthPush(members, hash, lastPushedAgentAuthHashByHost, opts);\n");
-    expect(agents).toMatch(/for \(const host of hosts\) \{\s+const key = agentAuthHostKey\(host\);\s+loginRounds\.renewalsOnly\(host\);\s+const res = await copyAgentAuthToRemoteAsync\(host, bundle\);/);
+    expect(agents).toMatch(/for \(const host of hosts\) \{\s+const key = agentAuthHostKey\(host\);\s+loginRounds\.renewalsOnly\(host\);\s+const res = await copyAgentAuthToRemoteAsync\(host, await bundleToSend\(host, bundle\)\);/);
     // No host is skipped before its copy: the one `continue` follows a failed one.
     expect(agents.match(/\bcontinue\b/g)).toHaveLength(1);
     expect(agents.indexOf("continue")).toBeGreaterThan(agents.indexOf("if (!res.pushed)"));

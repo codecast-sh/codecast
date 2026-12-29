@@ -122,6 +122,7 @@ import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
+import { bundleToSend } from "./remote/recordsHost.js";
 import { copyAgentAuthToRemoteAsync, currentBranch, listScalewayHosts, remoteHome, type RemoteHost } from "./remote/session-move.js";
 import { LoginRounds, readKeyStore } from "./remote/loginRounds.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush } from "./remote/agentAuth.js";
@@ -4602,7 +4603,7 @@ async function pushAgentAuthToRemoteHosts(reason: string, opts: { onlyIfChanged?
     for (const host of hosts) {
       const key = agentAuthHostKey(host);
       loginRounds.renewalsOnly(host);
-      const res = await copyAgentAuthToRemoteAsync(host, bundle);
+      const res = await copyAgentAuthToRemoteAsync(host, await bundleToSend(host, bundle));
       const changed = lastPushedAgentAuthHashByHost.get(key) !== hash;
       lastPushedAgentAuthHashByHost.set(key, hash);
       if (!res.pushed) {
