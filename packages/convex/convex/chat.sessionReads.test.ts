@@ -37,6 +37,19 @@ async function setup() {
   return { t, ...ids, tokens };
 }
 
+// The backfill schedules its own next pass. A pass whose timer has not fired yet
+// is pending, which convex-test's finish helpers do not wait for.
+async function backfillDone(t: any) {
+  for (let i = 0; i < 2_000; i++) {
+    const jobs = await t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect());
+    const states = jobs.filter((job: any) => job.name.includes("backfillSessionRooms")).map((job: any) => job.state.kind);
+    if (states.includes("failed")) throw new Error("a backfill pass failed");
+    if (states.every((kind: string) => kind === "success")) return;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  throw new Error("the backfill never finished");
+}
+
 async function token(t: any, user: Id<"users">) {
   const secret = `bound_${user}`;
   await t.run(async (ctx: any) => {
@@ -439,6 +452,7 @@ describe("a session reading its person's DMs", () => {
     });
     expect((await read(t, tokens.ashot, room, asSession(mentioned))).status).toBe(403);
     await t.mutation(internal.chat.backfillSessionRooms, {});
+    await backfillDone(t);
     expect((await read(t, tokens.ashot, room, asSession(mentioned))).status).toBe(200);
     expect((await read(t, tokens.ashot, room, asSession(relayed))).status).toBe(403);
     expect((await post(t, "/cli/chat/thread", { api_token: tokens.ashot, root_id: ids.root, ...asSession(relayed) })).status).toBe(200);
@@ -462,6 +476,7 @@ describe("a session reading its person's DMs", () => {
     expect((await read(t, tokens.ashot, far, asSession(handed))).status).toBe(200);
     await t.mutation(internal.chat.backfillSessionRooms, { phase: "mentions" });
     expect((await read(t, tokens.ashot, far, asSession(folded))).status).toBe(200);
+    await backfillDone(t);
   });
 
   test("an earlier session of a reseated workspace agent no longer reads its bot's DMs", async () => {
