@@ -14,7 +14,6 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Database } from "bun:sqlite";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { antigravityCwdFromWorkspaceUris, antigravityDataDirFromTranscript } from "./antigravityPaths.js";
 
@@ -87,6 +86,9 @@ export function ensureAntigravityFolderTrusted(cwd: string, home?: string): bool
 }
 
 function workspaceRow(file: string, sessionId: string, writable: boolean): unknown {
+  // Loaded here and not at the top: the ingest worker reaches this module through launchCommand and also runs under
+  // Node, which cannot load a `bun:` specifier.
+  const { Database } = require("bun:sqlite") as typeof import("bun:sqlite");
   const db = new Database(file, writable ? {} : { readonly: true });
   try {
     const row = db

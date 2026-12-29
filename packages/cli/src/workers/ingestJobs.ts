@@ -210,6 +210,7 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
     const snapshot = await readOpencodeIngest(job.file,job.sessionId);
     content = snapshot.content;
     meta.sessionExists = snapshot.sessionExists;
+    if (snapshot.sessionExists) meta.storeSource = snapshot.storeSource;
     if (content) {
       result.messages = parseTranscriptFor('opencode',content);
       meta.cwd = snapshot.cwd; meta.parentSessionId = snapshot.parentSessionId; meta.agentName = snapshot.agentName;

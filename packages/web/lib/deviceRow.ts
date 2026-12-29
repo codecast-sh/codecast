@@ -97,6 +97,8 @@ export type Device = {
   cloud_autoscale?: import("@codecast/shared/contracts").CloudAutoscale;
   /** What keeps this machine from reading a cloud agent provider (its heartbeat): it is not connected to that one. */
   cloud_agent_blocks?: import("@codecast/shared/contracts").CloudAgentSetupBlock[];
+  /** An OpenCode store on this machine has neither generation's tables: its sessions cannot be read until codecast is updated. */
+  opencode_store_unreadable?: boolean;
   tailnet?: import("@codecast/shared/contracts/peerTransport").PeerTailnet;
   direct_links_off?: boolean;
   /** Claude provider profiles this machine reports (ids and models only), and the name, icon and color a person gave each. */
