@@ -179,11 +179,11 @@ describe("onDefaultTmuxSocket", () => {
     expect(on(["PATH=/bin", "TMUX_TMPDIR=a"])).toBe(false);
   });
 
-  test.if(hasTmux())("real servers: the orphan of the default socket is stale, one with its own TMUX_TMPDIR is not", () => {
-    const start = (dir: string) => {
+  test.if(hasTmux())("real servers: the orphan of the default socket is stale, one with a socket of its own is not", () => {
+    const start = (dir: string, ...flags: string[]) => {
       const env: NodeJS.ProcessEnv = { ...process.env, TMUX_TMPDIR: dir };
       delete env.TMUX;
-      const r = spawnSync("tmux", ["new-session", "-d", "-s", "x", "sleep 120", ";", "display-message", "-p", "#{pid}"], { env, encoding: "utf-8" });
+      const r = spawnSync("tmux", [...flags, "new-session", "-d", "-s", "x", "sleep 120", ";", "display-message", "-p", "#{pid}"], { env, encoding: "utf-8" });
       const pid = Number(r.stdout.trim());
       expect(pid).toBeGreaterThan(1);
       return pid;
@@ -194,6 +194,8 @@ describe("onDefaultTmuxSocket", () => {
       fs.rmSync(path.join(tmuxSocketDir({ TMUX_TMPDIR: ours }), "default"));
       const live = start(ours); pids.push(live);
       const backend = start(own); pids.push(backend);
+      // Same TMUX_TMPDIR as the live server: only the command line tells these two apart.
+      pids.push(start(ours, "-uL", "private"), start(ours, "-uS", path.join(base, "private.sock")));
       const table = snapshotProcessTable().filter((p) => pids.includes(p.pid));
       expect(table.map((p) => p.pid).sort()).toEqual([...pids].sort());
       const plan = staleTmuxServerKillPlan(table, live, process.getuid?.(), (pid) => onDefaultTmuxSocket(pid, { TMUX_TMPDIR: ours }));
