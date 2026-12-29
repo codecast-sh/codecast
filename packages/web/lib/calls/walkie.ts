@@ -34,6 +34,7 @@
 // a listen draws the strip; a call draws the ordinary dock, and the stage when
 // the person expanded it.
 import { rememberFailedAsk } from "./joinRetry";
+import { bindBurstStop, newSeatPress, seatPressStands } from "./seatPress";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { finishDictationEverywhere } from "../dictation/crossWindow";
@@ -41,7 +42,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { roomRecordingOn } from "./roomRecordingFields";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { CHAT_CHANNEL_STUB_PREFIX, dmOpenInFlight, newChatMessageClientId, resolveChannelStubId } from "../../store/chatSlice";
-import { bindWalkieUpgrade, callChosen, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, ringInto, setCamera, setMuted, type JoinOpts } from "./callManager";
+import { bindWalkieUpgrade, callChosen, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, ringInto, runCallCommand, setCamera, setMuted, type JoinOpts } from "./callManager";
 import { guestMediaOf, type GuestMedia } from "./callMedia";
 import {
   getDesktopWindowRole,
@@ -147,6 +148,7 @@ bindWalkieUpgrade((roomKey) => {
   markWalkieUpgraded(roomKey);
   return true;
 });
+bindBurstStop(burstLetsGo);
 
 function emit(patch: Partial<WalkieStatus>) {
   const next = { ...status, ...patch };
@@ -1023,7 +1025,7 @@ async function openRoomForBurst(b: Burst, track: MediaStreamTrack): Promise<void
       // The key can come up while the device is still opening: the release
       // then ran its close against a camera that was not on yet, and the
       // open landing afterwards would leave the light on. Close it again.
-      if (b.done && !burstUpgraded(b)) {
+      if (b.done && !burstUpgraded(b) && !busyElsewhere(b.roomKey)) {
         cameraByBurst = true;
         await closeBurstCamera();
       }
@@ -1153,8 +1155,28 @@ async function abortBurst(b: Burst): Promise<void> {
     burst = null;
     publishSending(null);
   }
-  await setMuted(true, { remember: false });
+  await closeBurstMic(b);
   refresh();
+}
+
+/** The hold's microphone closes with it, in the room it was spoken into. A
+ *  person who has moved on since keeps the one they have there. True when this
+ *  is what closed it. */
+async function closeBurstMic(b: Burst): Promise<boolean> {
+  if (busyElsewhere(b.roomKey)) return false;
+  await setMuted(true, { remember: false });
+  return true;
+}
+
+/** The person is joining another room mid-burst. What they said goes on to land
+ *  as its message behind them; resolves once the recorder has stopped, which is
+ *  all the join waits for. Null when no burst is being spoken elsewhere. */
+function burstLetsGo(roomKey: string): Promise<void> | null {
+  const b = burst;
+  if (!b || b.done || b.roomKey === roomKey) return null;
+  // Its own wait on `ready` is queued first, so it has stopped by the time ours ends.
+  void endBurstHere();
+  return b.ready;
 }
 
 /** The key is up: stop everything that was running for the hold, EXCEPT the
@@ -1203,8 +1225,7 @@ async function finishBurst(b: Burst, releasedAt: number): Promise<void> {
   // when the hold does — exactly wrong once somebody has stepped in: the person
   // is still talking, and the key coming up cut them off mid-sentence and left
   // them to discover it.
-  if (!burstUpgraded(b)) {
-    await setMuted(true, { remember: false });
+  if (!burstUpgraded(b) && (await closeBurstMic(b))) {
     // Remembered, because a stamp already in flight may be about to make this
     // the wrong answer — see `mutedByRelease`.
     mutedByRelease = b.roomKey;
@@ -1363,7 +1384,7 @@ function releaseRoom(roomKey: string) {
     leaveLiveRoom();
     return;
   }
-  void leaveCall().finally(() => {
+  void leaveCall(undefined, { idle: true }).finally(() => {
     if (status.liveRoom?.key === roomKey) leaveLiveRoom();
   });
 }
@@ -1456,7 +1477,10 @@ export async function endWalkie(): Promise<void> {
 }
 
 async function endWalkieHere(): Promise<void> {
-  if (burst) await endBurst();
+  const press = newSeatPress();
+  if (burst && !burst.done) await endBurst();
+  // A Join pressed since is where the person is going now.
+  if (!seatPressStands(press)) return;
   if (status.incoming) emit({ incoming: null });
   // END IS A DECISION, so the row lets go the moment it is pressed. The room
   // was held until the leave resolved, and the leave waits on the leave
@@ -1547,10 +1571,6 @@ export async function runVoiceCommand(cmd: string, sent: unknown[]): Promise<voi
   return work;
 }
 
-/** Presses that put the person in a call or take them out of one. */
-const SEAT_PRESSES = new Set(["joinCall", "startHuddle", "acceptInvite", "retryJoin", "joinWalkieLive", "leaveCall", "endWalkie"]);
-let seatPress = 0;
-
 /**
  * Host: may a Join pressed in another window leave the room this one is in?
  *
@@ -1560,29 +1580,19 @@ let seatPress = 0;
  * room the walkie was listening in when the person answered a ring into it, or
  * had their call handed over to it: `callChosen` knows those.
  *
- * A press that said to switch (`switchRoom`) leaves, landing a burst first:
- * left running, it would record the new huddle into the old room's message,
- * and its release would mute the person there. A newer press that overtook
- * that wait wins.
+ * A press that said to switch (`switchRoom`) leaves; the join itself stops a
+ * burst on its way (`burstLetsGo`).
  */
-async function joinMayGo(roomKey: string, opts: JoinOpts): Promise<boolean> {
-  if (opts.intent !== "deliberate" || opts.walkieJoin) return true;
+function joinMayGo(roomKey: string, opts: JoinOpts): boolean {
+  if (opts.intent !== "deliberate" || opts.walkieJoin || opts.switchRoom) return true;
   const call = callState();
   const onCall = busyElsewhere(roomKey) && call.phase !== "ringing_out" && (inOwnCall(status, call) || callChosen(call.roomKey));
-  const talking = !!burst && burst.roomKey !== roomKey;
-  if (!opts.switchRoom && (onCall || talking)) {
-    await showCallPanel();
-    return false;
-  }
-  if (!talking) return true;
-  const press = seatPress;
-  await endBurstHere();
-  return press === seatPress;
+  const talking = !!burst && !burst.done && burst.roomKey !== roomKey;
+  return !onCall && !talking;
 }
 
 async function carryOut(cmd: string, args: unknown[]): Promise<void> {
   const a = args as any[];
-  if (SEAT_PRESSES.has(cmd)) seatPress++;
   switch (cmd) {
     case "expandCall":
       // Opened from a door showing the call's chat: the stage opens on it.
@@ -1600,12 +1610,10 @@ async function carryOut(cmd: string, args: unknown[]): Promise<void> {
     case "shutWalkieDoor":
       return shutWalkieDoorHere();
     case "joinCall":
-      if (!(await joinMayGo(String(a[0]), a[1] ?? {}))) return;
+      if (!joinMayGo(String(a[0]), a[1] ?? {})) return void (await showCallPanel());
     // falls through: the join itself is the call plane's.
-    default: {
-      const { runCallCommand } = await import("./callManager");
+    default:
       return runCallCommand(cmd, args);
-    }
   }
 }
 
