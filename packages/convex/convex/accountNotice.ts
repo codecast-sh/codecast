@@ -18,6 +18,7 @@ import { internalQuery } from "./_generated/server";
 import { internalAction, internalMutation } from "./functions";
 import { BRAND } from "./emails/render";
 import { sha256Hex } from "./lib/hash";
+import { addressHolders, normalAddress } from "./accountNoticeLog";
 
 const USERS_PER_PAGE = 25; // each reads a whole conversation row
 const SECRETS_PER_PAGE = 100;
@@ -49,8 +50,6 @@ type Status = { queued: number; claimed: number; sent: number; failed: number; s
 // An address several accounts share is counted once, in the first of these groups that holds it: one opt-out counts for all.
 const GROUPS: Group[] = ["opted_out", "normal", "deleted", "never_signed_in"];
 const NEVER_A_PERSON = /(^|[@.])(example\.(com|org|net)|test|example|invalid|localhost|local)$/;
-
-const normal = (address: string | undefined) => (address ?? "").trim().toLowerCase();
 
 export const textSum = (subject: string, body: string) => sha256Hex(`${subject}\n\n${body}`);
 
@@ -104,7 +103,7 @@ export const page = internalQuery({
     const found = await ctx.db.query("users").paginate({ cursor: args.cursor, numItems: USERS_PER_PAGE });
     const out: Page = { listed: [], tests: 0, no_address: 0, cursor: found.continueCursor, done: found.isDone };
     for (const user of found.page) {
-      const address = normal(user.email);
+      const address = normalAddress(user.email);
       if (user.is_bot || args.user_ids.includes(user._id) || NEVER_A_PERSON.test(address) || args.domains.includes(address.split("@")[1] ?? "")) {
         out.tests++;
       } else if (!/^[^\s@]+@[^\s@]+$/.test(address)) {
@@ -245,7 +244,7 @@ export const claimTest = internalMutation({
     const user = await ctx.db.get(args.user_id);
     if (!user?.email) throw new Error("That account has no address");
     const id = await ctx.db.insert("account_notice_mails", {
-      kind: "test", user_id: user._id, address_hash: await sha256Hex(normal(user.email)), sum: args.sum, state: "claimed", updated_at: Date.now(),
+      kind: "test", user_id: user._id, address_hash: await sha256Hex(normalAddress(user.email)), sum: args.sum, state: "claimed", updated_at: Date.now(),
     });
     return { id, to: user.email, name: user.name };
   },
@@ -308,13 +307,18 @@ export const start = internalMutation({
     if (args.approved_number > number) throw new Error(`The approved ${args.approved_number} is above the ${number} counted`);
     const tests = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "test").eq("state", "sent")).collect();
     if (!tests.some((t) => t.sum === args.sum)) throw new Error("No test copy of this text went out");
-    for (const { user_ids: [user_id, ...same_address], address_hash } of args.mails) {
+    let queued = 0;
+    for (const { user_ids, address_hash } of args.mails) {
+      // An account deleted since the list was read must not come back through its id or its address's hash.
+      const [first, ...rest] = await addressHolders(ctx, user_ids, address_hash);
+      if (!first) continue;
+      queued++;
       await ctx.db.insert("account_notice_mails", {
-        kind: "send", user_id, same_address, address_hash, groups: args.groups, sum: args.sum, state: "queued", per_day: args.per_day, pass_no: 1, updated_at: Date.now(),
+        kind: "send", user_id: first._id, same_address: rest.map((u) => u._id), address_hash, scope: args.scope, groups: args.groups, sum: args.sum, state: "queued", per_day: args.per_day, pass_no: 1, updated_at: Date.now(),
       });
     }
     await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum, pass_no: 1 });
-    return { queued: args.mails.length };
+    return { queued };
   },
 });
 
@@ -325,31 +329,32 @@ export const claimNext = internalMutation({
     const next = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", "queued")).first();
     // A resume hands the queue to a new pass, and the one before it ends here.
     if (!next || next.pass_no !== args.pass_no) return null;
-    if (next.per_day !== undefined) {
-      const since = Date.now() - DAY_MS;
-      const taken: number[] = [];
-      for (const state of ["sent", "claimed"] as const) {
-        const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", state)).collect();
-        for (const row of rows) if (row.updated_at > since) taken.push(row.updated_at);
-      }
+    // The day's mails are counted by their times alone, so deleting an account gives none of the day back.
+    const since = Date.now() - DAY_MS;
+    const slots = await ctx.db.query("account_notice_slots").withIndex("by_taken").collect();
+    for (const slot of slots) if (slot.taken_at <= since) await ctx.db.delete(slot._id);
+    const taken = slots.filter((slot) => slot.taken_at > since);
+    if (next.per_day !== undefined && taken.length >= next.per_day) {
       // Enough of the day's mails must be a day old before the next one goes.
-      if (taken.length >= next.per_day) return { wait_ms: taken.sort((a, b) => a - b)[taken.length - next.per_day] - since + 1000 };
+      return { wait_ms: taken[taken.length - next.per_day].taken_at - since + 1000 };
     }
-    // The list can be days old: read again who holds the address and which group they are in now.
+    // The list can be days old: read again who holds the address, which group they are in and whether the scope covers them.
     let claimed: Claimed | null = null;
+    let covered = next.scope === "everyone";
     const now = new Set<Group>();
-    for (const id of [next.user_id, ...(next.same_address ?? [])]) {
-      const user = await ctx.db.get(id);
-      if (!user?.email || (await sha256Hex(normal(user.email))) !== next.address_hash) continue;
-      claimed ??= { id: next._id, to: user.email, name: user.name };
-      now.add(await groupOf(ctx, user, await hasSynced(ctx, user._id)));
+    for (const user of await addressHolders(ctx, [next.user_id, ...(next.same_address ?? [])], next.address_hash)) {
+      const synced = await hasSynced(ctx, user._id);
+      claimed ??= { id: next._id, to: user.email!, name: user.name };
+      covered ||= next.scope === "used" && (await hasUsed(ctx, user, synced));
+      now.add(await groupOf(ctx, user, synced));
     }
     const group = GROUPS.find((g) => now.has(g));
-    if (!claimed || !group || !next.groups?.includes(group)) {
+    if (!claimed || !covered || !group || !next.groups?.includes(group)) {
       await ctx.db.patch(next._id, { state: "changed", updated_at: Date.now() });
       return "skipped";
     }
     await ctx.db.patch(next._id, { state: "claimed", updated_at: Date.now() });
+    await ctx.db.insert("account_notice_slots", { taken_at: Date.now() });
     return claimed;
   },
 });
