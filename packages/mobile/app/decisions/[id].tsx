@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState } from 'react';
 import { approveNeedsPresence } from '@codecast/shared/contracts/commandRun';
 import { isPriorityCard } from '@codecast/shared/contracts/priorityCard';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { Text, TextInput } from '@/components/Themed';

@@ -8,7 +8,8 @@ import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
 import { TagRequests } from '@/components/session/TagRequests';
 import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/ConversationSlideOut';
-import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, Platform, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
@@ -2532,8 +2533,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     const staged = hasStagedComments(useInboxStore.getState().reviewComments[conversationId]);
     if (!trimmedMessage && !images.attached && !staged) return;
     if (allowanceOut) return;
-    // A file still going up holds the send, as on web.
-    if (images.filesUploading) return void showNotice('A file is still uploading');
+    // An attachment not ready to go holds the send, as on web.
+    if (images.attaching) return void showNotice('An attachment is still uploading');
     setError(null);
 
     // The comments ride along, with the pictures they are pinned on.

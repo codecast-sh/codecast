@@ -3,7 +3,6 @@ import {
   useMemo,
   useState } from 'react';
 import { Image,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -11,6 +10,7 @@ import { Image,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import { Text, TextInput } from '@/components/Themed';
 import FontAwesome from '@expo/vector-icons/FontAwesome';

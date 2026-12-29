@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
-  Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet,
+  Animated, Easing, Keyboard, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet,
   View, useWindowDimensions,
 } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { useReadAloudCover } from '@/lib/readAloud/cover';
 import { snoozeAt, snoozeAtLabel, snoozeDay } from '@codecast/shared/contracts/snooze';
 import { monthCells, SNOOZE_TIMES } from '@/lib/snoozePick';

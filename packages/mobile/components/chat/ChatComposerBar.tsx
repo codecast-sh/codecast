@@ -145,7 +145,9 @@ export function ChatComposerBar({
   }, [onChangeText, inputRef]);
 
   // ── Send ──────────────────────────────────────────────────────────────────
-  const canSend = draft.trim().length > 0 || images.selectedImages.length > 0;
+  // A photo the phone is still getting ready holds the send, so it goes with
+  // these words and not the next ones.
+  const canSend = (draft.trim().length > 0 || images.selectedImages.length > 0) && (!!editing || !images.attaching);
   const submit = useCallback(() => {
     const content = nativeComposerText(
       inputRef.current as { _lastNativeText?: unknown } | null,
@@ -158,6 +160,7 @@ export function ChatComposerBar({
       onCancelEdit?.();
       return;
     }
+    if (images.attaching) return;
     const attachments = composerAttachments(images.selectedImages);
     if (!content && attachments.length === 0) return;
     // Clear the box and hand the send over NOW: the row paints in this tick,

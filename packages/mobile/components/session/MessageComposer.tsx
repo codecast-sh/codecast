@@ -4,7 +4,8 @@
 // the new session sheet's first message both draw it, so a first message can
 // carry what a reply can.
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
-import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, Platform, View as RNView, Image, ActivityIndicator, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import { useConvex } from 'convex/react';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -30,6 +31,7 @@ import { composerLimit, composerLimitLabel } from '@/lib/composerLimit';
 import { appAlert } from '@/lib/popups';
 import { useDictation } from '@/lib/dictation';
 import { DICTATE_SEND_SLOP, DictateControls, sendSlotIsStop } from '@/components/DictateControls';
+import { usePickPreparing } from '@/hooks/usePickPreparing';
 import { useKeyboardUp } from '@/hooks/useKeyboardUp';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { composerInputMax, pillShowing, subscribePillShowing } from '@/lib/readAloud/composerRoom';
@@ -135,10 +137,12 @@ export function useComposerImages(setMessage: (update: (text: string) => string)
     }
   };
 
+  const { preparing, whilePreparing, cancelPreparing } = usePickPreparing();
+
   // One screen recording per turn: a second pick replaces the first.
   const [recording, setRecording] = useState<ComposerRecording | null>(null);
   const attachRecording = async () => {
-    const picked = await pickScreenRecording();
+    const picked = await whilePreparing(pickScreenRecording());
     if (!picked) return;
     // A second pick replaces the first, which is taken back.
     if (recording?.begun) discardScreenRecording(convex, recording.begun);
@@ -178,12 +182,12 @@ export function useComposerImages(setMessage: (update: (text: string) => string)
     if (!source) return;
     if (source === 'screen-recording') return void attachRecording();
     if (source === 'file') {
-      const picked = await pickFiles();
-      if (picked.length) attachFiles(picked);
+      const picked = await whilePreparing(pickFiles());
+      if (picked?.length) attachFiles(picked);
       return;
     }
-    const picked = await pickImages(source);
-    if (picked.length) attachImages(picked);
+    const picked = await whilePreparing(pickImages(source));
+    if (picked?.length) attachImages(picked);
   };
 
   /** The picked images as the send carries them: uploaded ones by storage id,
@@ -207,11 +211,14 @@ export function useComposerImages(setMessage: (update: (text: string) => string)
       setRecording(null);
     },
     files, removeFile,
-    /** A file still going up: the send waits for it, as web's does. */
-    filesUploading: files.some((f) => !f.storageId),
+    /** Picked, and the phone is still getting it ready to attach. */
+    preparing, cancelPreparing,
+    /** A pick still being readied or a file still going up: the send waits
+     *  for it, as web's does. (An image going up rides the send.) */
+    attaching: preparing || files.some((f) => !f.storageId),
     withAttachments,
     /** Something besides text the send would carry. */
-    attached: selectedImages.length > 0 || !!recording?.begun || files.length > 0,
+    attached: selectedImages.length > 0 || !!recording?.begun || files.length > 0 || preparing,
     clearImages: () => { setSelectedImages([]); setRecording(null); setFiles([]); },
   };
 }
@@ -250,7 +257,7 @@ export function ComposerTool({ icon, label, onPress, on }: {
 export function AttachmentStrip({ images, onView }: { images: ReturnType<typeof useComposerImages>; onView?: (index: number) => void }) {
   const Theme = useTheme();
   const rec = images.recording;
-  if (!images.selectedImages.length && !rec && !images.files.length) return null;
+  if (!images.selectedImages.length && !rec && !images.files.length && !images.preparing) return null;
   // 'always', as every strip in the composer: a tap here never puts the
   // keyboard away, even on a preview between its remove buttons.
   return (
@@ -319,6 +326,21 @@ export function AttachmentStrip({ images, onView }: { images: ReturnType<typeof 
           </TouchableOpacity>
         </RNView>
       ))}
+      {images.preparing && (
+        <RNView style={[styles.imagePreview, styles.recordingTile]} accessibilityLabel="Preparing attachment">
+          <ActivityIndicator size="small" color={Theme.textMuted} />
+          <TouchableOpacity
+            style={styles.removeImageButton}
+            onPress={images.cancelPreparing}
+            activeOpacity={0.7}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel attachment"
+          >
+            <Feather name="x" size={12} color="#fff" />
+          </TouchableOpacity>
+        </RNView>
+      )}
     </ScrollView>
   );
 }

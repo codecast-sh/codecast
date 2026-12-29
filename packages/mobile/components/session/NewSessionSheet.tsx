@@ -5,7 +5,8 @@
 // The sheet opens with the keyboard down so every choice is in view; agent,
 // machine, folder, model and the rest are pre-filled and only need a tap when
 // the default is wrong.
-import { StyleSheet, TouchableOpacity, View as RNView, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { StyleSheet, TouchableOpacity, View as RNView, ScrollView, Platform } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { Component, useEffect, useState, useRef, useMemo, type ReactNode } from 'react';
@@ -523,8 +524,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               field={field}
               images={images}
               placeholder={`Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
-              canSend={!images.filesUploading}
-              onSend={images.filesUploading ? () => {} : handleSubmit}
+              canSend={!images.attaching}
+              onSend={images.attaching ? () => {} : handleSubmit}
               cardStyle={modalStyles.promptCard}
               inputStyle={modalStyles.promptInput}
             />

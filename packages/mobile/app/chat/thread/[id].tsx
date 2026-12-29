@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useActiveTeamFeature } from '@/lib/teamFeatures';
-import { StyleSheet, FlatList, TouchableOpacity, View as RNView, KeyboardAvoidingView, Platform, AppState } from 'react-native';
+import { StyleSheet, FlatList, TouchableOpacity, View as RNView, Platform, AppState } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import { copyToClipboard } from '@/lib/clipboard';

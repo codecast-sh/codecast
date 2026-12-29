@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { StyleSheet, FlatList, TouchableOpacity, View as RNView, KeyboardAvoidingView, Platform } from 'react-native';
+import { StyleSheet, FlatList, TouchableOpacity, View as RNView, Platform } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { Text as RNText, TextInput as ThemedTextInput } from '@/components/Themed';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, Stack, useLocalSearchParams } from 'expo-router';
