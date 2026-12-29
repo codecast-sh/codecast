@@ -16,7 +16,7 @@ import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { createStackCore } from "./decisionStacks";
 import { projectLeadRole } from "./lib/orgAccess";
 import { CARD_GATE_NODE_ID, costParts, isLineRun, lineRunOutcome, mergeLeft, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { tookPastStart } from "@codecast/shared/contracts/runStart";
+import { STRANDED_PENDING_MS, tookPastStart } from "@codecast/shared/contracts/runStart";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
@@ -1796,13 +1796,12 @@ export const liveRunsForDevice = mutation({
 });
 
 // A pending run is waiting for a machine to start it. Once a daemon has taken
-// its run_workflow command, a runner claims it within seconds; one still
-// pending ten minutes later has no runner and never will (its pane died before
-// the runner claimed it, or a second launch of the same command killed the
-// first). Left alone it sat pending for hours: off the Failed list, holding a
+// its run_workflow command, a runner claims it once the run's worktree stands,
+// which may wait its turn there; one still pending past that wait
+// (STRANDED_PENDING_MS) has no runner and never will (its pane died before the
+// runner claimed it, or a second launch of the same command killed the first). Left alone it sat pending for hours: off the Failed list, holding a
 // live-run slot. It fails here, named, as its machine's death, which resumes it
 // (machineDeaths.ts). A run no machine has taken yet (offline) stays pending.
-export const STRANDED_PENDING_MS = 10 * 60_000;
 export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, now: number): Promise<string[]> {
   const stale = (await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(200))
     .filter((r: any) => now - r.updated_at > STRANDED_PENDING_MS);
