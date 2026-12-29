@@ -14,6 +14,7 @@ import { TopbarButton } from "./TopbarButton";
 import { notificationHref, notificationRoute } from "../lib/notificationTypes";
 import { linkOpenUrl } from "../lib/publishedPageUrls";
 import { inAppPath } from "../lib/openIntent";
+import { listedUnreadIds } from "../lib/notificationEntries";
 import { NotificationList } from "./notifications/NotificationList";
 import { ArrowUpRight, Bell, ExternalLink, Check, CheckCheck } from "lucide-react";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "./ui/context-menu";
@@ -66,6 +67,7 @@ export function NotificationBell() {
   // write to any notification.
   const sortedNotifications = useCollectionRows<any>("notifications", NOTIFICATION_ROWS);
   const markAsRead = useInboxStore((s) => s.markNotificationRead);
+  const markSeen = useInboxStore((s) => s.markNotificationsRead);
   const markAllAsRead = useInboxStore((s) => s.markAllNotificationsRead);
 
   const unreadCount = useMemo(() => sortedNotifications.filter((n) => !n.read).length, [sortedNotifications]);
@@ -76,25 +78,20 @@ export function NotificationBell() {
     }
   }, []), isOpen ? document : null);
 
-  // What was unread when the panel opened is marked read when it closes, not
-  // as it opens: the rows keep their unread look (and the header its count)
-  // while the person reads them. A line that arrives with the panel open is
-  // not in the snapshot, so it stays unread for the next look.
+  // The unread lines the panel listed when it opened are marked read when it
+  // closes, not as it opens: the rows keep their unread look (and the header
+  // its count) while the person reads them. A line that arrives with the panel
+  // open, or that the panel had no room for, was not seen and stays unread.
   const seenOnOpenRef = useRef<string[] | null>(null);
   useWatchEffect(() => {
     if (isOpen) {
-      seenOnOpenRef.current = sortedNotifications.filter((n) => !n.read).map((n) => String(n._id));
+      seenOnOpenRef.current = listedUnreadIds(sortedNotifications);
       return;
     }
-    const seen = seenOnOpenRef.current;
+    const held = useInboxStore.getState().notifications;
+    const seen = (seenOnOpenRef.current ?? []).filter((id) => held[id] && !held[id].read);
     seenOnOpenRef.current = null;
-    if (!seen || seen.length === 0) return;
-    const seenSet = new Set(seen);
-    const unreadNow = (Object.values(useInboxStore.getState().notifications) as any[]).filter((n) => !n.read);
-    // One write for the usual case; one per line only when something new
-    // came in while the panel was open.
-    if (unreadNow.every((n) => seenSet.has(String(n._id)))) markAllAsRead();
-    else for (const id of seen) markAsRead(id);
+    if (seen.length > 0) markSeen(seen);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the snapshot is taken at the open itself
   }, [isOpen]);
 

@@ -231,6 +231,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   markEveryThreadRead: READ_STATE,
   markChannelRead: READ_STATE,
   markNotificationRead: READ_STATE,
+  markNotificationsRead: READ_STATE,
   markThreadRead: READ_STATE,
   markChatThreadViewed: READ_STATE,
   dismissThread: READ_STATE,
