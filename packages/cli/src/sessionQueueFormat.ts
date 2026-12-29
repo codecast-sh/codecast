@@ -38,8 +38,8 @@ function row(r: QueueRow, n: number, now: number): string {
 export function formatSessionQueue(q: SessionQueue, now = Date.now()): string {
   const out: string[] = [];
   out.push(q.queued.length
-    ? `${q.queued.length} message${q.queued.length === 1 ? "" : "s"} queued for ${q.short_id}${q.title ? ` (${q.title})` : ""}, in delivery order:`
-    : `Nothing queued for ${q.short_id}${q.title ? ` (${q.title})` : ""}.`);
+    ? `${q.queued.length} message${q.queued.length === 1 ? "" : "s"} waiting for ${q.short_id}${q.title ? ` (${q.title})` : ""}, in delivery order:`
+    : `Nothing waiting for ${q.short_id}${q.title ? ` (${q.title})` : ""}.`);
   q.queued.forEach((r, i) => out.push("", row(r, i + 1, now)));
   if (q.cancelled.length) {
     out.push("", `Cancelled, newest first (resend with cast send ${q.short_id} "<text>"):`);

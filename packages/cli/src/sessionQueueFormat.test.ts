@@ -14,7 +14,7 @@ describe("cast read --queued (GitHub #88)", () => {
       queued: [msg({ content: long, hold_reason: "another program is running this session (pid 4551)" }), msg({ content: "two", status: "injected" })],
       cancelled: [],
     }, NOW);
-    expect(out).toContain("2 messages queued for jx7abcd (Worker), in delivery order:");
+    expect(out).toContain("2 messages waiting for jx7abcd (Worker), in delivery order:");
     expect(out).toContain("1. pending · 2m ago · from Ada · held: another program is running this session (pid 4551)");
     expect(out).toContain("   second line");
     expect(out).toContain("x".repeat(400));
@@ -23,7 +23,7 @@ describe("cast read --queued (GitHub #88)", () => {
 
   test("messages a kill cancelled stay readable", () => {
     const out = formatSessionQueue({ short_id: "jx7abcd", title: null, queued: [], cancelled: [msg({ status: "cancelled", content: "lost text\nline two" })] }, NOW);
-    expect(out).toContain("Nothing queued for jx7abcd.");
+    expect(out).toContain("Nothing waiting for jx7abcd.");
     expect(out).toContain("Cancelled, newest first");
     expect(out).toContain("   lost text\n   line two");
   });

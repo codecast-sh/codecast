@@ -41,10 +41,10 @@ You find these controls in a session's right-click menu. Hovering an inbox card 
 
 | Control | Keys | What it does |
 |---------|------|--------------|
-| **Close** | `Ctrl` `Shift` `Backspace` | You're done looking at it. A finished session stops and leaves the inbox; one still working keeps running out of view. Its triggers, queued messages and other sessions' messages still run it out of sight, under Stashed. It comes back when its agent says it is done or needs you, or when you write to it. A role's session, or one a repeating trigger wakes, does not come back on done, since its routine runs end done |
+| **Close** | `Ctrl` `Shift` `Backspace` | You're done looking at it. A finished session stops and leaves the inbox; one still working keeps running out of view. Its triggers, waiting messages and other sessions' messages still run it out of sight, under Stashed. It comes back when its agent says it is done or needs you, or when you write to it. A role's session, or one a repeating trigger wakes, does not come back on done, since its routine runs end done |
 | **Stash** | `Ctrl` `Backspace` | Takes the session out of the inbox. The agent keeps running, and the session comes back when it needs you, a scheduled wake fires, or another session writes to it |
 | **Stash and hide** | `Ctrl` `Alt` `Backspace` | Like Stash, but a scheduled wake or another session's message doesn't bring it back. Only a real need for you does |
-| **Kill session** | | Not on the card toolbar: it is in the right-click menu, the command palette and the selection bar, and is the square stop button on a card already in Stashed or Closed. The agent stops and its schedules and queued messages are cancelled; it asks first when that would cancel something. The transcript stays |
+| **Kill session** | | Not on the card toolbar: it is in the right-click menu, the command palette and the selection bar, and is the square stop button on a card already in Stashed or Closed. The agent stops and its schedules and unsent messages are cancelled; it asks first when that would cancel something. The transcript stays |
 | **Restore session to inbox** | | Takes the place of Stash on a session that is already out of the inbox, and brings it back. Restore itself starts no agent: a closed or killed one runs again on its next message |
 
 ```figure
