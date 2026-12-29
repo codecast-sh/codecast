@@ -12,7 +12,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { takeMachineSlot } from "../machineSlot.js";
 
-/** When every making inside a `makingWithin` must have its place by. */
+/** When every making inside a `makingWithin` must have its place by; Infinity inside a `makingFirst`. */
 const deadline = new AsyncLocalStorage<number>();
 
 /** A making that ran out of the wait `makingWithin` gave it. Its message leads with what the machine lacked: `device
@@ -31,16 +31,25 @@ export function makingWithin<T>(ms: number, run: () => Promise<T>): Promise<T> {
   return deadline.run(Date.now() + ms, run);
 }
 
+/**
+ * Run `run` with every making inside it ahead of other makers, in the place kept beyond the cap too, and waiting however
+ * long: a landing's tree (mergeScratch.ts), made while it holds the repository's lease. On 2026-12-29 one waited over 28
+ * minutes for a place behind other sessions' worktrees, with 24 landings waiting behind it.
+ */
+export function makingFirst<T>(run: () => Promise<T>): Promise<T> {
+  return deadline.run(Infinity, run);
+}
+
 export async function materializing<T>(what: string, make: () => Promise<T>): Promise<T> {
   const until = deadline.getStore();
   const slot = await takeMachineSlot("materialize", {
     what,
     signals: false,
     setAside: until !== undefined,
-    ...(until === undefined ? {} : { waitMs: Math.max(0, until - Date.now()) }),
+    ...(until === undefined || until === Infinity ? {} : { waitMs: Math.max(0, until - Date.now()) }),
     onWait: (why) => process.stderr.write(`waiting to make ${what}: ${why}; it starts in turn when one frees (cast slot ls lists them)\n`),
   });
-  if (!slot.release && until !== undefined) throw new NoRoomToMake(`${/short of memory/.test(slot.why) ? "device short of memory" : "device busy"}: could not make ${what} in time (${slot.why})`);
+  if (!slot.release && until !== undefined && until !== Infinity) throw new NoRoomToMake(`${/short of memory/.test(slot.why) ? "device short of memory" : "device busy"}: could not make ${what} in time (${slot.why})`);
   if (!slot.release) throw new Error(`could not make ${what}: ${slot.why}`);
   try {
     return await make();

@@ -38,7 +38,7 @@ export type SlotTaken = { release: () => void } | { release: null; why: string }
 /**
  * Take a place in slot `name`, waiting up to `waitMs` (forever when unset).
  * `setAside` may also take the one place kept beyond the cap and waits ahead
- * of every other holder (a deploy's tree: materializeSlot.ts makingWithin).
+ * of every other holder (a deploy's tree or a landing's: materializeSlot.ts makingWithin, makingFirst).
  * `onWait` hears, once, why it waits; a wait that runs out, or that `stop`
  * gives up, comes back with why instead of a release. The place is also given
  * back when the process exits, and, unless `signals` is false, when it takes
@@ -49,7 +49,7 @@ export async function takeMachineSlot(name: string, opts: { waitMs?: number; wha
   // One place beyond the cap is set aside for `setAside` holders, who also wait ahead of everyone else. Memory short
   // still leaves one place for all.
   const places = cap + (opts.setAside ? 1 : 0);
-  const taken = (verb: string) => `all ${cap} ${name} slots on this machine${opts.setAside ? " and the one kept for deploys" : ""} ${verb} taken`;
+  const taken = (verb: string) => `all ${cap} ${name} slots on this machine${opts.setAside ? " and the one kept for deploys and landings" : ""} ${verb} taken`;
   let pressure = false;
   let diskShort: string | null = null;
   let sharedRoom = Infinity;
