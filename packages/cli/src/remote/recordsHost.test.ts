@@ -202,7 +202,7 @@ describe("the login copies", () => {
     const push = (host: RemoteHost) => copyAgentAuthToRemote(host, collectAgentAuthBundle({ home: process.env.HOME!, env: {}, userId: "U", deviceId: "D", logins: host.logins, withClaudeEnv: false }).bundle);
     const arrived = () => fs.readFileSync(path.join(there, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), "utf-8");
     const said = (reserved_for?: string) => async () => [{ ...row("i-1", reserved_for), shared_team_ids: [] }];
-    writeHosts([entry("i-1", { logins: { off: [], also: ["antigravity"] } })]);
+    writeHosts([entry("i-1", { deviceId: "d-i-1", logins: { off: [], also: ["antigravity"] } })]);
     token("first");
     const [free] = await hostReservations(said());
     const inHand = toRemoteHost(free!.host);
@@ -499,7 +499,7 @@ describe("a wake or a start", () => {
     const put = (rel: string, text: string) => { const f = path.join(dir, "home", rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
     put(".gemini/antigravity-cli/antigravity-oauth-token-unified", JSON.stringify({ token: { access_token: "a", refresh_token: "made-up" } }));
     put(".netrc", "machine x login a password b\n");
-    const cloud = entry("i-1", { logins: { off: [], also: ["antigravity"] } });
+    const cloud = entry("i-1", { deviceId: "d-i-1", logins: { off: [], also: ["antigravity"] } });
     const antigravity = ["~/.gemini/antigravity-cli/antigravity-oauth-token-unified", "~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session", "~/.gemini/antigravity-unified-session"];
     const start = async (during: (teams: string[]) => void) => {
       writeHosts([cloud]);

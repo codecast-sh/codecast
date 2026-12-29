@@ -199,7 +199,8 @@ export function reservationThatCounts(labels: string[]): string | undefined {
  * reports its instance, and any reservation among them holds: an entry may never have learned its device id, or keep
  * one the host has since left. `told` is false when nobody can say whether the host is reserved: no device row is
  * its, or the server is out of reach and the last answer is old. `ownerOnly` has no such fallback: only an answer in
- * this read sets it.
+ * this read sets it, and only when the device id the entry knows is among the rows, because an instance reported by
+ * another device alone does not say who can use the one there now.
  */
 export async function hostReservations(rows: () => Promise<ReservationRow[]> = reservationRows, now = Date.now(), hosts = readHosts()): Promise<Array<{ host: CloudHost; told: boolean }>> {
   if (!hosts.length) return [];
@@ -221,7 +222,7 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
       return { host: { ...host, reservationAskedAt, ownerOnly: undefined }, told: false };
     }
     const reservedFor = reservationThatCounts(mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l));
-    const ownerOnly = mine.every((d) => d.shared_team_ids?.length === 0) || undefined;
+    const ownerOnly = (mine.some((d) => d.device_id === host.deviceId) && mine.every((d) => d.shared_team_ids?.length === 0)) || undefined;
     if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
     return { host: { ...host, reservedFor, ownerOnly, reservationReadAt: now }, told: true };
   });
