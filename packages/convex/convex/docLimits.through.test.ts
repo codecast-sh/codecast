@@ -117,9 +117,9 @@ describe("a team proposal and a limited charter", () => {
   test("a review is not handed its words to write a proposal from", async () => {
     const w = await world();
     const seen = () => w.t.run(async (ctx) => computeAnalysisOrg(ctx as any, w.ids.owner, w.ids.team, Date.now(), { projects: [], plans: [], latest_event: null }));
-    expect(says((await seen() as any).roles)).toBe(true);
+    expect(says((await seen() as any).org.roles)).toBe(true);
     await w.limit("owner", w.ids.charter);
-    expect(says((await seen() as any).roles)).toBe(false);
+    expect(says((await seen() as any).org.roles)).toBe(false);
   });
 });
 
@@ -208,6 +208,30 @@ describe("a limited sheet's cells", () => {
     expect(await w.visit("woodpage03")).toEqual(before);
     await w.decide("woodpage04");
     expect(says(await w.visit("woodpage04"))).toBe(false);
+  });
+
+  test("on a decision's page are those it had: one written after the limit shows only once the sheet is open again", async () => {
+    for (const where of ["personal", "team"] as const) {
+      const w = await sheets();
+      if (where === "team") await w.patch(w.sheet, { workspace: team(w), team_id: w.ids.team });
+      const page = await w.publish("woodpage06", {}, where === "team" ? team(w) : own(w));
+      await w.decide("woodpage06");
+      await w.limit("owner", w.sheet);
+      await w.as("owner").mutation(api.liveArtifacts.apply, { doc_id: w.sheet, layer: "main", ops: [{ k: "c:s1!A2", put: { kind: "cell", input: "Newer" } }] } as any);
+      const query = async () => (await w.t.run(async (ctx) => ctx.db.query("page_queries").withIndex("by_artifact", (q) => q.eq("artifact_id", page)).collect()))[0];
+      await w.patch((await query())._id, { refreshed_at: 1, attempted_at: 1 });
+      const settled = async () => { await new Promise((done) => setTimeout(done, 20)); await w.t.finishInProgressScheduledFunctions(); };
+      expect(await w.visit("woodpage06")).toMatchObject({ rows: [[SECRET]], stale: false, refreshing: false });
+      await settled();
+      expect((await query()).lease_until).toBeUndefined();
+      await w.command("woodpage06", true);
+      expect((await w.visit("woodpage06")).rows).toEqual([[SECRET]]);
+      await w.limit("owner", w.sheet, { off: true });
+      await w.patch((await query())._id, { refreshed_at: 1, attempted_at: 1 });
+      await w.visit("woodpage06");
+      await settled();
+      expect((await w.visit("woodpage06")).rows).toEqual([["Newer"]]);
+    }
   });
 
   test("leave a dashboard for everybody but its owner, its share link and a run by hand included", async () => {

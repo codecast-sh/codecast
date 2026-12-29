@@ -109,7 +109,7 @@ describe("a decision's limited document", () => {
     const flow = await row(w, "workflows", { user_id: w.ids.owner, team_id: w.ids.team, name: "pier", slug: "pier", nodes: [], edges: [], source: "digraph {}" });
     const run = await row(w, "workflow_runs", { workflow_id: flow, user_id: w.ids.owner, team_id: w.ids.team, task_id: task, status: "paused", gate_node_id: "ask", node_statuses: [] });
     await row(w, "trial_cards", { project_id: w.ids.project, workspace: `team:${w.ids.team}`, team_id: w.ids.team, task_id: task, run_id: run, node_id: "ask", short_id: "tc-1", kind: "gate", question: "Paint the pier?", options: [], status: "waiting", decision_id: w.decision });
-    const card = async (who: Who) => ((await w.as(who).query(api.lineTrial.cards, { team_id: w.ids.team } as any)) as any[])[0];
+    const card = async (who: Who) => ((await w.as(who).query(api.lineTrial.cards, { workspace: "team", team_id: w.ids.team } as any)) as any[])[0];
     expect((await card("member")).doc_md).toBe(OPEN.content);
     await w.limit("owner", w.doc);
     expect((await card("owner")).doc_md).toBe(OPEN.content);
