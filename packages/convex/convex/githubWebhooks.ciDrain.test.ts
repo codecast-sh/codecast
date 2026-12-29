@@ -108,6 +108,36 @@ describe("CI deliveries drain per repository", () => {
     expect(pr?.checks?.length).toBe(1);
   });
 
+  test("a delivery whose step throws keeps its payload for two more tries, and the rest of the batch goes on", async () => {
+    const s = await setup();
+    await s.checkRun(1000, HEAD, [12]);
+    await s.checkRun(1001, HEAD, [12]);
+    await s.t.run(async (ctx) => {
+      const [, bad] = await ctx.db.query("github_webhook_events").collect();
+      const payload = JSON.parse(bad.payload);
+      payload.check_run.pull_requests = [null];
+      await ctx.db.patch(bad._id, { payload: JSON.stringify(payload) });
+    });
+    expect(await s.drain()).toMatchObject({ events: 1, prs: 1, failed: ["check_run"] });
+    const [left] = await s.unprocessed();
+    expect(left).toMatchObject({ late_tries: 1 });
+    expect(JSON.parse(left.payload).check_run.id).toBe(1001);
+    // What stood in the way is gone: the next pass folds it, and tells green no second time.
+    const { _id, payload } = left;
+    const good = JSON.parse(payload);
+    good.check_run.pull_requests = [{ number: 12 }];
+    await s.t.run(async (ctx) => { await ctx.db.patch(_id, { payload: JSON.stringify(good) }); });
+    expect(await s.drain()).toMatchObject({ events: 1, prs: 1, failed: [] });
+    expect((await s.t.run(async (ctx) => getPullRequest(ctx, s.ids.pr)))?.checks?.length).toBe(2);
+    expect(await s.unprocessed()).toHaveLength(0);
+    // One that never works is given up after three tries.
+    await s.t.run(async (ctx) => { await ctx.db.patch(_id, { payload, processed: false, late_tries: undefined }); });
+    for (const left of [1, 1, 0]) {
+      expect(await s.drain()).toMatchObject({ events: 0, failed: ["check_run"] });
+      expect(await s.unprocessed()).toHaveLength(left);
+    }
+  });
+
   test("a drain folds the batch into one PR write and asks for its merge state once", async () => {
     const s = await setup();
     await s.deliver("workflow_run", { workflow_run: { id: 5, check_suite_id: 900, event: "pull_request", head_sha: HEAD, status: "completed" } });

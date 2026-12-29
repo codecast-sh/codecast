@@ -14,7 +14,7 @@ import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { githubProcessorOf } from "./lib/githubProcessors";
+import { countFailedTry, githubProcessorOf } from "./lib/githubProcessors";
 import { keepsOrder } from "./lib/githubNews";
 import { jobQueueChecksOn } from "./lib/systemConfigRead";
 
@@ -22,16 +22,14 @@ import { jobQueueChecksOn } from "./lib/systemConfigRead";
 export const LATE_MS = 2 * 60_000;
 /** Older ones are left alone: a day-old event is no news, and rows no processor ever finished must not hold the head. */
 const TOO_OLD_MS = 24 * 3600_000;
-/** Deliveries one pass works off, and how much of the queue it reads to find them. */
+/** Deliveries one pass works off, and how much of the queue one query reads to find them. */
 export const LATE_MAX = 20;
-const READ_ROWS = 60;
+const READ_ROWS = 500;
 const READ_CHARS = 4_000_000;
 /** Batches of CI deliveries one pass folds, 50 each, shared out over the repositories that have some. */
 const CI_BATCHES = 10;
 /** Repositories looked at in one query. */
 export const CI_REPOSITORIES = 100;
-/** Tries before a delivery its processor cannot read is marked processed and logged. */
-export const LATE_TRIES_MAX = 3;
 
 const COMMENTS = new Set(["issue_comment", "pull_request_review_comment"]);
 
@@ -48,27 +46,26 @@ function branchOf(event: Doc<"github_webhook_events">): string {
   }
 }
 
-/** The late deliveries, oldest first. Empty while the checks are off. */
+/** Up to `max` late deliveries stored after `after`, oldest first, and where the next look goes on. None while the checks are off. */
 export const late = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<{ events: Late[] }> => {
-    if (!(await jobQueueChecksOn(ctx))) return { events: [] };
+  // Optional: a sweep begun before this deploy sends neither.
+  args: { after: v.optional(v.number()), max: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ events: Late[]; next: number | null }> => {
+    if (!(await jobQueueChecksOn(ctx))) return { events: [], next: null };
+    const max = args.max ?? LATE_MAX;
     const now = Date.now();
     const events: Late[] = [];
     let rows = 0;
     let chars = 0;
     const queue = ctx.db.query("github_webhook_events").withIndex("by_ci_pending", (q) =>
-      q.eq("ci_repository", undefined).eq("processed", false).gt("_creationTime", now - TOO_OLD_MS).lt("_creationTime", now - LATE_MS));
+      q.eq("ci_repository", undefined).eq("processed", false).gt("_creationTime", Math.max(args.after ?? 0, now - TOO_OLD_MS)).lt("_creationTime", now - LATE_MS));
     for await (const e of queue) {
       // Stored before the order was kept: what followed it is not known. An `opened` asks GitHub how things stand.
-      if (keepsOrder(e.event_type) && !e.about && e.action !== "opened") {
-        if ((chars += e.payload.length) >= READ_CHARS) break;
-        continue;
-      }
-      if (!COMMENTS.has(e.event_type) && githubProcessorOf(e.event_type, e.action)) events.push({ id: e._id, event_type: e.event_type, action: e.action, branch: branchOf(e) });
-      if (events.length === LATE_MAX || ++rows >= READ_ROWS || (chars += e.payload.length) >= READ_CHARS) break;
+      const unordered = keepsOrder(e.event_type) && !e.about && e.action !== "opened";
+      if (!unordered && !COMMENTS.has(e.event_type) && githubProcessorOf(e.event_type, e.action)) events.push({ id: e._id, event_type: e.event_type, action: e.action, branch: branchOf(e) });
+      if (events.length === max || ++rows >= READ_ROWS || (chars += e.payload.length) >= READ_CHARS) return { events, next: e._creationTime };
     }
-    return { events };
+    return { events, next: null };
   },
 });
 
@@ -93,16 +90,11 @@ export const lateCi = internalQuery({
   },
 });
 
-/** A processor threw on a delivery: count it, and take the delivery out of the queue after its last try. */
 export const failed = internalMutation({
   args: { event_id: v.id("github_webhook_events"), error: v.string() },
   handler: async (ctx, args): Promise<null> => {
     const event = await ctx.db.get(args.event_id);
-    if (!event || event.processed) return null;
-    const late_tries = (event.late_tries ?? 0) + 1;
-    const over = late_tries >= LATE_TRIES_MAX;
-    if (over) console.error(`late webhooks: ${event.event_type} ${event.delivery_id} given up after ${late_tries} tries: ${args.error}`);
-    await ctx.db.patch(event._id, { late_tries, ...(over ? { processed: true } : {}) });
+    if (event && !event.processed) await countFailedTry(ctx, event, args.error);
     return null;
   },
 });
@@ -110,7 +102,13 @@ export const failed = internalMutation({
 export const sweep = internalAction({
   args: {},
   handler: async (ctx): Promise<{ events: number; ci: number }> => {
-    const { events }: { events: Late[] } = await ctx.runQuery(internal.lateWebhooks.late, {});
+    // Deliveries left alone here stay in the queue, so the look goes on past them, however many they are.
+    const events: Late[] = [];
+    for (let after: number | null = 0; after !== null && events.length < LATE_MAX; ) {
+      const page: { events: Late[]; next: number | null } = await ctx.runQuery(internal.lateWebhooks.late, { after, max: LATE_MAX - events.length });
+      events.push(...page.events);
+      after = page.next;
+    }
     // One after the other, oldest first. When one fails, what came after it on its branch waits for the next pass.
     const held = new Set<string>();
     let done = 0;
