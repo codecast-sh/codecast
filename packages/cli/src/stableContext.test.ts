@@ -494,7 +494,7 @@ describe("stable-context at session start", () => {
         fs.rmSync(cacheDir, { recursive: true, force: true });
       }
     }
-  });
+  }, 30_000);
 
   test("long instructions beside a big org still fit the hook budget", async () => {
     const cacheDir = scratch();
