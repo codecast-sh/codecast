@@ -294,6 +294,58 @@ describe("awaitTmuxComposerPayload", () => {
     expect(captures).toBe(7);
   });
 
+  test("a message that keeps growing is waited on past the stall limit", async () => {
+    const started = Date.now();
+    const out = await awaitTmuxComposerPayload("t:0.0", PAYLOAD, {
+      typed: true,
+      allowRePaste: false,
+      rePaste: async () => {},
+      // One more character every 400 ms: 4 s in all, never 3 s without growth.
+      exec: (async () => {
+        const grown = 1 + Math.floor((Date.now() - started) / 400);
+        return { stdout: BOX(grown > 10 ? PAYLOAD : PAYLOAD.slice(0, grown)) };
+      }) as any,
+    });
+    expect(out).toBe("matched");
+    expect(Date.now() - started).toBeGreaterThan(3_500);
+  }, 20_000);
+
+  test("a message whose rest was lost is cleared and pasted again", async () => {
+    let composer = "Hello w";
+    let rePastes = 0;
+    const out = await awaitTmuxComposerPayload("t:0.0", PAYLOAD, {
+      rePaste: async () => {
+        expect(composer).toBe("");
+        rePastes++;
+        composer = PAYLOAD;
+      },
+      exec: (async (args: Args) => {
+        if (args[0] === "send-keys" && args[args.length - 1] === "C-k") composer = "";
+        return { stdout: args[0] === "capture-pane" ? BOX(composer) : "" };
+      }) as any,
+    });
+    expect(out).toBe("matched");
+    expect(rePastes).toBe(1);
+  }, 20_000);
+
+  test("a message whose rest was lost is uncertain where a second paste is not allowed", async () => {
+    await expect(awaitTmuxComposerPayload("t:0.0", PAYLOAD, {
+      allowRePaste: false,
+      rePaste: async () => {},
+      exec: (async () => ({ stdout: BOX("Hello w") })) as any,
+    })).rejects.toThrow(/has not appeared intact/);
+  }, 20_000);
+
+  test("a prompt line holding only frame glyphs is not the start of the message", async () => {
+    const started = Date.now();
+    await expect(awaitTmuxComposerPayload("t:0.0", PAYLOAD, {
+      allowRePaste: false,
+      rePaste: async () => {},
+      exec: (async () => ({ stdout: BOX("│") })) as any,
+    })).rejects.toThrow(/has not appeared intact/);
+    expect(Date.now() - started).toBeLessThan(2_500);
+  }, 20_000);
+
   test("a draft that only shares the message's first letters is still foreign", async () => {
     await expect(awaitTmuxComposerPayload("t:0.0", PAYLOAD, {
       typed: true,
