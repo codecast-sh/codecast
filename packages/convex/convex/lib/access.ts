@@ -271,11 +271,10 @@ export async function requireTeamAdmin(
   return membership;
 }
 
-/** Store a row's new key. A stray one it replaces is kept first, for the owner alone (workspaceKeySchema). */
-export async function rewriteWorkspaceKey(ctx: AccessCtx, table: string, row: any, key: string): Promise<void> {
-  const stray = strayWorkspaceKey(row);
-  if (stray && stray !== key) {
-    await ctx.db.insert("replaced_workspace_keys", { user_id: row.user_id, row_table: table, row_id: String(row._id), workspace: stray, replaced_at: Date.now() });
+/** Store a row's new key. A stray one it replaces, or the one the caller names, is kept first, for the owner alone (workspaceKeySchema). */
+export async function rewriteWorkspaceKey(ctx: AccessCtx, table: string, row: any, key: string, kept: string | null = strayWorkspaceKey(row)): Promise<void> {
+  if (kept && kept !== key) {
+    await ctx.db.insert("replaced_workspace_keys", { user_id: row.user_id, row_table: table, row_id: String(row._id), workspace: kept, replaced_at: Date.now() });
   }
   await ctx.db.patch(row._id, { workspace: key });
 }

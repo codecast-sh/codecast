@@ -2,7 +2,8 @@ import { v } from "convex/values";
 import { internalMutation, internalAction } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { currentWorkspaceKey, linkedConversationId, rewriteWorkspaceKey, tasksMoved } from "./lib/access";
+import { currentWorkspaceKey, linkedConversationId, resolveWorkspaceKey, rewriteWorkspaceKey, tasksMoved } from "./lib/access";
+import { planDocRepair } from "./lib/planDoc";
 import { pageWorkspace } from "./lib/pageWorkspace";
 
 // Workspace reconciler + backfill for the stored ACCESS key on work items.
@@ -115,5 +116,49 @@ export const sweep = internalAction({
       }
     }
     return { scanned, missing, stale, applied: !!args.apply, findings };
+  },
+});
+
+/**
+ * Backfill: the docs of plans made from a session before a plan's doc took that
+ * session (lib/planDoc.ts planDocRepair). Counts only, unless `apply`; the key
+ * a doc loses is kept for its owner. Idempotent: a doc in line is passed over.
+ *
+ *   packages/convex/run.sh teamScopeSweep:planDocs '{}'                 # count
+ *   packages/convex/run.sh teamScopeSweep:planDocs '{"apply": true}'    # repair
+ */
+export const planDocsPage = internalMutation({
+  args: { cursor: v.optional(v.string()), apply: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const page = await ctx.db.query("plans").paginate({ cursor: args.cursor ?? null, numItems: 25 });
+    let toOwner = 0;
+    let linked = 0;
+    for (const plan of page.page) {
+      const doc = plan.doc_id && plan.created_from_conversation_id ? await ctx.db.get(plan.doc_id) : null;
+      const repair = doc && await planDocRepair(ctx, plan, doc);
+      if (!doc || !repair) continue;
+      const { workspace, ...links } = repair;
+      const held = await resolveWorkspaceKey(ctx, doc);
+      if (held !== workspace) toOwner++; else linked++;
+      if (!args.apply) continue;
+      await rewriteWorkspaceKey(ctx, "docs", doc, workspace, held);
+      await ctx.db.patch(doc._id, links);
+    }
+    return { scanned: page.page.length, toOwner, linked, cursor: page.continueCursor, isDone: page.isDone };
+  },
+});
+
+export const planDocs = internalAction({
+  args: { apply: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const total = { scanned: 0, toOwner: 0, linked: 0, applied: !!args.apply };
+    for (let cursor: string | undefined; ; ) {
+      const res: any = await ctx.runMutation(internal.teamScopeSweep.planDocsPage, { cursor, apply: args.apply });
+      total.scanned += res.scanned;
+      total.toOwner += res.toOwner;
+      total.linked += res.linked;
+      if (res.isDone) return total;
+      cursor = res.cursor;
+    }
   },
 });
