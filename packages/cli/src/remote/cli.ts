@@ -194,7 +194,12 @@ export const REMOTE_DEPS = {
   readCloudHosts, readHostDeviceId: (host: RemoteHost) => readHostDeviceId(host), readMoves, writeMoves, deviceId,
 };
 
-export function registerRemoteCommand(program: Command, deps: typeof REMOTE_DEPS = REMOTE_DEPS): void {
+/** What the command loader calls. It passes every group its own second argument (GroupDeps), so this takes none. */
+export function registerRemoteCommand(program: Command): void {
+  registerRemoteCommandWith(program, REMOTE_DEPS);
+}
+
+export function registerRemoteCommandWith(program: Command, deps: typeof REMOTE_DEPS): void {
   const { resolveTransferHost, resolveDeviceHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote, readCloudHosts, readHostDeviceId, readMoves, writeMoves, deviceId } = deps;
 
   type Server = Awaited<ReturnType<typeof convexClient>>;

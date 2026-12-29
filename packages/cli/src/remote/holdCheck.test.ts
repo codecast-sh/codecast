@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as os from "node:os";
 import { Command } from "commander";
 import { anyApi, getFunctionName } from "convex/server";
-import { registerRemoteCommand, type REMOTE_DEPS } from "./cli";
+import { COMMAND_GROUPS, type GroupDeps } from "../commandGroups";
+import { registerRemoteCommandWith, type REMOTE_DEPS } from "./cli";
 import { placementRefusal } from "./holdCheck";
 
 const LAPTOP = "laptop", BOX = "box", HOST = "i-box", SECOND = "second-box";
@@ -37,7 +38,7 @@ async function run(verb: string, args: string[], o: { held?: string; owner?: str
   };
   const copy = (what: string) => async () => { did.push(what); throw new Error("copied"); };
   const program = new Command().exitOverride();
-  registerRemoteCommand(program, {
+  registerRemoteCommandWith(program, {
     convexClient: async () => ({ client: { query, mutation: async () => { did.push("mutation"); } }, token: "t", api: anyApi }),
     resolveTransferHost: async () => { did.push("wake"); reached = true; return { host: { address: "198.51.100.1", user: "u", keyPath: "/k", remoteBaseDir: "/home/u/work" }, ...(o.scaleway ? {} : { cloudId: HOST, ...(o.unconfirmed ? {} : { deviceId: BOX }) }) }; },
     resolveDeviceHost: async (id: string) => { did.push(`wake ${id}`); reached = true; return { host: { address: `${id}.example`, user: "u", keyPath: "/k", remoteBaseDir: "/home/u/work" }, cloudId: id === BOX ? HOST : "i-second", deviceId: id }; },
@@ -108,6 +109,15 @@ test("a move to the second of two open hosts copies there, and one whose --host 
   // An older Mac, which no cloud registry holds, is asked who it is.
   expect(await run("move", ["--to-device", SECOND], { ...two, scaleway: "names itself" })).toMatchObject({ did: ["wake"], copiedTo: [], error: "exit 1" });
   expect(await run("move", ["--to-device", BOX], { owner: LAPTOP, scaleway: "names itself" })).toMatchObject({ did: ["wake", "move"], error: "copied" });
+});
+
+test("loaded as the cast binary loads it, cast remote reaches its own readers", async () => {
+  const program = new Command().exitOverride();
+  const register = await COMMAND_GROUPS.find((g) => g.token === "remote")!.load();
+  register(program, {} as GroupDeps);
+  const error = await program.parseAsync(["remote", "back", "no-such-session"], { from: "user" }).then(() => null, (e: Error) => e.message);
+  expect(error).toBe("exit 1");
+  expect(errors.mock.calls.flat().join("\n")).toContain("No recorded move for no-such-session.");
 });
 
 test("a session on a held machine is not fetched when no host is named", async () => {
