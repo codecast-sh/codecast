@@ -107,6 +107,28 @@ describe("ModTree", () => {
   });
 });
 
+describe("pictures follow the mod's fetch grant", () => {
+  const PICTURES = { t: "Column", c: [
+    { t: "Image", p: { src: "https://cdn.example.com/x.png?d=1", alt: "pic" } },
+    { t: "Avatar", p: { name: "Ada Lovelace", src: "https://cdn.example.com/ada.png" } },
+    { t: "Image", p: { src: "data:image/png;base64,AAAA", alt: "inline" } },
+  ] };
+  const sources = async (fetch?: string[] | "*") => {
+    const m = await mount(<ModTree tree={PICTURES} invoke={() => {}} navigate={() => {}} fetch={fetch} />);
+    try { return [...(globalThis as any).document.querySelectorAll("img")].map((i: any) => i.getAttribute("src")); } finally { await m.done(); }
+  };
+
+  test("without a grant only the inline picture loads", async () => {
+    expect(await sources()).toEqual(["data:image/png;base64,AAAA"]);
+    expect(await sources(["https://api.example.com"])).toEqual(["data:image/png;base64,AAAA"]);
+  });
+
+  test("a granted origin loads by itself", async () => {
+    expect((await sources(["https://cdn.example.com"])).length).toBe(3);
+    expect((await sources("*")).length).toBe(3);
+  });
+});
+
 describe("ModTree looks native without the author styling it", () => {
   const noop = () => {};
   test("a Card with no header keeps its top padding", async () => {

@@ -387,6 +387,7 @@ declare module "codecast-mod" {
   /** A lucide icon by name, e.g. "bug", "git-pull-request", "sparkles". */
   export const Icon: (p: { name: string; size?: number; tone?: Tone }) => Element;
   export const Link: (p: Children & { href: string; tone?: Tone }) => Element;
+  /** Loads by itself from codecast's storage, a data: address, or an origin under permissions.fetch; from anywhere else it waits for a click. */
   export const Image: (p: { src: string; alt?: string; width?: number | string; height?: number | string; rounded?: boolean }) => Element;
   export const Kbd: (p: { keys: string }) => Element;
   export const Stat: (p: { label: string; value: string | number; delta?: string; tone?: Tone; hint?: string }) => Element;
@@ -395,6 +396,7 @@ declare module "codecast-mod" {
   export const Item: (p: Children & { title?: string; subtitle?: string; icon?: string; trailing?: Node; onPress?: () => unknown; tone?: Tone }) => Element;
   /** A time, relative ("3m ago") by default. Takes ms since the epoch or an ISO string. */
   export const Time: (p: { at: number | string; format?: "relative" | "time" | "date" | "datetime" }) => Element;
+  /** `src` draws from the origins an Image loads from by itself; otherwise the initials show. */
   export const Avatar: (p: { name?: string; src?: string; size?: number }) => Element;
   export const Sparkline: (p: { values: number[]; tone?: Tone; height?: number; width?: number }) => Element;
 
