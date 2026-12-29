@@ -64,7 +64,7 @@ export function newsOf(eventType: string, p: any): News | null {
     }
     case "pull_request_review_thread": {
       const thread = p?.thread?.node_id ?? p?.thread?.comments?.[0]?.id;
-      return thread == null ? null : { about: `thread:${thread}`, said_at: timeOf(p.updated_at, pull?.updated_at) };
+      return thread == null ? null : { about: `thread:${thread}`, said_at: timeOf(p.updated_at, pull?.updated_at), state: p.action };
     }
     default:
       return null;
@@ -103,6 +103,25 @@ export async function hearNews(ctx: Pick<MutationCtx, "db">, event: Stored, payl
   const news = newsOf(event.event_type, payload);
   if (!news) return { old: false };
   return await noteNews(ctx, { ...news, check, said_at: news.said_at ?? event.created_at }, event._creationTime ?? event.created_at);
+}
+
+const threadOfComment = (id: number) => `comment-thread:${id}`;
+
+/** A thread was resolved or not while one of its comments is not stored yet: the comment finds it here (threadHeardOf). */
+export async function noteThreadOf(ctx: Pick<MutationCtx, "db">, commentId: number, payload: any): Promise<void> {
+  const thread = newsOf("pull_request_review_thread", payload);
+  if (thread) await noteNews(ctx, { about: threadOfComment(commentId), said_at: Date.now(), state: thread.about });
+}
+
+/** How the thread of a comment now stored stands, when it was heard before the comment. */
+export async function threadHeardOf(ctx: Pick<MutationCtx, "db">, commentId: number): Promise<{ resolved: boolean; resolved_at?: number; github_thread_id?: string } | null> {
+  const about = (await heardOf(ctx, threadOfComment(commentId)))?.state;
+  const thread = about ? await heardOf(ctx, about) : null;
+  if (!about || !thread) return null;
+  const id = about.slice("thread:".length);
+  const resolved = thread.state === "resolved";
+  // A thread that came without its id goes by its first comment's number.
+  return { resolved, ...(resolved ? { resolved_at: thread.heard_at } : {}), ...(/^\d+$/.test(id) ? {} : { github_thread_id: id }) };
 }
 
 /** Forget what no delivery can be older than any more, `max` at a time, from `after` on. Where the next page starts, or null at the end. */

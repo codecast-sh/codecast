@@ -72,8 +72,9 @@ import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { arrivedAt, isOlderText, landedBy, lateMadeAt } from "./lib/lateNews";
 import { type Actor, isFailingCheck, tellFailure, tellGreen, tellHeardBefore } from "./lib/checksGreen";
-import { countFailedTry, githubProcessorOf } from "./lib/githubProcessors";
-import { headReadSince, hearNews, keepCheck, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
+import { countFailedTry, githubProcessorOf, READ_CHARS, READ_ROWS } from "./lib/githubProcessors";
+import { releaseWaiting, waitsForPull } from "./lib/waitsForPull";
+import { headReadSince, hearNews, keepCheck, newsOf, noteNews, noteThreadOf, pruneNews, pullNews, threadHeardOf } from "./lib/githubNews";
 import { isSyntheticSuite, upsertCheck } from "./lib/checkEntries";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
@@ -816,6 +817,7 @@ export const processReviewEvent = internalMutation({
     if (!review || !prPayload) return { success: false };
 
     const repository: string = normalizeRepository(payload.repository?.full_name ?? prPayload.base?.repo?.full_name);
+    if (await waitsForPull(ctx, event, payload)) return { success: true, reason: "Waits for its pull request" };
     const pr = await prByNumber(ctx, repository, prPayload.number);
     if (!pr) return { success: false, reason: "PR not found in database" };
 
@@ -964,8 +966,10 @@ async function ingestReviewComment(ctx: any, payload: any, arrived: number): Pro
       row.codecast_origin && !row.github_comment_id
       && row.file_path === comment.path && row.content === comment.body
       && row.line_number === (rangeStart ?? rangeEnd));
+  const thread = await threadHeardOf(ctx, comment.id);
   if (twin) {
     await ctx.db.patch(twin._id, {
+      ...thread,
       github_comment_id: comment.id,
       github_review_id: comment.pull_request_review_id ?? undefined,
       github_in_reply_to_id: comment.in_reply_to_id ?? undefined,
@@ -1000,6 +1004,7 @@ async function ingestReviewComment(ctx: any, payload: any, arrived: number): Pro
     ),
     content: comment.body,
     resolved: false,
+    ...thread,
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
     github_edited_at: new Date(comment.updated_at).getTime(),
@@ -1039,7 +1044,7 @@ async function ingestReviewComment(ctx: any, payload: any, arrived: number): Pro
     dedupe_key: `pr_review_comment:${comment.id}`,
   });
 
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
+  if (!thread?.resolved && comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
   }
   return true;
@@ -1056,7 +1061,8 @@ export const processReviewCommentEvent = internalMutation({
 
     const payload = JSON.parse(event.payload) as any;
     let handled = false;
-    if (event.action === "created") handled = await ingestReviewComment(ctx, payload, arrivedAt(event));
+    if (await waitsForPull(ctx, event, payload)) handled = false;
+    else if (event.action === "created") handled = await ingestReviewComment(ctx, payload, arrivedAt(event));
     else if (event.action === "edited") handled = await handleCommentEdited(ctx, payload, arrivedAt(event));
     else if (event.action === "deleted") handled = await handleCommentDeleted(ctx, payload);
 
@@ -1089,7 +1095,7 @@ export const processReviewThreadEvent = internalMutation({
     const payload = JSON.parse(event.payload) as any;
     const action: string = event.action ?? payload.action;
     if (action !== "resolved" && action !== "unresolved") return { success: true, skipped: true };
-    if ((await hearNews(ctx, event, payload)).old) return { success: true, skipped: true };
+    if ((await hearNews(ctx, event, { ...payload, action })).old) return { success: true, skipped: true };
 
     const resolved = action === "resolved";
     const resolvedAt = resolved ? Date.now() : undefined;
@@ -1101,7 +1107,10 @@ export const processReviewThreadEvent = internalMutation({
         .query("review_comments")
         .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
         .first();
-      if (!row) continue;
+      if (!row) {
+        await noteThreadOf(ctx, comment.id, payload);
+        continue;
+      }
       await ctx.db.patch(row._id, {
         resolved,
         resolved_at: resolvedAt,
@@ -1998,6 +2007,7 @@ export const matchPRToConversation = internalMutation({
         shepherd_enabled: false,
         shepherd_wake_count: 0,
       });
+      await releaseWaiting(ctx, args.repository, args.pr_number);
     }
 
     // The head is written with patchPullRequest, which brings the checks heard of it.
@@ -2121,27 +2131,43 @@ const COMMENT_HANDLERS: Record<string, (ctx: any, payload: any, arrived: number)
   "issue_comment.deleted": handleCommentDeleted,
 };
 
+const isCommentKind = (eventType: string) => eventType === "issue_comment" || eventType === "pull_request_review_comment";
+
 /**
  * Catch-up sweep for stored deliveries the immediate processors missed (a
  * scheduler drop, a deploy mid-flight) and for the kinds that only ever ran
  * here. Review comments go through the same ingest function as the immediate
- * path, so both produce identical rows, events and wakes.
+ * path, so both produce identical rows, events and wakes. One call takes up to `limit` comments stored after `after` and
+ * says where the next goes on (lateWebhooks.comments).
  */
 export const processCommentWebhooks = internalMutation({
   args: {
     limit: v.optional(v.number()),
+    after: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ processed: number; handled: number; next: number | null; results: { event_id: Id<"github_webhook_events">; status: string; error?: string }[] }> => {
     const limit = args.limit ?? 10;
     // Only deliveries no CI drain owns (they carry no ci_repository). CI is over 95% of what GitHub sends, about ten
     // a second: with them in the range, each one stored threw this pass away, so passes ran up to three minutes apart,
     // and a CI backlog filled the batch ahead of the comments (2026-12-25).
-    const events = await ctx.db
+    const queue = ctx.db
       .query("github_webhook_events")
-      .withIndex("by_ci_pending", (q) => q.eq("ci_repository", undefined).eq("processed", false))
-      .take(limit);
+      .withIndex("by_ci_pending", (q) => {
+        const pending = q.eq("ci_repository", undefined).eq("processed", false);
+        return args.after ? pending.gt("_creationTime", args.after) : pending;
+      });
+    const events: Doc<"github_webhook_events">[] = [];
+    let [next, rows, chars]: [number | null, number, number] = [null, 0, 0];
+    for await (const event of queue) {
+      // Other handled kinds are flipped by their own processors, and can stay here for days.
+      if (isCommentKind(event.event_type) || !githubProcessorOf(event.event_type, event.action)) events.push(event);
+      if (events.length === limit || ++rows >= READ_ROWS || (chars += event.payload.length) >= READ_CHARS) {
+        next = event._creationTime;
+        break;
+      }
+    }
 
-    const results = [];
+    const results: { event_id: Id<"github_webhook_events">; status: string; error?: string }[] = [];
 
     for (const event of events) {
       try {
@@ -2163,7 +2189,6 @@ export const processCommentWebhooks = internalMutation({
 
         const payload = JSON.parse(event.payload);
         const handler = COMMENT_HANDLERS[`${event.event_type}.${event.action}`];
-        // Other handled kinds are flipped by their own processors.
         if (!handler) {
           results.push({ event_id: event._id, status: "skipped" });
           continue;
@@ -2171,10 +2196,9 @@ export const processCommentWebhooks = internalMutation({
 
         // A comment delivery is done once handled, whether or not it changed a
         // row: an untracked pull request or our own echo stays that way on every
-        // retry. Left unprocessed, such
-        // rows filled the head of the queue (a bot editing its PR comments,
-        // 2026-10-16) and this sweep never reached a comment behind them.
-        const applied = await handler(ctx, payload, arrivedAt(event));
+        // retry. Left unprocessed, such rows filled the head of the queue (a bot
+        // editing its PR comments, 2026-10-16).
+        const applied = !(await waitsForPull(ctx, event, payload)) && (await handler(ctx, payload, arrivedAt(event)));
         await ctx.db.patch(event._id, { processed: true });
         results.push({ event_id: event._id, status: applied ? "processed" : "no-op" });
       } catch (error) {
@@ -2186,7 +2210,8 @@ export const processCommentWebhooks = internalMutation({
       }
     }
 
-    return { processed: results.length, results };
+    const handled = results.filter((r) => r.status !== "error" && r.status !== "skipped").length;
+    return { processed: results.length, handled, next, results };
   },
 });
 

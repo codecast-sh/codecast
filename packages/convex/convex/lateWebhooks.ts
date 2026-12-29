@@ -14,7 +14,8 @@ import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { countFailedTry, githubProcessorOf } from "./lib/githubProcessors";
+import { countFailedTry, githubProcessorOf, READ_CHARS, READ_ROWS } from "./lib/githubProcessors";
+import { releaseWaiting } from "./lib/waitsForPull";
 import { keepsOrder } from "./lib/githubNews";
 import { jobQueueChecksOn } from "./lib/systemConfigRead";
 
@@ -22,12 +23,13 @@ import { jobQueueChecksOn } from "./lib/systemConfigRead";
 export const LATE_MS = 2 * 60_000;
 /** Older ones are left alone: a day-old event is no news, and rows no processor ever finished must not hold the head. */
 const TOO_OLD_MS = 24 * 3600_000;
-/** Deliveries one pass works off, and how much of the queue one query reads to find them. */
+/** Deliveries one pass works off. */
 export const LATE_MAX = 20;
-const READ_ROWS = 500;
-const READ_CHARS = 4_000_000;
 /** Batches of CI deliveries one pass folds, 50 each, shared out over the repositories that have some. */
 const CI_BATCHES = 10;
+/** Comments one pass takes, and how many one mutation does. */
+const COMMENTS_MAX = 200;
+const COMMENTS_BATCH = 50;
 /** Repositories looked at in one query. */
 export const CI_REPOSITORIES = 100;
 
@@ -87,6 +89,29 @@ export const lateCi = internalQuery({
       if (!first.processed && first._creationTime < before) ci.push({ repository: after, since: first._creationTime });
     }
     return { ci, next: after };
+  },
+});
+
+/** The next page of what waited for a pull request (lib/waitsForPull.ts). */
+export const release = internalMutation({
+  args: { repository: v.string(), number: v.number() },
+  handler: async (ctx, args): Promise<null> => {
+    await releaseWaiting(ctx, args.repository, args.number);
+    return null;
+  },
+});
+
+/** The comments' sweep: its look goes on past deliveries that are not its own, which can stay in the queue for days. */
+export const comments = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ handled: number }> => {
+    let handled = 0;
+    for (let after: number | null = 0; after !== null && handled < COMMENTS_MAX; ) {
+      const page: { handled: number; next: number | null } = await ctx.runMutation(internal.githubWebhooks.processCommentWebhooks, { limit: COMMENTS_BATCH, after });
+      handled += page.handled;
+      after = page.next;
+    }
+    return { handled };
   },
 });
 
