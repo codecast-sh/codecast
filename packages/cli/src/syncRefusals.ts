@@ -62,6 +62,14 @@ export class AuthExpiredError extends Error {
   }
 }
 
+/** The doc a plan was saved as is deleted or archived: a person removed it, so nothing more is saved to it (planMode/versions.ts). */
+export class PlanDocGoneError extends Error {
+  constructor(message: string = "The plan's doc was deleted or archived") {
+    super(message);
+    this.name = "PlanDocGoneError";
+  }
+}
+
 /**
  * Is this the server refusing the daemon's token? A function's own throw
  * reaches the client as "[Request ID: x] Server Error\nUncaught Error: <its
