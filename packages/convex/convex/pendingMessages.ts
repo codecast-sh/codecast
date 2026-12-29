@@ -31,7 +31,7 @@ import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
-import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
+import { answeredThreadStateFields, formatUserMessage, isPollResponsePayload, isUserMessage, parseDecisionAnswer, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import {
@@ -80,6 +80,20 @@ export async function canSendProductMessage(
   if (access === "owner" || access === "team") return true;
   return access === "shared"
     && await hasGrantedSendAccess(ctx, conversation._id, userId);
+}
+
+/**
+ * What a composer send stores (composerSendContent), under the sender's name
+ * when the session is someone else's: unwrapped text reads to the agent as its
+ * own user's words, and a leading slash runs as that user's command. A press
+ * on a card (a poll payload, a decision's answer) is a payload the daemon
+ * parses, and a joint turn already names its authors, so those stay as they are.
+ */
+export async function personSendContent(ctx: { db: any }, conversation: any, userId: Id<"users">, content: string): Promise<string> {
+  const stored = await composerSendContent(ctx, conversation._id, userId, content);
+  if (!content.trim() || isPollResponsePayload(content) || parseDecisionAnswer(content) || isUserMessage(stored)) return stored;
+  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return stored;
+  return formatUserMessage(publicPersonName(await ctx.db.get(userId)) ?? "a teammate", content);
 }
 
 function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | undefined): boolean {
@@ -796,7 +810,7 @@ export const sendMessageV2 = mutation({
       // What the row stores. A redrive matches the row its first attempt
       // wrote, whichever form that took (rows queued before frame tags were
       // neutralized hold the content as sent).
-      const content = await composerSendContent(ctx, conversation._id, userId, args.content);
+      const content = await personSendContent(ctx, conversation, userId, args.content);
       if (existing && !pendingMessageMatchesProductIntent(
         existing,
         conversation,
