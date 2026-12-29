@@ -10,7 +10,9 @@
 // Above it, the Dictation switch (currentUser.dictation_enabled, store
 // setDictationEnabled) shows the composer mic. When any of the person's teams
 // has no OpenAI BAA, the row names that team (openAiBlock, the line the mic
-// says); the switch still works, so the dimmed mic can be turned off here.
+// says); the switch still works, so the dimmed mic can be turned off here. While
+// it is on, a Language row picks what the mic listens for, kept on this device
+// (lib/dictation/host).
 import { useRef, useState } from "react";
 import { AudioLines, Trash2 } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
@@ -23,6 +25,8 @@ import { ConsequentialSwitch } from "../consequential/ConsequentialSwitch";
 import { settleSpeakerWrite } from "../calls/speakerContext";
 import { SettingsRow, SettingsSection } from "./ui";
 import { voiceIdLedger } from "./voiceIdLedger";
+import { DICTATION_LANGUAGES } from "@codecast/shared/contracts/dictation";
+import { readDictationLanguage, writeDictationLanguage } from "../../lib/dictation/host";
 import { openAiBlock } from "../../lib/dictation/teamBlock";
 import { useT } from "../../hooks/useI18n";
 import { useReadAloudOn } from "../../lib/readAloud/useReadAloud";
@@ -31,6 +35,7 @@ export function VoiceSettings({ pad }: { pad?: string }) {
   const enabled = useInboxStore((s) => (s.currentUser as { voice_id_enabled?: boolean } | null | undefined)?.voice_id_enabled === true);
   const dictation = useInboxStore((s) => (s.currentUser as { dictation_enabled?: boolean } | null | undefined)?.dictation_enabled === true);
   const dictationBlocked = useInboxStore(openAiBlock);
+  const [language, setLanguage] = useState(readDictationLanguage);
   const t = useT();
   const readAloud = useReadAloudOn();
   const mine = useMyVoiceprint();
@@ -66,6 +71,22 @@ export function VoiceSettings({ pad }: { pad?: string }) {
       <SettingsRow label="Dictation" description={dictationBlocked ?? undefined} className={pad}>
         <Switch checked={dictation} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setDictationEnabled(on))} aria-label="Dictation" />
       </SettingsRow>
+      {dictation && (
+        <SettingsRow label={t("Language")} className={pad}>
+          <select
+            value={language ?? ""}
+            onChange={(e) => {
+              const code = e.target.value || null;
+              writeDictationLanguage(code);
+              setLanguage(code);
+            }}
+            className="h-7 rounded-md border border-sol-border bg-transparent px-1.5 text-xs text-sol-text"
+            aria-label={t("Dictation language")}
+          >
+            {DICTATION_LANGUAGES.map((l) => <option key={l.code ?? "auto"} value={l.code ?? ""}>{t(l.label)}</option>)}
+          </select>
+        </SettingsRow>
+      )}
       <SettingsRow label={t("Read aloud")} description={t("Press the speaker at the top right of a reply to hear it.")} className={pad}>
         <Switch checked={readAloud} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setReadAloud(on))} aria-label={t("Read aloud")} />
       </SettingsRow>

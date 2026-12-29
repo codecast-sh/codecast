@@ -294,7 +294,6 @@ export function TaskCommentComposer({
   handleAddCommentRef.current = handleAddComment;
   const [dictationField] = useState(() => textareaField(() => commentRef.current, () => commentValueRef.current, setComment));
   const dictation = useDictation(dictationField);
-  const focusComment = useCallback(() => commentRef.current?.focus(), []);
 
   if (!commentOpen) {
     return (
@@ -372,7 +371,7 @@ export function TaskCommentComposer({
             className="flex-1 bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none resize-none overflow-y-auto max-h-48 leading-relaxed py-1 text-sol-text"
           />
           <div className="shrink-0 flex items-center gap-1">
-            <DictateControls dictation={dictation} onMenuClosed={focusComment} />
+            <DictateControls dictation={dictation} />
             <button
               onClick={() => (dictation.running() ? dictation.finishThen(() => handleAddCommentRef.current()) : handleAddComment())}
               disabled={!canSend}
