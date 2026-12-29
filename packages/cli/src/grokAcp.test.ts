@@ -100,6 +100,32 @@ describe("GrokAcpClient", () => {
     client.stop();
   });
 
+  test("an exit is reported after the last of stderr, even when the process ends first", async () => {
+    const f = fakeAgent();
+    const events: string[] = [];
+    const client = new GrokAcpClient({ log: () => {}, spawnFn: f.spawnFn, onStderr: (text) => events.push(text) });
+    client.on("exit", (code) => events.push(`exit ${code}`));
+    const started = client.start().catch((err: Error) => err.message);
+    await f.waitFor((m) => m.method === "initialize");
+    f.child.exitCode = 1;
+    f.child.emit("exit", 1);
+    expect(client.running).toBe(false);
+    f.child.stderr.end("could not start");
+    expect(await started).toBe("grok agent exited");
+    expect(events).toEqual(["could not start", "exit 1"]);
+  });
+
+  test("an exit is still reported when stderr never ends", async () => {
+    const f = fakeAgent();
+    const client = new GrokAcpClient({ log: () => {}, spawnFn: f.spawnFn });
+    const exited = new Promise((resolve) => client.on("exit", resolve));
+    const started = client.start().catch((err: Error) => err.message);
+    await f.waitFor((m) => m.method === "initialize");
+    f.child.emit("exit", 1);
+    expect(await exited).toBe(1);
+    expect(await started).toBe("grok agent exited");
+  });
+
   test("defaultPermissionChoice prefers allow_once, then any allow, then the first option", () => {
     expect(defaultPermissionChoice([{ optionId: "a", kind: "allow_always" }, { optionId: "o", kind: "allow_once" }])).toBe("o");
     expect(defaultPermissionChoice([{ optionId: "r", kind: "reject_once" }, { optionId: "a", kind: "allow_always" }])).toBe("a");
