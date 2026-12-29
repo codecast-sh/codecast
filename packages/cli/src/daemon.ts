@@ -131,8 +131,9 @@ import { takeCopies } from "./remote/recordsCounts.js";
 import { copyAgentAuthToRemoteAsync, currentBranch, listScalewayHosts, remoteHome, type RemoteHost } from "./remote/session-move.js";
 import { LoginRounds, readKeyStore } from "./remote/loginRounds.js";
 import { KEY_STORE, LoginWatch } from "./remote/loginsGone.js";
-import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush } from "./remote/agentAuth.js";
+import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush } from "./remote/agentAuth.js";
 import { primeGhToken } from "./remote/ghLogin.js";
+import { keptLoginNote } from "./remote/agentAuthOutcome.js";
 import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
   AGENT_BRIDGE_REFUSED_EXIT, AGENT_BRIDGE_TICK_MS, HOST_AGENT_SOCK, agentBridgeArgs, hostAgentSocket, hostAgentSocketEnv,
