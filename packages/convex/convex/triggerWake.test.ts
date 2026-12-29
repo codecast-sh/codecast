@@ -13,7 +13,9 @@ import { abandonAmbiguousAndResendInDb, markDeliveryAmbiguousInDb, startDelivery
 import * as fenced from "./executionBindings.testkit";
 import { makeFakeDb } from "./testDb";
 import { reviveConversationOnDelivery } from "./pendingMessageWrites";
-import { ROLE_AGENDA_TITLE, syncProjectTriggers } from "./lib/agentTaskRows";
+import { ROLE_AGENDA_TITLE, syncProjectTriggers, cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
+import { cancelNextLooks } from "./prioritySessions";
+import { syncRoleAgenda } from "./orgAgenda";
 import { TOKEN, world } from "./workQueue.testkit";
 
 setDefaultTimeout(60_000);
@@ -135,6 +137,47 @@ describe("a person's stop waits for a person", () => {
       expect((await s.get(t)).status).toBe("scheduled");
     });
   }
+
+  test("a web kill that clears the stash does not restore stopped triggers", async () => {
+    const s = await session();
+    const t = await s.trigger();
+    await byPerson(s);
+    await s.machine();
+    await s.patchFromWeb("patchConversation", { inbox_stashed_at: Date.now() });
+    await s.patchFromWeb("killSessions", { inbox_dismissed_at: Date.now(), inbox_stashed_at: null });
+    expect((await s.row()).inbox_killed_at).toBeNumber();
+    expect((await s.get(t)).status).toBe("completed");
+    await s.machine();
+    expect((await s.get(t)).status).toBe("completed");
+  });
+
+  test("bulk cancellation after a stop prevents the next wake from rearming", async () => {
+    const s = await session();
+    const t = await s.trigger();
+    await byRun(s);
+    expect(await s.t.run((ctx) => cancelNextLooks(ctx, { session_id: s.id }))).toBe(1);
+    expect((await s.get(t)).canceled_on_kill_at).toBeUndefined();
+    await s.machine();
+    expect((await s.get(t)).status).toBe("cancelled");
+  });
+
+  test("bulk cancellation clears only matching stop stamps and keeps naturally completed rows", async () => {
+    const s = await session();
+    const cancelled = await s.trigger({ title: "routine" });
+    const kept = await s.trigger({ title: "personal" });
+    const ended = await s.trigger({ title: "routine", status: "completed" });
+    const before = await s.get(ended);
+    await byRun(s);
+    expect(await s.t.run((ctx) => cancelTasksOriginatingFrom(ctx, s.id, Date.now(), (t) => t.title === "routine"))).toBe(1);
+    expect(await s.get(cancelled)).toMatchObject({ status: "cancelled" });
+    expect((await s.get(cancelled)).canceled_on_kill_at).toBeUndefined();
+    expect((await s.get(cancelled)).canceled_on_kill_from).toBeUndefined();
+    expect((await s.get(kept)).canceled_on_kill_at).toBeDefined();
+    await s.machine();
+    expect((await s.get(kept)).status).toBe("scheduled");
+    expect((await s.get(cancelled)).status).toBe("cancelled");
+    expect(await s.get(ended)).toEqual(before);
+  });
 
   test("a run's later stop gives back its own and leaves the person's", async () => {
     const s = await session();
@@ -324,6 +367,30 @@ describe("a project's or role's pause is judged when the session comes back", ()
     expect((await s.get(byHand)).status).toBe("paused");
     expect(await s.get(agenda)).toMatchObject({ status: "paused", paused_by_role_id: role });
   });
+
+  for (const [hadReports, hasReports] of [[true, false], [false, true]]) {
+    test(`agenda wake uses current reports: ${hadReports} to ${hasReports}`, async () => {
+      const s = await session();
+      const role = await seat(s);
+      const reports = (present: boolean) => s.t.run(async (ctx) => {
+        const member = await ctx.db.query("team_memberships").withIndex("by_user_team", (q) => q.eq("user_id", s.user).eq("team_id", s.team)).first();
+        await ctx.db.patch(member!._id, { managers: present ? [{ kind: "role", role_id: role }] : [] });
+      });
+      const sync = () => s.t.run(async (ctx) => syncRoleAgenda(ctx, await ctx.db.get(role), await ctx.db.get(s.id)));
+      await reports(hadReports);
+      const agenda = await s.trigger({ title: ROLE_AGENDA_TITLE, role_id: role, status: hadReports ? "scheduled" : "paused", ...(hadReports ? {} : { paused_by_role_id: role }) });
+      const manual = await s.trigger({ title: ROLE_AGENDA_TITLE, role_id: role, status: "paused" });
+      await stopSeat(s);
+      await reports(hasReports);
+      await sync();
+      await s.person();
+      expect((await s.get(agenda)).status).toBe(hasReports ? "scheduled" : "paused");
+      expect((await s.get(manual)).status).toBe("paused");
+      const status = (await s.get(agenda)).status;
+      await sync();
+      expect((await s.get(agenda)).status).toBe(status);
+    });
+  }
 
   test("a trigger whose pausing project is gone stays paused", async () => {
     const s = await session();
