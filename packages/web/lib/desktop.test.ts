@@ -312,6 +312,14 @@ describe("planDeepLinkArrival", () => {
     expect(planDeepLinkArrival(url, "abc", now, busy)).toEqual({ kind: "offer", path: "/tasks" });
   });
 
+  test("a link never puts a window on one of the shell's own windows", () => {
+    for (const path of ["/call-panel?room=dm:a:b&mic=1&cam=1", "/Call-Panel/?room=x", "/%63all-panel?room=x", "/inbox/../call-panel?room=x", "/palette", "/apps/consent", "/%zz"]) {
+      expect(planDeepLinkArrival(`codecast://open${path}`, null, now, idle)).toEqual({ kind: "ignore" });
+    }
+    expect(planDeepLinkArrival("codecast://call-panel?room=dm:a:b&mic=1", null, now, idle)).toEqual({ kind: "ignore" });
+    expect(planDeepLinkArrival(buildDesktopDeepLink("/calls/cl-1"), null, now, idle)).toEqual({ kind: "navigate", path: "/calls/cl-1" });
+  });
+
   test("a link with nothing navigable is ignored", () => {
     expect(planDeepLinkArrival("codecast://open/", null, now, idle)).toEqual({ kind: "ignore" });
     expect(planDeepLinkArrival("not a url", null, now, idle)).toEqual({ kind: "ignore" });
