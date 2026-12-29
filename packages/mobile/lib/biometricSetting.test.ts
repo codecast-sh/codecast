@@ -11,7 +11,7 @@ mock.module('expo-secure-store', () => ({
   },
 }));
 
-const { BIOMETRIC_ENABLED_KEY, isAppLockOn } = await import('./biometricSetting');
+const { BIOMETRIC_ENABLED_KEY, isAppLockOn, readAppLock } = await import('./biometricSetting');
 
 describe('isAppLockOn: the stored Biometric Unlock setting, read when it matters', () => {
   test('reads the key lib/auth stores it under', async () => {
@@ -33,6 +33,7 @@ describe('isAppLockOn: the stored Biometric Unlock setting, read when it matters
   test('a keychain that cannot be read counts as on, so the viewer stays covered', async () => {
     broken = true;
     expect(await isAppLockOn()).toBe(true);
+    expect(await readAppLock()).toBeNull();
     broken = false;
   });
 });
