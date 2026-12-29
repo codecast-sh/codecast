@@ -164,13 +164,13 @@ test("useHeaderPlacement beside ThreadStatePanel never flickers Needs you back t
   }
 });
 
-test("a session the classifier files under Needs you, with no pin, draws nothing above the composer", async () => {
+test("a session the classifier files under Needs you, with no pin, shows the ask and context above the composer", async () => {
   const row = useInboxStore.getState().sessions[ID];
   useInboxStore.setState({
     sessions: {
       [ID]: {
         ...row, agent_status: "idle", thread_state: null, thread_state_status: null, thread_state_at: null, thread_state_msg_count: null,
-        settle_verdict: "needs_input", settle_ask: { need: "decision", text: "Pick where the status goes." },
+        idle_summary: "Both layouts passed the mobile check.", settle_verdict: "needs_input", settle_ask: { need: "decision", text: "Pick where the status goes." },
       },
     },
   } as any);
@@ -180,6 +180,12 @@ test("a session the classifier files under Needs you, with no pin, draws nothing
   await act(async () => {
     placeInboxRows(useInboxStore.getState() as any, { now: NOW });
     root.render(<ThreadStatePanel conversationId={ID} messageCount={8} />);
+  });
+  expect(host.textContent).toContain("Pick where the status goes.");
+  expect(host.textContent).toContain("Both layouts passed the mobile check.");
+  expect(host.textContent).toContain("Decision");
+  await act(async () => {
+    useInboxStore.setState({ sessions: { [ID]: { ...useInboxStore.getState().sessions[ID], settle_ask: null } } } as any);
   });
   expect(host.innerHTML).toBe("");
   await act(async () => root.unmount());

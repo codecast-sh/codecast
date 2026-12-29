@@ -5,6 +5,7 @@ import { useLayoutFlag } from "../hooks/useOverflows";
 import { Check, ChevronDown, Copy, Maximize2, X } from "lucide-react";
 import { useDecisionOpener } from "../lib/decisionOpenRegistry";
 import { toast } from "sonner";
+import { SETTLE_NEED_WORD, type SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { threadStateAskParts, type ThreadStateRow, type ThreadStateStatus } from "@codecast/shared/contracts";
 import { placedInboxVersion, sidebarStatusOf, subscribePlacedInbox, useInboxStore } from "../store/inboxStore";
 import { withoutUndo } from "../store/undoStack";
@@ -74,6 +75,14 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
     const row = s.sessions[conversationId];
     return row ? sidebarStatusOf(s, row, now) : undefined;
   });
+  // The inbox payload carries only the current ask. A new pin supersedes it.
+  const question = useInboxStore((s) => {
+    const row = s.sessions[conversationId];
+    if (placed !== "blocked" || row?.settle_verdict !== "needs_input") return null;
+    if (threadStateAt && row.settle_verdict_at && threadStateAt > row.settle_verdict_at) return null;
+    return row.settle_ask ?? null;
+  });
+  const summary = useInboxStore((s) => question ? s.sessions[conversationId]?.idle_summary : null);
   // Every other pull request the session links, beside it.
   const prSig = useInboxStore((s) => sessionPullRequestsSig(s as any, conversationId));
   const linkedPrs = useMemo(() => titledSessionPullRequests(useInboxStore.getState() as any, conversationId), [prSig, conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -121,6 +130,8 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
       threadStateMsgCount={threadStateMsgCount}
       threadStateStatus={threadStateStatus}
       placed={placed}
+      question={question}
+      summary={summary}
       messageCount={messageCount}
       now={now}
       collapsed={collapsed}
@@ -145,6 +156,8 @@ export function ThreadStatePanelView({
   threadStateMsgCount,
   threadStateStatus,
   placed,
+  question,
+  summary,
   messageCount,
   now,
   collapsed,
@@ -162,6 +175,8 @@ export function ThreadStatePanelView({
   threadStateStatus?: string | null;
   /** The status the sidebar shows the session under (sidebarStatusOf); omitted, the declared status stands. */
   placed?: ThreadStateStatus | null;
+  question?: SettleAsk | null;
+  summary?: string | null;
   messageCount?: number | null;
   now: number;
   collapsed: boolean;
@@ -196,14 +211,25 @@ export function ThreadStatePanelView({
     placed,
   );
   const asks = view?.rows.filter(row => row.label && ASK_LABELS.has(row.label)) ?? [];
+  const action = placed === "blocked" && !asks.length && question?.text.trim() ? question : null;
+  const request = action && (
+    <div className="px-3 pb-2.5 text-sm leading-normal break-words">
+      <div className="mb-1 text-meta font-semibold text-sol-yellow">{action.need ? SETTLE_NEED_WORD[action.need] : "Needs you"}</div>
+      <div className="pl-2"><AskLine text={action.text} onOpenDecision={onOpenDecision} /></div>
+      {summary?.trim() && summary.trim() !== action.text.trim() && summary.trim() !== view?.headline && (
+        <div className="mt-1.5 text-[13px] text-sol-text-muted"><RowText text={summary} /></div>
+      )}
+    </div>
+  );
   const otherPrs = prStatus ? linkedPrs.filter((p) => p.id !== String(prStatus.pr_id)) : linkedPrs;
   if (!view) {
     // Alone (no pinned state, no shepherd), the strip earns its place only
     // when a pull request still moves or carries this session's own commits.
-    if (!prStatus && !otherPrs.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return null;
+    if (!request && !prStatus && !otherPrs.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return null;
     return (
       <div className="relative z-20 bg-sol-bg pt-1.5">
         <div className="mx-auto conv-col px-2 sm:px-4 pb-1.5 flex items-center gap-1 flex-wrap">
+          {request && <div className="w-full rounded-xl border border-sol-border/40 border-l-2 border-l-sol-yellow bg-sol-bg-alt/60 pt-2">{request}</div>}
           <PrStack shepherd={prStatus} prs={otherPrs} />
         </div>
       </div>
@@ -255,7 +281,7 @@ export function ThreadStatePanelView({
               {/* Open on a narrow screen, the headline takes its own full line
                   under the chip and the age instead of a sliver beside them. */}
               <span
-                className={`min-w-0 text-[13.5px] leading-[1.45] font-semibold text-sol-text ${collapsed ? "flex-1 truncate" : "order-last basis-full break-words sm:order-none sm:basis-0 sm:flex-1"}`}
+                className={`min-w-0 text-[13.5px] leading-[1.45] font-semibold text-sol-text ${collapsed && placed !== "blocked" ? "flex-1 truncate" : "order-last basis-full break-words sm:order-none sm:basis-0 sm:flex-1"}`}
               >
                 {view.headline}
               </span>
@@ -289,6 +315,7 @@ export function ThreadStatePanelView({
               </button>
             </div>
           </div>
+          {request}
           {collapsed && asks.length > 0 && (
             <div className="px-3 pb-2.5"><StateRows rows={asks} onOpenDecision={onOpenDecision} /></div>
           )}
