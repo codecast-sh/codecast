@@ -28,7 +28,7 @@ import { commitUrl, normalizeRepository, shortSha } from "./lib/gitRefs";
 import { isRevokedGithubToken } from "./lib/githubRest";
 import { withPrParts } from "./lib/prParts";
 import { resolveMentions, resolveSessionMentions } from "./lib/mentionResolve";
-import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
+import { canSendProductMessage, enqueuePendingMessage, personWords } from "./pendingMessages";
 import { webBaseUrl } from "./lib/slackOAuth";
 import { touchThread } from "./threadReads";
 import type { MutationCtx } from "./_generated/server";
@@ -275,7 +275,7 @@ async function fanOutCodeComment(
     canSendProductMessage(ctx, opts.actorId, conversation), opts.actorId);
   for (const conversation of sessions) {
     await enqueuePendingMessage(ctx, conversation, opts.actorId, {
-      content: buildCodeCommentPrompt({
+      content: await personWords(ctx, conversation, opts.actorId, buildCodeCommentPrompt({
         actorName,
         repository,
         ref: comment.ref,
@@ -285,7 +285,7 @@ async function fanOutCodeComment(
         content: comment.content,
         url,
         isReply: !!opts.parent,
-      }),
+      })),
       client_id: `code-comment:${comment._id}:${conversation._id}`,
       human: true,
     });

@@ -82,8 +82,7 @@ import { docTypeChangeAllowed } from "@codecast/shared/docs";
 import { startHostedConversationFor } from "./assistant/start";
 import { castMachinesEnabledFor, startOnCastMachine } from "./castMachines";
 import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesSent } from "./quoteDrafts";
-import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
-import { composerSendContent } from "./sendAttribution";
+import { canSendProductMessage, enqueuePendingMessage, personSendContent, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { composerChannel } from "./pendingMessageWrites";
 import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
@@ -1551,7 +1550,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const conversation = await ctx.db.get(convId as Id<"conversations">);
     if (!conversation) throw new Error("conversation_deleted");
     if (!(await canSendProductMessage(ctx, userId, conversation))) throw new Error("Unauthorized");
-    return await enqueuePendingMessage(ctx, conversation, userId, { content: await composerSendContent(ctx, conversation._id, userId, content), client_id: clientId, human: true, ...composerChannel(typed) });
+    return await enqueuePendingMessage(ctx, conversation, userId, { content: await personSendContent(ctx, conversation, userId, content), client_id: clientId, human: true, ...composerChannel(typed) });
   },
   releaseQueued: async (ctx, userId, [convId]: [string]) =>
     releaseQueuedForUser(ctx, userId, convId as Id<"conversations">),
@@ -1596,7 +1595,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const stampQuotes = quoteClientIds && clientId ? quoteClientIds : undefined;
     const waiting = await quotesWaiting(ctx, conversation._id, stampQuotes);
     const queued = await enqueuePendingMessage(ctx, conversation, userId, {
-      content: await withTaskBrief(ctx, conversation, await composerSendContent(ctx, conversation._id, userId, content), clientId),
+      content: await withTaskBrief(ctx, conversation, await personSendContent(ctx, conversation, userId, content), clientId),
       image_storage_ids: imageIds?.length ? (imageIds as any) : undefined,
       client_id: clientId,
       human: true,

@@ -29,10 +29,8 @@ async function requireOwner(ctx: Ctx, userId: Id<"users">, conversation: Doc<"co
   return conversation;
 }
 
-// A body that closes the wrapper early would let a guest write a second,
-// unattributed message after it. Escaping the tag keeps the whole body inside.
 export function guestMessageContent(name: string, body: string): string {
-  return formatUserMessage(guestDisplayName(name), body.replace(/<(\/?)user-message/gi, "&lt;$1user-message"));
+  return formatUserMessage(guestDisplayName(name), body);
 }
 
 /** The owner's waiting suggestions for one session, oldest first. */
