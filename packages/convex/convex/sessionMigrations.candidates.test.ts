@@ -75,11 +75,21 @@ describe("collectMigrationCandidates", () => {
     const wentDown = now - 12 * 24 * HOUR;
     const row = (id: string, owner_device_id: string, updated_at: number, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, session_id: `s-${id}`, user_id: USER, owner_device_id, agent_type: "claude_code", status: "active", updated_at, ...more });
     const worker = { is_subagent: true, runs_in_parent: false, parent_conversation_id: "conversations_lead" };
+    const hide = (at: number) => ({ inbox_closed_at: at, inbox_stashed_at: at, inbox_stash_hidden: true });
     const conversations = [
       row("lead", HOST, wentDown),
       row("worker", HOST, wentDown - HOUR, worker),
       row("inside", HOST, wentDown - HOUR, { ...worker, runs_in_parent: true }),
-      row("done", HOST, wentDown - 48 * HOUR, worker),
+      row("old", HOST, wentDown - 48 * HOUR, worker),
+      // Its last word was done; the next one took a new turn after saying so.
+      row("done", HOST, wentDown - HOUR, { ...worker, thread_state_status: "done", thread_state_at: wentDown - HOUR, last_turn_at: wentDown - 2 * HOUR }),
+      row("verdict", HOST, wentDown - HOUR, { ...worker, settle_verdict: "done", settle_verdict_at: wentDown - HOUR }),
+      row("resumed", HOST, wentDown - HOUR, { ...worker, thread_state_status: "done", thread_state_at: wentDown - 3 * HOUR, last_turn_at: wentDown - HOUR, last_turn_origin: "person", settle_verdict: "done", settle_verdict_at: wentDown - 3 * HOUR }),
+      // Closed by a person in the middle of a turn, against one born out of sight that nobody closed.
+      row("closedMidTurn", HOST, wentDown - HOUR, { ...worker, ...hide(6), started_at: 5 }),
+      row("closedLead", HOST, wentDown - HOUR, { ...hide(6), started_at: 5 }),
+      row("closedForget", HOST, wentDown - HOUR, { ...worker, ...hide(6), started_at: 5, fire_and_forget: true }),
+      row("forget", HOST, wentDown - HOUR, { ...worker, ...hide(5), started_at: 5, fire_and_forget: true }),
       row("killed", HOST, wentDown - HOUR, { ...worker, inbox_killed_at: 5 }),
       // Its machine is up and reports no process for it: it is at rest there.
       row("resting", UP, now - HOUR, worker),
@@ -91,11 +101,34 @@ describe("collectMigrationCandidates", () => {
     ];
     const ctx = { db: makeFakeDb({ conversations, devices, managed_sessions: [], workflow_runs: [], org_template_instances: [], daemon_commands: [], migration_batches: [], session_migrations: [], pending_messages: [] }) } as any;
     const listed = (await collectMigrationCandidates(ctx, USER, devices)).map((c) => String(c._id)).sort();
-    expect(listed).toEqual(["conversations_lead", "conversations_worker"]);
+    const atWork = ["conversations_forget", "conversations_lead", "conversations_resumed", "conversations_worker"];
+    expect(listed).toEqual(atWork);
     const moved = async (what: object) => (await performCreateBatch(ctx, USER, { to_device_id: LAPTOP, dry_run: true, ...what }, now)).rows.map((r) => r.conversation_id).sort();
-    expect(await moved({ selector: { all: true } })).toEqual(["conversations_lead", "conversations_worker"]);
-    expect(await moved({ selector: { from_device_id: HOST } })).toEqual(["conversations_lead", "conversations_worker"]);
-    expect(await moved({ conversation_ids: ["conversations_done", "conversations_resting"] })).toEqual(["conversations_done", "conversations_resting"]);
+    expect(await moved({ selector: { all: true } })).toEqual(atWork);
+    expect(await moved({ selector: { from_device_id: HOST } })).toEqual(atWork);
+    const named = ["conversations_done", "conversations_old", "conversations_resting", "conversations_verdict"];
+    expect(await moved({ conversation_ids: named })).toEqual(named);
+    // A close holds by name too, whichever form it took.
+    expect(await moved({ conversation_ids: ["conversations_closedMidTurn", "conversations_closedLead", "conversations_closedForget"] })).toEqual([]);
+  });
+
+  // A machine that went down within the day still has their last heartbeats, which count as live.
+  test("a done or closed worker of a machine that went down an hour ago is not taken by its last heartbeat", async () => {
+    const now = Date.now(), wentDown = now - 3_600_000;
+    const row = (id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, user_id: USER, owner_device_id: "down", status: "active", is_subagent: true, runs_in_parent: false, updated_at: wentDown, ...more });
+    const conversations = [
+      row("working"),
+      row("done", { thread_state_status: "done", thread_state_at: wentDown, last_turn_at: wentDown - 1000 }),
+      row("closed", { inbox_closed_at: 6, inbox_stashed_at: 6, inbox_stash_hidden: true, started_at: 5 }),
+    ];
+    // Newer sessions push the workers out of the machine's newest 300.
+    const newer = Array.from({ length: 300 }, (_, i) => ({ _id: `conversations_n${i}`, _creationTime: 100 + i, user_id: USER, owner_device_id: "down", status: "completed" }));
+    const managed_sessions = conversations.map((c, i) => ({ _id: `managed_sessions_${i}`, user_id: USER, conversation_id: c._id, last_heartbeat: wentDown }));
+    for (const more of [[], newer]) {
+      const ctx = { db: makeFakeDb({ conversations: [...conversations, ...more], managed_sessions }) } as any;
+      const found = await collectMigrationCandidates(ctx, USER, [{ device_id: "down", last_seen: wentDown }]);
+      expect(found.map((c) => String(c._id))).toEqual(["conversations_working"]);
+    }
   });
 
   // What a machine kept for its records, or switched off on purpose, holds stays there, and nothing new lands on it.

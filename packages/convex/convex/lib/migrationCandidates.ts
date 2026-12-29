@@ -1,9 +1,10 @@
 // Which sessions a bulk move, or the Migration page, can choose from.
-import { isClosedSession } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import type { Id } from "../_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
 import { busiestRows, listLiveManagedSessions } from "./liveSessions";
+import { settledDone } from "./prioritySessionState";
+import { closedByPerson } from "./sessionMigrationPlan";
 
 // Convex fails a function past 4,096 calls, and each live session outside the
 // per-device windows costs one here and up to five more when its move is judged
@@ -24,9 +25,9 @@ export const UNCHECKED_REASON = "too many live sessions to check at once; move i
  * been killed or closed, and every live session's conversation, subagents included (a
  * worker with its own process moves on its own; heldReason says which).
  * An offline machine reports nothing live, so its workers count by their own
- * rows: those active in the day before it went down. One that was done by then
- * is left out, as an online machine's is, since a bulk move starts all it takes;
- * by name it still moves.
+ * rows: those active in the day before it went down. One that finished before
+ * that, or whose last word was done, is left out, since a bulk move starts all
+ * it takes; by name it still moves.
  * Bounded per device so a long history stays one small pass. Shared by the web
  * roster and the CLI selectors. A live session past `cap` is returned unread,
  * as `{ _id, unchecked: true }`, so no caller mistakes a cut list for all of it.
@@ -41,19 +42,22 @@ export async function collectMigrationCandidates(
   const out: any[] = [];
   // Every conversation judged so far, kept or not: a live one is not read twice.
   const seen = new Set<string>();
+  const over = (c: any) => c.status === "completed" || c.inbox_killed_at || closedByPerson(c);
+  const down = new Map(devices.filter((d) => d.last_seen !== undefined && now - d.last_seen >= DEVICE_ONLINE_MS).map((d) => [d.device_id, d.last_seen!]));
+  const doneOnDown = (c: any) => !!c.is_subagent && down.has(c.owner_device_id) && settledDone(c);
   for (const device of [...devices, undefined]) {
-    const wentDownAt = device?.last_seen !== undefined && now - device.last_seen >= DEVICE_ONLINE_MS ? device.last_seen : null;
+    const wentDownAt = device ? down.get(device.device_id) : undefined;
     const rows = await ctx.db
       .query("conversations")
       .withIndex("by_owner_device", (q: any) => q.eq("user_id", userId).eq("owner_device_id", device?.device_id))
       .order("desc")
       .take(300);
     for (const c of rows) {
-      const over = c.status === "completed" || c.inbox_killed_at || isClosedSession(c);
-      const wasAtWork = wentDownAt !== null && !runsInParentProcess(c) && (c.updated_at ?? c._creationTime) >= wentDownAt - RECENT_MS;
+      const left = over(c) || doneOnDown(c);
+      const wasAtWork = wentDownAt !== undefined && !runsInParentProcess(c) && (c.updated_at ?? c._creationTime) >= wentDownAt - RECENT_MS;
       const listed = !c.is_subagent || wasAtWork;
-      if (over || listed) seen.add(String(c._id));
-      if (!over && listed) out.push(c);
+      if (left || listed) seen.add(String(c._id));
+      if (!left && listed) out.push(c);
     }
   }
   // The per-device window is the newest 300 by creation, and a machine running
@@ -71,7 +75,7 @@ export async function collectMigrationCandidates(
   const cap = opts.cap ?? LIVE_CANDIDATES;
   for (const s of ranked.slice(0, cap)) {
     const c = await ctx.db.get(s.conversation_id);
-    if (!c || c.user_id !== userId || c.status === "completed" || c.inbox_killed_at || isClosedSession(c)) continue;
+    if (!c || c.user_id !== userId || over(c) || doneOnDown(c)) continue;
     out.push(c);
   }
   for (const s of ranked.slice(cap)) out.push({ _id: s.conversation_id, updated_at: s.hibernated_at ?? s.last_heartbeat, unchecked: true });

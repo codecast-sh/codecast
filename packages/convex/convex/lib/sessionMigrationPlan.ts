@@ -2,7 +2,7 @@
 // statuses, the one rule for which direction a session moves and which daemon
 // does the work, a batch's roll-up, and the staleness and batch limits.
 
-import { fromConvexAgentType, isClosedSession, isRecordsReservation } from "@codecast/shared/contracts";
+import { fromConvexAgentType, isClosedHidden, isClosedSession, isFireAndForgetHidden, isRecordsReservation } from "@codecast/shared/contracts";
 import { DEVICE_ONLINE_MS, isOffReservation } from "../deviceRouting";
 
 export type MigrationDirection = "to_cloud" | "to_local";
@@ -63,6 +63,12 @@ export function arriveRefusal(d: HeldMachine | null | undefined): string | null 
   return null;
 }
 
+/** Whether a person closed this session, also mid-turn, when its agent runs on out of sight. A fire-and-forget session is
+ *  born with that same hide and nobody closed it. */
+export function closedByPerson(c: Parameters<typeof isClosedHidden>[0] & Parameters<typeof isFireAndForgetHidden>[0]): boolean {
+  return isClosedSession(c) || (isClosedHidden(c) && !isFireAndForgetHidden(c));
+}
+
 /** Where a template role's instance lives (org_template_instances.host). */
 export type TemplateHost = { device_id?: string; machine: string; dir: string };
 
@@ -95,6 +101,10 @@ export type PlanConversation = {
   inbox_killed_at?: number;
   inbox_dismissed_at?: number;
   inbox_closed_at?: number;
+  inbox_stashed_at?: number;
+  inbox_stash_hidden?: boolean;
+  fire_and_forget?: boolean;
+  started_at?: number;
   is_subagent?: boolean;
   /** Why it cannot move on its own (heldReason), set by annotateHeld before planning. */
   held?: string | null;
@@ -153,7 +163,7 @@ export function planMigration(opts: {
     if (c.inbox_killed_at) { skip("the session was killed"); continue; }
     // A bulk move leaves a closed session where it is, as it does a killed one
     // (a move would have to resume it there). It wakes on its old machine.
-    if (isClosedSession(c)) { skip("the session was closed"); continue; }
+    if (closedByPerson(c)) { skip("the session was closed"); continue; }
     if (c.held) { skip(c.held); continue; }
     const pinned = templateHostRefusal(c.template_host, opts.targetDeviceId, opts.devices);
     if (pinned) { skip(pinned); continue; }

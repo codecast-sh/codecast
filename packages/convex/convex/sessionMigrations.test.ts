@@ -373,6 +373,18 @@ describe("beginSession — the fence", () => {
     expect(rowsOf(db)[0]).toMatchObject({ status: "failed", error: "the session was closed" });
   });
 
+  test("so does one closed in the middle of a turn, and a fire-and-forget session's birth hide is no close", async () => {
+    const hide = { inbox_closed_at: 7, inbox_stashed_at: 7, inbox_stash_hidden: true };
+    for (const [more, ok] of [[{ started_at: 5 }, false], [{ started_at: 5, fire_and_forget: true }, false], [{ started_at: 7, fire_and_forget: true }, true]] as const) {
+      const db = fixtures();
+      const { rows } = await startedBatch(db, ["c1"]);
+      Object.assign(conv(db, "c1"), hide, more);
+      const r = await performBeginSession({ db }, ME as any, { migration_id: rows[0].migration_id as any, device_id: LAPTOP }, NOW + 1);
+      expect(r.ok).toBe(ok);
+      if (!r.ok) expect(r.reason).toBe("the session was closed");
+    }
+  });
+
   test("only the executor may begin a row, and only once", async () => {
     const db = fixtures();
     const { rows } = await startedBatch(db);
