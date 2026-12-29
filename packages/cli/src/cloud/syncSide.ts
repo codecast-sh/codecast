@@ -47,6 +47,7 @@
  */
 
 import { createRequire } from "node:module";
+import { SYNC_IGNORED_RE, SYNC_UNSAFE_RE } from "./syncPaths.js";
 import * as proc from "../proc.js";
 import { promisify } from "node:util";
 import { shq, sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
@@ -373,7 +374,22 @@ async function editsBetween(from, to) {
   return edits;
 }
 
+// Where an edit may write: the other machine named the path (cloud/syncPaths.ts).
+const UNSAFE_RE = new RegExp(req.unsafe, "i"), IGNORED_RE = new RegExp(req.ignored, "g");
+function placeFor(rel) {
+  if (UNSAFE_RE.test(rel.replace(IGNORED_RE, ""))) throw new Error("refused to write " + JSON.stringify(rel) + ": it is git's own or outside the folder");
+  let at = cwd;
+  for (const part of rel.split("/").slice(0, -1)) {
+    at = path.join(at, part);
+    let st; try { st = fs.lstatSync(at); } catch { break; }
+    if (st.isSymbolicLink()) throw new Error("refused to write " + JSON.stringify(rel) + ": " + part + " is a link here");
+  }
+  return path.join(cwd, rel);
+}
+
 async function applyEdits(edits) {
+  // All of them before the first write, and each again as it is written.
+  for (const e of edits) if (UNSAFE_RE.test(e.path.replace(IGNORED_RE, ""))) placeFor(e.path);
   const blobs = edits.filter((e) => e.status !== "D" && e.mode !== "160000").map((e) => e.sha);
   const bodies = new Map();
   if (blobs.length) {
@@ -396,13 +412,13 @@ async function applyEdits(edits) {
   }
   const touched = [];
   for (const e of edits.filter((x) => x.status === "D")) {
-    const abs = path.join(cwd, e.path);
+    const abs = placeFor(e.path);
     try { fs.unlinkSync(abs); } catch (err) { if (err.code !== "ENOENT") throw err; }
     touched.push(e.path);
     for (let d = path.dirname(abs); d.length > cwd.length; d = path.dirname(d)) { try { fs.rmdirSync(d); } catch { break; } }
   }
   for (const e of edits.filter((x) => x.status !== "D")) {
-    const abs = path.join(cwd, e.path);
+    const abs = placeFor(e.path);
     touched.push(e.path);
     if (e.mode === "160000") { fs.mkdirSync(abs, { recursive: true }); continue; }
     fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -509,7 +525,7 @@ const localRequire = createRequire(import.meta.url);
 
 function withConstants(req: SideRequest): object {
   // Throws when this machine's own list cannot be read, so nothing is copied on a guess.
-  return { ...req, ...((req.op === "snapshot" && req.credentialNames) || (req.op !== "ls" && req.held) ? { heldRe: HELD_RE.source } : {}), credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
+  return { ...req, unsafe: SYNC_UNSAFE_RE.source, ignored: SYNC_IGNORED_RE.source, ...((req.op === "snapshot" && req.credentialNames) || (req.op !== "ls" && req.held) ? { heldRe: HELD_RE.source } : {}), credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
 }
 
 let compiled: ((...a: unknown[]) => Promise<unknown>) | null = null;
@@ -529,11 +545,20 @@ export function remoteSideCommand(req: SideRequest): string {
   return `${HOST_PATH_EXPORT}; bun -e ${shq(boot)} -- ${shq(JSON.stringify(withConstants(req)))}`;
 }
 
+/** The ids in a host's reply become arguments of git commands here, where one that starts with a dash would be an option. */
+export function checkedReply<T>(reply: T): T {
+  for (const key of ["tree", "sha", "head", "committed"] as const) {
+    const id = (reply as Record<string, unknown> | null)?.[key];
+    if (id !== undefined && id !== "" && !(typeof id === "string" && /^[0-9a-f]{40,64}$/.test(id))) throw new Error(`the reply's ${key} is not a git id`);
+  }
+  return reply;
+}
+
 /** Run one side's operation on a host over its ssh connection. */
 export async function runRemoteSide<T = unknown>(host: RemoteHost, req: SideRequest, timeoutMs = 120_000): Promise<T> {
   try {
     const { stdout } = await execFileAsync("ssh", [...sshBase(host), sshDestination(host), remoteSideCommand(req)], { encoding: "utf-8", timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
-    return JSON.parse(stdout.trim().split("\n").pop() || "null") as T;
+    return checkedReply(JSON.parse(stdout.trim().split("\n").pop() || "null")) as T;
   } catch (e) {
     const err = e as { stderr?: string; message?: string };
     const detail = (proc.lastErrorLine(err.stderr) || err.message || String(e)).slice(0, 300);
