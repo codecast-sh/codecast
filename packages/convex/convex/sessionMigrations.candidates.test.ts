@@ -47,7 +47,7 @@ describe("collectMigrationCandidates", () => {
     const conversations = [
       { _id: "conversations_parent", _creationTime: 1, user_id: USER, owner_device_id: LAPTOP, status: "active" },
       { _id: "conversations_worker", _creationTime: 2, user_id: USER, owner_device_id: LAPTOP, status: "active", is_subagent: true, parent_conversation_id: "conversations_parent" },
-      { _id: "conversations_task", _creationTime: 3, user_id: USER, owner_device_id: LAPTOP, status: "active", is_subagent: true, parent_conversation_id: "conversations_parent" },
+      { _id: "conversations_task", session_id: "agent-a1b2c3", _creationTime: 3, user_id: USER, owner_device_id: LAPTOP, status: "active", is_subagent: true, parent_conversation_id: "conversations_parent" },
     ];
     const managed_sessions = [{ _id: "managed_sessions_1", user_id: USER, conversation_id: "conversations_worker", last_heartbeat: now - 30_000 }];
     const ctx = { db: makeFakeDb({ conversations, managed_sessions, workflow_runs: [] }) } as any;
@@ -59,8 +59,17 @@ describe("collectMigrationCandidates", () => {
     expect(held.conversations_task).toContain("moves with its parent");
   });
 
-  // What a machine kept for its records holds stays there, and nothing new lands on it.
-  test("no session leaves or joins a machine kept for its records, live or not, by name or by selector", async () => {
+  // An offline machine reports nothing live, and that is when its workers have to be moved off it.
+  test("a worker with no live process moves on its own, and one inside its parent's process still does not", () => {
+    const nothingLive = { live: new Set<string>(), stepRefs: new Set<string>(), runParents: new Set<string>(), stays: new Map<string, string>() };
+    const child = { is_subagent: true, agent_type: "claude_code", parent_conversation_id: "conversations_parent" };
+    expect(heldReason({ ...child, _id: "conversations_worker", session_id: "5f0c", runs_in_parent: false }, nothingLive)).toBeNull();
+    expect(heldReason({ ...child, _id: "conversations_task", session_id: "agent-a1b2c3" }, nothingLive)).toContain("moves with its parent");
+    expect(heldReason({ ...child, _id: "conversations_task", session_id: "5f0d", runs_in_parent: true }, nothingLive)).toContain("moves with its parent");
+  });
+
+  // What a machine kept for its records, or switched off on purpose, holds stays there, and nothing new lands on it.
+  test("no session leaves or joins a held machine, live or not, by name or by selector", async () => {
     const now = Date.now();
     const HOST = "kept-host", FREE = "free-host";
     const row = (id: string, owner_device_id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, session_id: `s-${id}`, user_id: USER, owner_device_id, agent_type: "claude_code", status: "active", ...more });
@@ -79,20 +88,24 @@ describe("collectMigrationCandidates", () => {
     const byName = { conversation_ids: conversations.map((c) => c._id) };
     const move = (ctx: any, to_device_id: string, what: object = byName) => performCreateBatch(ctx, USER, { to_device_id, dry_run: true, ...what }, now);
     const moved = (r: Awaited<ReturnType<typeof move>>) => r.rows.map((x) => x.conversation_id).sort();
-    for (const last_seen of [now, now - 3_600_000]) {
-      const kept = world("records, until lifted", last_seen);
+    const offline = now - 3_600_000;
+    for (const [reserved_for, last_seen, why] of [
+      ["records, until lifted", now, "Kept is kept for its records"], ["records, until lifted", offline, "Kept is kept for its records"],
+      ["off: account blocked", offline, "Kept is switched off on purpose, so its sessions wait there. The person whose machine it is can lift that"],
+    ] as const) {
+      const kept = world(reserved_for, last_seen);
       const out = await move(kept, LAPTOP);
       expect(moved(out)).toEqual(["conversations_free"]);
-      for (const id of ["lead", "live", "asleep"]) expect(out.skipped.find((s) => s.conversation_id === `conversations_${id}`)?.reason).toContain("Kept is kept for its records");
+      for (const id of ["lead", "live", "asleep"]) expect(out.skipped.find((s) => s.conversation_id === `conversations_${id}`)?.reason).toContain(why);
       expect(moved(await move(kept, LAPTOP, { selector: { all: true } }))).toEqual(["conversations_free"]);
       const onto = await move(kept, HOST);
       expect(onto.rows).toEqual([]);
       expect(onto.skipped.find((s) => s.conversation_id === "conversations_here")?.reason).toContain("nothing moves there");
     }
-    // Any other reservation, or none, holds nobody.
-    for (const other of ["Union CI", undefined]) {
-      expect(moved(await move(world(other), LAPTOP))).toEqual(["conversations_free", "conversations_lead", "conversations_live"]);
-      expect(moved(await move(world(other), HOST))).toEqual(["conversations_here"]);
+    // Any other reservation, or none, holds nobody, a worker on an offline machine included.
+    for (const other of ["Union CI", undefined]) for (const last_seen of [now, offline]) {
+      expect(moved(await move(world(other, last_seen), LAPTOP))).toEqual(["conversations_asleep", "conversations_free", "conversations_lead", "conversations_live"]);
+      expect(moved(await move(world(other, last_seen), HOST))).toEqual(["conversations_here"]);
     }
   });
 

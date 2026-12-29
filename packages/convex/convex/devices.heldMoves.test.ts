@@ -28,7 +28,7 @@ async function setup(reserved_for: string | undefined, on: "kept" | "mac" | "des
   };
 }
 
-const HELD: Array<[string, string]> = [["records, until lifted", "kept for its records"]];
+const HELD: Array<[string, string]> = [["records, until lifted", "kept for its records"], ["off: account blocked", "switched off on purpose"]];
 
 for (const [reserved_for, why] of HELD) {
   test(`a machine reserved as "${reserved_for}" gives up no session and takes none by a single move`, async () => {

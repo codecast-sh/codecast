@@ -60,6 +60,7 @@ import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions"
 import { collectMigrationCandidates, SELECTOR_LIVE_CANDIDATES, UNCHECKED_REASON } from "./lib/migrationCandidates";
 export { collectMigrationCandidates };
 import { isClosedSession } from "@codecast/shared/contracts";
+import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
   leaveRefusal, type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
@@ -88,10 +89,12 @@ function newBatchId(): string {
 // ── Batch creation ───────────────────────────────────────────────────────────
 
 /**
- * What decides whether a subagent moves on its own. A subagent with a live
- * agent process of its own (a `cast spawn --subagent` worker, a teammate) is a
- * session like any other; one without (a Task subagent inside its parent's
- * process) moves with its parent. A workflow step stays: its runner watches it
+ * What decides whether a subagent moves on its own. One that runs in a process
+ * of its own (a `cast spawn --subagent` worker, a teammate) is a session like
+ * any other, also while its machine is offline and nothing reports it live:
+ * that is when it most needs to move. One inside its parent's process (a Task
+ * subagent, runsInParentProcess) moves with its parent, unless a live process
+ * says it has its own. A workflow step stays: its runner watches it
  * through a handle on the machine it started on, and a moved step reads as a
  * dead station. The runs are read by key from the conversations judged: a
  * step is spawned nested under its run's own session, so the parent's live runs
@@ -106,7 +109,11 @@ function newBatchId(): string {
 export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string>; stays: ReadonlyMap<string, string>; unread?: Set<string> };
 export const MOVABILITY_CALLS = 2_000;
 
-export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean; workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
+type SubagentFacts = { is_subagent?: boolean } & RunsInParentFacts;
+const ridesParent = (c: { _id?: string } & SubagentFacts, live: ReadonlySet<string>): boolean =>
+  !!c.is_subagent && runsInParentProcess(c) && !live.has(String(c._id));
+
+export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; workflow_run_id?: string; parent_conversation_id?: string } & SubagentFacts>): Promise<MovabilityFacts> {
   const live = new Set(
     (await listLiveManagedSessions(ctx, userId)).filter((s) => s.conversation_id && isDaemonManagedRow(s)).map((s) => String(s.conversation_id)),
   );
@@ -115,8 +122,8 @@ export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, con
   const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) { calls++; runs.set(String(id), await ctx.db.get(id)); } };
   const parentsRead = new Set<string>();
   const unread = new Set<string>();
-  // Sessions that could move on their own first: a subagent with no agent is held whatever its run says.
-  const nested = (c: { _id?: string; is_subagent?: boolean }) => Number(!!c.is_subagent && !live.has(String(c._id)));
+  // Sessions that could move on their own first: one inside its parent's process is held whatever its run says.
+  const nested = (c: { _id?: string } & SubagentFacts) => Number(ridesParent(c, live));
   for (const c of convs.filter((x: any) => !x.unchecked).sort((a, b) => nested(a) - nested(b))) {
     if (calls >= MOVABILITY_CALLS) { unread.add(String(c._id)); continue; }
     await byId(c.workflow_run_id);
@@ -145,7 +152,7 @@ export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, con
 }
 
 /** Why a conversation cannot move on its own, or null when it can. */
-export function heldReason(c: { _id: string; session_id?: string; owner_device_id?: string; is_subagent?: boolean; parent_conversation_id?: string }, facts: MovabilityFacts): string | null {
+export function heldReason(c: { _id: string; session_id?: string; owner_device_id?: string; parent_conversation_id?: string } & SubagentFacts, facts: MovabilityFacts): string | null {
   const id = String(c._id);
   // First, live or not: the hold stands whatever runs there.
   const stays = c.owner_device_id ? facts.stays.get(c.owner_device_id) : undefined;
@@ -155,7 +162,7 @@ export function heldReason(c: { _id: string; session_id?: string; owner_device_i
     || [...facts.stepRefs].some((ref) => ref.length >= 7 && id.startsWith(ref))
     || (!!c.parent_conversation_id && facts.runParents.has(String(c.parent_conversation_id)));
   if (isStep) return "a workflow step stays with its run";
-  if (c.is_subagent && !facts.live.has(id)) return "a subagent moves with its parent";
+  if (ridesParent(c, facts.live)) return "a subagent moves with its parent";
   if (facts.unread?.has(id)) return UNCHECKED_REASON;
   return null;
 }

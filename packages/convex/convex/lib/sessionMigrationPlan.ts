@@ -3,7 +3,7 @@
 // does the work, a batch's roll-up, and the staleness and batch limits.
 
 import { fromConvexAgentType, isClosedSession, isRecordsReservation } from "@codecast/shared/contracts";
-import { DEVICE_ONLINE_MS } from "../deviceRouting";
+import { DEVICE_ONLINE_MS, isOffReservation } from "../deviceRouting";
 
 export type MigrationDirection = "to_cloud" | "to_local";
 
@@ -46,15 +46,20 @@ type PlanDevice = {
 type HeldMachine = Pick<PlanDevice, "label" | "display_name" | "reserved_for">;
 const machineName = (d: HeldMachine): string => d.display_name ?? d.label ?? "this machine";
 
-/** Why no session may leave this machine now, or null: one kept for its records holds what it has. */
+const LIFT_OFF = "The person whose machine it is can lift that with \"Open to any work\" in Settings, Machines";
+
+/** Why no session may leave this machine now, or null: one kept for its records holds what it has, and one switched off
+ *  on purpose would be started by the move. Moves queued before it was switched off wait for it (offMachineRefusal). */
 export function leaveRefusal(d: HeldMachine | null | undefined): string | null {
   if (d && isRecordsReservation(d)) return `${machineName(d)} is kept for its records, so its sessions stay there until that ends`;
+  if (d && isOffReservation(d)) return `${machineName(d)} is switched off on purpose, so its sessions wait there. ${LIFT_OFF}`;
   return null;
 }
 
 /** Why no session may move onto this machine now, or null. */
 export function arriveRefusal(d: HeldMachine | null | undefined): string | null {
   if (d && isRecordsReservation(d)) return `${machineName(d)} is kept for its records, so nothing moves there until that ends`;
+  if (d && isOffReservation(d)) return `${machineName(d)} is switched off on purpose, so nothing moves there. ${LIFT_OFF}`;
   return null;
 }
 
