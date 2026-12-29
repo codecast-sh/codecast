@@ -57,7 +57,7 @@ const ROWS: Row[] = [
   { file: "ccAccounts.ts", name: "ensureProfileStoreAsync", kind: "function", minLines: 15, mustContain: "readProfileSecretRawAsync" },
   { file: "ccAccounts.ts", name: "writeProfileStoreCredentialsAsync", kind: "function", minLines: 15, mustContain: "await execFileAsync" },
   { file: "ccAccounts.ts", name: "deleteProfileStoreAsync", kind: "function", minLines: 10, mustContain: "await execFileAsync" },
-  ...["processSessionFile", "processCursorSession", "processCursorTranscriptFile", "processCodexSession", "processGeminiSession", "processOpencodeSession", "processTranscriptDeltaSession"].map(name => ({ file: D, name: `${name}Pass`, kind: "function" as const, minLines: 70, mustContain: "await readTranscriptIngest" })),
+  ...["processSessionFile", "processCursorSession", "processCursorTranscriptFile", "processCodexSession", "processGeminiSession", "processOpencodeSession", "processTranscriptDeltaSession"].map(name => ({ file: D, name: `${name}Pass`, kind: "function" as const, minLines: 70, mustContain: "await transcriptWaits.read" })),
   { file: D, name: "sendHeartbeat", kind: "function", minLines: 40, mustContain: "has_tmux" },
   // The `cast herd` mirror tick, and the herdr pane lookup message delivery uses.
   { file: D, name: "tickHerd", kind: "function", minLines: 10, mustContain: "await syncHerd" },
@@ -295,9 +295,9 @@ function splitKey(key: string): [string, string, string, string] {
 
 describe("daemon loop budget guard", () => {
   test("migrated ingest bodies cannot read or parse transcripts on the supervisor", () => {
-    for (const {row,blocks} of extracted.filter(({row}) => row.name.endsWith("Pass") && row.mustContain === "await readTranscriptIngest")) {
+    for (const {row,blocks} of extracted.filter(({row}) => row.name.endsWith("Pass") && row.mustContain === "await transcriptWaits.read")) {
       for (const block of blocks) for (const {line} of codeLines(block.text)) {
-        expect(line, row.name).not.toMatch(/\b(readIngestWindow|readFileHead|readFileTailSync|parseTranscriptFor|parseSessionFile|parseCodexSessionFile|extractMessagesFromCursorDb|assembleOpencodeSession|recoverImagesFromBackup|readCodexModelBeforeOffset|generateTitleFromMessage|detectPermissionPrompt|codexSessionMetadataFor|resolveCodexForkRoot)\s*\(|JSON\.parse\s*\(|fs\.promises\.readFile\s*\(/);
+        expect(line, row.name).not.toMatch(/\b(readIngestWindow|readFileHead|readFileTailSync|parseTranscriptFor|parseSessionFile|parseCodexSessionFile|extractMessagesFromCursorDb|assembleOpencodeSession|recoverImagesFromBackup|readCodexModelBeforeOffset|readCodexTurnBeforeOffset|generateTitleFromMessage|detectPermissionPrompt|codexSessionMetadataFor|resolveCodexForkRoot)\s*\(|JSON\.parse\s*\(|fs\.promises\.readFile\s*\(/);
       }
     }
   });

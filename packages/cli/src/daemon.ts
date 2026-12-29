@@ -324,7 +324,8 @@ import { codexSessionBusy, isSharedCodexServer, NO_SHARED_SERVER_FLAG, resumedOu
 import { getPosition, setPosition } from "./positionTracker.js";
 import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
-import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd, type VaultWait, vaultSettled, vaultWait, whenVaultSettled } from "./knownValueRedaction.js";
+import { FolderNotReadableError } from "./knownValueMatcher.js";
+import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd, type VaultWait, vaultSettled, vaultWait, whenEnvFoldersRecalled, whenVaultSettled } from "./knownValueRedaction.js";
 import { VAULT_REFRESH_PATH, vaultRedactionSource } from "./secrets/redactionSource.js";
 import { AGENT_ENV_SCRUB, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, nameUser, cleanTmuxGlobalEnv } from "./agentEnv.js";
 import { handStartedAt, launchTokenLedger } from "./launchToken.js";
@@ -388,7 +389,7 @@ import {
 import { SubagentFinishTracker } from "./subagentFinish.js";
 import { holdForInProcessSubagent } from "./subagentPromotionGate.js";
 import { TEST_SCRATCH_DIRNAME, geminiWorkspace, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, takeExcludedPaths, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
-import { dropHeldCopies, holdLiveTurn, holdWrite, liveScopeRefusal, notePassScope, passScope, queuedScopeRefusal, releaseHeldWrites } from "./queuedScope.js";
+import { assertValuesInForce, dropHeldCopies, holdLiveTurn, holdWrite, liveScopeRefusal, NAMED_AFTER, notePassScope, passScope, queuedScopeRefusal, releaseHeldWrites, TranscriptWaits } from "./queuedScope.js";
 import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
@@ -3200,6 +3201,7 @@ export function handleHookIngressHttp(
         res.end('{"status":"warming"}');
       } else {
         const launchToken = req.headers[PERMISSION_LAUNCH_TOKEN_HEADER.toLowerCase()];
+        trackKnownValueCwd(input.cwd);
         deps.permission(typeof launchToken === "string" && launchToken ? { ...input, launchToken } : input, res);
       }
     });
@@ -8107,7 +8109,7 @@ async function executeRemoteCommand(
           touchHostActivity();
           if (conversationId) {
             const initialManagedSessionId = assignedClaudeSessionId ?? getInitialManagedSessionId(agentType, expectedSessionId);
-            startedSessionTmux.set(conversationId, {
+            noteStartedSession(conversationId, {
               tmuxSession,
               projectPath: cwd,
               startedAt: Date.now(),
@@ -11081,6 +11083,7 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
     deps.updateState();
     return true;
   }
+  assertValuesInForce(op); // else it stays queued, and the try does not count
   if (op.type === "createConversation") {
     return retryCreateTranscriptConversation(queued as unknown as CreateConversationParams, deps.conversationCache, deps.pendingMessages, deps.syncService, deps.retryQueue, deps.updateState);
   }
@@ -11135,9 +11138,9 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
   return false;
 }
 
-/** Nothing is tried, so nothing counts as a failed try, before the Vault's first poll after a start. */
+/** Nothing is tried, so nothing counts as a failed try, before the Vault's first poll after a start and the .env files known from the last one. */
 export async function startRetriesOnceSettled(queue: Pick<RetryQueue, "setExecutor" | "start">, execute: (op: RetryOperation) => Promise<boolean>): Promise<void> {
-  await whenVaultSettled();
+  await Promise.all([whenVaultSettled(), whenEnvFoldersRecalled()]);
   queue.setExecutor(execute);
   queue.start();
 }
@@ -11271,6 +11274,7 @@ async function pruneAcceptedTranscript(file?: string, missingSession?: string): 
 // Passes that waited for the first Vault poll after a start (whenVaultSettled) read
 // nothing until then and go on a few at a time, so hours of them reach the server as a trickle.
 const heldPasses = countingSemaphore(4);
+export const transcriptWaits = new TranscriptWaits((line) => logWarn(line));
 async function runTranscriptPass(sessionId: string, file: string, run: () => Promise<void>): Promise<void> {
   const pass = () => serializeTranscript(`ingest-session:${sessionId}`, () => serializeTranscript(file, async () => {
     transcriptRetries.delete(sessionId);
@@ -11280,10 +11284,11 @@ async function runTranscriptPass(sessionId: string, file: string, run: () => Pro
       if (transcriptRetries.has(sessionId)) throw new TranscriptIngestRetry(`Transcript ${sessionId} retains unread data`);
     } finally { transcriptRetries.delete(sessionId); }
   }));
-  if (vaultSettled()) return pass().then(() => void unsentTranscripts.delete(sessionId));
+  const through = () => { unsentTranscripts.delete(sessionId); transcriptWaits.end(sessionId); };
+  if (vaultSettled()) return pass().then(through);
   unsentTranscripts.add(sessionId);
   await whenVaultSettled(); // before the pass's own clock starts
-  return heldPasses.run(pass).then(() => void unsentTranscripts.delete(sessionId));
+  return heldPasses.run(pass).then(through);
 }
 // Sessions whose pass waited for the first Vault poll and has not gone through since, and
 // whether a startup scan that began before it is still catching up.
@@ -12752,7 +12757,7 @@ async function processSessionFilePass(
     // drains in bounded, convergent steps (see constant above) rather than
     // one giant batch. A trailing partial line (a large entry still being
     // written) is left for the next pass.
-    const ingest = await readTranscriptIngest({client:"claude",file:filePath,sessionId,offset:lastPosition,recoverBackup:!bakImageRecoveryDone.has(filePath)});
+    const ingest = await transcriptWaits.read({client:"claude",file:filePath,sessionId,offset:lastPosition,recoverBackup:!bakImageRecoveryDone.has(filePath)}, projectPath);
     assertTranscriptReadGeneration(ingest,stats.identity);
     const { bytesConsumed, metadata } = ingest;
     if (!bytesConsumed) return;
@@ -13536,11 +13541,11 @@ async function processCursorSessionPass(
 
   let result: { messages: ParsedMessage[]; maxRowId: number; totalCount: number };
   try {
-    result = await readTranscriptIngest({client:"cursorDb",file:dbPath,sessionId,offset:syncedCount});
+    result = await transcriptWaits.read({client:"cursorDb",file:dbPath,sessionId,offset:syncedCount}, workspacePath);
     if (transcriptCountReplaced(result,syncedCount)) {
       syncedCount = 0;
       setPosition(dbPath,0);
-      result = await readTranscriptIngest({client:"cursorDb",file:dbPath,sessionId,offset:0});
+      result = await transcriptWaits.read({client:"cursorDb",file:dbPath,sessionId,offset:0}, workspacePath);
     }
   } catch (err: any) {
     if (err.code === 'EACCES' || err.code === 'EPERM') {
@@ -13698,7 +13703,7 @@ async function processCursorTranscriptFilePass(
   try {
     // Windowed like claude ingest; the boundary keeps a multi line message
     // whole across passes (see cursorPassBoundary).
-    const ingest = await readTranscriptIngest({client:"cursor",file:filePath,sessionId,offset:lastPosition});
+    const ingest = await transcriptWaits.read({client:"cursor",file:filePath,sessionId,offset:lastPosition}, await cursorFolder(sessionId));
     assertTranscriptReadGeneration(ingest,stats.identity);
     const {messages,bytesConsumed} = ingest;
     if (!bytesConsumed) return;
@@ -13908,7 +13913,7 @@ async function processCodexSessionPass(
   try {
     // Windowed like claude ingest: one pass per window, continuation below.
     const cachedModel = codexModelPositions.get(filePath);
-    const ingest = await readTranscriptIngest({client:"codex",file:filePath,sessionId,offset:lastPosition,model:cachedModel?.model,modelKnown:cachedModel?.offset === lastPosition});
+    const ingest = await transcriptWaits.read({client:"codex",file:filePath,sessionId,offset:lastPosition,model:cachedModel?.model,modelKnown:cachedModel?.offset === lastPosition}, knownCwd);
     assertTranscriptReadGeneration(ingest,stats.identity);
     const {messages,bytesConsumed,metadata} = ingest;
     if (!bytesConsumed) return;
@@ -14257,9 +14262,10 @@ async function processGeminiSessionPass(
   titleCache: TitleCache,
   updateStateCallback: () => void
 ): Promise<void> {
-  if (transcriptOutOfScope("Gemini", sessionId, geminiWorkspace(filePath, activeConfig ?? {}))) return;
+  const workspace = geminiWorkspace(filePath, activeConfig ?? {});
+  if (transcriptOutOfScope("Gemini", sessionId, workspace)) return;
   try {
-    const ingest = await readTranscriptIngest({client:"gemini",file:filePath,sessionId,offset:0});
+    const ingest = await transcriptWaits.read({client:"gemini",file:filePath,sessionId,offset:0}, workspace);
     const allMessages = ingest.messages;
     let previousCount = geminiSyncedCounts.get(filePath) || 0;
     if (transcriptCountReplaced(ingest,previousCount)) { previousCount = 0; geminiSyncedCounts.delete(filePath); }
@@ -14507,7 +14513,7 @@ async function processOpencodeSessionPass(
   const db = store ?? opencodeDbPath(sessionId);
   const countKey = opencodeCountKey(db, sessionId);
   try {
-    const ingest = await readTranscriptIngest({client:"opencode",file:db,sessionId,offset:0});
+    const ingest = await transcriptWaits.read({client:"opencode",file:db,sessionId,offset:0});
     if (ingest.metadata.sessionExists === false) {
       opencodeSyncedCounts.delete(countKey);
       await pruneAcceptedTranscript(db,sessionId);
@@ -14887,7 +14893,7 @@ async function processTranscriptDeltaSessionPass(
     // grok-internal children (subagents, hidden sessions) sync through their
     // parent's transcript; ingesting them here would mint a top-level codecast
     // conversation per subagent.
-    const ingest = await readTranscriptIngest({client,file:filePath,sessionId,offset:0,...(mirror ? {mirror} : {})});
+    const ingest = await transcriptWaits.read({client,file:filePath,sessionId,offset:0,...(mirror ? {mirror} : {})}, NAMED_AFTER);
     // An Antigravity conversation another conversation started (a subagent,
     // conversation_summaries.db names its parent) is skipped the same way.
     if ((client === "grok" || client === "antigravity") && ingest.metadata.internal) return;
@@ -14917,6 +14923,7 @@ async function processTranscriptDeltaSessionPass(
     // A cloud mirror is judged at its watcher's event, and Cursor by its own
     // workspace database, which can name a folder the transcript does not record.
     if (!mirror && (client === "cursor" ? await cursorOutOfScope(sessionId) : transcriptOutOfScope(client, sessionId, projectPath))) return;
+    await transcriptWaits.foldersReady(sessionId, [projectPath, client === "cursor" && !mirror ? await cursorFolder(sessionId) : null]);
     const restored = piSyncedSigs.get(filePath) ? undefined : await restoreSyncedSignatures(ingest, sessionId, conversationCache);
     const syncedSigs = piSyncedSigs.get(filePath) ?? (mirror ? withMirrorSynced(restored ?? null, filePath, conversationCache[sessionId]) : restored) ?? new Map<string, string>();
     const { newMessages, orphanUuids, nextSynced } = await computeIngestSyncDelta(allMessages, ingest.signatures!, syncedSigs);
@@ -15188,16 +15195,11 @@ function buildReverseConversationCache(cache: ConversationCache): Record<string,
   return reverse;
 }
 
-export function findCachedSessionIdForConversation(
-  cache: Record<string, string>,
-  conversationId: string,
-): string | undefined {
-  let found: string | undefined;
-  for (const [sessionId, convId] of Object.entries(cache)) {
-    if (convId === conversationId) found = preferLiveSessionId(found, sessionId);
-  }
-  return found;
-}
+export const cachedSessionIdsOf = (cache: Record<string, string>, conversationId: string): string[] =>
+  Object.keys(cache).filter((sessionId) => cache[sessionId] === conversationId);
+
+export const findCachedSessionIdForConversation = (cache: Record<string, string>, conversationId: string): string | undefined =>
+  cachedSessionIdsOf(cache, conversationId).reduce<string | undefined>(preferLiveSessionId, undefined);
 
 function detectSessionAgentType(sessionId: string): AgentClientId {
   if (sessionId.startsWith("session-")) return "gemini";
@@ -21221,7 +21223,7 @@ function policyForPersist(
   });
 }
 
-function registerAppServerConversation(
+export function registerAppServerConversation(
   conversationId: string,
   threadId: string,
   opts: {
@@ -21232,6 +21234,7 @@ function registerAppServerConversation(
     sandbox?: PersistedCodexThread["sandbox"];
   } = {},
 ): void {
+  trackKnownValueCwd(opts.cwd);
   const updatedAt = opts.updatedAt ?? Date.now();
   const existingConversation = appServerThreads.get(threadId)?.conversationId;
   upsertAppServerThreadRegistration(appServerThreads, appServerConversations, conversationId, threadId, { cwd: opts.cwd, approvalPolicy: opts.approvalPolicy, sandbox: opts.sandbox });
@@ -21635,6 +21638,11 @@ class PersistedStartedSessions extends Map<string, StartedSessionInfo> {
 
 loadPersistedAppServerThreadRegistrations();
 const startedSessionTmux = new PersistedStartedSessions();
+/** A session started or found again: kept, and its folder's .env values are known from here on. */
+export function noteStartedSession(conversationId: string, info: StartedSessionInfo): void {
+  startedSessionTmux.set(conversationId, info);
+  trackKnownValueCwd(info.projectPath);
+}
 const restartingSessionIds = new Map<string, number>();
 const RESTART_GUARD_TTL_MS = 60_000;
 
@@ -27778,7 +27786,7 @@ async function launchBlankAgentPane(opts: {
   await typeIntoPane(tmuxSession, cmdText, conversationId, opts.stopped).catch(async (err) => { await endIfStopped(); throw err; });
   await endIfStopped();
   const entry: StartedSessionInfo = { tmuxSession, projectPath: cwd, startedAt: Date.now(), agentType, sessionId, ...(account.opencodeProfile ? { opencodeProfile: account.opencodeProfile } : {}) };
-  startedSessionTmux.set(conversationId, entry);
+  noteStartedSession(conversationId, entry);
   discoverAndLinkSession(conversationId, tmuxSession, cwd).catch(err => {
     log(`Session discovery failed for ${conversationId.slice(0, 12)}: ${err}`);
   });
@@ -27810,7 +27818,7 @@ async function startFreshSessionForDelivery(
   // restart reload) and a redundant session would otherwise be created and the live one orphaned.
   const reusable = await findLiveTmuxForConversation(conversationId);
   if (reusable) {
-    startedSessionTmux.set(conversationId, reusable);
+    noteStartedSession(conversationId, reusable);
     logDelivery(
       `Reusing live tmux ${reusable.tmuxSession} for conv=${conversationId.slice(0, 12)} instead of starting fresh`,
     );
@@ -29276,6 +29284,23 @@ let launchdOwnedAtBoot = false;
 // second, 14k an hour), sequential.
 const HISTORY_IMPORT_MAX_AGE_MS = Number.POSITIVE_INFINITY;
 const HISTORY_IMPORT_PACE_MS = 250;
+// The history import (decision sd-2537): a machine just linked to an account
+// uploads every transcript on disk, not only the last week's the sweep
+// covers. One file at a time with a pause between, so a machine with
+// thousands of transcripts trickles them in. The server keeps a session
+// that was already over a week old when it arrived out of the inbox
+// (conversations.history_import); search and history have it. The flag
+// clears only after a full pass in which every folder could be read, so any
+// other import resumes on the next start and skips what already synced.
+export async function runHistoryImport(sweep: (reason: string, opts: { maxAgeMs: number; concurrency: number; paceMs: number; onFolderUnread: () => void }) => Promise<void>): Promise<void> {
+  if (!readConfig()?.history_import_pending) return;
+  log("History import: uploading every transcript on disk");
+  let unread = 0;
+  await sweep("History import", { maxAgeMs: HISTORY_IMPORT_MAX_AGE_MS, concurrency: 1, paceMs: HISTORY_IMPORT_PACE_MS, onFolderUnread: () => { unread++; } });
+  if (unread) return log(`History import: the folders of ${unread} transcript(s) could not be read; the next start imports again`);
+  patchConfig({ history_import_pending: undefined });
+  log("History import: done");
+}
 
 
 // Mutual supervision: the launchd watchdog revives the daemon, and the daemon
@@ -29893,6 +29918,14 @@ function getCursorMaxRowId(dbPath: string): number {
   }
 }
 
+const cursorFolders = new Map<string, string>();
+/** The folder of a Cursor conversation, looked up until it is found. */
+async function cursorFolder(sessionId: string): Promise<string | null> {
+  const folder = cursorFolders.get(sessionId) ?? await findWorkspacePathForCursorConversation(sessionId);
+  if (folder) cursorFolders.set(sessionId, folder);
+  return folder;
+}
+
 export async function findWorkspacePathForCursorConversation(sessionId: string): Promise<string | null> {
   const home = process.env.HOME || "";
   const root = path.join(detectCursorPath(), "User", "workspaceStorage");
@@ -29931,6 +29964,15 @@ export function transcriptRetrySync(syncs: Map<string, InvalidateSync>, key: str
 // and the unsynced sweep all run these.
 export function syncClaudeTranscript(deps: TranscriptSyncDeps, filePath: string, sessionId: string, projectPath: string, parentConversationId?: string): Promise<void> {
   return processSessionFile(filePath, sessionId, projectPath, deps.syncService, deps.config.user_id!, deps.config.team_id, deps.conversationCache, deps.retryQueue, deps.pendingMessages, deps.titleCache, deps.updateState, parentConversationId);
+}
+/** One transcript of a sweep, which hears of it when a folder it names could not be read. */
+export async function sweepClaudeTranscript(deps: TranscriptSyncDeps, onFolderUnread: (() => void) | undefined, ...transcript: [filePath: string, sessionId: string, projectPath: string, parentConversationId?: string]): Promise<void> {
+  try {
+    await retryOnIngestCapacity(() => syncClaudeTranscript(deps, ...transcript));
+  } catch (err) {
+    if (err instanceof FolderNotReadableError) onFolderUnread?.();
+    throw err;
+  }
 }
 export function syncCursorTranscript(deps: TranscriptSyncDeps, filePath: string, sessionId: string): Promise<void> {
   return processCursorTranscriptFile(filePath, sessionId, deps.syncService, deps.config.user_id!, deps.config.team_id, deps.conversationCache, deps.retryQueue, deps.pendingMessages, deps.updateState);
@@ -32089,7 +32131,7 @@ async function main(): Promise<void> {
             // The map is persisted: an entry from before this boot is what the
             // scan corrects, one started since is a delivery's and is fresher.
             if (!((startedSessionTmux.get(tmuxConvId)?.startedAt ?? 0) >= DAEMON_BOOTED_AT)) {
-              startedSessionTmux.set(tmuxConvId, {
+              noteStartedSession(tmuxConvId, {
                 tmuxSession: recoveredTmuxSession,
                 projectPath: tmuxProjectPath || process.env.HOME || "/tmp",
                 startedAt: await tmuxSessionCreatedAtMs(recoveredTmuxSession),
@@ -32198,7 +32240,7 @@ async function main(): Promise<void> {
     // drain. updateState is declared just below; onEnqueue only fires from
     // add(), which runs well after setup, so the forward reference is safe.
     onEnqueue: () => updateState(),
-    scopeOf: ({ sessionId, conversationId }) => passScope((sessionId as string | undefined) ?? findCachedSessionIdForConversation(conversationCache, conversationId as string), persistedAppServerThreads.get(conversationId as string)?.cwd),
+    scopeOf: ({ sessionId, conversationId }) => passScope((sessionId as string | undefined) ?? [findCachedSessionIdForConversation(conversationCache, conversationId as string), ...cachedSessionIdsOf(conversationCache, conversationId as string)], persistedAppServerThreads.get(conversationId as string)?.cwd),
   });
 
   retryQueueRef = retryQueue; useOwnMessageQueue(retryQueue);
@@ -33401,7 +33443,7 @@ async function main(): Promise<void> {
   // watcher. Runs at startup (files missed while the daemon was down), on wake (the
   // watcher's FSEvents stream may have gone silent across a sleep), and after
   // reconciliation rewinds positions (so its repair actually ships, not just resets).
-  const runUnsyncedSweepOnce = async (reason: string, opts: { maxAgeMs?: number; concurrency?: number; paceMs?: number } = {}) => {
+  const runUnsyncedSweepOnce = async (reason: string, opts: { maxAgeMs?: number; concurrency?: number; paceMs?: number; onFolderUnread?: () => void } = {}) => {
     // Every Claude config dir's projects tree (claudeConfigDirs.ts).
     const claudeProjectsRoots = claudeProjectsDirs().filter((dir) => fs.existsSync(dir));
     if (claudeProjectsRoots.length === 0) {
@@ -33466,7 +33508,7 @@ async function main(): Promise<void> {
         }
 
         log(`${reason}: Syncing ${sessionId}${parentConversationId ? ` (subagent of ${parentConversationId})` : ""}`);
-        await retryOnIngestCapacity(() => syncClaudeTranscript(transcriptDeps, filePath, sessionId, projectPath, parentConversationId));
+        await sweepClaudeTranscript(transcriptDeps, opts.onFolderUnread, filePath, sessionId, projectPath, parentConversationId);
       }, reason);
 
       // Resolve any remaining pending subagent parents after all files processed
@@ -33508,22 +33550,6 @@ async function main(): Promise<void> {
     }
   };
 
-  // The history import (decision sd-2537): a machine just linked to an account
-  // uploads every transcript on disk, not only the last week's the sweep
-  // covers. One file at a time with a pause between, so a machine with
-  // thousands of transcripts trickles them in. The server keeps a session
-  // that was already over a week old when it arrived out of the inbox
-  // (conversations.history_import); search and history have it. The flag
-  // clears only after a full pass, so an interrupted import resumes on the
-  // next start and skips what already synced.
-  const runHistoryImport = async (): Promise<void> => {
-    if (!readConfig()?.history_import_pending) return;
-    log("History import: uploading every transcript on disk");
-    await syncUnsyncedFiles("History import", { maxAgeMs: HISTORY_IMPORT_MAX_AGE_MS, concurrency: 1, paceMs: HISTORY_IMPORT_PACE_MS });
-    patchConfig({ history_import_pending: undefined });
-    log("History import: done");
-  };
-
   // Expose the sweep to reconciliation (watcher-independent backstop) and define the
   // wake-recovery handler the event-loop monitor calls. Reentrancy is guarded so a
   // burst of wake ticks collapses to a single restart+sweep in flight, and a
@@ -33559,7 +33585,7 @@ async function main(): Promise<void> {
 
   // Run startup scan in background (don't block daemon startup)
   startupCatchUp = !vaultSettled();
-  syncUnsyncedFiles("Startup scan").finally(() => { startupCatchUp = false; }).then(runHistoryImport).then(async () => {
+  syncUnsyncedFiles("Startup scan").finally(() => { startupCatchUp = false; }).then(() => runHistoryImport(syncUnsyncedFiles)).then(async () => {
     // Backfill: detect unlinked plan handoff children.
     //
     // Iterates FILES (one readdir per project dir), not cache entries: the old

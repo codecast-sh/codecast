@@ -1,6 +1,7 @@
 import { open } from "node:fs/promises";
 
-export async function readCodexModelBeforeOffset(filePath: string, offset: number, maxLineBytes = Infinity): Promise<string | undefined> {
+/** What the last turn that starts before `offset` runs with. */
+export async function readCodexTurnBeforeOffset(filePath: string, offset: number, maxLineBytes = Infinity): Promise<{ model?: string; cwd?: string } | undefined> {
   if (offset === 0) return undefined;
   const file = await open(filePath, "r");
   let end = offset;
@@ -20,7 +21,10 @@ export async function readCodexModelBeforeOffset(filePath: string, offset: numbe
         if (!lines[index].includes('"turn_context"')) continue;
         let entry;
         try { entry = JSON.parse(lines[index]); } catch { continue; }
-        if (entry.type === "turn_context") return typeof entry.payload?.model === "string" ? entry.payload.model : undefined;
+        if (entry.type === "turn_context") {
+          const said = (value: unknown) => typeof value === "string" ? value : undefined;
+          return { model: said(entry.payload?.model), cwd: said(entry.payload?.cwd) };
+        }
       }
       end = start;
     }
@@ -29,3 +33,6 @@ export async function readCodexModelBeforeOffset(filePath: string, offset: numbe
     await file.close();
   }
 }
+
+export const readCodexModelBeforeOffset = async (...asked: Parameters<typeof readCodexTurnBeforeOffset>): Promise<string | undefined> =>
+  (await readCodexTurnBeforeOffset(...asked))?.model;
