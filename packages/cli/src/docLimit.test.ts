@@ -43,8 +43,10 @@ describe("cast doc limit", () => {
   });
 
   test("names the plans and pages it stands on, and which pages go on showing it", async () => {
-    const out = (await limitDoc(server({ limited: true, changed: true, plans: ["pl-1"], pages: ["woodpage"], decision_pages: ["cardpage", "cardtwo"], pages_unread: true }).post, "d1")).lines.join("\n");
-    expect(out).toMatch(/The document of pl-1\. That plan's title and goal may be copied from it\. They stay/);
+    const out = (await limitDoc(server({ limited: true, changed: true, plans: ["pl-1", "pl-2"], public_plans: ["pl-2"], pages: ["woodpage"], decision_pages: ["cardpage", "cardtwo"], pages_unread: true }).post, "d1")).lines.join("\n");
+    expect(out).toMatch(/The document of pl-1, pl-2\. Those plans' title and goal may be copied from it\. They stay/);
+    expect(out).toMatch(/pl-1: its page isn't public\n {2}pl-2: its page is public, so anyone with the link reads them/);
+    expect(out).toContain("Messages in shared sessions may still hold its text.");
     expect(out).toMatch(/This page stops showing its cells, to you as well: woodpage/);
     expect(out).toMatch(/These pages of decisions go on showing the cells they had: cardpage, cardtwo/);
     expect(out).toMatch(/more pages with sheets than were looked at/);
