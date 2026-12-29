@@ -98,6 +98,29 @@ describe("a 5 hour refusal takes the account out everywhere", () => {
     expect(await w.percent("bobs", "j", bob)).toBe(12);
   });
 
+  test("a machine that went offline before the pass still takes the account out for the others", async () => {
+    const w = await world();
+    const one = await w.device(w.ada, "one", [w.profile("j", "j@x.com", w.usage(10, w.now - HOUR))], { active_email: "j@x.com" });
+    await w.device(w.ada, "two", [w.profile("j", "j@x.com", w.usage(10, w.now - HOUR))]);
+    await w.refuse("one", w.now - 1000, w.banner(w.resetIn(3)));
+    await w.patch(one, { last_seen: w.now - HOUR });
+    await w.pass();
+    expect(await w.percent("two", "j")).toBe(100);
+  });
+
+  test("a team share made during the limit reads it at once", async () => {
+    const w = await world();
+    const team = await w.insert("teams", { name: "Team", created_at: 1 });
+    const bob = await w.person("bob");
+    for (const user_id of [w.ada, bob]) await w.insert("team_memberships", { team_id: team, user_id, role: "member", joined_at: 1 });
+    await w.device(w.ada, "adas", [w.profile("j", "j@x.com", w.usage(10, w.now - HOUR))], { active_email: "j@x.com" });
+    await w.refuse("adas", w.now - 1000, w.banner(w.resetIn(3)));
+    await w.pass();
+    const shareId = await w.share(w.ada, "j@x.com", "adas", { team_id: team });
+    await w.device(bob, "bobs", [{ name: "pool-j", email: "j@x.com", pool_share_id: shareId }]);
+    expect(await w.percent("bobs", "pool-j", bob)).toBe(100);
+  });
+
   test("a second refusal of the same reset outranks a meter read between the two, and a late older one changes nothing", async () => {
     const w = await pooled();
     const reset = w.resetIn(2);

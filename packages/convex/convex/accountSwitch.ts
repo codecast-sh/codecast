@@ -1710,7 +1710,7 @@ export const autoSwitchCheck = internalMutation({
     const now = Date.now();
     const pass = await claimRecoveryPass(ctx, args, now);
     if (!pass) return { acted: "covered" };
-    const { online, primary: laptop } = await listOnlineDevices(ctx, args.user_id, now);
+    const { devices, online, primary: laptop } = await listOnlineDevices(ctx, args.user_id, now);
     const ownFleetHosts = new Set(online.filter(runsOwnFleet).map((d) => d.device_id));
     const hostPass = !!args.device_id;
     const listedAll = await listBlockedConversations(ctx, args.user_id, false);
@@ -1728,9 +1728,9 @@ export const autoSwitchCheck = internalMutation({
     }
     // Before anything can end the pass: a limit message is a fact about the
     // account, whether or not this machine may act on it. The person's pass
-    // reads every machine, so one that is kept for its records or whose
-    // recovery is off still tells the others.
-    await recordLimits(ctx, args.user_id, hostPass ? online.filter((d) => d.device_id === args.device_id) : online,
+    // reads every machine, so one that has gone offline since, is kept for its
+    // records or has recovery off still tells the others.
+    await recordLimits(ctx, args.user_id, hostPass ? devices.filter((d) => d.device_id === args.device_id) : devices,
       [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept], now);
     // Every re-check this pass books is for the same machine.
     const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };

@@ -1,5 +1,5 @@
 // The account switch a machine recommends and waits for a yes on.
-import { rankPlaced, type Placement } from "./accountRank";
+import { rankPlaced, type AccountPlacement } from "./accountRank";
 import { fallbackProfiles, recoveryModeOf, usageStanding, type CcUsage, type RecoveryDecision } from "./usageLimits";
 
 type ProposalDevice = {
@@ -15,7 +15,7 @@ type ProposalDevice = {
   ask_first?: boolean | null;
   auto_switch?: boolean | null;
   auto_continue?: boolean | null;
-  profiles?: ReadonlyArray<Placement & {
+  profiles?: ReadonlyArray<AccountPlacement & {
     name?: string;
     email?: string;
     usage?: CcUsage | null;

@@ -4,7 +4,7 @@
 // and spent its 5 hour window in half an hour. Here a machine counts who is
 // already on each account, moves still on their way included, and
 // rankForMachine (shared accountRank.ts) orders the accounts by that.
-import type { AccountChoice, Placement } from "@codecast/shared/contracts";
+import type { AccountChoice, AccountPlacement } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
 import { fleetAccount } from "../ccAccountsShared";
 
@@ -70,7 +70,7 @@ export async function accountChoice(
 }
 
 /** A choice as it stands for one account, sent with the profile. */
-export function placementOf(profile: { email?: string }, choice: AccountChoice | undefined): Placement {
+export function placementOf(profile: { email?: string }, choice: AccountChoice | undefined): AccountPlacement {
   if (!choice) return {};
   const email = key(profile.email);
   return { on_machines: choice.machines?.get(email) ?? 0, ...(choice.kept?.has(email) ? { kept: true } : {}) };
