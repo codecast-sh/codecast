@@ -14,7 +14,8 @@ const NOTE_PREFIX = "clean-chat:";
 /**
  * Turn a session's clean chat on or off. The thread follows at once. The agent
  * learns it from a note held for its next turn, so the switch never starts a
- * turn; switching back before that turn takes the unread note away.
+ * turn. A note still held gives way to this one. It says nothing of what the
+ * agent knows, since a start or a compaction reads the mode too (talkContextOf).
  */
 export async function performSetSessionCleanChat(ctx: any, userId: Id<"users">, conversationId: Id<"conversations">, on: boolean): Promise<void> {
   const conv = await ctx.db.get(conversationId);
@@ -29,11 +30,8 @@ export async function performSetSessionCleanChat(ctx: any, userId: Id<"users">, 
 
   const held: any[] = await ctx.db.query("pending_messages")
     .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "held")).collect();
-  const unread = held.filter((row) => row.client_id?.startsWith(NOTE_PREFIX));
-  for (const row of unread) await ctx.db.patch(row._id, { status: "cancelled", cancelled_at: Date.now() });
-  // The unread note was the opposite switch, so the agent already talks this way.
-  if (unread.length) return;
   const now = Date.now();
+  for (const row of held) if (row.client_id?.startsWith(NOTE_PREFIX)) await ctx.db.patch(row._id, { status: "cancelled", cancelled_at: now });
   await insertEnqueuedPendingMessage(ctx, {
     conversationId: conv._id,
     fromUserId: conv.user_id,
