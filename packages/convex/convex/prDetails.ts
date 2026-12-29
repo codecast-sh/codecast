@@ -30,7 +30,7 @@ export const apply = internalMutation({
           (!!entry.external_id && entry.external_id === check.external_id) || (entry.name === check.name && entry.suite_id === check.suite_id),
         )).map((check) => {
           const previous = pr.checks?.find((entry) => entry.external_id === check.external_id);
-          return { ...check, event: previous?.event ?? check.event };
+          return { ...check, event: previous?.event ?? check.event, ...(args.head_sha ? { sha: args.head_sha } : {}) };
         }),
         ...recent,
       ];
