@@ -15,6 +15,9 @@ export function registerCiRoutes(http: HttpRouter): void {
   registerCliRoute(http, "/cli/ci/request", async (ctx, body) => ctx.runMutation(api.ciLeases.request, body));
   // Posts the commit's stored state to GitHub within this request (ciPost.ts): no scheduled job.
   registerCliRoute(http, "/cli/ci/post", async (ctx, body) => ctx.runAction(internal.ciPost.now, body));
+  // Which machines may speak for the CI (ciRunners.ts).
+  registerCliRoute(http, "/cli/ci/runners", async (ctx, body) => ctx.runQuery(api.ciRunners.list, body));
+  registerCliRoute(http, "/cli/ci/runners/set", async (ctx, body) => ctx.runMutation(api.ciRunners.set, body));
   registerCliRoute(http, "/cli/ci/lease/register-pool", async (ctx, body) => ctx.runMutation(api.ciLeases.registerPool, body));
   registerCliRoute(http, "/cli/ci/lease/pending", async (ctx, body) => ctx.runQuery(api.ciLeases.pending, body));
   // The Ship-to-Live page's rows, one route per table (shipToLive.ts, read by scripts/ship-to-live/fetch.ts).

@@ -29,6 +29,9 @@ const ciFailureValidator = v.object({
   excerpt: v.string(),
 });
 
+/** Who a CI machine's write came from, and the machine their token is bound to (lib/ciRunner.ts). */
+export const runnerCaller = v.object({ user_id: v.id("users"), device_id: v.optional(v.string()) });
+
 /** One job of our own CI runner's verdict on a commit (`cast ci record`): failing tests in CiFailure's shape. */
 export const runnerJob = v.object({
   name: v.string(),
@@ -145,6 +148,8 @@ export const deployTables = {
     // a landing run that ran under it.
     same_config: v.optional(v.boolean()),
     jobs: v.optional(v.array(runnerJob)),
+    // Who recorded a runner row, and the machine their token is bound to (lib/ciRunner.ts); no device: an unbound token.
+    recorded_by: v.optional(runnerCaller),
     // A workflow run's file (`.github/workflows/ci.yml`), so a reader can ask for one workflow's verdict.
     path: v.optional(v.string()),
     status: v.string(),
@@ -198,6 +203,8 @@ export const deployTables = {
     claimed_at: v.optional(v.number()),
     // When the holder's run first recorded itself (ciVerdicts.record); absent until then, and again at each claim.
     started_at: v.optional(v.number()),
+    // Who claimed it, as commit_ci.recorded_by.
+    claimed_by: v.optional(runnerCaller),
     heartbeat_at: v.optional(v.number()),
     // How many times the sha was claimed: above 1, a host died (or gave it back) mid-run.
     attempts: v.number(),
@@ -257,6 +264,9 @@ export const deployTables = {
     // Land pushes onto the branch only a commit this pool passed as a landing run (`cast ci gate`, landingCi.ts);
     // absent is off. Switched here, never by a commit, so a dead pool cannot block the change that turns it off.
     landing_gate: v.optional(v.object({ on: v.boolean(), at: v.number(), by: v.string() })),
+    // The machines that may speak for the repository's CI besides the caller's own reserved for it (lib/ciRunner.ts,
+    // `cast ci runners`). Absent: any machine of a team admin.
+    runners: v.optional(v.array(v.object({ user_id: v.id("users"), device_id: v.string(), at: v.number(), by: v.id("users") }))),
     // The pool controller's last pass with work waiting, or that failed: what it did and the hosts it found (ciPool.recordPass).
     last_pass: v.optional(v.object({ saw: v.string(), at: v.number() })),
     // The standing alert that no host picks up a landing's CI (ciUnclaimed.ts): the request it named and when it was

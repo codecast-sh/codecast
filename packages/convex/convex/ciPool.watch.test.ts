@@ -49,7 +49,7 @@ async function setup(history: string[]) {
   const { user } = await t.run(async (ctx) => {
     const user = await ctx.db.insert("users", { name: "CI host", email: "ci@acme.dev" } as any);
     const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 } as any);
-    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "admin", joined_at: 1 } as any);
     await ctx.db.insert("github_app_installations", { installation_id: 1, account_login: "codecast-sh", account_type: "Organization", repository_selection: "all", team_id: team } as any);
     await ctx.db.insert("github_installation_tokens", { installation_id: 1, token: "test-token", expires_at: Date.now() + 3_600_000 } as any);
     return { user };
