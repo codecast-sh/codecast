@@ -130,7 +130,7 @@ import {
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, assertOwnTokenName, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
 import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
-import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
+import { keptStoppedText, recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
@@ -4661,24 +4661,32 @@ accountsCmd
     "--continue",
     "also restart every limit/auth-blocked session (last 48h) on the new account and send it a 'continue' (runs via the daemon)"
   )
+  .option("--session <id>", "with --continue: restart only this session, which a machine kept for its records may allow by name")
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
   .action(async (typed: string, options: any) => {
     const pick = poolPick(listProfiles(), typed);
+    if (options.session && !options.continue) {
+      console.error("--session names what --continue restarts: add --continue");
+      process.exit(1);
+    }
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const reviveArgs = { profile: pick.name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
+      const only = options.session ? { conversation_ids: [await resolveConversationFullId(readConfig() ?? {}, options.session)] } : {};
+      const reviveArgs = { profile: pick.name, ...only, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
       const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
       const probe = await post({ ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
         : "";
+      const kept = keptStoppedText(probe.kept, probe.kept_on);
+      const keptNote = kept ? `; ${kept}` : "";
       if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
-        console.log(`${c.yellow}!${c.reset} ${count} blocked session(s) would be restarted + continued (of ${probe.total_blocked ?? count} flagged in the last 48h)${subNote}.`);
+        console.log(`${c.yellow}!${c.reset} ${count} blocked session(s) would be restarted + continued (of ${probe.total_blocked ?? count} flagged in the last 48h)${subNote}${keptNote}.`);
         console.log(`${c.dim}  re-run with --yes to revive all of them, or switch without --continue and nudge sessions individually${c.reset}`);
         process.exit(1);
       }
@@ -4687,7 +4695,7 @@ accountsCmd
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
-        subNote
+        subNote + keptNote
       );
       return;
     }
@@ -4720,19 +4728,20 @@ accountsCmd
     const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
       ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not continued — add --include-subagents to continue them)`
       : "";
+    const kept = keptStoppedText(probe.kept, probe.kept_on);
     if (count === 0) {
-      console.log(`${c.dim}No sessions are blocked on a usage limit or dropped connection.${subNote}${c.reset}`);
+      console.log(`${c.dim}${kept ? `Nothing to continue. ${kept}.` : "No sessions are blocked on a usage limit or dropped connection."}${subNote}${c.reset}`);
       return;
     }
     if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
-      console.log(`${c.yellow}!${c.reset} ${count} session(s) would get a 'continue'${subNote}. Re-run with --yes to proceed.`);
+      console.log(`${c.yellow}!${c.reset} ${count} session(s) would get a 'continue'${subNote}${kept ? `; ${kept}` : ""}. Re-run with --yes to proceed.`);
       process.exit(1);
     }
     const result = await cliPost("/cli/accounts/continue-blocked", reviveArgs);
     const restartNote = (result.restarted ?? 0) > 0
       ? ` (${result.restarted} restarted first so they run on the current account)`
       : "";
-    console.log(`${c.green}✓${c.reset} queued 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}`);
+    console.log(`${c.green}✓${c.reset} queued 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}${kept ? `; ${kept}` : ""}`);
   });
 
 // The active account's usage windows, from the daemon's cache (no provider
