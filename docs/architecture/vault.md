@@ -332,7 +332,7 @@ both got and the scheduled next step (`closeVault`); it goes when all is done.
 A step that failed or was canceled reads as stopped: Settings shows what is
 still open with Resume, which sends the switch's own value again. With no row,
 the same value again does nothing, so a secret an admin opened since stays open. Once closed, Settings
-keeps naming what the whole team can still use (`shared`). A secret already restricted keeps the people it names, one with `team: use` included: the whole team still reads it, and the review counts those apart (`adminsOnlyPreview`). From then on a secret
+keeps naming what the whole team can still use (`shared`). A secret already restricted keeps the people it names, one with `team: use` included: the whole team still reads it, and the review counts those apart (`adminsOnlyPreview`), and the open requests that keep a member who asked (`asked`). From then on a secret
 that names nobody lands the same way (`defaultAccessFor`, at create and at
 request); its author keeps manage, and a request's asker keeps use. Turning it
 off changes only what lands next. Becoming an admin, stopping, or leaving is

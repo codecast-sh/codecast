@@ -30,7 +30,7 @@ import { KeyCap } from "../KeyCap";
 import { ScopePicker, type VaultScope } from "./AddSecretDialog";
 import { AccessChip, OnlyPicker } from "./AccessSection";
 import { grantTo } from "@codecast/shared/contracts/secretAccess";
-import { ADMINS_PICK, accessOfPicks, useRequestAsker, type OnlyPick } from "../../hooks/useCreateSecret";
+import { ADMINS_PICK, accessOfPicks, useKeptAsker, type OnlyPick } from "../../hooks/useCreateSecret";
 import { CommandDisclosure, KindGlyph, Row } from "./parts";
 import { FIELD_MONO, VAULT_DIALOG } from "../../lib/secretLook";
 import { cn } from "../../lib/utils";
@@ -39,8 +39,8 @@ import { shareSigninLedger, signinAutofillLedger } from "../../lib/secretLedgers
 import { vaultFailure } from "./vaultModel";
 import { useSampleVault, type SampleVault } from "./sampleVault";
 import { modernButton } from "../ui/modernLook";
-import { teamMembersOf } from "../../lib/activeTeam";
-import { useVaultAdminsOnly, useVaultGroups } from "../../hooks/useSyncSecrets";
+import { rosterOfTeam } from "../../lib/activeTeam";
+import { useSyncVaultGroups, useVaultAdminsOnly, useVaultGroups } from "../../hooks/useSyncSecrets";
 
 type Team = { id: string; name: string } | null;
 type Saved = { short_id: string; name: string; host: string; cookies: number; action: "created" | "rotated" | "filled"; account_hint?: string };
@@ -186,21 +186,26 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
   const devices = useDevices();
   const laptops = useLaptops(useSampleVault() ? SAMPLE_LAPTOPS : devices.onlineLocals);
   const laptopNames = useMemo(() => listedDeviceNames(laptops), [laptops]);
-  const roster = useInboxStore((s) => teamMembersOf(s));
-  const teamPeople = peopleOf(roster).length;
-  const adminIds = peopleOf(roster).filter((m: any) => m.role === "admin").map((m: any) => String(m._id));
+  // The team it lands in, which for a request may not be the workspace that is open: its roster is then not held, and the review says it has no count.
+  const roster = useInboxStore((s) => rosterOfTeam(s, team?.id));
+  useSyncVaultGroups(team?.id);
   const adminsOnly = useVaultAdminsOnly(team?.id);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const groups = useVaultGroups(team?.id);
   // Restricted with Only: the admins when picked, the picked people, the people in the picked groups, and the person saving it.
   // Naming nobody in an admins only Vault is the admins: the review says so and the save carries it, whatever the switch says when the laptop gets to it.
-  // A request nobody restricted lands the same way, and the person who asked keeps use of it.
-  const asker = useRequestAsker(replacing);
+  // A request nobody restricted lands the same way.
   const toAdmins = !only?.length && adminsOnly && (!replacing || (replacing.status === "requested" && !replacing.access));
-  const audience: OnlyPick[] | undefined = toAdmins ? [ADMINS_PICK, ...(asker && !asker.admin ? [asker.pick] : [])] : only;
-  const people = audience?.length
-    ? new Set([me, ...audience.flatMap((p) => (p.to.admins ? adminIds : p.to.user ? [p.to.user] : (groups.find((g) => g._id === p.to.group)?.people ?? []).map((x) => x._id)))]).size
-    : teamPeople;
+  const shown = toAdmins ? [ADMINS_PICK] : only;
+  // The person who asked keeps use of it, whoever else it goes to.
+  const asker = useKeptAsker(replacing, shown ?? null);
+  const audience = asker ? [...(shown ?? []), asker] : shown;
+  const idsOf = (p: OnlyPick) =>
+    p.to.admins ? roster && peopleOf(roster).filter((m: any) => m.role === "admin").map((m: any) => String(m._id))
+      : p.to.user ? [p.to.user]
+        : groups.find((g) => g._id === p.to.group)?.people.map((x) => x._id) ?? null;
+  const reached = audience?.length ? audience.map(idsOf) : [roster && peopleOf(roster).map((m: any) => String(m._id))];
+  const people = reached.some((ids) => !ids) ? null : new Set([...(audience?.length ? [me] : []), ...reached.flatMap((ids) => ids ?? [])]).size;
   // The laptop the person picked, or the one they pressed on: the check, the review and the save all stay on it.
   const [picked, setPicked] = useState<Device | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -545,7 +550,8 @@ export function SigninRequestFill({ row, onSaving, onSaved }: { row: SecretMeta;
  */
 export function SigninAutofill({ team, asked }: { team: Team; asked: number }) {
   const { onlineLocals, devices } = useDevices();
-  const people = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
+  const roster = useInboxStore((s) => rosterOfTeam(s, team?.id));
+  const people = roster && peopleOf(roster).length;
   const where = team ? { team_id: team.id as Id<"teams"> } : { personal: true };
   const { data: grant } = useQueryNoThrow(api.signinAutofill.mine, where);
   const set = useMutation(api.signinAutofill.set);

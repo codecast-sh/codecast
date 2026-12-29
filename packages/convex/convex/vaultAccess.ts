@@ -367,10 +367,14 @@ export const adminsOnlyPreview = query({
     const everyone = rows.filter((r) => r.access?.team === "use").length;
     const keeps = await usersWithUse(ctx, { workspace, access: adminsOnlyAccess() as any });
     const namer = personNamer(ctx, admin as Id<"users">);
+    const members = await usersWithUse(ctx, { workspace });
+    // An open request keeps the person who asked, so it closes to them besides the admins.
+    const askerOf = (r: (typeof rows)[number]) => String(askerKept(r) ?? "");
+    const asked = open.filter((r) => members.has(askerOf(r)) && !keeps.has(askerOf(r))).length;
     const loses = [];
-    for (const id of await usersWithUse(ctx, { workspace })) {
+    for (const id of members) {
       // Losing use takes a secret that closes and does not keep them as its asker.
-      const user = keeps.has(id) || open.every((r) => String(askerKept(r) ?? "") === id) ? null : await ctx.db.get(id as Id<"users">);
+      const user = keeps.has(id) || open.every((r) => askerOf(r) === id) ? null : await ctx.db.get(id as Id<"users">);
       if (user && !user.is_bot) loses.push(await namer.name(user));
     }
     const row = await closingOf(ctx, args.team_id);
@@ -378,7 +382,7 @@ export const adminsOnlyPreview = query({
     const closing = row ? { left: row.cursor === undefined ? 0 : open.length, stopped: job?.state.kind !== "pending" && job?.state.kind !== "inProgress" } : null;
     const on = !!(await ctx.db.get(args.team_id))?.vault_admins_only;
     const shared = on && !closing ? rows.filter((r) => closesToAdmins(r) || r.access?.team === "use").map((r) => ({ short_id: r.short_id, name: r.name })) : [];
-    return { on, closing, shared, open: open.length, restricted: rows.length - open.length - everyone, everyone, loses, stored: open.some((r) => r.status === "ready") };
+    return { on, closing, shared, open: open.length, asked, restricted: rows.length - open.length - everyone, everyone, loses, stored: open.some((r) => r.status === "ready") };
   },
 });
 

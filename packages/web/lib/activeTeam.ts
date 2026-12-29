@@ -43,17 +43,22 @@ export function teamMembersOf(s: any): any[] {
   return out;
 }
 
+/** The roster of a named team, for a surface about something in that team whichever workspace is open: null while the store does not hold it. Stable per roster, so safe as a selector. */
+export function rosterOfTeam(s: any, teamId: string | null | undefined): any[] | null {
+  const list = s?.teamMembers as any[] | null | undefined;
+  if (!teamId || !list?.length) return null;
+  const active = activeTeamIdOf(s);
+  if (list.every((m) => (m?.roster_team ?? active) === teamId)) return list;
+  if (teamId === active) return teamMembersOf(s).length ? teamMembersOf(s) : null;
+  return null;
+}
+
 /** A person's place in `teamId`, by that team's roster in the store: null when they are not in it, undefined while it is not held. */
 export function seatInTeam(s: any, teamId: string | null | undefined, userId: string | null | undefined): "admin" | "member" | null | undefined {
-  const list = s?.teamMembers as any[] | null | undefined;
-  if (!teamId || !userId || !list) return undefined;
-  let held = false;
-  for (const m of list) {
-    if ((m?.roster_team ?? activeTeamIdOf(s)) !== teamId) continue;
-    held = true;
-    if (String(m._id) === userId) return m.role === "admin" ? "admin" : "member";
-  }
-  return held ? null : undefined;
+  const held = userId ? rosterOfTeam(s, teamId) : null;
+  if (!held) return undefined;
+  const m = held.find((x) => String(x._id) === userId);
+  return m ? (m.role === "admin" ? "admin" : "member") : null;
 }
 
 /** Whether the signed-in person is an admin of `teamId`, by that team's roster in the store (false while it is not held). */

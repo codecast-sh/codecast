@@ -62,7 +62,7 @@ test("on, every open secret closes to members and stays readable by admins; one 
   await add(s, s.ana, "prod-db");
   await add(s, s.ana, "shared-with-ben", { access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
   await benRead(s, "prod-db");
-  expect(await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toEqual({ on: false, closing: null, shared: [], open: 2, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
+  expect(await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toEqual({ on: false, closing: null, shared: [], open: 2, asked: 0, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
 
   expect(await switchOn(s)).toEqual({ on: true });
   // His own too: the switch closes what was open, whoever added it.
@@ -81,17 +81,20 @@ test("on, every open secret closes to members and stays readable by admins; one 
 test("the preview names only who loses use of something that closes, and says when a value was there to copy", async () => {
   const s = await setup();
   const preview = () => s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme });
-  expect(await preview()).toEqual({ on: false, closing: null, shared: [], open: 0, restricted: 0, everyone: 0, loses: [], stored: false });
+  expect(await preview()).toEqual({ on: false, closing: null, shared: [], open: 0, asked: 0, restricted: 0, everyone: 0, loses: [], stored: false });
   await add(s, s.ana, "shared-with-ben", { access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
-  expect(await preview()).toEqual({ on: false, closing: null, shared: [], open: 0, restricted: 1, everyone: 0, loses: [], stored: false });
+  expect(await preview()).toEqual({ on: false, closing: null, shared: [], open: 0, asked: 0, restricted: 1, everyone: 0, loses: [], stored: false });
   // A request he made closes and keeps him.
   await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "asked", why: "deploy", team_id: s.acme });
-  expect(await preview()).toEqual({ on: false, closing: null, shared: [], open: 1, restricted: 1, everyone: 0, loses: [], stored: false });
+  expect(await preview()).toEqual({ on: false, closing: null, shared: [], open: 1, asked: 1, restricted: 1, everyone: 0, loses: [], stored: false });
   await add(s, s.ana, "prod-db");
-  expect(await preview()).toEqual({ on: false, closing: null, shared: [], open: 2, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
+  expect(await preview()).toEqual({ on: false, closing: null, shared: [], open: 2, asked: 1, restricted: 1, everyone: 0, loses: ["Ben"], stored: true });
+  // One an admin asked for keeps nobody besides the admins, so it is not counted apart.
+  await s.t.mutation(api.secrets.request, { api_token: ANA_TOKEN, name: "asked-by-ana", why: "deploy", team_id: s.acme });
+  expect(await preview()).toMatchObject({ open: 3, asked: 1 });
   // Everyone can use is a restriction the switch leaves alone, so the preview counts it apart.
   await add(s, s.ana, "team-can-use", { access: { team: "use", grants: [{ to: { user: String(s.ana) }, role: "manage" }] } });
-  expect(await preview()).toMatchObject({ open: 2, restricted: 1, everyone: 1 });
+  expect(await preview()).toMatchObject({ open: 3, asked: 1, restricted: 1, everyone: 1 });
   await switchOn(s);
   expect((await benRead(s, "team-can-use")).secrets[0].payload.value).toBe(VALUE);
   // Closed, the ones the whole team still uses are named.

@@ -29,7 +29,7 @@ import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { peopleOf } from "@codecast/shared/team/memberKind";
 import { useInboxStore, useMyUserId } from "../../store/inboxStore";
-import { teamMembersOf, isAdminOfTeam } from "../../lib/activeTeam";
+import { rosterOfTeam, isAdminOfTeam } from "../../lib/activeTeam";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useSyncVaultGroups, useVaultActions, useVaultAdminsOnly, useVaultGroups, type VaultGroup } from "../../hooks/useSyncSecrets";
 import { usePresence } from "../../lib/passkeyPresence";
@@ -52,11 +52,11 @@ const teamOf = (row: SecretMeta) => (row.workspace.startsWith("team:") ? row.wor
 const OPEN: AccessSummary = { team: "manage", grants: [] };
 const ROLE_TONE: Record<VaultRole, string> = { manage: "text-sol-text", use: "text-sol-text-muted", none: "text-sol-text-dim" };
 
-/** The people of the row's team (the active roster), for names and the picker. */
-function useTeamPeople(): { _id: string; name: string; admin: boolean }[] {
-  // teamMembersOf is cached per roster; filtering happens here, so the store subscription stays one stable ref.
-  const roster = useInboxStore((s) => teamMembersOf(s));
-  return useMemo(() => peopleOf(roster).map((m: any) => ({ _id: String(m._id), name: m.name || m.github_username || m.email || "Someone", admin: m.role === "admin" })).sort((a, b) => a.name.localeCompare(b.name)), [roster]);
+/** The people of the row's team, for names and the picker: none while its roster is not held, never the open workspace's in their place. */
+function useTeamPeople(teamId: string | null | undefined): { _id: string; name: string; admin: boolean }[] {
+  // rosterOfTeam is stable per roster; filtering happens here, so the store subscription stays one stable ref.
+  const roster = useInboxStore((s) => rosterOfTeam(s, teamId));
+  return useMemo(() => peopleOf(roster ?? []).map((m: any) => ({ _id: String(m._id), name: m.name || m.github_username || m.email || "Someone", admin: m.role === "admin" })).sort((a, b) => a.name.localeCompare(b.name)), [roster]);
 }
 
 /** The list's access chip: the first group or person a restricted secret is open to, "+N" for the rest. */
@@ -366,7 +366,7 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
   const teamId = teamOf(row);
   useSyncVaultGroups(teamId);
   const groups = useVaultGroups(teamId);
-  const people = useTeamPeople();
+  const people = useTeamPeople(teamId);
   // An admin of the secret's own team, whatever team is active.
   const isAdmin = useInboxStore((s) => isAdminOfTeam(s, teamId));
   const me = useMyUserId();
@@ -472,7 +472,7 @@ export function OnlyPicker({ teamId, value, onChange, ownAccess }: { teamId: str
   useSyncVaultGroups(teamId);
   const groups = useVaultGroups(teamId);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
-  const people = useTeamPeople().filter((p) => p._id !== me);
+  const people = useTeamPeople(teamId).filter((p) => p._id !== me);
   const adminsOnly = useVaultAdminsOnly(teamId) && !ownAccess;
   const taken = new Set(value.map((p) => grantKey(p.to)));
   return (
@@ -544,7 +544,7 @@ function CanUseFilter({ teamId, value, onChange }: { teamId: string; value: CanU
   const t = useT();
   useSyncVaultGroups(teamId);
   const groups = useVaultGroups(teamId);
-  const people = useTeamPeople();
+  const people = useTeamPeople(teamId);
   const [open, setOpen] = useState(false);
   if (value) {
     return (
