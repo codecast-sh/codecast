@@ -159,8 +159,8 @@ export function hasCanvasFence(markdown: string): boolean {
 }
 
 /** Returns a rendered canvas for a cast-canvas fence, else null (caller falls back to CodeBlock). */
-export function tryRenderCanvas(language: string | undefined, code: string): ReactNode {
-  if (language === CANVAS_FENCE && code) return <HtmlSnippet code={code} live />;
+export function tryRenderCanvas(language: string | undefined, code: string, at?: number): ReactNode {
+  if (language === CANVAS_FENCE && code) return <HtmlSnippet code={code} at={at} live />;
   return null;
 }
 
@@ -195,8 +195,9 @@ export function tryRenderHtmlMessage(content: string): ReactNode {
   return looksLikeHtml(content) ? <HtmlSnippet code={content} /> : null;
 }
 
-/** `live` lets the code run its scripts: a canvas an agent wrote as one, never a message that merely is HTML. */
-export function HtmlSnippet({ code, live = false }: { code: string; live?: boolean }) {
+/** `live` lets the code run its scripts: a canvas an agent wrote as one, never a message that merely is HTML. `at` is
+ *  where the block starts in its message, which tells apart two canvases with the same code. */
+export function HtmlSnippet({ code, live = false, at }: { code: string; live?: boolean; at?: number }) {
   const debounced = useDebounced(code, 150);
   const clean = useMemo(() => sanitizeCanvasHtml(debounced), [debounced]);
   const { title, wide } = useMemo(() => extractMeta(clean), [clean]);
@@ -214,7 +215,7 @@ export function HtmlSnippet({ code, live = false }: { code: string; live?: boole
       fullscreen={() => <ShadowCanvas html={clean} className="w-full" />}
     >
       {runs
-        ? (closeFullscreen) => <div><Suspense fallback={<div className="h-[320px]" />}><LiveCanvas key={debounced} code={debounced} title={title} wide={wide} closeFullscreen={closeFullscreen} /></Suspense></div>
+        ? (closeFullscreen) => <div><Suspense fallback={<div className="h-[320px]" />}><LiveCanvas key={debounced} code={debounced} title={title} at={at} wide={wide} closeFullscreen={closeFullscreen} /></Suspense></div>
         : <ShadowCanvas html={clean} className="w-full" />}
     </BlockFrame>
   );

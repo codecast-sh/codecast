@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import { useEventListener } from "../hooks/useEventListener";
 import { liveTokens, useFrameTheme } from "../hooks/useFrameTheme";
@@ -10,6 +10,7 @@ import { getTrustedImageOrigins } from "../lib/trustedImageOrigins";
 import { hash53 } from "../../shared/contracts/inboxSplit";
 import { buildLiveCanvas, CANVAS_FOCUS_MESSAGE, CANVAS_LINK_MESSAGE } from "../../shared/render/liveCanvas";
 import { PAGE_ESCAPE_MESSAGE, PAGE_HEIGHT_MESSAGE } from "../../shared/render/pageTheme";
+import { MessageIdentity } from "../lib/conversationBlockContexts";
 import { PooledFrame } from "./PooledFrame";
 
 const FIRST_HEIGHT = 420;
@@ -38,8 +39,12 @@ const LIFTED: CSSProperties = { position: "fixed", inset: "64px 0 0", width: "au
 
 /** A canvas that runs its own script, in a sandboxed frame (shared/render/liveCanvas.ts). It starts when it comes near
  *  the screen and is kept running for a while after it scrolls away, so coming back finds it as it was left. `closeFullscreen`
- *  is set while it shows fullscreen, `wide` lets it run the width of the screen there. Keyed by `code` by its parent. */
-export default function LiveCanvas({ code, title, wide = false, closeFullscreen = null }: { code: string; title: string | null; wide?: boolean; closeFullscreen?: (() => void) | null }) {
+ *  is set while it shows fullscreen, `wide` lets it run the width of the screen there. Keyed by `code` by its parent. `at` is where its block starts
+ *  in the message: a running canvas comes back only to the block it was left in, never to another one with the same
+ *  code, and where the message is not known it is not kept. */
+export default function LiveCanvas({ code, title, at, wide = false, closeFullscreen = null }: { code: string; title: string | null; at?: number; wide?: boolean; closeFullscreen?: (() => void) | null }) {
+  const message = useContext(MessageIdentity);
+  const poolKey = message && !message.live && at !== undefined ? `canvas:${message.conversationId}:${message.messageId}:${at}:${code}` : null;
   const full = !!closeFullscreen;
   const stage = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (full) stage.current?.showPopover?.(); }, [full]);
@@ -51,7 +56,7 @@ export default function LiveCanvas({ code, title, wide = false, closeFullscreen 
   themeRef.current = theme;
   // Built once: a later theme arrives as a message, since a new document would start the canvas over.
   const doc = useMemo(
-    () => (near ? buildLiveCanvas(coverClosedPictures(code, { surface: "#8882", text: "#888" }), { tokens: liveTokens(), theme: themeRef.current, imageOrigins: [...getTrustedImageOrigins()] }) : null),
+    () => (near ? buildLiveCanvas(coverClosedPictures(code, { surface: "#8882", text: "#888" }), { tokens: liveTokens(stage.current), theme: themeRef.current, imageOrigins: [...getTrustedImageOrigins()] }) : null),
     [code, near],
   );
 
@@ -101,7 +106,7 @@ export default function LiveCanvas({ code, title, wide = false, closeFullscreen 
     <div ref={watch} data-live-canvas="" style={{ colorScheme: "light", height }}>
       <div ref={stage} popover={full ? "manual" : undefined} style={full ? LIFTED : { height: "100%" }}>
         <div style={full ? { height: `max(${fullHeight}px, 100%)`, maxWidth: wide ? undefined : "64rem", margin: "0 auto" } : { height: "100%" }}>
-          {doc && <PooledFrame key={doc} content={{ srcDoc: doc }} poolKey={`canvas:${code}`} title={title ?? "Canvas"} frameRef={frameRef} onLoad={onLoad} onHeight={take} />}
+          {doc && <PooledFrame key={doc} content={{ srcDoc: doc }} poolKey={poolKey} title={title ?? "Canvas"} frameRef={frameRef} onLoad={onLoad} onHeight={take} />}
         </div>
       </div>
     </div>

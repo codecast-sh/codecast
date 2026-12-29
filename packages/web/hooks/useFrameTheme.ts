@@ -3,10 +3,11 @@ import { useTheme } from "../components/ThemeProvider";
 import { useWatchEffect } from "./useWatchEffect";
 import { PAGE_THEME_MESSAGE, PAGE_THEME_TOKENS, type PageThemeTokens } from "../../shared/render/pageTheme";
 
-/** The --sol-* values this window paints with right now, whatever palette and
- *  visual style produced them. */
-export function liveTokens(): PageThemeTokens {
-  const style = getComputedStyle(document.documentElement);
+/** The --sol-* values in force at `el` right now, whatever palette and visual
+ *  style produced them: the window's, or those of a preview around it that
+ *  shows another theme. */
+export function liveTokens(el: Element | null = null): PageThemeTokens {
+  const style = getComputedStyle(el ?? document.documentElement);
   const tokens: PageThemeTokens = {};
   for (const name of PAGE_THEME_TOKENS) {
     const value = style.getPropertyValue(`--${name}`).trim();
@@ -45,7 +46,7 @@ function surfaceBehind(el: Element | null): string | null {
  *  frame holds. */
 function postTheme(frame: HTMLIFrameElement | null, theme: string, blend: boolean) {
   try {
-    const tokens = liveTokens();
+    const tokens = liveTokens(frame);
     const surface = blend ? surfaceBehind(frame) : null;
     if (surface) tokens["sol-bg"] = surface;
     frame?.contentWindow?.postMessage({ type: PAGE_THEME_MESSAGE, theme, tokens }, "*");
