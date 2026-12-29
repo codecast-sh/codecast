@@ -1,5 +1,17 @@
 // Composer, session control menu, and conversation header chrome copy (Simplified Chinese).
 export const conversationZhCN: Record<string, string> = {
+  "Answer by {time}": "请于{time}前答复",
+  "Answer in {time}": "{time}内答复",
+  "Time passed": "答复时间已过",
+  "Moved from {time}": "原定{time}",
+  "Without an answer: {text}": "若未答复：{text}",
+  "This time has passed. You can still answer, but it may be too late for part of it.": "答复时间已过。你仍可答复，但部分事项可能已经来不及。",
+  "The session that asked has been told to update the card.": "已通知提出此卡片的会话更新卡片。",
+  "Another session on its task has been told to update the card.": "已通知该任务的另一个会话更新卡片。",
+  "The lead who looks after this work has been asked to update the card.": "已请负责此工作的负责人更新卡片。",
+  "{count} min": "{count}分钟",
+  "{count} h": "{count}小时",
+  "{count} days": "{count}天",
   // Composer placeholders & actions
   "Send a message...": "发送消息...",
   "Comment…": "添加评论…",

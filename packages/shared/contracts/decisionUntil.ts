@@ -71,17 +71,20 @@ export const untilPassed = (until: Pick<DecisionUntil, "at"> | null | undefined,
 
 /** A time as its reader's clock says it, always with the zone: "Mon, Dec 28, 5:00 PM EST". `timeZone` left out is the
  *  device's own; the server passes the reader's. */
-export function untilTime(at: number, timeZone?: string): string {
-  return new Date(at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short", ...(timeZone ? { timeZone } : {}) });
+export function untilTime(at: number, timeZone?: string, locale = "en-US"): string {
+  return new Date(at).toLocaleString(locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short", ...(timeZone ? { timeZone } : {}) });
 }
 
+type UntilLanguage = { locale: string; t: (message: string, vars?: Record<string, string | number>) => string };
+
 /** How long until, or since, in one unit: "40 min", "5 h", "3 days". */
-function span(ms: number): string {
+function span(ms: number, t?: UntilLanguage["t"]): string {
   const min = Math.max(1, Math.round(Math.abs(ms) / 60_000));
-  if (min < 60) return `${min} min`;
+  if (min < 60) return t ? t("{count} min", { count: min }) : `${min} min`;
   const hours = Math.round(min / 60);
-  if (hours < 48) return `${hours} h`;
-  return `${Math.round(hours / 24)} days`;
+  if (hours < 48) return t ? t("{count} h", { count: hours }) : `${hours} h`;
+  const days = Math.round(hours / 24);
+  return t ? t("{count} days", { count: days }) : `${days} days`;
 }
 
 const TOLD_WORDS: Record<UntilTold["to"], string> = {
@@ -104,24 +107,26 @@ export type UntilWords = {
 
 /** What a card says about its time, or null when it says nothing. Before the time, a card shows it with the sentence on
  *  what happens without an answer, or once it was moved, which is never unseen; a bare first time only notices that it passed. */
-export function untilWords(until: DecisionUntil | null | undefined, now: number, timeZone?: string): UntilWords | null {
+export function untilWords(until: DecisionUntil | null | undefined, now: number, timeZone?: string, language?: UntilLanguage): UntilWords | null {
   if (!until) return null;
   const passed = untilPassed(until, now);
   if (!passed && !until.then && until.moved_from === undefined) return null;
+  const t = language?.t;
+  const time = (at: number) => untilTime(at, timeZone, language?.locale === "zh-CN" ? "zh-CN" : "en-US");
   const extra = {
-    ...(until.moved_from !== undefined ? { moved: `Moved from ${untilTime(until.moved_from, timeZone)}` } : {}),
+    ...(until.moved_from !== undefined ? { moved: t ? t("Moved from {time}", { time: time(until.moved_from) }) : `Moved from ${time(until.moved_from)}` } : {}),
     ...(until.then ? { then: until.then } : {}),
   };
-  if (!passed) return { passed, lead: `Answer by ${untilTime(until.at, timeZone)}`, short: `Answer in ${span(until.at - now)}`, ...extra };
-  const lead = ["This time has passed. You can still answer, but it may be too late for part of it.", until.told ? TOLD_WORDS[until.told.to] : ""].filter(Boolean).join(" ");
-  return { passed, lead, short: "Time passed", ...extra };
+  if (!passed) return { passed, lead: t ? t("Answer by {time}", { time: time(until.at) }) : `Answer by ${time(until.at)}`, short: t ? t("Answer in {time}", { time: span(until.at - now, t) }) : `Answer in ${span(until.at - now)}`, ...extra };
+  const lead = [t ? t("This time has passed. You can still answer, but it may be too late for part of it.") : "This time has passed. You can still answer, but it may be too late for part of it.", until.told ? (t ? t(TOLD_WORDS[until.told.to]) : TOLD_WORDS[until.told.to]) : ""].filter(Boolean).join(" ");
+  return { passed, lead, short: t ? t("Time passed") : "Time passed", ...extra };
 }
 
 /** Everything about a card's time that a screen draws, for the wake signature of a list that holds many cards. */
 export const untilSig = (until: DecisionUntil | null | undefined): string => (until ? [until.at, until.then ?? "", until.moved_from ?? "", until.told?.to ?? ""].join("\u0001") : "");
 
 /** A card's time as a list row says it, while the card is open: null when it is settled or shows nothing. */
-export function untilShort(card: { status?: string; until?: DecisionUntil | null }, now: number): { text: string; passed: boolean } | null {
-  const words = card.status === undefined || card.status === "pending" || card.status === "checking" ? untilWords(card.until, now) : null;
+export function untilShort(card: { status?: string; until?: DecisionUntil | null }, now: number, language?: UntilLanguage): { text: string; passed: boolean } | null {
+  const words = card.status === undefined || card.status === "pending" || card.status === "checking" ? untilWords(card.until, now, undefined, language) : null;
   return words && { text: words.short, passed: words.passed };
 }
