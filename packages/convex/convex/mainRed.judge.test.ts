@@ -34,7 +34,7 @@ describe("judge, on what GitHub said about two real runs", () => {
    * GitHub's Actions API as the recorded runs answered it: `jobs(run)` gives a run's jobs, the workflow file comes
    * from the contents API (404 with `file: null`), and every request is kept.
    */
-  function github(responses: { jobs: (run: string) => any; logs: Record<string, string>; rerun?: Response; run?: any; file?: string | null }) {
+  function github(responses: { jobs: (run: string, page: number) => any; logs: Record<string, string>; rerun?: Response; run?: any; file?: string | null }) {
     const calls: string[] = [];
     const real = globalThis.fetch;
     globalThis.fetch = (async (input: any, init?: any) => {
@@ -44,7 +44,7 @@ describe("judge, on what GitHub said about two real runs", () => {
       const logs = /\/actions\/jobs\/(\d+)\/logs$/.exec(url.pathname);
       if (logs && responses.logs[logs[1]]) return new Response(responses.logs[logs[1]], { status: 200 });
       const jobs = /\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
-      if (jobs && url.searchParams.get("filter") === "latest") return Response.json(responses.jobs(jobs[1]!));
+      if (jobs && url.searchParams.get("filter") === "latest") return Response.json(responses.jobs(jobs[1]!, Number(url.searchParams.get("page") ?? 1)));
       if (method === "POST" && /\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(url.pathname)) return responses.rerun?.clone() ?? new Response(null, { status: 201 });
       if (responses.run && /\/actions\/runs\/\d+$/.test(url.pathname)) return Response.json(responses.run);
       if (url.pathname.endsWith("/contents/.github/workflows/ci.yml") && responses.file !== null) return Response.json({ encoding: "base64", content: btoa(responses.file ?? WORKFLOW) });
@@ -327,6 +327,42 @@ describe("judge, on what GitHub said about two real runs", () => {
       expect(gh.calls.filter((c) => c.includes("/logs") || c.startsWith("POST"))).toEqual([]);
     } finally {
       gh.restore();
+    }
+  });
+
+  test("without the workflow file, a real failure that ended before the runnerless job did is still the run's own", async () => {
+    const w = await connected();
+    // test-web starts once every job that ran has finished, while the macOS lane still waits for its runner.
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 14, 12, minute)).toISOString();
+    const web = recorded.FLAKE_JOBS_A1.jobs.find((j) => j.name === "test-web")!;
+    const cli = recorded.FLAKE_JOBS_A1.jobs.find((j) => j.name === "test-cli")!;
+    const jobs = { total_count: 3, jobs: [
+      { ...cli, started_at: at(0), completed_at: at(2) },
+      { ...web, started_at: at(3), completed_at: at(5) },
+      { ...runnerless(), started_at: at(0), completed_at: at(15) },
+    ] };
+    const gh = github({ jobs: () => jobs, logs: recorded.FLAKE_LOGS_A1, file: null });
+    try {
+      expect(await w.finish(recorded.FLAKE_RUN, recorded.FLAKE_SHA, 1, "failure")).toMatchObject({ state: "rerunning", failed: ["test-web"] });
+    } finally {
+      gh.restore();
+    }
+  });
+
+  test("a run of more than a hundred jobs is read to its last page: a real failure there is found, and a page GitHub withholds leaves the run unjudged", async () => {
+    const passed = recorded.FLAKE_JOBS_A1.jobs.find((j) => j.name === "test-cli")!;
+    const web = recorded.FLAKE_JOBS_A1.jobs.find((j) => j.name === "test-web")!;
+    const first = [...Array.from({ length: 99 }, (_, i) => ({ ...passed, id: 1000 + i, name: `shard ${i}` })), runnerless()];
+    for (const given of [true, false]) {
+      const w = await connected();
+      const gh = github({ jobs: (_run, page) => ({ total_count: 101, jobs: page === 1 ? first : given && page === 2 ? [web] : [] }), logs: recorded.FLAKE_LOGS_A1 });
+      try {
+        const run = await w.finish(recorded.FLAKE_RUN, recorded.FLAKE_SHA, 1, "failure");
+        if (given) expect(run).toMatchObject({ state: "rerunning", failed: ["test-web"] });
+        else expect(run).toMatchObject({ state: "judging", judge_error: "GitHub gave 100 of the run's 101 jobs" });
+      } finally {
+        gh.restore();
+      }
     }
   });
 

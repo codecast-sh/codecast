@@ -245,7 +245,6 @@ export const runRow = internalQuery({
   handler: async (ctx, args): Promise<Doc<"main_ci_runs"> | null> => await ctx.db.get(args.run),
 });
 
-
 /**
  * An installation token for the run's repository, with what the installation granted: the team's installation,
  * or for a personal workspace its owner's.
@@ -328,20 +327,27 @@ async function judgeAttempt(ctx: any, row: Doc<"main_ci_runs">, ok: boolean): Pr
   const answer = await gh(token, `${base}/jobs?filter=latest&per_page=100`);
   const body = answer.ok ? await answer.json() : null;
   const jobs = rawJobs(body);
-  // Every job of the run, skipped ones included, when the page holds them all: what says a culprit's job left the workflow.
-  const listed = body && jobs.length >= Number(body.total_count ?? jobs.length) ? jobs.map((j) => j.name) : null;
-  const ranJobs = jobs.filter((j) => j.conclusion && !NOT_RUN.has(j.conclusion) && !j.unstarted);
-  const ran = ranJobs.map((j) => ({ name: j.name, ok: !jobFailed(j.conclusion) }));
+  const total = Number(body?.total_count ?? jobs.length);
+  for (let page = 2; jobs.length < total && page <= 10; page++) {
+    const more = await gh(token, `${base}/jobs?filter=latest&per_page=100&page=${page}`);
+    jobs.push(...(more.ok ? rawJobs(await more.json()) : []));
+  }
+  // Every job of the run, skipped ones included, when GitHub gave them all: what says a culprit's job left the workflow.
+  const listed = body && jobs.length >= total ? jobs.map((j) => j.name) : null;
+  // Timing counts a job that never got a runner by when it ended: one that started before that waited on no such job.
+  const ended = jobs.filter((j) => j.conclusion && !NOT_RUN.has(j.conclusion));
+  const ran = ended.filter((j) => !j.unstarted).map((j) => ({ name: j.name, ok: !jobFailed(j.conclusion) }));
   const failedJobs = jobs.filter((j) => jobFailed(j.conclusion));
   // Which failed jobs only aggregate others (`verify` behind a timed-out job among them): the workflow file at the
   // run's commit says, or timing when it cannot. A job that never got a runner counts here, so an aggregate failing
   // behind it is one, and is then dropped: it failed nothing of its own.
-  const aggregates = failedJobs.length > 1 ? aggregateJobs(failedJobs, ranJobs, await workflowFile(token, row)) : new Set<string>();
+  const aggregates = failedJobs.length > 1 ? aggregateJobs(failedJobs, ended, await workflowFile(token, row)) : new Set<string>();
   const own = failedJobs.filter((j) => !aggregates.has(j.name) && !j.unstarted);
   // A run red only for jobs that never got a runner, and the aggregates behind them, is green for the jobs that ran.
-  // On a rerun, a job the first attempt failed that got no runner this time was never retried: the run is unproven,
-  // and the next run of that job decides it (decideUnproven).
+  // A job the first attempt failed that got no runner on the rerun was never retried: its next run decides (decideUnproven).
   const runnerless = !ok && !own.length && failedJobs.some((j) => j.unstarted);
+  // A job that could not be read may be a failure of its own: judged again later (judgeFailed), never called green.
+  if (runnerless && !listed) throw new Error(`GitHub gave ${jobs.length} of the run's ${total} jobs`);
   const untried = runnerless && row.attempt > 1 ? failedJobs.filter((j) => j.unstarted && row.failed.includes(j.name)).map((j) => j.name) : [];
   // A red run with no failed job read (its jobs unreadable, or a workflow that failed before any job) fails as the workflow.
   const failed = own.length ? own.map((j) => j.name) : untried.length ? untried : ok || runnerless ? [] : [row.workflow];
