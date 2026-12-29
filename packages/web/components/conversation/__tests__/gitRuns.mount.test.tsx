@@ -1,0 +1,109 @@
+// A session's commits and pushes draw as one row in its transcript, whatever
+// machine rows that draw nothing sit between them, and open into their members.
+// Run: bun test components/conversation/__tests__/gitRuns.mount.test.tsx
+import { afterAll, expect, test } from "bun:test";
+import { JSDOM } from "jsdom";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { replaceGlobals } from "../../../test-helpers/globals";
+import { closeDomWindow } from "../../../test-helpers/domGlobals";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/", pretendToBeVisual: true });
+const win = dom.window as any;
+// The transcript is virtualized: without a box, no row is drawn.
+class BoxObserver {
+  constructor(private callback: ResizeObserverCallback) {}
+  observe(el: Element) { queueMicrotask(() => { if (el.isConnected) this.callback([{ target: el, contentRect: { width: 700, height: 900 }, borderBoxSize: [{ blockSize: (el as HTMLElement).offsetHeight, inlineSize: 700 }] }] as any, this as any); }); }
+  unobserve() {}
+  disconnect() {}
+}
+const boxHeight = (el: HTMLElement) => (el.hasAttribute("data-sv-feed") ? 900 : 100);
+Object.defineProperties(win.HTMLElement.prototype, {
+  offsetHeight: { get() { return boxHeight(this); } },
+  offsetWidth: { get() { return 700; } },
+  clientHeight: { get() { return boxHeight(this); } },
+  clientWidth: { get() { return 700; } },
+  offsetParent: { get() { return win.document.body; } },
+});
+win.HTMLElement.prototype.getBoundingClientRect = function () { const height = boxHeight(this); return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: height, width: 700, height, toJSON() {} }; };
+win.HTMLElement.prototype.scrollTo = () => {};
+win.HTMLElement.prototype.scrollIntoView = () => {};
+win.HTMLCanvasElement.prototype.getContext = () => null;
+win.ResizeObserver = BoxObserver;
+win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+const restoreGlobals = replaceGlobals({
+  window: win, document: win.document, navigator: win.navigator, Event: win.Event, CustomEvent: win.CustomEvent,
+  HTMLElement: win.HTMLElement, Element: win.Element, Node: win.Node, DOMRect: win.DOMRect, MutationObserver: win.MutationObserver,
+  ResizeObserver: BoxObserver, getComputedStyle: win.getComputedStyle.bind(win), localStorage: win.localStorage,
+  requestAnimationFrame: win.requestAnimationFrame.bind(win), cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+const CONV = "k57abcdefghijklmnopqrstuvwxyz044";
+const ME = "k57abcdefghijklmnopqrstuvwxyz045";
+const TITLE = "fix(web): a retry never hides a hold";
+const event = (id: string, kind: string, created_at: number, over = {}) => ({ _id: id, kind, source: "git", conversation_id: CONV, repository: "o/r", actor_login: "ashot", title: TITLE, branch: "ct-1-land", sha: `${id}aaaaaaa`, created_at, ...over });
+const events = [
+  event("e1", "commit", 200),
+  event("e2", "push", 210, { title: "Pushed 1 commit to ct-1-land", meta: { commits_count: 1 } }),
+  event("e3", "commit", 230),
+  event("e4", "commit", 240, { branch: "land/th7" }),
+];
+const said = (id: string, timestamp: number, over = {}) => ({ _id: id, message_uuid: id, role: "assistant", timestamp, content: `words of ${id}`, ...over });
+
+const { MemoryRouter } = await import("react-router");
+const { ConvexProviderWithAuth } = await import("convex/react");
+const { useInboxStore } = await import("../../../store/inboxStore");
+const { ConversationView } = await import("../../ConversationView");
+const client = {
+  clearAuth() {}, setAuth() {},
+  watchQuery: () => ({ onUpdate: () => () => {}, localQueryResult: () => undefined, journal: () => undefined }),
+  connectionState: () => ({ isWebSocketConnected: true }), subscribeToConnectionState: () => () => {},
+  mutation: async () => undefined, action: async () => undefined, query: async () => undefined,
+} as any;
+const useAuth = () => ({ isLoading: false, isAuthenticated: false, fetchAccessToken: async () => null });
+
+const host = win.document.createElement("div");
+win.document.body.appendChild(host);
+const root = createRoot(host);
+afterAll(() => { act(() => root.unmount()); closeDomWindow(dom); restoreGlobals(); });
+const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+const show = async (messages: unknown[], density = "full") => {
+  await act(async () => { root.render(null); });
+  useInboxStore.setState((s: any) => ({
+    currentUser: { _id: ME },
+    externalEvents: Object.fromEntries(events.map((e) => [e._id, e])),
+    sessions: { ...s.sessions, [CONV]: { _id: CONV, user_id: ME, is_own: true, status: "active", message_count: messages.length, agent_type: "claude" } },
+    messages: { ...s.messages, [CONV]: messages },
+  }) as any);
+  const conversation = { _id: CONV, user_id: ME, status: "active", agent_type: "claude", message_count: messages.length, messages } as any;
+  await act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ConversationView conversation={conversation} backHref="/" hideHeader showMessageInput={false} initialDensity={density as any} liveTail hasMoreBelow={false} /></MemoryRouter></ConvexProviderWithAuth>); });
+  await settle();
+};
+const groups = () => [...host.querySelectorAll("[data-event-group]")] as any[];
+const rows = () => [...host.querySelectorAll("[data-event-kind]")] as any[];
+
+test("commits and pushes with nothing between them draw as one row that names the change", async () => {
+  await show([said("m1", 100), said("m-empty", 220, { content: "" }), said("m2", 300)]);
+  expect(groups()).toHaveLength(1);
+  expect(rows()).toHaveLength(0);
+  const text = groups()[0].textContent;
+  expect(text).toContain(TITLE);
+  expect(text).toContain("pushed 1 commit");
+  expect(text).toContain("2 branches");
+});
+
+test("the row opens into its events, oldest first, and closes again", async () => {
+  await show([said("m1", 100), said("m2", 300)]);
+  const press = async () => { await act(async () => { groups()[0].querySelector("[aria-expanded]").dispatchEvent(new win.MouseEvent("click", { bubbles: true })); }); await settle(); };
+  await press();
+  expect(rows().map((r) => r.dataset.eventKind)).toEqual(["commit", "push", "commit", "commit"]);
+  expect(rows()[3].textContent).toContain("land/th7");
+  await press();
+  expect(rows()).toHaveLength(0);
+});
+
+test("a message the reader sees keeps the events on either side of it apart", async () => {
+  await show([said("m1", 100), said("m-mid", 220), said("m2", 300)]);
+  expect(groups()).toHaveLength(2);
+});

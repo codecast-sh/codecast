@@ -8,6 +8,7 @@ import {
   filePath,
   externalEventRowToExternalEvent,
   externalEventGroupActor,
+  foldExternalEventRuns,
   groupExternalEvents,
   mergeExternalEventGroups,
   isQuietExternalEvent,
@@ -300,5 +301,51 @@ describe("mergeExternalEventGroups", () => {
   it("names no single actor for a group two people share", () => {
     const [group] = groupExternalEvents([commit("a", "main", 2, "u1"), commit("b", "main", 1, "u2")]);
     expect(externalEventGroupActor(group)).toBeUndefined();
+  });
+});
+
+describe("foldExternalEventRuns", () => {
+  const git = (id: string, kind: string, at: number, over: Partial<ExternalEventRecord> = {}): { event: ExternalEventRecord } => ({
+    event: { _id: id, kind, repository: "codecast-sh/codecast", actor_login: "ashot", title: "fix(web): a retry never hides a hold", branch: "ct-1-land", created_at: at, ...over },
+  });
+  // One change on its way to main: committed, pushed, rebased, landed.
+  const landing = [
+    git("c1", "commit", 1),
+    git("p1", "push", 2, { title: "Pushed 1 commit to ct-1-land", meta: { commits_count: 1 } }),
+    git("c2", "commit", 3),
+    git("c3", "commit", 4, { branch: "land/th7" }),
+  ];
+
+  it("folds one change's commits and pushes into a run that names it", () => {
+    const { runs, folded } = foldExternalEventRuns([{}, ...landing, {}]);
+    expect([...runs.keys()]).toEqual(["c1"]);
+    expect([...folded]).toEqual(["p1", "c2", "c3"]);
+    const run = runs.get("c1")!;
+    expect(run.events.map((e) => e._id)).toEqual(["c3", "c2", "p1", "c1"]);
+    expect(run.at).toBe(4);
+    expect(run.phrases).toEqual([
+      { kind: "commit", count: 1, text: "1 commit", title: "fix(web): a retry never hides a hold" },
+      { kind: "push", count: 1, text: "pushed 1 commit" },
+    ]);
+  });
+
+  it("counts different changes instead of naming one", () => {
+    const { runs } = foldExternalEventRuns([git("a", "commit", 1, { title: "one" }), git("b", "commit", 2, { title: "two" })]);
+    expect(runs.get("a")!.phrases).toEqual([{ kind: "commit", count: 2, text: "2 commits" }]);
+  });
+
+  it("reaches across a row that draws nothing and stops at one that draws", () => {
+    const [a, b, c, d] = landing;
+    const { runs, folded } = foldExternalEventRuns([a, { invisible: true }, b, {}, c, d]);
+    expect([...runs.keys()]).toEqual(["c1", "c2"]);
+    expect([...folded]).toEqual(["p1", "c3"]);
+  });
+
+  it("leaves a lone event, a review and a failed check on rows of their own", () => {
+    const { runs, folded } = foldExternalEventRuns([
+      git("a", "commit", 1), git("r", "pr_review", 2), git("b", "push", 3), git("k", "pr_check", 4, { meta: { conclusion: "failure" } }), git("c", "commit", 5),
+    ]);
+    expect(runs.size).toBe(0);
+    expect(folded.size).toBe(0);
   });
 });
