@@ -8,7 +8,7 @@ import type { LiveRoomRow } from "../../hooks/useLiveRooms";
 import { useDesktopWindowRole } from "../../hooks/useDesktopWindowRole";
 import { showCallPanel, voiceHostElsewhere } from "../../lib/desktop";
 import { huddleInOtherWindow } from "../../lib/calls/huddleWindow";
-import { walkieCallState } from "../../lib/calls/walkie";
+import { getWalkieStatus, inOwnCall, walkieCallState } from "../../lib/calls/walkie";
 
 /** The call this window holds (the host's, mirrored), or null. Read beside
  *  the face row, which wakes on every change of the call plane. */
@@ -17,8 +17,15 @@ const callHereOf = (): string | null => {
   return call.phase === "idle" ? null : call.roomKey ?? null;
 };
 
+/** Whether that is a call of the viewer's own: not a seat the walkie took to
+ *  play a burst (Join is how they step in), nor a join that failed. */
+const onOwnCall = (): boolean => {
+  const call = walkieCallState();
+  return call.phase !== "error" && inOwnCall(getWalkieStatus(), call);
+};
+
 export interface MemberHuddle {
-  /** The word on the control: Join huddle · Huddle · Knock · Knocked. */
+  /** The word on the control: Join huddle · In huddle · Huddle · Knock · Knocked. */
   label: string;
   title: string;
   /** The knock is already at the door: a state, not a gesture. */
@@ -72,6 +79,7 @@ export function useMemberHuddle(
   // The room this window's call plane holds; your room of one seated only on
   // another device (the phone) is still one to join from here.
   const callHere = useFaceRowSelect(callHereOf);
+  const ownCall = useFaceRowSelect(onOwnCall);
   const ownRoomLive = !!ownRoom && room?.roomKey === ownRoom;
 
   // With a voice host the host holds every call and its room is mirrored
@@ -80,14 +88,14 @@ export function useMemberHuddle(
   const callKnown = voiceHostElsewhere() || !!callHere;
   return useMemo(() => {
     const gesture = memberHuddleGesture({
-      elsewhere, callHere, callKnown, ownRoom, ownRoomLive, myCall, addTo,
+      elsewhere, callHere, callKnown, ownCall, ownRoom, ownRoomLive, myCall, addTo,
       inRoomKey, lockedRoomKey, knocked, displayName,
     });
     const act = gesture.act;
     const go = () => {
       switch (act.kind) {
         case "show-call": void showCallPanel(); return;
-        case "join": void joinCall(act.roomKey, { intent: "deliberate" }); return;
+        case "join": void joinCall(act.roomKey, { intent: "deliberate", ...(act.switchRoom ? { switchRoom: true } : {}) }); return;
         case "ring-into": void ringInto(act.roomKey, [memberId]); return;
         case "knock": void knockRoom(act.roomKey); return;
         case "start-own": requestHuddleStart({ roomKey: act.roomKey, hint: "Only you" }); return;
@@ -97,12 +105,13 @@ export function useMemberHuddle(
     };
     const { act: _act, ...rest } = gesture;
     return { ...rest, go };
-  }, [inRoomKey, lockedRoomKey, knocked, displayName, viewerId, memberId, elsewhere, addTo, ownRoom, ownRoomLive, myCall, callHere, callKnown]);
+  }, [inRoomKey, lockedRoomKey, knocked, displayName, viewerId, memberId, elsewhere, addTo, ownRoom, ownRoomLive, myCall, callHere, callKnown, ownCall]);
 }
 
 export type MemberHuddleAct =
   | { kind: "show-call" }
-  | { kind: "join"; roomKey: string }
+  /** `switchRoom`: I am in another room, and the press leaves it. */
+  | { kind: "join"; roomKey: string; switchRoom?: boolean }
   | { kind: "ring-into"; roomKey: string }
   | { kind: "knock"; roomKey: string }
   | { kind: "start-own"; roomKey: string }
@@ -128,6 +137,8 @@ export function memberHuddleGesture(f: {
   callHere: string | null;
   /** Whether `callHere` is an answer (a voice host mirrors its call). */
   callKnown: boolean;
+  /** `callHere` is a call I am on, not a burst's seat or a failed join. */
+  ownCall: boolean;
   ownRoom: string | null;
   ownRoomLive: boolean;
   myCall: string | null;
@@ -152,7 +163,11 @@ export function memberHuddleGesture(f: {
     return { label: "Add to call", title: `Ring ${f.displayName} into your call`, waiting: false, act: { kind: "ring-into", roomKey: f.addTo } };
   }
   if (f.inRoomKey) {
-    return { label: "Join huddle", title: "Join the huddle — you arrive muted", waiting: false, act: { kind: "join", roomKey: f.inRoomKey } };
+    if (f.ownCall && f.callHere === f.inRoomKey) {
+      return { label: "In huddle", title: `You are in this huddle with ${f.displayName}`, waiting: true, act: { kind: "none" } };
+    }
+    const switchRoom = !!f.callHere && f.callHere !== f.inRoomKey;
+    return { label: "Join huddle", title: "Join the huddle — you arrive muted", waiting: false, act: { kind: "join", roomKey: f.inRoomKey, ...(switchRoom ? { switchRoom } : {}) } };
   }
   // "Knocked" is a state, not a gesture: the knock is already at the door and
   // there is nothing left to do but wait for it to open. LiveNow answers this
