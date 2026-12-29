@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { joinTeam, regenerateInviteCode, removeMember } from "./teams";
+import { joinTeam, regenerateInviteCode, removeFromTeam, removeMember, sendInviteEmail } from "./teams";
 
 // F36: a member an admin removed cannot walk back in on the link they still
 // hold, while the same link keeps working for everyone else, and an admin's
@@ -75,6 +75,43 @@ describe("rejoining after an admin removal", () => {
     const db = seed();
     db._tables.team_memberships.find((m: any) => m._id === "m-bob").role = "admin";
     await (removeMember as any)._handler(ctxFor(db, BOB), { member_user_id: BOB, team_id: TEAM });
+    await (joinTeam as any)._handler(ctxFor(db, BOB), { invite_code: "CODE" });
+    expect(await member(db, BOB)).toBe(true);
+  });
+
+  test("both ways an admin removes someone close the old code to them", async () => {
+    const db = seed();
+    await (removeFromTeam as any)._handler(ctxFor(db, ADMIN), { user_id: BOB, team_id: TEAM });
+    await expect((joinTeam as any)._handler(ctxFor(db, BOB), { invite_code: "CODE" })).rejects.toThrow(/expired/);
+    expect(await member(db, BOB)).toBe(false);
+  });
+
+  test("the removal follows the account when its address changes, and holds for one with no address", async () => {
+    for (const email of ["Bob@example.test", undefined]) {
+      const db = seed();
+      await db.patch(BOB, { email });
+      await (removeMember as any)._handler(ctxFor(db, ADMIN), { member_user_id: BOB, team_id: TEAM });
+      await db.patch(BOB, { email: "bob.new@example.test" });
+      await expect((joinTeam as any)._handler(ctxFor(db, BOB), { invite_code: "CODE" })).rejects.toThrow(/expired/);
+      expect((db._tables.team_invites as any[]).every((i) => i.accepted_at)).toBe(true);
+    }
+  });
+
+  test("only an admin's invite lets a removed person back", async () => {
+    const db = seed();
+    await db.insert("team_memberships", { user_id: CAROL, team_id: TEAM, role: "member", joined_at: 3 });
+    await (removeMember as any)._handler(ctxFor(db, ADMIN), { member_user_id: BOB, team_id: TEAM });
+    await new Promise((r) => setTimeout(r, 2));
+    const invite = (who: string, email: string) => (sendInviteEmail as any)._handler(ctxFor(db, who), { team_id: TEAM, email });
+    await expect(invite(CAROL, "bob@example.test")).rejects.toThrow(/admin/);
+    // At another address the member cannot know: the join is what refuses.
+    await invite(CAROL, "bob.new@example.test");
+    await db.patch(BOB, { email: "bob.new@example.test" });
+    await expect((joinTeam as any)._handler(ctxFor(db, BOB), { invite_code: "CODE" })).rejects.toThrow(/expired/);
+    await db.patch(BOB, { email: "bob@example.test" });
+    await invite(ADMIN, "bob@example.test");
+    // A member sending it again does not take the admin's invite back.
+    await invite(CAROL, "bob@example.test");
     await (joinTeam as any)._handler(ctxFor(db, BOB), { invite_code: "CODE" });
     expect(await member(db, BOB)).toBe(true);
   });
