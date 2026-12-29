@@ -205,7 +205,7 @@ export function sendHeldReason(row: Pick<MachineWaitRow, "has_pending_messages" 
   return trustedStatus === "working" || trustedStatus === "thinking" || trustedStatus === "compacting" ? null : row.send_held;
 }
 
-export type WakeInputs = Pick<WorkStateInput, "limitWait" | "personAsk" | "verifiedBlockWait" | "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
+export type WakeInputs = Pick<WorkStateInput, "machineQueued" | "limitWait" | "personAsk" | "verifiedBlockWait" | "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -224,6 +224,7 @@ export function rowWakeInputs(
   const current = isSettleVerdictCurrent(row) && (row.settle_verdict_at ?? 0) >= (row.thread_state_at ?? 0);
   const verifiedWake = childProducing || rowVerifiedWake(row, epoch);
   const pinAsks = () => !!row.thread_state && !!threadStateAskRow(threadStateRows(`.\n${row.thread_state}`));
+  const machineQueued = row.pending_since != null && row.person_waiting_since == null;
   const carried = rowPinCarried(row);
   const pinPredatesTurn = rowPinPredatesTurn(row) && !carried;
   // A carried pin speaks over the daemon's idle too: the daemon reports idle
@@ -232,10 +233,13 @@ export function rowWakeInputs(
   const claim = status.trusted === "dormant" || (pinSpeaks && row.thread_state_status === "dormant");
   return {
     verifiedWake,
+    machineQueued,
     limitWait: row.pending_api_error_kind === "limit" && verifiedWake && !pinPredatesTurn &&
       row.thread_state_status === "dormant" && !pinAsks(),
     // A stalled verdict may also file as needs_input but has no human need.
-    personAsk: current && row.settle_verdict === "needs_input" && !!row.settle_ask?.need,
+    personAsk: (current && row.settle_verdict === "needs_input" && !!row.settle_ask?.need) ||
+      (machineQueued && !pinPredatesTurn &&
+        row.thread_state_status === "blocked" && pinAsks()),
     verifiedBlockWait: verifiedWake && row.thread_state_status === "blocked" &&
       !!row.thread_state && !!row.thread_state_at && row.settle_verdict === "machine_wait" &&
       current &&

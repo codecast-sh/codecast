@@ -61,6 +61,20 @@
       "thread_state_at": "E-3m",
       "pending_api_error": true,
       "pending_api_error_kind": "limit"
+    },
+    {
+      "_id": "queued",
+      "status": "active",
+      "updated_at": "E-2m",
+      "message_count": 4,
+      "is_idle": false,
+      "agent_status": "hibernated",
+      "thread_state_status": "blocked",
+      "thread_state_at": "E-3m",
+      "thread_state": "Checking the release\nYou: sign in on the second device",
+      "has_pending_messages": true,
+      "pending_since": "E-2m",
+      "last_turn_origin": "machine"
     }
   ],
   "expected": {
@@ -70,7 +84,7 @@
         "questions": 0,
         "pinned": 0,
         "new": 0,
-        "needs_input": 2,
+        "needs_input": 3,
         "done": 0,
         "dormant": 2,
         "working": 0,
@@ -95,7 +109,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "81a0e330e4806744",
+    "set_digest": "ebcbed2ab10af962",
     "placements": {
       "limitedz700000000000000000000000": [
         "dormant",
@@ -103,6 +117,11 @@
         false
       ],
       "questionz80000000000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "queuedz6000000000000000000000000": [
         "needs_input",
         "needs_input",
         false
@@ -121,6 +140,7 @@
     "sort_at": {
       "limitedz700000000000000000000000": -120000,
       "questionz80000000000000000000000": -120000,
+      "queuedz6000000000000000000000000": -120000,
       "reminderz80000000000000000000000": -120000,
       "watcherz700000000000000000000000": -120000
     },
@@ -131,6 +151,7 @@
       ],
       "needs_input": [
         "questionz80000000000000000000000",
+        "queuedz6000000000000000000000000",
         "reminderz80000000000000000000000"
       ]
     }

@@ -174,6 +174,7 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   45: "25c4419d2d48f8dd",
   46: "6b680af1ba39c5c1",
   47: "16c9b783fb967967",
+  48: "f919474685a3026e",
 };
 
 type Expected = {

@@ -44,3 +44,15 @@ test("a usage limit preserves an automatic wait but never hides access or a ques
   expect(placeProjectableRow({ ...row, settle_verdict: "needs_input", settle_verdict_at: 6,
     settle_ask: { need: "decision", text: "Which date?" } }, false, 7).work_state).toBe("needs_input");
 });
+
+test("a queued machine turn leaves an unanswered request visible until the person replies", () => {
+  const row = {
+    _id: "queued", updated_at: 5, message_count: 4, is_idle: false, agent_status: "hibernated",
+    thread_state_status: "blocked", thread_state_at: 4, thread_state: "Checking the release\nYou: sign in on the second device",
+    has_pending_messages: true, pending_since: 5, last_turn_origin: "machine" as const,
+  };
+  expect(placeProjectableRow(row, false, 7).work_state).toBe("needs_input");
+  expect(placeProjectableRow({ ...row, person_waiting_since: 5 }, false, 7).work_state).toBe("working");
+  expect(placeProjectableRow({ ...row, thread_state: "Waiting on the runner" }, false, 7).work_state).toBe("working");
+  expect(placeProjectableRow({ ...row, agent_status: "working" }, false, 7).work_state).toBe("working");
+});
