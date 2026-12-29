@@ -597,6 +597,7 @@ export const daemonHeartbeat = mutation({
         ...(args.managed_provider_ids !== undefined ? { managed_provider_ids: args.managed_provider_ids } : {}),
         ...(args.cloud_agent_blocks !== undefined ? { cloud_agent_blocks: args.cloud_agent_blocks.length ? args.cloud_agent_blocks : undefined } : {}),
         ...(args.agent_clis !== undefined ? { agent_clis: args.agent_clis } : {}),
+        ...(args.opencode_store_unreadable !== undefined ? { opencode_store_unreadable: args.opencode_store_unreadable || undefined } : {}),
         ...(args.settings !== undefined ? { settings: args.settings } : {}),
         cli_version: args.version,
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),

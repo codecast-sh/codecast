@@ -20,6 +20,7 @@ import { ConfirmButton } from "../../../components/integrations/parts";
 import { canRemoveMachine, splitStaleMachines } from "../../../lib/staleMachines";
 import { describeDeviceFreeze } from "../../../lib/daemonHealthCopy";
 import { machineAttention, repoBase } from "../../../lib/machineAttention";
+import { DeviceOpencodeLine } from "../../../components/settings/DeviceOpencodeLine";
 import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
@@ -450,6 +451,7 @@ function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; d
       {open && (
         <div className="pb-1.5 pl-9">
           <DeviceFreezeLine d={d} />
+          <DeviceOpencodeLine d={d} />
           <GrantAccessCard d={d} blocked={(d.git_plane ?? []).filter((r) => r.needs_access)} />
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
