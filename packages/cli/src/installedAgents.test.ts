@@ -22,13 +22,13 @@ describe("installed agents", () => {
     expect(readFileSync(new URL("./installedAgents.ts", import.meta.url), "utf8")).not.toMatch(/child_process|spawn\w*\(|exec\w*\(/);
   });
 
-  test("the list is read once per half hour", () => {
+  test("the list is read once per five minutes", () => {
     let reads = 0;
     const read = () => { reads += 1; return ["claude"]; };
     expect(installedAgentsField(1_000, read)).toEqual({ agent_clis: ["claude"] });
     installedAgentsField(31_000, read);
     expect(reads).toBe(1);
-    installedAgentsField(1_000 + 30 * 60_000, read);
+    installedAgentsField(1_000 + 5 * 60_000, read);
     expect(reads).toBe(2);
   });
 });

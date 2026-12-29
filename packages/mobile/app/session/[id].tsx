@@ -313,6 +313,7 @@ type ForkChild = {
 };
 
 type ConversationData = {
+  owner_device_id?: string | null;
   _id: string;
   title: string;
   status: string;

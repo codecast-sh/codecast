@@ -17,7 +17,7 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { whichBin } from "./proc.js";
 
-const REFRESH_MS = 30 * 60_000;
+const REFRESH_MS = 5 * 60_000;
 
 type Agent = { id: string; binary: string };
 const AGENTS: Agent[] = Object.entries(LOCAL_AGENT_CLIENTS).map(([id, c]) => ({ id, binary: c.binary }));
@@ -41,7 +41,8 @@ export function readInstalledAgents(
 let known: string[] | null = null;
 let readAt = 0;
 
-/** The heartbeat field, read again every half hour. */
+/** The heartbeat field, read again every five minutes: a start is refused on
+ *  it, so an agent just installed has to show soon. It costs file lookups only. */
 export function installedAgentsField(now = Date.now(), read: () => string[] | null = () => readInstalledAgents()): { agent_clis?: string[] } {
   if (readAt === 0 || now - readAt >= REFRESH_MS) {
     readAt = now;

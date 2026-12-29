@@ -661,7 +661,7 @@ test("sessions held for causes of their own each name it, with the press that en
   });
   const rows = [
     held("h1", "Update the signup page", 5, "antigravity is not installed on this machine; start the conversation again to send it", "antigravity"),
-    held("h2", "Fix the flaky date test", 3, "resuming this session keeps failing"),
+    held("h2", "Fix the flaky date test", 3, "Claude is signed out on this machine; sign in to send it"),
     held("h3", "Review the export job", 2, "waiting for the running turn to end"),
   ];
   useInboxStore.setState({
@@ -682,11 +682,11 @@ test("sessions held for causes of their own each name it, with the press that en
     const lane = host.querySelector("[data-stuck-machine-lane]")!;
     expect(host.textContent).toContain("2 blocked");
     expect(lane.textContent).toContain("Antigravity isn't installed");
-    expect(lane.textContent).toContain("Its session won't start");
+    expect(lane.textContent).toContain("Claude is signed out");
     // A hold that ends by itself is the conversation's to say.
     expect(lane.textContent).not.toContain("Review the export job");
     expect(lane.textContent).not.toContain("Move to");
-    expect([...lane.querySelectorAll("[data-hold-fix]")].map((b) => b.textContent)).toEqual(["Switch to Claude", "Restart"]);
+    expect([...lane.querySelectorAll("[data-hold-fix]")].map((b) => b.textContent)).toEqual(["Switch to Claude", "Machines"]);
   } finally {
     await act(async () => root.unmount());
     useInboxStore.setState(before, true);

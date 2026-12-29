@@ -1,6 +1,6 @@
 import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
-import { UNCONFIRMED_DELIVERY_REASON, isRecoveryContinueClientId, isReservedDevice } from "@codecast/shared/contracts";
+import { UNCONFIRMED_DELIVERY_REASON, isMidWorkReviveNotice, isMoveInterruptNotice, isRecoveryContinueClientId, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
 import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
@@ -2035,7 +2035,7 @@ export { UNCONFIRMED_DELIVERY_REASON, isUnconfirmedRow };
 // How long an unconfirmed row stays open for a retry or a late echo. Past it
 // the row is cancelled, so the healer's scan of open rows stays bounded.
 export const UNCONFIRMED_ROW_TTL_MS = 24 * 60 * 60_000;
-// How long an automatic "continue" (isRecoveryContinueClientId) stays queued. It asks
+// How long an automatic "continue" (isAutomaticContinue) stays queued. It asks
 // for the turn a limit or a restart cut off; a day on, that session has moved on or
 // ended, and the row only keeps it reading as waiting (two held 7 and 10 days, 2026-12-27).
 export const RECOVERY_CONTINUE_TTL_MS = 24 * 60 * 60_000;
@@ -2049,17 +2049,27 @@ const oldContinuesMarker = (db: any): Promise<{ scheduled_at: number } | null> =
 // How long a submitted row waits for its echo when no daemon serves its session.
 export const UNSERVED_UNCONFIRMED_WAIT_MS = 30 * 60_000;
 
+type ContinueFacts = { content: string; client_id?: string; conversation_id?: string; human?: boolean; channel?: string; typed_text?: string; from_conversation_id?: string };
+
+/** A "continue" codecast queued by itself. The caller picks a row's client id, so the id alone proves nothing: it must
+ *  name this conversation, the text must be one recovery sends, and nothing may say a person or a session sent it. */
+export function isAutomaticContinue(msg: ContinueFacts): boolean {
+  if (msg.human || msg.channel || msg.typed_text !== undefined || msg.from_conversation_id) return false;
+  if (!msg.conversation_id || !isRecoveryContinueClientId(msg.client_id) || !msg.client_id!.includes(String(msg.conversation_id))) return false;
+  return msg.content.trim() === "continue" || isMidWorkReviveNotice(msg.content) || isMoveInterruptNotice(msg.content);
+}
+
 // Pure decision for the cron healer. The invariant: `retry_count` counts REAL failed delivery
 // attempts only — never elapsed wait time. So the healer never bumps it (and resets it to 0 on
 // revival, handing the daemon a fresh budget). This is the fix for messages dying on daemon
 // reconnect: the old cron bumped retry_count every 30s as a liveness poke, exhausting the
 // undeliverable budget while nothing was actually being delivered.
 export function planStuckMessageHeal(
-  msg: { status: string; content: string; created_at: number; client_id?: string; paste_verified_at?: number; delivery_disposition_reason?: string },
+  msg: ContinueFacts & { status: string; created_at: number; paste_verified_at?: number; delivery_disposition_reason?: string },
   now: number
 ): HealAction {
   const age = now - msg.created_at;
-  if (age > RECOVERY_CONTINUE_TTL_MS && isRecoveryContinueClientId(msg.client_id)) return { kind: "expire_continue" };
+  if (age > RECOVERY_CONTINUE_TTL_MS && isAutomaticContinue(msg)) return { kind: "expire_continue" };
 
   if (msg.status === "injected") {
     if (age < INJECT_ACK_GRACE_MS) return { kind: "skip" };
