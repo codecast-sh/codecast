@@ -36,6 +36,7 @@ import { cleanProfilePatch, type PersonProfile } from "@codecast/shared/contract
 import { applyRoleManagers, revertRoleManagers, roleManagersIntent, roleManagersSatisfied, type RoleManagersIntent } from "./orgRoleManagers";
 export { drawnManager, goalsOnlyFor, managersAfterMove, orgPersonReparentMakesCycle, orgRoleReparentMakesCycle, rolePeopleOnTree } from "./orgTreeMoves";
 import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole, type OrgChangeStatus, type OrgHealth, type OrgProposalChange, type OrgProposalListRow } from "../components/org/orgStaffingTypes";
+import { closeHeldChanges } from "./closedProposalCopies";
 import { andList, changeSentence, describeOrgChange, isOrgChangeApprovable, isOrgChangeDecidable, proposalReplyText, ORG_VERDICT_REVISED, type OrgChangeReply, type OrgProposalReply, type OrgReplyVerdict, type OrgTenureSpec, type OrgVerdictSeen } from "@codecast/shared/contracts/orgProposal";
 import { hasThreadState, answeredThreadStateFields, type ThreadStateFields } from "@codecast/shared/contracts";
 import { isConvexId } from "../lib/entityLinks";
@@ -1273,9 +1274,12 @@ export const ORG_SYNC_REGISTRY = {
   orgProposals: {
     kind: "collection" as const,
     isDelta: true,
-    transform: (draft: any, table: any) => replayOntoPush(draft, "orgProposals", table, (rows, i) => {
-      if (i.kind === "withdraw" || i.kind === "noteProposal") applyOrgProposalIntent(rows, i);
-    }),
+    transform: (draft: any, table: any) => {
+      closeHeldChanges(draft, table);
+      return replayOntoPush(draft, "orgProposals", table, (rows, i) => {
+        if (i.kind === "withdraw" || i.kind === "noteProposal") applyOrgProposalIntent(rows, i);
+      });
+    },
   },
   // An undo's pending protection (S21): a list push that started before the
   // undo landed still shows the entry standing; replay the open mark onto it,

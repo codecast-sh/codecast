@@ -161,6 +161,8 @@ export type OrgProposalRow = {
    *  named no change, the latest one. The ledger's closing row says it after
    *  the send ("You: …"). Absent until a person writes one. */
   reply?: OrgChangeReply;
+  /** The changes this reader may not read, by seq: they quote a charter limited to its owner (closedProposal). */
+  closed?: number[];
   /** orgProposals.list and get both stamp these. */
   link?: string;
   counts?: { total: number; decided: number; applied: number; failed: number; skipped: number };
