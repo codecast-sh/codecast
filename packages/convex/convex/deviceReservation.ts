@@ -64,6 +64,8 @@ export async function performSetDeviceReservation(ctx: any, userId: Id<"users">,
   const reserved_for = purpose === undefined ? device.reserved_for ?? null : cleanReservationPurpose(purpose);
   const records = isRecordsReservation({ reserved_for });
   if (allow?.length && !records) throw new Error("Only a machine kept for its records takes a list of sessions");
+  // Two entries for one session could disagree on `move`, and only the first would count.
+  if (new Set(allow?.map((a) => a.conversation_id)).size !== (allow?.length ?? 0)) throw new Error("A session is on that list twice; name it once, with :move or without");
   for (const a of allow ?? []) {
     const conv = await ctx.db.get(a.conversation_id);
     if (!conv || conv.user_id !== userId || conv.owner_device_id !== deviceId) throw new Error("A session on that list does not run on this machine");
