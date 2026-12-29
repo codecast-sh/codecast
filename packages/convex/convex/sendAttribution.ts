@@ -1,5 +1,5 @@
 import type { Doc, Id } from "./_generated/dataModel";
-import { cleanFrameLabel, decisionAnswerLabel, formatUserMessage, neutralizeFrameTags, parseDecisionAnswer, restoreFrameTags } from "@codecast/shared/contracts";
+import { COMPOSER_KEEPS, cleanFrameLabel, decisionAnswerLabel, formatDecisionAnswer, formatUserMessage, neutralizeFrameTags, parseDecisionAnswer, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { unconfirmedNote } from "@codecast/shared/contracts/decisionForm";
 import type { AccessLevel } from "./privacy";
@@ -95,7 +95,8 @@ async function withAnswerNotes(ctx: { db: any }, conversationId: Id<"conversatio
  */
 export async function composerSendContent(ctx: { db: any }, conversationId: Id<"conversations">, senderUserId: Id<"users">, content: string): Promise<string> {
   content = await withAnswerNotes(ctx, conversationId, content);
-  if (neutralizeFrameTags(content) === content) return content;
+  const plain = (text: string) => neutralizeFrameTags(text, COMPOSER_KEEPS);
+  if (plain(content) === content) return content;
   const sender: any = await ctx.db.get(senderUserId);
   const own = ownSignatures(sender);
   const label = sender ? publicPersonName(sender) ?? NEUTRAL_TEAMMATE : undefined;
@@ -105,10 +106,20 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
   for (const m of content.matchAll(USER_PART_RE)) {
     const part = { from: restoreFrameTags(m[1].trim()), body: restoreFrameTags(m[2].trim()) };
     const from = label && own.has(part.from) ? label : part.from;
-    out += neutralizeFrameTags(content.slice(at, m.index)) + (partVouched(fresh, own, part) ? formatUserMessage(from, part.body) : neutralizeFrameTags(m[0]));
+    out += plain(content.slice(at, m.index)) + (partVouched(fresh, own, part) ? formatUserMessage(from, part.body) : plain(m[0]));
     at = m.index! + m[0].length;
   }
-  return out + neutralizeFrameTags(content.slice(at));
+  return out + plain(content.slice(at));
+}
+
+/** Whether `content` is the answer this session's own decision already holds: the server vouches for it, whoever pressed. */
+export async function isSettledAnswer(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<boolean> {
+  const said = parseDecisionAnswer(content);
+  const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
+  const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
+  const answer = row?.status === "answered" && String(row.conversation_id) === String(conversationId) ? decisionAnswerLabel(row, row) : undefined;
+  // Letter for letter what the app writes for it, so nothing rides along.
+  return !!answer && content.trim() === formatDecisionAnswer({ id: said!.id, question: row!.question, answer }).trim();
 }
 
 type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;
