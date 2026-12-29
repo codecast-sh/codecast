@@ -1,4 +1,3 @@
-import { setDeviceAccountNames } from "./lib/deviceAccountNames";
 import { namerFor } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { hostsLineWork } from "./ccSwitchAhead";
@@ -47,6 +46,7 @@ import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
+import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
 import { ownDevice } from "./lib/startQueue";
 
@@ -1094,12 +1094,7 @@ export async function performRemoveDevices(
     // A machine that lists itself again comes back private: a share was
     // consent for that machine as it was, not for whatever returns under its id.
     await performSetDeviceShares(ctx, userId, deviceId, []);
-    await ctx.db.delete(device._id);
-    await setDeviceAccountNames(ctx, device.user_id, device.device_id, null);
-    await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, {
-      user_id: userId,
-      device_id: deviceId,
-    });
+    await deleteDevice(ctx, userId, deviceId, device);
     result.removed.push(deviceId);
   }
   return result;
