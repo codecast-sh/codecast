@@ -246,10 +246,7 @@ async function holdAtLimit(ctx: any, card: Card, role: Doc<"org_roles">, now: nu
     if (!to) continue;
     const zone = (await ctx.db.get(to.user_id))?.timezone || "UTC";
     const handle = card.short_id ?? String(card._id);
-    const body = [
-      `Card ${handle} waits for its readers: the daily limit of its lead, @${role.handle}, has no room left to start them, so nobody has been asked yet. The limit resets at ${formatWaitTime(resets, { absolute: true, timeZone: zone })}, and its readers start by themselves after that.`,
-      "If it is urgent, tell the person directly in chat that the card cannot be shown yet, with the question and the time an answer is needed by.",
-    ].join("\n\n");
+    const body = `Card ${handle} waits for its readers: the daily limit of its lead, @${role.handle}, has no room left to start them, so nobody has been asked yet. The limit resets at ${formatWaitTime(resets, { absolute: true, timeZone: zone })}, and its readers start by themselves after that.`;
     await enqueuePendingMessage(ctx, to, to.user_id, {
       content: formatSessionMessage("unknown", body, { name: "codecast", intent: "inform" }),
       client_id: `reader-limit:${card._id}:${day}:${to._id}`,
