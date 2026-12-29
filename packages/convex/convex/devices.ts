@@ -1590,13 +1590,16 @@ export const enqueueCloudAgentLoginCommand = mutation({
     // Start a sign-in that finishes on another device: the daemon answers the
     // page (url) and one-time code (detail) instead of opening its browser.
     device_code: v.optional(v.boolean()),
+    // What the person was shown this start ends (CLOUD_AGENT_CREDENTIALS). The
+    // machine compares it with what it has and answers its state when it differs.
+    replaces: v.optional(v.union(v.literal("none"), v.literal("login"), v.literal("api_key"))),
   },
   handler: async (ctx, args) => {
     const { userId } = await requireOwnDevice(ctx, args.api_token, args.device_id);
     const commandId = await ctx.db.insert("daemon_commands", {
       user_id: userId,
       command: "cloud_agent_login" as const,
-      args: JSON.stringify({ provider: args.provider, op: args.op, ...(args.device_code ? { device_code: true } : {}) }),
+      args: JSON.stringify({ provider: args.provider, op: args.op, ...(args.device_code ? { device_code: true } : {}), ...(args.replaces ? { replaces: args.replaces } : {}) }),
       created_at: Date.now(),
       target_device_id: args.device_id,
     });

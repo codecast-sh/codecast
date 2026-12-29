@@ -12,7 +12,7 @@ import { useMutation, useQuery } from "convex/react";
 import { captureError } from "./analytics";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
-import { CLOUD_AGENT_ACTIONS, cloudAgentPageUrl, getProviderKeySpec, type CloudAgentActionName, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
+import { CLOUD_AGENT_ACTIONS, cloudAgentPageUrl, getProviderKeySpec, type CloudAgentActionName, type CloudAgentCredential, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
 import { encryptProviderKey } from "./providerKeyCrypto";
 import { useInboxStore } from "../store/inboxStore";
 /** The fields of a machine these hooks read (listDevices' row is one); kept structural so the phone can call them without the web's device badge. */
@@ -153,6 +153,11 @@ export function signInReplaces(view: CloudAgentLoginView): CloudAgentSignInRepla
   return "unknown";
 }
 
+/** What a settled check, or a start the machine turned down, says of the login. */
+function loginViewOf(o: { login?: CloudAgentLoginStateName; account?: string; plan?: string; detail?: string }): CloudAgentLoginView {
+  return { state: o.login ?? "unreachable", account: o.account, plan: o.plan, detail: o.detail };
+}
+
 /** How long a started sign-in is waited on before the dialog offers it again. */
 const LOGIN_WAIT_MS = 5 * 60_000;
 const LOGIN_RECHECK_MS = 3_000;
@@ -180,10 +185,10 @@ export function useCloudAgentLogin(provider: string, device: Device | null) {
   // A started sign-in the wait ran out on, so the dialog says so rather than quietly offering it again.
   const [timedOut, setTimedOut] = useState(false);
 
-  const send = useCallback(async (op: "check" | "start", deviceCode = false): Promise<string | null> => {
+  const send = useCallback(async (op: "check" | "start", over?: { deviceCode: boolean; replaces: CloudAgentCredential }): Promise<string | null> => {
     if (!deviceId) return null;
     try {
-      const res = await enqueue({ device_id: deviceId, provider, op, ...(deviceCode ? { device_code: true } : {}) });
+      const res = await enqueue({ device_id: deviceId, provider, op, ...(over?.deviceCode ? { device_code: true } : {}), ...(over ? { replaces: over.replaces } : {}) });
       setSendError(null);
       return (res as { command_id?: string } | undefined)?.command_id ?? null;
     } catch (err) {
@@ -218,30 +223,34 @@ export function useCloudAgentLogin(provider: string, device: Device | null) {
 
   // Waiting on a started sign-in: each settled check that is not yet signed in asks again.
   const signedIn = check?.state === "done" && check.login === "signed_in";
+  // The machine started nothing: what it signs in with is no longer what the person was shown, and this is what it has.
+  const changed = start?.state === "done" && start.login ? start : null;
   useWatchEffect(() => {
     if (waitingSince === null || !settled) return;
-    if (signedIn || start?.state === "failed") { setWaitingSince(null); return; }
+    if (signedIn || start?.state === "failed" || changed) { setWaitingSince(null); return; }
     if (Date.now() - waitingSince > LOGIN_WAIT_MS) { setWaitingSince(null); setTimedOut(true); return; }
     const t = setTimeout(() => void recheck(), LOGIN_RECHECK_MS);
     return () => clearTimeout(t);
-  }, [waitingSince, checkCmd.commandId, settled, signedIn, start?.state, recheck]);
+  }, [waitingSince, checkCmd.commandId, settled, signedIn, start?.state, changed, recheck]);
 
   let view: CloudAgentLoginView;
   if (sendError) view = { state: "failed", error: sendError };
   else if (start?.state === "failed") view = { state: "failed", error: start.error };
+  else if (changed) view = loginViewOf(changed);
   else if (checkCmd.unanswered) view = { state: "failed", error: `${device?.label ?? "Your computer"} didn't answer. Check that codecast is running there, then check again.` };
   else if (!check || check.state === "pending") view = { state: "checking" };
   else if (check.state === "failed") view = { state: "failed", error: check.error };
-  else view = { state: check.login ?? "unreachable", account: check.account, plan: check.plan, detail: check.detail };
+  else view = loginViewOf(check);
 
   // `deviceCode`: the person finishes on this device (a phone), with the page and code the machine answers (`prompt`).
-  // `confirmed`: the person passed the review of what the sign-in ends (codexSignInLedger). Without it nothing is
-  // sent unless the machine said it has no login.
+  // `over`: what the review the person passed said the sign-in ends (codexSignInLedger). Without it nothing is sent
+  // unless the machine said it has no login. It travels with the start, and the machine compares it with what it has
+  // then: this view can be old.
   const replaces = signInReplaces(view);
-  const signIn = useCallback(async (opts?: { deviceCode?: boolean; confirmed?: boolean }) => {
-    if (replaces !== null && !opts?.confirmed) return;
+  const signIn = useCallback(async (opts?: { deviceCode?: boolean; over?: "login" | "api_key" }) => {
+    if (replaces !== null && !opts?.over) return;
     setTimedOut(false);
-    const id = await send("start", opts?.deviceCode === true);
+    const id = await send("start", { deviceCode: opts?.deviceCode === true, replaces: opts?.over ?? "none" });
     if (!id) return;
     startCmd.watch(id);
     setWaitingSince(Date.now());

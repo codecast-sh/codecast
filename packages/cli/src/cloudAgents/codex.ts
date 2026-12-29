@@ -683,6 +683,7 @@ export class CodexCloudAdapter implements CloudAgentAdapter<CodexCloudApi, Codex
       whoami: (api) => this.whoami(api),
       localAccount: () => decodeCodexAuth(this.readAuth()).email,
       cliSignedOut: () => codexCliSignedOut(this.readAuth()),
+      credential: () => decodeCodexAuth(this.readAuth()).usable ? "login" : codexCliSignedOut(this.readAuth()) ? "none" : "api_key",
       start: (opts) => this.startLogin(opts?.deviceCode === true),
     };
   }

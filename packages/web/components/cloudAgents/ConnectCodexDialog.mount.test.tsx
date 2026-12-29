@@ -17,16 +17,18 @@ const restore = replaceGlobals({
 afterAll(() => restore());
 const React = await import("react");
 
-type Sent = { op: string; device_code?: boolean };
+type Sent = { op: string; device_code?: boolean; replaces?: string };
 let sent: Sent[] = [];
 let login: Record<string, unknown> = {};
+/** What the machine answers a start with when it has something else by then. */
+let changed: Record<string, unknown> | null = null;
 let device: any;
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({
   ...convexReact,
-  useMutation: () => async ({ op, device_code }: Sent) => { sent.push({ op, ...(device_code ? { device_code } : {}) }); return { command_id: `${op}${sent.length}` }; },
+  useMutation: () => async ({ op, device_code, replaces }: Sent) => { sent.push({ op, ...(device_code ? { device_code } : {}), ...(replaces ? { replaces } : {}) }); return { command_id: `${op}${sent.length}` }; },
   useQuery: (_ref: unknown, args: { command_id?: string } | "skip") =>
-    args === "skip" || !args?.command_id ? undefined : args.command_id.startsWith("check") ? { state: "done", ...login } : { state: "done", url: "https://auth.example.com/device", detail: "ABCD-1234" },
+    args === "skip" || !args?.command_id ? undefined : args.command_id.startsWith("check") ? { state: "done", ...login } : changed ? { state: "done", ...changed } : { state: "done", url: "https://auth.example.com/device", detail: "ABCD-1234" },
 }));
 mock.module("./machine", () => ({ usePinnedCloudAgentMachine: () => ({ device, machine: device.label }) }));
 mock.module("./credentials", () => ({ useCloudAgentConnected: () => () => false }));
@@ -48,7 +50,7 @@ async function open(state: Record<string, unknown>, remote = false) {
   await React.act(async () => {});
   return async () => { await React.act(async () => root.unmount()); };
 }
-beforeEach(() => { sent = []; });
+beforeEach(() => { sent = []; changed = null; });
 
 for (const remote of [false, true]) {
   const where = remote ? "a machine with no browser" : "a computer";
@@ -75,7 +77,7 @@ for (const remote of [false, true]) {
       assert.deepEqual(starts(), []);
       await click("[data-codex-sign-in-again]");
       await click("[data-switch-confirm]");
-      assert.deepEqual(starts(), [{ op: "start", ...(remote ? { device_code: true } : {}) }]);
+      assert.deepEqual(starts(), [{ op: "start", ...(remote ? { device_code: true } : {}), replaces: "login" }]);
     } finally { await close(); }
   }, 60_000);
 
@@ -97,7 +99,22 @@ for (const remote of [false, true]) {
       assert.equal(!!q("[data-codex-terminal]"), remote);
       await click("[data-codex-sign-in]");
       assert.equal(q("[data-switch-review]"), null);
-      assert.equal(starts().length, 1);
+      assert.deepEqual(starts().map((s) => s.replaces), ["none"]);
+    } finally { await close(); }
+  }, 60_000);
+
+  test(`signed in elsewhere since the check, on ${where}: the press starts nothing, and what is there now is reviewed`, async () => {
+    changed = { login: "expired", account: "alex@acme.dev" };
+    const close = await open({ login: "signed_out" }, remote);
+    try {
+      await click("[data-codex-sign-in]");
+      await React.act(async () => {});
+      assert.ok(q("[data-codex-renews]"), "the login that is there now shows");
+      assert.equal(q("[data-codex-sign-in]"), null);
+      await click("[data-codex-sign-in-again]");
+      assert.match(q('[data-switch-row="Ends on"]')!.textContent!, /Every machine that has it/);
+      await click("[data-switch-confirm]");
+      assert.deepEqual(starts().map((s) => s.replaces), ["none", "login"]);
     } finally { await close(); }
   }, 60_000);
 }
@@ -109,6 +126,6 @@ test("the code from another device goes through the same review", async () => {
     await click('[data-switch-pick-option="Here, with a code"]');
     assert.deepEqual(starts(), []);
     await click("[data-switch-confirm]");
-    assert.deepEqual(starts(), [{ op: "start", device_code: true }]);
+    assert.deepEqual(starts(), [{ op: "start", device_code: true, replaces: "login" }]);
   } finally { await close(); }
 }, 60_000);
