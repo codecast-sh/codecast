@@ -1241,6 +1241,7 @@ import type * as workTimeline from "../workTimeline.js";
 import type * as workerSettle from "../workerSettle.js";
 import type * as workflow_runs from "../workflow_runs.js";
 import type * as workflows from "../workflows.js";
+import type * as workspaceKeySchema from "../workspaceKeySchema.js";
 
 import type {
   ApiFromModules,
@@ -2482,6 +2483,7 @@ declare const fullApi: ApiFromModules<{
   workerSettle: typeof workerSettle;
   workflow_runs: typeof workflow_runs;
   workflows: typeof workflows;
+  workspaceKeySchema: typeof workspaceKeySchema;
 }>;
 
 /**

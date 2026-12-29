@@ -379,6 +379,7 @@ export const LEFT_OUT: Record<string, string> = {
   // Kept on purpose.
   data_deletions: "the record of each delete; it must outlive the data",
   access_log: "the audit log; it must outlive the data",
+  replaced_workspace_keys: "the old reader key of a row that went back to its owner, kept by person: ids, no content",
   deleted_sessions: "tombstones that stop a daemon re-uploading a deleted transcript",
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",

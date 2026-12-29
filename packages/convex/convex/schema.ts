@@ -91,6 +91,7 @@ import { passkeyTables } from "./passkeysSchema";
 import { vaultAccessTables } from "./vaultAccessSchema";
 import { secretValueTables } from "./secretValuesSchema";
 import { accessLogTables } from "./accessLogSchema";
+import { workspaceKeyTables } from "./workspaceKeySchema";
 import { sessionRecapTables } from "./sessionRecapsSchema";
 import { sessionNarrativeTables } from "./sessionNarrativesSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
@@ -203,6 +204,7 @@ export default defineSchema({
   ...channelTables,
   ...passkeyTables,
   ...accessLogTables,
+  ...workspaceKeyTables,
   ...sessionRecapTables,
   ...sessionNarrativeTables,
   ...teamReadKeyTables,
