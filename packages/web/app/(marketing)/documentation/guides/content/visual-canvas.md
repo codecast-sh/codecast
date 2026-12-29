@@ -1,4 +1,4 @@
-Some answers are easier to see than to read: a comparison, a before and after, a breakdown, a flow. With Visual Canvas on, an agent can answer with a small designed panel right in the conversation, with charts, cards, tables and diagrams, instead of a wall of text or ASCII art. Plain text stays the default. The agent draws a canvas only when the shape of the answer carries the meaning.
+Some answers are easier to see than to read: a comparison, a before and after, a breakdown, a flow. With Visual Canvas on, an agent can answer with a small designed panel right in the conversation, with charts, cards, diagrams, 3D models and things you can play with, instead of a wall of text or ASCII art. Plain text stays the default. The agent draws a canvas only when the shape of the answer carries the meaning.
 
 ![A conversation where the agent answered with a canvas: a bar chart of webhook retry failures by hour and three cards comparing backoff options](/documentation/visual-canvas/conversation.webp "Asked to compare three backoff strategies. The answer is one canvas and a sentence of recommendation under it.")
 
@@ -19,6 +19,8 @@ Say what you want to see. Mentioning a visual helps, but agents also choose one 
 - "Show me webhook failures by hour, before and after the fix."
 - "Draw the flow of a webhook from the provider to our database."
 - "Lay out the open pull requests by status."
+- "Show me how the parts fit together in 3D."
+- "Let me play with the retry settings and see what happens."
 
 ## What a canvas looks like
 
