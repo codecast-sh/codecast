@@ -3,7 +3,9 @@
 # (.codecast/quick-tests.toml, a few seconds): most changes that fail CI by
 # their own fault fail one of these, and hear it only after CI's line. A push
 # to main that fails one is refused, so main stays green; on a branch it is a
-# warning. It also warns that a push to main skips the change flow's CI and
+# warning. A push to main while a landing holds the repository's lease is
+# refused too: its batch would be tested again from the start, with every
+# change in line behind it. It also warns that a push to main skips the change flow's CI and
 # review. Installed by `bun install` (scripts/install-githooks.sh).
 #
 # Silent for codecast's own landing machinery, which sets CODECAST_SHIP_PUSH=1
@@ -47,6 +49,16 @@ fi
 [ -n "$to_main" ] || exit 0
 if [ -n "$red" ]; then
   echo "Refused: main stays green. Fix it and push again, or set CODECAST_ALLOW_MAIN_PUSH=1 if main fails it too." >&2
+  exit 1
+fi
+
+# Our own turn (`cast repo lease -- git push`) reads as a holder that is no landing. A cast that cannot say stops nothing.
+if perl -e 'alarm 20; exec @ARGV' cast repo leases codecast-sh/codecast -n 1 2>/dev/null </dev/null | head -1 | grep -q 'held by the landing'; then
+  cat >&2 <<'MSG'
+Refused: a batch of changes is being tested to land on main, and this push would make it start over. Take a turn behind it:
+  cast repo lease --repo codecast-sh/codecast -- git push origin HEAD:main
+or set CODECAST_ALLOW_MAIN_PUSH=1 if main cannot wait.
+MSG
   exit 1
 fi
 
