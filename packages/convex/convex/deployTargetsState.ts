@@ -5,6 +5,7 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { conversationFromSessionTrailer, normalizeRepository, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { afterFor, deployStepsOf } from "./deploysView";
+import { sendersOf } from "./deploySenders";
 import { ciOf } from "./deployTargetsCi";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, sameSha, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
 import { deviceDisplayName } from "@codecast/shared/contracts";
@@ -370,6 +371,7 @@ export async function waitingOn(ctx: any, t: Doc<"deploy_targets">, sha: string 
 
 /** One target's state: live, going out, recent history, and what waits on main. */
 export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false) {
+  const direct = t.runs === "here" && !(t.repository === "codecast-sh/codecast" && t.name === "cli-finalize");
   const deploys = await targetDeploys(ctx, t.workspace, t.name);
   const deploysHere = deploys.filter((d) => !d.repository || d.repository === t.repository);
   const live = liveDeployOf(deploysHere) ?? null;
@@ -406,8 +408,8 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     rollback_inputs: t.rollback_inputs ?? null,
     paths: t.paths,
     unless: t.unless ?? [],
-    can_deploy: t.runs === "here" && !!t.command && !!t.device_id && !!t.root,
-    can_redeploy_sha: t.runs === "here" && canRedeploySha(t),
+    can_deploy: direct && !!t.command && sendersOf(t).length > 0,
+    can_redeploy_sha: direct && canRedeploySha(t),
     ...(await rollbackWays(ctx, t, viewer, pauseHolder)),
     device_id: t.device_id ?? null,
     publisher_user_id: String(t.publisher_user_id),

@@ -16,6 +16,8 @@ import { byCodecastApp, recordWorkflowRunDeploy } from "./deployTargetsCi";
 import { sameSha } from "./deployCarries";
 import { OPEN } from "./lib/deployRows";
 import { deployRunSteps, stopRunOfClosed } from "./deploySendHold";
+import { sendersOf } from "./deploySenders";
+import { closeCut } from "./lib/deployFinalize";
 import { pauseMayCancel } from "@codecast/shared/contracts/lineDeploy";
 import { onDeployStatus } from "./deploys";
 import { getInstallationToken } from "./lib/githubAppToken";
@@ -129,7 +131,7 @@ async function pauseStopping(ctx: any, d: Doc<"deploys">): Promise<Doc<"deploy_p
 export async function pauseOfMachineTarget(ctx: any, d: Doc<"deploys">): Promise<Doc<"deploy_pauses"> | null> {
   if (!d.repository) return null;
   const t = (await targetRows(ctx, d.workspace, d.repository)).find((r: Doc<"deploy_targets">) => r.name === d.target);
-  if (!t || sendsThroughGithub(t) || !t.device_id) return null;
+  if (!t || sendsThroughGithub(t) || (!t.device_id && !sendersOf(t).length)) return null;
   return await activePauseOf(ctx, d.workspace, d.repository);
 }
 
@@ -264,12 +266,25 @@ export async function cancelForPause(ctx: any, workspace: string, repository: st
   const now = Date.now();
   const out: string[] = [];
   const targets = await targetRows(ctx, workspace, repository);
-  for (const t of targets.filter((x) => !sendsThroughGithub(x) && x.device_id)) {
+  for (const t of targets.filter((x) => !sendsThroughGithub(x) && (x.device_id || sendersOf(x).length))) {
     for (const d of await targetDeploys(ctx, workspace, t.name, 30)) {
       // A send that fell back to GitHub (DP13) is cancelled there, below.
       if (d.short_id === keep || d.action === "rollback" || d.dispatch || (d.repository && d.repository !== repository)) continue;
       if (!pauseMayCancel({ status: d.status, entered: d.entered, steps: await deployRunSteps(ctx, d) })) continue;
+      if (d.finalize_deploy && await closeCut(ctx, d, now)) continue;
       const closed = { status: "cancelled" as const, cancel: { by, at: now, why }, finished_at: now, updated_at: now };
+      // The Mac is waiting inside Send while the Linux job is still queued.
+      // A pause that cancels that job cancels the release, without a failure issue.
+      if (d.finalize_parent) {
+        const cut = await ctx.db.get(d.finalize_parent);
+        if (cut?.finalize_deploy === d.short_id && OPEN.has(cut.status)) {
+          if (cut.short_id === keep || await closeCut(ctx, cut, now)) continue;
+          await ctx.db.patch(cut._id, closed);
+          await stopRunOfClosed(ctx, { ...cut, ...closed }, now);
+          out.push(cut.short_id, d.short_id);
+          continue;
+        }
+      }
       await ctx.db.patch(d._id, closed);
       await stopRunOfClosed(ctx, { ...d, ...closed }, now);
       out.push(d.short_id);

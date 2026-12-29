@@ -3,7 +3,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { sendResourceFailure } from "../packages/shared/contracts/lineDeploy";
+import { deployCauseLine, sendResourceFailure } from "../packages/shared/contracts/lineDeploy";
 
 export type FinalizeInputs = {
   version: string;
@@ -72,7 +72,10 @@ async function finalize(sha: string, deploy: string) {
       // cast ci prints a verdict. The failing command's output stays in the masked job log.
       const log = Bun.file(join(out, "jobs/finalize.log"));
       const tail = await log.slice(-256_000).text().catch(() => "");
-      const cause = sendResourceFailure(tail, code);
+      // Keep one masked diagnostic, never the job transcript or the CI exit wrapper.
+      const errors = tail.split("\n").map(line => line.replace(/^\S+Z /, ""))
+        .filter(line => /^(?:##\[error\]|error:|fatal:|fatal error:)/i.test(line) && !line.startsWith("##[error]Process completed with exit code "));
+      const cause = sendResourceFailure(tail, code) ?? deployCauseLine(errors.join("\n"));
       if (cause) console.error(cause);
     }
     return code;

@@ -25,11 +25,11 @@ import { linkReaderFor, resolveWorkspaceKey, workspaceGrantsAccess, type LinkRea
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
 import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
-import { closeCut, sendDeadline } from "./lib/deployFinalize";
+import { closeCut, fileCutFailure, sendDeadline, sweepCut } from "./lib/deployFinalize";
 import { watchFromLive } from "./lib/deployWatch";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
 import { normalizeRepository } from "./lib/gitRefs";
-import { personName, readableProjectFor } from "./lib/deployProjects";
+import { personName, projectsSharingRoot, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
 import { deployCannotPush, deployNoteHeadline, normalizeRoleHandle } from "@codecast/shared/contracts/lineDeploy";
 import { emitNotification } from "./notificationRouter";
@@ -38,7 +38,7 @@ import { countersFor } from "./lib/orgCaps";
 import { tellRole } from "./pendingMessages";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
-import { fillDeployRange } from "./deployTargets";
+import { requestTargetDeployCore, fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver, targetBehind } from "./deployTargetsState";
@@ -83,16 +83,6 @@ function inScope(d: Pick<Doc<"deploys">, "project_id" | "repository">, projectId
   if (d.project_id) return !projectId || String(d.project_id) === projectId;
   if (d.repository && repositories) return repositories.has(d.repository);
   return true;
-}
-
-/** The project and every project in its workspace whose line profile publishes from the same checkout. */
-async function projectsSharingRoot(ctx: any, project: Doc<"projects">, workspace: string): Promise<Set<string>> {
-  const out = new Set([String(project._id)]);
-  const root = (project as any).line_profile?.root;
-  if (!root) return out;
-  const rows = await ctx.db.query("projects").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).take(500);
-  for (const p of rows) if (p.line_profile?.root === root) out.add(String(p._id));
-  return out;
 }
 
 /** The project's waiting set: its merges no live deploy carried and no open line deploy is sending. */
@@ -344,7 +334,13 @@ export const tellDroppedWork = internalMutation({
 export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true): Promise<void> {
   const d: Doc<"deploys"> | null = await ctx.db.get(id);
   // The Linux job is a step of its parent. Only the CLI release carries changes or files failures.
-  if (!d || d.finalize_parent || (d.status !== "live" && d.status !== "failed")) return;
+  if (!d || (d.status !== "live" && d.status !== "failed")) return;
+  if (d.finalize_parent) {
+    const cut = d.status === "failed" && await ctx.db.get(d.finalize_parent);
+    if (cut && await sweepCut(ctx, cut, Date.now())) await onDeployStatus(ctx, cut._id);
+    return;
+  }
+  if (d.status === "failed" && d.finalize_deploy) await fileCutFailure(ctx, d);
   if (d.status === "live") {
     await fillDeployRange(ctx, id);
     await closeSuperseded(ctx, d);
@@ -439,7 +435,7 @@ export async function requestDeployCore(
   ctx: any,
   userId: Id<"users">,
   projectRef: string,
-  opts: { teamId?: Id<"teams">; here?: boolean; cli?: boolean; clientKey?: string; requestId?: string } = {},
+  opts: { repository?: string; api_token?: string; teamId?: Id<"teams">; here?: boolean; cli?: boolean; clientKey?: string; requestId?: string } = {},
 ): Promise<{ _id: string; short_id: string; carries: number }> {
   const project = await readableProjectFor(ctx, userId, projectRef, opts.teamId);
   return await askForDeploy(ctx, project, { kind: "person", userId, cli: !!opts.cli }, opts);
@@ -449,7 +445,7 @@ async function askForDeploy(
   ctx: any,
   project: Doc<"projects">,
   asker: DeployAsker,
-  opts: { here?: boolean; clientKey?: string; requestId?: string; now?: number } = {},
+  opts: { repository?: string; api_token?: string; here?: boolean; clientKey?: string; requestId?: string; now?: number } = {},
 ): Promise<{ _id: string; short_id: string; carries: number }> {
   const profile: any = project.line_profile ?? null;
   const deploy = profile?.deploy;
@@ -461,6 +457,22 @@ async function askForDeploy(
   if (!waiting.length) throw new Error("No shipped fix is waiting to go out (cast line deploy shows how far production is behind main)");
   if (!opts.here && (!profile.device_id || !profile.root)) throw new Error("No machine publishes this flow's profile, so nothing can run its deploy path");
 
+  const carries = waiting.map((m) => ({
+    task_id: m.task_id as Id<"tasks">,
+    ...(runIdOf(m.run_id) ? { run_id: runIdOf(m.run_id) } : {}),
+    ...(m.decision_id ? { decision_id: m.decision_id as Id<"session_decisions"> } : {}),
+    merge_sha: m.sha,
+    merged_at: m.at,
+    ...(m.pr_url ? { pr_url: m.pr_url } : {}),
+    how: "sent" as const,
+  }));
+  if (opts.here && opts.repository === "codecast-sh/codecast" && normalizeDeployTarget(deploy.target) === "cli" && asker.kind === "person") {
+    if (!project.team_id || workspace !== `team:${project.team_id}`) throw new Error("A CLI cut needs its team's project");
+    const cut = await requestTargetDeployCore(ctx, asker.userId, { team_id: project.team_id, repository: opts.repository,
+      target: "cli", here: true, cli: asker.cli, api_token: opts.api_token });
+    await ctx.db.patch(cut._id as Id<"deploys">, { project_id: project._id, carries });
+    return { _id: cut._id, short_id: cut.short_id, carries: carries.length };
+  }
   const shortId = await nextShortId(ctx.db, DEPLOY_SHORT_ID_PREFIX);
   const startedBy = asker.kind === "role"
     ? { kind: "role" as const, name: `@${asker.role.handle}`, role_id: asker.role._id }
@@ -477,15 +489,7 @@ async function askForDeploy(
     started_by: startedBy,
     source: "line",
     event_ids: [],
-    carries: waiting.map((m) => ({
-      task_id: m.task_id as Id<"tasks">,
-      ...(runIdOf(m.run_id) ? { run_id: runIdOf(m.run_id) } : {}),
-      ...(m.decision_id ? { decision_id: m.decision_id as Id<"session_decisions"> } : {}),
-      merge_sha: m.sha,
-      merged_at: m.at,
-      ...(m.pr_url ? { pr_url: m.pr_url } : {}),
-      how: "sent" as const,
-    })),
+    carries,
     created_at: now,
     updated_at: now,
   });
@@ -586,10 +590,11 @@ export const request = mutation({
     team_id: v.optional(v.id("teams")),
     api_token: v.optional(v.string()),
     here: v.optional(v.boolean()),
+    repository: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
-    return await requestDeployCore(ctx, userId, args.project_id, { teamId: args.team_id, here: args.here, cli: !!args.api_token });
+    return await requestDeployCore(ctx, userId, args.project_id, { teamId: args.team_id, here: args.here, cli: !!args.api_token, repository: args.repository, api_token: args.api_token });
   },
 });
 
@@ -638,6 +643,9 @@ export const report = mutation({
       }
     }
     if (staleSender(d, args)) return { short_id: d.short_id, status: d.status };
+    const paired = !!(d.finalize_parent || d.finalize_deploy);
+    if (paired && args.status === "failed" && !OPEN.has(d.status)) return { short_id: d.short_id, status: d.status, release_handled: true };
+    if (d.finalize_deploy && args.status === "live") await closeCut(ctx, d, Date.now(), false);
     if (d.finalize_deploy && (args.status === "failed" || args.status === "cancelled" || (!args.status && args.exited))) {
       if (await closeCut(ctx, d, Date.now())) return { short_id: d.short_id, status: d.status, waiting_for: d.finalize_deploy };
       if (!args.status && d.status === "running") args.status = "failed";
@@ -685,7 +693,7 @@ export const report = mutation({
       const live = patch.live_at ?? d.live_at ?? now;
       await watchFromLive(ctx, d, live, live + args.watch_days * DAY);
     }
-    return { short_id: d.short_id, status: patch.status ?? d.status };
+    return { short_id: d.short_id, status: patch.status ?? d.status, ...(paired ? { release_handled: true } : {}) };
   },
 });
 

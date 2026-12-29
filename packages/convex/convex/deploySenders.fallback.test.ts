@@ -4,11 +4,13 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { runDeployStep, returnDeploy } from "../../cli/src/lineDeploy";
 import { JobLog, LocalExecutor } from "../../cli/src/ciRun/executor";
+import { targetState } from "./deployTargetsState";
 import { lastTriedDeploy } from "./deploySendHold";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { parseDeployTargets } from "@codecast/shared/contracts/deployTargets";
+import { presentToken } from "@platform/auth/convex";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
@@ -27,7 +29,7 @@ const MAC = "aaaa1111c0ffee01";
 const sha = (n: number) => `${n.toString(16).padStart(2, "0")}ab`.repeat(10);
 const CLI = { name: "cli", command: "scripts/cut.sh $sha", runs: "here" as const, live: { kind: "json" as const, url: "https://dl.example.dev/latest.json", sha_field: "sourceCommit", version_field: "version" }, policy: "press" as const, paths: ["cli/**"], machine: "aaaa1111", fallback_workflow: "cut-cli-release.yml" };
 
-async function world(opts: { repository?: string; macSeen?: number; target?: Record<string, unknown>; sha?: string | null } = {}) {
+async function world(opts: { skipRequest?: boolean; repository?: string; macSeen?: number; target?: Record<string, unknown>; sha?: string | null } = {}) {
   const t = convexTest(schema, allModules);
   const now = Date.now();
   const ids = await t.run(async (ctx) => {
@@ -46,7 +48,7 @@ async function world(opts: { repository?: string; macSeen?: number; target?: Rec
     return { user, team, workspace: `team:${team}` };
   });
   await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: ids.team, repository: opts.repository ?? REPO, targets: [(opts.target ?? CLI) as any], device_id: MAC, root: "/src/codecast" });
-  await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: ids.team, target: "cli", ...(opts.sha === null ? {} : { sha: opts.sha ?? sha(2) }) } as any);
+  if (!opts.skipRequest) await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: ids.team, target: "cli", ...(opts.sha === null ? {} : { sha: opts.sha ?? sha(2) }) } as any);
   const deploys = () => t.run(async (ctx) => await ctx.db.query("deploys").collect());
   const dp = async (short = "dp-1") => (await deploys()).find((d) => d.short_id === short)!;
   const command = () => t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect())[0]);
@@ -640,6 +642,7 @@ exit 1
             return failure === "kill" ? 137 : 1;
           },
         });
+        if (!mobile && failure === "lockfile") expect(step.note).toContain("lockfile had changes");
         expect((await dp(job)).sent_at).toBeTruthy();
         // lineCommand prints the exit and cause after the command output.
         const finish = () => returnDeploy({ deploy: job, read: dp, post, runId: "run", note: step.note!.split("\n")[0],
@@ -668,4 +671,117 @@ exit 1
       });
     }
   }
+
+  for (const entry of ["target", "project"]) {
+    test(`local CLI cut through ${entry} binds only its signing machine and queues Linux`, async () => {
+      const repository = "codecast-sh/codecast";
+      const { t, user, team, workspace, dp, deploys, sweep } = await world({ repository, skipRequest: true });
+      const linux = "bbbb2222c0ffee02";
+      const project_id = await t.run(async ctx => {
+        await ctx.db.insert("devices", { user_id: user, device_id: linux, platform: "linux", last_seen: Date.now() } as any);
+        const project = await ctx.db.insert("projects", { user_id: user, title: "Cast", team_id: team, workspace,
+          line_profile: { root: "/src/codecast", finders: [], changed_at: 1, deploy: { target: "cli", command: CLI.command, trigger: "person" } } } as any);
+        await ctx.db.insert("tasks", { user_id: user, workspace, team_id: team, title: "fix", status: "done", project_id: project,
+          landed: { sha: sha(2), branch: "main", at: Date.now() - 1000 } } as any);
+        return project;
+      });
+      await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: team, repository, device_id: linux, root: "/repo",
+        targets: [CLI, { ...CLI, name: "cli-finalize", machine: linux, fallback_workflow: undefined }] });
+      const ask = (api_token: string) => entry === "target"
+        ? t.mutation(api.deployTargets.request, { api_token, team_id: team, repository, target: "cli", here: true })
+        : t.mutation(api.deploys.request, { api_token, team_id: team, repository, project_id, here: true });
+      await expect(ask(presentToken(TOKEN, linux))).rejects.toThrow("signing machine");
+      await expect(ask(TOKEN)).rejects.toThrow("signing machine");
+      expect(await deploys()).toHaveLength(0);
+      const api_token = presentToken(TOKEN, MAC);
+      const { short_id: deploy } = await ask(api_token);
+      expect((await dp()).device_id).toBe(MAC);
+      expect((await dp()).send_command).toBeUndefined();
+      expect(await sweep()).toEqual({ moved: [] });
+      await t.mutation(api.deploys.report, { api_token, deploy, status: "running", entering: "send", sha: sha(2) });
+      // The previous job used a newer workflow. It says nothing about which source we can redeploy.
+      await t.run(async ctx => {
+        await ctx.db.insert("deploys", { short_id: "dp-99", workspace, team_id: team, target: "cli-finalize", repository,
+          sha: sha(3), status: "live", created_at: 1, updated_at: 1, live_at: 1, source: "codecast", carries: [], event_ids: [] } as any);
+      });
+      const identity = { workflow_ref: sha(2), version: "1.2.3", source_commit: sha(2) };
+      const job = await t.mutation(api.deployTargetRequest.queueFinalize, { api_token, deploy, device_id: MAC,
+        inputs: { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: "today", ci_verdict: "{}", dry_run: false } });
+      expect(await dp(job)).toMatchObject({ device_id: linux, finalize_parent: (await dp())._id });
+      expect((await dp(job)).send_command).toBeTruthy();
+    });
+  }
+
+  for (const end of ["both report", "Mac gone", "cancelled", "both gone", "live"]) {
+    test(`one CLI issue with the Linux cause: ${end}`, async () => {
+      const { t, job, dp, first, running, sweep, patchDeploy } = await sendWorld("online");
+      const posted: unknown[] = [];
+      const fail = (deploy: string, device_id: string, note: string) => returnDeploy({ deploy, read: dp, runId: "run", note,
+        readRun: async () => ({ node_statuses: [{ node_id: "send", status: "failed" }] }),
+        post: async (path, body: any) => {
+          if (path === "/cli/signal/add") return posted.push(body);
+          return t.mutation(api.deploys.report, { api_token: TOKEN, device_id, ...body });
+        } });
+      await running(job, first, { entering: "send" });
+      await running(job, first, { send_phase: "preparing" });
+      if (end === "cancelled" || end === "live") {
+        await t.mutation(api.deploys.report, { api_token: TOKEN, device_id: MAC, deploy: "dp-1", status: end });
+        expect((await dp(job)).status).toBe("cancelled");
+      }
+      if (end === "both gone") await patchDeploy({ finalize_deadline: 1 }, job);
+      else await fail(job, first, "exited 1: Linux build failed at bundling");
+      if (end === "Mac gone") {
+        const cut = await dp();
+        expect(cut.status).toBe("failed");
+        expect(cut.sent_at).toBeTruthy();
+        expect(cut.note).toContain("Linux build failed at bundling");
+      }
+      if (end === "both report") await fail("dp-1", MAC, "Linux finalize failed. See its deploy above.");
+      await sweep();
+      await sweep();
+      expect(posted).toHaveLength(0);
+      const signals = await t.run(async ctx => (await ctx.db.system.query("_scheduled_functions").collect())
+        .filter(f => f.name.includes("ingestAs")).map(f => f.args[0]));
+      if (end === "cancelled" || end === "live") {
+        expect(signals).toHaveLength(0);
+        expect((await dp()).status).toBe(end);
+      } else {
+        expect((await dp()).status).toBe("failed");
+        expect(signals).toHaveLength(1);
+        expect(signals[0]).toMatchObject({ fingerprint: "deploy:workspace:cli:send", subject: "deploy:cli:send", issue: true });
+        expect(signals[0].detail_md).toContain(end === "both gone" ? "timed out" : "Linux build failed at bundling");
+      }
+    });
+  }
+
+  for (const claimed of [false, true]) {
+    test(`a pause between Mac stations respects Linux publication (claimed=${claimed})`, async () => {
+      const { t, dp, first, job, patchDeploy, running } = await sendWorld("online");
+      await running(job, first, { entering: "send" });
+      await running(job, first, { send_phase: "preparing" });
+      if (claimed) await running(job, first, { send_phase: "publishing" });
+      // A cut between stations can be paused. Linux might still be publishing.
+      await patchDeploy({ entered: undefined });
+      const cut = await dp();
+      await t.run(ctx => cancelForPause(ctx, cut.workspace, cut.repository!, "Ana", "pause"));
+      expect((await dp()).status).toBe(claimed ? "running" : "cancelled");
+      expect((await dp(job)).status).toBe(claimed ? "running" : "cancelled");
+      if (!claimed) await expect(running(job, first, { send_phase: "publishing" })).rejects.toThrow();
+    });
+  }
+
+  test("a pause cancels a queued Linux job and its cut even when only the standby published", async () => {
+    const { t, dp, job, sweep } = await sendWorld("no primary");
+    const cut = await dp();
+    await t.run(async ctx => {
+      const targets = await ctx.db.query("deploy_targets").collect();
+      const state = (name: string) => targetState(ctx, targets.find(row => row.name === name)!);
+      expect((await state("mobile")).can_deploy).toBe(true);
+      expect(await state("cli-finalize")).toMatchObject({ can_deploy: false, can_redeploy_sha: false });
+      await cancelForPause(ctx, cut.workspace, cut.repository!, "Ana", "pause");
+    });
+    await sweep();
+    expect((await dp(job)).status).toBe("cancelled");
+    expect((await dp()).status).toBe("cancelled");
+  });
 });
