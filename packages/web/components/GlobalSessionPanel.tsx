@@ -2989,15 +2989,11 @@ function SessionListPanelImpl({
             machine event (Dormant). Nothing below Dormant is anyone's move. */}
         {renderSection(t("Done"), statusDone, "text-sol-cyan", undefined, undefined, { key: "done", floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
         {renderSection(t("Working"), railWorking, "text-sol-green", "working", undefined, { key: "working", floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
-        <div className="inbox-compact" data-dormant-section>{/* Shipping and Sleeping: one quiet compact line per session, whatever the layout. */}
-          <div data-sv-rail>
-            {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
-          </div>
+        <div data-dormant-section>{/* Shipping and Sleeping: the same cards as every section, at reduced contrast (globals.css). */}
+          {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
         </div>
-        <div className="inbox-compact" data-dormant-section>
-          <div data-sv-rail>
-            {renderSection(t("Sleeping"), railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
-          </div>
+        <div data-dormant-section>
+          {renderSection(t("Sleeping"), railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
         </div>
         </>
         )}

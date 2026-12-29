@@ -272,7 +272,7 @@ describe("the Modern session card", () => {
     expect(chip).not.toContain(">Trusted evals</span>");
   });
 
-  test("the rank also sits on line 1, before the time, which a compact card (Dormant, inbox_compact) keeps", async () => {
+  test("the rank also sits on line 1, before the time, which a compact card (inbox_compact) keeps", async () => {
     const html = render({ _id: "c-ranked" }, { priorityRank: { rank: 3, workspace: null, shortId: "pri-3", title: "Trusted evals" } });
     const compactRank = html.indexOf("data-mc-compact-rank");
     expect(compactRank).toBeGreaterThan(-1);
@@ -281,7 +281,7 @@ describe("the Modern session card", () => {
     // The third line keeps its chip for the full card.
     expect(html.slice(html.indexOf("data-mc-line3"))).toContain('data-priority-rank="3"');
     // Hidden on a full card, shown where the compact rule hides the third line: under .inbox-compact, which
-    // both the Dormant section and the inbox_compact shell class put on the list.
+    // the inbox_compact shell class puts on the list.
     // min-w-0: shown, it truncates instead of holding the long priority title's full width.
     expect(html.slice(compactRank - 10, compactRank + 60)).toContain('class="hidden min-w-0"');
     const css = await Bun.file(new URL("./modernSessionCard.css", import.meta.url)).text();

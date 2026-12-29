@@ -217,11 +217,13 @@ test("a row whose subagents run draws in Working, a full card with the dot, its 
   await unmount();
 });
 
-test("a row whose change is in CI draws in Shipping, compact, with the rocket, neutral words and the bar", async () => {
+test("a row whose change is in CI draws in Shipping, a full card with the rocket, neutral words and the bar", async () => {
   const { host, unmount } = await mountInbox();
   expect(sectionIds(host, "shipping").sort()).toEqual([SHIPPER, FAILED, HELD].sort());
   const head = host.querySelector(`[data-inbox-section="shipping"]`)!;
   expect(head.closest("[data-dormant-section]")).not.toBeNull();
+  // The section forces no compact layout: that is the person's own setting (inbox_compact, on the shell).
+  expect(head.closest(".inbox-compact")).toBeNull();
   expect(head.closest("[data-mc-sec]")!.querySelector("[data-status-mark]")!.getAttribute("data-status-mark")).toBe("shipping");
   const card = host.querySelector(`[data-session-id="${SHIPPER}"]`)!;
   expect(card.getAttribute("data-mc-status")).toBe("shipping");
@@ -245,6 +247,8 @@ test("a row whose change is in CI draws in Shipping, compact, with the rocket, n
 test("each Sleeping flavor says what wakes it", async () => {
   const { host, unmount } = await mountInbox();
   expect(sectionIds(host, "dormant").sort()).toEqual([ON_PERSON, ON_SESSION, ON_TASK, ON_PR, SCHEDULED, STALLED, SNOOZED].sort());
+
+  expect(host.querySelector(`[data-inbox-section="dormant"]`)!.closest(".inbox-compact")).toBeNull();
 
   const person = lineOf(host, ON_PERSON)!;
   expect(person.getAttribute("data-activity-line")).toBe("waiting");
@@ -282,8 +286,7 @@ test("each Sleeping flavor says what wakes it", async () => {
 });
 
 // A session waiting in the work queue has no process: the queue's drain starts
-// it when a machine has room. Sleeping is compact, which hides the card's own
-// second line and reason, so its under-line says its place, linked to the
+// it when a machine has room. Its under-line says its place, linked to the
 // queue, never the claim's "nothing scheduled · back to you in…" warning.
 test("a session waiting in the work queue sleeps saying its place, linked to the queue", async () => {
   const QUEUED = id("queuedstart");

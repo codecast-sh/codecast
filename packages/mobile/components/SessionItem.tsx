@@ -247,12 +247,11 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   const ownersModel = underOwnersModel(session as any);
   const place = { placedBucket, placedState, pendingSend, underParent };
   const withLead = ownersModel ? <RowWithOwner session={session} {...place} /> : null;
-  // Shipping and Sleeping need nobody to watch them: a quiet title line
-  // (title, time), the priority chip alone on the chip row when ranked, and
-  // the under-line saying where its change is or what wakes it.
-  // A dimmed row (isDimmed) is that one quiet line, faded, until its next turn.
+  // A dimmed row (isDimmed) is one quiet line (title, time, the priority chip
+  // when ranked), faded, until its next turn.
   const dimmed = isDimmed(session);
-  const compact = dimmed || (!!activity && activity.state !== 'working');
+  // On a Shipping or Sleeping row nothing asks for the eye, so its rank is grey.
+  const quietRank = dimmed || (!!activity && activity.state !== 'working');
 
   return (
     <TouchableOpacity
@@ -344,7 +343,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
           <RNText maxFontSizeMultiplier={1.2} style={{ fontSize: 11, color: Theme.textSecondary }}>{roleSessions} {roleSessions === 1 ? 'session' : 'sessions'}</RNText>
         </Pressable>
       )}
-      {compact ? null : undelivered ? (
+      {dimmed ? null : undelivered ? (
         <RNText style={[styles.summaryText, { color: Theme.orange }]} numberOfLines={2}>{withLead}{undelivered}</RNText>
       ) : stateView ? (
         // The agent's pinned "where this stands" line (cast state) replaces the
@@ -357,35 +356,35 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
       ) : null}
       {/* A phone row carries one line of detail: the agent's pinned state,
           else the generated summary, else what the person last asked. */}
-      {!compact && !undelivered && !stateView && (session.settle_ask || session.idle_summary || session.subtitle) ? (
+      {!dimmed && !undelivered && !stateView && (session.settle_ask || session.idle_summary || session.subtitle) ? (
         <RNText style={styles.summaryText} numberOfLines={session.settle_ask ? 2 : 1}>
           {withLead}{needWord ? <RNText style={{ color: Theme.accent }}>{needWord} · </RNText> : null}{(session.settle_ask?.text || session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
         </RNText>
       ) : null}
 
-      {!compact && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && userMessage && (
+      {!dimmed && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && userMessage && (
         <RNText style={styles.userMessage} numberOfLines={1}>
           {withLead}<RNText style={styles.userMessageCaret}>&gt; </RNText>
           {userMessage}
         </RNText>
       )}
 
-      {!compact && ownersModel && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && !userMessage ? (
+      {!dimmed && ownersModel && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && !userMessage ? (
         <RowWithOwner session={session} line {...place} />
       ) : null}
       {/* The priority chip is extra information: it rides the bottom chip
           row, never the title line, so it never cuts the title short. */}
-      {(!compact && (project || showAuthor || blockedBadge || ship)) || priorityRank ? (
+      {(!dimmed && (project || showAuthor || blockedBadge || ship)) || priorityRank ? (
       <RNView style={styles.conversationMeta}>
-        {!compact && ship && <ShipTag ship={ship} />}
-        {!compact && project && <ProjectTag name={project} repo={session} />}
-        {!compact && showAuthor && (
+        {!dimmed && ship && <ShipTag ship={ship} />}
+        {!dimmed && project && <ProjectTag name={project} repo={session} />}
+        {!dimmed && showAuthor && (
           <RNText style={styles.authorText}>{session.author_name}</RNText>
         )}
-        {!compact && blockedBadge && (
+        {!dimmed && blockedBadge && (
           <RNText style={styles.blockedBadge}>{blockedBadge.label}</RNText>
         )}
-        {priorityRank && <PriorityRankTag rank={priorityRank} neutral={compact} workspaceMark={activity?.state !== 'shipping'} />}
+        {priorityRank && <PriorityRankTag rank={priorityRank} neutral={quietRank} workspaceMark={activity?.state !== 'shipping'} />}
       </RNView>
       ) : null}
       {/* The card's subagents, folded to a count per state (lib/subagentLine). */}

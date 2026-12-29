@@ -55,8 +55,7 @@
   min-width: min(50%, 9rem);
 }
 
-/* The compact list (clientState.ui.inbox_compact, and the Dormant section,
-   which always wears it): one line per session. The state's mark takes the
+/* The compact list (clientState.ui.inbox_compact): one line per session. The state's mark takes the
    lead slot, its reason (when it has one) and, in the Priorities view, its
    rank sit before the time, and the second and third lines leave. The handoff strip stays: it carries a button. */
 .modern-style .inbox-compact [data-sv-rail] [data-mc] :is([data-mc-line2], [data-mc-line3]),
@@ -70,14 +69,13 @@
 }
 /* In Shipping and Sleeping the line under the row says what wakes it, so the
    reason ("Until Fri 5 PM", "Parked by you") would say it twice. */
-.modern-style [data-dormant-section] [data-sv-rail] [data-mc] [data-mc-compact-reason] {
+.modern-style [data-sv-rail] [data-dormant-section] [data-mc] [data-mc-compact-reason] {
   display: none;
 }
 
 /* The section header's mark and label line up with the cards' icon column and
    title edge: the floating cards sit 6px in behind a 1px border with 12px of
-   padding, the compact list's rows 1px in. Shipping and Sleeping are compact
-   inside a floating list, and their rows keep the 6px inset (globals.css). */
+   padding, the compact list's rows 1px in. */
 :root.modern-style .simple-view [data-mc-sec] {
   padding-left: 18.5px;
 }
