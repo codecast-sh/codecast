@@ -33,10 +33,9 @@ export const secretValueTables = {
     .index("by_secret", ["secret_id", "rotated_at"])
     .index("by_expires_at", ["expires_at"]),
 
-  // Every ciphertext a secret holds, current or kept: the payload JSON
-  // encrypted under the deployment's connection key with the workspace in its
-  // derivation (secrets.ts), so a value moved to another workspace no longer
-  // decrypts. A row of its own so that a metadata read never loads up to
+  // Every ciphertext a secret holds, current or kept: the payload JSON sealed
+  // for its workspace and its secret (lib/secretCrypto.ts), so a value moved
+  // to another one no longer opens. A row of its own so that a metadata read never loads up to
   // SECRET_PAYLOAD_MAX of ciphertext per secret: only the value paths (reveal,
   // cliRead, the redaction feed, a rotate's merge) read it, by id. No query
   // returns it.
@@ -45,6 +44,20 @@ export const secretValueTables = {
     workspace: v.string(),
     value_enc: v.string(),
   }).index("by_secret", ["secret_id"]),
+
+  // A workspace's data keys, wrapped by the key service (dataKeys.ts,
+  // lib/sealed.ts). `scope` is the workspace key, or the outside account a
+  // provider token belongs to; `master` the key service's key that wrapped it.
+  // Kept for good: `recovery`, the same key encrypted to the offline recovery
+  // key, is the way to open a backup without the AWS account.
+  data_keys: defineTable({
+    scope: v.string(),
+    purpose: v.union(v.literal("value"), v.literal("digest")),
+    master: v.string(),
+    wrapped: v.string(),
+    recovery: v.optional(v.string()),
+    created_at: v.number(),
+  }).index("by_scope", ["scope", "purpose", "master"]),
 
   // Ask first, per session: an agent's read of an ask_first secret files a
   // decision on its conversation (pending); a person's Approve makes it

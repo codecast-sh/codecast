@@ -6593,6 +6593,10 @@ export default defineSchema({
     // moves it there.
     value_id: v.optional(v.id("secret_values")),
     value_enc: v.optional(v.string()),
+    // The row name this secret's values are sealed for, when it is not the
+    // row's own id: a new secret's value is sealed before its row exists
+    // (lib/secretCrypto.ts sealRowOf). Never changed once set.
+    seal_id: v.optional(v.string()),
     env: v.optional(v.array(v.string())),
     sites: v.optional(v.array(v.string())),
     // A sign-in whose sites or cookies an api token set with no person
