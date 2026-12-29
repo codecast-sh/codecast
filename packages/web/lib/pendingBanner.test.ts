@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
+import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageDeliverableAt, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
 
 const opts = (o: Partial<{ retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean }> = {}) => ({
   retryEligible: true,
@@ -261,6 +261,22 @@ describe("serverPendingBubbles", () => {
     expect(serverPendingBubbles({ inflight: [held] } as any, timeline()).map((b) => b.content)).toEqual(["do this instead"]);
     expect(inFlightPending(held)).toBeNull();
     expect(inFlightPending({ inflight: [held] } as any)).toBeNull();
+  });
+
+  // Nothing has been given to the agent, so the same words on screen are an earlier message.
+  test("a held message shows though the same words were just said, and its own copy still replaces it", () => {
+    const held = row("h", "continue", { status: "held", queued: true, created_at: 10 * 60_000 });
+    const said = { seenContent: new Map([["continue", 9 * 60_000]]) };
+    expect(serverPendingBubbles({ inflight: [held] } as any, timeline(said)).map((b) => b._id)).toEqual(["serverpending_h"]);
+    expect(serverPendingBubbles({ inflight: [held] } as any, timeline({ ...said, seen: new Set(["c_h"]) }))).toEqual([]);
+    expect(serverPendingBubbles({ inflight: [held] } as any, timeline({ ...said, local: [{ _id: "c_h" }] }))).toEqual([]);
+  });
+
+  test("a message is late from its release when it was held, else from its send", () => {
+    const pending = { ...row("a", "one"), inflight: [row("a", "one"), row("h", "two", { deliverable_at: 500 })] };
+    expect(pendingMessageDeliverableAt("serverpending_h", 10, pending)).toBe(500);
+    expect(pendingMessageDeliverableAt("c_a", 10, pending)).toBe(10);
+    expect(pendingMessageDeliverableAt("c_gone", 10, pending)).toBe(10);
   });
 
   test("a teammate's waiting message is drawn as theirs", () => {
