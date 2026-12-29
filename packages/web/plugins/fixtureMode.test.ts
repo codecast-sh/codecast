@@ -32,16 +32,18 @@ test("an ordinary dev server is not its business", () => {
   expect(() => start({ VITE_CONVEX_URL: "https://backend.example" }, true)).not.toThrow();
 });
 
-test("fixture mode serves no address that hands out a session", () => {
+test("fixture mode serves no address that hands out a session, and leaves no secret for one", () => {
   const served = (e: Record<string, string | undefined>) => {
     const paths: string[] = [];
+    const httpServer = { once: (event: string) => paths.push(event) };
     const plugin = devSignInPlugin() as any;
     plugin.configResolved({ env: e, server: {} });
-    plugin.configureServer({ middlewares: { use: (p: string) => paths.push(p) }, config: { logger: { info() {}, warn() {} } } });
+    plugin.configureServer({ httpServer, middlewares: { use: (p: string) => paths.push(p) }, config: { logger: { info() {}, warn() {} } } });
     return paths;
   };
   expect(served(env)).toEqual([]);
-  expect(served({ VITE_CONVEX_URL: "https://backend.example" })).toHaveLength(1);
+  // The secret is written once the server listens.
+  expect(served({ VITE_CONVEX_URL: "https://backend.example" })).toEqual(["listening", "/__cast/dev-session"]);
 });
 
 const was = process.env.VITE_DOCS_SHOTS;
