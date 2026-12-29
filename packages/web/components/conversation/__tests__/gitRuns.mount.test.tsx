@@ -33,7 +33,7 @@ win.ResizeObserver = BoxObserver;
 win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 const restoreGlobals = replaceGlobals({
   window: win, document: win.document, navigator: win.navigator, Event: win.Event, CustomEvent: win.CustomEvent,
-  HTMLElement: win.HTMLElement, Element: win.Element, Node: win.Node, DOMRect: win.DOMRect, MutationObserver: win.MutationObserver,
+  HTMLElement: win.HTMLElement, Element: win.Element, Node: win.Node, KeyboardEvent: win.KeyboardEvent, DOMRect: win.DOMRect, MutationObserver: win.MutationObserver,
   ResizeObserver: BoxObserver, getComputedStyle: win.getComputedStyle.bind(win), localStorage: win.localStorage,
   requestAnimationFrame: win.requestAnimationFrame.bind(win), cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
   IS_REACT_ACT_ENVIRONMENT: true,
@@ -54,6 +54,7 @@ const said = (id: string, timestamp: number, over = {}) => ({ _id: id, message_u
 const { MemoryRouter } = await import("react-router");
 const { ConvexProviderWithAuth } = await import("convex/react");
 const { useInboxStore } = await import("../../../store/inboxStore");
+const { ShortcutProvider } = await import("../../../shortcuts");
 const { ConversationView } = await import("../../ConversationView");
 const client = {
   clearAuth() {}, setAuth() {},
@@ -83,7 +84,7 @@ const show = async (messages: unknown[], density = "full") => {
     messages: { ...s.messages, [CONV]: messages },
   }) as any);
   const conversation = { _id: CONV, user_id: ME, status: "active", agent_type: "claude", message_count: messages.length, messages } as any;
-  await act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ConversationView conversation={conversation} backHref="/" hideHeader showMessageInput={false} initialDensity={density as any} liveTail hasMoreBelow={false} /></MemoryRouter></ConvexProviderWithAuth>); });
+  await act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ShortcutProvider><ConversationView conversation={conversation} backHref="/" hideHeader showMessageInput={false} initialDensity={density as any} liveTail hasMoreBelow={false} /></ShortcutProvider></MemoryRouter></ConvexProviderWithAuth>); });
   await settle();
 };
 const groups = () => [...host.querySelectorAll("[data-event-group]")] as any[];
@@ -118,5 +119,13 @@ test("a second copy of a workflow run's card draws nothing, so it does not split
 
 test("a message the reader sees keeps the events on either side of it apart", async () => {
   await show([said("m1", 100), said("m-mid", 220), said("m2", 300)]);
+  expect(groups()).toHaveLength(2);
+});
+
+test("a thinking-only message splits the row only while Show thinking draws it", async () => {
+  await show([said("m1", 100), said("thought", 220, { content: "", thinking: "thinking alone" }), said("m2", 300)]);
+  expect(groups()).toHaveLength(1);
+  await act(async () => { win.document.body.dispatchEvent(new win.KeyboardEvent("keydown", { key: "h", code: "KeyH", bubbles: true, cancelable: true })); });
+  await settle();
   expect(groups()).toHaveLength(2);
 });

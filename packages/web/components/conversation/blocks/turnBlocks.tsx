@@ -74,6 +74,7 @@ import { AgentSpeaker } from "../../identity/AgentSpeaker";
 import { ScheduleWakeupBlock, TeammateMessageCard } from "./systemBlocks";
 import { BrowserWatchButton, SimulatorWatchButton, SendMessageBlock, SkillBlock, TaskCreateUpdateBlock, TaskListBlock, TaskToolBlock, TeamCreateBlock, TodoWriteBlock, StructuredResultBlock, ToolBlock, WorkflowToolBlock } from "./toolBlocks";
 import { isAlwaysVisibleToolCall, isFailedSendToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
+import { assistantParts } from "../../../lib/assistantParts";
 import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, safeString, useRelativeTime } from "../../../lib/conversationFormat";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import { linkifyMentions } from "../../../lib/conversationMarkdown";
@@ -1198,12 +1199,8 @@ function AssistantBlockImpl({
     ? linkifyMentions(strippedContent, agentNameToChildMap)
     : strippedContent;
   const parsedApiError = useMemo(() => parseApiErrorContent(displayContent), [displayContent]);
-  const onlyAskUser = toolCalls && toolCalls.length > 0 && toolCalls.every(tc => isAskTool(tc.name));
-  const hasContent = displayContent && displayContent.trim().length > 0 && !onlyAskUser;
-  const hasThinking = !!thinking && thinking.trim().length > 0;
-  const visibleThinking = hasThinking && !!showThinking;
-  const hasToolCalls = toolCalls && toolCalls.length > 0;
-  const hasImages = images?.some(img => !img.tool_use_id) ?? false;
+  const { hasContent: hasWords, visibleThinking, hasToolCalls, hasImages, visible } = assistantParts({ content, thinking, toolCalls, images }, !!showThinking);
+  const hasContent = !!displayContent && hasWords;
 
   const { isBookmarked, toggleBookmark: handleToggleBookmark } = useMessageBookmark(conversationId, messageId);
 
@@ -1314,9 +1311,7 @@ function AssistantBlockImpl({
   const commentsEnabled = useCommentTools();
   const ctxMenu = useContextMenu<void>();
 
-  if (!hasContent && !hasThinking && !hasToolCalls && !hasImages) {
-    return null;
-  }
+  if (!visible) return null;
 
   const handleCopy = () => {
     const text = formatMessagePartsForCopy(displayContent, toolCalls, toolResults);
@@ -1330,12 +1325,6 @@ function AssistantBlockImpl({
   // Show Claude header for first message in sequence (regardless of content type)
   const shouldShowHeader = showHeader;
   const onlyToolCalls = hasToolCalls && !hasContent && !visibleThinking;
-  const hasVisibleContent = hasContent || visibleThinking || hasToolCalls || hasImages;
-
-  // When nothing visible, hide completely
-  if (!hasVisibleContent) {
-    return null;
-  }
 
   const hasPlanWrite = hasToolCalls && toolCalls?.some(isPlanWriteToolCall);
 
