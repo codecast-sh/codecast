@@ -2,16 +2,57 @@
 // generator writes takes the default branch's side for its generators to write anew; any other conflict is aborted.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Exec } from "../lineMerge.js";
-import { generatorsFor, type Generator } from "./generatedFiles";
+import { fetchOrigin, type Exec, type Wait } from "../lineMerge.js";
+import { generatorsFor, readGenerators, type Generator } from "./generatedFiles";
+import { mergeTree } from "./gitMergeTree";
 import { carryCommits } from "./landBatch";
 
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 const tail = (text: string) => lines(text).slice(-5).join(" | ");
 
+/** The files HEAD (`head`) and `onto` cannot be merged in, those no generator writes among them; [] when they merge, or
+ *  meet only in generated files. Read from objects alone: no tree is made and nothing is checked out. */
+function clashes(exec: Exec, at: string, onto: string, head: string, generators: Generator[]): string[] {
+  const merged = mergeTree(exec, at, onto, head);
+  return !merged || !merged.conflicts.length || generatorsFor(generators, merged.conflicts) ? [] : merged.conflicts;
+}
+
+/** Why a change does not go onto the default branch, with the default branch's commits that touched the same files. */
+export function conflictLine(exec: Exec, at: string, o: { branch: string; into: string; head: string; onto: string; files: string[] }): string {
+  const was = exec("git", ["merge-base", o.head, o.onto], at).stdout.trim();
+  const theirs = lines(exec("git", ["log", "--format=%h %s", "-n", "5", `${was}..${o.onto}`, "--", ...o.files.map((f) => `:(literal)${f}`)], at).stdout);
+  return `${o.branch} conflicts with ${o.into} in ${o.files.join(", ")}; ${o.into}'s commits that touched them: ${theirs.join("; ")}`;
+}
+
+/**
+ * That line when `head` cannot go onto origin's `into` as it stands, else null (also when git cannot say: the rebase
+ * decides then). A landing asks before it joins the line and once it has its turn, before it makes a tree: on
+ * 2026-12-29 two waited over an hour each, held the turn for 34 and 16 minutes to make their trees, and then conflicted.
+ */
+export function conflictBeforeTree(exec: Exec, repo: string, o: { branch: string; into: string; head: string }, wait?: Wait): string | null {
+  if (fetchOrigin(exec, repo, [o.into], wait).status !== 0) return null;
+  const onto = exec("git", ["rev-parse", `origin/${o.into}`], repo).stdout.trim();
+  const files = onto ? clashes(exec, repo, onto, o.head, readGenerators(exec, repo, onto).generators) : [];
+  return files.length ? conflictLine(exec, repo, { ...o, onto, files }) : null;
+}
+
+/** HEAD's own commits as one on `onto`, when they do not replay one by one but the whole merges clean (`onto` took part of
+ *  the change in another form, or a later commit of it settles what an earlier one conflicts in); else null. */
+function asOneCommit(exec: Exec, at: string, onto: string): string | null {
+  const git = (...a: string[]) => exec("git", a, at);
+  const merged = mergeTree(exec, at, onto, "HEAD");
+  const own = lines(git("rev-list", "--reverse", "--no-merges", "--cherry-pick", "--right-only", `${onto}...HEAD`).stdout);
+  if (!merged || merged.conflicts.length || !own.length) return null;
+  const messages = own.map((c) => git("log", "-1", "--format=%B", c).stdout.trimEnd());
+  const [name, email, date] = git("log", "-1", "--format=%an%x00%ae%x00%ad", "--date=raw", "HEAD").stdout.trim().split("\0");
+  const text = own.length === 1 ? messages[0]! : `${messages.at(-1)!.split("\n")[0]}\n\n${messages.map((m) => `* ${m}`).join("\n\n")}`;
+  const made = exec("git", ["commit-tree", merged.tree, "-p", onto, "-m", text], at, { GIT_AUTHOR_NAME: name!, GIT_AUTHOR_EMAIL: email!, GIT_AUTHOR_DATE: date! });
+  return made.status === 0 ? made.stdout.trim() : null;
+}
+
 /** Rebase the tree's HEAD onto `onto`. A stop whose conflicts are all files `generators` write takes `onto`'s side of
- *  them and goes on (`taken` names them, for their generators to write anew); any other conflict is aborted, leaving
- *  the tree as it was. */
+ *  them and goes on (`taken` names them, for their generators to write anew). Any other conflict is aborted: the change
+ *  goes on as one commit where the whole merges clean (asOneCommit), else the tree is left as it was. */
 export function rebaseOnto(exec: Exec, at: string, repo: string, onto: string, generators: Generator[]): { sha: string; taken: string[] } | { conflicted: string[] } | { reason: string } {
   const git = (...a: string[]) => exec("git", a, at);
   const taken = new Set<string>();
@@ -25,6 +66,8 @@ export function rebaseOnto(exec: Exec, at: string, repo: string, onto: string, g
       // A stop that comes back however often it is resolved is no rebase going forward.
       if (!conflicted.length || !generatorsFor(generators, conflicted) || stops > 1000) {
         git("rebase", "--abort");
+        const one = conflicted.length ? asOneCommit(exec, at, onto) : null;
+        if (one && git("checkout", "-q", "--detach", one).status === 0) return { sha: one, taken: [] };
         return conflicted.length ? { conflicted } : { reason: `git rebase failed: ${tail(step.stderr || step.stdout)}` };
       }
       // In a rebase "ours" is the branch being rebased onto; a file that side deleted stays deleted.

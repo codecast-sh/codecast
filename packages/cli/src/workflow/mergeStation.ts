@@ -65,7 +65,7 @@ import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExi
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
-import { rebaseOnto } from "./rebaseOnto";
+import { conflictBeforeTree, conflictLine, rebaseOnto } from "./rebaseOnto";
 import { diffsInteract } from "./diffsInteract";
 import type { LandingCiArgs } from "./landingCi";
 import { gateCameOn, judgeLanding, landingRound } from "./landSplit";
@@ -235,6 +235,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     line?.cleanup();
     return await settle(before);
   }
+  const conflict = () => (already ? null : conflictBeforeTree(exec, repo, { branch, into, head }, args.wait));
+  const early = kept ? null : conflict();
+  if (early) { offSignals(); line?.cleanup(); return { code: 1, line: early }; }
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
     holding = holdRepoLease(args.post, { repository: args.repository, holder, runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), ...(line ? { whileWaiting: line.whileWaiting } : {}), ...(args.line?.pollMs ? { pollMs: args.line.pollMs } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
@@ -260,6 +263,8 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       line?.cleanup();
       const late = line?.waited() ? line.check(true) : null;
       if (late) { await lease.release(); return await settle(late); }
+      const now = conflict();
+      if (now) { await lease.release(); offSignals(); return { code: 1, line: now }; }
     }
   }
   const needsLease = (steps: ShipDeployStep[]) => `${steps.map((s) => s.name).join(", ")} must go out before the merge, and only under the lease on ${args.repository ?? "the repository"}'s deploys, which could not be taken: ${unleased}`;
@@ -369,11 +374,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       const generated = readGenerators(exec, at, onto);
       if (generated.error) log(`${generated.error}: a conflict in generated files goes to the change's session`);
       const rebased = rebaseOnto(exec, at, repo, onto, generated.generators);
-      if ("conflicted" in rebased) {
-        const was = git(at, "merge-base", "HEAD", onto).stdout.trim();
-        const theirs = lines(git(at, "log", "--format=%h %s", "-n", "5", `${was}..${onto}`, "--", ...rebased.conflicted.map((f) => `:(literal)${f}`)).stdout);
-        return await fail(1, `${branch} conflicts with ${into} in ${rebased.conflicted.join(", ")}; ${into}'s commits that touched them: ${theirs.join("; ")}`);
-      }
+      if ("conflicted" in rebased) return await fail(1, conflictLine(exec, at, { branch, into, head: "HEAD", onto, files: rebased.conflicted }));
       if ("reason" in rebased) return await fail(2, rebased.reason);
       if (rebased.taken.length) {
         // Conflicts only in files a generator writes: main's side was taken, and the generators write them anew
