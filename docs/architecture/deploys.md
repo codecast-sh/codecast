@@ -411,10 +411,10 @@ After ten minutes offline during preparation the standby can take over.
 The server refuses the old machine's claim if it returns, and never moves
 a send after publication starts. A machine has to publish each target
 itself, even when the targets share mobile's standby list.
-The machine it leaves has its unclaimed command closed,
-and its runner's exit report is set aside: the report names its machine, or
-its bound token does, and from an older cast naming neither it counts as the
-machine left while the standby has not claimed its command. A publish without
+The machine it leaves has its unclaimed command closed. After a move,
+only a report naming the current machine or authenticated by its bound
+token can change the deploy. The server ignores unidentified exits even
+after the standby picks up its command. A publish without
 the key keeps the list; `standby = []` clears it.
 The deploy goes back to requested with no run, its note says where it moved
 and why, and nothing is filed as a failure. With no standby left, it fails as
