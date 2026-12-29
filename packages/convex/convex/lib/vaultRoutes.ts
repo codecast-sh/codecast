@@ -1,5 +1,6 @@
 // Vault (docs/architecture/vault.md, convex/secrets.ts): `cast vault`. Only
-// read and redaction-values answer with values; the rest with metadata.
+// read answers with values, and redaction-values for a daemon from before
+// redaction-digests; the rest with metadata.
 import type { HttpRouter } from "convex/server";
 import { api } from "../_generated/api";
 import { registerCliRoute } from "./cliRoute";
@@ -24,6 +25,7 @@ export function registerVaultRoutes(http: HttpRouter): void {
   cliRoute("/cli/vault/admins-only-preview", async (ctx, body) => ctx.runQuery((api as any).vaultAccess.adminsOnlyPreview, body));
   cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
   cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
-  cliRoute("/cli/vault/redaction-values", (ctx, body, request) => redactionReply(ctx, body, request));
+  cliRoute("/cli/vault/redaction-values", (ctx, body, request) => redactionReply(ctx, body, request, "values"));
+  cliRoute("/cli/vault/redaction-digests", (ctx, body, request) => redactionReply(ctx, body, request, "digests"));
   cliRoute("/cli/vault/redaction-version", async (ctx, body) => ctx.runQuery((api as any).secrets.redactionVersion, body));
 }

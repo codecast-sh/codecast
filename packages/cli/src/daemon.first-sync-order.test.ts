@@ -18,6 +18,7 @@ import { vaultRedactionSource } from "./secrets/redactionSource.js";
 import { SyncService } from "./syncService.js";
 import { redactFrame } from "./terminal/paneStream.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { digestFeed } from "./test-helpers/vaultFeed.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const daemonDir = process.env.CODECAST_DIR!; // the run's own scratch folder, which daemon.ts read when it loaded
@@ -33,7 +34,7 @@ const SID = "7d0c3f2e-1111-4222-8333-94fb0c1d2e3f";
 function start(vault: { up: boolean }) {
   const fetch = (async (url: string) => {
     if (!vault.up) throw new TypeError("offline");
-    return Response.json(url.endsWith("version") ? { version: "1" } : { version: "1", values: [{ name: "demo", value: VALUE }] });
+    return Response.json(url.endsWith("version") ? { version: "1" } : digestFeed("1", [{ name: "demo", value: VALUE }]));
   }) as unknown as typeof globalThis.fetch;
   startKnownValueRedaction({
     home: path.join(base, "home"), configDir: path.join(base, "config"), env: () => ({}), settle: { retryMs: 5 },
