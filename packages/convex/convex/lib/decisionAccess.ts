@@ -141,7 +141,7 @@ export const markedPass = (row: Handed): Pick<DecisionRow, "passed_to"> => (row.
 
 /**
  * The people whose Ship a card takes: those it was asked of, and whoever one of them handed it to. Anyone who can read
- * a card may take it over to answer it, which moves it to their queue (passCore) and gives their Ship no weight.
+ * a card may take it over to answer it, which moves it to their queue (passCore) and gives their Ship no weight; a card that can Ship stays in its people's queue as well (askedAfter).
  */
 export function answerOwners(row: Handed): Id<"users">[] {
   const asked = row.asked_user_ids ?? [row.user_id];
@@ -166,6 +166,21 @@ const ships = (o: { label?: unknown; route?: string } | undefined): boolean =>
 
 type Shippable = Pick<DecisionRow, "options" | "workflow_run_id" | "card">;
 export const canShip = (row: Shippable): boolean => !!row.workflow_run_id || !!row.card || row.options.some(ships);
+
+/**
+ * Whom a card is asked of once it is given to `to`. A holder's hand-off moves it to them. A reader's take-over of a card
+ * that can Ship adds them and takes it from nobody who had it: their Ship does not count, so the owners keep the card in
+ * their queue, and the reading of it that being asked gives them. A trial's question sits in nobody's queue until the
+ * team assigns it, so assigning it moves it whole.
+ */
+export function askedAfter(row: Handed & Shippable & Pick<DecisionRow, "trial">, to: Id<"users">[], byHolder: boolean): Id<"users">[] {
+  if (byHolder || row.trial || !canShip(row)) return to;
+  const owners = answerOwners(row);
+  const has = (ids: Id<"users">[], id: Id<"users">) => ids.some((x) => String(x) === String(id));
+  const had = (row.asked_user_ids ?? [row.user_id]).filter((id) => has(owners, id));
+  const keep = had.length ? had : owners;
+  return [...keep, ...to.filter((id) => !has(keep, id))];
+}
 
 /** The people who may group a card into a stack: its own people and the account that asked it. Whether the stack may then answer it is its owner's standing (lib/stackAuthority). */
 export const stackableBy = (row: Handed & Shippable): Id<"users">[] => [...(canShip(row) ? answerOwners(row) : row.asked_user_ids ?? []), row.user_id];
