@@ -10,7 +10,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { sweepCore } from "./orgLine";
-import { OLD_RESUME_MS, resumeOldCore } from "./orgLineResumes";
+import { OLD_RESUME_MS, resumeOldCore, resumePlanned } from "./orgLineResumes";
 
 const T0 = Date.now();
 
@@ -59,6 +59,18 @@ describe("queued resumes in the line's sweep", () => {
     const again = await t.run((ctx: any) => sweepCore(ctx, T0 + 1_000));
     expect((again.resumed ?? []).map((r: any) => r.run_id)).toContain(String(ids.offSlotted));
     resumed(await get(ids.offSlotted));
+  });
+
+  test("one whose machine is kept for its records stays queued, and resumes once the reservation ends", async () => {
+    const { t, ids, get } = await world();
+    const reserve = (reserved_for?: string) => t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { reserved_for }); });
+    await reserve("records");
+    expect((await t.run((ctx: any) => sweepCore(ctx, T0))).resumed ?? []).toEqual([]);
+    expect(await t.run((ctx: any) => resumePlanned(ctx, String(ids.noSlot), T0))).toBeNull();
+    for (const id of [ids.offNoSlot, ids.noSlot, ids.slotted]) expect(await get(id)).toMatchObject({ status: "failed", resume_queued: { at: "ci" } });
+    await reserve(undefined);
+    await t.run((ctx: any) => sweepCore(ctx, T0 + 1_000));
+    for (const id of [ids.offNoSlot, ids.noSlot, ids.slotted]) resumed(await get(id));
   });
 
   // "starts again in 2 minutes" for 13 runs that never did (ct-117625): no runner claimed them, so no row named a machine.
