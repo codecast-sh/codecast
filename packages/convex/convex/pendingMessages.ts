@@ -413,6 +413,8 @@ export async function enqueuePendingMessage(
     // session it runs for (flows.md FL4). A hidden stash and a snooze survive
     // it, as they survive a trigger's wake; everything else wakes as for any send.
     quiet?: boolean;
+    // The server's own "continue" to a stopped session (schema pending_messages.recovery).
+    recovery?: boolean;
     // Why a hosted conversation wakes for this row, when the caller knows
     // better than the origin says (an answered approval). Ignored for every
     // other conversation.
@@ -553,15 +555,18 @@ export async function enqueuePendingMessage(
     typedText: fields.typed_text,
     createdAt: Date.now(),
     quiet: fields.quiet,
+    recovery: fields.recovery,
     delivery: fenced ?? undefined,
   });
   if (fields.human === true) await putAheadOfMachineRows(ctx, conversation._id, messageId);
 
   // Deferred notes ride this turn (see `defer`). Rows queued for the end of
-  // the turn wait for it (releaseQueuedForUser), whoever sends meanwhile.
+  // the turn wait for it (releaseQueuedForUser), whoever sends meanwhile. A
+  // continue parked on a records machine is answered by this message: the
+  // session goes on with it.
   const deferred: any[] = await ctx.db.query("pending_messages")
     .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "held")).collect();
-  for (const row of deferred) if (!row.queued) await ctx.db.patch(row._id, { status: "pending" });
+  for (const row of deferred) if (!row.queued) await ctx.db.patch(row._id, { status: row.recovery ? "cancelled" : "pending" });
 
   // Work for a cloud host that is asleep: ask a local daemon to boot it.
   if (!isConversationSafetyBlocked(conversation)) await requestRemoteWake(ctx, conversation);

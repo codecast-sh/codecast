@@ -42,6 +42,8 @@ export type PendingMessageInsertFields = {
   queued?: boolean;
   // Handed over out of sight (schema pending_messages.quiet).
   quiet?: boolean;
+  // The server's own "continue" (schema pending_messages.recovery).
+  recovery?: boolean;
 };
 
 /**
@@ -141,6 +143,7 @@ async function insertPendingMessageRow(
     status: fields.held || fields.queued ? ("held" as const) : ("pending" as const),
     ...(fields.queued ? { queued: true } : {}),
     ...(fields.quiet ? { quiet: true } : {}),
+    ...(fields.recovery ? { recovery: true } : {}),
     created_at: fields.createdAt,
     retry_count: 0,
     ...(delivery

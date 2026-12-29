@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { cleanReservationPurpose, isRecordsReservation } from "@codecast/shared/contracts";
-import { releaseRecordsMachine } from "./lib/recordsHold";
+import { parkRecoveryContinues, releaseRecordsMachine } from "./lib/recordsHold";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
 import { sendMovesHeldFor } from "./lib/heldMoves";
@@ -72,6 +72,8 @@ export async function performSetDeviceReservation(ctx: any, userId: Id<"users">,
   }
   await ctx.db.patch(device._id, { reserved_for: reserved_for ?? undefined, records_allow: records ? allow ?? device.records_allow : undefined });
   if (isRecordsReservation(device) && !records) await releaseRecordsMachine(ctx, userId, device);
+  // Before the scan below looks for messages that wait.
+  if (records && !isRecordsReservation(device)) await parkRecoveryContinues(ctx, userId, device);
   if (device.is_remote && isOffReservation(device) && !isOffReservation({ reserved_for })) await resumeWaitingWork(ctx, userId, device);
   return { reserved_for };
 }

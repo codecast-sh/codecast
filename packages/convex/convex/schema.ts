@@ -2776,6 +2776,10 @@ export default defineSchema({
     // Work a session handed another out of sight (enqueuePendingMessage.quiet): a hidden
     // stash survives it, and survives its risk resend too (executionBindings), which reads it here.
     quiet: v.optional(v.boolean()),
+    // A "continue" the server sent itself, from recovery or a continue of every stopped session, never one a person
+    // typed. A machine that becomes one kept for its records does not wake for it: it is parked as "held" until that
+    // ends (lib/recordsHold.ts).
+    recovery: v.optional(v.boolean()),
     delivered_at: v.optional(v.number()),
     // The transcript message this row's echo produced. Stamped when the echo
     // adopts the row (content rewrite, client_id, images, from_user_id),

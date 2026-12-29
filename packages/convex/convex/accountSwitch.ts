@@ -649,6 +649,7 @@ export const enqueueSwitchContinue = internalMutation({
     if (conv && !(await hasUndeliveredContinue(ctx, conv._id))) {
       await enqueuePendingMessage(ctx, conv, args.user_id, {
         content: "continue",
+        recovery: true,
         client_id: clientId,
       });
     }

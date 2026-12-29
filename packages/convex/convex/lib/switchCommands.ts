@@ -121,6 +121,7 @@ export async function insertSwitchCommands(
     if (await hasUndeliveredContinue(ctx, conv._id)) return;
     await enqueuePendingMessage(ctx, conv, userId, {
       content: "continue",
+      recovery: true,
       client_id: opts.continueClientIds?.[conv._id] ?? blockedContinueClientId(conv._id, opts.now),
     });
     sentIds.push(conv._id);

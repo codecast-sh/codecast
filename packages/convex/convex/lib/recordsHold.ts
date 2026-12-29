@@ -7,6 +7,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isRecordsReservation } from "@codecast/shared/contracts";
 import { isDeviceOnline } from "../ccAccountsShared";
+import { requestRemoteWake } from "../cloudWake";
+import { clearHasPendingIfQuiet } from "../pendingMessages";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./blockedWorkers";
 import { setDeviceAccountNames } from "./deviceAccountNames";
 
@@ -49,10 +51,33 @@ export async function noteKept(ctx: Ctx, left: readonly Conv[]): Promise<void> {
   for (const c of left) if (!c.session_error) await ctx.db.patch(c._id, { session_error: RECORDS_KEPT_NOTE });
 }
 
+/** The continues recovery queued for a machine (pending_messages.recovery) that stand in this state. Fenced rows are their protocol's own to move. */
+async function recoveryContinues(ctx: Ctx, userId: Id<"users">, deviceId: string, status: "pending" | "held"): Promise<Doc<"pending_messages">[]> {
+  const rows: Doc<"pending_messages">[] = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_owner_status_device", (q: any) => q.eq("owner_user_id", userId).eq("status", status).eq("target_device_id", deviceId))
+    .collect();
+  return rows.filter((r) => r.recovery && r.delivery_protocol_version === undefined);
+}
+
+/**
+ * The machine becomes one kept for its records: the continues that still wait for it, queued while it was off, are
+ * parked and wake nothing, and each session says why. A message a person typed waits on, the word "continue" included.
+ */
+export async function parkRecoveryContinues(ctx: Ctx, userId: Id<"users">, device: Device): Promise<void> {
+  for (const row of await recoveryContinues(ctx, userId, device.device_id, "pending")) {
+    await ctx.db.patch(row._id, { status: "held" });
+    await clearHasPendingIfQuiet(ctx, row.conversation_id);
+    const conv: Conv | null = await ctx.db.get(row.conversation_id);
+    if (conv) await noteKept(ctx, [conv]);
+  }
+}
+
 /**
  * The reservation ended: the notes come off, and a recovery pass picks the stopped sessions up the normal way. Without
  * the pass nothing would, because each stop booked its check long ago. A machine that is offline now is left out of
  * that pass, so its row gets a check that is already due: its next beat books the pass it missed (resumeRecovery).
+ * The continues parked for it wait for it again, and wake it as any message does.
  */
 export async function releaseRecordsMachine(ctx: Ctx & { scheduler: any }, userId: Id<"users">, device: Device): Promise<void> {
   const noted: Conv[] = await ctx.db
@@ -60,6 +85,13 @@ export async function releaseRecordsMachine(ctx: Ctx & { scheduler: any }, userI
     .withIndex("by_user_pending_api_error", (q: any) => q.eq("user_id", userId).eq("pending_api_error", true))
     .collect();
   for (const c of noted) if (c.owner_device_id === device.device_id && c.session_error === RECORDS_KEPT_NOTE) await ctx.db.patch(c._id, withoutKeptNote(c));
+  for (const row of await recoveryContinues(ctx, userId, device.device_id, "held")) {
+    const conv: Conv | null = await ctx.db.get(row.conversation_id);
+    await ctx.db.patch(row._id, { status: "pending" });
+    if (!conv) continue;
+    await ctx.db.patch(conv._id, { has_pending_messages: true, ...withoutKeptNote(conv) });
+    await requestRemoteWake(ctx, conv);
+  }
   const now = Date.now();
   if (!isDeviceOnline(device, now)) await ctx.db.patch(device._id, { cc_auto_switch_state: { ...device.cc_auto_switch_state, next_check_at: now } });
   await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: userId });
