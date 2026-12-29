@@ -8,7 +8,7 @@ import { runsOnClaudeProfile } from "../sessionLaunch";
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
-export function zonedWallToUtc(y: number, mo: number, d: number, h: number, mi: number, timeZone: string): number | undefined {
+function zonedWallToUtc(y: number, mo: number, d: number, h: number, mi: number, timeZone: string): number | undefined {
   const guess = Date.UTC(y, mo, d, h, mi);
   try {
     const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23" }).formatToParts(new Date(guess));
@@ -57,6 +57,28 @@ export function weeklyLimitUntil(content: string | null | undefined, bannerTs: n
   return resetInstant(month, Number(m[2]), Number(m[3]), Number(m[4] ?? "0"), m[5], m[6], bannerTs);
 }
 
+const SESSION_WINDOW_MS = 5 * 3600_000;
+/** A banner prints its 5 hour reset to the minute, and a meter can round it differently. */
+export const SESSION_RESET_MATCH_MS = 10 * 60_000;
+
+/** The reset a 5 hour limit banner prints ("resets 6:10pm (UTC)"), which has
+ *  a time and no date: the next such time after the banner. Undefined for any
+ *  other banner, or for a reset no 5 hour window could have. */
+export function sessionLimitUntil(content: string | null | undefined, bannerTs: number): number | undefined {
+  if (!content || !/you['’]ve hit your (?:5-hour|session) limit\b/i.test(content)) return undefined;
+  const m = content.match(/resets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
+  if (!m) return undefined;
+  if (Number(m[1]) < 1 || Number(m[1]) > 12 || Number(m[2] ?? "0") > 59) return undefined;
+  const hour = (Number(m[1]) % 12) + (m[3].toLowerCase() === "pm" ? 12 : 0);
+  // The zone's own date can be a day either side of the UTC one.
+  const day = new Date(bannerTs);
+  for (const shift of [-1, 0, 1]) {
+    const t = zonedWallToUtc(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + shift, hour, Number(m[2] ?? "0"), m[4]);
+    if (t !== undefined && t > bannerTs && t - bannerTs <= SESSION_WINDOW_MS + SESSION_RESET_MATCH_MS) return t;
+  }
+  return undefined;
+}
+
 // A banner's printed reset can sit this far from the meter's resets_at and still name that account.
 const SPEND_CAP_MATCH_MS = 90 * 60_000;
 
@@ -66,33 +88,41 @@ export function bannerReset(turn: { role: string; content?: string | null; times
   return spendCapUntil(turn.content, turn.timestamp) ?? weeklyLimitUntil(turn.content, turn.timestamp);
 }
 
-/** The conversation's limit_resets after a write of `rows`, or null when it
- *  does not change. A park that is lifted clears it; a fresh park (or one a
- *  real turn in this write re-opened) starts it empty; a park stamped before
- *  the field existed stays without it, so spendCapsOf keeps scanning that
- *  tail. Only banners after the last real turn count: the earlier ones are
- *  superseded with the park they belonged to. Past resets are dropped. */
+type StoredLimits = Pick<Doc<"conversations">, "limit_resets" | "session_limit">;
+
+/** What the park's banners say after a write of `rows` (limit_resets and
+ *  session_limit), or null when it does not change. A park that is lifted
+ *  clears both; a fresh park (or one a real turn in this write re-opened)
+ *  starts them empty; a park stamped before limit_resets existed stays without
+ *  it, so spendCapsOf keeps scanning that tail. Only banners after the last
+ *  real turn count: the earlier ones are superseded with the park they
+ *  belonged to. Past resets are dropped from the list. */
 export function limitResetsPatch(
-  conv: { pending_api_error?: boolean; limit_resets?: number[] },
+  conv: { pending_api_error?: boolean } & StoredLimits,
   rows: readonly { role: string; content?: string | null; timestamp?: number }[],
   opts: { pending: boolean; liftedAt: number; now: number },
-): { limit_resets: number[] | undefined } | null {
+): StoredLimits | null {
   let next: number[] | undefined;
+  let session: StoredLimits["session_limit"];
   if (opts.pending) {
     const fresh = conv.pending_api_error !== true || opts.liftedAt > 0;
     const base = fresh ? [] : conv.limit_resets;
-    if (base !== undefined) {
-      next = base.filter((t) => t > opts.now);
-      for (const row of rows) {
-        if ((row.timestamp ?? 0) <= opts.liftedAt) continue;
-        const until = bannerReset(row);
-        if (until !== undefined && until > opts.now && !next.includes(until)) next.push(until);
-      }
+    next = base?.filter((t) => t > opts.now);
+    session = fresh ? undefined : conv.session_limit;
+    for (const row of rows) {
+      const at = row.timestamp ?? 0;
+      if (at <= opts.liftedAt) continue;
+      const until = bannerReset(row);
+      if (next && until !== undefined && until > opts.now && !next.includes(until)) next.push(until);
+      const window = isBannerTurn(row) ? sessionLimitUntil(row.content, at) : undefined;
+      if (window !== undefined && at > (session?.at ?? 0)) session = { until: window, at };
     }
   }
   const prev = conv.limit_resets;
   const same = prev === next || (!!prev && !!next && prev.length === next.length && prev.every((t, i) => t === next![i]));
-  return same ? null : { limit_resets: next };
+  const sameSession = conv.session_limit?.at === session?.at && conv.session_limit?.until === session?.until;
+  if (same && sameSession) return null;
+  return { ...(same ? {} : { limit_resets: next }), ...(sameSession ? {} : { session_limit: session }) };
 }
 
 /** Every future reset the user's limit-parked conversations print. Reads the
