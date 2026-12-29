@@ -62,7 +62,7 @@ export function CommitCard({ sha, message, timestamp, filesChanged, insertions, 
   const githubUrl = repository ? `https://github.com/${repository}/commit/${sha}` : null;
 
   return (
-    <div className="my-2 rounded-lg bg-sol-bg-alt/40 border border-sol-border/50 overflow-hidden">
+    <div id={`commit-${sha}`} className="my-2 rounded-lg bg-sol-bg-alt/40 border border-sol-border/50 overflow-hidden">
       <div
         className="px-3 py-2 flex items-center gap-2 cursor-pointer hover:bg-sol-bg-alt/60 transition-colors"
         onClick={() => setExpanded(!expanded)}

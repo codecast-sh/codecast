@@ -27,12 +27,13 @@ Object.defineProperties(win.HTMLElement.prototype, {
 });
 win.HTMLElement.prototype.getBoundingClientRect = function () { const height = boxHeight(this); return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: height, width: 700, height, toJSON() {} }; };
 win.HTMLElement.prototype.scrollTo = () => {};
-win.HTMLElement.prototype.scrollIntoView = () => {};
+const broughtIntoView: string[] = [];
+win.HTMLElement.prototype.scrollIntoView = function () { broughtIntoView.push(this.id); };
 win.HTMLCanvasElement.prototype.getContext = () => null;
 win.ResizeObserver = BoxObserver;
 win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 const restoreGlobals = replaceGlobals({
-  window: win, document: win.document, navigator: win.navigator, Event: win.Event, CustomEvent: win.CustomEvent,
+  window: win, document: win.document, navigator: win.navigator, history: win.history, CSS: { escape: (s: string) => s }, Event: win.Event, CustomEvent: win.CustomEvent,
   HTMLElement: win.HTMLElement, Element: win.Element, Node: win.Node, KeyboardEvent: win.KeyboardEvent, DOMRect: win.DOMRect, MutationObserver: win.MutationObserver,
   ResizeObserver: BoxObserver, getComputedStyle: win.getComputedStyle.bind(win), localStorage: win.localStorage,
   requestAnimationFrame: win.requestAnimationFrame.bind(win), cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
@@ -182,3 +183,17 @@ test("a system line with no words draws nothing, and a compaction still splits t
   await show([said("m1", 100), line({ subtype: "compact_boundary" }), said("m2", 300)]);
   expect(groups()).toHaveLength(2);
 });
+
+for (const [place, timestamp] of [["first", 150], ["later", 215]] as const) {
+  test(`a link to a commit opens the row it is folded in and shows its card, ${place} in the row`, async () => {
+    broughtIntoView.length = 0;
+    win.location.hash = `#commit-${linked.sha}`;
+    await show([said("m1", 100), said("m2", 300)], "full", [{ ...linked, timestamp }]);
+    await settle();
+    expect(groups()).toHaveLength(1);
+    expect(groups()[0].querySelector("[aria-expanded]").getAttribute("aria-expanded")).toBe("true");
+    expect(groups()[0].querySelector(`#commit-${linked.sha}`)).not.toBeNull();
+    expect(broughtIntoView).toContain(`commit-${linked.sha}`);
+    expect(win.location.hash).toBe("");
+  });
+}

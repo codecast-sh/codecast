@@ -3319,8 +3319,18 @@ const ConversationViewInner = (
       setUserScrolled(true);
       const item = timeline[itemIndex];
       const msgId = item.type === 'message' ? item.data._id : null;
+      // A commit folded into a git row: open the row, then find its card inside.
+      const run = item.type === 'commit' ? [...gitRuns.runs].find(([, r]) => r.events.some((e) => e._id === item.data._id))?.[0] : undefined;
+      if (run) setExpandedGroups((prev) => (prev.has(run) ? prev : new Set(prev).add(run)));
+      const showCard = (tries: number) => {
+        const card = containerRef.current?.querySelector(`#${CSS.escape(targetId)}`);
+        if (card) card.scrollIntoView({ block: "center" });
+        else if (tries < 16) setTimeout(() => showCard(tries + 1), 100);
+      };
       setTimeout(() => {
-        virtualizer.scrollToIndex(itemIndex, { align: "center", behavior: "smooth" });
+        const row = run ? timeline.findIndex((i) => i.data._id === run) : itemIndex;
+        virtualizer.scrollToIndex(row, { align: "center", behavior: run ? "auto" : "smooth" });
+        if (run) showCard(0);
         if (msgId) {
           setHighlightedMessageId(msgId);
           setTimeout(() => setHighlightedMessageId(null), 3000);
@@ -3328,7 +3338,7 @@ const ConversationViewInner = (
         history.replaceState(null, "", window.location.pathname + window.location.search);
       }, 100);
     }
-  }, [timeline, virtualizer, targetMessageId]);
+  }, [timeline, virtualizer, targetMessageId, gitRuns, setUserScrolled]);
 
   useWatchEffect(() => {
     scrollToHash();
