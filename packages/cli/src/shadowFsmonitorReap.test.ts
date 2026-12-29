@@ -149,6 +149,23 @@ describe("planShadowReap", () => {
     expect(withIdle(MAX_LIVE_DAEMONS + 3)).toEqual([]);
     expect(withIdle(MAX_LIVE_DAEMONS + 4)).toEqual([0]);
   });
+
+  test("past the cap, a session idle for less than the limit loses its daemon before an older one of a working session", () => {
+    const { procs, dirs, claudes } = fleet(MAX_LIVE_DAEMONS + 3);
+    const idle = claudes.slice(-2);
+    const planned = plan(procs, dirs, true, (pid) => (idle.includes(pid) ? NOW - 30_000 : null));
+    expect(stopped(planned, "idle")).toEqual([]);
+    expect(stopped(planned, "crowded")).toEqual([claudes[0], ...idle].map((pid) => pid + 2));
+  });
+
+  test("past the cap, a daemon started since its session went idle counts as working", () => {
+    const { procs, dirs, claudes } = fleet(MAX_LIVE_DAEMONS + 1);
+    const last = claudes[claudes.length - 1];
+    const restarted = procs.map((p) => (p.pid > last ? { ...p, startedAt: started(IDLE_MS / 2) } : p));
+    const planned = plan(restarted, dirs, true, (pid) => (pid === last ? NOW - 5 * IDLE_MS : null));
+    expect(stopped(planned, "idle")).toEqual([]);
+    expect(stopped(planned, "crowded")).toEqual([claudes[0] + 2]);
+  });
 });
 
 // Real processes, shaped like the daemon: bun, started with argv0 `<dir>/git`

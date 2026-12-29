@@ -23,7 +23,8 @@
  *   idle:     its session has done nothing for longer than IDLE_MS;
  *   old:      it has run longer than MAX_AGE_MS;
  *   crowded:  more than MAX_LIVE_DAEMONS are left after the rules above, and
- *             this one is among the oldest of them.
+ *             this one is among the first to go: those of idle sessions, then
+ *             the oldest.
  * A daemon of a live session is safe to stop: Claude's next Bash diff
  * still comes out right without it, and it starts a fresh, small one in a new
  * shadow directory shortly after (measured on the same Mac). A few hundred
@@ -51,8 +52,10 @@ export const MAX_AGE_MS = 60 * 60_000;
 export const IDLE_MS = 10 * 60_000;
 
 /** How many shadow daemons may stay once the gone, orphaned, idle and old ones
- *  are out. Past this, the oldest stop: the newest are the ones a Bash command
- *  just started. */
+ *  are out. Past this, those of sessions idle for any time stop first, then the
+ *  oldest: a working session starts another at its next Bash command and scans
+ *  again. By age alone, 21 of 40 stops on one Mac hit a working session
+ *  (2026-12-29). */
 export const MAX_LIVE_DAEMONS = 32;
 
 /** The shadow directories live under a folder of exactly this name. */
@@ -124,8 +127,8 @@ export function claudeIdleSince(pid: number, configDirs: string[] = claudeConfig
  * The pure decision: for each of this user's fsmonitor daemons on a shadow
  * repository, why it should stop now, or null to keep it. `gitDirs` maps a pid
  * to the git directory read for it; a daemon without one is not judged.
- * At most MAX_LIVE_DAEMONS of the survivors stay; the oldest beyond it are
- * crowded.
+ * At most MAX_LIVE_DAEMONS of the survivors stay; past that, those of idle
+ * sessions and then the oldest are crowded.
  */
 export function planShadowReap(
   procs: ProcRow[],
@@ -133,6 +136,7 @@ export function planShadowReap(
   facts: { now: number; uid?: number; dirExists: (dir: string) => boolean; idleSince: (claudePid: number) => number | null },
 ): ShadowDaemon[] {
   const out: ShadowDaemon[] = [];
+  const resting = new Set<ShadowDaemon>();
   for (const row of procs) {
     if (!isFsmonitorDaemonCommand(row.command)) continue;
     if (facts.uid !== undefined && row.uid !== facts.uid) continue;
@@ -151,7 +155,9 @@ export function planShadowReap(
           : facts.now - started > MAX_AGE_MS
             ? "old"
             : null;
-    out.push({ row, gitDir, reason });
+    const daemon: ShadowDaemon = { row, gitDir, reason };
+    if (idleSince !== null && started <= idleSince) resting.add(daemon);
+    out.push(daemon);
   }
   const kept = out.filter((d) => d.reason === null);
   if (kept.length > MAX_LIVE_DAEMONS) {
@@ -159,8 +165,8 @@ export function planShadowReap(
       const t = d.row.startedAt ? Date.parse(d.row.startedAt) : NaN;
       return Number.isFinite(t) ? t : 0;
     };
-    const oldest = [...kept].sort((a, b) => startedMs(a) - startedMs(b));
-    for (const d of oldest.slice(0, kept.length - MAX_LIVE_DAEMONS)) d.reason = "crowded";
+    const firstToGo = [...kept].sort((a, b) => Number(resting.has(b)) - Number(resting.has(a)) || startedMs(a) - startedMs(b));
+    for (const d of firstToGo.slice(0, kept.length - MAX_LIVE_DAEMONS)) d.reason = "crowded";
   }
   return out;
 }
