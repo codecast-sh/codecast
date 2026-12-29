@@ -6,7 +6,8 @@ import { formatSessionMessage } from "@codecast/shared/contracts";
 import { untilPassed, untilTime, type UntilTold } from "@codecast/shared/contracts/decisionUntil";
 import { ownerOf, OWNER_WINDOW_MS } from "./cardRescue";
 import { teamMayRead } from "./lib/decisionAccess";
-import { enqueuePendingMessage } from "./pendingMessages";
+import { cancelRows, sendStatusOf } from "./lib/sendRows";
+import { cancelPendingMessageForUser, enqueuePendingMessage } from "./pendingMessages";
 import { createTaskAs } from "./tasks";
 
 type Card = Doc<"session_decisions">;
@@ -30,22 +31,46 @@ function passedText(card: Card, task: Doc<"tasks"> | null, asker: Doc<"conversat
 
 const clientIdOf = (card: Card) => `card-until:${card._id}:${card.until!.at}`;
 
-/** Where the message sent last stands: it arrived, it may still (a machine that is off, a send being tried again), or it
- *  will not in time: taken back, its session gone, or its window over. */
-async function sentState(ctx: any, card: Card, sent: NonNullable<NonNullable<Card["until"]>["sent"]>, now: number): Promise<"arrived" | "waiting" | "lost"> {
+type Sent = NonNullable<NonNullable<Card["until"]>["sent"]>;
+
+/** The row the message sent last goes out in: its own, also once a role's new seat took it over, or the joint turn
+ *  somebody folded it into. */
+async function sentRow(ctx: any, card: Card, sent: Sent): Promise<{ row: Doc<"pending_messages"> | null; joint: boolean }> {
   const id = sent.id as Id<"conversations">;
-  let row: Doc<"pending_messages"> | null = await ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", id).eq("client_id", clientIdOf(card))).first();
+  const mine = clientIdOf(card);
+  const own: Doc<"pending_messages"> | null =
+    (await ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", id).eq("client_id", mine)).first())
+    ?? (await ctx.db.query("pending_messages").withIndex("by_from_moved", (q: any) => q.eq("from_conversation_id", undefined).eq("moved_from_conversation_id", id)).collect()).find((m: Doc<"pending_messages">) => m.client_id === mine)
+    ?? null;
+  let row = own;
   while (row?.merged_into) row = await ctx.db.get(row.merged_into);
-  if (row?.status === "delivered" || row?.status === "injected") return "arrived";
-  const session: Doc<"conversations"> | null = await ctx.db.get(id);
+  return { row, joint: !!own?.merged_into };
+}
+
+/** Where the message sent last stands: it arrived (or was typed in, though nothing confirmed it), it may still (a machine
+ *  that is off, a send being tried again), or it will not in time: taken back, its session gone, or its window over. */
+async function sentState(ctx: any, card: Card, sent: Sent, now: number): Promise<"arrived" | "waiting" | "lost"> {
+  const { row } = await sentRow(ctx, card, sent);
+  if (row && (row.status === "delivered" || row.status === "injected" || sendStatusOf(row) === "unconfirmed")) return "arrived";
+  const session: Doc<"conversations"> | null = await ctx.db.get(row?.conversation_id ?? (sent.id as Id<"conversations">));
   if (!row || row.status === "cancelled" || !session || session.inbox_killed_at || session.ended_at) return "lost";
   return now - sent.at < OWNER_WINDOW_MS[sent.to] ? "waiting" : "lost";
 }
 
-/** Sends to one owner and records it on the card. False when there is no such owner; throws when the send is refused. */
-async function send(ctx: any, card: Card, to: UntilTold["to"], now: number): Promise<boolean> {
-  const owner = await ownerOf(ctx, card, to);
-  if (!owner) return false;
+/** Takes the message sent last back before the card passes on, so that a machine which comes back later cannot wake its
+ *  session for a card that is now somebody else's. False while it may be landing right now, or goes out in one turn with
+ *  other messages: the card then stays with that session. */
+async function takenBack(ctx: any, card: Card, sent: Sent): Promise<boolean> {
+  const { row, joint } = await sentRow(ctx, card, sent);
+  if (!row || row.status === "cancelled") return true;
+  if (joint) return false;
+  const [{ outcome }] = await cancelRows([row], (r) => cancelPendingMessageForUser(ctx, card.user_id, r.conversation_id, { messageId: r._id }));
+  return outcome === "cancelled";
+}
+
+/** Sends to one owner and records it on the card. Throws when the send is refused. */
+async function send(ctx: any, card: Card, owner: NonNullable<Awaited<ReturnType<typeof ownerOf>>>, now: number): Promise<void> {
+  const to = owner.to;
   const task: Doc<"tasks"> | null = card.task_id ? await ctx.db.get(card.task_id) : null;
   const asker: Doc<"conversations"> | null = await ctx.db.get(card.conversation_id);
   if (owner.to === "role") {
@@ -61,7 +86,7 @@ async function send(ctx: any, card: Card, to: UntilTold["to"], now: number): Pro
       client_key: clientIdOf(card),
     }, { source: "agent" });
     await ctx.db.patch(card._id, { until: { ...card.until!, told: { to: "role", at: now } } });
-    return true;
+    return;
   }
   await enqueuePendingMessage(ctx, owner.session, card.user_id, {
     content: formatSessionMessage("unknown", passedText(card, task, asker, to, true), { name: "codecast" }),
@@ -69,14 +94,13 @@ async function send(ctx: any, card: Card, to: UntilTold["to"], now: number): Pro
     human: false,
   });
   await ctx.db.patch(card._id, { until: { ...card.until!, sent: { to: owner.to, id: String(owner.session._id), at: now } } });
-  return true;
 }
 
 const ORDER = ["asker", "holder", "role"] as const;
 
 /** One look at a card whose time passed: whom it was sent to or is now known to have reached, or null. Each owner is
- *  sent to once, the next only when the message to the one before did not arrive. The card says that somebody was told
- *  only once it did (`until.told`), which the next sweep sees. */
+ *  sent to once, the next only when the message to the one before did not arrive and no longer can. The card says that
+ *  somebody was told only once it did (`until.told`), which the next sweep sees. */
 export async function tellPassed(ctx: any, card: Card, now: number): Promise<UntilTold["to"] | null> {
   if (card.status !== "pending" || !card.until || card.until.told || !untilPassed(card.until, now)) return null;
   const sent = card.until.sent;
@@ -85,7 +109,11 @@ export async function tellPassed(ctx: any, card: Card, now: number): Promise<Unt
   if (sent && state !== "lost") return sent.to;
   for (const to of ORDER.slice(sent ? ORDER.indexOf(sent.to) + 1 : 0)) {
     try {
-      if (await send(ctx, card, to, now)) return to;
+      const owner = await ownerOf(ctx, card, to);
+      if (!owner) continue;
+      if (sent && !(await takenBack(ctx, card, sent))) return sent.to;
+      await send(ctx, card, owner, now);
+      return to;
     } catch (e) {
       console.error(`[tellPassed] ${card.short_id} ${to}: ${e instanceof Error ? e.message : String(e)}`);
     }
