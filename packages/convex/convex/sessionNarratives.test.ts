@@ -9,10 +9,10 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { CHAPTER_CHARS, MAX_CHAPTERS, NOTES_CHARS, RECENT_CHARS, SAID_CHARS, costOfLines } from "./lib/sessionNarrative";
-import { SESSION_RATE } from "./sessionNarratives";
+import { READY_RATE, SESSION_RATE } from "./sessionNarratives";
 import { stampPriorOwnerPage } from "./ownerAttribution";
 import { supersedeApiErrorBanners } from "./messages";
-import { VIEWED_MS } from "./lib/sessionNarrativeTrigger";
+import { READY_WAIT_MS, scheduleNarrativeRefresh, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
 import { deleteSessionAsOwner } from "./sessionDelete";
 
 setDefaultTimeout(30_000);
@@ -163,6 +163,97 @@ describe("session overview", () => {
     expect(prompts).toHaveLength(1);
   });
 
+  // A person wrote in it and nobody has its overview open.
+  const followed = async (opts: Parameters<typeof seed>[0] = {}, patch: object = {}) => {
+    const s = await seed(opts);
+    const patchConv = (p: object) => s.t.run((ctx) => ctx.db.patch(s.conv, p as any));
+    await patchConv({ last_person_turn_at: Date.now() - 60_000, ...patch });
+    return { ...s, patchConv, prepare: (u: Id<"users">) => s.t.withIdentity({ subject: `${u}|test` }).mutation((api as any).sessionNarrativeAsk.prepare, { conversation_ids: [s.conv] }) };
+  };
+
+  test("a session a person wrote in has its overview written when the turn ends, before anyone opens it", async () => {
+    const s = await followed();
+    await s.t.run((ctx) => scheduleNarrativeRefresh(ctx as any, s.conv));
+    expect((await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).map((f) => f.name)).toEqual(["sessionNarratives:refresh"]);
+    await s.refresh();
+    expect((await s.settled()).narrative?.headline).toBe("The mute button works.");
+    expect(await s.read(s.mate)).toMatchObject({ status: "ready" });
+    // The agent going on by itself is written up seldom; a person's next message is written up with its turn.
+    await s.add([{ role: "assistant", content: "Tidied up." }]);
+    await s.patchRow({ written_at: Date.now() - 60 * 60_000 });
+    await s.refresh();
+    expect(prompts).toHaveLength(1);
+    await s.patchRow({ written_at: Date.now() - READY_WAIT_MS - 1 });
+    await s.refresh();
+    await s.settled();
+    expect(prompts).toHaveLength(2);
+    await s.add([{ role: "user", content: "Make it red." }]);
+    await s.patchRow({ written_at: Date.now() - 60 * 60_000 });
+    await s.patchConv({ last_person_turn_at: Date.now() - 60_000 });
+    await s.refresh();
+    await s.settled();
+    expect(prompts).toHaveLength(3);
+  });
+
+  test("nothing is written ahead for a worker, a closed session, one no person wrote in lately, or a workspace without the overview", async () => {
+    for (const patch of [{ is_subagent: true }, { inbox_dismissed_at: 1 }, { last_person_turn_at: undefined }, { last_person_turn_at: Date.now() - 30 * 24 * 60 * 60_000 }]) {
+      const s = await followed({}, patch);
+      await s.t.run((ctx) => scheduleNarrativeRefresh(ctx as any, s.conv));
+      expect(await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
+      await s.refresh();
+      expect(await s.row()).toBeNull();
+    }
+    const off = await followed({ feature: false });
+    await off.refresh();
+    await off.prepare(off.owner);
+    expect(await off.row()).toBeNull();
+    expect(prompts).toHaveLength(0);
+  });
+
+  test("a turn still running is left to end before anything is written ahead", async () => {
+    const s = await followed();
+    const live = await s.t.run((ctx) => ctx.db.insert("managed_sessions", { session_id: "s1", user_id: s.owner, conversation_id: s.conv, pid: 1, started_at: S0, last_heartbeat: Date.now(), agent_status: "working" } as any));
+    await s.prepare(s.owner);
+    expect((await s.row())?.narrative).toBeUndefined();
+    await s.t.run((ctx) => ctx.db.patch(live, { agent_status: "idle" } as any));
+    await s.refresh();
+    await s.settled();
+    expect(prompts).toHaveLength(1);
+  });
+
+  test("a client asks for the ones it may open next, and reads only those it may read", async () => {
+    const s = await followed();
+    const many = (u: Id<"users">) => s.t.withIdentity({ subject: `${u}|test` }).query((api as any).sessionNarratives.forMany, { conversation_ids: [s.conv] });
+    expect(await many(s.mate)).toEqual([]);
+    await s.prepare(s.stranger);
+    expect(await s.row()).toBeNull();
+    await s.prepare(s.mate);
+    await s.settled();
+    expect(await many(s.mate)).toMatchObject([{ conversation_id: s.conv, covers: 2, narrative: { headline: "The mute button works." } }]);
+    expect(await many(s.stranger)).toEqual([]);
+  });
+
+  test("an overview in the old form is written again ahead, though nothing was said since", async () => {
+    const s = await followed();
+    await s.prepare(s.owner);
+    const full = (await s.settled()).narrative!;
+    await s.patchRow({ narrative: { ...full, steps: full.steps.map(({ story, ...rest }: any) => rest), left: undefined }, written_at: Date.now() });
+    const many = () => s.t.withIdentity({ subject: `${s.owner}|test` }).query((api as any).sessionNarratives.forMany, { conversation_ids: [s.conv] });
+    expect(await many()).toMatchObject([{ covers: 0 }]);
+    await s.prepare(s.owner);
+    await s.settled();
+    expect(await many()).toMatchObject([{ covers: 2 }]);
+    expect(prompts).toHaveLength(2);
+  });
+
+  test("one person's sessions take only so many writes ahead in a day", async () => {
+    const s = await followed();
+    await s.t.run((ctx) => ctx.db.insert("ip_rate_limits", { key: `overview-ready:${s.owner}`, count: READY_RATE.max, window_start: Date.now() } as any));
+    await s.prepare(s.owner);
+    expect((await s.row())?.status).toBe("ready");
+    expect(prompts).toHaveLength(0);
+  });
+
   test("an encrypted message never reaches the model", async () => {
     const s = await seed();
     await s.t.run(async (ctx) => { await ctx.db.insert("messages", { conversation_id: s.conv, timestamp: S0 + 50, role: "user", content: "the sealed words", is_encrypted: true, encrypted_content: "sealed bytes" } as any); });
@@ -208,7 +299,7 @@ describe("session overview", () => {
     await lost.touch(lost.owner);
     expect((await lost.settled()).status).toBe("failed");
     const [failed] = (await lost.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name.startsWith("analytics"));
-    expect((failed.args[0] as any).properties).toMatchObject({ kind: "overview", ok: false, estimated: true, output_tokens: 0 });
+    expect((failed.args[0] as any).properties).toMatchObject({ kind: "overview", ok: false, estimated: true, output_tokens: 0, error: "the model call failed" });
     expect((failed.args[0] as any).properties.input_tokens).toBeGreaterThan(100);
   });
 
