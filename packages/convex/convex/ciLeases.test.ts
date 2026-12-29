@@ -527,7 +527,7 @@ describe("a host of a pool that holds its hosts to their runs", () => {
       claim: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.claim, lease(repository, sha, host)),
       beat: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.heartbeat, lease(repository, sha, host)),
       show: (sha: string, host: string, done?: "success") => me.mutation(api.ciVerdicts.record, { repository: OURS, sha, name: "ci", run_kind: "landing", host, run_id: `castci-${sha.slice(0, 12)}-${host}`, started_at: Date.now(), ...(done ? { status: "completed" as const, conclusion: done } : { status: "in_progress" as const }), jobs: [] }),
-      release: (sha: string, host: string, unstarted: boolean) => me.mutation(api.ciLeases.release, { ...lease(OURS, sha, host), unstarted }),
+      release: (sha: string, host: string, unstarted: boolean, repository = OURS) => me.mutation(api.ciLeases.release, { ...lease(repository, sha, host), unstarted }),
       finish: (sha: string, host: string, how: { conclusion: string; unstarted?: boolean } = { conclusion: "success" }) => me.mutation(api.ciLeases.finish, { ...lease(OURS, sha, host), ...how }),
       age: (sha: string, ms: number, beat = false) => w.t.run(async (ctx) => { const r = (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!; await ctx.db.patch(r._id, { claimed_at: Date.now() - ms, ...(beat ? { heartbeat_at: Date.now() - ms } : {}) }); }),
       row: (sha: string) => w.t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!),
@@ -650,6 +650,29 @@ describe("a host of a pool that holds its hosts to their runs", () => {
     await w.show(SHA, "h1", "success");
     expect(await w.benched()).toEqual(["h1"]);
     expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+  });
+
+  test("another pool's host that keeps failing to start a run costs the job nothing: a healthy one still gets it", async () => {
+    const w = await world();
+    await w.ask(REPO, SHA);
+    for (let i = 0; i < 4; i++) {
+      expect(await w.claim(SHA, "h1", REPO)).toMatchObject({ claimed: true });
+      expect(await w.release(SHA, "h1", true, REPO)).toEqual({ released: true });
+    }
+    expect(await w.claim(SHA, "h2", REPO)).toMatchObject({ claimed: true });
+  });
+
+  test("only the lease's own run shows that it started: its team, host and kind of run", async () => {
+    const own = { workspace: "", host: "h1", run_kind: "landing" };
+    for (const [other, held] of [[{}, true], [{ workspace: "team:other" }, false], [{ host: "h9" }, false], [{ run_kind: "main" }, false]] as const) {
+      const w = await world();
+      await w.ask(OURS, SHA);
+      await w.claim(SHA, "h1");
+      // A row alone, as a lease claimed before started_at was kept has it.
+      await w.t.run(async (ctx) => { await ctx.db.insert("commit_ci", { ...own, workspace: `team:${w.team}`, repository: OURS, sha: SHA, name: "ci", kind: "runner", run_id: `castci-${SHA.slice(0, 12)}-h1`, status: "in_progress", started_at: 1, updated_at: 1, ...other } as any); });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect((await w.beat(SHA, "h1")).held).toBe(held);
+    }
   });
 
   test("a job that ended without a run costs its host nothing later, unless the host could not start it", async () => {

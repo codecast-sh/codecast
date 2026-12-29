@@ -470,7 +470,7 @@ async function takeBack(ctx: any, r: Doc<"ci_leases">, now: number, unstarted = 
 async function runShown(ctx: any, r: Doc<"ci_leases">): Promise<boolean> {
   if (r.started_at !== undefined) return true;
   const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", r.repository).eq("sha", r.sha)).take(50);
-  return rows.some((c) => c.kind === "runner" && c.run_id === `castci-${r.run_id}`);
+  return rows.some((c) => c.workspace === r.workspace && c.kind === "runner" && (c.run_kind ?? "main") === (r.event === "push" ? "main" : "landing") && c.host === r.host && c.run_id === `castci-${r.run_id}`);
 }
 
 /** Whether one of these running leases has been held for NO_RUN_MS, its host alive or not, without its run starting. */
@@ -560,7 +560,8 @@ export const release = mutation({
     const { team, repository } = await teamOf(ctx, args);
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane, args.event ?? "push");
     if (!row || row.status !== "running" || row.host !== args.host || row.run_id !== args.run_id) return { released: false };
-    if (args.unstarted) {
+    // Only where that benches the host: elsewhere the same host would take the job again until its attempts ran out.
+    if (args.unstarted && POOL_RUNS_PER_HOST[repository] !== undefined) {
       await takeBack(ctx, row, Date.now(), true);
       return { released: true };
     }
