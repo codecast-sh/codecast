@@ -70,37 +70,46 @@ export async function openPicturePass(secrets: ReadonlyArray<string | undefined>
   return null;
 }
 
-/** Answers that say the backend is busy: its slower route would only add to that. */
-const BUSY = new Set([429, 502, 503, 504]);
+/** The worker's answer when the file storage behind it is busy or down. Its other failures are its own. */
+export const PICTURE_STORAGE_BUSY = 503;
+/** The checked route logs why it was asked instead of the worker (closedPictures.serve). In the address, since a browser may hold an older answer to which headers it takes. */
+export const PICTURE_FALLBACK_PARAM = "instead_of";
+
+/** Answers of a backend in trouble, where its slower route would only add to that. Not 560: a function that failed. */
+const BACKEND_IN_TROUBLE = new Set([429, 500, 502, 503, 504]);
 
 /**
  * A closed picture as the server answers it: 200 with the bytes, 401 signed
- * out, 404 not for this person. By pass where the server has the worker, else,
- * and when the worker does not deliver, from the route that checks and sends
- * in one. `ask` is fetch, or a caller's own with its time limits.
+ * out, 404 not for this person. By pass where the server has the worker, else
+ * from the route that checks and sends in one. That route also stands in for a
+ * worker that is missing or set up wrong, and never for a backend that is busy
+ * or does not answer: the two are the same machine. `ask` is fetch, or a
+ * caller's own with its time limits.
  */
 export async function fetchClosedPicture(
   ask: (url: string, init: RequestInit) => Promise<Response>,
   { api, site, token, signIn }: { api: string; site: string; token: string; signIn: { jwt: string } | { apiToken: string } },
 ): Promise<Response> {
   const header: Record<string, string> = "jwt" in signIn ? { Authorization: `Bearer ${signIn.jwt}` } : {};
-  try {
-    const args = "jwt" in signIn ? { token } : { token, api_token: signIn.apiToken };
-    const res = await ask(`${api}/api/query`, {
-      method: "POST", cache: "no-store",
-      headers: { ...header, "Content-Type": "application/json" },
-      body: JSON.stringify({ path: "closedPictures:pass", format: "json", args }),
-    });
-    if (BUSY.has(res.status)) return res;
-    // A server from before the pass answers with an error, and so does a sign-in that ran out.
-    const said = res.ok ? await res.json() : null;
-    const answer: PicturePassAnswer = said?.status === "success" ? said.value : "unset";
-    if (answer === "signed-out") return new Response(null, { status: 401 });
-    if (answer === null) return new Response(null, { status: 404 });
-    if (answer !== "unset") {
-      const picture = await ask(answer.url, { cache: "no-store", headers: { [PICTURE_PASS_HEADER]: answer.pass, [PICTURE_READER_HEADER]: answer.reader } });
-      if (picture.ok) return picture;
-    }
-  } catch { /* unreachable: the route below says what is wrong */ }
-  return await ask(`${site}${CLOSED_PICTURE_ROUTE}${token}`, { cache: "no-store", headers: "jwt" in signIn ? header : { "X-Api-Token": signIn.apiToken } });
+  const checkedRoute = (insteadOf?: string) =>
+    ask(`${site}${CLOSED_PICTURE_ROUTE}${token}${insteadOf ? `?${PICTURE_FALLBACK_PARAM}=${insteadOf}` : ""}`, { cache: "no-store", headers: "jwt" in signIn ? header : { "X-Api-Token": signIn.apiToken } });
+
+  const res = await ask(`${api}/api/query`, {
+    method: "POST", cache: "no-store",
+    headers: { ...header, "Content-Type": "application/json" },
+    body: JSON.stringify({ path: "closedPictures:pass", format: "json", args: "jwt" in signIn ? { token } : { token, api_token: signIn.apiToken } }),
+  });
+  if (BACKEND_IN_TROUBLE.has(res.status)) return res;
+  // A sign-in that ran out: the route says so in the words the callers know.
+  if (res.status === 401) return await checkedRoute();
+  const said = await res.json().catch(() => null);
+  // A server from before the pass has no such function, and lands here too.
+  if (said?.status !== "success") return await checkedRoute("pass-failed");
+  const answer: PicturePassAnswer = said.value;
+  if (answer === "unset") return await checkedRoute();
+  if (answer === "signed-out") return new Response(null, { status: 401 });
+  if (answer === null) return new Response(null, { status: 404 });
+  const picture = await ask(answer.url, { cache: "no-store", headers: { [PICTURE_PASS_HEADER]: answer.pass, [PICTURE_READER_HEADER]: answer.reader } }).catch(() => null);
+  if (picture?.ok || picture?.status === PICTURE_STORAGE_BUSY) return picture;
+  return await checkedRoute(`worker-${picture?.status ?? "unreachable"}`);
 }
