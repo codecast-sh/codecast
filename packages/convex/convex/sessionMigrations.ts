@@ -569,6 +569,8 @@ export async function performBeginSession(
   // The direction was decided at planning time; refuse if the world moved.
   if (row.direction === "to_cloud" && owner?.is_remote) return fail("the session is already on a cloud host");
   if (row.direction === "to_local" && !owner?.is_remote) return fail("the session is no longer on a cloud host");
+  // The executor sends its own copy, which is an old one once the session runs on another laptop.
+  if (!sentFromOwner(row, conv)) return fail(`the session is on ${owner?.label ?? "another machine"} now, and this move was to send it from the machine it was on before; start the move again`);
   // Switched off since the runner loaded its rows: the row stays queued as it is (runnerRowsOf leaves it out too).
   const off = offMachineRefusal(row, conv, devices);
   if (off) return { ok: false, reason: off };
@@ -626,15 +628,18 @@ export const beginSession = mutation({
   },
 });
 
+/** Whether a move to the cloud sends the copy that runs: its executor is the session's machine, or no machine owns it. */
+function sentFromOwner(row: any, conv: any): boolean {
+  return row.direction !== "to_cloud" || !conv?.owner_device_id || conv.owner_device_id === row.executor_device_id;
+}
+
 /** Why a move that has begun no longer fits its session, or null: the session went to another machine. The mover stops
  *  and copies what it was told at the begin, which is then neither the running copy nor a machine anything asked about.
  *  A session no machine owned is sent from the executor's copy, so that machine taking it changes nothing. */
 export function sourceChanged(row: any, conv: any): string | null {
   if (row.status === "queued" || row.status === "resuming" || TERMINAL_STATUSES.has(row.status)) return null;
   const owner: string | undefined = conv?.owner_device_id;
-  const same = row.direction === "to_cloud"
-    ? !owner || owner === row.from_device_id || owner === row.executor_device_id
-    : !row.from_device_id || owner === row.from_device_id;
+  const same = row.direction === "to_cloud" ? sentFromOwner(row, conv) : !row.from_device_id || owner === row.from_device_id;
   return same ? null : "it has changed machine since this move began";
 }
 

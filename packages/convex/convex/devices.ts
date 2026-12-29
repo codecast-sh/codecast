@@ -215,6 +215,23 @@ export const copyRefusal = query({
   },
 });
 
+/** Why `cast cloud start` may not place this session on one of these machines, or null: takeRefusal, which the placement
+ *  asks again at its end, for the session as it is now. A host known by several ids may be any of them. */
+export const placementRefusal = query({
+  args: { api_token: v.optional(v.string()), conversation_id: v.id("conversations"), device_ids: v.array(v.string()) },
+  handler: async (ctx, args): Promise<string | null> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const conv = await ctx.db.get(args.conversation_id);
+    if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
+    for (const id of new Set(args.device_ids)) {
+      const refusal = await takeRefusal(ctx, conv, id);
+      if (refusal) return refusal;
+    }
+    return null;
+  },
+});
+
 /** Why `cast resume` may not run this session on that machine, or null. Asked before it writes a transcript there; the
  *  change of owner (moveSessionToDevice) gives the same two answers again. Another account's session is left to that. */
 export const resumeRefusal = query({

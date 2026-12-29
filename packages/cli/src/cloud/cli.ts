@@ -372,7 +372,7 @@ export function registerCloudCommand(program: Command): void {
       // session, so that is asked before a host is woken, once it is chosen
       // and once it is reached; the placement itself asks last.
       const refuseHeld = async (to: Array<string | undefined>) => {
-        const why = await placementRefusal({ client, token, api }, conversationId, target.owner_device_id, to);
+        const why = await placementRefusal({ client, token, api }, conversationId, to);
         if (!why) return;
         progress.line(why);
         await progress.flush();
@@ -498,6 +498,7 @@ export function registerCloudCommand(program: Command): void {
         if (seed.reason) say(`starting from origin/main: ${seed.reason}`);
         else say(seed.source === "checkout" ? `seeding from ${seed.branch ?? "detached HEAD"} @ ${seed.base.slice(0, 8)}${seed.dirty ? " with uncommitted changes" : ""}` : `starting from origin/main @ ${seed.base.slice(0, 8)}`);
         const name = target.worktree_name || freshWorktreeName();
+        await refuseHeld([prepared.deviceId]);
         onStep("worktree");
         say(`acquiring worktree ${name} on the host (install runs there)`);
         const ws = await acquireRemoteWorkspace(prepared.host, prepared.repoPath, name, prepared.seedCwd, seed, { onProgress: say, moved: chosen.moved });

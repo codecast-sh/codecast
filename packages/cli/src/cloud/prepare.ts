@@ -193,14 +193,18 @@ export async function learnHostDeviceId(cloud: CloudHost, host: RemoteHost): Pro
 
 /**
  * The device id a reached host gives for itself, for a caller that must know which machine it is before it writes there.
- * The registry can keep an id the host has since left, so its own answer wins and is remembered; the registry's stands
- * in only when the host cannot say.
+ * The registry can keep an id the host has since left, so only its own answer counts, and it is remembered. Undefined
+ * when it cannot say: such a host may be any machine, a held one included.
  */
 export async function confirmHostDeviceId(cloud: CloudHost, host: RemoteHost): Promise<string | undefined> {
   const said = readHostDeviceId(host);
   if (said && said !== cloud.deviceId) patchHost(cloud.id, { deviceId: said });
-  return said ?? cloud.deviceId;
+  return said;
 }
+
+/** What a caller of confirmHostDeviceId says when the host did not answer. */
+export const unconfirmedHost = (hostId: string): string =>
+  `${hostId} did not say which codecast machine it is, so nothing was written there. Check that \`cast remote hosts\` works on it, then try again.`;
 
 export interface MirrorForPrepareOptions {
   /** Push even when the local stamp says the host is in step (provisioning). */
@@ -681,6 +685,7 @@ export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<Prep
   const up = await ensureUp(cloud, log);
   const host = toRemoteHost(up);
   const deviceId = await (opts.onReached ? confirmHostDeviceId : learnHostDeviceId)(up, host);
+  if (!deviceId && up.deviceId) throw new Error(unconfirmedHost(up.id));
   if (!deviceId) {
     throw new Error(`${up.id} runs no codecast daemon — provision it first: cast hosts provision ${up.id}`);
   }
@@ -726,6 +731,8 @@ export function refreshCloudCheckout(
 export async function prepareCloudHost(opts: PrepareCloudHostOptions): Promise<PreparedHost> {
   const log = opts.onProgress ?? (() => {});
   const prepared = await wakeCloudHost(opts);
+  // Bringing its home up to date can take minutes, so ask again before the checkout is touched.
+  await opts.onReached?.(prepared.deviceId);
   opts.onStep?.("checkout");
   refreshCloudCheckout(prepared, { moveHead: false }, log);
   await mirrorProjectContext(prepared.host, opts.repoRoot, prepared.repoPath, log, { cloudId: prepared.cloud.id, previousAddress: prepared.previousAddress, mirroredAlready: true });

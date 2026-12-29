@@ -17,7 +17,7 @@ beforeEach(() => {
 afterEach(() => { for (const s of [exit, errors, logs]) s.mockRestore(); });
 
 /** One run of a verb against a server that holds `held`. `learned`: the registry knows the host's device id. */
-async function run(verb: string, args: string[], o: { held?: string; owner?: string; learned?: boolean; heldOnceReached?: boolean; scaleway?: "names itself" | "silent" } = {}) {
+async function run(verb: string, args: string[], o: { held?: string; owner?: string; learned?: boolean; heldOnceReached?: boolean; scaleway?: "names itself" | "silent"; unconfirmed?: boolean } = {}) {
   const did: string[] = [];
   const asked: Array<{ from: string[]; to: string[] }> = [];
   let reached = false;
@@ -38,7 +38,7 @@ async function run(verb: string, args: string[], o: { held?: string; owner?: str
   const program = new Command().exitOverride();
   registerRemoteCommand(program, {
     convexClient: async () => ({ client: { query, mutation: async () => { did.push("mutation"); } }, token: "t", api: anyApi }),
-    resolveTransferHost: async () => { did.push("wake"); reached = true; return { host: { address: "198.51.100.1", user: "u", keyPath: "/k", remoteBaseDir: "/home/u/work" }, ...(o.scaleway ? {} : { cloudId: HOST, deviceId: BOX }) }; },
+    resolveTransferHost: async () => { did.push("wake"); reached = true; return { host: { address: "198.51.100.1", user: "u", keyPath: "/k", remoteBaseDir: "/home/u/work" }, ...(o.scaleway ? {} : { cloudId: HOST, ...(o.unconfirmed ? {} : { deviceId: BOX }) }) }; },
     readHostDeviceId: () => (o.scaleway === "names itself" ? BOX : undefined),
     resolveLocalSession: () => ({ cwd: os.tmpdir() }) as never,
     pushSession: copy("push"), pullSession: copy("pull"), performMoveToRemote: copy("move"),
@@ -83,6 +83,12 @@ for (const [verb, way] of VERBS) {
     }
   });
 
+  test(`${verb}: a cloud host that cannot say which machine it is, is left as it is whatever id the registry has`, async () => {
+    for (const args of [[], ["--host", HOST]]) {
+      expect(await run(verb, args, { owner: LAPTOP, unconfirmed: true })).toMatchObject({ did: ["wake"], error: "exit 1", said: expect.stringContaining("Couldn't tell which codecast machine") });
+    }
+  });
+
   test(`${verb}: with nothing held it copies`, async () => {
     const r = await run(verb, ["--host", HOST], { owner });
     expect(r).toMatchObject({ did: ["wake", copies[verb]], error: "copied" });
@@ -97,21 +103,16 @@ test("a session on a held machine is not fetched when no host is named", async (
   expect(await run("back", [], { held: BOX, owner: BOX })).toMatchObject({ did: [], error: "exit 1" });
 });
 
-test("a cloud start asks about the machine the session is on and the host it would go to, and only when they differ", async () => {
+test("a cloud start asks about the session by its conversation, for every machine the host may be", async () => {
   const asked: object[] = [];
   const server = { token: "t", api: anyApi, client: { query: async (fn: any, a: any) => {
-    expect(getFunctionName(fn)).toBe("devices:copyRefusal");
-    asked.push({ from: a.from_device_ids, to: a.to_device_ids });
+    expect(getFunctionName(fn)).toBe("devices:placementRefusal");
+    asked.push(a);
     return "held";
   } } };
-  expect(await placementRefusal(server, "conv", LAPTOP, [BOX, undefined])).toBe("held");
-  expect(asked).toEqual([{ from: [LAPTOP], to: [BOX] }]);
-  // A registry id its host has left does not hide the machine that reports the same instance.
-  expect(await placementRefusal(server, "conv", LAPTOP, [LAPTOP, BOX])).toBe("held");
-  expect(asked[1]).toEqual({ from: [LAPTOP], to: [BOX] });
-  // A new session named for a machine, one already parked on it, and a host nobody can name before it is reached.
-  expect(await placementRefusal(server, "conv", undefined, [BOX])).toBeNull();
-  expect(await placementRefusal(server, "conv", BOX, [BOX, BOX])).toBeNull();
-  expect(await placementRefusal(server, "conv", LAPTOP, [undefined])).toBeNull();
-  expect(asked).toHaveLength(2);
+  expect(await placementRefusal(server, "conv", [LAPTOP, undefined, BOX, BOX])).toBe("held");
+  expect(asked).toEqual([{ api_token: "t", conversation_id: "conv", device_ids: [LAPTOP, BOX] }]);
+  // A host nobody can name before it is reached.
+  expect(await placementRefusal(server, "conv", [undefined])).toBeNull();
+  expect(asked).toHaveLength(1);
 });

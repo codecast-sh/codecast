@@ -5,7 +5,7 @@
 
 import * as fs from "node:fs";
 import { ensureUp, hostForDevice, readHosts, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
-import { confirmHostDeviceId, learnHostDeviceId } from "../cloud/prepare.js";
+import { confirmHostDeviceId, learnHostDeviceId, unconfirmedHost } from "../cloud/prepare.js";
 import { adoptHostForDevice } from "../hosts/adopt.js";
 import { readPushableCredentialAsync, remoteClaudeLoginLive, type RemoteHost } from "../remote/session-move.js";
 
@@ -41,7 +41,8 @@ export function hostResolver(log: (line: string) => void): (deviceId: string) =>
     const up = await ensureUp(cloud, (m) => log(`  ${cloud!.id}: ${m}`));
     const host = toRemoteHost(up);
     const own = await confirmHostDeviceId(up, host);
-    if (own && own !== deviceId) {
+    if (!own) throw new Error(unconfirmedHost(up.id));
+    if (own !== deviceId) {
       throw new Error(`host ${up.id} reports device ${own.slice(0, 8)}, not ${deviceId.slice(0, 8)}: the registry was stale (cast hosts ls)`);
     }
     const entry = { cloud: up, host };

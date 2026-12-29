@@ -327,3 +327,36 @@ test("a resume in a terminal is told beforehand when the session has to stay whe
     expect(await on("home", "laptop")).toBeNull();
   }
 });
+
+test("a queued move to the cloud ends when its session went to another laptop: that one is not stopped, and the old copy is not sent", async () => {
+  const s = await setupElsewhere(undefined, { owner_device_id: "laptop" });
+  const migration_id = await s.t.run(async (ctx) => {
+    await ctx.db.insert("devices", { user_id: s.user, device_id: "desk", label: "Desk", platform: "darwin", last_seen: Date.now() });
+    return ((await performCreateBatch(ctx, s.user, { conversation_ids: [s.conv], to_device_id: "home" })).rows[0] as any).migration_id;
+  });
+  await s.t.mutation(api.devices.setConversationOwner, { api_token: TOKEN, conversation_id: s.conv, owner_device_id: "desk" });
+  const before = await s.after();
+  expect(await s.t.run((ctx) => performBeginSession(ctx, s.user, { migration_id, device_id: "laptop" }))).toEqual({ ok: false, reason: expect.stringContaining("the session is on Desk now") });
+  expect(await s.after()).toEqual(before);
+  expect(before.conv).toMatchObject({ owner_device_id: "desk" });
+  expect((await s.t.run((ctx) => ctx.db.get(migration_id)) as any).status).toBe("failed");
+});
+
+test("a cloud start is refused for the machine the session is on now, by its conversation", async () => {
+  for (const reserved_for of ["records, until lifted", "off: account blocked", undefined]) {
+    const ask = async (owner_device_id: string | undefined, device_ids: string[]) => {
+      const s = await setupElsewhere(reserved_for, { owner_device_id: "laptop", cloud_placement: "pending" });
+      // It changed machine after the start read where it was parked.
+      await s.t.run((ctx) => ctx.db.patch(s.conv, { owner_device_id }));
+      return s.t.query(api.devices.placementRefusal, { api_token: TOKEN, conversation_id: s.conv, device_ids });
+    };
+    // An id its host has left (the session's own machine) does not hide the held one beside it.
+    for (const refused of [await ask("kept", ["home"]), await ask("laptop", ["kept"]), await ask("home", ["home", "kept"])]) {
+      reserved_for ? expect(refused).toContain("Kept is ") : expect(refused).toBeNull();
+    }
+    expect(await ask("laptop", ["home"])).toBeNull();
+    // Already there, or a new session named for it.
+    expect(await ask("kept", ["kept"])).toBeNull();
+    expect(await ask(undefined, ["kept"])).toBeNull();
+  }
+});

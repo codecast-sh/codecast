@@ -200,13 +200,13 @@ export function registerRemoteCommand(program: Command, deps: typeof REMOTE_DEPS
   };
   /**
    * The host of a transfer, with both ends checked: first what is known without waking it (the named host, the
-   * session's own machine), then the machine that was reached. That one is asked for its own device id when no
-   * registry has it (a Scaleway Mac); one that cannot be told apart gets and gives nothing, since it may be held.
+   * session's own machine), then the machine that was reached. That one is asked for its own device id, since a
+   * registry can have none or an old one; one that cannot say gets and gives nothing, since it may be held.
    */
   const checkedHost = async (server: Server, sessionId: string, hostId: string | undefined, direction: "out" | "home", alsoTo?: string) => {
     const check = async (id: string | undefined, reached?: { deviceId?: string; host: RemoteHost }) => {
       const there = [...await hostDeviceIds(server, id, readCloudHosts()), ...(reached?.deviceId ? [reached.deviceId] : [])];
-      if (reached && !there.length) {
+      if (reached && !reached.deviceId) {
         console.error(`Couldn't tell which codecast machine ${reached.host.user}@${reached.host.address} is, so it may be one nothing may be copied to or from. Nothing was copied. Check that \`cast remote hosts\` works there.`);
         process.exit(1);
       }
