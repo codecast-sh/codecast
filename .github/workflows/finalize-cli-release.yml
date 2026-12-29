@@ -54,6 +54,11 @@ on:
         required: false
         default: ""
         type: string
+      publish_socket:
+        description: Local socket for the Codecast runner to claim publication
+        required: false
+        default: ""
+        type: string
       deploy:
         description: The codecast deploy its cut was dispatched for (dp-N), named in this run
         required: false
@@ -552,12 +557,19 @@ jobs:
         shell: bash
         env:
           CI_VERDICT: ${{ inputs.ci_verdict }}
+          PUBLISH_SOCKET: ${{ inputs.publish_socket }}
+          DEPLOY: ${{ inputs.deploy }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           args=(check --source "$SOURCE_COMMIT")
           [[ "$DRY_RUN" == "true" ]] && args+=(--dry-run)
           printf '%s' "$CI_VERDICT" | bun scripts/ci/release-ci-verdict.ts "${args[@]}"
+
+          # A moved send must stop before it can stage, tag or publish anything.
+          if [[ -n "$DEPLOY" && "$DRY_RUN" != "true" ]]; then
+            curl --fail --silent --show-error --max-time 90 --unix-socket "${PUBLISH_SOCKET:?}" -X POST http://localhost/publish
+          fi
 
       - name: Stage immutable release objects
         if: ${{ !inputs.dry_run }}

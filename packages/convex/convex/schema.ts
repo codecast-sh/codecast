@@ -4318,6 +4318,12 @@ export default defineSchema({
     // The line_deploy command that asked device_id for it, and each move of a send its machine could not take to the
     // target's next machine (deploySenders.ts).
     send_command: v.optional(v.id("daemon_commands")),
+    // A cut hands one manifest to one Linux deploy. Moves keep the inputs on that row.
+    finalize_deploy: v.optional(v.string()),
+    finalize_inputs: v.optional(v.object({
+      version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
+      uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),
+    })),
     // Only a script that checks back before publishing can move while it runs.
     send_phase: v.optional(v.union(v.literal("preparing"), v.literal("publishing"))),
     moves: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), why: v.string() }))),

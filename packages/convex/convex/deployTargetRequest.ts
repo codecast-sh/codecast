@@ -5,6 +5,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
+import { sendersOf } from "./deploySenders";
 import { ownDevice } from "./lib/ownDevice";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
@@ -24,7 +25,7 @@ import { COMMITS_MAX, commitBySha, deployCommitsOf, devPushOver, mainCommitsAfte
 export async function requestTargetDeployCore(
   ctx: any,
   userId: Id<"users">,
-  args: { team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; auto?: boolean; client_key?: string; request_id?: string; actor?: string; paused?: boolean },
+  args: { finalize?: Doc<"deploys">["finalize_inputs"]; team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; auto?: boolean; client_key?: string; request_id?: string; actor?: string; paused?: boolean },
 ): Promise<{ _id: string; short_id: string; target: string; action: string; sha: string | null; commits: number }> {
   const workspace = teamKey(args.team_id);
   if (!(await workspaceGrantsAccess(ctx, userId, workspace))) throw new Error("Not a member of that team");
@@ -32,7 +33,13 @@ export async function requestTargetDeployCore(
   const candidates = (await targetRows(ctx, workspace, args.repository ? repositoryArg(args.repository) : undefined)).filter((r) => r.name === name);
   if (!candidates.length) throw new Error(`No deploy target ${name}: declare it as a [[target]] in .codecast/deploy.toml and publish (cast line deploy targets --publish)`);
   if (candidates.length > 1) throw new Error(`More than one repository has a target ${name}; name the repository`);
-  const t = candidates[0];
+  // The standby may be the first to publish a newly added target. Never invent a
+  // checkout for the pin. A later publish by the primary puts it first again.
+  const target = candidates[0];
+  const t = target.device_id && target.root ? target : { ...target, ...sendersOf(target)[0] };
+  if (t.repository === "codecast-sh/codecast" && name === "cli-finalize" && !args.finalize) {
+    throw new Error("The CLI cut queues finalize with its signed build manifest");
+  }
   const action = args.action ?? "deploy";
   if (t.runs === "push") throw new Error(`${name} deploys itself when main moves; there is nothing to send from here`);
   if (!t.command) throw new Error(`${name} names no command`);
@@ -83,7 +90,7 @@ export async function requestTargetDeployCore(
     if (commit?.main_at == null) throw new Error(`${args.sha} is not a commit on ${t.repository}'s default branch as codecast has read it: push it to the default branch (a push GitHub has not reported yet is read within a minute)`);
     // The live sha is already live only when prod runs its committed tree: a dirty deploy, or a dev push on top of it
     // (what the targets view shows as dev_push), runs someone's working tree, and deploying the sha puts the commit back.
-    if (live?.sha && commit.sha === live.sha && !live.dirty && !(await devPushOver(ctx, t, live))) throw new Error(`${commit.sha.slice(0, 10)} is already live on ${name}`);
+    if (!args.finalize && live?.sha && commit.sha === live.sha && !live.dirty && !(await devPushOver(ctx, t, live))) throw new Error(`${commit.sha.slice(0, 10)} is already live on ${name}`);
     const liveAt = live?.sha ? (await commitBySha(ctx, t.repository, live.sha))?.main_at ?? null : null;
     if (liveAt != null && commit.main_at < liveAt) throw new Error(`${commit.sha.slice(0, 10)} is older than what is live on ${name} (${live!.sha!.slice(0, 10)}): a rollback puts an earlier deploy back (action rollback)`);
     // A command that sends the tree it runs in (no $sha) ships main's head, so only that commit can be pinned.
@@ -117,6 +124,7 @@ export async function requestTargetDeployCore(
   const shortId = await nextShortId(ctx.db, DEPLOY_SHORT_ID_PREFIX);
   const id = await ctx.db.insert("deploys", {
     short_id: shortId,
+    ...(args.finalize ? { finalize_inputs: args.finalize } : {}),
     ...(args.client_key ? { client_key: args.client_key } : {}),
     workspace,
     team_id: args.team_id,
