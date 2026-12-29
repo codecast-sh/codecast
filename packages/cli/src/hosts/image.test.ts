@@ -93,3 +93,10 @@ test("the clone reset runs the broken-ref sweep in every work repo, as the host 
   expect(script).toContain("su - ubuntu -c");
   expect(script).toContain("git cat-file -e");
 });
+
+test("the clone reset drops the source's snapshot chains in every repo, while the daemon is stopped", () => {
+  const script = (Bun as any).YAML.parse(cloneResetUserData("ubuntu").replace(/^#cloud-config\n/, "")).bootcmd[0][5] as string;
+  const at = script.indexOf("refs/codecast/wip-head/ refs/codecast/wip-replaced/");
+  expect(at).toBeGreaterThan(script.indexOf("systemctl stop codecast-daemon"));
+  expect(script.slice(script.lastIndexOf("for r in", at), at)).toStartWith("for r in /home/ubuntu/work/*/ /home/ubuntu/src/*/; do su - ubuntu -c");
+});

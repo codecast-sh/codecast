@@ -248,6 +248,62 @@ describe("chains already here as the daemon starts", () => {
     expect(kept(whole)).toEqual(was);
   });
 
+  test("on a machine or a repository that is kept they are only counted: no git runs, no ref is written", async () => {
+    const home = tmpdir("home");
+    const a = repo(path.join(home, "a")).cwd;
+    const b = repo(path.join(home, "b")).cwd;
+    for (const cwd of [a, b]) await snap(cwd, "1\n");
+    for (const cwd of [a, b]) dropRefs(cwd);
+    const was = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = tmpdir("state");
+    const pass = async (hold: string) => {
+      fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), hold);
+      const trace = (process.env.GIT_TRACE2_EVENT = path.join(tmpdir("trace"), "t"));
+      const log: string[] = [];
+      try { await holdExistingHeads({ roots: [a, b], log: (l) => log.push(l), pauseMs: 0 }); } finally { delete process.env.GIT_TRACE2_EVENT; }
+      return { log, ran: fs.existsSync(trace) };
+    };
+    try {
+      const counted = (n: number) => `[WIP] ${n} snapshot chain(s) on this machine's never-touch list, left without a new ref`;
+      // A list that cannot be read holds everything.
+      for (const hold of [JSON.stringify({ hold: { host: "kept" } }), "{ torn"]) expect(await pass(hold)).toEqual({ log: [counted(2)], ran: false });
+      expect([kept(a), kept(b)]).toEqual([{}, {}]);
+      expect((await pass(JSON.stringify({ hold: { paths: [a] } }))).log).toEqual(["[WIP] 1 snapshot chain(s) held by a ref", counted(1)]);
+      expect([Object.keys(kept(a)), Object.keys(kept(b))]).toEqual([[], [CHECKOUT]]);
+    } finally {
+      if (was === undefined) delete process.env.CODECAST_DIR;
+      else process.env.CODECAST_DIR = was;
+    }
+  });
+
+  test("in a partial clone a missing snapshot is not asked for from the remote", async () => {
+    const { cwd } = repo();
+    for (const [k, v] of [["core.repositoryformatversion", "1"], ["extensions.partialClone", "origin"], ["remote.origin.promisor", "true"]]) git(cwd, "config", k!, v!);
+    const one = await snap(cwd, "1\n");
+    await snap(cwd, "2\n");
+    const trace = path.join(tmpdir("trace"), "t");
+    const log: string[] = [];
+    const pass = async () => {
+      process.env.GIT_TRACE2_EVENT = trace;
+      try { await holdExistingHeads({ roots: [cwd], log: (l) => log.push(l), pauseMs: 0 }); } finally { delete process.env.GIT_TRACE2_EVENT; }
+    };
+    dropRefs(cwd);
+    await pass();
+    expect(Object.keys(kept(cwd))).toEqual([CHECKOUT]);
+    // The ref's own commit gone, then one behind it.
+    const sha = git(cwd, "rev-parse", CHECKOUT);
+    const lost = fs.readFileSync(path.join(cwd, ".git", "objects", sha.slice(0, 2), sha.slice(2)));
+    dropRefs(cwd);
+    loseObject(cwd, sha);
+    await pass();
+    fs.writeFileSync(path.join(cwd, ".git", "objects", sha.slice(0, 2), sha.slice(2)), lost);
+    loseObject(cwd, one.sha);
+    await pass();
+    expect(kept(cwd)).toEqual({});
+    expect(log.length).toBe(3);
+    expect(fs.readFileSync(trace, "utf8")).not.toMatch(/"fetch/);
+  });
+
   test("the daemon runs it whether snapshots are on or not", () => {
     const daemon = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
     const at = daemon.indexOf("holdExistingHeads({");

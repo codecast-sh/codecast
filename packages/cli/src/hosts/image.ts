@@ -19,6 +19,7 @@
 import { execFileSync } from "../proc.js";
 import { agentSpawnPath } from "../agentSpawnPath.js";
 import { shq } from "../remote/session-move.js";
+import { HEAD_REF_PREFIX, REPLACED_REF_PREFIX } from "../snapshotRefs.js";
 
 export const IMAGE_TAG = { Key: "managed-by", Value: "codecast" };
 
@@ -176,6 +177,7 @@ export function cloneResetUserData(user = "ubuntu"): string {
     // this machine's logins; a fleet pins its own accounts.
     `rm -f ${home}/.codex/auth.json ${home}/.codecast/cc-token-*.env ${home}/.codecast/cc-launch.json ${home}/.codecast/cc-accounts.json`,
     ...cloneTreesAside(home, user),
+    `for r in ${home}/work/*/ ${home}/src/*/; do su - ${user} -c ${shq(snapshotRefSweep('"$1"'))} sh "$r" 2>/dev/null || true; done`,
     `for r in ${home}/work/*/; do su - ${user} -c ${shq(brokenRefSweep('"$1"'))} sh "$r" 2>/dev/null || true; done`,
   ].join("; ");
   return `#cloud-config
@@ -209,6 +211,16 @@ export function cloneTreesAside(home: string, user: string): string[] {
  */
 export function brokenRefSweep(repo: string): string {
   return `cd ${repo} || exit 0; git for-each-ref --format='%(objectname) %(refname)' | while read -r o r; do git cat-file -e "$o" 2>/dev/null || git update-ref -d "$r"; done; rm -f "$(git rev-parse --git-dir)/gc.log"`;
+}
+
+/**
+ * Shell that lets go of the source machine's snapshot chains in the clone's copy
+ * of the repo at `repo`: the refs that hold them (snapshotRefs.ts), and the head
+ * files the clone's own daemon would set those refs from again. They belong to
+ * the source's checkouts, where they stay.
+ */
+export function snapshotRefSweep(repo: string): string {
+  return `cd ${repo} || exit 0; d="$(git rev-parse --git-common-dir)" || exit 0; rm -f "$d/codecast/wip.head" "$d"/worktrees/*/codecast/wip.head; git for-each-ref --format='%(refname)' ${HEAD_REF_PREFIX} ${REPLACED_REF_PREFIX} | while read -r r; do git update-ref -d "$r"; done`;
 }
 
 /** Deregister a codecast image and delete its snapshots (refuses an image that is not codecast's). */
