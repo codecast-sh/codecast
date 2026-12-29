@@ -92,9 +92,12 @@ describe("values that share their beginning", () => {
   }, 60_000);
 
   /**
-   * How often `run` compares strings: every look at a character, every startsWith, indexOf and the like, and every
-   * question a sort asks. The same on every machine, however busy it is.
+   * How much `run` looks at strings, the same on every machine however busy it is. A look at one place (LOOKS) and
+   * each question Array.sort asks count 1; a search through a text (SEARCHES) counts the length of that text.
+   * Not counted: `===`, `<` and `text[i]`, so neither is the merge in sorted(), which compares with `<` alone.
    */
+  const LOOKS = ["charCodeAt", "codePointAt", "charAt", "startsWith", "endsWith", "slice", "substring", "localeCompare"];
+  const SEARCHES = ["includes", "indexOf", "lastIndexOf"];
   const comparisons = (run: () => void): number => {
     let count = 0;
     const undo: Array<() => void> = [];
@@ -104,8 +107,9 @@ describe("values that share their beginning", () => {
       undo.push(() => { on[key] = was; });
     };
     try {
-      for (const key of ["charCodeAt", "startsWith", "endsWith", "includes", "indexOf", "localeCompare"]) {
-        swap(String.prototype, key, (was) => function (this: string, a: any, b: any) { count++; return was.call(this, a, b); });
+      for (const key of [...LOOKS, ...SEARCHES]) {
+        const searches = SEARCHES.includes(key);
+        swap(String.prototype, key, (was) => function (this: string, a: any, b: any) { count += searches ? this.length : 1; return was.call(this, a, b); });
       }
       swap(Array.prototype, "sort", (was) => function (this: unknown[], by?: (a: any, b: any) => number) {
         return was.call(this, by && ((a: any, b: any) => { count++; return by(a, b); }));
@@ -122,7 +126,8 @@ describe("values that share their beginning", () => {
     const [fewM, manyM] = [buildMatcher(few), buildMatcher(many)];
     const loading = comparisons(() => buildMatcher(many)) / comparisons(() => buildMatcher(few));
     const searching = comparisons(() => redactWithMatcher(text, manyM)) / comparisons(() => redactWithMatcher(text, fewM));
-    // Eight times the values and names: about 8 times the loading and hardly more searching; tried one by one it is 64 and 8.
+    // Eight times the values and names: about 8 times the loading and hardly more searching. Searching the markers for
+    // each form in turn makes loading about 66 times; walking a bucket with startsWith or slice makes searching about 8.
     expect(loading).toBeGreaterThan(4);
     expect(loading).toBeLessThan(12);
     expect(searching).toBeLessThan(2);
