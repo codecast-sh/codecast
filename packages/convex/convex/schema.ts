@@ -4315,7 +4315,7 @@ export default defineSchema({
       uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),
     })),
     // Only a script that checks back before publishing can move while it runs.
-    send_phase: v.optional(v.union(v.literal("preparing"), v.literal("publishing"))),
+    send_phase: v.optional(v.union(v.literal("checkout"), v.literal("preparing"), v.literal("publishing"))),
     moves: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), why: v.string() }))),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),
