@@ -10,8 +10,8 @@
 //   - a death inside a fan-out's branch, or at its fan-in, resumes the fan-out: its branches run only inside it;
 //   - a run whose checkout is gone cannot go on where it was: the line's own run puts its problem back in the line's
 //     queue for a fresh run (orgLine.requeueCore), and any other run stays stopped with a blocker;
-//   - a run whose machine is gone (goneMachines.ts, which ends it) is the same, once what it made is on origin: a run
-//     whose branch is only on that machine stays stopped, so nobody builds the work a second time unasked;
+//   - a run whose machine is gone (goneMachines.ts, which ends it) is the same only when it never got past its start: a
+//     fresh run starts its branch over from main, so started work stays stopped, with a blocker saying where it is;
 //   - the resume is flowStops' incident resume: queued for a role's run, which the line's sweep carries out on its own
 //     machine, else at once (resumeFailedRunCore).
 // A person who acts first wins. Each step reads the run again, and a run resumed, replaced, or whose problem closed
@@ -21,7 +21,6 @@ import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { machineDeathOf, machineDeathWords, type MachineDeath, type MachineDeathKind } from "@codecast/shared/contracts/lineWords";
-import { BRANCH_ON_ORIGIN } from "./goneMachines";
 import { matchGateChoice, ownWordsOf, standingGateAnswer } from "@codecast/shared/contracts/gateReply";
 import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
 import { lineSlugOf } from "@codecast/shared/contracts/lineSlug";
@@ -78,15 +77,15 @@ const RESTART_NEEDS: Record<Exclude<MachineDeathKind, "checkout_gone" | "machine
   no_runner: "its daemon starting runs again",
 };
 
-/** Why a run whose machine is gone is not started again, or "": work only that machine holds, or an answer that was no
- *  yes, which a fresh run would override. */
+/** Why a run whose machine is gone is not started again, or "": an answer that was no yes, or work already begun, which a
+ *  fresh run would leave behind (its branch starts from main: cli freshRunBranch). */
 function heldBack(run: Doc<"workflow_runs">): string {
   const answer = standingGateAnswer(run);
   if (answer) {
     const words = (matchGateChoice(answer, (run.gate_choices ?? []).filter((c) => c.key))?.label ?? ownWordsOf(answer)).replace(/^\[.\]\s*/, "");
     if (!optionIsShip(words)) return ` Its card was answered "${words}", so no fresh run starts by itself.`;
   }
-  return tookPastStart(run) && !run.fail_reason?.endsWith(BRANCH_ON_ORIGIN) ? " So no fresh run starts by itself." : "";
+  return tookPastStart(run) ? " A fresh run would start over without that work, so none starts by itself." : "";
 }
 
 /**
