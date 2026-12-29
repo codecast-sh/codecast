@@ -80,7 +80,7 @@ const RULES: Record<ProfileAgent, ProfileInventoryRules> = {
   opencode: { maxProfiles: MAX_OPENCODE_PROFILES, maxModels: MAX_OPENCODE_MODELS_PER_PROFILE, maxModelsTotal: MAX_OPENCODE_MODELS_TOTAL, isId: isOpencodeProfileId, isModelId: (id) => isOpencodeModelId(id) && plainModelId(id), isModelName: safeModelName(isOpencodeModelName) },
 };
 
-export type SharedProfiles = { hash: string; collected_at: number; profiles: Array<{ id: string; models: Array<{ id: string; name?: string }> }>; can_launch?: boolean; live_profile?: true };
+export type SharedProfiles = { hash: string; collected_at: number; profiles: Array<{ id: string; models: Array<{ id: string; name?: string }> }>; can_launch?: boolean; live_profile?: true; models_short?: string[] };
 
 /** The ids of an inventory's profiles that are named after the account's own email, as the collector marked them (`autoNamed`). */
 const autoNamedOf = (raw: unknown): Set<string> => new Set(isRecord(raw) && Array.isArray(raw.autoNamed) ? raw.autoNamed.filter((id): id is string => typeof id === "string") : []);
@@ -102,7 +102,10 @@ export function shareProfiles(agent: ProfileAgent, raw: unknown): SharedProfiles
   if (!norm) return undefined;
   const held = autoNamedOf(raw);
   const profiles = norm.profiles.filter((p) => !held.has(p.id)).map((p) => ({ id: p.id, models: p.models.map((m) => ({ id: m.id, ...(m.name ? { name: m.name } : {}) })) }));
-  return { hash: hashOf(profiles), collected_at: norm.collected_at, profiles, ...(norm.can_launch ? { can_launch: true as const } : {}), ...(norm.live_profile ? { live_profile: true as const } : {}) };
+  // Lists cut short on a held machine say so to every server, which then keeps the models it knew (opencodeProfileInventory.ts).
+  const named: unknown = (raw as { models_short?: unknown }).models_short;
+  const short = Array.isArray(named) ? profiles.map((p) => p.id).filter((id) => named.includes(id)) : [];
+  return { hash: hashOf(short.length ? [profiles, short] : profiles), collected_at: norm.collected_at, profiles, ...(norm.can_launch ? { can_launch: true as const } : {}), ...(norm.live_profile ? { live_profile: true as const } : {}), ...(short.length ? { models_short: short } : {}) };
 }
 
 /** The profile ids each agent's server is sent, and the machine's own that were left out (named after an account's email): what `cast server share` and `ls` show a person. */
