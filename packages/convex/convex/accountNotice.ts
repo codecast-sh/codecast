@@ -321,7 +321,8 @@ export const claimNext = internalMutation({
 export const settle = internalMutation({
   args: { id: v.id("account_notice_mails"), state: v.union(v.literal("sent"), v.literal("failed")) },
   handler: async (ctx, args): Promise<void> => {
-    await ctx.db.patch(args.id, { state: args.state, updated_at: Date.now() });
+    // Gone when the person deleted their account while their mail was on its way.
+    if (await ctx.db.get(args.id)) await ctx.db.patch(args.id, { state: args.state, updated_at: Date.now() });
   },
 });
 

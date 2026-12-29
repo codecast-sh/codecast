@@ -13,6 +13,7 @@ import type * as accessLogSchema from "../accessLogSchema.js";
 import type * as accountDelete from "../accountDelete.js";
 import type * as accountEmail from "../accountEmail.js";
 import type * as accountNotice from "../accountNotice.js";
+import type * as accountNoticeLog from "../accountNoticeLog.js";
 import type * as accountPool from "../accountPool.js";
 import type * as accountPoolSchema from "../accountPoolSchema.js";
 import type * as accountSwitch from "../accountSwitch.js";
@@ -1260,6 +1261,7 @@ declare const fullApi: ApiFromModules<{
   accountDelete: typeof accountDelete;
   accountEmail: typeof accountEmail;
   accountNotice: typeof accountNotice;
+  accountNoticeLog: typeof accountNoticeLog;
   accountPool: typeof accountPool;
   accountPoolSchema: typeof accountPoolSchema;
   accountSwitch: typeof accountSwitch;
