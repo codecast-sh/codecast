@@ -15,6 +15,7 @@ import { isHostedAgentType } from "./agentClients";
 import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
 import { doneClaimRefuted, type WorkState } from "./workState";
 import { isUnservedSession, type MachineWaitRow } from "./machineWait";
+import { finishedChild } from "./finishedChild";
 import { runsInParentProcess, type RunsInParentFacts } from "./runsInParent";
 import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
@@ -24,6 +25,7 @@ export * from "./inboxMembership";
 // The activity line under a session row.
 export * from "./activityLine";
 export * from "./machineWait";
+export * from "./finishedChild";
 
 // ── Buckets ──────────────────────────────────────────────────────────────────
 
@@ -1304,21 +1306,6 @@ export function escalatedToViewer(row: Pick<WorkingSetRow, "owners_model" | "wai
  *  by_wait_up_person range reads. */
 export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: number): boolean {
   return escalatedToViewer(row, viewer) && (row.wait_up_at ?? 0) >= epoch - WORKING_SET_RECENCY_MS;
-}
-
-/** A subagent its parent's end released, and which is finished: its done pin is
- *  its word on the latest turn, no person opened that turn, and no wait of its
- *  own reached anyone. Its process often heartbeats on until it exits, and a
- *  dead parent's finished reviewers used to fill their starter's inbox. A turn
- *  opened after the pin is work again, and one a person released or wrote to
- *  is theirs, its answer to read. The server's nested window filters by the
- *  same facts (convex scanInboxConversations). */
-export function finishedChild(row: Pick<WorkingSetRow, "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "owners_changed_at" | "parent_released_at" | "wait_up_count" | "message_count" | "owners_model">): boolean {
-  return row.thread_state_status === "done"
-    && (row.last_turn_at ?? 0) <= (row.thread_state_at ?? 0)
-    && row.last_turn_origin !== "person"
-    && (row.owners_changed_at ?? 0) < (row.parent_released_at ?? 0)
-    && !waitReachedPeople(row);
 }
 
 /** The nested window's seat: a subagent the viewer runs, released from its

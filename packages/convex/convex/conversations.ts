@@ -82,7 +82,7 @@ import {
   type InboxTruncation,
   type SessionActivity,
 } from "@codecast/shared/contracts";
-import { rowLiveDeadlines, pinPredatesUserMessage, placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
+import { PIN_TURN_SLACK_MS, rowLiveDeadlines, pinPredatesUserMessage, placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
 import { Doc, Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
 import { verifyApiToken } from "./apiTokens";
@@ -9589,7 +9589,9 @@ export async function scanInboxConversations(
             // a child still at work. An absent field sorts below every value.
             q.or(
               q.neq(q.field("thread_state_status"), "done"),
-              q.gt(q.field("last_turn_at"), q.field("thread_state_at")),
+              q.eq(q.field("thread_state_at"), undefined),
+              // The absent check goes first: adding to an absent field throws, and or/and stop at the first answer.
+              q.and(q.neq(q.field("last_turn_at"), undefined), q.gt(q.field("last_turn_at"), q.add(q.field("thread_state_at"), PIN_TURN_SLACK_MS))),
               q.eq(q.field("last_turn_origin"), "person"),
               q.gte(q.field("owners_changed_at"), q.field("parent_released_at")),
               q.and(q.neq(q.field("wait_up_count"), undefined), q.lte(q.field("message_count"), q.field("wait_up_count"))),
