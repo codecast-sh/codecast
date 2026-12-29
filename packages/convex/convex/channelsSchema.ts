@@ -77,6 +77,8 @@ export const channelTables = {
     last_refusal: v.optional(v.string()),
     // The day (UTC yyyy-mm-dd) the line's contact card was last shared into this chat.
     contact_card_shared_on: v.optional(v.string()),
+    contact_card_chat_id: v.optional(v.string()),
+    contact_card_started_at: v.optional(v.number()),
     created_at: v.number(),
     updated_at: v.number(),
   })
