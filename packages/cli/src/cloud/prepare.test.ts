@@ -171,7 +171,7 @@ describe("agent logins step (readyHostHome step 1)", () => {
     const lines: string[] = [];
     const r = await pushAgentLoginsNow(host, { config, onProgress: (m) => lines.push(m), deps: { pushClaude: () => ({ pushed: true }), push: () => ({ pushed: true, kept: ["codex host-fresher"], files: 0, deleted: 0, env: [], trust: 0 }), sources } });
     expect(r.kept).toEqual(["codex host-fresher"]);
-    expect(lines.some((l) => l.startsWith("codex host-fresher — the host's copy is newer; run codex login"))).toBe(true);
+    expect(lines).toContain("codex host-fresher — the host's copy is newer, so it stays");
   });
 
   test("readyHostHome merges the tools JSON into the report and stays non-fatal when the script fails", async () => {
