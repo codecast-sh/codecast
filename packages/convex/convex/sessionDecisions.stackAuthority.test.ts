@@ -131,15 +131,38 @@ describe("a card held by a role that may only recommend on it", () => {
     }
   });
 
-  test("reaches its people when a holder's stack names that role with no live grant for the card", async () => {
-    for (const [change, reaches] of [[() => {}, false], [(w: any) => Object.assign(w.row(), { category: "production" }), true], [(w: any) => w.tables.decision_grants.forEach((g: any) => { g.expires_at = 1; }), true]] as const) {
+  test("reaches its people when a holder's stack names a role that cannot use a grant for the card", async () => {
+    // The holder's stack alone puts it there, or on top of a reader's pass: the role holds it the same way.
+    for (const readerFirst of [true, false]) for (const [change, reaches] of [[() => {}, false], [(w: any) => { w.tables.org_roles.find((r: any) => r._id === HEAD).trust = "understand"; }, true], [(w: any) => Object.assign(w.row(), { category: "production" }), true], [(w: any) => w.tables.decision_grants.forEach((g: any) => { g.expires_at = 1; }), true]] as const) {
       const w = await world();
-      await passCore(w.ctx, HOST, "sd-1", { kind: "role", id: HEAD });
+      if (readerFirst) await passCore(w.ctx, HOST, "sd-1", { kind: "role", id: HEAD });
+      else Object.assign(w.row(), { gate_node_id: "other", hops: [{ role_id: HEAD, at: NOW }] });
       await addToStackCore(w.ctx, BOSS, (await w.stackOf(BOSS))().short_id, "sd-1");
       change(w);
+      expect(!!(await w.ship()).error).toBe(reaches);
+      if (!reaches) continue;
       await handUpLapsedCore(w.ctx, w.row()._id, NOW);
-      expect(w.queued()).toEqual(reaches ? [BOSS] : []);
+      expect(w.queued()).toEqual([BOSS]);
+      expect(await recommendCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-head", note: "Not mine to say" })).toMatchObject({ passed: true });
     }
+  });
+
+  test("a change card's lead keeps it with no grant, since it answers there without one", async () => {
+    const w = await world();
+    Object.assign(w.row(), { category: "production", holder: { kind: "role", id: HEAD }, holder_key: `role:${HEAD}`, hops: [{ role_id: HEAD, at: NOW }] });
+    await handUpLapsedCore(w.ctx, w.row()._id, NOW);
+    expect(w.queued()).toEqual([]);
+    expect((await w.ship()).error).toBeUndefined();
+  });
+
+  test("a role that does not start on its own still answers what a holder passed it", async () => {
+    const w = await world();
+    w.tables.org_roles.find((r: any) => r._id === HEAD).trust = "understand";
+    await passCore(w.ctx, BOSS, "sd-1", { kind: "role", id: HEAD });
+    await handUpLapsedCore(w.ctx, w.row()._id, NOW);
+    expect(w.queued()).toEqual([]);
+    expect((await w.ship()).error).toBeUndefined();
+    expect(w.run().status).toBe("running");
   });
 });
 
