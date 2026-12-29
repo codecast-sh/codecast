@@ -2185,11 +2185,6 @@ diffs-container {
 .simple-view [data-sv-rail] > div:first-child:not([data-sel-bar]):hover {
   opacity: 1;
 }
-/* The Dormant section wears its own [data-sv-rail] (for the compact rules);
-   the quieting above is meant for the chip strip, never for that section. */
-.simple-view [data-dormant-section] > [data-sv-rail] > div:first-child {
-  opacity: 1;
-}
 
 /* Nested rows under an expanded nav section (channels under Chat, projects,
    tasks, docs). The sub-area spans the full rail and reads as a shallow
@@ -2275,12 +2270,6 @@ diffs-container {
   border-color: transparent !important;
   border-radius: 0;
   background: var(--sv-card-bg) !important;
-}
-/* Shipping and Sleeping are compact sections inside a floating-card list:
-   their rows keep the cards' 6px inset, so the icon and title columns run
-   straight down the rail. */
-:root:not(.minimal-style) .simple-view:not(.inbox-compact) .inbox-compact [data-sv-rail] [data-session-id] {
-  margin-inline: 6px;
 }
 :root .inbox-compact [data-sv-rail] [data-session-id]:hover {
   --sv-card-bg: var(--sv-row-hover-bg);
@@ -7519,9 +7508,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 
 /* ---- Dormant section ------------------------------------------------------
    Parked sessions need nothing from the person until their wake lands, so the
-   section reads quieter than the ones above it: compact one-line rows (the
-   wrapper carries .inbox-compact) at reduced contrast, back to full on hover
-   or when open. The wake line under each row keeps its own color, so a
+   section reads quieter than the ones above it: the same cards at reduced
+   contrast, back to full on hover or when open. The wake line under each row keeps its own color, so a
    session with nothing scheduled still shows its warning. */
 [data-dormant-section] [data-session-id]:not([data-active="true"]):not(:hover) {
   opacity: 0.62;

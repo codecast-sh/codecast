@@ -286,3 +286,17 @@ test('a phone row with only an ask draws the ask and not the last message under 
   store.useInboxStore.setState({ sessions: { [S]: quiet } } as any);
   expect(JSON.stringify(rowTree(quiet).toJSON())).toContain('ship the login fix');
 });
+
+// Shipping and Sleeping rows carry the same detail as every other row; only a
+// row the person dimmed drops to its title.
+test('a Shipping or Sleeping row keeps its line of detail on the phone; a dimmed one does not', () => {
+  const asleep = row(S, { owners_model: false, idle_summary: 'Waiting on the nightly build' });
+  store.useInboxStore.setState({ sessions: { [S]: asleep } } as any);
+  const draw = (session: Record<string, unknown>, activity: unknown) => JSON.stringify(render(
+    <item.InboxRowEnvProvider><item.SessionItem session={session as never} activity={activity as never} onPress={() => {}} /></item.InboxRowEnvProvider>,
+  ).toJSON());
+  const sleeping = { state: 'sleeping', flavor: 'parked', wake: { kind: 'parked' }, hibernated: false };
+  expect(draw(asleep, sleeping)).toContain('Waiting on the nightly build');
+  const dimmed = { ...asleep, inbox_dimmed_at: Date.now() };
+  expect(draw(dimmed, sleeping)).not.toContain('Waiting on the nightly build');
+});
