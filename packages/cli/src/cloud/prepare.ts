@@ -64,7 +64,7 @@ import {
   type CredentialPushOutcome,
   type RemoteHost,
 } from "../remote/session-move.js";
-import { copiesTo, withReservation } from "../remote/recordsHost.js";
+import { homeRefused, withReservation } from "../remote/recordsHost.js";
 import { ensureHostGitReady, repoOrigin, grantAccountKey, noPushReason, parseOrigin, type HostGitState } from "./hostGit.js";
 import { isGitHubHost, originHost } from "./gitOrigin.js";
 
@@ -560,7 +560,7 @@ export async function readyHostCast(
 ): Promise<string | undefined> {
   // `cast remote move` knows a host by its address, not its id.
   const entry = readHosts().find((h) => h.id === cloudId || h.address === cloudId);
-  if (!entry || !copiesTo(host).home) return undefined;
+  if (!entry || homeRefused(host)) return undefined;
   // Lazy: hosts/updateHost reaches browser/provisionLinux, which imports this module.
   const { castForPrepare, hostCastPlatform } = await import("../hosts/updateHost.js");
   return (opts.step ?? castForPrepare)(host, hostCastPlatform(entry), log, { hostId: entry.id, deviceId: entry.deviceId, session: opts.session });
@@ -595,8 +595,8 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
       log(`agent logins step failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
-  const { home, why } = copiesTo(host);
-  if (!home) {
+  const why = homeRefused(host);
+  if (why) {
     log(`no codecast update, setup, tools, git or config files: ${why}`);
     if (!opts.skipLogins && opts.pushLogins !== false) pushLogins();
     return { mirror: "not mirrored", signInsOnly: why, ...(logins ? { logins } : {}) };

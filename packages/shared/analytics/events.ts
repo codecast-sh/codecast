@@ -98,6 +98,10 @@ export const CODECAST_EVENTS = defineCatalog({
   // How late scheduled jobs start (convex jobLag.ts, every two minutes, personless): the last probe's delay, or how
   // long the one still waiting has waited so far.
   scheduled_job_lag: { seconds: COUNT, waiting: { type: "boolean" } },
+  // Copies to machines kept for their records, since a daemon's last beat (convex lib/recordsCopies.ts, personless):
+  // sign-ins renewed there, other copies refused, and copies refused because the reservation could not be read. A beat
+  // whose answer was lost counts twice, and an event the service did not take in time is missing.
+  records_machine_copies: { renewed: COUNT, refused: COUNT, unread: COUNT },
 
   // Install and activation funnel (Convex, identified by users._id).
   setup_token_generated: {},

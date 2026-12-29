@@ -11,6 +11,7 @@
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
 import { hostReservations, readHosts, reservationOf, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
+import { countCopy } from "./recordsCounts.js";
 import type { RemoteHost } from "./session-move.js";
 
 /** The registry entries at this host's address: a Scaleway Mac's RemoteHost, or one built by hand, carries no reservation of its own. */
@@ -22,7 +23,8 @@ export const registeredId = (host: RemoteHost): string | undefined => registered
 const RENEWED_ONLY = "only the sign-ins it already has are renewed there";
 
 type Reservation = Pick<RemoteHost, "reservedFor" | "reservationKnown">;
-export type CopiesTo = MachineCopies & { why?: string };
+/** `unread`: nothing says it is kept for its records, its reservation just could not be read. */
+export type CopiesTo = MachineCopies & { why?: string; unread?: true };
 
 /**
  * What this laptop may copy to `host`, and `why` when that is less than usual. The last known reservation counts,
@@ -44,9 +46,26 @@ function decide(known: Reservation[], isRegistered: boolean): CopiesTo {
   const records = labels.find((l) => isRecordsReservation({ reserved_for: l }));
   if (records) return { ...machineCopies({ reserved_for: records }), why: `it is kept for its records (${records}): ${RENEWED_ONLY}` };
   if (isRegistered && !known.some((k) => k.reservationKnown)) {
-    return { ...machineCopies({ reserved_for: "records" }), why: `its reservation could not be read yet, so it counts as kept for its records: ${RENEWED_ONLY}` };
+    return { ...machineCopies({ reserved_for: "records" }), unread: true, why: `its reservation could not be read yet, so it counts as kept for its records: ${RENEWED_ONLY}` };
   }
   return machineCopies({ reserved_for: labels[0] });
+}
+
+/** Counts one copy refused for `to` (recordsCounts.ts). For whoever refuses it: copiesTo is asked several times per copy. */
+export const countRefused = (to: CopiesTo): void => countCopy(to.unread ? "unread" : "refused");
+
+/** Why `host` gets no copy of the home, counted as one refused; undefined when it gets one. */
+export function homeRefused(host: RemoteHost): string | undefined {
+  const to = copiesTo(host);
+  if (to.home) return undefined;
+  countRefused(to);
+  return to.why;
+}
+
+/** The answer of a copy that is left out on a machine that only gets renewals, counted as refused. */
+export function leftOut(host: RemoteHost, said: string): { pushed: true; said: string } {
+  countRefused(copiesTo(host));
+  return { pushed: true, said };
 }
 
 /** `host` with its reservation as the server has it now, or the last known one while the server is out of reach. */
@@ -65,9 +84,13 @@ export async function withReservation(host: RemoteHost, rows?: Parameters<typeof
 export type RenewalKind = "claude" | "keys" | "agents";
 const WHAT: Record<RenewalKind, string> = { claude: "the Claude login", keys: "the provider keys", agents: "the agent logins" };
 
-/** The receiver's outcome of a renewal, with `said`: what happened there, for the log. */
-export function renewalOutcome(kind: RenewalKind, r: AgentAuthPushOutcome): AgentAuthPushOutcome {
+/**
+ * The receiver's outcome of a renewal, with `said`: what happened there, for the log. One that changed something there is
+ * counted; a sign-in found in step is not, nor is one on a machine whose reservation could not be read.
+ */
+export function renewalOutcome(host: RemoteHost, kind: RenewalKind, r: AgentAuthPushOutcome): AgentAuthPushOutcome {
   if (!r.pushed) return r;
+  if ((r.files || r.env?.length) && !copiesTo(host).unread) countCopy("renewed");
   const count = r.files ? `${r.files} file${r.files === 1 ? "" : "s"}` : "";
   const parts = [
     r.files ? `renewed ${WHAT[kind]} (${[count, r.env?.length ? r.env.join(", ") : ""].filter(Boolean).join(": ")})` : "",
