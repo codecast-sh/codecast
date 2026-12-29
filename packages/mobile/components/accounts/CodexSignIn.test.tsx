@@ -16,15 +16,16 @@ type Button = { text: string; style?: string; onPress?: () => void };
 const alerts: { title: string; message: string; buttons: Button[] }[] = [];
 mock.module('@/lib/popups', () => ({ appAlert: (title: string, message: string, buttons: Button[]) => void alerts.push({ title, message, buttons }) }));
 
-const sent: { op: string; device_code?: boolean }[] = [];
+const sent: { op: string; device_code?: boolean; replaces?: string }[] = [];
+let changed: Record<string, unknown> | null = null;
 let login: Record<string, unknown> = {};
 let convexReact: Record<string, unknown> = {};
 try { convexReact = await import('convex/react'); } catch { /* the mock below is all the hook reads */ }
 mock.module('convex/react', () => ({
   ...convexReact,
-  useMutation: () => async (a: { op: string; device_code?: boolean }) => { sent.push({ op: a.op, device_code: a.device_code }); return { command_id: `${a.op}${sent.length}` }; },
+  useMutation: () => async (a: { op: string; device_code?: boolean; replaces?: string }) => { sent.push({ op: a.op, device_code: a.device_code, replaces: a.replaces }); return { command_id: `${a.op}${sent.length}` }; },
   useQuery: (_ref: unknown, args: { command_id?: string } | 'skip') =>
-    args === 'skip' || !args?.command_id ? undefined : args.command_id.startsWith('check') ? { state: 'done', ...login } : { state: 'pending' },
+    args === 'skip' || !args?.command_id ? undefined : args.command_id.startsWith('check') ? { state: 'done', ...login } : changed ? { state: 'done', ...changed } : { state: 'pending' },
 }));
 
 let TestRenderer: typeof import('react-test-renderer');
@@ -34,7 +35,7 @@ beforeAll(async () => {
   TestRenderer = await import('react-test-renderer');
   ({ CodexSignIn } = await import('./CodexSignIn'));
 });
-beforeEach(() => { sent.length = 0; alerts.length = 0; });
+beforeEach(() => { sent.length = 0; alerts.length = 0; changed = null; });
 
 async function open(state: Record<string, unknown>) {
   login = state;
@@ -65,7 +66,7 @@ test('the way out: the alert says what ends, and only its confirm signs in', asy
   await answer(0);
   expect(starts()).toEqual([]);
   await answer(1);
-  expect(starts()).toEqual([{ op: 'start', device_code: true }]);
+  expect(starts()).toEqual([{ op: 'start', device_code: true, replaces: 'login' }]);
   await p.done();
 });
 
@@ -83,7 +84,20 @@ test('no login: one press signs in', async () => {
   const p = await open({ login: 'signed_out' });
   await p.press('codex-sign-in');
   expect(alerts).toEqual([]);
-  expect(starts()).toHaveLength(1);
+  expect(starts().map((s) => s.replaces)).toEqual(['none']);
+  await p.done();
+});
+
+test('signed in elsewhere since the check: the press starts nothing, and the alert comes before the next start', async () => {
+  changed = { login: 'expired' };
+  const p = await open({ login: 'signed_out' });
+  await p.press('codex-sign-in');
+  await TestRenderer.act(async () => {});
+  expect(p.find('codex-sign-in')).toBeUndefined();
+  await p.press('codex-sign-in-again');
+  expect(starts().map((s) => s.replaces)).toEqual(['none']);
+  await answer(1);
+  expect(starts().map((s) => s.replaces)).toEqual(['none', 'login']);
   await p.done();
 });
 

@@ -15,6 +15,7 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { CLOUD_AGENT_PROVIDERS } from "@codecast/shared/contracts";
+import { useT } from "../../hooks/useI18n";
 import { useCloudAgentLogin } from "../../lib/useProviderKeyCommand";
 import { Spinner, Step } from "../MintTokenDialog";
 import { Button } from "../ui/button";
@@ -29,6 +30,7 @@ import { CloudAgentConnectedSync, CloudAgentRepoAccessLink } from "./parts";
 const CODEX = CLOUD_AGENT_PROVIDERS.codex;
 
 export function ConnectCodexDialog({ onClose, deviceId }: { onClose: () => void; deviceId?: string | null }) {
+  const t = useT();
   const { device, machine } = usePinnedCloudAgentMachine(deviceId, useCloudAgentConnected(CODEX));
   const { view, replaces, waiting, timedOut, signIn, recheck, prompt } = useCloudAgentLogin(CODEX.id, device);
   const signedIn = view.state === "signed_in";
@@ -74,12 +76,14 @@ export function ConnectCodexDialog({ onClose, deviceId }: { onClose: () => void;
       {renews && (
         <div className="space-y-2 rounded-md border border-sol-border bg-sol-bg-alt/60 p-3" data-codex-renews>
           <p>
-            {machine} still has its Codex login{account ? ` (${account})` : ""}. Codex renews it the next time it is used there.
+            {account
+              ? t("{machine} still has its Codex login ({account}). Codex renews it the next time it is used there.", { machine, account })
+              : t("{machine} still has its Codex login. Codex renews it the next time it is used there.", { machine })}
           </p>
-          <Button type="button" size="sm" onClick={() => void recheck()} className="h-7 px-2.5 text-meta" data-codex-recheck>Check again</Button>
-          {timedOut && <p className="text-meta text-amber-500">The sign-in didn't finish.</p>}
+          <Button type="button" size="sm" onClick={() => void recheck()} className="h-7 px-2.5 text-meta" data-codex-recheck>{t("Check again")}</Button>
+          {timedOut && <p className="text-meta text-amber-500">{t("The sign-in didn't finish.")}</p>}
           <button type="button" aria-haspopup="dialog" onClick={() => setReview(headless ? "code" : "there")} className="block text-left text-meta text-sol-text-dim underline underline-offset-2 hover:text-sol-text" data-codex-sign-in-again>
-            Codex there says it is signed out? Sign in again
+            {t("Codex there says it is signed out? Sign in again")}
           </button>
         </div>
       )}
@@ -147,7 +151,7 @@ export function ConnectCodexDialog({ onClose, deviceId }: { onClose: () => void;
           ledger={codexSignInLedger({ machine, account, replaces, ...(headless ? {} : { place: review }) })}
           onPick={(option) => setReview(codexSignInPlaceOf(option))}
           onClose={() => setReview(null)}
-          onConfirm={() => { setReview(null); void signIn({ deviceCode: review === "code", confirmed: true }); }}
+          onConfirm={() => { setReview(null); void signIn({ deviceCode: review === "code", over: replaces }); }}
         >
           {headless && <div className="border-b border-sol-border/60 px-5 py-2.5"><TerminalSignIn /></div>}
         </SwitchReview>
