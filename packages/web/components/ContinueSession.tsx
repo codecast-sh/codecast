@@ -1,4 +1,5 @@
 import React, { useSyncExternalStore } from "react";
+import { Button } from "./ui/button";
 import { Play } from "lucide-react";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { agentStatusAt } from "../lib/liveness";
@@ -19,13 +20,13 @@ export function ContinueSession({ id, send }: { id: string; send: (text: string)
   if (!visible) return null;
   return (
     <div className="relative z-20 mx-auto conv-col px-2 sm:px-4 py-2 bg-sol-bg">
-      <button type="button" onClick={() => {
+      <Button size="lg" type="button" onClick={() => {
         // The inline send writes its pending message synchronously, before React repaints.
         if (canContinue(useInboxStore.getState(), id, Date.now())) send("continue");
-      }} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-sol-blue px-4 text-base font-semibold text-sol-bg hover:brightness-110 focus-visible:ring-2 focus-visible:ring-sol-blue">
+      }} className="min-h-11 w-full text-base">
         <Play className="size-4" fill="currentColor" aria-hidden="true" />
         Continue
-      </button>
+      </Button>
     </div>
   );
 }
