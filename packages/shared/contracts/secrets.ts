@@ -10,8 +10,8 @@
 
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
-import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+import { blankLayout, envNameProblem, isLayoutLine, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenvLine } from "./secretRules";
+export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine, dotenvVars } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
 export type SecretKind = (typeof SECRET_KINDS)[number];
@@ -485,19 +485,22 @@ function storagePieces(storage: SigninPayload["local_storage"]): string[] {
   return out;
 }
 
-/** A value past SECRET_REDACTION_MAX as consecutive pieces from its start (the last one ending at its end), so printed whole it is redacted piece by piece, and a part of it from any piece boundary on. No cut lands inside an emoji. */
-function redactionChunks(v: string): string[] {
+/** A value past SECRET_REDACTION_MAX as consecutive pieces from its start (the last one ending at its end), so printed whole it is redacted piece by piece, and a part of it from any piece boundary on. No cut lands inside an emoji. With `blanked` (blankLayout of a file), a piece that lies wholly in layout lines is left out. */
+function redactionChunks(v: string, blanked = v): string[] {
   const out: string[] = [];
+  const keep = (start: number, end: number) => {
+    if (blanked === v || /\S/.test(blanked.slice(start, end))) out.push(v.slice(start, end));
+  };
   const splitsPair = (at: number) => /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(v.slice(at - 1, at + 1));
   let from = 0;
   while (from + SECRET_REDACTION_CHUNK < v.length) {
     const cut = from + SECRET_REDACTION_CHUNK;
     const to = splitsPair(cut) ? cut - 1 : cut;
-    out.push(v.slice(from, to));
+    keep(from, to);
     from = to;
   }
   const last = v.length - SECRET_REDACTION_CHUNK;
-  out.push(v.slice(splitsPair(last) ? last + 1 : last));
+  keep(splitsPair(last) ? last + 1 : last, v.length);
   return out;
 }
 
@@ -512,16 +515,16 @@ const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\
  *  match whole goes in as redactionChunks. Usernames and urls are not secret,
  *  nor is the word a program writes for a missing value (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 5;
+export const REDACTION_RULES_VERSION = 6;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
   const push = (v: string | undefined) => {
     if (v && v.length <= SECRET_REDACTION_MAX) out.push(v);
   };
-  const pushLong = (v: string) => {
+  const pushLong = (v: string, blanked = v) => {
     if (v.length <= SECRET_REDACTION_MAX) out.push(v);
-    else out.push(...redactionChunks(v));
+    else out.push(...redactionChunks(v, blanked));
   };
   if (kind === "key") {
     const value = (payload as KeyPayload).value;
@@ -536,7 +539,7 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
     }
   } else if (kind === "file") {
     const content = (payload as FilePayload).content;
-    pushLong(content.trim());
+    pushLong(content.trim(), blankLayout(content.trim()));
     for (const piece of filePieces(content)) pushLong(piece);
   } else {
     const p = payload as SigninPayload;
@@ -544,16 +547,6 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
     for (const piece of storagePieces(p.local_storage)) push(piece);
   }
   return [...new Set(out.flatMap(wellFormedParts))].filter((v) => !isMissingValue(v));
-}
-
-// ---------------------------------------------------------------------------
-// .env files
-// ---------------------------------------------------------------------------
-
-
-/** The env vars .env text sets: only names an env var can have, a later line winning, as a shell would. The Vault's import and `run --env-file` both read a file this way. */
-export function dotenvVars(text: string): Map<string, string> {
-  return new Map(parseDotenv(text).filter(([name]) => ENV_NAME_RE.test(name)));
 }
 
 /** How long a line or a JSON string of a file must be to be matched on its own. */
@@ -594,8 +587,8 @@ const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
  * password (in a file shaped like one), each JSON string value (`jq -r .private_key`) and each line that
  * is one token (a base64 line of a PEM). A value under a credential name
  * counts from SECRET_REDACTION_MIN, any dotenv value from DOTENV_VALUE_MIN,
- * anything else from FILE_PIECE_MIN. PEM armour and urls are the same in
- * every file, so they are left out.
+ * anything else from FILE_PIECE_MIN. PEM armour, urls and layout lines
+ * (isLayoutLine) are the same in every file, so they are left out.
  */
 function filePieces(content: string): string[] {
   const out: string[] = [];
@@ -617,7 +610,10 @@ function filePieces(content: string): string[] {
   }
   for (const text of texts) {
     const netrc = NETRC_ENTRY_RE.test(text);
+    let before = "";
     for (const line of text.split(/\r?\n/)) {
+      const layout = isLayoutLine(line, before);
+      if (line.trim()) before = line;
       const env = parseDotenvLine(line);
       if (env) {
         if (isCredentialName(env[0])) keep(env[1], SECRET_REDACTION_MIN);
@@ -625,14 +621,15 @@ function filePieces(content: string): string[] {
         continue;
       }
       const yaml = YAML_PAIR_RE.exec(line);
-      if (yaml) {
+      // `---: |---|---|` is a divider with its first column aligned right, not a value under the name `---`.
+      if (yaml && !layout) {
         const value = yaml[2]!.trim().replace(/^(["'])(.*)\1$/, "$2");
         if (isCredentialName(yaml[1]!)) keep(value, SECRET_REDACTION_MIN);
         else if (!/\s/.test(value)) keep(value);
         continue;
       }
       if (netrc) for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
-      if (!/\s/.test(line.trim())) keep(line);
+      if (!/\s/.test(line.trim()) && !layout) keep(line);
     }
   }
   return out;

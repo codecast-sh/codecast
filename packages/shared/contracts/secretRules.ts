@@ -127,3 +127,32 @@ export function parseDotenv(text: string): Array<[string, string]> {
     return pair ? [pair] : [];
   });
 }
+
+/** The env vars .env text sets: only names an env var can have, a later line winning, as a shell would. The Vault's import and `run --env-file` both read a file this way. */
+export function dotenvVars(text: string): Map<string, string> {
+  return new Map(parseDotenv(text).filter(([name]) => ENV_NAME_RE.test(name)));
+}
+
+// Layout lines of a stored file
+
+/** A markdown table's divider row: cells of dashes, a colon at either end, with a pipe after each (the last one's is optional). For a line without white space at its end, so a long blank stretch costs no backtracking. */
+const TABLE_DIVIDER_RE = /^\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?)?$/;
+/** A rule: one of `=_*-` repeated. */
+const RULE_RE = /^([=_*-])\1*$/;
+/** The end of a line whose value starts on the next one: a .netrc keyword, or the quotes that open a TOML block. */
+const OPENS_VALUE_RE = /(?:(?:^|\s)(?:password|account)|"""|''')\s*$/;
+
+/**
+ * A whole line of a file that is a table divider or a rule: the same in every
+ * document, so one stored file would break the tables of every transcript.
+ * Any other line of symbols may be a password, and so may an indented one (a
+ * YAML value on the line after its name) or one after a line that opens a
+ * value (`before`, the last line that was not blank).
+ */
+export function isLayoutLine(line: string, before = ""): boolean {
+  const text = line.trimEnd();
+  return /^\S/.test(text) && (TABLE_DIVIDER_RE.test(text) || RULE_RE.test(text)) && !OPENS_VALUE_RE.test(before.trimEnd());
+}
+
+/** A file's text with its layout lines as spaces, every other character where it was. */
+export const blankLayout = (text: string) => text.replace(/[^\r\n]+/g, (line) => (isLayoutLine(line) ? " ".repeat(line.length) : line));
