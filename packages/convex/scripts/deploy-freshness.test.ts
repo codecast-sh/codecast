@@ -94,11 +94,11 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   const pushing = join(dir, "pushing");
   shim("npx", `${o.lease === "lost" ? `touch '${pushing}'; sleep 2; ` : ""}echo "$@" > '${pushed}'`);
   const leased = join(dir, "leased");
-  const lose = `while [ "$1" != -- ]; do shift; done; shift; "$@" & while [ ! -e '${pushing}' ]; do sleep 0.05; done; kill -TERM $!; wait $!; code=$?; sleep 3; exit $code`;
+  const lose = `while [ "$1" != -- ]; do shift; done; shift; "$@" & while [ ! -e '${pushing}' ] && kill -0 $!; do sleep 0.05; done; kill -TERM $!; wait $!; code=$?; sleep 3; exit $code`;
   if (o.signInHangs) delete env.CONVEX_SELF_HOSTED_ADMIN_KEY;
   shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac`
     : `[ "$1 $2" = "repo lease" ] || exit 0\necho "$@" >> '${leased}'\n${o.lease === "refused" ? "exit 75" : o.lease === "lost" ? lose : 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'}`);
-  const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh"), ...(o.args ?? [])], { cwd: work, env, encoding: "utf-8" });
+  const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh"), ...(o.args ?? [])], { cwd: work, env, encoding: "utf-8", timeout: 25_000 });
   return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, checked: existsSync(checked), leased: existsSync(leased) ? readFileSync(leased, "utf-8").trim().split("\n") : null, recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
 }
 
@@ -167,6 +167,36 @@ describe("deploy.sh and the deploys of other machines", () => {
     expect(r).toMatchObject({ code: 0, pushed: true, leased: null });
     expect(r.stderr).toContain("another machine may run beside this one");
     expect(deploy("true", { upstream: true, lease: "refused", env: { DEPLOY_NO_LEASE: "0" } })).toMatchObject({ code: 75, pushed: false });
+  });
+});
+
+describe("which remote a deploy is judged against (scripts/convex-base-remote.sh)", () => {
+  /** What the script says, plain and with --repository, in a checkout with these remotes; `partial` were cloned with a filter. */
+  function asked(remotes: Record<string, string>, partial: string[] = []) {
+    const dir = mkdtempSync(join(tmpdir(), "base-remote-"));
+    made.push(dir);
+    const { CONVEX_FRESHNESS_REMOTE: _, ...env } = process.env;
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, stdio: "pipe" });
+    git("init", "-q");
+    for (const [name, url] of Object.entries(remotes)) git("remote", "add", name, url);
+    for (const name of partial) { git("config", `remote.${name}.promisor`, "true"); git("config", `remote.${name}.partialclonefilter`, "blob:none"); }
+    mkdirSync(join(dir, "scripts"));
+    cpSync(join(REPO, "scripts/convex-base-remote.sh"), join(dir, "scripts/convex-base-remote.sh"));
+    return [[], ["--repository"]].map((args) => execFileSync("bash", [join(dir, "scripts/convex-base-remote.sh"), ...args], { env, encoding: "utf-8" }).trim());
+  }
+  const FORK = "https://github.com/someone/codecast.git";
+
+  test.each([
+    ["as cloned", "https://github.com/codecast-sh/codecast.git"], ["over ssh", "git@github.com:codecast-sh/codecast.git"],
+    ["bare", "https://github.com/codecast-sh/codecast"], ["with slashes and capitals", "https://github.com/Codecast-SH/Codecast.git//"],
+  ])("codecast's address %s is found beside a fork at origin, in a partial clone too", (_name, url) => {
+    expect(asked({ origin: FORK, upstream: url })).toEqual(["upstream", "codecast-sh/codecast"]);
+    expect(asked({ origin: FORK, upstream: url }, ["origin", "upstream"])).toEqual(["upstream", "codecast-sh/codecast"]);
+  });
+
+  test("a repository of its own is judged against origin and has no line", () => {
+    expect(asked({ origin: FORK })).toEqual(["origin", ""]);
+    expect(asked({ origin: "https://github.com/codecast-sh/codecast-mobile.git" }, ["origin"])).toEqual(["origin", ""]);
   });
 });
 
