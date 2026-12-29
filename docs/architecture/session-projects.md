@@ -40,6 +40,10 @@ linking a task or turning on "new project" drops it. The folder's workspace
 must be the project's own: an inherited project never moves a session across
 workspaces. The inbox spans workspaces, so a project it names outside the open
 one is read by id (`useSyncNamedProjects`, `hooks/useSyncProjects.ts`).
+A composer opened before that project is known shows no folder and holds Send
+until the server answers (`hooks/useProjectLookup.ts`): then it takes the
+project's folder, or the usual one when there is no such project. Picking a
+folder ends the wait.
 
 ## SP2. The folder decides nothing
 

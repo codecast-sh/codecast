@@ -714,8 +714,10 @@ export type InboxSession = ToolBlockerRow & {
   _projectDefault?: boolean;
   // Local only: the one project the inbox was filtered to when this stub was
   // opened, and the folder it opened on. inheritedProjectOf decides at create
-  // whether the session is still filed there.
-  _filterProject?: { id: string; path?: string };
+  // whether the session is still filed there. `finding`: that project's row was
+  // not in the store, so the stub has no folder until it is known
+  // (hooks/useProjectLookup); `path` is where it opens if there is no such project.
+  _filterProject?: { id: string; path?: string; finding?: { path?: string } };
   // Local only: the new-session composer's Project toggle. The create makes a
   // project named after the first message, with this session as its
   // canonical one (session-projects.md SP4).
@@ -5474,6 +5476,12 @@ function filteredFolder(st: ProjectFilterSource): { name: string; path: string |
   return path ? { name: getProjectName(path), path } : null;
 }
 
+/** The one project (`pj:`) the filter includes, by id; null for a folder, several or none. */
+export function filteredProjectId(st: ProjectFilterSource): string | null {
+  const id = workProjectIdOfChipKey(includedProjectTerm(st)?.id);
+  return id && isConvexId(id) ? id : null;
+}
+
 /** Where a new session starts under a filter down to one project: my checkout
  *  of it. Undefined when the filter names no single project, or none of my
  *  machines has it. One rule for web and the phone. */
@@ -7179,6 +7187,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   seedSession: (session: InboxSession) => void;
   preloadForkSessions: (forks: ForkChild[], forkedFrom?: string) => void;
   updateSessionProject: (id: string, projectPath: string) => void;
+  settleStubFolder: (id: string, projectFolder: string | undefined) => void;
   /** `picked`: a deliberate choice (picked_device_id), not the picker's default;
    *  a null pick clears the choice and leaves the stamp. */
   setSessionTargetDevice: (id: string, deviceId: string | null, opts?: { picked?: boolean }) => void;
@@ -12971,9 +12980,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // createSession — never 32 chars, so isConvexId() correctly treats it as local.
   beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; inheritFilter?: { openedOn?: string }; create: (stubId: string) => Promise<string> }) => {
     const store = get();
-    const filterTerm = opts.inheritFilter ? includedProjectTerm(store) : null;
-    const filterProjectId = workProjectIdOfChipKey(filterTerm?.id);
-    const filterProject = filterProjectId && isConvexId(filterProjectId) ? { _filterProject: { id: filterProjectId, path: opts.inheritFilter?.openedOn } } : {};
+    const filterProjectId = opts.inheritFilter ? filteredProjectId(store) : null;
+    // Only a composer still to be sent says where it `openedOn`; the phone's sheet creates with a folder already settled.
+    const finding = !!filterProjectId && "openedOn" in opts.inheritFilter! && !store.projects[filterProjectId];
+    const filterProject = filterProjectId
+      ? { _filterProject: finding ? { id: filterProjectId, finding: { path: opts.projectPath } } : { id: filterProjectId, path: opts.inheritFilter?.openedOn } }
+      : {};
+    // A folder guessed before the filter's project is known would be the wrong one: open on none, which holds Send.
+    if (finding) opts = { ...opts, projectPath: undefined, gitRoot: undefined };
     // Only an INCLUDE label chip files new sessions — excluding a label means
     // "hide it", never "file new work there".
     const bucketAtCreate = store.bucketFilterExclude ? null : store.activeBucketFilter;
@@ -13895,6 +13909,16 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   updateSessionProject: action(function (this: Draft, id: string, projectPath: string) {
     paintSessionProject(this, id, projectPath);
+  }),
+
+  // The folder a stub opened without while the filter's project was looked up:
+  // the project's, else the one it would have opened on. A folder picked meanwhile stands.
+  settleStubFolder: sync(function (this: Draft, id: string, projectFolder: string | undefined) {
+    const finding = this.sessions[id]?._filterProject?.finding;
+    if (!finding) return;
+    const path = projectFolder ?? finding.path;
+    if (path && !this.sessions[id]!.project_path) paintSessionProject(this, id, path);
+    for (const row of [this.sessions[id], this.conversations[id]] as any[]) if (row?._filterProject) row._filterProject = { id: row._filterProject.id, path: projectFolder };
   }),
 
   // The machine row's stamp. Local-only (`sync`): the conversations table has no
