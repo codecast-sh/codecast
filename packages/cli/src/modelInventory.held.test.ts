@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { currentModelInventory, ensureModelInventoryFresh } from "./modelInventory.js";
+import { resetOpencodeVersionProbeForTests } from "./opencodeProfileLaunch.js";
 import { opencodeProfileDirs } from "./opencodeProfileEnv.js";
 import { collectOpencodeProfileInventory } from "./opencodeProfileInventory.js";
 import { refreshOpencodeProfileModels, resetOpencodeProfileModelsForTests } from "./opencodeProfileModels.js";
@@ -58,6 +59,37 @@ test("a held host starts no client for its model lists, and starts them again on
   expect(started()).toEqual(["agy", "opencode"]);
   expect(currentModelInventory()?.clients.opencode).toEqual(["go/one"]);
 });
+
+test("a hold that comes during a pass stops the next start: a version check, a profile's run, and the profiles after it", async () => {
+  fs.mkdirSync(opencodeProfileDirs("two").dir, { recursive: true });
+  const calls = path.join(root, "calls");
+  const hold = path.join(root, "codecast", "host-trees.json");
+  const stub = (onModels: string) => fs.writeFileSync(path.join(root, "bin", "opencode"),
+    `#!/bin/sh\necho "$1" >> "${calls}"\nif [ "$1" = "--version" ]; then echo "opencode v2.5.1"; exit 0; fi\n${onModels}\nprintf 'p/m\\n'\n`, { mode: 0o755 });
+  const holding = `echo '{"hold":{"host":"records"}}' > "${hold}"`;
+  /** One pass over both profiles by the real launcher; the hold comes at liveness check number `heldAt`. */
+  const pass = async (heldAt: number) => {
+    resetOpencodeProfileModelsForTests();
+    resetOpencodeVersionProbeForTests();
+    fs.rmSync(calls, { force: true });
+    policy("{}");
+    let asked = 0;
+    await refreshOpencodeProfileModels(["go", "two"], { liveness: async () => { if (++asked === heldAt) policy('{"hold":{"host":"records"}}'); return "not-live"; } });
+    return started();
+  };
+  stub("");
+  expect(await pass(1)).toEqual([]); // before the version check
+  expect(await pass(2)).toEqual(["--version"]); // before the first profile's run
+  stub(holding);
+  expect(await pass(0)).toEqual(["--version", "models"]); // while the first profile's run goes on
+
+  // Nothing was put off by the hold: with it gone, the second profile runs at once.
+  stub("");
+  fs.rmSync(calls);
+  policy("{}");
+  await refreshOpencodeProfileModels(["go", "two"], { liveness: async () => "not-live" });
+  expect(started()).toEqual(["models"]);
+}, 30_000);
 
 test("after a restart on a held host the report says which lists are short, and is sent whole once the hold is over", async () => {
   fs.mkdirSync(path.join(opencodeProfileDirs("go").dir, "data", "opencode"), { recursive: true });
