@@ -108,6 +108,11 @@ const CASES: Array<[string, string, (dir: string) => void]> = [
   ["a detached HEAD", "it is not on the branch the deploy step left it on", (d) => { git(d, "checkout", "-q", "--detach"); }],
   ["no record of the step", "the deploy step has no record of it", () => fs.rmSync(beside("deploy-web.head"), { force: true })],
   ["another list of shared folders", "it was made with another list of shared folders", () => manifest("one", 'share = ["cache"]\n')],
+  ["a file of its own that the list of files to copy now names", "it was made with another list of files to copy", (d) => {
+    write(d, "notes.local", "mine\n");
+    write(repo, "notes.local", "source\n");
+    write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env", "notes.local"]\ninstall = ["echo one >> .codecast/installs"]\n`);
+  }],
   ["another manifest and an unsaved file", "it holds files that are not committed", (d) => { manifest("two"); write(d, "other.txt", "edited\n"); }],
   ["a lost .git link", "it is no checkout of its own", (d) => fs.rmSync(path.join(d, ".git"))],
   ["a folder that is gone", "its folder is gone", (d) => fs.renameSync(d, path.join(root, "moved-away"))],
