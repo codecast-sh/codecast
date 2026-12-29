@@ -9,6 +9,7 @@ import { armedTriggerKindFor, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
+import { roleAgendaWanted } from "./orgOwnership";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
 /** The role's morning agenda (orgAgenda.ts), known by its title. */
@@ -365,9 +366,9 @@ export async function handRoleTriggersToRunner(ctx: TaskCtx, conversationId: Id<
 export async function cancelTasksOriginatingFrom(ctx: TaskCtx, conversationId: Id<"conversations">, now = Date.now(), only?: (task: any) => boolean): Promise<number> {
   let cancelled = 0;
   for (const task of await tasksOriginatedBy(ctx, conversationId)) {
-    if (task.status === "cancelled" || task.status === "completed" || task.status === "failed") continue;
     if (only && !only(task)) continue;
-    await patchTask(ctx, task, { status: "cancelled", updated_at: now });
+    if (triggerSpent(task.status) && task.canceled_on_kill_at === undefined) continue;
+    await patchTask(ctx, task, { status: "cancelled", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, updated_at: now });
     cancelled++;
   }
   return cancelled;
@@ -433,14 +434,15 @@ async function pauseOnReturn(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Pa
     const id = task.paused_by_project_id ?? task.paused_by_role_id;
     const by = id ? await ctx.db.get(id) : null;
     if (!by || by.status === "retired") return {};
-    // A role's agenda is also paused while nobody reports to the role (orgAgenda).
-    if (task.paused_by_role_id && task.title === ROLE_AGENDA_TITLE) return {};
   }
   const project = task.project_id ? await ctx.db.get(task.project_id) : null;
   if (project && projectQuiet(project.status)) return { paused_by_project_id: project._id, paused_by_role_id: undefined };
   const home = await ctx.db.get(task.originating_conversation_id!);
   const role = home?.standing_role_id ? await ctx.db.get(home.standing_role_id) : null;
-  if (role?.status === "paused") return { paused_by_role_id: role._id, paused_by_project_id: undefined };
+  const agenda = role && task.title === ROLE_AGENDA_TITLE && String(task.role_id ?? "") === String(role._id);
+  if (role?.status === "paused" || (agenda && !(await roleAgendaWanted(ctx, role)))) {
+    return { paused_by_role_id: role._id, paused_by_project_id: undefined };
+  }
   return null;
 }
 
@@ -493,6 +495,8 @@ export function patchBringsTriggersBack(
   row: Pick<Doc<"conversations">, "inbox_dismissed_at" | "inbox_killed_at" | "stop_record">,
   patch: Record<string, unknown>,
 ): boolean {
+  // A new kill may clear the stash in the same patch. Its clears are not a restore.
+  if (patch.inbox_dismissed_at || patch.inbox_killed_at) return false;
   const clears = (field: string) => field in patch && !patch[field];
   if (row.inbox_dismissed_at || row.inbox_killed_at) {
     return (clears("inbox_dismissed_at") && !!row.inbox_dismissed_at) || (clears("inbox_killed_at") && !!row.inbox_killed_at);
