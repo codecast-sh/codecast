@@ -22,7 +22,7 @@ import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/share
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
 import { holdsFlow } from "./lib/flowOwner";
-import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
+import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, runsForWorkspace, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
 import { approveHeld } from "./lib/unlandedChange";
 import { closeApprovedLanded } from "./lib/taskLanded";
@@ -673,6 +673,8 @@ export async function queueRunOnDaemon(
   runId: Id<"workflow_runs">,
   opts: { slug?: string; device?: string; now?: number } = {},
 ): Promise<void> {
+  const queued = await ctx.db.get(runId);
+  if (queued && (await runnerLeft(ctx, queued))) throw new ConvexError(RUNNER_LEFT);
   const device = opts.device ?? (await runCheckoutDevice(ctx, userId, runId));
   await ctx.db.insert("daemon_commands", {
     user_id: userId,
@@ -717,6 +719,13 @@ export function runOver(run: { status: string; fail_reason?: string | null }): {
   if (isLiveRunStatus(run.status) || run.fail_reason === GATE_PRESENT_AGAIN) return null;
   return { ended: { status: run.status, reason: run.fail_reason ?? null } };
 }
+
+/** Whether a team's run is driven by the account of someone who left the team: it is over for that machine. */
+export async function runnerLeft(ctx: { db: any }, run: { workspace?: string; user_id?: any }): Promise<boolean> {
+  const ws = run.workspace ? parseWorkspaceKey(run.workspace) : null;
+  return ws?.type === "team" && !(await runsForWorkspace(ctx, run.user_id, run.workspace));
+}
+const RUNNER_LEFT = "The person whose machine drove this run left the team. Start it again from a member's machine.";
 
 // LE1.4: why a task may not get a new run now, or null when it may. The
 // task's bound run is the one that speaks for it; a second attempt waits for
@@ -1221,6 +1230,7 @@ export const getForDaemon = mutation({
     const run = await ctx.db.get(args.run_id);
     // Whoever may resume or cancel the run reads it: `cast workflow resume` checks its station against this graph first.
     if (!run || !(await ownsRun(ctx, auth.userId, run))) return { error: "Not found" };
+    if (await runnerLeft(ctx, run)) return { error: RUNNER_LEFT };
 
     const workflow = run.workflow_id ? await ctx.db.get(run.workflow_id) : null;
 
@@ -1288,6 +1298,11 @@ export const updateProgress = mutation({
     if (over) return over;
 
     const now = Date.now();
+    // Nothing the machine of someone who left reports moves the team's run or its task: the run ends here.
+    if (await runnerLeft(ctx, run)) {
+      await cancelCore(ctx, run, now, RUNNER_LEFT);
+      return { ended: { status: "failed", reason: RUNNER_LEFT } };
+    }
     // A runner that loaded another version of its own graph moves the run's pin onto it (lib/runGraph.ts).
     const repin = args.graph_hash ? await repinToReported(ctx, run, args.graph_hash) : {};
     if (args.graph_hash) await recordRoutineRunGraph(ctx, { ...run, ...repin }, args.graph_hash, now);
@@ -1643,6 +1658,8 @@ export const pauseAtGate = mutation({
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
     const { api_token: _t, ...rest } = args;
+    const run = await ctx.db.get(args.run_id);
+    if (run && (await runnerLeft(ctx, run))) return { error: RUNNER_LEFT };
     return pauseAtGateCore(ctx, auth, rest);
   },
 });

@@ -291,6 +291,20 @@ export async function workspaceGrantsAccess(
   return await isTeamMember(ctx, userId, ws.teamId);
 }
 
+/**
+ * Whether a workspace may hand work to this account's machine, or take its
+ * word: a person in it, or the team's own agent account, which is the team's by
+ * its team_id and may have no membership row. Asked at every use, so work stops
+ * going to someone who left. It never says what the account may read.
+ */
+export async function runsForWorkspace(ctx: AccessCtx, userId: Id<"users">, key: WorkspaceKey | null | undefined): Promise<boolean> {
+  if (await workspaceGrantsAccess(ctx, userId, key)) return true;
+  const ws = parseWorkspaceKey(key);
+  if (ws?.type !== "team") return false;
+  const account = await ctx.db.get(userId);
+  return !!account?.is_bot && String(account.team_id ?? "") === String(ws.teamId);
+}
+
 // A temporary session that something outside it now points at becomes
 // permanent: nothing may ever point at a deleted session. These live in this
 // leaf so the write paths that leave such a trace (a commit trailer, a share,

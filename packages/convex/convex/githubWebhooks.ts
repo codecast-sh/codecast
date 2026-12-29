@@ -163,8 +163,7 @@ import { syncPRCommits } from "./lib/prCommitsSync";
 import { installationTokenForPR } from "./lib/prAppAccess";
 import type { MappedPull } from "./githubApi";
 import { openedPullNow } from "./lib/openedPull";
-import { makePermanent } from "./lib/accessKeys";
-import { isTeamMember } from "./privacy";
+import { makePermanent, runsForWorkspace } from "./lib/accessKeys";
 export { resolveTeamForRepository };
 
 /**
@@ -2091,7 +2090,7 @@ export const postPRCommentIfNeeded = internalMutation({
 
     // The comment goes out under this person's name with their token, on the team's pull request: only while they are on
     // that team. A session found by its commits can be anyone's.
-    if (!(await isTeamMember(ctx, conversation.user_id, pr.team_id))) {
+    if (!(await runsForWorkspace(ctx, conversation.user_id, `team:${pr.team_id}`))) {
       return { posted: false, reason: "The session's owner is not on this pull request's team" };
     }
 

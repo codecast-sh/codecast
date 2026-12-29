@@ -28,7 +28,7 @@ export { cacheKeyFor };
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
-import { activeTeamMembershipFor, makePermanent, canAccessCommit, canAccessConversation, canAccessPullRequest, canAccessTask, isTeamMember } from "./lib/access";
+import { activeTeamMembershipFor, makePermanent, canAccessCommit, canAccessConversation, canAccessPullRequest, canAccessTask, isTeamMember, runsForWorkspace } from "./lib/access";
 import { conversationFromSessionTrailer, extractSessionTrailer, isHarnessScratch, normalizeRepository, repositoryOwner } from "./lib/gitRefs";
 import { installationCoversRepo, installationOwner, routingTeamForInstallation } from "./githubApp";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -136,7 +136,7 @@ async function installationForRepository(
 }
 
 /** Whether a checkout still publishes to its team: its owner is on it. */
-const stillPublishes = (ctx: { db: any }, source: { user_id: Id<"users">; team_id: Id<"teams"> }) => isTeamMember(ctx, source.user_id, source.team_id);
+const stillPublishes = (ctx: { db: any }, source: { user_id: Id<"users">; team_id: Id<"teams"> }) => runsForWorkspace(ctx, source.user_id, `team:${source.team_id}`);
 
 /** The checkouts publishing a repository (repos.ingestLocal), whichever team they belong to, by people still on it. */
 export async function localSourcesFor(ctx: { db: any }, repository: string) {
@@ -566,7 +566,7 @@ export const answerLocalRead = mutation({
       .query("repo_sources")
       .withIndex("by_user_root", (q: any) => q.eq("user_id", userId))
       .collect();
-    if (!sources.some((s: any) => s.enabled && s.repository === request.repository && s.team_id === request.team_id) || !(await isTeamMember(ctx, userId, request.team_id))) {
+    if (!sources.some((s: any) => s.enabled && s.repository === request.repository && s.team_id === request.team_id) || !(await stillPublishes(ctx, { user_id: userId, team_id: request.team_id }))) {
       throw new Error("Forbidden: this checkout does not publish that repository");
     }
 

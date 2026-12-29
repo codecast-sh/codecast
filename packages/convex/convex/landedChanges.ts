@@ -12,7 +12,7 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { requireUserOrToken } from "./lib/auth";
-import { requireTeamMembership, workspaceGrantsAccess } from "./lib/access";
+import { requireTeamMembership, runsForWorkspace, workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
 import { newResolveCaches, resolveCommitSessions } from "./lib/commitSessions";
 import { enqueueConfigCommand } from "./users";
@@ -139,7 +139,7 @@ export const nightly = internalMutation({
       const prof = p.line_profile;
       if (!p.team_id || !prof?.device_id || !prof.publisher_user_id || !prof.root) continue;
       const k = `${p.team_id}|${prof.device_id}`;
-      if (!asks.has(k) && !(await workspaceGrantsAccess(ctx, prof.publisher_user_id, `team:${p.team_id}`))) continue;
+      if (!asks.has(k) && !(await runsForWorkspace(ctx, prof.publisher_user_id, `team:${p.team_id}`))) continue;
       const a = asks.get(k) ?? { user: prof.publisher_user_id, device: prof.device_id, team: p.team_id, roots: new Set<string>() };
       a.roots.add(prof.root);
       asks.set(k, a);

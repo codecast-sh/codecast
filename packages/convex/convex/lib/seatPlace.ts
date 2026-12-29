@@ -1,3 +1,5 @@
+import { runsForWorkspace } from "./accessKeys";
+
 // Where a role's seat runs, and as whom. The standing session is the one home
 // of both facts: the daemon rewrites its project_path when it places the
 // session on a machine (the foreign path of another laptop becomes this
@@ -24,3 +26,12 @@ export async function roleRunner(ctx: { db: any }, role: { host_user_id: any; an
   const standing = anchor?.conversation_id ? await ctx.db.get(anchor.conversation_id) : null;
   return seatPlace(role, standing).runner_user_id;
 }
+
+/** Whether a seat may run on this person's machine: a team's seat only while they are on the team. A turn or a run
+ *  sent there carries the team's words and work to them. */
+export async function seatRunnerStands(ctx: { db: any }, seat: { team_id?: any }, runner: any): Promise<boolean> {
+  return !seat.team_id || (await runsForWorkspace(ctx, runner, `team:${seat.team_id}`));
+}
+
+/** What a caller reads when it does not. */
+export const SEAT_RUNNER_LEFT = "The person whose machine it runs on is no longer on the team: move it to a member's machine first";

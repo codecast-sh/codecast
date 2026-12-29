@@ -20,7 +20,7 @@ import { planQueuedResumes, resumePlanned } from "./orgLineResumes";
 import { verifyApiToken } from "./apiTokens";
 import { lineSlugOf } from "./orgRoles";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
-import { seatPlace } from "./lib/seatPlace";
+import { SEAT_RUNNER_LEFT, seatPlace, seatRunnerStands } from "./lib/seatPlace";
 import { deviceWorking, holdsSlot, findLinePool, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./lib/linePlacement";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
@@ -273,6 +273,12 @@ export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineL
   const key = `${seat.runner}|${seat.project_path ?? ""}|${role.team_id ?? ""}|${needs?.join(",") ?? ""}`;
   const known = loads.get(key);
   if (known) return known;
+  // The seat's person left the team: its runs have no machine until the role is moved to a member's.
+  if (!(await seatRunnerStands(ctx, role, seat.runner))) {
+    const none: LineLoad = { runner: seat.runner, working: 0, cap: 0, pool: null };
+    loads.set(key, none);
+    return none;
+  }
   const found = await rolePool(ctx, role, now, needs, passSlots(loads), seat);
   const pool = "gap" in found ? null : found;
   let load: LineLoad;
@@ -318,6 +324,7 @@ export type Admission = { runner: string; pooled: boolean } & ({ place?: RunPlac
 export async function admitRoleRun(ctx: Ctx, role: any, now: number, loads: LineLoads = new Map(), needs?: readonly string[]): Promise<Admission> {
   const load = await lineLoadFor(ctx, role, now, loads, undefined, needs);
   const at = { runner: load.runner, pooled: !!load.pool };
+  if (!load.pool && load.cap === 0) return { ...at, waiting: `@${role.handle}'s seat has no machine. ${SEAT_RUNNER_LEFT}` };
   if (freeSlots(load) <= 0) return { ...at, waiting: `${loadWorking(load)} run${loadWorking(load) === 1 ? " is" : "s are"} working on @${role.handle}'s machine${load.pool ? "s" : ""}` };
   return { ...at, place: claimSlot(load) };
 }
@@ -571,6 +578,7 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
   if (!(await linesRunIn(ctx, role, new Map()))) return null;
   // A role whose line names a retired flow starts nothing; its lead sets a new line (performSetLine refuses a retired one).
   if (retiredFlowLine(lineSlugOf(role))) return null;
+  if (!(await seatRunnerStands(ctx, role, (await seatOf(ctx, role)).runner))) return null;
   const task = await ctx.db.get(p.task_id);
   if (!task || task.status !== "open" || task.workflow_run_id || task.ephemeral) return null;
   if (p.place && !(await slotStillFree(ctx, role, p.place))) return null;
