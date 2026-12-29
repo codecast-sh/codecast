@@ -39,7 +39,7 @@ import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, rearmStoppedTriggers, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, rearmStoppedTriggers, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
@@ -110,6 +110,11 @@ export async function applyPause(ctx: TaskCtx, task: Doc<"agent_tasks">) {
 
 export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "paused") return false;
+  const pause = await currentTriggerPause(ctx, task);
+  if (pause) {
+    await patchTask(ctx, task, pause);
+    return false;
+  }
   await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
   // An event trigger stays disarmed until its event: a run_at here would
   // fire it once on resume with nothing behind it.
@@ -119,6 +124,7 @@ export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
       ? offCadence(task, Date.now())
       : { run_at: task.schedule_type === "event" ? task.run_at : task.run_at || Date.now() }),
     paused_by_project_id: undefined,
+    paused_by_role_id: undefined,
   });
   return true;
 }

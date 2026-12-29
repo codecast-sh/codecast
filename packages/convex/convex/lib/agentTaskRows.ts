@@ -168,6 +168,8 @@ export function eventBatchAfterFiring(task: Pick<Doc<"agent_tasks">, "pending_ev
   return { pending_events: late.length ? late : undefined, run_at: late.length ? now : undefined };
 }
 
+const clearedFiringLease = { lease_holder: undefined, lease_expires_at: undefined, firing_claimed_at: undefined };
+
 // Re-arm a retired schedule. Exists for the hide-gesture affordance: killing a
 // session cancels its injecting schedules as a side effect (see
 // cancelTasksBoundToConversation), and both the "Keep schedule" toast action
@@ -181,6 +183,7 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   const now = Date.now();
   await patchTask(ctx, task, {
     status: "scheduled",
+    ...clearedFiringLease,
     canceled_on_kill_at: undefined,
     canceled_on_kill_from: undefined,
     paused_by_project_id: undefined,
@@ -401,7 +404,7 @@ export async function reactivateTasksCanceledOnKill(
 async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId: Id<"conversations">, since: number): Promise<{ rearmed: number; left: number }> {
   let rearmed = 0;
   let left = 0;
-  const unmark = { canceled_on_kill_at: undefined, canceled_on_kill_from: undefined };
+  const unmark = { canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...clearedFiringLease };
   for (let task of await tasksOriginatedBy(ctx, conversationId)) {
     if (task.status !== "completed" || !task.canceled_on_kill_at) continue;
     if (String(task.user_id) !== String(userId) || task.canceled_on_kill_at < since) {
@@ -447,15 +450,22 @@ async function pauseOnReturn(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Pa
     const by = id ? await ctx.db.get(id) : null;
     if (!by || by.status === "retired") return {};
   }
+  return currentTriggerPause(ctx, task);
+}
+
+/** The current automatic holds, read together on wake and on either resume.
+ * Manual pauses are handled by their caller, independently of these holds. */
+export async function currentTriggerPause(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Pick<Doc<"agent_tasks">, "paused_by_project_id" | "paused_by_role_id"> | null> {
   const project = task.project_id ? await ctx.db.get(task.project_id) : null;
-  if (project && projectQuiet(project.status)) return { paused_by_project_id: project._id, paused_by_role_id: undefined };
-  const home = await ctx.db.get(task.originating_conversation_id!);
+  const home = task.originating_conversation_id ? await ctx.db.get(task.originating_conversation_id) : null;
   const role = home?.standing_role_id ? await ctx.db.get(home.standing_role_id) : null;
   const agenda = role && task.title === ROLE_AGENDA_TITLE && String(task.role_id ?? "") === String(role._id);
-  if (role?.status === "paused" || (agenda && !(await roleAgendaWanted(ctx, role)))) {
-    return { paused_by_role_id: role._id, paused_by_project_id: undefined };
-  }
-  return null;
+  const projectHeld = project && projectQuiet(project.status);
+  const roleHeld = role && (role.status === "paused" || (agenda && !(await roleAgendaWanted(ctx, role))));
+  return projectHeld || roleHeld ? {
+    paused_by_project_id: projectHeld ? project._id : undefined,
+    paused_by_role_id: roleHeld ? role._id : undefined,
+  } : null;
 }
 
 /**
@@ -536,9 +546,13 @@ export async function syncProjectTriggers(ctx: TaskCtx, projectId: Id<"projects"
     } else if (!projectQuiet(to) && t.status === "paused" && String(t.paused_by_project_id ?? "") === String(projectId)) {
       // An event trigger stays disarmed until its next event, as applyResume
       // leaves it, unless a window was open at the pause: its lines run now.
-      const now = Date.now();
-      const run_at = t.schedule_type === "event" ? (t.pending_events?.length ? now : undefined) : Math.max(t.run_at ?? 0, now);
-      await patchTask(ctx, t, { status: "scheduled", paused_by_project_id: undefined, run_at });
+      const pause = await currentTriggerPause(ctx, t);
+      if (pause) await patchTask(ctx, t, { status: "paused", ...pause });
+      else {
+        const now = Date.now();
+        const run_at = t.schedule_type === "event" ? (t.pending_events?.length ? now : undefined) : Math.max(t.run_at ?? 0, now);
+        await patchTask(ctx, t, { status: "scheduled", paused_by_project_id: undefined, paused_by_role_id: undefined, run_at });
+      }
       moved++;
     }
   }
