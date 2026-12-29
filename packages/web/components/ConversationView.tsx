@@ -85,7 +85,8 @@ import { useConversationCommentsSync } from "../hooks/useConversationComments";
 import { useSyncQuoteDrafts } from "../hooks/useSyncQuoteDrafts";
 import { useSyncConversationExternalEvents, useExternalEvents, externalEventsOldestFirst } from "../hooks/useSyncExternalEvents";
 import { ExternalEventRow } from "./feed/ExternalEventRow";
-import { externalEventRowToExternalEvent, isQuietExternalEvent, type ExternalEventRecord } from "../lib/externalEvents";
+import { ExternalEventGroupRow } from "./feed/ExternalEventGroupRow";
+import { externalEventRowToExternalEvent, foldExternalEventRuns, isQuietExternalEvent, type ExternalEventRecord } from "../lib/externalEvents";
 import { extractFileChanges } from "../lib/fileChangeExtractor";
 import { CommitCard } from "./CommitCard";
 import { PRCard } from "./PRCard";
@@ -1412,7 +1413,24 @@ const ConversationViewInner = (
       });
     }
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
-  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, nudgeRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  // Commits, pushes and the rest of a session's git activity draw as one row
+  // when nothing the reader sees sits between them. What draws nothing depends
+  // on the feed style, by the same tests renderItem uses.
+  const gitRuns = useMemo(() => {
+    const hides = (msg: Message): boolean => {
+      if (hiddenRows.has(msg._id)) return true;
+      if (msg.role === "system") return foldWorkingTurns && !cleanKeepsSystemRow(msg.content, msg.subtype);
+      if (msg.role !== "assistant" || msg.subtype === "workflow_event" || parseWorkflowEventContent(msg.content) || hostedNoticeKind(msg)) return false;
+      if (cleanRows) return !cleanRows.has(msg._id);
+      if (feedDensity === "condensed") return turnAggregates.absorbed.has(msg._id);
+      const turnKey = foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : undefined;
+      if (!turnKey || expandedGroups.has(turnKey)) return false;
+      return msg._id !== (turnAggregates.lastTextOf.get(turnKey) ?? turnAggregates.firstAssistOf.get(turnKey));
+    };
+    return foldExternalEventRuns(messageTimeline.map((item) =>
+      item.type === "external_event" ? { event: item.data } : { invisible: item.type === "message" && hides(item.data as Message) }));
+  }, [messageTimeline, hiddenRows, foldWorkingTurns, cleanRows, feedDensity, foldTurns, turnAggregates, expandedGroups]);
   // The fork chips' origin line: named by its next prompt after the fork point
   // and sized by its messages since, or, in a clean thread, by what that
   // thread draws there (cleanMainLines).
@@ -1776,14 +1794,19 @@ const ConversationViewInner = (
   // styles never reuses the other style's measurements.
   const rowDensityKey = useCallback((index: number): string => {
     const base = `${foldWorkingTurns ? `${feedDensity}:fold` : feedDensity}${modernStyle ? ":m" : ""}`;
-    if (feedDensity === "full") return base;
     const item = timeline[index];
+    if (item?.type === "external_event") {
+      const id = item.data._id;
+      const drawn = gitRuns.folded.has(id) ? "folded" : !gitRuns.runs.has(id) ? "one" : expandedGroups.has(id) ? "e" : "c";
+      return `${base}:${drawn}`;
+    }
+    if (feedDensity === "full") return base;
     if (item?.type !== "message") return base;
     const msg = item.data as Message;
     const groupKey = foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : msg._id;
     const expanded = groupKey ? expandedGroups.has(groupKey) : false;
     return `${base}:${expanded ? "e" : "c"}`;
-  }, [feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, expandedGroups, modernStyle]);
+  }, [feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, gitRuns, expandedGroups, modernStyle]);
 
   const estimateUncachedSize = useCallback((index: number) => {
     const item = timeline[index];
@@ -1792,7 +1815,13 @@ const ConversationViewInner = (
     if (item.type === 'commit') return 80;
     // A git event is one line plus its pill row. Everything below this point
     // reads item.data as a Message, so a non-message type must return here.
-    if (item.type === 'external_event') return 44;
+    if (item.type === 'external_event') {
+      const id = item.data._id;
+      if (gitRuns.folded.has(id)) return 0;
+      const run = gitRuns.runs.get(id);
+      if (!run) return 44;
+      return expandedGroups.has(id) ? 36 + run.events.length * 44 : 36;
+    }
     if (item.type === 'pull_request') return 120;
     // The reply being written: an assistant text row.
     if (item.type === 'reply_stream') return 200;
@@ -1867,7 +1896,7 @@ const ConversationViewInner = (
       return 200;
     }
     return 40;
-  }, [timeline, feedDensity, foldTurns, foldWorkingTurns, cleanRows, userMsgKindMap, commandExpansionMap, nudgeRuns, turnAggregates, expandedGroups]);
+  }, [timeline, feedDensity, foldTurns, foldWorkingTurns, cleanRows, userMsgKindMap, commandExpansionMap, nudgeRuns, gitRuns, turnAggregates, expandedGroups]);
 
   const estimateSize = useCallback((index: number) => {
     const estimate = estimateUncachedSize(index);
@@ -2093,24 +2122,24 @@ const ConversationViewInner = (
   });
   const rowLookupRef = useRef({ timeline, getItemKey });
   rowLookupRef.current = { timeline, getItemKey };
-  const holdMessageRow = useCallback((ownerId: string) => {
+  const holdRow = useCallback((ownerId: string) => {
     const { timeline: tl, getItemKey: keyOf } = rowLookupRef.current;
-    const index = tl.findIndex((it) => it.type === "message" && (it.data as Message)._id === ownerId);
+    const index = tl.findIndex((it) => (it.type === "message" || it.type === "external_event") && it.data._id === ownerId);
     if (index >= 0) scrollHoldRef.current = { key: keyOf(index), until: Date.now() + 800 };
     setUserScrolled(true);
   }, [setUserScrolled]);
   const toggleReceipt = useCallback((ownerId: string) => {
-    holdMessageRow(ownerId);
+    holdRow(ownerId);
     toggleGroup(ownerId);
-  }, [toggleGroup, holdMessageRow]);
+  }, [toggleGroup, holdRow]);
   const toggleReview = useCallback((messageId: string, refs: readonly string[]) => {
-    holdMessageRow(messageId);
+    holdRow(messageId);
     setOpenReviews((prev) => {
       const next = new Map(prev);
       if (!next.delete(messageId)) next.set(messageId, refs);
       return next;
     });
-  }, [holdMessageRow]);
+  }, [holdRow]);
   const decisionReviews = useMemo(() => ({ open: openReviews, toggle: toggleReview }), [openReviews, toggleReview]);
 
   // Size-drift self-heal. If a measurement ever landed under the wrong key
@@ -4089,13 +4118,19 @@ const ConversationViewInner = (
 
     if (item.type === 'external_event') {
       const row = item.data as ExternalEventRecord;
+      if (gitRuns.folded.has(row._id)) return null;
+      const run = gitRuns.runs.get(row._id);
       return (
         <div key={row._id} className="mx-auto conv-col px-2 sm:px-4 py-0.5" title="This session's own git activity, and events on the pull request it shepherds">
-          <ExternalEventRow
-            event={externalEventRowToExternalEvent(row)}
-            density="transcript"
-            omitRefs={["session_id"]}
-          />
+          {run ? (
+            <ExternalEventGroupRow group={run} density="transcript" open={expandedGroups.has(row._id)} onToggle={() => toggleReceipt(row._id)} />
+          ) : (
+            <ExternalEventRow
+              event={externalEventRowToExternalEvent(row)}
+              density="transcript"
+              omitRefs={["session_id"]}
+            />
+          )}
         </div>
       );
     }

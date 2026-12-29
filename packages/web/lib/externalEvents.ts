@@ -326,6 +326,8 @@ export type ExternalEventPhrase = {
   count: number;
   /** Set when the phrase carries an outcome that deserves its own color. */
   accent?: ExternalEventAccent;
+  /** The change itself, when every commit in the group is the same one. */
+  title?: string;
 };
 
 export function externalEventThreadKey(row: ExternalEventRecord): string {
@@ -374,8 +376,13 @@ export function summarizeExternalEvents(events: ExternalEventRecord[]): External
           return { kind, count: n, text: "conflicts", accent: "red" };
         case "pr_ready":
           return { kind, count: n, text: "merges cleanly", accent: "green" };
-        case "commit":
-          return { kind, count: n, text: plural(n, "commit") };
+        case "commit": {
+          // A rebase or a landing commits the same change again under a new
+          // sha: that is one change, and it can be named.
+          const titles = new Set(rows.map((r) => r.title || r._id));
+          const title = titles.size === 1 ? rows[0].title : undefined;
+          return { kind, count: titles.size, text: plural(titles.size, "commit"), ...(title ? { title } : {}) };
+        }
         case "push": {
           const moved = rows.reduce((sum, r) => sum + (Number(r.meta?.commits_count) || 0), 0);
           return { kind, count: n, text: moved > 0 ? `pushed ${plural(moved, "commit")}` : n === 1 ? "pushed" : `pushed ×${n}` };
@@ -432,6 +439,43 @@ export function groupExternalEvents(rows: ExternalEventRecord[]): ExternalEventG
     });
   }
   return groups.sort((a, b) => b.at - a.at);
+}
+
+/**
+ * The kinds a transcript folds: a session's own movement of code. A review, a
+ * check or a merged pull request says something of its own and keeps its row.
+ */
+const FOLDED_IN_TRANSCRIPT: ReadonlySet<string> = new Set([
+  "commit", "push", "pr_synchronize", "amend", "rebase", "merge", "pull", "cherry_pick", "revert", "reset", "checkout",
+]);
+
+/**
+ * The runs of git activity in a transcript, each drawn as one row in the place
+ * of its first event. `rows` is the timeline in order: a row that draws
+ * nothing sits inside a run without ending it, and any other row ends it.
+ * `runs` is keyed by the first event's id; `folded` holds the rest.
+ */
+export function foldExternalEventRuns(rows: { event?: ExternalEventRecord; invisible?: boolean }[]): {
+  runs: Map<string, ExternalEventGroup>;
+  folded: Set<string>;
+} {
+  const runs = new Map<string, ExternalEventGroup>();
+  const folded = new Set<string>();
+  let run: ExternalEventRecord[] = [];
+  const close = () => {
+    if (run.length > 1) {
+      const events = [...run].reverse();
+      runs.set(run[0]._id, { key: `run:${run[0]._id}`, events, at: events[0].created_at ?? 0, phrases: summarizeExternalEvents(events) });
+      for (const e of run.slice(1)) folded.add(e._id);
+    }
+    run = [];
+  };
+  for (const { event, invisible } of rows) {
+    if (event && FOLDED_IN_TRANSCRIPT.has(event.kind ?? "")) run.push(event);
+    else if (!invisible) close();
+  }
+  close();
+  return { runs, folded };
 }
 
 /** Who did an event, or undefined when the row names nobody. */
