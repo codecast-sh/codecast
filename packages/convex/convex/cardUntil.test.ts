@@ -197,9 +197,78 @@ describe("once the time passes", () => {
     const [line] = await w.sent();
     expect(String(line.conversation_id)).toBe(String(w.holder));
     expect(line.content).toContain("--session jx7ask1");
+    expect(line.content).toContain("cast decide cancel sd-1 --note");
+    expect(line.content).toContain("cast decide show sd-1");
     await w.arrive();
     await w.sweep();
     expect((await w.card()).until.told.to).toBe("holder");
+  });
+
+  test("a moved time retires the queued old wake before the session can claim it", async () => {
+    const w = await world({ until: past() });
+    await w.t.run((ctx: any) => ctx.db.patch(w.asker, { owner_device_id: "laptop" }));
+    await w.sweep();
+    const [old] = await w.sent();
+    expect(old.status).toBe("pending");
+    expect((await w.edit({ until: { at: Date.now() + HOUR } })).error).toBeUndefined();
+    expect((await w.sent())[0].status).toBe("cancelled");
+    const claimed = await w.t.mutation(api.pendingMessages.claimPendingMessageForDelivery, { api_token: TOKEN, message_id: old._id, conversation_id: old.conversation_id, device_id: "laptop", use: "paste" });
+    expect(claimed).toBeNull();
+  });
+
+  test("clearing the time and answering both retire a queued deadline wake", async () => {
+    for (const answer of [false, true]) {
+      const w = await world({ until: past() });
+      await w.sweep();
+      const [old] = await w.sent();
+      const result = answer
+        ? await w.t.mutation(api.sessionDecisions.answer, { api_token: TOKEN, decision_id: "sd-1", answer_index: 0 }) as any
+        : await w.edit({ until: null });
+      expect(result.error).toBeUndefined();
+      expect((await w.sent()).find((m) => m._id === old._id)?.status).toBe("cancelled");
+    }
+  });
+
+  test("an in-flight old wake cannot be retired, so it asks the receiver to verify the current card", async () => {
+    const w = await world({ until: past() });
+    await w.sweep();
+    const [old] = await w.sent();
+    await w.t.run((ctx: any) => ctx.db.patch(old._id, { delivery_status: "claimed", active_delivery_attempt_id: "attempt" }));
+    expect((await w.edit({ until: { at: Date.now() + HOUR } })).error).toBeUndefined();
+    const [line] = await w.sent();
+    expect(line.status).toBe("pending");
+    expect(line.content).toContain("cast decide show sd-1");
+    expect(line.content).toContain("current answer-by time");
+    expect((await w.card()).until.at).toBeGreaterThan(Date.now());
+  });
+
+  test("an ask again and a withdrawal each retire the old deadline wake", async () => {
+    for (const settle of [false, true]) {
+      const w = await world({ until: past() });
+      await w.sweep();
+      const [old] = await w.sent();
+      const result = settle
+        ? await w.t.mutation(api.sessionDecisions.withdraw, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask" }) as any
+        : await w.t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: "s-ask", question: "Which room?", options: [{ label: "One" }, { label: "Two" }], context_md: "Why." }) as any;
+      expect(result.error).toBeUndefined();
+      expect((await w.sent()).find((m) => m._id === old._id)?.status).toBe("cancelled");
+    }
+  });
+
+  test("the fallback holder can withdraw a run card with a note, and the run stops", async () => {
+    const w = await world({ until: past(), asker: DEAD, holder: true, card: { run: { argv: ["true"] } } });
+    const run = await w.t.run(async (ctx: any) => {
+      const id = await ctx.db.insert("workflow_runs", { user_id: w.ana, workflow_name: "example", status: "paused", gate_decision_id: w.cardId, node_statuses: [], created_at: w.now, updated_at: w.now });
+      await ctx.db.patch(w.cardId, { workflow_run_id: id });
+      return id;
+    });
+    await w.sweep();
+    const [line] = await w.sent();
+    expect(line.content).toContain('cast decide cancel sd-1 --note "<why this card no longer applies>"');
+    const result = await w.t.mutation(api.sessionDecisions.withdraw, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-hold", reason: "The booking no longer applies" }) as any;
+    expect(result.error).toBeUndefined();
+    expect((await w.card()).status).toBe("withdrawn");
+    expect(await w.t.run((ctx: any) => ctx.db.get(run))).toMatchObject({ status: "failed", fail_reason: "gate withdrawn" });
   });
 
   test("a message that never arrived (the asker's machine is off) passes the card on after its window", async () => {
@@ -345,6 +414,8 @@ describe("once the time passes", () => {
     await w.sweep();
     const [filed] = (await w.all("tasks")).filter((x) => String(x.title).includes("has passed"));
     expect(filed.description).toContain("sd-1");
+    expect(filed.title).not.toContain("Which room?");
+    expect(filed.title).not.toContain(then);
     expect(filed.description).not.toContain("Which room?");
     expect(filed.description).not.toContain(then);
   });
