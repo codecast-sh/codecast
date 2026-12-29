@@ -27,6 +27,7 @@ import { listDirectories, resolveBrowsePath, type DirEntry, type DirListing } fr
 import { findDirs } from "./findDirs.js";
 import * as fs from "fs";
 import * as os from "os";
+import * as path from "path";
 
 export type BrowseOutcome = { result?: string; error?: string };
 
@@ -47,10 +48,17 @@ export type BrowseCommandDeps = {
 type Keep = (folder: string) => Promise<boolean>;
 
 // The rules resolve a folder with a synchronous realpath, which a dead mount would hold the whole daemon on, so they
-// are handed one that already answered. A folder that is not there is compared as written.
+// are handed one that already answered. A folder that is not there is asked about twice: as written, and with the
+// links above it followed. Either rule can refuse it.
+const throughLinks = async (folder: string): Promise<string> => {
+  const up = path.dirname(folder);
+  return fs.promises.realpath(folder).catch(async () => (up === folder ? folder : path.join(await throughLinks(up), path.basename(folder))));
+};
 const defaultMayName: Keep = async (folder) => {
   const scope = (await import("../servers/boot.js")).hereScope();
-  return scope.open || scope.folder(await fs.promises.realpath(folder).catch(() => folder));
+  if (scope.open) return true;
+  const there = await fs.promises.realpath(folder).catch(() => null);
+  return there ? scope.folder(there) : scope.folder(folder) && scope.folder(await throughLinks(folder));
 };
 
 const defaultDeps: BrowseCommandDeps = {

@@ -41,7 +41,7 @@ describe("folders a rule gives to another server", () => {
     const m = machine();
     h.boot(h.store({ rules: m.rules }));
     h.logs.length = 0;
-    for (const folder of [m.at("work"), "~/work", "~/mine/../work/acme-app", ` ${m.at("work")}/`, m.at("work/missing"), "~/mine/link"]) {
+    for (const folder of [m.at("work"), "~/work", "~/mine/../work/acme-app", ` ${m.at("work")}/`, m.at("work/missing"), "~/mine/link", "~/mine/link/missing/deeper"]) {
       const out = await m.ask({ op: "dirs", folder });
       expect({ error: out.error }).toEqual(REFUSED);
       expect(out.all).not.toMatch(/work|acme|missing|link/);
