@@ -28,6 +28,7 @@ import { docRelatesToTask } from "@codecast/shared/tasks";
 import { roleAssigneeInfo, sameAssigneeInfo, type AssigneeInfo as ResolvedAssignee, type AssigneeRole } from "@codecast/shared/contracts/orgAssignee";
 import type { AvatarKey } from "@codecast/shared/contracts/orgAvatars";
 import { roleAuthorOf, type IdentityPrefs } from "./sessionIdentity";
+import { isConvexId } from "./entityLinks";
 import { deployMatchesRef } from "./deploys/deployPill";
 import { teamMembersOf } from "./activeTeam";
 import { priorityInStore } from "./priorityDetail";
@@ -521,6 +522,48 @@ function byShortId(collection: Record<string, any> | undefined | null): Map<stri
 export function lookup(collection: Record<string, any> | undefined | null, rawId: string): any {
   if (!collection) return undefined;
   return collection[rawId] ?? byShortId(collection)?.get(rawId.toLowerCase());
+}
+
+// first seven characters of a session's id → the rows that start with them,
+// memoized like the index above.
+const sessionPrefixIndexes = new WeakMap<object, Map<string, string[]>>();
+
+function sessionIdsByPrefix(collection: Record<string, any>): Map<string, string[]> {
+  const cached = sessionPrefixIndexes.get(collection);
+  if (cached) return cached;
+  const index = new Map<string, string[]>();
+  for (const id of Object.keys(collection)) {
+    if (!isConvexId(id)) continue;
+    const prefix = id.slice(0, 7);
+    const ids = index.get(prefix);
+    if (ids) ids.push(id);
+    else index.set(prefix, [id]);
+  }
+  sessionPrefixIndexes.set(collection, index);
+  return index;
+}
+
+/**
+ * The title of the one session in the local store whose id starts with a short
+ * id, to show while the server resolves the reference. A title only, never an
+ * id: sessions share short ids, the store holds some of them, and the server
+ * ranks them all, so where the reference leads is the server's to say. Most
+ * synced rows carry no `short_id` field, so this reads the ids. Undefined when
+ * the store holds no match, or several.
+ */
+export function heldSessionTitle(state: any, ref: string): string | undefined {
+  const short = ref.toLowerCase();
+  if (!/^jx[a-z0-9]{5,}$/.test(short)) return undefined;
+  const ids = new Set<string>();
+  for (const collection of [state?.sessions, state?.conversations]) {
+    if (!collection) continue;
+    for (const id of sessionIdsByPrefix(collection).get(short.slice(0, 7)) ?? []) {
+      if (id.startsWith(short)) ids.add(id);
+    }
+  }
+  if (ids.size !== 1) return undefined;
+  const [id] = ids;
+  return state.sessions?.[id]?.title || state.conversations?.[id]?.title || undefined;
 }
 
 // Which collection holds a bare Convex id, when the client already has the

@@ -6,7 +6,7 @@ import { entityRoute, personRefOf, isConvexId, entityTypeFromId, entityReference
 import { replayTitle } from "../components/ops/opsModel";
 import { deployTitle } from "./line/deployWords";
 import { repoObjectRefOf, repoObjectTitle } from "./repoObjects";
-import { findEntityInStore, entityTypeInStore, resolveAssigneeInfo } from "./liveEntities";
+import { findEntityInStore, heldSessionTitle, entityTypeInStore, resolveAssigneeInfo } from "./liveEntities";
 import { useInboxStore } from "../store/inboxStore";
 import { useSyncOrgProposal } from "../hooks/useSyncOrgProposals";
 import { useCallPlaces } from "../hooks/useSyncCalls";
@@ -162,6 +162,9 @@ export type EntityResolution = {
   /** The server answered with nothing (no access, or gone): `entity` is then
    *  only the local store's copy, which may be stale. */
   denied: boolean;
+  /** The title this client holds for a session named by its short id, while
+   *  the server says which session that is. `entity` stays empty until then. */
+  pendingTitle?: string;
   status: string | undefined;
   /** What the reference is CALLED — title, else short id, else type name. */
   label: string;
@@ -333,8 +336,18 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
   // must not re-render on the churn of a collection with thousands of rows; the
   // live query above is what keeps the label fresh.
   const seed = useMemo(
-    () => (live && type ? findEntityInStore(useInboxStore.getState(), type, replayRef?.replay ?? rawId) : undefined),
+    () => {
+      const held = live && type ? findEntityInStore(useInboxStore.getState(), type, replayRef?.replay ?? rawId) : undefined;
+      // Several sessions can share a short id and the store holds only some of
+      // them, so a row found by one is not known to be the session meant: a
+      // click or a send must not go to it. Only its title is used, below.
+      return type === "session" && held && String(held._id) !== rawId ? undefined : held;
+    },
     [live, type, rawId, replayRef?.replay],
+  );
+  const heldTitle = useMemo(
+    () => (live && type === "session" && !looksConvex ? heldSessionTitle(useInboxStore.getState(), rawId) : undefined),
+    [live, type, looksConvex, rawId],
   );
   const entity: any = fixtures ? served : isRepoObject ? repoObject.entity ?? seed : priorityRefused ? null : served ?? seed;
   // An untitled call is named by where it happened ("Huddle in <session>"),
@@ -346,12 +359,14 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
     callRow ? callTitle({ ...callRow, place: callPlaces[String(callRow._id)] }, s as any) : undefined,
   );
 
+  const pendingTitle = !entity && served === undefined ? heldTitle : undefined;
+
   // One label rule for every type, shared with mobile: the reference reads as
   // the object's NAME, and the id moves to the detail surfaces. A trigger
   // prefers its display_title — the generated short name, not the whole
   // prompt's first line.
   const resolvedTitle: string | undefined =
-    (isTrigger ? entity?.display_title : undefined) || (type === "decision" ? entity?.question : undefined) || callName || (type === "replay" ? replayTitle(entity) : undefined) || (type === "deploy" && entity ? deployTitle(entity) : undefined) || (isRepoObject && type ? repoObjectTitle(type, entity) : undefined) || entity?.title || entity?.display_title || entity?.name;
+    (isTrigger ? entity?.display_title : undefined) || (type === "decision" ? entity?.question : undefined) || callName || (type === "replay" ? replayTitle(entity) : undefined) || (type === "deploy" && entity ? deployTitle(entity) : undefined) || (isRepoObject && type ? repoObjectTitle(type, entity) : undefined) || entity?.title || entity?.display_title || entity?.name || pendingTitle;
   const labelArgs = {
     title: resolvedTitle,
     shortId: entity?.short_id,
@@ -391,5 +406,5 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
   const routeId = isRepoObject && type ? repoObjectRefOf(type, entity, 40) ?? rawId : callRef ? callRefId(entity?._id ?? callRef.call, callRef.turns, callRef.at_ms) : changeRef ? proposalChangeRefId(entity?.short_id ?? changeRef.proposal, changeRef.seq) : replayRef ? rawId.toLowerCase() : type === "person" ? (entity?._id ? personRefOf(entity) : rawId) : ((type === "initiative" || type === "project" || type === "role" || type === "proposal" || type === "decision" || type === "source" || type === "replay" || type === "issue" || type === "metric" || type === "deploy" || type === "flow" || type === "priority") && entity?.short_id) || (entity?._id ?? rawId);
   const href = (isSession ? sharedSessionHref(entity) : null) ?? entityRoute(type ?? "session", routeId) ?? "#";
 
-  return { rawId, type, entity, served: fixtures ? true : isRepoObject ? repoObject.ready : served !== undefined, denied: !fixtures && !isRepoObject && served === null, status: entity?.status, label, fullLabel, shortLabel, href, changeSeq: changeRef?.seq };
+  return { rawId, type, entity, served: fixtures ? true : isRepoObject ? repoObject.ready : served !== undefined, denied: !fixtures && !isRepoObject && served === null, pendingTitle, status: entity?.status, label, fullLabel, shortLabel, href, changeSeq: changeRef?.seq };
 }

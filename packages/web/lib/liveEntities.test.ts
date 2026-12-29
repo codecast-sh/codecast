@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from "bun:test";
-import { isForeignSession, findEntityInStore, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
+import { isForeignSession, findEntityInStore, heldSessionTitle, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
 
 // Regression for "dismiss doesn't stick on a session assigned to me": the
 // resolver ignored the owner signals, so hideSessionInDraft treated an
@@ -169,6 +169,32 @@ describe("derivePeople", () => {
     expect(feedActorId(rows[0])).toBe(BOT);
     expect(feedActorId(rows[1])).toBe(HOST);
     expect(feedActorId({ user_id: "" })).toBeUndefined();
+  });
+});
+
+describe("heldSessionTitle", () => {
+  const ID = "jx7c6zkfhz63vxwbaarvcmrg9h8ca720";
+  const TWIN = "jx7c6zk" + "0".repeat(25);
+
+  // Synced session rows carry no short_id field: all 3,652 in one real store.
+  it("names a session by the start of its id when the row has no short_id", () => {
+    const sessions = { [ID]: { _id: ID, title: "Fork flicker" } };
+    expect(heldSessionTitle({ sessions }, "JX7C6ZK")).toBe("Fork flicker");
+    // A deep link seeds a titleless conversation row beside the session row.
+    expect(heldSessionTitle({ sessions, conversations: { [ID]: { _id: ID, is_own: true } } }, "jx7c6zk")).toBe("Fork flicker");
+  });
+
+  it("says nothing when two held sessions share the short id, and a longer one tells them apart", () => {
+    const shared = { sessions: { [ID]: { title: "Fork flicker" } }, conversations: { [TWIN]: { title: "Twin" } } };
+    expect(heldSessionTitle(shared, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle(shared, "jx7c6zkf")).toBe("Fork flicker");
+    expect(heldSessionTitle(shared, "jx7c6zk0")).toBe("Twin");
+  });
+
+  it("says nothing for a session the store does not hold, or a reference of another kind", () => {
+    expect(heldSessionTitle({ sessions: {} }, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle(null, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle({ sessions: { [ID]: { title: "x" } } }, "ct-1")).toBeUndefined();
   });
 });
 
