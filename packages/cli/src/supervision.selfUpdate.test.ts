@@ -33,7 +33,7 @@ const ed25519Openssl = ["/opt/homebrew/bin/openssl", "/usr/local/bin/openssl", "
   return r.status === 0 && /^OpenSSL 3/.test(r.stdout);
 }) ?? null;
 
-type Release = { url?: string; sha256?: string; sign?: "pinned" | "none"; platform: "Linux" | "Darwin"; team?: string | null; updateExit?: number; version?: string; binary?: string };
+type Release = { url?: string; sha256?: string; sign?: "pinned" | "none"; platform: "Linux" | "Darwin"; team?: string | null; /** The file states `team` but another certificate signed it. */ claimed?: boolean; updateExit?: number; version?: string; binary?: string };
 
 function run(release: Release) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "watchdog-update-"));
@@ -67,7 +67,10 @@ cp "$src" "$out"`);
   exe("uname", `[ "$1" = "-m" ] && { [ "${process.arch}" = arm64 ] && echo arm64 || echo x86_64; exit 0; }; echo ${release.platform}`);
   exe("codesign", release.team === undefined || release.team === null
     ? `exit 1`
-    : `[ "$1" = "--verify" ] && exit 0; echo "TeamIdentifier=${release.team}" >&2`);
+    // A file whose signature is whole and states \`team\`; its certificate is that team's unless \`claimed\`.
+    : `if [ "$1" = "--verify" ]; then
+  case "$*" in *"-R="*) case "$*" in *'leaf[subject.OU] = "${release.claimed ? "none" : release.team}"'*) exit 0;; esac; exit 3;; esac; exit 0
+fi; echo "TeamIdentifier=${release.team}" >&2`);
   if (ed25519Openssl) fs.symlinkSync(ed25519Openssl, path.join(bin, "openssl"));
   // The installed binary: its watchdog pass fails, its own updater exits as told.
   exe("codecast", `case "$2" in _watchdog) exit 1;; update) echo update >> "${home}/updated"; exit ${release.updateExit ?? 1};; esac`);
@@ -104,6 +107,12 @@ describe("watchdog self-update fallback", () => {
 
   test("an unsigned manifest and a binary signed by another team is refused on darwin", () => {
     const r = run({ platform: "Darwin", sign: "none", team: "EVIL123456" });
+    expect(r.log).toContain("Refusing download");
+    expect(r.installed).toBe("");
+  });
+
+  test("a binary that states our team without Apple's certificate for it is refused on darwin", () => {
+    const r = run({ platform: "Darwin", sign: "none", team: DARWIN_SIGNING_TEAM, claimed: true });
     expect(r.log).toContain("Refusing download");
     expect(r.installed).toBe("");
   });

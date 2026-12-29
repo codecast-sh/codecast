@@ -12,6 +12,12 @@ export const RELEASE_BASE_URL = "https://dl.codecast.sh";
 export const DARWIN_SIGNING_TEAM = "WRG9THCK9Q";
 
 /**
+ * What codesign must confirm of a darwin release (`codesign --verify -R=<this>`): a chain to Apple and that team's
+ * certificate. `TeamIdentifier` in `codesign -dv` is text the signer wrote, so it picks a message, never a verdict.
+ */
+export const DARWIN_RELEASE_REQUIREMENT = `anchor apple generic and certificate leaf[subject.OU] = "${DARWIN_SIGNING_TEAM}"`;
+
+/**
  * Public keys that may vouch for latest.json, by key id. Every publish signs
  * with cli-release-2026, the finalize workflow and scripts/deploy.sh alike
  * (custody in docs/architecture/release-signing.md), so a manifest no pinned

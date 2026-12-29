@@ -42,10 +42,15 @@ SG=sg-0bf30f2b739021774
 CACHE_BUCKET=codecast-ci-cache-045275879943
 GIT_VERSION=2.56.1
 BUN_VERSION=1.4.4
+# What each download must hash to, as its publisher lists it (git: sha256sums.asc, bun and node: SHASUMS256.txt).
+# A version and its sum move together.
+GIT_SHA256=f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
+BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
 # test-mobile and test-electron run on setup-node 22: the runner puts /opt/ownci/node/22/bin first on their PATH.
 # Every other job gets /opt/ownci/node/default (22 too), as GitHub's image puts a current node on every job: a slot
 # user cannot follow /usr/local/bin/node into ubuntu's home, and Ubuntu's own /usr/bin/node 18 has no global crypto.
 NODE_VERSION=22.12.0
+NODE_SHA256=22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f
 # A run's memory ceiling, all CI units together; auto leaves 6 GB of the host to the daemon and the OS.
 CI_MEMORY_MAX="${CI_MEMORY_MAX:-auto}"
 export AWS_PAGER=""
@@ -111,10 +116,15 @@ launch() {
 setup_one() {
   local n=$1
   echo "== $n setup"
-  { printf 'HOST_NAME=%s\nREPO=%s\nGIT_VERSION=%s\nBUN_VERSION=%s\nNODE_VERSION=%s\nCI_MEMORY_MAX=%s\nCACHE_BUCKET=%s\n' "$n" "$REPO" "$GIT_VERSION" "$BUN_VERSION" "$NODE_VERSION" "$CI_MEMORY_MAX" "$CACHE_BUCKET"; cat <<'EOF'
+  { printf 'HOST_NAME=%s\nREPO=%s\nGIT_VERSION=%s\nBUN_VERSION=%s\nNODE_VERSION=%s\nGIT_SHA256=%s\nBUN_SHA256=%s\nNODE_SHA256=%s\nCI_MEMORY_MAX=%s\nCACHE_BUCKET=%s\n' "$n" "$REPO" "$GIT_VERSION" "$BUN_VERSION" "$NODE_VERSION" "$GIT_SHA256" "$BUN_SHA256" "$NODE_SHA256" "$CI_MEMORY_MAX" "$CACHE_BUCKET"; cat <<'EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 apt_get() { sudo -E apt-get -o Dpkg::Options::=--force-confold "$@" >/dev/null; }
+# A download kept only when it hashes to the sum named here: fetch_checked <url> <sha256> <file>.
+fetch_checked() {
+  curl -fsSL --proto '=https' --proto-redir '=https' -o "$3" "$1"
+  echo "$2  $3" | sha256sum -c --quiet - || { rm -f "$3"; echo "$1 does not hash to $2" >&2; return 1; }
+}
 # One run at a time per 24 GB, as on Union's hosts (checkSlot.ts); a 32 GB host has one slot.
 SLOTS=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / (24*1024*1024) )); [ "$SLOTS" -lt 1 ] && SLOTS=1
 SLOT_IDS=$(seq 0 $((SLOTS - 1)))
@@ -153,14 +163,15 @@ chmod -R a+rX /srv/ownci/mirror.git
 # git as GitHub's ubuntu-24.04 image has it (the host's own git stays Ubuntu's), and bun as the repo pins it.
 if [ "$(/opt/ownci/git/bin/git version 2>/dev/null)" != "git version $GIT_VERSION" ]; then
   tmp=$(mktemp -d)
-  curl -fsSL "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz" | tar -xJ -C "$tmp"
+  fetch_checked "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz" "$GIT_SHA256" "$tmp/git.tar.xz"
+  tar -xJ -C "$tmp" -f "$tmp/git.tar.xz"
   (cd "$tmp/git-$GIT_VERSION" && make -s -j"$(nproc)" prefix=/opt/ownci/git NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 all >/dev/null \
     && sudo make -s prefix=/opt/ownci/git NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 install >/dev/null)
   rm -rf "$tmp"
 fi
 if [ "$(/opt/ownci/bun/$BUN_VERSION/bin/bun --version 2>/dev/null)" != "$BUN_VERSION" ]; then
   tmp=$(mktemp -d)
-  curl -fsSL -o "$tmp/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"
+  fetch_checked "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip" "$BUN_SHA256" "$tmp/bun.zip"
   unzip -q "$tmp/bun.zip" -d "$tmp"
   sudo install -D -m 755 "$tmp/bun-linux-x64/bun" "/opt/ownci/bun/$BUN_VERSION/bin/bun"
   rm -rf "$tmp"
@@ -168,7 +179,8 @@ fi
 sudo ln -sf "/opt/ownci/bun/$BUN_VERSION/bin/bun" /usr/local/bin/bun
 if [ "$(/opt/ownci/node/22/bin/node --version 2>/dev/null)" != "v$NODE_VERSION" ]; then
   tmp=$(mktemp -d)
-  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" | tar -xJ -C "$tmp"
+  fetch_checked "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" "$NODE_SHA256" "$tmp/node.tar.xz"
+  tar -xJ -C "$tmp" -f "$tmp/node.tar.xz"
   sudo rm -rf /opt/ownci/node/22 && sudo mkdir -p /opt/ownci/node && sudo mv "$tmp/node-v$NODE_VERSION-linux-x64" /opt/ownci/node/22
   sudo chown -R root:root /opt/ownci/node/22 && rm -rf "$tmp"
 fi

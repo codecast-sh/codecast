@@ -46,6 +46,10 @@ env:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
+    # Holds the release secrets. Its branch rule in the repository's settings admits main alone, so a run of any other
+    # branch's copy of this file never reads them (docs/architecture/cli-releases.md).
+    environment: release
     runs-on: macos-15
     timeout-minutes: 60
     steps:

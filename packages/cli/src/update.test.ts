@@ -477,11 +477,13 @@ describe("release check interval", () => {
 
 describe("darwin code signature gate", () => {
   type Spawned = { file: string; args: string[] };
-  function fakeSpawn(teams: Record<string, string | null>, verifyOk = true, seen: Spawned[] = []) {
+  function fakeSpawn(teams: Record<string, string | null>, verifyOk = true, seen: Spawned[] = [], claimed = false) {
     return ((file: string, args: string[]) => {
       seen.push({ file, args });
       const target = args[args.length - 1]!;
-      if (args[0] === "--verify") return { status: verifyOk ? 0 : 1, stdout: "", stderr: "" };
+      const required = args.find((a) => a.startsWith("-R="));
+      const meets = !required || (!claimed && required.includes(`leaf[subject.OU] = "${teams[target]}"`));
+      if (args[0] === "--verify") return { status: verifyOk && meets ? 0 : 1, stdout: "", stderr: "" };
       const team = teams[target];
       if (team === undefined) return { status: 1, stdout: "", stderr: "code object is not signed at all" };
       return { status: 0, stdout: "", stderr: team ? `Identifier=sh.codecast.cli\nTeamIdentifier=${team}\n` : "Identifier=sh.codecast.cli\n" };
@@ -509,6 +511,11 @@ describe("darwin code signature gate", () => {
     expect(await makeDarwinSignatureCheck({ platform: "darwin", execPath: "/opt/old", spawn: fakeSpawn({ ...signed, "/opt/new": null }) })("/opt/new")).toEqual({ ok: false, reason: "wrong_team" });
     expect(await makeDarwinSignatureCheck({ platform: "darwin", execPath: "/opt/old", spawn: fakeSpawn(signed) })("/opt/new")).toEqual({ ok: false, reason: "unreadable" });
     expect(await makeDarwinSignatureCheck({ platform: "darwin", execPath: "/opt/old", spawn: fakeSpawn({ ...signed, "/opt/new": DARWIN_SIGNING_TEAM }, false) })("/opt/new")).toEqual({ ok: false, reason: "invalid" });
+  });
+
+  it("refuses a binary that states our team without Apple's certificate for it", async () => {
+    const spawn = fakeSpawn({ "/opt/old": DARWIN_SIGNING_TEAM, "/opt/new": DARWIN_SIGNING_TEAM }, true, [], true);
+    expect(await makeDarwinSignatureCheck({ platform: "darwin", execPath: "/opt/old", spawn })("/opt/new")).toEqual({ ok: false, reason: "wrong_team" });
   });
 
   it("refuses the swap through the real updater when the gate says no", async () => {

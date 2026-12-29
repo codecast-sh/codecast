@@ -88,6 +88,10 @@ jobs:
     env:
       GIT_HTTP_LOW_SPEED_LIMIT: "1"
       GIT_HTTP_LOW_SPEED_TIME: "60"
+    if: github.ref == 'refs/heads/main'
+    # Holds the release secrets. Its branch rule in the repository's settings admits main alone, so a run of any other
+    # branch's copy of this file never reads them (docs/architecture/cli-releases.md).
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
