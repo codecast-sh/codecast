@@ -445,6 +445,15 @@ describe("host login settings (#99)", () => {
     expect(hostLoginSetting(on, { off: "kube" })).toEqual({ off: ["kube"], also: ["antigravity"] });
     expect(hostLoginSetting(on, { off: "aws,antigravity" })).toEqual({ off: ["aws"] });
     expect(hostLoginSetting(on, { only: "gh" })).toEqual({ only: ["gh"] });
+    // Turned on and off again, a new host's narrow setting and an only list are what they were.
+    const aws = { profiles: ["p"], set_at: 1 };
+    for (const start of [{ off: ["aws", "kube", "pgpass", "netrc", "git-credentials"] }, { off: ["kube"], aws }, { only: ["gh"] }, { only: [] }]) {
+      const turnedOn = hostLoginSetting(start, { on: "antigravity" });
+      expect(turnedOn).not.toEqual(start);
+      expect(hostLoginSetting(turnedOn, { off: "antigravity" })).toEqual(start);
+      expect(hostLoginSetting(start, { off: "antigravity" })).toBe(start);
+    }
+    expect(hostLoginSetting(undefined, { off: "antigravity" })).toBeUndefined();
     expect(describeHostLogins(on)).toBe("all but aws, plus antigravity");
   });
 

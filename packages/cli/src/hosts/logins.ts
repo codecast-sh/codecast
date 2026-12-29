@@ -99,13 +99,13 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
   hosts
     .command("logins <id>")
     .description("Choose which of this laptop's logins travel to a host; with no option, show the setting (the Claude login always travels)")
-    .option("--off <names>", "Every login but these (comma list)")
+    .option("--off <names>", `Every login but these (comma list); ${[...OPT_IN_LOGINS].join(", ")} alone is taken back and the rest of the setting stays`)
     .option("--only <names>", "Only these logins (comma list)")
     .option("--on <names>", "Turn these back on, keeping the rest of the setting")
     .option("--all", "Every login")
     .option("--aws-profile <name>", "Of the aws login, only this profile (repeat for more; the first is also the host's default)", (v: string, prev: string[] | false | undefined) => [...(prev || []), v])
     .option("--no-aws-profile", "Undo --aws-profile: the aws login is every profile again")
-    .option("--yes", "Make the --aws-profile change; without it, only say what the host would lose")
+    .option("--yes", `Make the --aws-profile change, or turn on ${[...OPT_IN_LOGINS].join(", ")}; without it, only say what that would do`)
     .addHelpText("after", `\nLogins: ${HOST_LOGIN_NAMES.join(", ")}\n${[...OPT_IN_LOGINS].join(", ")} travels only to a host you turn it on for (--on), never to one open to a team. Turning it off, or opening the host to a team later, leaves the copy that is already there. ${OPT_IN_RISK}\nA host added from now on starts with aws, kube, pgpass, netrc and git-credentials off.\n--aws-profile holds against your other machines too, once they run this version: the newest change wins, whichever machine it was made on.`)
     .action(async (id: string, o: LoginsOptions) => {
       try {
@@ -114,14 +114,24 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
         const now = read?.host ?? h;
         const { why } = copiesToEntry(now);
         const sayHeldBack = (logins: CloudHost["logins"]) => {
+          const wider = o.off === undefined ? [] : HOST_LOGIN_NAMES.filter((n) => hostLoginTravels(logins, n) && !hostLoginTravels(h.logins, n));
+          if (wider.length) console.log(`${fmt.warning("Now also sent:")} ${wider.join(", ")} (--off replaces the whole list)`);
           const held = [...OPT_IN_LOGINS].filter((n) => hostLoginTravels(logins, n));
           if (held.length && !takesOptInLogins(now)) console.log(`${held.join(", ")} is not sent to ${h.id}: it is open to other people or kept for its records, or codecast could not confirm that it is neither`);
         };
         let next = hostLoginSetting(h.logins, o);
+        const optingIn = [...OPT_IN_LOGINS].filter((n) => hostLoginTravels(next, n) && !hostLoginTravels(h.logins, n));
+        if (optingIn.length) console.log(`${fmt.warning("Risk:")} ${OPT_IN_RISK} Once ${optingIn.join(", ")} is copied to ${h.id}, the copy stays there when you turn it off or open the host to a team.`);
         if (o.awsProfile !== undefined) {
           const aws = await awsSetting(h, o.awsProfile, !!o.yes, deps, why);
           if (!aws) { console.log("Nothing changed. Add --yes to do it."); process.exitCode = 1; return; }
           next = { ...(next ?? { off: [] }), aws };
+        }
+        if (optingIn.length && !o.yes) {
+          sayHeldBack(next);
+          console.log("Nothing changed. Add --yes to do it.");
+          process.exitCode = 1;
+          return;
         }
         if (next === h.logins) {
           console.log(`logins to ${h.id}: ${describeHostLogins(h.logins)}`);
@@ -130,7 +140,6 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
           return;
         }
         patchHost(h.id, { logins: next });
-        if ([...OPT_IN_LOGINS].some((n) => hostLoginTravels(next, n) && !hostLoginTravels(h.logins, n))) console.log(`${fmt.warning("Risk:")} ${OPT_IN_RISK}`);
         if (why) {
           console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)}`);
           sayHeldBack(next);
