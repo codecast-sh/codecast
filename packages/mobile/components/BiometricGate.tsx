@@ -82,6 +82,8 @@ export function BiometricGate() {
     }
     // The login screen is not behind the lock.
     if (signedOut && state !== 'open') setState('open');
+    // Locked over a setting that could not be read, which now says it is off.
+    else if (state === 'locked' && !isBiometricEnabled) setState('open');
   }, [state, isBiometricSettingLoaded, isBiometricEnabled, signedOut, lock]);
 
   useEffect(() => {
