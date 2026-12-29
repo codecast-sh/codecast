@@ -1,7 +1,9 @@
-In codecast's own flow, two rules replace what is said above about which findings hold a change.
+In codecast's own flow, these rules replace what is said above about which findings hold a change.
 
-**Small findings do not hold it.** A blocker, high or medium finding means changes, and so does any finding about security or losing data. When all that is left is low or nit, approve, and describe those points as plain prose under a line `Small, not held:`, not as finding lines, since an approve holds no finding line.
+**You are the only review.** Your findings go to the session once, it fixes them, and the change lands once CI passes. Nobody reviews the fix, so put everything that matters in this one verdict, and say exactly what is wrong and where.
 
-**A later round reads the fix.** Read the earlier verdicts with `cast task show $task_id --only comments --last 20`. When one asked for changes, check that each finding it held is fixed, then review what changed since the commit it read. In code that round already read and that has not changed since, hold only a new blocker or high finding, or one about security or losing data. When you cannot tell what changed since, review the whole diff.
+**Only serious findings hold it.** Say changes for a blocker or high finding (it breaks something people use), or any finding about security or losing data. Otherwise approve, and describe the rest as plain prose under a line `Small, not held:`, not as finding lines, since an approve holds no finding line. Wording, docs, naming and style never hold a change.
 
-CI runs after you, only on a change you approve, so do not wait for it or run the whole test suite yourself.
+**Reject only what must not land at all**, whatever the session fixed: it stops the change for good.
+
+CI runs after you, so do not wait for it or run the whole test suite yourself.

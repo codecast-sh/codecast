@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cancelRun, fetchRuns, formatRunDetail, gateAnswers, restartHint, runByRef, slimRun, stopWords, type RunListRow } from "./runsCli.js";
+import { cancelRefusal, cancelRun, fetchRuns, formatRunDetail, gateAnswers, restartHint, runByRef, slimRun, stopWords, type RunListRow } from "./runsCli.js";
 import { leasePlaceWords } from "@codecast/shared/contracts/leasePlace";
 
 const SITE = "https://x.test";
@@ -63,6 +63,30 @@ describe("workflow run rows", () => {
       const sent = calls.filter((c) => c.path === "/cli/workflow-runs/cancel").map((c) => c.body);
       expect(sent).toEqual(old ? [{ run_id: "r9", from_session: "sess-1", reason: "superseded by a newer run" }, { run_id: "r9" }] : [{ run_id: "r9", from_session: "sess-1", reason: "superseded by a newer run" }]);
     }
+  });
+
+  test("a session cancels its own change's run, never another session's; a person and other flows are not held", () => {
+    const run = { workflow_slug: "change", subject_conversation_id: "jx7ownerxxxxxxxxxxxxxxxxxxxxxxxx" };
+    expect(cancelRefusal(run, "jx7other")).toContain("session jx7owne's change");
+    expect(cancelRefusal(run, "jx7owne")).toBeNull();
+    expect(cancelRefusal(run, null)).toBeNull();
+    expect(cancelRefusal({ workflow_slug: "change" }, "jx7other")).toBeNull();
+    expect(cancelRefusal({ ...run, workflow_slug: "line" }, "jx7other")).toBeNull();
+  });
+
+  test("another session's cancel stops before the server is asked to end the run", async () => {
+    const live = { ...heavy, _id: "r9", status: "running", workflow_slug: "change", subject_conversation_id: "jx7ownerxxxxxxxxxxxxxxxxxxxxxxxx" };
+    answer = (p) => (p === "/cli/sessions/state/get" ? { json: { short_id: "jx7other" } } : { json: { runs: [live] } });
+    const exit = process.exit, error = console.error;
+    process.exit = ((code: number) => { throw new Error(`exit ${code}`); }) as typeof process.exit;
+    console.error = () => {};
+    try {
+      await expect(cancelRun({ ...deps, detectCurrentSessionId: () => "sess-1" }, "ct-9", {})).rejects.toThrow("exit");
+    } finally {
+      process.exit = exit;
+      console.error = error;
+    }
+    expect(calls.some((c) => c.path === "/cli/workflow-runs/cancel")).toBe(false);
   });
 
   test("--sessions keeps the station sessions", async () => {

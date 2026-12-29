@@ -1,6 +1,6 @@
 // End to end: codecast's own change flow (.codecast/flows/change.cast) on its direct path, run by the real runner on
-// real git. The review comes first, and CI runs only on a commit it approved; what either finds reaches the
-// session as a brief, and the next round starts at the review again. CI's script is swapped for one that reads the change's a.txt, since the real
+// real git. It goes one way: one review, whose findings reach the session once, then CI on the result (each red
+// one a brief of its own), then Land. Nothing leads back to the review. CI's script is swapped for one that reads the change's a.txt, since the real
 // one asks the CI pool; everything else is the file as shipped.
 // The server is a fake that plays the reviewer (its verdict lands on the task) and the session, which commits its fix
 // in the run's worktree when a brief reaches it; `cast` on PATH answers what the stations ask of it.
@@ -155,7 +155,7 @@ async function run(w: ReturnType<typeof world>, g = graph()) {
   }
 }
 
-describe("codecast's change flow: the review, then CI on what it approved", () => {
+describe("codecast's change flow: one review, one fix, CI, Land", () => {
   test("a change both pass lands after one round, with no brief", async () => {
     const w = world({ verdicts: ["approve"] });
     fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n");
@@ -168,14 +168,14 @@ describe("codecast's change flow: the review, then CI on what it approved", () =
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
   }, 120_000);
 
-  test("a review's changes reach the session with no CI run on that commit; the next round is approved, passes CI and lands", async () => {
+  test("a review's changes reach the session once; the fix goes to CI and lands with no second review", async () => {
     const w = world({ verdicts: ["changes", "approve"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
     const briefs = s.briefs();
     expect(briefs).toHaveLength(1);
     expect(briefs[0]).toContain("a.txt:1 says bad where the task asks for good");
-    expect([s.ends("direct_ci"), s.spawned.length]).toEqual([1, 2]);
+    expect([s.ends("direct_ci"), s.spawned.length]).toEqual([1, 1]);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
   }, 120_000);
 
@@ -214,7 +214,7 @@ describe("codecast's change flow: the review, then CI on what it approved", () =
     expect(await run(w)).toBe("completed");
     expect(s.briefs()).toHaveLength(1);
     expect(s.briefs()[0]).toContain("a.txt says bad");
-    expect(s.spawned).toHaveLength(2);
+    expect(s.spawned).toHaveLength(1);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
   }, 120_000);
 

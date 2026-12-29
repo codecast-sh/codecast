@@ -20,15 +20,15 @@ const edit = (root: string, req: FlowEditRequest, flow = "change") => { const pl
 const flowFile = (root: string) => fs.readFileSync(path.join(root, ".codecast/flows/change.cast"), "utf8");
 
 describe("cast flow edit change", () => {
-  test("on codecast's own flow a station added before the review runs in every round", () => {
+  test("on codecast's own flow a station added before CI runs in every round", () => {
     const own = path.resolve(import.meta.dir, "../../../.codecast/flows");
-    const files = () => Object.fromEntries(["change.cast", "change/checks_fix.md", "change/pool_ci.sh", "change/review.guide.md"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")]));
+    const files = () => Object.fromEntries(["change.cast", "change/checks_fix.md", "change/pool_ci.sh", "change/review.guide.md", "change/review_fix.md"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")]));
     const root = repo(files());
-    edit(root, { op: "add", station: "lint", before: "direct_review", run: "bun run lint", fix: "checks_fix" });
+    edit(root, { op: "add", station: "lint", before: "direct_ci", run: "bun run lint", fix: "checks_fix" });
     const g = parseWorkflowFile(path.join(root, ".codecast/flows/change.cast"));
     const on = (id: string) => g.edges.filter((e) => e.from === id && !/failure/.test(e.condition ?? "")).map((e) => e.to);
-    // Every round, the first and each after a fix, passes Lint on its way to the review.
-    expect([on("start").includes("lint"), on("checks_fix"), on("lint")]).toEqual([true, ["lint"], ["direct_review"]]);
+    // Every round, the first and each after a fix, passes Lint on its way to CI.
+    expect([on("direct_review").includes("lint"), on("checks_fix"), on("lint")]).toEqual([true, ["lint"], ["direct_ci"]]);
   });
 
   test("add creates the project's flow over the library's, one line, and prints the edit object", () => {

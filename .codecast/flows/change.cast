@@ -1,20 +1,24 @@
 // How this project's change differs from the library's: one line per edit (cast flow edit change --help).
 digraph change {
-  graph [extends="change", description="An independent review, then CI on what it approved, then straight to main and deploy; the session fixes what they find, and no person is asked"]
+  graph [extends="change", description="One review, one fix, CI, then straight to main and live; no person is asked"]
   // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). The review comes
   // first and alone: it answers in about 4 minutes and sends back about 7 changes in 10, and a CI run beside it tested
   // commits nobody lands. On 2026-12-29 those runs filled the pool, and 24 of 37 ended after 20 minutes with no verdict.
-  // CI then runs on the approved commit. Land puts it on main under the repository's lease, Convex first, on that pass
-  // when main has not moved and on a run of its own when it has.
+  // It runs once. Its findings go to the session once, and the fix goes on to CI and lands: no station leads back to the
+  // review. Changes took up to six rounds over several days, each reviewer finding something new (ct-120126, 2026-12-29).
+  // Land puts the change on main under the repository's lease, Convex first, on CI's pass when main has not moved and
+  // on a run of its own when it has.
   direct_check [removed]
   direct_fix [removed]
   direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=900]
   // On Codex, so a release never waits on the Claude accounts the sessions share.
   direct_review [agent=codex, guide="@change/review.guide.md"]
-  // Five rounds is the most any change took in Dec 3-17.
-  direct_revise [max_visits=5]
-  checks_fix [label="Fix CI failures", backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
+  direct_revise [label="Fix findings", prompt="@change/review_fix.md"]
+  checks_fix [label="Fix CI", backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
   direct_untested [shape=Msquare, label="Not tested", machine=true, stop="CI gave no verdict on the change. $direct_ci.summary"]
+
+  // Main moving is no fault of the change: it goes onto main again, as often as it takes within reason.
+  land__rebase [max_visits=10]
 
   start -> pr
   start -> direct_review [condition="ship_mode = direct", label="straight to main"]
@@ -28,8 +32,8 @@ digraph change {
   direct_ci -> land [condition="outcome = success", label="passed"]
   direct_ci -> checks_fix [condition="outcome = failure and direct_ci.exit_code = 1", label="CI red"]
   direct_ci -> direct_untested [condition="outcome = failure", label="not tested"]
-  direct_revise -> direct_review
-  checks_fix -> direct_review
-  direct_conflict -> direct_review
-  direct_ci_red -> direct_review
+  direct_revise -> direct_ci
+  checks_fix -> direct_ci
+  direct_conflict -> direct_ci
+  direct_ci_red -> direct_ci
 }
