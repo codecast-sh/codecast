@@ -9468,6 +9468,8 @@ program
             }
             console.log();
           }
+          // The server sends the newest 200 (PRIVATE_LIST_LIMIT, convex lib/privateConversationList.ts).
+          if (conversations.length >= 200) console.log("Showing the 200 newest. There may be more.");
         }
       } catch (err) {
         console.error("Failed to list private conversations:", (err as Error).message);
