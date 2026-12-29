@@ -48,10 +48,11 @@ export function bunRunCap(threads: number, cores = os.availableParallelism?.() ?
 }
 
 /**
- * Whether the machine has room for one more bun run of `project` now, and how many hold the slots when it is those it
- * waits for; `short` when it is memory. The memory the runs in flight have yet to take is not free: several start within
- * seconds of each other, and each holds little until its program is loaded. `head`, the bun run first in line before this
- * one, keeps its slot and its memory: it may take fewer beside it than this one would (bunRunCap).
+ * Whether the machine has room for one more bun run of `project` now, and when not, how many runs in flight it waits
+ * for: they hold the slots, or (`short`) the memory it needs beside them. The memory they have yet to take is not free:
+ * several start within seconds of each other, and each holds little until its program is loaded. `head`, the bun run
+ * first in line before this one, keeps its slot and its memory: it may take fewer beside it than this one would
+ * (bunRunCap).
  */
 export function bunRunRoom(root: string, project: string, cap: number, head?: { root: string; project: string; bunRun: number }): { fits: boolean; running: number; short: boolean } {
   const live = listWatchers().filter(isBunRun);
@@ -63,7 +64,7 @@ export function bunRunRoom(root: string, project: string, cap: number, head?: { 
   const unclaimed = live.reduce((a, w) => a + Math.max(0, needOf(w.root, w.project) - (table?.size ? treeRssBytes(w.pid, table) ?? 0 : 0)), 0);
   const need = needOf(root, project) + (head ? needOf(head.root, head.project) : 0) + unclaimed;
   const fits = bunRunFits(runs, slots, need, machineMemoryProbe.read(), machineMemoryProbe.totalBytes());
-  return { fits, running: 0, short: !fits };
+  return { fits, running: fits ? 0 : live.length, short: !fits };
 }
 
 /** Whether a program of an ask may run in bun beside the ask's others (checkSideBySide.ts): there is room, and nobody else waits for it. */
