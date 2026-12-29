@@ -29,7 +29,7 @@ export async function unshareDoc(post: DocPost, id: string): Promise<void> {
 type LimitAnswer = {
   title: string; limited: boolean; changed: boolean; needs_confirmation?: boolean;
   roles?: Array<{ handle: string; losing: "brief" | "charter"; session: string | null }>;
-  link_off?: boolean; plan_link_off?: string; was_personal?: boolean; decisions?: string[]; opened_for?: "team" | "personal";
+  link_off?: boolean; plan_link_off?: string; was_personal?: boolean; decisions?: string[]; plans?: string[]; pages?: string[]; decision_pages?: string[]; pages_unread?: boolean; opened_for?: "team" | "personal";
 };
 
 /** Limit a doc to its owner, or open it again (`off`). Answers what to print
@@ -39,9 +39,14 @@ export async function limitDoc(post: DocPost, id: string, opts: { off?: boolean;
   const r: LimitAnswer = await post("/cli/docs/limit", { id, ...(opts.off ? { off: true } : {}), ...(opts.yes ? { confirm: true } : {}) });
   const undo = `cast doc limit ${id} --off`;
   const lost = (r.roles ?? []).map((l) => `  @${l.handle} loses its ${l.losing}${l.session ? ` (session ${l.session})` : ""}`);
-  const copies = r.decisions?.length
-    ? [`Attached to ${r.decisions.join(", ")}. ${r.decisions.length === 1 ? "That decision" : "Those decisions"} may hold text copied from it (question, context, options, answer). That text stays, and whoever can read the decision can read it.`]
-    : [];
+  const one = (list: string[], single: string, several: string) => (list.length === 1 ? single : several);
+  const copies = [
+    ...(r.decisions?.length ? [`Attached to ${r.decisions.join(", ")}. ${one(r.decisions, "That decision", "Those decisions")} may hold text copied from it (question, context, options, answer). That text stays, and whoever can read the decision can read it.`] : []),
+    ...(r.plans?.length ? [`The document of ${r.plans.join(", ")}. ${one(r.plans, "That plan's", "Those plans'")} title and goal may be copied from it. They stay, whoever can read the plan can read them, and its public page shows them. Nothing more is copied while it is limited.`] : []),
+    ...(r.pages?.length ? [`${one(r.pages, "This page stops", "These pages stop")} showing its cells, to you as well: ${r.pages.join(", ")}`] : []),
+    ...(r.decision_pages?.length ? [`${one(r.decision_pages, "This page of a decision goes", "These pages of decisions go")} on showing it: ${r.decision_pages.join(", ")}`] : []),
+    ...(r.pages_unread ? ["There are more pages with sheets than were looked at. Any that isn't named stops showing its cells."] : []),
+  ];
   if (r.needs_confirmation) {
     return { code: 1, lines: [`Nothing changed. Limiting "${r.title}" would cut off:`, ...lost, "Access goes by account, and those sessions run under another one.", ...copies, `To go on: cast doc limit ${id} --yes`, `To undo it later: ${undo}`] };
   }

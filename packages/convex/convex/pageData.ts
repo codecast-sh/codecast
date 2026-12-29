@@ -20,6 +20,7 @@ import {
 } from "@codecast/shared/contracts/pageData";
 import { PAGE_READERS, queryText, type ReaderScope, type FetchDeps, type Table } from "./lib/pageReaders";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
+import { withoutClosedCells } from "./lib/limitedDoc";
 import { createWorkContext } from "./data";
 import { verifyApiToken } from "./apiTokens";
 import { runHogql } from "./sources/posthog";
@@ -396,7 +397,9 @@ export const forServe = internalQuery({
       .query("page_queries")
       .withIndex("by_artifact", (q) => (args.query_id ? q.eq("artifact_id", args.artifact_id).eq("query_id", args.query_id) : q.eq("artifact_id", args.artifact_id)))
       .collect();
-    return rows.sort((a, b) => a.position - b.position);
+    // The gates say who may open the page, not who is reading it, so nobody in particular is.
+    const shown = await Promise.all(rows.map((r) => withoutClosedCells(ctx, r, r.reader, null, args.artifact_id)));
+    return shown.sort((a, b) => a.position - b.position);
   },
 });
 
@@ -490,7 +493,8 @@ export const ownerQueries = internalQuery({
         : await pageToUpdate(ctx, { user_id: args.owner, source_path: args.target, card: false });
     if (!artifact) return null;
     const rows = await ctx.db.query("page_queries").withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id)).collect();
-    return { artifact_id: artifact._id, slug: artifact.slug, title: artifact.title, rows: rows.sort((a, b) => a.position - b.position) };
+    const shown = await Promise.all(rows.map((r) => withoutClosedCells(ctx, r, r.reader, args.owner, artifact._id)));
+    return { artifact_id: artifact._id, slug: artifact.slug, title: artifact.title, rows: shown.sort((a, b) => a.position - b.position) };
   },
 });
 

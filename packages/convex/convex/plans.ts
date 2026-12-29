@@ -51,6 +51,7 @@ import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { publicPersonLabel } from "./lib/personLabel";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
+import { limitLeavesOpen } from "./lib/limitedDoc";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
@@ -1916,7 +1917,8 @@ export const getShared = query({
     let doc_content: string | undefined;
     if (plan.doc_id) {
       const doc = await ctx.db.get(plan.doc_id);
-      if (doc && isSameWorkspace(doc, workspaceForResource(plan))) doc_content = doc.content;
+      // Anyone may hold the link, so nobody in particular is asking.
+      if (doc && isSameWorkspace(doc, workspaceForResource(plan)) && (await limitLeavesOpen(ctx, doc, null))) doc_content = doc.content;
     }
 
     const comments = mergePlanEntries(plan);

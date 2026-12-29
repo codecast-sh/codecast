@@ -5,7 +5,8 @@
 // what shows a document to people who may not be able to open it.
 import type { Id } from "../_generated/dataModel";
 
-export type OwnerLimit = { workspace: string; readers?: Id<"users">[] };
+/** `pages`: the pages of decisions that showed the sheet when it was limited, and go on showing it (lib/limitedDoc). */
+export type OwnerLimit = { workspace: string; readers?: Id<"users">[]; pages?: Id<"artifacts">[] };
 type LimitedRow = { user_id: unknown; workspace?: string; owner_limit?: OwnerLimit };
 
 export const isLimitedToOwner = (row: { owner_limit?: unknown } | null | undefined): boolean => !!row?.owner_limit;
@@ -20,10 +21,4 @@ export function workspacePatch(row: LimitedRow, key: string): { workspace?: stri
   const own = `user:${String(row.user_id)}`;
   if (row.owner_limit.workspace === key && row.workspace === own) return null;
   return { ...(row.workspace === own ? {} : { workspace: own }), owner_limit: { ...row.owner_limit, workspace: key } };
-}
-
-/** May this document's title and goal be copied onto a plan? A limited one
- *  writes only onto a plan that is its owner's alone too. */
-export function mayCopyToPlan(doc: LimitedRow | null | undefined, plan: { workspace?: string }): boolean {
-  return !doc?.owner_limit || plan.workspace === doc.workspace;
 }

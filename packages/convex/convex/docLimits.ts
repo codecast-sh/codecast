@@ -8,11 +8,13 @@ import { v } from "convex/values";
 import { internalMutation, mutation, type MutationCtx } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { canAccessDoc, requireAccessibleDoc } from "./lib/access";
+import { canAccessDoc, canAccessPlan, requireAccessibleDoc } from "./lib/access";
+import { cardsFiling, mayNamePage } from "./lib/cardPages";
 import { resolveWorkspaceKey, workspaceKey } from "./lib/accessKeys";
 import { userMayRead } from "./lib/decisionAccess";
 import { isLimitedToOwner } from "./lib/docLimit";
 import { forbidden } from "./lib/auth";
+import { sheetOfQuery } from "./lib/limitedDoc";
 import { LIMITED_BRIEF_STATE, type RoleDocKind } from "./lib/roleDocs";
 import { claimShareToken } from "./lib/shareToken";
 import { replacePinnedText } from "./lib/threadStateWrite";
@@ -41,6 +43,14 @@ export type LimitResult = {
   /** The decisions it is attached to that the caller may read. Whoever wrote one may have copied from the document into its
    *  question, context, options or answer in other words, which no comparison finds, so each is named. Nothing in them changes. */
   decisions?: string[];
+  /** The plans it is the document of, that the caller may read: a plan takes its document's heading as its title and the
+   *  first paragraph as its goal. Those words stay; none are copied while it is limited. */
+  plans?: string[];
+  /** The published pages that show cells of this sheet: `pages` stop, `decision_pages` go on. */
+  pages?: string[];
+  decision_pages?: string[];
+  /** Set when there were more such pages than one call reads, so some may be missing above; they stop showing it too. */
+  pages_unread?: true;
   /** On opening: whom it opened for, as the kind of workspace. */
   opened_for?: "team" | "personal";
 };
@@ -80,6 +90,37 @@ async function decisionsHolding(ctx: MutationCtx, userId: Id<"users">, doc: Doc<
   return out;
 }
 
+async function plansHolding(ctx: MutationCtx, userId: Id<"users">, doc: Doc<"docs">): Promise<string[]> {
+  const rows = await ctx.db.query("plans").withIndex("by_doc_id", (q) => q.eq("doc_id", doc._id)).collect();
+  const back = doc.plan_id ? await ctx.db.get(doc.plan_id) : null;
+  if (back && !rows.some((p) => p._id === back._id)) rows.push(back);
+  const out: string[] = [];
+  for (const plan of rows) if (await canAccessPlan(ctx, userId, plan)) out.push(plan.short_id);
+  return out;
+}
+
+/** Bytes of stored answers one call reads while it looks for pages (a page_queries row holds up to 256 KB). */
+const PAGES_BYTES = 6 * 1024 * 1024;
+
+/** The published pages that show this sheet, by whether a decision filed them. */
+async function pagesShowing(ctx: MutationCtx, doc: Doc<"docs">, key: string): Promise<{ plain: Doc<"artifacts">[]; ofDecisions: Doc<"artifacts">[]; unread: boolean }> {
+  const out = { plain: [] as Doc<"artifacts">[], ofDecisions: [] as Doc<"artifacts">[], unread: false };
+  if (doc.doc_type !== "sheet") return out;
+  const seen = new Set<string>();
+  let bytes = 0;
+  for await (const row of ctx.db.query("page_queries").withIndex("by_workspace_reader", (q) => q.eq("workspace", key).eq("reader", "sheet"))) {
+    bytes += (row.result_json?.length ?? 0) + 1024;
+    if (bytes > PAGES_BYTES) { out.unread = true; break; }
+    if (sheetOfQuery(ctx, row.reader, row.args_json) !== doc._id || seen.has(row.artifact_id)) continue;
+    seen.add(row.artifact_id);
+    const page = await ctx.db.get(row.artifact_id);
+    if (!page) continue;
+    const filed = !!page.card_gate?.length || (await cardsFiling(ctx, page)).cards.length > 0;
+    (filed ? out.ofDecisions : out.plain).push(page);
+  }
+  return out;
+}
+
 const HISTORY_PAGE = 500;
 
 export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, args: { id: Id<"docs">; off?: boolean; confirm?: boolean }): Promise<LimitResult> {
@@ -104,17 +145,23 @@ export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, arg
   }
 
   const roles = await rolesLosing(ctx, doc, held);
-  const attached = await decisionsHolding(ctx, userId, doc);
-  const decisions = attached.length ? { decisions: attached } : {};
-  if (roles.length && !args.confirm) return { ...base, ...decisions, roles, limited: false, changed: false, needs_confirmation: true };
-
   const key = await resolveWorkspaceKey(ctx, doc);
+  const showing = await pagesShowing(ctx, doc, key);
+  const named = async (pages: Doc<"artifacts">[]) => {
+    const out: string[] = [];
+    for (const page of pages) if (await mayNamePage(ctx, page, userId)) out.push(page.slug);
+    return out;
+  };
+  const found = { decisions: await decisionsHolding(ctx, userId, doc), plans: await plansHolding(ctx, userId, doc), pages: await named(showing.plain), decision_pages: await named(showing.ofDecisions) };
+  const stays = { ...Object.fromEntries(Object.entries(found).filter(([, ids]) => ids.length)), ...(showing.unread ? { pages_unread: true as const } : {}) };
+  if (roles.length && !args.confirm) return { ...base, ...stays, roles, limited: false, changed: false, needs_confirmation: true };
+
   const own = workspaceKey({ type: "personal", userId: doc.user_id });
   // The links go first, while the rows still say which team they were in.
   await claimShareToken(ctx, "docs", doc, null, userId);
   const plans = await sharedPlanShowing(ctx, doc, own);
   for (const plan of plans) await claimShareToken(ctx, "plans", plan, null, userId);
-  await ctx.db.patch(doc._id, { workspace: own, readers: undefined, owner_limit: { workspace: key, ...(doc.readers?.length ? { readers: doc.readers } : {}) } });
+  await ctx.db.patch(doc._id, { workspace: own, readers: undefined, owner_limit: { workspace: key, ...(doc.readers?.length ? { readers: doc.readers } : {}), ...(showing.ofDecisions.length ? { pages: showing.ofDecisions.map((p) => p._id) } : {}) } });
   for (const { role, kind, session } of held) {
     if (kind !== "brief") continue;
     // What was copied out of the brief: when each goal in it was first seen
@@ -122,11 +169,13 @@ export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, arg
     if (role.goal_first_seen) await ctx.db.patch(role._id, { goal_first_seen: undefined });
     if (!session) continue;
     await replacePinnedText(ctx, session, LIMITED_BRIEF_STATE);
+    // Written by a model that read the state line; no new one comes while the brief is limited (idleSummary.ts).
+    if (session.idle_summary || session.settle_ask) await ctx.db.patch(session._id, { idle_summary: undefined, settle_ask: undefined });
     await clearHistory(ctx, session._id, doc.user_id);
   }
   if (isArtifactDocType(doc.doc_type)) await ensureLiveSearch(ctx, doc._id);
   return {
-    ...base, ...decisions, roles, limited: true, changed: true,
+    ...base, ...stays, roles, limited: true, changed: true,
     ...(doc.share_token ? { link_off: true } : {}),
     ...(plans[0] ? { plan_link_off: plans[0].short_id } : {}),
     ...(key === own ? { was_personal: true } : {}),
