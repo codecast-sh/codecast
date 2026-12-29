@@ -166,13 +166,9 @@ export async function escalationTargets(ctx: Ctx, teamId: Id<"teams">, ownerId: 
   return escalationTargetIds(String(ownerId), managerIds, members, byId ? String(byId) : undefined) as Id<"users">[];
 }
 
-// Whose managers an escalation climbs to, for the act and for the panel that says where it would go: the person holding
-// the card, and with a role or nobody holding it the caller when the card is theirs, else the first person it was asked of.
-function escalationOwner(row: DecisionRow, userId: Id<"users">): Id<"users"> {
-  if (row.holder?.kind === "user") return row.holder.id as Id<"users">;
-  const owners = answerOwners(row);
-  return owners.some((id) => String(id) === String(userId)) ? userId : owners[0] ?? userId;
-}
+// Whose managers an escalation climbs to: the person holding the card, else the caller. The web and the phone work out the
+// same person by themselves (web hooks/useHandoffParty, the store's escalateDecision), so a panel names whom the note reaches.
+const escalationOwner = (row: DecisionRow, userId: Id<"users">) => (row.holder?.kind === "user" ? row.holder.id : userId) as Id<"users">;
 
 // A team's people and roles, read once for an escalation and its panel.
 type TeamOrg = { memberships: any[]; users: Map<string, any>; roles: any[] };
@@ -233,8 +229,8 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   const to = await escalationTargets(ctx, teamId, ownerId, userId, org);
   if (to.length === 0) return { error: String(ownerId) === String(userId) ? "Nobody is above you: no manager and no other admin in this workspace" : "Nobody else is above the owner: take it yourself instead" };
   const now = Date.now();
-  // The server picks whom it climbs to from the owner, so it counts as the owner's own hand-off, unless that owner took it.
-  const by_holder = !row.passed_to || answerOwners(row).some((id) => String(id) === String(ownerId)) || (await mayHandOn(ctx, userId, row, teamId));
+  // The server picks whom it climbs to from the owner, so it counts as the owner's own hand-off when the card is theirs to give.
+  const by_holder = answerOwners(row).some((id) => String(id) === String(ownerId)) || (await mayHandOn(ctx, userId, row, teamId));
   const from = handoffFrom(row, by_holder);
   // A pass to the first of them, so ownership moves and re-asks keep it where it was sent; the others share the card.
   const passed_to = { kind: "user" as const, id: String(to[0]), by: userId, at: now, note, by_holder, ...(from ? { from } : {}) };

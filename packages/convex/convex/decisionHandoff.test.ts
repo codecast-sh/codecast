@@ -310,15 +310,22 @@ describe("whose Ship a card takes after a hand-off", () => {
     expect(owners(up.tables)).not.toContain(MATE);
   });
 
-  test("a reader's escalation of a card nobody holds climbs from the person it was asked of, not from the reader", async () => {
+  test("a reader's escalation of a card nobody holds goes to whom the panel named, the reader's manager, whose Ship it gives no weight", async () => {
     const { ctx, tables, sd } = await world();
     Object.assign(tables.session_decisions[0], { holder: undefined, holder_key: undefined });
     tables.team_memberships.find((m) => m.user_id === MGR).reports_to_user_id = ADMIN;
     tables.team_memberships.find((m) => m.user_id === MATE).reports_to_user_id = HOST;
     // The panel names the same person before the press.
-    expect((await handoffPartyCore(ctx, MATE, sd))?.escalate_to).toEqual([ADMIN]);
-    expect(await escalateCore(ctx, MATE, sd, "Manager is away")).toMatchObject({ escalated: true, to: [ADMIN] });
-    expect(owners(tables)).toEqual([ADMIN, MGR].sort());
+    expect((await handoffPartyCore(ctx, MATE, sd))?.escalate_to).toEqual([HOST]);
+    expect(await escalateCore(ctx, MATE, sd, "Manager is away")).toMatchObject({ escalated: true, to: [HOST] });
+    expect(owners(tables)).toEqual([MGR]);
+    // From the person it was asked of, their manager's Ship counts.
+    const own = await world();
+    Object.assign(own.tables.session_decisions[0], { holder: undefined, holder_key: undefined });
+    own.tables.team_memberships.find((m) => m.user_id === MGR).reports_to_user_id = ADMIN;
+    expect((await handoffPartyCore(own.ctx, MGR, own.sd))?.escalate_to).toEqual([ADMIN]);
+    expect(await escalateCore(own.ctx, MGR, own.sd, "Above me")).toMatchObject({ escalated: true, to: [ADMIN] });
+    expect(owners(own.tables)).toEqual([ADMIN, MGR].sort());
   });
 
   test("a hand-off from before the mark counts when the person it was asked of made it", () => {
