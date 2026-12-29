@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { recordRunLandingCore } from "./orgLineMerge";
 import { answerCore, askCore } from "./sessionDecisions";
 import { HOST, NOW, TEAM, seed } from "./testDecisions";
+import { answerGateCore } from "./workflow_runs";
 
 // ct-116167: a landing that fast-forwards main counts only a Ship the person gave themself, so one a session relays
 // (--for-human) is refused when it is given. sd-7495 took one, and the person was asked again as sd-7497.
@@ -76,12 +77,41 @@ describe("--for-human on a landing card", () => {
       expect(r.error).toContain("sd-1");
       expect(row.status).toBe("pending");
       expect(row.answered_by).toBeUndefined();
+      // Nor does a token that names no session, by the option or by its key: every agent on the person's machine holds one.
+      for (const answer of [{ answer_index: 0 }, { answer_text: "S" }]) {
+        const token = await answerCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", ...answer });
+        expect(token.error).toContain("press it on the web or the phone");
+      }
+      expect(row.status).toBe("pending");
       // The person's own Ship then settles the same card.
-      const own = await answerCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", answer_index: 0 });
+      const own = await answerCore(w.ctx, { userId: HOST, signed_in: true }, { decision_id: "sd-1", answer_index: 0 });
       expect(own.answered_by).toEqual({ kind: "user", id: HOST });
       expect(w.tables.session_decisions).toHaveLength(1);
     });
   }
+
+  test("a run's gate answered through its own route is held to the same rule", async () => {
+    const w = world("stations");
+    await w.land();
+    const row = await w.card({ gate: "land__card__decide" });
+    Object.assign(w.run, { status: "paused", gate_decision_id: row._id, gate_node_id: "land__card__decide", gate_choices: [{ key: "S", label: "Ship", target: "land" }, { key: "R", label: "Revise", target: "build" }] });
+    const by = { kind: "user" as const, id: HOST, user_id: HOST as any };
+    expect(await answerGateCore(w.ctx, w.run, "S", by)).toEqual({ error: expect.stringContaining("press it on the web or the phone") });
+    expect(row.status).toBe("pending");
+    expect(await answerGateCore(w.ctx, w.run, "S", { ...by, signed_in: true })).toEqual({ ok: true });
+    expect(row).toMatchObject({ status: "answered", answered_by: { kind: "user", id: HOST } });
+  });
+
+  test("a text from the person's own number Ships; a token's Revise stands and says how it came", async () => {
+    const texted = world("driver");
+    const row = await texted.card();
+    expect((await answerCore(texted.ctx, { userId: HOST, texted: true }, { decision_id: "sd-1", answer_index: 0 })).error).toBeUndefined();
+    expect(row.answered_by).toEqual({ kind: "user", id: HOST });
+    const w = world("driver");
+    const revised = await w.card();
+    expect((await answerCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", answer_index: 1 })).error).toBeUndefined();
+    expect(revised.answered_by).toEqual({ kind: "user", id: HOST, by_token: true });
+  });
 
   test("a relayed Revise still stands: it lands nothing", async () => {
     const w = world("driver");

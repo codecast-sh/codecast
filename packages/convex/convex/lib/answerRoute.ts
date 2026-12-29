@@ -13,8 +13,8 @@ export function carriedByAgent(by: { via?: unknown; agent_tab?: boolean } | null
 }
 
 /** The answered_by a row keeps: who, and the route. */
-export function answeredByStamp<K extends string>(by: { kind: K; id: string } & AnswerRoute): { kind: K; id: string } & AnswerRoute {
-  return { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}), ...(by.agent_tab ? { agent_tab: true } : {}) };
+export function answeredByStamp<K extends string>(by: { kind: K; id: string; signed_in?: boolean; texted?: boolean } & AnswerRoute): { kind: K; id: string; by_token?: boolean } & AnswerRoute {
+  return { kind: by.kind, id: by.id, ...(by.kind === "user" && !by.via && !by.signed_in && !by.texted ? { by_token: true } : {}), ...(by.via ? { via: by.via } : {}), ...(by.agent_tab ? { agent_tab: true } : {}) };
 }
 
 /** The route the app sends with an answer: the one part of answered_by the server reads. */
