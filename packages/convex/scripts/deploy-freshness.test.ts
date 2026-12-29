@@ -37,8 +37,10 @@ afterAll(() => prodServer?.kill());
  *  in, and the key comes from the vault. With `tree` and `prod`, the real diff and held list check run, on a schema with
  *  or without the held list and a stand-in prod that has it, lacks it, cannot be read, or gets it during the typecheck;
  *  `moduleThrows` puts a module in the tree that fails to load, so the diff cannot read the tree. `folder` is where the
- *  checkout stands, `args` what the script is called with; `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[] } = {}) {
+ *  checkout stands, `args` what the script is called with, and `env` what is added to its environment. With `upstream`
+ *  the checkout fetches codecast-sh/codecast, whose line `cast repo lease` grants or, with `lease: "refused"`, refuses;
+ *  `leased` is how it was asked for. `said` is the call it made to the Convex CLI. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean; lease?: "granted" | "refused"; env?: Record<string, string> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -49,8 +51,11 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
     CONVEX_SELF_HOSTED_URL: "http://127.0.0.1:9", CONVEX_SELF_HOSTED_ADMIN_KEY: "stand-in",
   };
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, stdio: "pipe" });
-  git(dir, "init", "-q", "--bare", "-b", "main", "origin.git");
-  git(dir, "clone", "-q", "origin.git", work);
+  const origin = o.upstream ? "codecast-sh/codecast.git" : "origin.git";
+  if (o.upstream) delete env.CONVEX_FRESHNESS_REMOTE;
+  Object.assign(env, o.env);
+  git(dir, "init", "-q", "--bare", "-b", "main", origin);
+  git(dir, "clone", "-q", join(dir, origin), work);
   git(work, "checkout", "-q", "-B", "main");
   for (const f of ["packages/convex/deploy.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
     mkdirSync(join(work, f, ".."), { recursive: true });
@@ -73,7 +78,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   git(work, "add", "-A");
   git(work, "commit", "-qm", "base");
   git(work, "push", "-q", "origin", "main");
-  git(dir, "clone", "-q", "origin.git", "other");
+  git(dir, "clone", "-q", join(dir, origin), "other");
   mkdirSync(bin);
   const shim = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   const checked = join(dir, "checked");
@@ -81,10 +86,12 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   if (o.dirty) { mkdirSync(join(work, "packages/convex/convex"), { recursive: true }); writeFileSync(join(work, "packages/convex/convex/x.ts"), "export {}\n"); }
   shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
   shim("npx", `echo "$@" > '${pushed}'`);
+  const leased = join(dir, "leased");
   if (o.signInHangs) delete env.CONVEX_SELF_HOSTED_ADMIN_KEY;
-  shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac` : "exit 0");
+  shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac`
+    : `[ "$1 $2" = "repo lease" ] || exit 0\necho "$@" >> '${leased}'\n${o.lease === "refused" ? "exit 75" : 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'}`);
   const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh"), ...(o.args ?? [])], { cwd: work, env, encoding: "utf-8" });
-  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, checked: existsSync(checked), recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
+  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, checked: existsSync(checked), leased: existsSync(leased) ? readFileSync(leased, "utf-8").trim().split("\n") : null, recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
 }
 
 describe("deploy.sh under a Land whose CI passed the tree (ct-116801)", () => {
@@ -108,6 +115,35 @@ describe("deploy.sh and the files the Convex CLI generates", () => {
   test.each(["work", ".codecast/worktrees/change-1", ".codecast/worktrees/deploy-backend", "merge-scratch-by-hand"])("anywhere else (%s) the CLI writes them as before, under a landing CI's pass too", (folder) => {
     expect(deploy("true", { folder })).toMatchObject({ code: 0, said: PUSH });
     expect(deploy("true", { folder, passed: "head" })).toMatchObject({ code: 0, said: PUSH });
+  });
+});
+
+describe("deploy.sh and the deploys of other machines", () => {
+  test("started by hand, it takes one turn in the repository's line and pushes under it", () => {
+    const r = deploy("true", { upstream: true });
+    expect(r).toMatchObject({ code: 0, pushed: true });
+    expect(r.leased).toHaveLength(1);
+    expect(r.leased![0]).toStartWith("repo lease --repo codecast-sh/codecast ");
+    expect(r.leased![0]).toContain(" --strict --require -- ");
+  });
+
+  test("without the turn nothing is checked or pushed", () => {
+    expect(deploy("true", { upstream: true, lease: "refused" })).toMatchObject({ code: 75, pushed: false, checked: false });
+  });
+
+  test("a landing holds the turn already, so its deploy asks for none: a second ask would wait for itself", () => {
+    expect(deploy("true", { upstream: true, lease: "refused", env: { CAST_SHIP_TIP: "0".repeat(40) } })).toMatchObject({ code: 0, pushed: true, leased: null });
+  });
+
+  test("a dry run and a repository of its own ask for none", () => {
+    expect(deploy("true", { upstream: true, lease: "refused", args: ["--dry-run"] })).toMatchObject({ code: 0, leased: null });
+    expect(deploy("true", { lease: "refused" })).toMatchObject({ code: 0, pushed: true, leased: null });
+  });
+
+  test("DEPLOY_NO_LEASE lets a repair out while the backend that keeps the line is down, and says what it risks", () => {
+    const r = deploy("true", { upstream: true, lease: "refused", env: { DEPLOY_NO_LEASE: "1" } });
+    expect(r).toMatchObject({ code: 0, pushed: true, leased: null });
+    expect(r.stderr).toContain("another machine may run beside this one");
   });
 });
 
