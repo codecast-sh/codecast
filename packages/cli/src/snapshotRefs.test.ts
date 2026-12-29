@@ -174,15 +174,25 @@ describe("a snapshot chain is held by refs", () => {
     expect(kept(cwd)).toEqual({ [CHECKOUT]: fresh.sha });
   });
 
-  for (const [key, value] of [["mirror", "true"], ["push", "+refs/*:refs/*"], ["push", "refs/codecast/*:refs/codecast/*"], ["fetch", "+refs/*:refs/*"]]) {
-    test(`no ref where a remote has ${key} = ${value}`, async () => {
-      const { cwd } = repo();
-      git(cwd, "config", "--add", `remote.origin.${key}`, value!);
-      expect((await snap(cwd, "1\n")).notes).toHaveLength(1);
-      await snap(cwd, "2\n", { restart: true });
-      expect(kept(cwd)).toEqual({});
-    });
-  }
+  // `mirror` alone, without a value, is true to git, as is any number but 0; of several lines the last one counts.
+  const settings: [lines: string[], takes: "push" | "fetch" | null][] = [
+    [["mirror = true"], "push"], [["mirror"], "push"], [["mirror = 2"], "push"], [["mirror = false", "mirror"], "push"],
+    [["mirror = false"], null], [["mirror ="], null], [["mirror = 00"], null], [["mirror", "mirror = Off"], null],
+    [["push = +refs/*:refs/*"], "push"], [["push = refs/codecast/*:refs/codecast/*"], "push"], [["push = refs/c*:refs/c*"], "push"], [["push = refs/codecast/wip-h*"], "push"],
+    [["push = refs/heads/*:refs/heads/*"], null], [["push = refs/cc*:refs/cc*"], null],
+    [["fetch = +refs/*:refs/*"], "fetch"], [["fetch = +refs/c*:refs/c*"], "fetch"],
+  ];
+  for (const [config, takes] of settings) test(`${takes ? "no" : "a"} ref where a remote has ${config.join(", then ")}, and git push does as expected`, async () => {
+    const { cwd, bare } = repo();
+    fs.appendFileSync(path.join(cwd, ".git", "config"), `[remote "origin"]\n${config.map((l) => `\t${l}\n`).join("")}`);
+    const one = await snap(cwd, "1\n");
+    expect(one.notes).toHaveLength(takes ? 1 : 0);
+    const two = await snap(cwd, "2\n", { restart: true });
+    expect(kept(cwd)).toEqual(takes ? {} : { [CHECKOUT]: two.sha, ...replaced(one.sha) });
+    git(cwd, "update-ref", `${HEAD_REF_PREFIX}probe`, "HEAD");
+    git(cwd, "-c", "push.default=current", "push", "-q", "origin");
+    expect(lines(git(bare, "for-each-ref", "--format=%(refname)", "refs/codecast/"))).toEqual(takes === "push" ? [`${HEAD_REF_PREFIX}probe`] : []);
+  });
 
   test("a fetched snapshot whose chain was replaced since leaves the one fetched before; one that only grew does not", async () => {
     const { cwd, bare } = repo();
@@ -199,8 +209,41 @@ describe("a snapshot chain is held by refs", () => {
     const two = await fetched("2\n", false);
     expect(kept(reader)).toEqual({});
     const three = await fetched("3\n", true);
-    await fetched("4\n", true);
+    const four = await fetched("4\n", true);
     expect(kept(reader)).toEqual(replaced(two, three));
+
+    // The old tip cannot be kept (a git killed mid-write left the lock): the session's ref stays on it, and the fetch says so.
+    const lock = path.join(reader, ".git", REPLACED_REF_PREFIX, `${four}.lock`);
+    fs.writeFileSync(lock, "");
+    const { sha: five } = await snap(cwd, "5\n", { restart: true });
+    git(cwd, "push", "-q", "--force", "origin", `${five}:${wipRef("conv")}`);
+    await expect(fetchWipRef(reader, "origin", "conv")).rejects.toThrow();
+    expect(git(reader, "rev-parse", wipRef("conv"))).toBe(four);
+    git(reader, "gc", "-q", "--prune=now");
+    expect((await listChain(reader, four)).length).toBeGreaterThan(0);
+    // Once it can be, the next fetch moves on and keeps it. No fetch leaves a ref of its own behind.
+    fs.rmSync(lock);
+    await fetchWipRef(reader, "origin", "conv");
+    expect(git(reader, "rev-parse", wipRef("conv"))).toBe(five);
+    expect(kept(reader)).toEqual(replaced(two, three, four));
+    expect(git(reader, "for-each-ref", "refs/codecast/wip-incoming/")).toBe("");
+  });
+
+  test("two fetches of one session at once both end on the new snapshot, and the old one is kept", async () => {
+    const { cwd, bare } = repo();
+    const reader = path.join(tmpdir("reader"), "clone");
+    execFileSync("git", ["clone", "-q", bare, reader]);
+    const push = async (text: string) => {
+      const { sha } = await snap(cwd, text, { restart: true });
+      git(cwd, "push", "-q", "--force", "origin", `${sha}:${wipRef("conv")}`);
+      return sha;
+    };
+    const one = await push("1\n");
+    await fetchWipRef(reader, "origin", "conv");
+    const two = await push("2\n");
+    await Promise.all([1, 2, 3].map(() => fetchWipRef(reader, "origin", "conv")));
+    expect(git(reader, "rev-parse", wipRef("conv"))).toBe(two);
+    expect(kept(reader)).toEqual(replaced(one));
   });
 });
 
