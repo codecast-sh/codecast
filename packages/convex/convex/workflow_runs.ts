@@ -8,7 +8,7 @@ import { isTeamAdmin, PRIVATE_LOCK, resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resumeRunMachine, runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
-import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, type AnsweredBy } from "./sessionDecisions";
+import { answerRefusal, askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, type AnsweredBy } from "./sessionDecisions";
 import { tellAskerRefused } from "./decisionReaders";
 import { outlivesStation } from "./lib/closeAside";
 import { adoptedCategory } from "./lib/decisionCategory";
@@ -20,16 +20,17 @@ import { STRANDED_PENDING_MS, tookPastStart } from "@codecast/shared/contracts/r
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
-import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
+import { holdsFlow } from "./lib/flowOwner";
+import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, RUNNER_LEFT, runnerLeft, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
 import { repairedClosedAt, repairedLineStatus, statusHistory } from "./lib/lineCauseRepair";
 import { moveTaskStatus } from "./tasks";
 import { noticeCardWaiting } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
-import { gateAnswerOf, gateKeptOn, gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
+import { gateAnswerOf, gateChoiceIndex, gateKeptOn, gateMirror, gateResponseOf, standingCard, stripGateKey } from "./lib/gateChoices";
 import { shippedByOutsider } from "./lib/decisionAccess";
-import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
+import { namesGateKey } from "@codecast/shared/contracts/gateReply";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { stationStay } from "./lib/stationStay";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
@@ -37,7 +38,7 @@ import { resolveOwnerDevice } from "./lib/startQueue";
 import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
-import { libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
+import { lentStartRefusal, libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
 import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { requeueForSweep } from "./orgLine";
 import { admitRoleRun } from "./lib/lineLoad";
@@ -112,19 +113,6 @@ export { canReadRun };
 export { runEndStatus, settleRunTask };
 
 // ── the-line.md L4: a gate is a decision ─────────────────────────────────────
-
-// "[A] Approve" → "Approve": the decision numbers its options itself; the
-// gate key lives on the run's gate_choices mirror and maps back by index.
-function stripGateKey(label: string): string {
-  return label.replace(/^\[[^\]]*\]\s*/, "").trim() || label;
-}
-
-// The option a gate key in the run panel's text names. answerGateCore asks it
-// only of text that names a key outright (namesGateKey).
-export function gateChoiceIndex(choices: Array<{ key: string }> | undefined, response: string): number {
-  const hit = matchGateChoice(response, choices ?? []);
-  return hit ? (choices ?? []).indexOf(hit) : -1;
-}
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
 
@@ -382,6 +370,8 @@ export async function answerGateCore(ctx: Ctx, run: any, response: string, by: A
       ? { status: "answered", answer_index: idx, answer_text: trimmed }
       : { status: "answered", answer_text: trimmed });
     if ("error" in verdict) return { error: verdict.error };
+    const refusal = await answerRefusal(ctx, decision, by, verdict);
+    if (refusal) return { error: refusal };
     await finalizeAnswer(ctx, decision, verdict, by, { deliver: false, now });
     return { ok: true };
   }
@@ -564,7 +554,8 @@ export async function queueRunOnDaemon(
   runId: Id<"workflow_runs">,
   opts: { slug?: string; device?: string; now?: number } = {},
 ): Promise<void> {
-  const run = opts.device ? null : await ctx.db.get(runId);
+  const run = await ctx.db.get(runId);
+  if (await runnerLeft(ctx, run)) throw new ConvexError(RUNNER_LEFT);
   const device = opts.device ?? (run ? await checkoutDevice(ctx, userId, run) : undefined);
   await ctx.db.insert("daemon_commands", {
     user_id: userId,
@@ -819,10 +810,9 @@ export const createFromCli = mutation({
     if (workflowDocId) {
       const namedId = ctx.db.normalizeId("workflows", workflowDocId);
       const named: any = namedId ? await ctx.db.get(namedId) : null;
-      if (!named || (String(named.user_id) !== String(userId) && !(await workspaceGrantsAccess(ctx, userId, named.workspace)))) {
-        throw new Error("Workflow not found");
-      }
+      if (!named || !(await holdsFlow(ctx, userId, named))) throw new Error("Workflow not found");
     }
+    if (!workflowDocId) workflowDocId = (await flowNamed(ctx, userId, args.workflow_name))?._id;
     let workflowName = args.workflow_name;
     // A line run the daemon executes takes the problem's line version (workflows.lineRouteFor), and a teammate's own
     // copy of a flow its team keeps in the library takes the team's (flowVersions.teamLibraryFlowFor, sd-6638); a run
@@ -831,7 +821,6 @@ export const createFromCli = mutation({
     if (route?.waiting) throw new Error(`${taskRow?.short_id ?? "this problem"} waits: ${route.waiting} in its team's live flow`);
     const version = route?.workflow ?? (args.detach ? await teamLibraryFlowFor(ctx, userId, workflowDocId, taskRow?.workspace ?? planRow?.workspace ?? (args.change_id ? (await requireChange(ctx, userId, args.change_id)).workspace : undefined)) : null);
     if (version) { workflowDocId = version._id; workflowName = version.name; }
-    if (!workflowDocId) workflowDocId = (await flowNamed(ctx, userId, args.workflow_name))?._id;
     const workflowRow: any = workflowDocId ? await ctx.db.get(workflowDocId) : null;
     const repository = flowRepository(workflowRow);
     // A line run: the shipped line or a role's, or a line version (one that serves a scenario).
@@ -874,6 +863,8 @@ export const createFromCli = mutation({
       return { run_id: null, queued: await requeueForSweep(ctx, lead, taskRow, userId, now, pooled.waiting, pooled.until), primary_conversation_id: null, spawner_conversation_id: null };
     }
     const place = pooled && "place" in pooled ? pooled.place : undefined;
+    const lent = await lentStartRefusal(ctx, { userId, role: lead, runner: room?.runner, host: place?.user, workflowId: workflowDocId });
+    if (lent) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${lent}.`);
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 
@@ -1083,10 +1074,9 @@ export const respondToGate = mutation({
     const run = await ctx.db.get(args.id);
     if (!run || !(await canReadRun(ctx, userId, run))) throw new Error("Not found");
     if (run.status !== "paused") throw new Error("Not paused");
-
     const now = Date.now();
     // the-line.md L4: the response answers the gate's decision.
-    const answered = await answerGateCore(ctx, run, args.response, { kind: "user", id: String(userId), user_id: userId, ...(args.agent_tab ? { agent_tab: true } : {}) });
+    const answered = await answerGateCore(ctx, run, args.response, { kind: "user", id: String(userId), user_id: userId, signed_in: true, ...(args.agent_tab ? { agent_tab: true } : {}) });
     if ("error" in answered) throw new Error(answered.error);
 
     // Post the human's response as a user message to the primary conversation
@@ -1127,13 +1117,11 @@ export const getForDaemon = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
-
     const run = await ctx.db.get(args.run_id);
     // Whoever may resume or cancel the run reads it: `cast workflow resume` checks its station against this graph first.
     if (!run || !(await ownsRun(ctx, auth.userId, run))) return { error: "Not found" };
-
+    if (await runnerLeft(ctx, run)) return { error: RUNNER_LEFT };
     const workflow = run.workflow_id ? await ctx.db.get(run.workflow_id) : null;
-
     let taskShortId: string | undefined;
     if (run.task_id) {
       const task = await ctx.db.get(run.task_id);
@@ -1149,7 +1137,6 @@ export const getForDaemon = mutation({
     const gateCard = run.status === "paused" && run.gate_node_id
       ? ((await ctx.db.query("trial_cards").withIndex("by_run", (q: any) => q.eq("run_id", run._id)).collect()) as any[]).find((c) => c.node_id === run.gate_node_id && c.status === "waiting")?.short_id ?? null
       : null;
-
     const gateAnswer = run.gate_response && run.gate_decision_id ? answeredOptionLabel(await ctx.db.get(run.gate_decision_id)) : undefined;
     return {
       run: { ...run, task_short_id: taskShortId, ...(await changeWordsOf(ctx, run)), plan_short_id: planShortId, gate_card: gateCard, ...(gateAnswer ? { gate_answer: gateAnswer } : {}), ...((await prUnseen(ctx, run)) ? { pr_unseen: true } : {}) },
@@ -1191,13 +1178,16 @@ export const updateProgress = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
-
     const run = await ctx.db.get(args.run_id);
     if (!run || run.user_id !== auth.userId) return { error: "Not found" };
     const over = runOver(run) ?? movedOff(run, args.runner_device);
     if (over) return over;
-
     const now = Date.now();
+    // Nothing the machine of someone who left reports moves the team's run or its task: the run ends here.
+    if (await runnerLeft(ctx, run)) {
+      await cancelCore(ctx, run, now, RUNNER_LEFT);
+      return { ended: { status: "failed", reason: RUNNER_LEFT } };
+    }
     // A run its change no longer names, or on a branch that is another change's, is told to stop (changes.md CH7).
     const stop = await reportRefusal(ctx, run, args.branch, now);
     if (stop) {
@@ -1568,6 +1558,7 @@ export const pauseAtGate = mutation({
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
     const { api_token: _t, ...rest } = args;
+    if (await runnerLeft(ctx, await ctx.db.get(args.run_id))) return { error: RUNNER_LEFT };
     return pauseAtGateCore(ctx, auth, rest);
   },
 });
@@ -1580,7 +1571,6 @@ export const pollGateResponse = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
-
     const run = await ctx.db.get(args.run_id);
     if (!run || run.user_id !== auth.userId) return { error: "Not found" };
 
@@ -1737,7 +1727,7 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
     .filter((r: any) => now - r.updated_at > STRANDED_PENDING_MS);
   const failed: string[] = [];
   for (const run of stale) {
-    if (await moveStart(ctx, run, now, { silent: true, queue: (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }) })) continue;
+    if (!(await runnerLeft(ctx, run)) && (await moveStart(ctx, run, now, { silent: true, queue: (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }) }))) continue;
     // The run's command is queued with the run, so it executed after the run was created, or after the resume that
     // put it back to pending as a new attempt (resumeRunAt): a command its first launch took does not count again.
     const commands = await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at);
