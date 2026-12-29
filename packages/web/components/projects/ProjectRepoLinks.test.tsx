@@ -141,11 +141,18 @@ describe("ProjectRepoLinks", () => {
   });
 
   test("a run that was live when the row drew goes dead as the clock passes, with no data change", async () => {
-    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: Date.now() - RUN_STALE_MS + 40, move_mark: "move:5", moved_count: 2 }) } } as any);
+    // The clock is moved by hand: a margin of real milliseconds ran out while a busy host drew the row.
+    const realNow = Date.now;
+    const start = realNow();
+    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: start - RUN_STALE_MS + 60_000, move_mark: "move:5", moved_count: 2 }) } } as any);
     await mount(<ProjectRepoLinks project={PROJECT} />);
     expect(body().querySelector("[data-repo-link-running=moving]")).not.toBeNull();
-    await new Promise((r) => setTimeout(r, 80));
-    await act(async () => { tickCoarseClocks(); });
+    try {
+      Date.now = () => start + 61_000;
+      await act(async () => { tickCoarseClocks(); });
+    } finally {
+      Date.now = realNow;
+    }
     expect(body().querySelector("[data-repo-link-running]")).toBeNull();
     expect(body().querySelector("[data-repo-link-undo]")).not.toBeNull();
   });
