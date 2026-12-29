@@ -137,7 +137,14 @@ require_fresh
 # So may prod: another machine's deploy may have put the held list there since the diff above.
 ask_prod_for_held_list
 
-${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable "$@"
+# The CLI rewrites convex/_generated as it pushes. A landing's own folder (cli mergeScratch.ts names it) is pushed as
+# committed and thrown away, and one with a changed file in it is kept as somebody's work, so there the files stay as
+# committed: generated-api.guard.test.ts holds them to the modules. The folder says it, not a variable, since the
+# Interactive re-exec above drops the environment.
+CODEGEN=()
+case "$ROOT" in */.codecast/worktrees/merge-scratch-*) CODEGEN=(--codegen disable) ;; esac
+
+${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@"
 restore_convex_env
 
 # Tell the Changes page the backend now runs this commit (deploy marker,
