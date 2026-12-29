@@ -63,8 +63,8 @@ async function markExposure(ctx: Ctx, row: SecretRow, losers: string[], now: num
   return holders;
 }
 
-/** End the approvals of people who lost use: their sessions read nothing more on them, and an open card covering only this secret is withdrawn. */
-async function endApprovalsOf(ctx: Ctx, row: SecretRow, losers: Set<string>, now: number) {
+/** End the approvals of people who lost use: their sessions read nothing more on them, and an open card covering only this secret is withdrawn. Returns how many approvals it looked at. */
+async function endApprovalsOf(ctx: Ctx, row: SecretRow, losers: Set<string>, now: number): Promise<number> {
   const approvals: Doc<"secret_approvals">[] = await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect();
   for (const a of approvals) {
     const conversation: Doc<"conversations"> | null = await ctx.db.get(a.conversation_id);
@@ -77,6 +77,7 @@ async function endApprovalsOf(ctx: Ctx, row: SecretRow, losers: Set<string>, now
     const decision = await ctx.db.get(a.decision_id);
     if (decision?.status === "pending") await withdrawCore(ctx as any, decision, now, undefined, `${row.name}'s access changed: you can no longer use it`);
   }
+  return approvals.length;
 }
 
 /**
@@ -179,27 +180,80 @@ type LeaveSnapshot = { id: Id<"secrets">; use: Set<string>; manage: Set<string> 
 /** Open to the admins and nobody else: no grant names anyone, so a membership change is settled in pages (settleMemberPage). */
 const onlyAdmins = (r: SecretRow) => r.access?.team === "none" && r.access.grants.length > 0 && r.access.grants.every((g) => g.to.admins);
 
-/** Secrets one page settles. Each costs a few dozen reads, one transaction may make 4,096, and a team can hold a thousand. */
-export const VAULT_PAGE = 25;
+/** Secrets one page narrows, or settles for one person. One transaction may make 4,096 reads and a team can hold a thousand secrets, so no page does work that grows with the team's people: that is settleLost's. */
+export const VAULT_PAGE = 10;
 
 const teamPage = (ctx: Ctx, teamId: Id<"teams">, cursor: string | null) =>
   ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${String(teamId)}`)).paginate({ numItems: VAULT_PAGE, cursor });
 
 type Page = { cursor: string | null; done: boolean };
 
+/** What one page narrowed, and the people who lost use of it: settleLost follows it through. */
+type Narrowed = { ids: Id<"secrets">[]; lost: Id<"users">[] };
+
 /**
  * One page of a team's Vault becoming admins only (vaultAccess.setAdminsOnly):
  * each secret open to the whole team opens to its admins alone. One already
- * restricted keeps the people it names, and an open request its asker.
+ * restricted keeps the people it names, and an open request its asker. Only
+ * the access is written here, so the page costs the same in any team; what
+ * follows for the people who lost use is settleLost's.
  */
-export async function narrowToAdminsPage(ctx: Ctx, teamId: Id<"teams">, access: AccessInput, actor: Id<"users">, cursor: string | null): Promise<Page> {
+export async function narrowToAdminsPage(ctx: Ctx, teamId: Id<"teams">, access: AccessInput, actor: Id<"users">, cursor: string | null): Promise<Page & Narrowed> {
+  const workspace = `team:${String(teamId)}`;
   const page = await teamPage(ctx, teamId, cursor);
+  const ids: Id<"secrets">[] = [];
   for (const row of page.page as SecretRow[]) {
     if (row.managed_by || (row.access && row.access.team !== "manage")) continue;
     const set = await accessForWrite(ctx, row.workspace, access, actor, Date.now(), undefined, row.status === "requested" ? row.requested_by : undefined);
-    if (!("error" in set)) await writeAccess(ctx, row, set.access, actor);
+    if ("error" in set) continue;
+    await ctx.db.patch(row._id, { access: set.access, updated_by: actor, updated_at: Date.now() });
+    await recordSecretEvent(ctx, row, "access_changed", { actor, detail: describe(await namedRoles(ctx, accessOf(row as any)), await namedRoles(ctx, set.access as any)) });
+    ids.push(row._id);
   }
-  return { cursor: page.continueCursor, done: page.isDone };
+  if (ids.length) await bumpRedaction(ctx, workspace);
+  const keeps = new Set((await teamAdmins(ctx, workspace)).map(String));
+  const lost = ids.length ? (await peopleWith(ctx, { workspace } as SecretRow, "use")).filter((u) => !keeps.has(String(u))) : [];
+  return { cursor: page.continueCursor, done: page.isDone, ids, lost };
+}
+
+/** Where settleLost stopped: a secret in its list, and a person in its. */
+export type LostAt = { secret: number; person: number };
+/** Reads one settleLost transaction aims at, well under the 4,096 it may make. */
+export const LOST_READS = 800;
+
+/**
+ * What follows for the people a page of narrowing took use from, on each of
+ * its secrets: their approvals end, and a value they hold is marked out. It
+ * reads per person, per kind of event and per span a value was current, so it
+ * stops at LOST_READS, in the middle of a secret if it must, and returns where
+ * to go on. Someone given use again since is left alone.
+ */
+export async function settleLost(ctx: Ctx, { ids, lost }: Narrowed, at: LostAt): Promise<LostAt | null> {
+  let spent = 0;
+  for (let i = at.secret; i < ids.length; i++) {
+    const row: SecretRow | null = await ctx.db.get(ids[i]!);
+    if (!row) continue;
+    const use = await usersWithUse(ctx, row);
+    const without = (people: Id<"users">[]) => people.map(String).filter((u) => !use.has(u));
+    let person = i === at.secret ? at.person : 0;
+    if (person === 0) {
+      if (spent >= LOST_READS) return { secret: i, person };
+      spent += 2 * (await endApprovalsOf(ctx, row, new Set(without(lost)), Date.now()));
+    }
+    spent += 5;
+    if (row.status !== "ready") continue;
+    const versions: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", row._id)).collect();
+    const each = HOLD_KINDS.length * [row, ...versions].reduce((n, v) => n + valueWindows(v).length, 0);
+    while (person < lost.length) {
+      if (spent >= LOST_READS) return { secret: i, person };
+      const next = person + Math.max(1, Math.floor((LOST_READS - spent) / each));
+      const people = lost.slice(person, next);
+      await markExposure(ctx, (await ctx.db.get(row._id))!, without(people), Date.now());
+      spent += each * people.length;
+      person = next;
+    }
+  }
+  return null;
 }
 
 /**
