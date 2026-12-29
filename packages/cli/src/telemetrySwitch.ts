@@ -124,14 +124,15 @@ export interface CliLogExtras {
   platform?: string;
 }
 
-/** POST one line to /cli/log, unless uploads are off. Never throws. */
+/** POST one line to /cli/log with secrets redacted, unless uploads are off. Never throws. */
 export async function postCliLog(siteUrl: string, token: string, level: string, message: string, extras: CliLogExtras): Promise<void> {
   if (logUploadsOff()) return;
   try {
+    const { redactSecrets, redactSecretsDeep } = await import("./redact.js");
     await fetch(`${siteUrl}/cli/log`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: token, level, message, platform: process.platform, ...extras }),
+      body: JSON.stringify({ api_token: token, level, message: redactSecrets(message), platform: process.platform, ...redactSecretsDeep(extras) }),
       signal: AbortSignal.timeout(10_000),
     });
   } catch {}
