@@ -5,10 +5,13 @@
 //     itself, until recovery has had its time and an account has room. A
 //     signed-out machine whose own login has room waits for a sign-in, which
 //     recovery cannot do, so its parks are listed at once;
+//   - a session on a machine kept for its records: the server refuses to
+//     continue it while that stands, and picks it up afterwards. One that waits
+//     for a review instead (a safety stop) is still listed;
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
 import type { MachineWait } from "@codecast/shared/contracts";
-import { recoveryModeOf, switchUsagePercent } from "@codecast/shared/contracts";
+import { isRecordsReservation, recoveryModeOf, switchUsagePercent, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
 import { runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
 import { blockedLanes, loginMachine, type LaneDevice, type LanePoolRow } from "./blockedLanes";
 import { codexSessionLogin, isCodexAgent } from "./limitContinue";
@@ -57,7 +60,9 @@ type Parked = OnMachine & { _id: string; pending_api_error_kind?: string | null;
  *  account to reopen, so the pool has to be read: an account of the person's
  *  with room, kept off those machines, is one they can open to them. Only a
  *  reading of its current windows shows room; an unread one is a guess. */
-export function blockedForPerson<S extends Parked>(blocked: S[], accounts: RecoveryAccounts | undefined, pool: readonly LanePoolRow[], now: number): { rows: S[]; atReset: boolean } {
+export function blockedForPerson<S extends Parked>(all: S[], accounts: RecoveryAccounts | undefined, pool: readonly LanePoolRow[], now: number, deviceOf?: (deviceId: string) => { reserved_for?: string | null } | undefined): { rows: S[]; atReset: boolean } {
+  const kept = (s: S) => !!s.owner_device_id && isRecordsReservation(deviceOf?.(s.owner_device_id));
+  const blocked = all.filter((s) => UNREVIVABLE_BANNER_KINDS.has(s.pending_api_error_kind ?? "") || !kept(s));
   const limited = blocked.filter((s) => s.pending_api_error_kind === "limit");
   // The person's machine: every machine recovers under its mode (hostRecovery.recoveryFleet).
   const person = accounts?.find((d) => !d.is_remote);
