@@ -20,7 +20,7 @@ import { planQueuedResumes, resumePlanned } from "./orgLineResumes";
 import { verifyApiToken } from "./apiTokens";
 import { lineSlugOf } from "./orgRoles";
 import { flowsOf, isLineRunSlug, lineRouteFor, liveFlowOn, workspaceFlows } from "./workflows";
-import { seatPlace } from "./lib/seatPlace";
+import { seatPlace, seatRunnerStands } from "./lib/seatPlace";
 import { deviceWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns } from "./lib/linePlacement";
 import { askOfFlow, claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineTakes, seatOf, type LineLoad, type LineLoads, type RunAsk, type RunPlace } from "./lib/lineLoad";
 import { flowRepository } from "./lib/flowRoute";
@@ -516,6 +516,7 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
   if (!(await linesRunIn(ctx, role, new Map()))) return null;
   // A role whose line names a retired flow starts nothing; its lead sets a new line (performSetLine refuses a retired one).
   if (retiredFlowLine(lineSlugOf(role))) return null;
+  if (!(await seatRunnerStands(ctx, role, (await seatOf(ctx, role)).runner))) return null;
   const task = await ctx.db.get(p.task_id);
   if (!task || task.status !== "open" || task.workflow_run_id || task.ephemeral) return null;
   const repository = flowRepository(await roleFlow(ctx, role, task));
