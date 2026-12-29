@@ -187,12 +187,14 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     expect(next("c")).toEqual(["push"]);
   });
 
-  test("codecast's own flow validates, and runs its CI beside a review on Codex", () => {
+  test("codecast's own flow validates, and runs its CI only on what a review on Codex approved", () => {
     const g = parseWorkflowFile(path.resolve(import.meta.dir, "../../../../.codecast/flows/change.cast"));
     expect(validateWorkflow(g)).toEqual([]);
     // It ships straight to main, so every station there must name only stations that path keeps.
     expect(validateWorkflow(runGraph(g, { ship_mode: "direct" }))).toEqual([]);
-    expect(g.edges.filter((e) => e.from === "direct_checks").map((e) => e.to).sort()).toEqual(["direct_ci", "direct_review"]);
+    expect(g.edges.filter((e) => e.to === "direct_ci").map((e) => [e.from, e.condition])).toEqual([["direct_review", "review_verdict = approve"]]);
+    expect(g.edges.filter((e) => e.to === "land").map((e) => [e.from, e.condition])).toEqual([["direct_ci", "outcome = success"]]);
+    expect(g.nodes.get("direct_review")!.prompt).toContain("Small findings do not hold it.");
     expect(g.nodes.get("direct_review")).toMatchObject({ agent: "codex", reviewer: true, backend: "session" });
   });
 

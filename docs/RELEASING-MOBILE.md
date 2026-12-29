@@ -152,8 +152,6 @@ bun run update:preview       # preview channel (internal ad hoc builds)
 bun run update:production    # production channel (TestFlight and App Store builds)
 ```
 
-`scripts/deploy-all.sh` pushes the production OTA as part of a full deploy (`--preview` sends it to preview instead) and skips it when nothing under `packages/mobile` changed.
-
 `runtimeVersion` uses the `appVersion` policy, so an update reaches only binaries with the same `version` as the tree that published it. `packages/mobile/ota-versions.json` lists the app versions still supported, and the automatic update (`packages/mobile/scripts/ota.sh`) publishes main's JavaScript once for each of them, on every channel and platform. Drop a version from the list once nobody runs it. The two commands above publish for `app.json`'s version alone; prefix `OTA_APP_VERSION=1.0.5` to reach another.
 
 An update also runs on binaries built before any native library it uses. A native package outside the frozen baseline in `packages/mobile/lib/nativeDeps.guard.test.ts` must never be imported statically: load it through `optionalNative` (`packages/mobile/lib/optionalNative.ts`) and handle `null`. A new native package needs a new binary build (see the repo-root `CLAUDE.md`).

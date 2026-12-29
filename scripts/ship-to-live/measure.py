@@ -298,7 +298,7 @@ for r in runs:
         "runner": r.get("runner_device"),
     }
     if repo == "codecast":
-        rounds = "direct_checks" if "direct_checks" in ns else "direct_check"
+        rounds = next((k for k in ("direct_checks", "direct_check") if k in ns), "direct_review")
         row["check_trips"] = max(0, visits.get(rounds, 1) - 1) if rounds in ns else None
         row["trip_causes"] = {k: visits.get(k, 0) for k in ("direct_fix", "direct_revise", "checks_fix", "direct_conflict", "direct_ci_red") if k in ns}
         row["local_ci_rounds"] = visits.get("local_ci", 0)

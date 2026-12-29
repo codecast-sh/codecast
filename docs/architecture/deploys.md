@@ -508,9 +508,7 @@ one team publishing a checkout of it), and into the caller's own workspace
 - **A release document.** `deployTargets.pollLiveReaders` (every five
   minutes) reads each `json` reader and records a deploy when it names a new
   commit or version: the CLI release goes live when latest.json says so.
-- **Release scripts.** scripts/deploy-all.sh marks `mobile` after `eas
-  update` and `desktop` after its release; release.sh marks `desktop` itself
-  when it commits the version.
+- **Release script.** release.sh marks `desktop` when it commits the version.
 - **A personal flow run's end.** A run in a `user:` workspace that ends is
   read for its deploy (`lib/runDeploy.ts`, scheduled by the runner's last
   report as `runDeploys.record`; `personalDeploysBackfill:run` for runs that

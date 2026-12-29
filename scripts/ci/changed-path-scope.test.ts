@@ -62,7 +62,7 @@ describe("areaOf", () => {
     expect(areaOf("bun.lock")).toBeNull();
     expect(areaOf(".github/workflows/ci.yml")).toBeNull();
     expect(areaOf("scripts/ci/changed-path-scope.ts")).toBeNull();
-    expect(areaOf("scripts/deploy-all.sh")).toBeNull();
+    expect(areaOf("scripts/vendor-platform.sh")).toBeNull();
     expect(areaOf("dev.sh")).toBeNull();
     expect(areaOf("nginx.dev.conf.example")).toBeNull();
   });

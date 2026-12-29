@@ -556,6 +556,14 @@ describe("codecast's direct path, its check beside Local CI and the review (ct-1
     expect(stepper(fixing)[0]).not.toBe("idle");
   });
 
+  test("the review comes first, then CI on what it approved: each step reads as running while its station runs", () => {
+    const st = (node_id: string, status: string) => ({ node_id, status, started_at: 1 });
+    const reviewing = run("r3", { track: "direct", current_node_id: "direct_review", node_statuses: [st("direct_review", "running")] });
+    expect(stepper(reviewing)[1]).toBe("active");
+    const testing = run("r4", { track: "direct", current_node_id: "direct_ci", node_statuses: [st("direct_review", "completed"), st("direct_ci", "running")] });
+    expect([stepper(testing)[0], stepper(testing)[2]]).toEqual(["active", "idle"]);
+  });
+
   test("its one fix says what it fixes: a red check or Local CI as check failures, a review alone as review findings", () => {
     const st = (node_id: string, status: string) => ({ node_id, status, started_at: 1 });
     const fix = (red: string | null, extra: Record<string, unknown> = {}) => runState(run("r", {

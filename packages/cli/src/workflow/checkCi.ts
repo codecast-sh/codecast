@@ -1,5 +1,5 @@
-// The change flow's CI beside the review (`cast ci judge`): the round's commit goes to the repository's CI pool as a
-// landing run while the reviewer reads it. Land pushes only a commit the pool passed (landingCi.ts) and takes a pass
+// The change flow's CI before Land (`cast ci judge`): the commit the review approved goes to the repository's CI pool as a
+// landing run. Land pushes only a commit the pool passed (landingCi.ts) and takes a pass
 // already on record, so when main has not moved since, the change lands with no CI run of its own; when it has, Land
 // runs CI on the new tree as before. One red run is the answer here, since a flaky one costs the session a look and
 // never the change: the next round, or Land, asks again.
@@ -9,8 +9,10 @@ import { realFailures } from "../ciFailures.js";
 import { failingJobs, landingCi, landingRequest, readGate, type LandingCiArgs, type Show } from "./landingCi";
 import { redOnlyWhereMainIs } from "./landSplit";
 
-/** Inside the station's own timeout (change.cast), which would read as a failure of the change. */
-export const CHECK_CI_MS = 20 * 60_000;
+/** A run takes about 4 minutes. A pool that has given no verdict in 10 is short of hosts, and Land's own request is
+ *  served ahead of this one, so waiting longer only delays the change. Inside the station's own timeout (change.cast),
+ *  which would read as no verdict at all. */
+export const CHECK_CI_MS = 10 * 60_000;
 
 export type CheckCi = { verdict: "green" | "red" | "none"; line: string };
 

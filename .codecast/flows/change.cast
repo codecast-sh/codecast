@@ -1,40 +1,35 @@
 // How this project's change differs from the library's: one line per edit (cast flow edit change --help).
 digraph change {
-  graph [extends="change", description="CI and an independent review side by side, then straight to main and deploy; the session fixes what they find, and no person is asked"]
-  // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). The CI pool runs
-  // all of CI on the change while an independent reviewer reads it; what they find goes to the session in one brief,
-  // and the next round runs both on its fix. Land puts it on main under the repository's lease, Convex first, on this
-  // round's CI pass when main has not moved and on a run of its own when it has.
+  graph [extends="change", description="An independent review, then CI on what it approved, then straight to main and deploy; the session fixes what they find, and no person is asked"]
+  // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). The review comes
+  // first and alone: it answers in about 4 minutes and sends back about 7 changes in 10, and a CI run beside it tested
+  // commits nobody lands. On 2026-12-29 those runs filled the pool, and 24 of 37 ended after 20 minutes with no verdict.
+  // CI then runs on the approved commit. Land puts it on main under the repository's lease, Convex first, on that pass
+  // when main has not moved and on a run of its own when it has.
   direct_check [removed]
   direct_fix [removed]
-  direct_revise [removed]
-  direct_checks [label="CI and review", shape=component]
-  direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=1500]
+  direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=900]
   // On Codex, so a release never waits on the Claude accounts the sessions share.
-  direct_review [agent=codex]
-  direct_joined [label="Both done", shape=tripleoctagon]
-  // One fix for the whole round: the runner puts every failed branch's words and the reviewer's note in $stop_reason.
+  direct_review [agent=codex, guide="@change/review.guide.md"]
   // Five rounds is the most any change took in Dec 3-17.
-  checks_fix [label="Fix findings", backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
+  direct_revise [max_visits=5]
+  checks_fix [label="Fix CI failures", backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
   direct_untested [shape=Msquare, label="Not tested", machine=true, stop="CI gave no verdict on the change. $direct_ci.summary"]
 
   start -> pr
-  start -> direct_checks [condition="ship_mode = direct", label="straight to main"]
-  direct_checks -> direct_ci
-  direct_checks -> direct_review
-  direct_ci -> direct_joined
-  direct_review -> direct_joined
-  // A failed fan-out routes only on edges that name an outcome (runner.ts), so each of these does. Only exit 1 is
-  // a red CI (pool_ci.sh). Any other failure, its timeout included, is no verdict, and an untested change goes no further.
-  direct_joined -> direct_rejected [condition="review_verdict = reject and direct_review.outcome = success", label="rejected"]
-  // The fix finds who fixes it: the session the change came from, a shared checkout's writers of the files named, or
-  // with neither a hand of the run's own; a checkout's change from no session stops there with what was found.
-  direct_joined -> checks_fix [condition="(direct_ci.outcome = failure and direct_ci.exit_code = 1) or review_verdict = changes", label="found work"]
-  direct_joined -> direct_untested [condition="direct_ci.outcome = failure", label="not tested"]
-  direct_joined -> land [condition="review_verdict = approve and direct_review.outcome = success", label="all clear"]
-  direct_joined -> direct_unreviewed [condition="outcome = failure", label="no verdict"]
-  direct_joined -> direct_unreviewed [label="no verdict"]
-  checks_fix -> direct_checks
-  direct_conflict -> direct_checks
-  direct_ci_red -> direct_checks
+  start -> direct_review [condition="ship_mode = direct", label="straight to main"]
+  direct_review -> direct_ci [condition="review_verdict = approve", label="approved"]
+  direct_review -> direct_revise [condition="review_verdict = changes and change_conversation", label="changes asked"]
+  direct_review -> direct_changes [condition="review_verdict = changes", label="changes asked, no session"]
+  direct_review -> direct_rejected [condition="review_verdict = reject", label="rejected"]
+  direct_review -> direct_unreviewed [label="no verdict"]
+  // Only exit 1 is a red CI (pool_ci.sh). Any other failure, its timeout included, is no verdict, and an untested
+  // change goes no further.
+  direct_ci -> land [condition="outcome = success", label="passed"]
+  direct_ci -> checks_fix [condition="outcome = failure and direct_ci.exit_code = 1", label="CI red"]
+  direct_ci -> direct_untested [condition="outcome = failure", label="not tested"]
+  direct_revise -> direct_review
+  checks_fix -> direct_review
+  direct_conflict -> direct_review
+  direct_ci_red -> direct_review
 }
