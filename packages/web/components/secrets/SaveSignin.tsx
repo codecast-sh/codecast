@@ -29,7 +29,7 @@ import { ConsequentialSwitch, SwitchReview } from "../consequential/Consequentia
 import { KeyCap } from "../KeyCap";
 import { ScopePicker, type VaultScope } from "./AddSecretDialog";
 import { AccessChip, OnlyPicker } from "./AccessSection";
-import { grantTo } from "@codecast/shared/contracts/secretAccess";
+import { ADMINS_NAME, grantTo } from "@codecast/shared/contracts/secretAccess";
 import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { CommandDisclosure, KindGlyph, Row } from "./parts";
 import { FIELD_MONO, VAULT_DIALOG } from "../../lib/secretLook";
@@ -40,7 +40,7 @@ import { vaultFailure } from "./vaultModel";
 import { useSampleVault, type SampleVault } from "./sampleVault";
 import { modernButton } from "../ui/modernLook";
 import { teamMembersOf } from "../../lib/activeTeam";
-import { useVaultGroups } from "../../hooks/useSyncSecrets";
+import { useVaultAdminsOnly, useVaultGroups } from "../../hooks/useSyncSecrets";
 
 type Team = { id: string; name: string } | null;
 type Saved = { short_id: string; name: string; host: string; cookies: number; action: "created" | "rotated" | "filled"; account_hint?: string };
@@ -189,13 +189,15 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
   const roster = useInboxStore((s) => teamMembersOf(s));
   const teamPeople = peopleOf(roster).length;
   const adminIds = peopleOf(roster).filter((m: any) => m.role === "admin").map((m: any) => String(m._id));
-  const adminsOnly = useInboxStore((s) => !!team && !!s.teams.find((x: any) => x?._id === team.id)?.vault_admins_only);
+  const adminsOnly = useVaultAdminsOnly(team?.id);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const groups = useVaultGroups(team?.id);
   // Restricted with Only: the admins when picked, the picked people, the people in the picked groups, and the person saving it.
-  const people = only?.length
-    ? new Set([me, ...only.flatMap((p) => (p.to.admins ? adminIds : p.to.user ? [p.to.user] : (groups.find((g) => g._id === p.to.group)?.people ?? []).map((x) => x._id)))]).size
-    : adminsOnly && !replacing ? new Set([me, ...adminIds]).size : teamPeople;
+  // Naming nobody in an admins only Vault is the admins: the server gives it to them, and the review says so.
+  const audience: OnlyPick[] | undefined = !only?.length && adminsOnly && !replacing ? [{ to: { admins: true }, name: ADMINS_NAME }] : only;
+  const people = audience?.length
+    ? new Set([me, ...audience.flatMap((p) => (p.to.admins ? adminIds : p.to.user ? [p.to.user] : (groups.find((g) => g._id === p.to.group)?.people ?? []).map((x) => x._id)))]).size
+    : teamPeople;
   // The laptop the person picked, or the one they pressed on: the check, the review and the save all stay on it.
   const [picked, setPicked] = useState<Device | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -276,7 +278,7 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
   const review =
     reviewing && team && device && found ? (
       <SwitchReview
-        ledger={shareSigninLedger({ host, team: team.name, people, laptop: laptopName, cookies: found.cookies, account_hint: found.account_hint, only: only?.map((p) => p.name) })}
+        ledger={shareSigninLedger({ host, team: team.name, people, laptop: laptopName, cookies: found.cookies, account_hint: found.account_hint, only: audience?.map((p) => p.name) })}
         onClose={() => (setReviewing(false), check.reset())}
         onConfirm={go}
       />

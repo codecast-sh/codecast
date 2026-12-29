@@ -5,13 +5,13 @@
 // its Convex action and nowhere else.
 
 import { OnlyPicker } from "./AccessSection";
-import { ROLE_LABEL, grantTo } from "@codecast/shared/contracts/secretAccess";
+import { ROLE_LABEL, adminsOnlyAccess, grantTo } from "@codecast/shared/contracts/secretAccess";
 import { useT } from "../../hooks/useI18n";
 import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
-import { useFillRequest, useSwapValue, useVaultActions } from "../../hooks/useSyncSecrets";
+import { useFillRequest, useSwapValue, useVaultActions, useVaultAdminsOnly } from "../../hooks/useSyncSecrets";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { Row, SecretInput } from "./parts";
 import { FIELD_MONO } from "../../lib/secretLook";
@@ -196,12 +196,17 @@ function TypedValueEditor({ row, mode, review, onStart, onFilling, onDone, onCan
   );
   const [picked, setPicked] = useState(false);
   const kept = asker ? [{ to: { user: asker.to.user! }, role: asker.role }] : [];
+  // With nobody picked, an admins only Vault gives the value to its admins, and an edit back to nobody sends just that:
+  // the picker shows them. A proposal nobody edited, or one open to everyone's use, applies as it stands instead.
+  const toAdmins = useVaultAdminsOnly(teamId) && !only.length && proposal?.team !== "use" && (picked || !proposal);
   const access = mode === "fulfill" && teamId && !row.renewal && picked
     ? only.length
       ? { team: proposal?.team === "use" ? ("use" as const) : ("none" as const), grants: [...kept, ...only.map((p) => ({ to: p.to, role: p.role ?? ("use" as const) }))] }
       : proposal?.team === "use"
         ? { team: "use" as const, grants: kept }
-        : { team: "manage" as const, grants: [] }
+        : toAdmins
+          ? { team: "none" as const, grants: [...kept, ...adminsOnlyAccess().grants] }
+          : { team: "manage" as const, grants: [] }
     : undefined;
   // A fill or replace with a value the workspace already holds under another name says so before it is saved.
   const sameAs = useSameValue(row.kind, ready ? checked.payload : null, row.team_id ? { team_id: row.team_id } : { personal: true }, row._id);
@@ -269,15 +274,15 @@ function TypedValueEditor({ row, mode, review, onStart, onFilling, onDone, onCan
         </div>
       )}
       {/* Where the value lands, before and after an edit: the team's part of the proposal, then the person who asked. */}
-      {mode === "fulfill" && teamId && !row.renewal && proposal && (!picked || only.length > 0 || proposal.team === "use") && (
+      {mode === "fulfill" && teamId && !row.renewal && proposal && (!picked || only.length > 0 || proposal.team === "use" || toAdmins) && (
         <span className="mt-1.5 block text-[12px] text-sol-text-dim" data-vault-fill-proposal>
           {[
-            proposal.team === "use" ? t("Everyone can use") : !only.length ? t("Only") : null,
+            proposal.team === "use" ? t("Everyone can use") : !only.length && !toAdmins ? t("Only") : null,
             asker ? t("{name} asked for it · {role}", { name: asker.name, role: t(ROLE_LABEL[asker.role]) }) : null,
           ].filter(Boolean).join(" · ")}
         </span>
       )}
-      {mode === "fulfill" && teamId && !row.renewal && <OnlyPicker teamId={teamId} value={only} onChange={(next) => { setPicked(true); setOnly(next); }} />}
+      {mode === "fulfill" && teamId && !row.renewal && <OnlyPicker teamId={teamId} value={only} ownAccess={!toAdmins} onChange={(next) => { setPicked(true); setOnly(next); }} />}
       <SameValueLine holder={sameAs} />
       {error ? <div className="text-meta text-sol-red">{error}</div> : null}
     </form>

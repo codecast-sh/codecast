@@ -1,9 +1,10 @@
 // The review before a team's Vault opens to its admins only
 // (components/settings/VaultAdminsOnly, convex vaultAccess.adminsOnlyPreview).
+// `stored`: a secret that closes holds a value, so someone may have a copy.
 import { tActive } from "@codecast/shared/i18n";
 import type { SwitchLedger } from "../components/consequential/ConsequentialSwitch";
 
-export type AdminsOnlyPreview = { open: number; restricted: number; loses: string[] };
+export type AdminsOnlyPreview = { open: number; restricted: number; loses: string[]; stored: boolean };
 
 const names = (list: string[]) => list.slice(0, 3).join(", ") + (list.length > 3 ? ` +${list.length - 3}` : "");
 
@@ -19,10 +20,10 @@ export function vaultAdminsOnlyLedger(team: string, p: AdminsOnlyPreview | null 
       : [],
     rows: [
       ...(p?.loses.length ? [{ k: tActive("Lose use"), v: names(p.loses), ...(p.loses.length > 3 ? { list: p.loses } : {}), tone: "warn" as const }] : []),
-      ...(p?.loses.length ? [{ k: tActive("Their copies"), v: tActive("Rotate what they used"), tone: "bad" as const }] : []),
+      ...(p?.loses.length && p.stored ? [{ k: tActive("Their copies"), v: tActive("Rotate what they used"), tone: "bad" as const }] : []),
       ...(p?.restricted ? [{ k: tActive("Already restricted"), v: tActive("{count} stay as they are", { count: p.restricted }) }] : []),
       { k: tActive("New secrets"), v: tActive("Admins, and whoever adds one") },
-      { k: tActive("Read by agents"), v: tActive("Only the admins' agents") },
+      { k: tActive("Read by agents"), v: tActive("The agents of whoever can use it") },
       { k: tActive("Replace a value"), v: tActive("A person, on the Vault page") },
     ],
     stop: tActive("Turn off here · closed secrets stay closed"),

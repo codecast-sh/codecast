@@ -8,6 +8,7 @@ import { ShieldCheck } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useT } from "../../hooks/useI18n";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useVaultAdminsOnly } from "../../hooks/useSyncSecrets";
 import { vaultAdminsOnlyLedger } from "../../lib/vaultAdminsOnly";
 import { useInboxStore } from "../../store/inboxStore";
 import { ConsequentialSwitch } from "../consequential/ConsequentialSwitch";
@@ -16,7 +17,7 @@ import { SettingsRow, SettingsSection } from "./ui";
 
 export function VaultAdminsOnly({ teamId, edits, onError }: { teamId: string; edits: boolean; onError: (e: unknown | null) => void }) {
   const t = useT();
-  const on = useInboxStore((s) => !!s.teams.find((x: any) => x?._id === teamId)?.vault_admins_only);
+  const on = useVaultAdminsOnly(teamId);
   const teamName = useInboxStore((s) => s.teams.find((x: any) => x?._id === teamId)?.name ?? "Team");
   const setOn = useInboxStore((s) => s.setVaultAdminsOnly);
   const { data: preview } = useQueryNoThrow(api.vaultAccess.adminsOnlyPreview, edits && !on ? { team_id: teamId as any } : "skip");

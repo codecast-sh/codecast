@@ -43,7 +43,7 @@ afterAll(() => {
   restoreGlobals();
 });
 
-const PREVIEW = { open: 5, restricted: 2, loses: ["Ben", "Cat"] };
+const PREVIEW = { open: 5, restricted: 2, loses: ["Ben", "Cat"], stored: true };
 
 async function mount({ on = false, edits = true, fail = false } = {}) {
   const calls: [string, boolean][] = [];
@@ -81,6 +81,17 @@ test("turning it on shows what closes and who loses use, and only the review's b
   await m.press(m.confirm());
   expect(m.calls).toEqual([["team1", true]]);
   expect(m.sw().getAttribute("aria-checked")).toBe("true");
+  await m.unmount();
+});
+
+test("with nothing stored in what closes, the review asks nobody to rotate", async () => {
+  preview = { open: 0, restricted: 0, loses: [], stored: false };
+  const m = await mount();
+  await m.press(m.sw());
+  const review = document.querySelector("[data-switch-review]")!;
+  expect(review.querySelector('[data-switch-row="Lose use"]')).toBeNull();
+  expect(review.querySelector('[data-switch-row="Their copies"]')).toBeNull();
+  expect(review.querySelector('[data-switch-row="Read by agents"]')!.textContent).toContain("The agents of whoever can use it");
   await m.unmount();
 });
 

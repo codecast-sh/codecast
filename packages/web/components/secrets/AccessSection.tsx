@@ -31,7 +31,7 @@ import { peopleOf } from "@codecast/shared/team/memberKind";
 import { useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { teamMembersOf, isAdminOfTeam } from "../../lib/activeTeam";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
-import { useSyncVaultGroups, useVaultActions, useVaultGroups, type VaultGroup } from "../../hooks/useSyncSecrets";
+import { useSyncVaultGroups, useVaultActions, useVaultAdminsOnly, useVaultGroups, type VaultGroup } from "../../hooks/useSyncSecrets";
 import { usePresence } from "../../lib/passkeyPresence";
 import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { isStub, type CanUsePick } from "./vaultModel";
@@ -464,15 +464,16 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
 /**
  * The Add dialog's Only: the groups and people a new team secret is restricted
  * to from the moment its value lands. Empty is everyone in the team, or its
- * admins where the team's Vault is admins only.
+ * admins where the team's Vault is admins only. `ownAccess`: with nobody picked
+ * the caller's own access applies instead, so the admins are not shown.
  */
-export function OnlyPicker({ teamId, value, onChange }: { teamId: string; value: OnlyPick[]; onChange: (next: OnlyPick[]) => void }) {
+export function OnlyPicker({ teamId, value, onChange, ownAccess }: { teamId: string; value: OnlyPick[]; onChange: (next: OnlyPick[]) => void; ownAccess?: boolean }) {
   const t = useT();
   useSyncVaultGroups(teamId);
   const groups = useVaultGroups(teamId);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const people = useTeamPeople().filter((p) => p._id !== me);
-  const adminsOnly = useInboxStore((s) => !!s.teams.find((x: any) => x?._id === teamId)?.vault_admins_only);
+  const adminsOnly = useVaultAdminsOnly(teamId) && !ownAccess;
   const taken = new Set(value.map((p) => grantKey(p.to)));
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-1" data-vault-only>

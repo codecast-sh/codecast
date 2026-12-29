@@ -16,7 +16,7 @@ import { accessForWrite, peopleWith, teamAdmins, teamOfWorkspace, type AccessInp
 import { closeAsks, dropAccessAsks } from "./secretAccessAsks";
 import { eventIn, valueWindows, type ValueWindow } from "./secretFeed";
 import { displayName } from "./displayNames";
-import { accessOf, ADMINS_NAME, ROLE_LABEL, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
+import { accessOf, ADMINS_NAME, isRestricted, ROLE_LABEL, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
 
 type Ctx = { db: any };
 type SecretRow = Doc<"secrets">;
@@ -188,6 +188,11 @@ const teamPage = (ctx: Ctx, teamId: Id<"teams">, cursor: string | null) =>
 
 type Page = { cursor: string | null; done: boolean };
 
+/** Whether admins only closes this secret: one open to the whole team. One already restricted keeps the people it names. */
+export const closesToAdmins = (row: SecretRow) => !row.managed_by && !isRestricted(row.access as any);
+/** Who keeps use of a secret that closes besides the admins: the person who asked for it, while it is still a request. */
+export const askerKept = (row: SecretRow) => (row.status === "requested" ? row.requested_by : undefined);
+
 /** What one page narrowed, and the people who lost use of it: settleLost follows it through. */
 type Narrowed = { ids: Id<"secrets">[]; lost: Id<"users">[] };
 
@@ -203,8 +208,8 @@ export async function narrowToAdminsPage(ctx: Ctx, teamId: Id<"teams">, access: 
   const page = await teamPage(ctx, teamId, cursor);
   const ids: Id<"secrets">[] = [];
   for (const row of page.page as SecretRow[]) {
-    if (row.managed_by || (row.access && row.access.team !== "manage")) continue;
-    const set = await accessForWrite(ctx, row.workspace, access, actor, Date.now(), undefined, row.status === "requested" ? row.requested_by : undefined);
+    if (!closesToAdmins(row)) continue;
+    const set = await accessForWrite(ctx, row.workspace, access, actor, Date.now(), undefined, askerKept(row));
     if ("error" in set) continue;
     await ctx.db.patch(row._id, { access: set.access, updated_by: actor, updated_at: Date.now() });
     await recordSecretEvent(ctx, row, "access_changed", { actor, detail: describe(await namedRoles(ctx, accessOf(row as any)), await namedRoles(ctx, set.access as any)) });

@@ -578,3 +578,56 @@ test("SigninAutofill tells apart two laptops sharing a display name and grants t
     await t.unmount();
   }
 });
+
+/** A Vault that is admins only: Tester is a member, Other its admin. */
+const adminsOnlyVault = () => useInboxStore.setState((s: any) => ({
+  clientState: { ...s.clientState, ui: { ...(s.clientState?.ui ?? {}), active_team_id: TEAM } },
+  teams: [{ _id: TEAM, name: "Acme", vault_admins_only: true }],
+  teamMembers: [{ _id: USER, name: "Tester", role: "member" }, { _id: "user_other", name: "Other", role: "admin" }, { _id: "user_third", name: "Third", role: "member" }].map((m) => ({ ...m, roster_team: TEAM })),
+}));
+
+test("admins only: taking the last chip off a request saves what the picker then shows, the admins and the person who asked", async () => {
+  const { ValueEditor } = await import("../secrets/ValueForm");
+  adminsOnlyVault();
+  const admins = { to: { admins: true as const }, role: "manage" as const };
+  for (const asker of [undefined, "user_third"]) {
+    const kept = asker ? [{ to: { user: asker }, role: "use" as const, name: "Third" }] : [];
+    const fake = fakeConvex();
+    const t = await mount(
+      <ValueEditor row={row({ workspace: `team:${TEAM}`, team_id: TEAM, requested_by: asker, access: { team: "none", grants: [{ ...admins, name: "Team admins" }, ...kept] } } as any)} mode="fulfill" />,
+      fake.client,
+    );
+    try {
+      expect(t.q("[data-vault-only-admins]")).toBeNull();
+      await act(async () => (t.q('[data-vault-only] button[aria-label="Remove Team admins"]') as HTMLButtonElement).click());
+      expect(t.q("[data-vault-only-admins]")).not.toBeNull();
+      if (asker) expect(t.q("[data-vault-fill-proposal]")!.textContent).toContain("Third asked for it");
+      await fillAndSave(t);
+      expect(fake.calls[0]!.args.access).toEqual({ team: "none", grants: [...(asker ? [{ to: { user: asker }, role: "use" }] : []), admins] });
+    } finally {
+      await t.unmount();
+    }
+  }
+});
+
+test("admins only: saving a sign-in that names nobody is reviewed as shared with the admins", async () => {
+  const { SaveSigninDialog } = await import("../secrets/SaveSignin");
+  adminsOnlyVault();
+  const fake = fakeConvex();
+  const t = await mount(<SaveSigninDialog scope={{ team: { id: TEAM, name: "Acme" } } as any} rows={[]} onClose={() => {}} />, fake.client);
+  const inBody = (sel: string) => w.document.body.querySelector(sel) as HTMLElement;
+  try {
+    await typeInto(inBody("[data-vault-signin-site]") as HTMLInputElement, "vercel.com");
+    await act(async () => inBody("[data-vault-signin-chrome]").click());
+    await act(async () => fake.calls[0]!.answer({ command_id: "cmd-admins-check", label: "mbp" }));
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-admins-check" }, { claimed_at: 1, result: JSON.stringify({ host: "vercel.com", cookies: 2 }) }));
+    await settle();
+    const review = inBody("[data-switch-review]");
+    expect(review.textContent).toContain("Only Team admins");
+    // Tester, who saves it, and the one admin.
+    expect(review.querySelector(`[data-switch-figure="people's agents sign in as you"]`)!.textContent).toBe("2");
+    expect(inBody("[data-switch-confirm]").textContent).toContain("Share with them");
+  } finally {
+    await t.unmount();
+  }
+});
