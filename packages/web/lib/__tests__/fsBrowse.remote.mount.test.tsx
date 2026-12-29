@@ -8,8 +8,10 @@ import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 
 let endpoint: { port: number; token: string; deviceId: string; tmux: boolean } | null = null;
 let discoveries = 0;
+/** Milliseconds the look for this machine's daemon takes. */
+let discoveryDelay = 0;
 const realEndpoint = { ...(await import("../terminal/endpoint")) };
-mock.module("../terminal/endpoint", () => ({ ...realEndpoint, getTerminalEndpoint: async () => { discoveries++; return endpoint; } }));
+mock.module("../terminal/endpoint", () => ({ ...realEndpoint, getTerminalEndpoint: async () => { discoveries++; if (discoveryDelay) await new Promise((r) => setTimeout(r, discoveryDelay)); return endpoint; } }));
 const realContract = { ...(await import("@codecast/shared/contracts/browseFolders")) };
 mock.module("@codecast/shared/contracts/browseFolders", () => ({ ...realContract, BROWSE_WAIT_MS: 1_200 }));
 
@@ -19,6 +21,7 @@ import { getFunctionName } from "convex/server";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { resetFsBrowse, useDirListing, useDirSearch } from "../fsBrowse";
 import { resetRemoteFolders } from "../remoteFolders";
+import { useInboxStore } from "../../store/inboxStore";
 
 afterAll(() => {
   closeDomWindow(dom);
@@ -63,11 +66,13 @@ const realFetch = globalThis.fetch;
 let loopbackHits: string[] = [];
 /** The loopback machine's home as the picker is told it, which another machine's "~" must never use. */
 let probeHome: string | undefined;
-/** Milliseconds the loopback holds back its answer for a path. */
+/** Milliseconds the loopback holds back its answer for a path, or for a search ("find"). */
 let loopbackDelay: Record<string, number> = {};
 beforeEach(() => {
   endpoint = null;
   discoveries = 0;
+  discoveryDelay = 0;
+  useInboxStore.setState({ currentUser: null, localDevice: null } as any);
   asked = [];
   commands.clear();
   seq = 0;
@@ -82,7 +87,8 @@ beforeEach(() => {
     const u = new URL(url);
     loopbackHits.push(u.pathname + u.search);
     const path = u.searchParams.get("path") ?? "";
-    if (loopbackDelay[path]) await new Promise((r) => setTimeout(r, loopbackDelay[path]));
+    const delay = loopbackDelay[u.pathname === "/fs/find" ? "find" : path];
+    if (delay) await new Promise((r) => setTimeout(r, delay));
     if (u.pathname === "/fs/find") return new Response(JSON.stringify({ home: "/home/a", dirs: [{ name: "found-on-a", path: "/home/a/found-on-a", repo: false }] }));
     return new Response(JSON.stringify(disk["dev-a"][path] ?? { home: "/home/a", path, exists: false, dirs: [] }));
   }) as any;
@@ -151,17 +157,66 @@ test("a machine that answered on the loopback is waited for there, however slow 
   await act(async () => m.root.unmount());
 });
 
-test("a loopback that answers after the backend was asked ends that ask", async () => {
+test("the machine the browser runs on is asked only there on first use, however slow its listing or search", async () => {
   endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
-  remoteMode = "silent";
-  loopbackDelay["/home/a/src"] = 1_000;
+  loopbackDelay = { "/home/a/src": 1_100, find: 1_100 };
+  const m = await mount({ query: "/home/a/src/", device: "dev-a", search: "fo" });
+  await until(() => state(m).names && state(m).found.names.length, 3_000);
+  expect(state(m)).toMatchObject({ names: ["only-on-a"], found: { names: ["found-on-a"] } });
+  expect(mutations()).toEqual([]);
+  await act(async () => m.root.unmount());
+});
+
+test("a daemon here that gives no listing is unreachable, not asked through the backend", async () => {
+  endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
+  globalThis.fetch = (async () => { throw new DOMException("too slow", "TimeoutError"); }) as any;
+  const m = await mount({ query: "/home/a/src/", device: "dev-a" });
+  await until(() => state(m).unreachable);
+  expect(state(m)).toMatchObject({ names: null, unreachable: true });
+  await settle(900);
+  expect(mutations()).toEqual([]);
+  await act(async () => m.root.unmount());
+});
+
+test("while it is not settled which machine this is, nothing is sent; a look that finds it here sends nothing at all", async () => {
+  endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
+  discoveryDelay = 1_200;
   const m = await mount({ query: "/home/a/src/", device: "dev-a" });
   await until(() => state(m).names, 3_000);
   expect(state(m).names).toEqual(["only-on-a"]);
-  expect(mutations()).toHaveLength(1);
-  const reads = asked.length;
-  await settle(700);
-  expect(asked.length).toBe(reads);
+  expect(mutations()).toEqual([]);
+  await act(async () => m.root.unmount());
+});
+
+test("the window's own machine, found by another part of the app, is asked only on the loopback", async () => {
+  useInboxStore.setState({ currentUser: { _id: "user_a" }, localDevice: { viewer: "user_a", deviceId: "dev-a" } } as any);
+  const m = await mount({ query: "/home/a/src/", device: "dev-a" });
+  await until(() => state(m).unreachable);
+  await settle(500);
+  expect(mutations()).toEqual([]);
+  // Another machine is asked at once: nothing is left to look for.
+  const looks = discoveries;
+  await m.set({ query: "/home/b/src/", device: "dev-b" });
+  await until(() => state(m).names, 3_000);
+  expect(state(m).names).toEqual(["only-on-b"]);
+  expect(discoveries).toBe(looks);
+  await act(async () => m.root.unmount());
+});
+
+test("after a look that found no daemon here, a slow second look does not hold up another machine's folders", async () => {
+  const m = await mount({ query: "/home/b/src/", device: "dev-b" });
+  await until(() => state(m).names, 3_000);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 31_000;
+  try {
+    discoveryDelay = 5_000;
+    await m.set({ query: "/home/b/other/" });
+    await until(() => state(m).names?.[0] === "second", 2_000);
+    expect(state(m).names).toEqual(["second"]);
+    expect(discoveries).toBeGreaterThan(1);
+  } finally {
+    Date.now = realNow;
+  }
   await act(async () => m.root.unmount());
 });
 
