@@ -19,6 +19,7 @@ import {
   phoneDeliveryLabel,
   phoneScreen,
   smsLink,
+  stoppedPairingText,
 } from '@codecast/web/lib/phoneSettings';
 import { RecordingMask } from '@/components/RecordingMask';
 import { Text as RNText } from '@/components/Themed';
@@ -53,7 +54,7 @@ export function PhoneRow({ source }: { source: 'settings' | 'notifications' }) {
 export function PhonePage() {
   const { source } = useLocalSearchParams<{ source?: string }>();
   const focused = useIsFocused();
-  const { phone, pairing, error, retry, replacing, replace, cancelReplace } = usePhonePairing(
+  const { phone, pairing, stopped, error, retry, replacing, replace, cancelReplace } = usePhonePairing(
     source === 'notifications' || source === 'setup' ? source : 'settings',
     focused,
   );
@@ -73,7 +74,7 @@ export function PhonePage() {
           <NavRow label="Try again" trailingIcon="refresh" onPress={retry} />
         </SettingsGroup>
       ) : pairing ? (
-        <PairText line={pairing.line} body={pairingText(pairing.token)} />
+        <PairText line={pairing.line} body={pairingText(pairing.token)} stopped={stopped} />
       ) : (
         <ActivityIndicator style={{ marginTop: Spacing.xxl }} />
       )}
@@ -86,7 +87,7 @@ export function PhonePage() {
   );
 }
 
-function PairText({ line, body }: { line: string; body: string }) {
+function PairText({ line, body, stopped }: { line: string; body: string; stopped: boolean }) {
   useTheme();
   const [manual, setManual] = useState(false);
   const [opened, setOpened] = useState(false);
@@ -104,7 +105,7 @@ function PairText({ line, body }: { line: string; body: string }) {
     void copyToClipboard(value).then(() => showNotice(notice)).catch(() => showNotice("Couldn't copy"));
   return (
     <>
-      <SettingsGroup title="Text with codecast" footnote={opened ? "Waiting for your text" : "Send the prefilled text to pair your phone."}>
+      <SettingsGroup title="Text with codecast" footnote={stopped ? stoppedPairingText(line) : opened ? "Waiting for your text" : "Send the prefilled text to pair your phone."}>
         <RNView style={styles.formRow}>
           <TouchableOpacity
             onPress={openMessages}

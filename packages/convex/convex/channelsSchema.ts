@@ -47,6 +47,8 @@ export const channelTables = {
     user_id: v.id("users"),
     token_hash: v.string(),
     expires_at: v.number(),
+    // The code came from a phone that texted STOP. It gets no reply, so the screen says so.
+    opted_out: v.optional(v.boolean()),
   })
     .index("by_hash", ["token_hash"])
     .index("by_user", ["user_id"]),

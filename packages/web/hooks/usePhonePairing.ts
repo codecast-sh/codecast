@@ -128,6 +128,7 @@ export function usePhonePairing(source: PhoneSource, active = true) {
     if (waiting && user && line) session.start(user, line);
   }, [waiting, replacing, user, line, request?.status === "expired"]);
 
+  const pairing = waiting ? request?.pairing ?? null : null;
   const retry = () => { if (active && user && line) session.start(user, line, true); };
   return {
     phone, replacing, retry,
@@ -136,7 +137,9 @@ export function usePhonePairing(source: PhoneSource, active = true) {
       if (replacing) session.cancel();
       setReplacement(undefined);
     },
-    pairing: waiting ? request?.pairing ?? null : null,
+    pairing,
+    /** The phone that sent this code texted STOP before, so the server will not answer it. */
+    stopped: !!pairing && phone?.pairing_id === pairing.pairing_id && !!phone.pairing_opted_out,
     error: !waiting ? null : request?.status === "superseded" ? t("A newer pairing code is open elsewhere.")
       : request?.status === "failed" ? t("Couldn’t start pairing. Try again later.") : null,
   };

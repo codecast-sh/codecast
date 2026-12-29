@@ -11,8 +11,8 @@ mock.module("../../lib/analytics", () => ({ ...analytics, track: (...args: unkno
 const { usePhonePairing, createPhonePairingSession } = await import("../usePhonePairing");
 
 function Panel() {
-  const { pairing, phone } = usePhonePairing("setup");
-  return <span>{phone?.verified ? "paired" : pairing?.token}</span>;
+  const { pairing, phone, stopped } = usePhonePairing("setup");
+  return <span>{phone?.verified ? "paired" : pairing?.token}{stopped && " stopped"}</span>;
 }
 
 test("remounts reuse the token, expiry renews it, and a live pairing retires it", async () => {
@@ -37,6 +37,9 @@ test("remounts reuse the token, expiry renews it, and a live pairing retires it"
     expect(dom.window.document.body.textContent).toBe("test-1");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
     expect(dom.window.document.body.textContent).toBe("test-2");
+    const feed = (over: object) => act(async () => useInboxStore.setState({ myPhone: { line, verified: false, ...over } } as any));
+    await feed({ pairing_id: "2", pairing_opted_out: true });
+    expect(dom.window.document.body.textContent).toBe("test-2 stopped");
     await act(async () => useInboxStore.setState({ myPhone: { line, verified: true } } as any));
     expect(dom.window.document.body.textContent).toBe("paired");
     expect(events).toEqual([
