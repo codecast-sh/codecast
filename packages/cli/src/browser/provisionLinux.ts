@@ -37,6 +37,7 @@ import { cwdGitRoot } from "../cloud/hostGit.js";
 import { REMOTE_DEVICE_MARKER_REL } from "../remote/device.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
 import { bunWrapperScript } from "../bunIsolation.js";
+import { portBlocksOff } from "../portBlock.js";
 import { addUserRootScript, addUserSelfScript, enableUserDaemonScript, isLinuxUserName, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, USER_DAEMON_UNIT, userToolPath } from "./sharedHost.js";
 import { summarizeHostTools } from "../cloud/hostTools.js";
 import { agentCliInstallScript, parseAgentCliReport } from "./provisionAgents.js";
@@ -816,8 +817,10 @@ export async function provisionLinuxHost(
 
   if (opts.shared) {
     onProgress("shared host: per-user daemon units, no links into homes, claude first-run answered…");
-    const shared = runScript(host, sharedHostSetupScript(), 60_000);
+    const shared = runScript(host, sharedHostSetupScript(), 180_000);
     if (!shared.includes("SHARED-HOST-OK")) throw new Error(`shared host setup did not complete:\n${shared.slice(-400)}`);
+    const off = portBlocksOff(shared);
+    if (off) onProgress(`  ${off}`);
   }
 
   const services = remoteExec(

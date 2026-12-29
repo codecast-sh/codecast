@@ -41,6 +41,7 @@ import { Option, type Command } from "commander";
 import { apiPost, parseApiAnswer, type PublishDeps } from "./castApi.js";
 import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
+import { listenOwn } from "./portBlock.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
 import { READER_VERDICTS, repoAddendum, startReaders } from "./decideCheck.js";
 import { formFieldLines, withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
@@ -632,10 +633,7 @@ function runDecisionKit(args: string[], serve = false): void {
       const page = previewDecisionPage(fs.readFileSync(absPath, "utf-8"));
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(page);
     });
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      console.log(`http://127.0.0.1:${port}/`);
-    });
+    void listenOwn(server).then((port) => console.log(`http://127.0.0.1:${port}/`), (err: Error) => fail(err.message));
     return;
   }
   const target = path.resolve(out ?? absPath.replace(/\.html?$/i, "") + ".preview.html");

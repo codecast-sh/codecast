@@ -19,6 +19,7 @@ import { prepareBrowserApp } from "./appIdentity.js";
 import * as path from "node:path";
 import { execFileSync, execSync, spawn } from "../proc.js";
 import { setTimeout as sleep } from "node:timers/promises";
+export { freePort } from "../portBlock.js";
 import { isCdpAlive, listTargets, type CdpClient, type CdpTarget } from "./cdp.js";
 import { enablePageDomains, isReachable, TabUnresponsive, type EnablePatience } from "./recovery.js";
 import { browserHome, clonePath, chromeUserDataRoot, type ChromeChannel } from "./profile.js";
@@ -479,20 +480,6 @@ export async function launchManagedChrome(opts: LaunchOptions): Promise<number> 
     }
   }
   throw new Error(`Chrome CDP port ${opts.port} never became reachable`);
-}
-
-/** Pick a free loopback port by binding to 0 and reading it back. */
-export async function freePort(): Promise<number> {
-  const net = await import("node:net");
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close(() => (port ? resolve(port) : reject(new Error("could not allocate a port"))));
-    });
-  });
 }
 
 /** Pids of any Chrome process still holding this user-data-dir. */

@@ -53,6 +53,7 @@ import { ROOT_WORKSPACE_NAME, currentBranchOf, isRootState, refreshRootBranch } 
 import { runSetup } from "./setup.js";
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR, type TrashHooks } from "./trash.js";
 import { refuseHeld } from "./treePolicy.js";
+import { freePort, ownPortBlock } from "../portBlock.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
 import { branchExists, branchTip, clearLeftover, dropRecord, dropSeed, firstStderrLine, gitArgv, gitFailure, leftoverOf, pruneWorktrees, removeMade, resolveCommit } from "./acquireLeftovers.js";
 import type {
@@ -767,9 +768,11 @@ async function launchWorkspaceChrome(
   resourceIndex: number,
 ): Promise<ChromeBinding> {
   const { base, range } = manifest.browser.cdpPort;
+  const own = ownPortBlock();
   // Try indices resourceIndex..resourceIndex+9 to find a free CDP port.
-  let chosenPort = -1;
-  for (let i = resourceIndex; i < resourceIndex + 10; i++) {
+  // A shared machine's users keep to their own ports, which no other user can reach.
+  let chosenPort = own ? await freePort(own) : -1;
+  for (let i = resourceIndex; chosenPort < 0 && i < resourceIndex + 10; i++) {
     const candidate = base + i * range;
     if (await isPortFree(candidate)) {
       chosenPort = candidate;

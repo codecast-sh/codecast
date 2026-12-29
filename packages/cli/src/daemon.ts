@@ -532,6 +532,7 @@ export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
 import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
+import { ensurePortBlocks } from "./hosts/portBlocks.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
 import { formatInstall, installHarnessCause, installOf, reinstallFromScript } from "./installLog.js";
 import { applyManagedPolicy, effectivePolicy, managedExcludedPaths, policySnippetAvailability, writeEffectivePolicyFile } from "./config/managedPolicy.js";
@@ -6183,6 +6184,8 @@ async function sendHeartbeat(): Promise<void> {
     // A team machine member's git (the App credential helper, https origins),
     // whatever path made them a member; once per process, off the beat.
     ensureMemberGit(log);
+    // Each user's own loopback ports there, set by the admin's daemon.
+    ensurePortBlocks(log);
     // Team-gated agent snippets follow the team feature flags: install when a
     // team turns chat/calls on, disable when the last team turns it off.
     // The team policy that applies to this device, mirrored like sync_mode;
