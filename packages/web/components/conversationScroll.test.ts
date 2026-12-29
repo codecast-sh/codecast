@@ -77,6 +77,13 @@ describe("isJumpReadyToScroll", () => {
 });
 
 describe("shouldLoadOlder", () => {
+  test("a view that cannot scroll fills itself until a read fails, then waits for the reader", () => {
+    const short = { nearTop: true, userScrolled: false, hasMoreAbove: true, isLoadingOlder: false, isLoadingNewer: false, cooldownActive: false, underfilled: true };
+    expect(shouldLoadOlder(short)).toBe(true);
+    expect(shouldLoadOlder({ ...short, failed: true })).toBe(false);
+    expect(shouldLoadOlder({ ...short, failed: true, userScrolled: true })).toBe(true);
+  });
+
   const can = {
     nearTop: true,
     userScrolled: true,

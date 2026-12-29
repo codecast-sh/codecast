@@ -1,4 +1,5 @@
 import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
+import { dedupeReplayedMessages, messageReplayKey } from "@codecast/shared/contracts/messageReplay";
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
 import { ASKED_TO_START_THERE } from "@codecast/shared/contracts/moveRehearsal";
 import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
@@ -8140,21 +8141,6 @@ export function releaseExpiredNewSessionHolds() {
   useInboxStore.setState({ newSessionHolds: Object.fromEntries(live) });
 }
 
-function messageReplayKey(message: Message): string | null {
-  if (message._isOptimistic || message._isQueued || message._isFailed) return null;
-  if (message.message_uuid) return `uuid:${message.message_uuid}`;
-  return `exact:${JSON.stringify([
-    message.role,
-    message.timestamp,
-    message.content || "",
-    message.thinking || "",
-    message.tool_calls || null,
-    message.tool_results || null,
-    message.images || null,
-    message.subtype || "",
-  ])}`;
-}
-
 // Prune pending sends confirmed by an incoming server batch: a server user row
 // matching by client_id, or by content within the 120s echo window, retires the
 // optimistic bubble. Shared by setMessages (page/snapshot applies) and
@@ -8183,18 +8169,6 @@ function serverRowChanged(local: Message, server: Message): boolean {
     || JSON.stringify(local.tool_calls ?? null) !== JSON.stringify(server.tool_calls ?? null)
     || JSON.stringify(local.tool_results ?? null) !== JSON.stringify(server.tool_results ?? null)
     || JSON.stringify(local.images ?? null) !== JSON.stringify(server.images ?? null);
-}
-
-function dedupeReplayedMessages(messages: Message[]): Message[] {
-  const out: Message[] = [];
-  const seen = new Set<string>();
-  for (const message of messages) {
-    const key = messageReplayKey(message);
-    if (key && seen.has(key)) continue;
-    if (key) seen.add(key);
-    out.push(message);
-  }
-  return out;
 }
 
 // Max conversations to keep messages for in the in-memory store. Generous on
@@ -14067,6 +14041,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const written = Object.keys(gists).filter((id) => gists[id]?.conversation_id === convId);
     for (const id of written) deleteRow(gists as any, id);
     if (written.length && (this as any).syncRole === "host") noteEvictedRows("messageGists", written);
+    const cleanThreads = (this as any).cleanThreads ?? {};
+    if (cleanThreads[convId]) {
+      deleteRow(cleanThreads, convId);
+      noteEvictedRows("cleanThreads", [convId]);
+    }
     if (!this.messages[convId] && !this.userMessages[convId] && !this.pagination[convId]) return;
     delete this.messages[convId];
     delete this.userMessages[convId];

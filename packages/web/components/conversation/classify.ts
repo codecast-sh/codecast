@@ -4,40 +4,19 @@ import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScr
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
 import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
-import { isCompactionSummaryMessage, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
+import { isCompactionSummaryMessage, stripPastedContent } from "@codecast/shared/contracts";
+import { stripSystemTags } from "@codecast/shared/contracts/systemTags";
 import { jointAuthors, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { parseLineChat } from "@codecast/shared/contracts/lineChat";
 import { parseTextArrival } from "@codecast/shared/contracts/textArrival";
 import { parseInboundSessionMessage, isSessionMessage, isAgentMessage, parseAgentAuthoredMessage, parseUnwrappedSessionReport, parseUserMessage, parseProposalMessage, parseTaskCommentMessage, parseDecisionDiscussion, isTeammateFramingOnly, isSpawnedTaskPrompt, parseSpawnedTaskPrompt, parseChatWakePrompt, parseHuddleSummaryTag, isToolResultCarrier } from "../sessionMessage";
-import { parseCastCommandString, stripCdPrefix, isDecideCastCommand, isFlowObjectCastCommand, isVaultRequestCastCommand, sayTextOf, textSendOf, type ParsedCastCommand, type DecideArgs } from "../castCommand";
+import { stripCdPrefix, isDecideCastCommand, isFlowObjectCastCommand, isVaultRequestCastCommand, sayTextOf, textSendOf, type ParsedCastCommand, type DecideArgs } from "../castCommand";
+import { castCommandOfInput } from "@codecast/shared/contracts/castCommandLine";
 import { hasRichMarkdown } from "../../lib/richMarkdown";
 import { parseContextRecovery, parseSessionHandoff } from "../../lib/sessionHandoff";
 import type { Message, ParsedApiError, ParsedContextBlock, TeammateMessagePart, ToolCall, UserMessageKind } from "./types";
 
-// Cached: this runs seven regex passes over the full message body and is called
-// from renderItem/first-in-sequence logic for every visible row on every feed
-// render. Message content strings are identity-stable in the store, so a small
-// insertion-order LRU keyed by the string dedupes the work; a streaming row's
-// growing content just misses once per tick.
-const STRIP_SYSTEM_TAGS_CACHE = new Map<string, string>();
-export function stripSystemTags(content: string): string {
-  const hit = STRIP_SYSTEM_TAGS_CACHE.get(content);
-  if (hit !== undefined) return hit;
-  const out = stripMentionContext(stripPastedContent(content))
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
-    .replace(/<task-reminder>[\s\S]*?<\/task-reminder>/g, '')
-    .replace(/<local-command-stdout>[\s\S]*?<\/local-command-stdout>/g, '')
-    .replace(/<local-command-stderr>[\s\S]*?<\/local-command-stderr>/g, '')
-    .replace(/<local-command-caveat>[\s\S]*?<\/local-command-caveat>/g, '')
-    .replace(/<\/?(?:command-(?:name|message|args)|antml:[a-z_]+)[^>]*>/g, '')
-    .replace(/^\s*Caveat:.*$/gm, '')
-    .replace(/\n{3,}/g, '\n\n');
-  if (STRIP_SYSTEM_TAGS_CACHE.size > 2000) {
-    STRIP_SYSTEM_TAGS_CACHE.delete(STRIP_SYSTEM_TAGS_CACHE.keys().next().value!);
-  }
-  STRIP_SYSTEM_TAGS_CACHE.set(content, out);
-  return out;
-}
+export { stripSystemTags };
 
 // Assistant stub the timeline renders as nothing (see renderTimelineItem).
 // Fork-point selection and branch-chip anchoring must treat it as invisible:
@@ -261,11 +240,7 @@ const PARSE_CAST_COMMAND_CACHE = new WeakMap<ToolCall, ParsedCastCommand | null>
 export function parseCastCommand(tool: ToolCall): ParsedCastCommand | null {
   if (!isShellTool(tool.name)) return null;
   if (PARSE_CAST_COMMAND_CACHE.has(tool)) return PARSE_CAST_COMMAND_CACHE.get(tool)!;
-  let out: ParsedCastCommand | null = null;
-  try {
-    const input = JSON.parse(tool.input);
-    out = parseCastCommandString(String(input.command || input.cmd || ""));
-  } catch { out = null; }
+  const out = castCommandOfInput(tool.input);
   PARSE_CAST_COMMAND_CACHE.set(tool, out);
   return out;
 }

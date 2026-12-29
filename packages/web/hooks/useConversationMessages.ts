@@ -14,7 +14,11 @@ import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
 import { shareTokenArg } from "../lib/shareTokenScope";
-import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlderPage, readForward, rereadAnchor, WARM_DEEP_ROWS } from "./inboxWarm";
+import { useOlderPage } from "./useOlderPage";
+import { useCleanThread } from "./useCleanThread";
+import { cleanThreadOf } from "./cleanThreadSync";
+import { cleanChatOf } from "../lib/cleanThreadCache";
+import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessagesAround, fetchOlderMessages, readForward, rereadAnchor, WARM_DEEP_ROWS, WARM_TAIL_ROWS } from "./inboxWarm";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
@@ -23,12 +27,13 @@ const EMPTY_PENDING: Message[] = [];
 // the still-streaming newest row is inside the subscribed range from the first
 // frame. null = cold (no cached rows yet); the cold-open effect resolves it
 // via IDB hydration or the one-shot snapshot.
-function initTailState(conversationId: string): { id: string; anchor: number | null } {
+// `live`: this visit read every held row after it from the server, or got it
+// over the tail. Rows at or before it are as old as the cache they came from.
+type TailState = { id: string; anchor: number | null; live: number | null };
+function initTailState(conversationId: string): TailState {
   const local = useInboxStore.getState().messages[conversationId];
-  return {
-    id: conversationId,
-    anchor: local && local.length > 0 ? local[local.length - 1].timestamp - 1 : null,
-  };
+  const anchor = local && local.length > 0 ? local[local.length - 1].timestamp - 1 : null;
+  return { id: conversationId, anchor, live: anchor };
 }
 
 export type Message = {
@@ -79,7 +84,11 @@ export function useConversationMessages(
   targetNonce?: number,
   // Open on the conversation's first page instead of the live tail (share-link
   // guests read from the beginning). An explicit target or highlight wins.
-  openAtStart?: boolean
+  openAtStart?: boolean,
+  // The host draws a role's thread as a clean chat where the role is set to
+  // (foldWorkingTurns): history then comes from what that view draws
+  // (useCleanThread), not from raw pages it would draw almost nothing of.
+  cleanView?: boolean
 ) {
   // Follow the optimistic-create rekey. When a stub conversation resolves to
   // its real Convex id, rekeyId deletes the stub rows in the same store
@@ -89,6 +98,7 @@ export function useConversationMessages(
   // flashes the full-pane loader, and remounts the whole conversation tree.
   const conversationId = useInboxStore((s) => s.resolveLiveSessionId(requestedConversationId));
   const canQuery = isConvexId(conversationId);
+  const drawsClean = useInboxStore((s) => !!cleanView && cleanChatOf((s as any).anchors, conversationId));
   const convId = conversationId as Id<"conversations">;
   // Share-link viewers must PRESENT the token on every read — the server no
   // longer grants "shared" on the token's mere existence (issue #27). Empty
@@ -217,7 +227,7 @@ export function useConversationMessages(
   // The tail anchor is fixed per visit: local rows at or before it are
   // history, rows after it belong to the live tail subscription. null = not
   // yet determined (cold open, snapshot or hydration pending).
-  const [tailState, setTailState] = useState<{ id: string; anchor: number | null }>(() => initTailState(conversationId));
+  const [tailState, setTailState] = useState<TailState>(() => initTailState(conversationId));
   if (tailState.id !== conversationId) setTailState(initTailState(conversationId));
   const tailAnchorRef = useRef<number | null>(null);
   tailAnchorRef.current = tailState.id === conversationId ? tailState.anchor : null;
@@ -235,7 +245,8 @@ export function useConversationMessages(
     try {
       const res: any = await convex.query(api.conversations.listMessages, {
         conversation_id: convId,
-        paginationOpts: { numItems: MESSAGE_PAGE_SIZE, cursor: null },
+        // A clean thread reads its history from useCleanThread; this is its live end.
+        paginationOpts: { numItems: drawsClean ? WARM_TAIL_ROWS : MESSAGE_PAGE_SIZE, cursor: null },
         ...shareTokenArg(conversationId),
       });
       const state = useInboxStore.getState();
@@ -249,6 +260,7 @@ export function useConversationMessages(
       setTailState({
         id: conversationId,
         anchor: page.length ? page[page.length - 1].timestamp - 1 : 0,
+        live: page.length ? page[0].timestamp : 0,
       });
     } catch (err) {
        
@@ -257,7 +269,7 @@ export function useConversationMessages(
       snapshotInFlightRef.current = null;
       setSnapshotLoading(false);
     }
-  }, [convex, convId, conversationId]);
+  }, [convex, convId, conversationId, drawsClean]);
 
   // Cold open: wait for the IDB hydration verdict, then either anchor on the
   // cached tail (zero network) or pay the one snapshot round trip.
@@ -270,7 +282,7 @@ export function useConversationMessages(
       if (cancelled) return;
       const local = useInboxStore.getState().messages[conversationId];
       if (local?.length) {
-        setTailState({ id: conversationId, anchor: local[local.length - 1].timestamp - 1 });
+        setTailState(initTailState(conversationId));
         return;
       }
       fetchSnapshot();
@@ -285,9 +297,9 @@ export function useConversationMessages(
   // already local. deepenConversation is a no-op on a full window.
   // eslint-disable-next-line no-restricted-syntax -- one-shot history backfill; the tail subscription is the live path
   useEffect(() => {
-    if (!useNormalMode || tailState.id !== conversationId || tailState.anchor === null) return;
+    if (!useNormalMode || tailState.id !== conversationId || tailState.anchor === null || drawsClean) return;
     void deepenConversation(convex, conversationId, WARM_DEEP_ROWS);
-  }, [useNormalMode, tailState.id, tailState.anchor, conversationId, convex]);
+  }, [useNormalMode, drawsClean, tailState.id, tailState.anchor, conversationId, convex]);
 
   // A hosted visit re-reads its cached window once. A hosted turn streams
   // into one row and keeps adding rows after it, so a copy cached mid-stream
@@ -327,7 +339,7 @@ export function useConversationMessages(
     // A burst past the server cap: advance the anchor so the next subscription
     // continues from where this result ended.
     if (res.has_more && res.last_timestamp != null) {
-      setTailState({ id: conversationId, anchor: res.last_timestamp - 1 });
+      setTailState((t) => ({ ...t, anchor: res.last_timestamp - 1 }));
     }
   }, [conversationId, forkCopying]));
 
@@ -548,6 +560,9 @@ export function useConversationMessages(
     [storeMessages, storePending, hosted],
   );
 
+  const cleanThread = useCleanThread(conversationId, drawsClean && canQuery, mergedMessages, tailState.id === conversationId ? tailState.live : null);
+  const liveMessages = cleanThread?.messages ?? mergedMessages;
+
   // Long-visit re-anchor: the tail range grows as messages land; past ~300
   // rows every push re-ships the whole range again, so bump the anchor to just
   // below the newest row. The arg change swaps the subscription; the store
@@ -561,7 +576,7 @@ export function useConversationMessages(
     let inTail = 0;
     for (let i = local.length - 1; i >= 0 && local[i].timestamp > anchor; i--) inTail++;
     if (inTail > 300) {
-      setTailState({ id: conversationId, anchor: local[local.length - 1].timestamp - 1 });
+      setTailState({ ...tailState, anchor: local[local.length - 1].timestamp - 1 });
     }
   }, [useNormalMode, tailState, conversationId, storeMessages]);
 
@@ -602,7 +617,9 @@ export function useConversationMessages(
       // The initialized flag reads "nothing to fetch" for the tail, which
       // also keeps the around-window query off during the render that
       // leaves target mode (the state flips one render later).
-      const inLoadedTail = (useInboxStore.getState().messages[conversationId] ?? EMPTY_MESSAGES).some((m) => m._id === effectiveTargetMessageId);
+      const isTarget = (m: { _id: string }) => m._id === effectiveTargetMessageId;
+      const inLoadedTail = (useInboxStore.getState().messages[conversationId] ?? EMPTY_MESSAGES).some(isTarget)
+        || (drawsClean && !!cleanThreadOf(conversationId)?.rows.some(isTarget));
       targetInitializedRef.current = inLoadedTail;
       dismissedTargetKeyRef.current = inLoadedTail ? targetKey : null;
       // Set outright, not only on a change: the render-time sync above this
@@ -731,8 +748,8 @@ export function useConversationMessages(
     // Before the init effect copies a new window over, read the around-window
     // query directly so a warm (prefetched) result paints on the FIRST frame;
     // until it answers, the previous window (or the cached tail) stays.
-    ? ((targetInitializedRef.current ? targetAroundData ?? aroundData : aroundData ?? targetAroundData)?.messages ?? mergedMessages)
-    : mergedMessages;
+    ? ((targetInitializedRef.current ? targetAroundData ?? aroundData : aroundData ?? targetAroundData)?.messages ?? liveMessages)
+    : liveMessages;
 
   // Resolve image URLs as soon as messages arrive — BEFORE the virtualized
   // ImageBlocks mount — so an image scrolled into view never waits on the
@@ -781,15 +798,16 @@ export function useConversationMessages(
   // =============================================
   const hasMoreAbove = targetMode
     ? targetHasMoreAbove
-    : (storePagination?.hasMoreAbove ?? false);
+    : cleanThread ? cleanThread.hasMoreAbove : (storePagination?.hasMoreAbove ?? false);
 
   const hasMoreBelow = targetMode ? targetHasMoreBelow : false;
 
-  const [olderLoading, setOlderLoading] = useState(false);
+  const { loading: olderPageLoading, failed: olderPageFailed, load: loadOlderPage } = useOlderPage(conversationId);
 
   const isLoadingOlder = targetMode
     ? (targetIsLoadingOlder || (!!jumpMode && !targetInitializedRef.current))
-    : olderLoading;
+    : cleanThread ? cleanThread.loadingOlder : olderPageLoading;
+  const olderFailed = !targetMode && (cleanThread ? cleanThread.olderFailed : olderPageFailed);
 
   // In normal mode the "destination" of a jump-to-end is the live tail. While
   // the cold-open snapshot is still in flight the store holds stale/empty
@@ -806,20 +824,13 @@ export function useConversationMessages(
         setTargetIsLoadingOlder(true);
         setTargetLoadOlderTs(msgs[0].timestamp);
       }
-    } else if ((useInboxStore.getState().pagination[conversationId]?.hasMoreAbove ?? false) && !olderLoading) {
-      // History pages are one-shot fetches keyed by the oldest local
-      // timestamp — no live subscription per page (the old usePaginatedQuery
-      // kept every loaded page subscribed and re-executing on churn). 200 per
-      // page matches MESSAGE_PAGE_MAX on getAllMessages, which ranges the
-      // timestamp index so a long session does not rescan every newer row.
+    } else if (cleanThread) {
+      if (cleanThread.hasMoreAbove && !cleanThread.loadingOlder) cleanThread.loadOlder();
+    } else if ((useInboxStore.getState().pagination[conversationId]?.hasMoreAbove ?? false) && !olderPageLoading) {
       if (useInboxStore.getState().messages[conversationId]?.[0] === undefined) return;
-      setOlderLoading(true);
-      fetchOlderPage(convex, conversationId, WARM_DEEP_ROWS).catch((err: unknown) => {
-         
-        console.warn("[useConversationMessages] loadOlder failed", { conversationId, err });
-      }).finally(() => setOlderLoading(false));
+      loadOlderPage();
     }
-  }, [targetMode, targetAroundData, targetHasMoreAbove, targetIsLoadingOlder, olderLoading, convex, conversationId]);
+  }, [targetMode, targetAroundData, targetHasMoreAbove, targetIsLoadingOlder, cleanThread, olderPageLoading, loadOlderPage, conversationId]);
 
   const loadNewer = useCallback(() => {
     if (targetMode) {
@@ -1062,6 +1073,7 @@ export function useConversationMessages(
     hasMoreAbove,
     hasMoreBelow,
     isLoadingOlder,
+    olderFailed,
     isLoadingNewer,
     loadOlder,
     loadNewer,

@@ -131,6 +131,7 @@ function GuestConversationView({
     hasMoreAbove,
     hasMoreBelow,
     isLoadingOlder,
+    olderFailed,
     isLoadingNewer,
     loadOlder,
     loadNewer,
@@ -176,6 +177,7 @@ function GuestConversationView({
             hasMoreAbove={hasMoreAbove}
             hasMoreBelow={hasMoreBelow}
             isLoadingOlder={isLoadingOlder}
+            olderFailed={olderFailed}
             isLoadingNewer={isLoadingNewer}
             onLoadOlder={loadOlder}
             onLoadNewer={loadNewer}

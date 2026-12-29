@@ -88,7 +88,7 @@ import { checkRateLimit } from "./rateLimit";
 import { verifyApiToken } from "./apiTokens";
 import { internal } from "./_generated/api";
 import { resetConversationPendingMessages, cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
-import { latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
+import { CLEAN_PAGE_MAX_DRAWABLE, pageCleanRows, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { inboxVisibilityFields, INBOX_PINNED_CAP, pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, stampRunConversation, tasksOriginatedBy } from "./lib/agentTaskRows";
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
@@ -2131,7 +2131,7 @@ export async function pageConversationMessages(
   },
 ): Promise<{ messages: any[]; hasMore: boolean }> {
   const limit = Math.min(Math.max(opts.limit, 0), MESSAGE_PAGE_MAX);
-  const rows: any[] = await db
+  const walk = db
     .query("messages")
     .withIndex("by_conversation_timestamp", (q: any) => {
       let b = q.eq("conversation_id", conversationId);
@@ -2140,11 +2140,15 @@ export async function pageConversationMessages(
       if (opts.from !== undefined) b = b.gte("timestamp", opts.from);
       return b;
     })
-    .order(opts.order)
-    .take(limit + 1);
-  const hasMore = rows.length > limit;
-  if (hasMore) rows.length = limit;
-  return { messages: rows, hasMore };
+    .order(opts.order);
+  // The next page starts strictly past this one's last timestamp, so the rows
+  // that share it come along, over the limit if need be.
+  const rows: any[] = [];
+  for await (const m of walk) {
+    if (rows.length >= limit && m.timestamp !== rows[rows.length - 1]?.timestamp) return { messages: rows, hasMore: true };
+    rows.push(m);
+  }
+  return { messages: rows, hasMore: false };
 }
 
 export const getAllMessages = query({
@@ -2186,6 +2190,31 @@ export const getAllMessages = query({
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more_above: hasMore,
       oldest_timestamp: messages.length > 0 ? messages[0].timestamp : null,
+    });
+  },
+});
+
+export const listCleanMessages = query({
+  args: {
+    conversation_id: v.string(),
+    before: v.optional(v.number()),
+    drawable: v.optional(v.number()),
+    share_token: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const authUserId = await getAuthUserId(ctx);
+    const conversation = await getConversationByRawId(ctx, args.conversation_id);
+    if (!conversation) return null;
+    const accessLevel = await checkConversationAccess(ctx, authUserId, conversation, args.share_token);
+    if (accessLevel === "denied") return null;
+    const page = await pageCleanRows(ctx.db, conversation._id, {
+      before: args.before,
+      drawable: Math.min(Math.max(args.drawable ?? 20, 1), CLEAN_PAGE_MAX_DRAWABLE),
+    });
+    return sanitizeConvexObjectKeys({
+      ...page,
+      revision: conversation.transcript_revision ?? 0,
+      rows: await attachSenderIdentities(ctx, conversation, page.rows, accessLevel, authUserId),
     });
   },
 });
