@@ -10,7 +10,7 @@ import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
 import { agentPriorityNote } from "./lib/agentPriority";
-import { allRolesInBoundary, liveRoleByHandle, roleByHandleForRead } from "./lib/orgAccess";
+import { allRolesInBoundary, liveRoleByHandle, machineryRole, roleByHandleForRead } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
 import { ownerOf } from "@codecast/shared/contracts/orgLead";
 import { matchHandle, teamRoster } from "./lib/mentionResolve";
@@ -364,7 +364,7 @@ export async function resolveAssigneeStr(
     const handle = assignee.slice(1).trim();
     const match = lookupTeam ? matchHandle(await teamRoster(ctx, lookupTeam), handle) : null;
     if (match && !match.is_bot) return match._id.toString();
-    const role = await roleByHandle(handle);
+    const role = (await roleByHandle(handle)) ?? (handle.toLowerCase() === "release" && lookupSeat && !opts.read ? await machineryRole(ctx, lookupSeat) : null);
     if (role) return settle(role);
     const anyone = await resolveAssigneeToUserId(ctx, handle, lookupTeam);
     if (!anyone) throw new Error(await nobodyAnswersMessage(ctx, handle, lookupTeam));

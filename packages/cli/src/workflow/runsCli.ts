@@ -280,7 +280,9 @@ export function cancelRefusal(run: Pick<RunListRow, "workflow_slug" | "workflow_
 }
 
 /** `cast workflow cancel <run>`. */
-export async function cancelRun(deps: PublishDeps, ref: string, options: { json?: boolean; reason?: string }): Promise<void> {
+export async function cancelRun(deps: PublishDeps, ref: string, options: { json?: boolean; reason?: string; then?: string }): Promise<void> {
+  if (options.then && options.then !== "requeue" && options.then !== "replaced") fail(`--then takes requeue or replaced, not "${options.then}"`);
+  if (options.then === "replaced" && !options.reason?.trim()) fail("--then replaced needs --reason naming the change that carries it");
   const run = await runByRef(deps, ref).catch((e: Error) => fail(e.message));
   if (!run) fail(`${ref} has no run`);
   if (run.status === "completed" || run.status === "failed") fail(`${ref}'s run already ended (${run.status}); nothing to cancel`);
@@ -292,7 +294,7 @@ export async function cancelRun(deps: PublishDeps, ref: string, options: { json?
     : null;
   const refused = cancelRefusal(run, me);
   if (refused) fail(refused);
-  const body = { run_id: run._id, ...(from ? { from_session: from } : {}), ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}) };
+  const body = { run_id: run._id, ...(from ? { from_session: from } : {}), ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}), ...(options.then ? { then: options.then } : {}) };
   const cancel = (b: Record<string, unknown>) => apiPost(deps, "/cli/workflow-runs/cancel", b, { exitOnError: false });
   const result = await cancel(body)
     .catch((e: unknown) => (isOlderBackendRefusal(e) ? cancel({ run_id: run._id }) : Promise.reject(e))).catch((e: Error) =>

@@ -1326,6 +1326,31 @@ the person's checkout, else at Fix not frozen. Each way back to the session
 session behind it stops where it would brief one: Conflict, Found work, Deploy
 failed.
 
+### Owed: a stopped change is taken up again
+
+A change run that fails leaves its change owed (`owedChanges.ts`, the rule in
+`lib/owedRules.ts`) until the change is on main, its task closes, a newer
+change run exists, or a person stops it. A cron looks at each owed run and
+does one thing:
+
+| What stopped it | What happens |
+|---|---|
+| The task has an open blocker | It waits and names the blocker |
+| `cast workflow cancel --then requeue` | It restarts once, on the machine that holds its work, and waits for that machine as long as it takes |
+| Its machine died, or a shared incident holds it | It is left to `machineDeaths.ts` or `flowStops.ts`, until no try of theirs is coming |
+| Anything else | Its session hears of the stop once, from the runner or a minute later from `runStopTell.ts`, and has two hours from 15 minutes after the stop; if it does nothing by then, or is gone, one new session takes over; when that one is gone or did nothing either, the person who asked is told it is theirs to decide |
+
+After four hours the person who asked is told once, unless a blocker holds it.
+A session counts as doing something while it is in a turn, parked on checked
+background work, or active in the last 15 minutes; one that pinned `dormant`
+has two hours. An open but idle session does not hold the change. Only a session
+the run's owner may message, and whose account may read the run, hears of it.
+`--then replaced` and a person's own cancel owe nothing. The record of how long
+a change is owed and what was tried goes on over resumes and newer runs, and
+ends when the change lands, its task closes or its newest run is given up: what is
+sent on the task after that starts a new one. From main a change
+goes out by itself, and `deployBehind.ts` reports a target that stays behind.
+
 ### Machine slots: heavy stations take turns on one machine
 
 A Ship runs on the asking machine's daemon, so every Ship started there runs

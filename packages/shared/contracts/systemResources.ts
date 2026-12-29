@@ -42,6 +42,8 @@ export interface ResourcePoint {
   diskWriteBytesPerSecond?: number;
   networkReceivedBytesPerSecond?: number;
   networkSentBytesPerSecond?: number;
+  /** Free bytes on the disk that holds the home folder, where checkouts live. */
+  diskFreeBytes?: number;
   /** The daemon's load governor level when sampled (packages/cli/src/loadGovernor.ts). */
   governor?: "calm" | "busy" | "over";
 }

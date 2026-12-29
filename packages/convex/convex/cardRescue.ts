@@ -21,7 +21,7 @@ import { untoldClosedPages } from "./lib/cardPageClose";
 import { cardRecipients } from "./lib/cardRecipients";
 import { readerPages } from "./lib/cardPages";
 import { askerCanAct, openDecisions } from "./lib/cardReaders";
-import { liveRoleByHandle } from "./lib/orgAccess";
+import { liveRoleByHandle, machineryRole } from "./lib/orgAccess";
 import { ownDevice } from "./lib/ownDevice";
 import { boundSessionsOf } from "./lib/taskOwner";
 import { runWorkflowOf } from "./lib/runGraph";
@@ -83,13 +83,13 @@ async function readerState(ctx: any, c: Conv | null, now: number): Promise<"read
   return now - since <= READER_ASK_MS ? "asking" : "unanswered";
 }
 
-/** The role that answers for the machinery of the flow the card came from: its `machine_owner`, else @release. */
+/** The role that answers for the machinery of the flow the card came from: its `machine_owner`, else machineryRole's. */
 async function machineOwner(ctx: any, card: Card): Promise<Doc<"org_roles"> | null> {
   const run = card.workflow_run_id ? await ctx.db.get(card.workflow_run_id) : null;
   const flow = run ? await runWorkflowOf(ctx, run) : null;
   const named = (flow as { source?: string } | null)?.source?.match(/\bmachine_owner\s*=\s*"@([\w-]+)"/)?.[1];
   const boundary = card.team_id ? { team_id: card.team_id } : { scope_user_id: card.user_id };
-  return (named ? await liveRoleByHandle(ctx, boundary, named) : null) ?? (await liveRoleByHandle(ctx, boundary, "release"));
+  return (named ? await liveRoleByHandle(ctx, boundary, named) : null) ?? (await machineryRole(ctx, boundary));
 }
 
 async function ownerOf(ctx: any, card: Card, to: Owner["to"]): Promise<Owner | null> {
