@@ -106,3 +106,8 @@ export function phoneDeliveryLabel(phone: MyPhone | null | undefined): string {
   if (!phone.verified) return "Not paired";
   return phone.opted_out ? "Texts off" : "Paired";
 }
+
+/** Said on the pairing screen, because a phone that texted STOP gets no reply. */
+export function stoppedPairingText(line: string): string {
+  return `That phone texted STOP before. Text START to ${formatHandle(line)}, then send the pairing text again.`;
+}

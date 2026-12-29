@@ -19,6 +19,7 @@ import {
   makeAgentPrivate,
   pairingText,
   smsLink,
+  stoppedPairingText,
 } from "../../lib/phoneSettings";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
@@ -63,7 +64,7 @@ export function PhoneDialog({ source, open, onOpenChange }: {
 }
 
 export function PhoneSettings({ source = "settings", onClose }: { source?: PhoneSource; onClose?: () => void }) {
-  const { phone, pairing, error, retry, replacing, replace, cancelReplace } = usePhonePairing(source);
+  const { phone, pairing, stopped, error, retry, replacing, replace, cancelReplace } = usePhonePairing(source);
   const t = useT();
   return (
     <SettingsSection>
@@ -75,7 +76,7 @@ export function PhoneSettings({ source = "settings", onClose }: { source?: Phone
       ) : error ? (
         <SettingsRow label={error}><Button size="sm" onClick={retry}>{t("Try again")}</Button></SettingsRow>
       ) : pairing ? (
-        <PairingWait line={pairing.line} token={pairing.token} />
+        <PairingWait line={pairing.line} token={pairing.token} stopped={stopped} />
       ) : (
         <SettingsRow label={t("Preparing your message…")} />
       )}
@@ -83,7 +84,7 @@ export function PhoneSettings({ source = "settings", onClose }: { source?: Phone
   );
 }
 
-function PairingWait({ line, token }: { line: string; token: string }) {
+function PairingWait({ line, token, stopped }: { line: string; token: string; stopped: boolean }) {
   const t = useT();
   const platform = visitorPlatform() === "ios" ? "ios" : /Android/i.test(navigator.userAgent) ? "android" : "qr";
   const body = pairingText(token);
@@ -100,7 +101,11 @@ function PairingWait({ line, token }: { line: string; token: string }) {
         ) : (
           <Button asChild variant="cyan"><a href={link}><MessageSquare className="size-4" />{t("Open Messages")}</a></Button>
         )}
-        <span role="status" className="text-xs text-sol-text-muted">{t("Waiting for your text…")}</span>
+        {stopped ? (
+          <SettingsCallout tone="warning"><span role="status">{stoppedPairingText(line)}</span></SettingsCallout>
+        ) : (
+          <span role="status" className="text-xs text-sol-text-muted">{t("Waiting for your text…")}</span>
+        )}
       </div>
       <CopyRow label={t("Copy number")} value={line} display={formatHandle(line)} />
       <CopyRow label={t("Copy message")} value={body} display={<>{body.slice(0, -token.length)}<span className="whitespace-nowrap font-mono text-[13px]">{token}</span></>} />
