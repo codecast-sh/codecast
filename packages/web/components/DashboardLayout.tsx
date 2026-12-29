@@ -113,6 +113,7 @@ import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
 import { AddressedPrefetchFeeder } from "../hooks/useAddressedPrefetch";
+import { OverviewAheadFeeder } from "../hooks/useOverviewAhead";
 import { useSyncLineDecisionsEverywhere } from "../hooks/useSyncSessionDecisions";
 import { useSyncOpenDecisionDetails } from "../hooks/useSyncDecisionDetail";
 import { DecisionPagesFeeder, DecisionFramesPreload } from "./decisions/DecisionPagePrefetch";
@@ -575,6 +576,7 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
     {isSyncHost ? <HostFeeders /> : null}
     {isSyncHost ? <ChatPrefetchFeeder /> : null}
     <AddressedPrefetchFeeder />
+    {isSyncHost ? <OverviewAheadFeeder /> : null}
   </>;
 }
 
