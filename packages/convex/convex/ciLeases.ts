@@ -428,7 +428,7 @@ export const claim = mutation({
       await takeBack(ctx, row, now);
       return { claimed: false as const, reason: "abandoned" as const, lease: view((await ctx.db.get(row._id))!, now) };
     }
-    const takeover = row.status === "running" ? { taken_from: { host: row.host ?? "?", ...(row.run_id ? { run_id: row.run_id } : {}), heartbeat_at: row.heartbeat_at ?? 0 } } : {};
+    const takeover = row.status === "running" ? { ...displaced(row), taken_from: { host: row.host ?? "?", ...(row.run_id ? { run_id: row.run_id } : {}), heartbeat_at: row.heartbeat_at ?? 0 } } : {};
     await ctx.db.patch(row._id, { ...holder, ...takeover, attempts: row.attempts + 1, conclusion: undefined, ...(args.before && !row.before ? { before: sha40(args.before) } : {}) });
     await widenBelow(ctx, team, repository, args.lane, (await ctx.db.get(row._id))!);
     await postLeaseStatus(ctx, row._id);
@@ -446,6 +446,9 @@ export async function benchHost(ctx: any, pool: Doc<"ci_pools"> | null, host: st
   await ctx.db.patch(pool._id, { benched: at === undefined ? others : [...others, { host, at }] });
 }
 
+/** A lease's displaced runs once its present one is among them. */
+const displaced = (r: Doc<"ci_leases">) => (r.run_id ? { displaced: [...(r.displaced ?? []), r.run_id].slice(-20) } : {});
+
 /**
  * A running lease leaves its host: queued again for another, or done as infra after MAX_ATTEMPTS claims. The run it had
  * no longer speaks for it either way (runRecorded, finish), and a host that never got it started is benched, whichever
@@ -456,7 +459,7 @@ async function takeBack(ctx: any, r: Doc<"ci_leases">, now: number, unstarted = 
   if (POOL_RUNS_PER_HOST[r.repository] !== undefined && r.team_id && r.host && (unstarted || (await anyStuck(ctx, [r], now)))) await benchHost(ctx, await poolOf(ctx, r.team_id, r.repository), r.host, now);
   await ctx.db.patch(r._id, {
     ...(abandoned ? { status: "done", conclusion: "infra" } : { status: "queued", heartbeat_at: undefined }),
-    host: undefined, run_id: undefined, taken_from: { host: r.host ?? "?", ...(r.run_id ? { run_id: r.run_id } : {}), heartbeat_at: r.heartbeat_at ?? 0 }, updated_at: now,
+    ...displaced(r), host: undefined, run_id: undefined, taken_from: { host: r.host ?? "?", ...(r.run_id ? { run_id: r.run_id } : {}), heartbeat_at: r.heartbeat_at ?? 0 }, updated_at: now,
   });
   await postLeaseStatus(ctx, r._id);
   return abandoned ? "abandoned" : "requeued";
@@ -472,7 +475,7 @@ async function runShown(ctx: any, r: Doc<"ci_leases">): Promise<boolean> {
 
 /** Whether one of these running leases has been held for NO_RUN_MS, its host alive or not, without its run starting. */
 async function anyStuck(ctx: any, rows: Doc<"ci_leases">[], now: number): Promise<boolean> {
-  for (const r of rows) if (r.claimed_at !== undefined && r.claimed_at < now - NO_RUN_MS && !(await runShown(ctx, r))) return true;
+  for (const r of rows) if (r.status === "running" && r.claimed_at !== undefined && r.claimed_at < now - NO_RUN_MS && !(await runShown(ctx, r))) return true;
   return false;
 }
 
@@ -492,7 +495,7 @@ export async function runRecorded(ctx: any, team: Id<"teams">, a: { repository: 
     await benchHost(ctx, await poolOf(ctx, team, a.repository), a.host);
     return true;
   }
-  return !leases.some((l) => of(l.taken_from?.run_id) || (l.status === "running" && !leaseExpired(l, now)));
+  return !leases.some((l) => of(l.taken_from?.run_id) || l.displaced?.some(of) || (l.status === "running" && !leaseExpired(l, now)));
 }
 
 /**
@@ -516,14 +519,16 @@ export const heartbeat = mutation({
   },
 });
 
-/** The holder's run ended: the lease is done with its conclusion (success, failure, infra, or not_triggered). */
+/** The holder's run ended: the lease is done with its conclusion (success, failure, infra, or not_triggered).
+ *  `unstarted` as on a release. */
 export const finish = mutation({
-  args: { ...auth, ...key, host: v.string(), run_id: v.string(), conclusion: v.string() },
+  args: { ...auth, ...key, host: v.string(), run_id: v.string(), conclusion: v.string(), unstarted: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const { team, repository } = await teamOf(ctx, args);
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane, args.event ?? "push");
     if (!row || row.host !== args.host || row.run_id !== args.run_id) return { finished: false, holder: row?.host ?? null };
     const now = Date.now();
+    if (args.unstarted && POOL_RUNS_PER_HOST[repository] !== undefined) await benchHost(ctx, await poolOf(ctx, team, repository), args.host, now);
     await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
     await postLeaseStatus(ctx, row._id);
     await supersedeJudged(ctx, team, repository, args.lane, row, args.conclusion);
@@ -547,7 +552,7 @@ async function closeRunnerRows(ctx: any, repository: string, sha: string, which:
 }
 
 /** The holder gives the sha back unrun: queued again for the next host. `unstarted` says that it could not start the run
- *  (ciPoolHost.ts), which benches it; without, it had a reason that is not its own fault (it is shutting down). */
+ *  (ciPoolHost.ts, ciRun/command.ts), which benches it; without, it had a reason that is not its own fault (it is shutting down). */
 export const release = mutation({
   args: { ...auth, ...key, host: v.string(), run_id: v.string(), unstarted: v.optional(v.boolean()) },
   handler: async (ctx, args) => {

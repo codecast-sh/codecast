@@ -153,18 +153,20 @@ export async function runCi(shaArg: string, opts: RunOptions, deps: Deps): Promi
     code = await runCiOnce(shaArg, opts, deps, lease, (c) => { conclusion = c; });
   } finally {
     // A run that lost its lease leaves the sha to the host that took it over; one that gave it back left it queued.
-    if (lease.key && !lease.lost && !lease.released) await deps.post?.("/cli/ci/lease/finish", { ...lease.key, conclusion }).catch((err) => deps.log(`lease finish failed: ${err instanceof Error ? err.message : String(err)}`));
+    if (lease.key && !lease.lost && !lease.released) await deps.post?.("/cli/ci/lease/finish", { ...leaseBody(lease), conclusion }).catch((err) => deps.log(`lease finish failed: ${err instanceof Error ? err.message : String(err)}`));
   }
   return code;
 }
 
-type Lease = { lost: boolean; released: boolean; key: null | Record<string, unknown> };
+/** `unstarted`: this host could not start the run at all, which the server benches it for (ciLeases.ts takeBack). */
+type Lease = { lost: boolean; released: boolean; unstarted?: true; key: null | Record<string, unknown> };
+const leaseBody = (lease: Lease) => ({ ...lease.key, ...(lease.unstarted ? { unstarted: true } : {}) });
 
 /** Give the lease back unrun or unrecorded: queued again, for the next host's tick. */
 async function releaseLease(lease: Lease | undefined, deps: Deps): Promise<void> {
   if (!lease?.key || lease.lost || lease.released) return;
   lease.released = true;
-  await deps.post?.("/cli/ci/lease/release", lease.key).catch((err) => deps.log(`lease release failed: ${err instanceof Error ? err.message : String(err)}`));
+  await deps.post?.("/cli/ci/lease/release", leaseBody(lease)).catch((err) => deps.log(`lease release failed: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 /** An infra first attempt, recorded nowhere: its directory set aside, this host leaving the sha alone a while, the lease queued again. */
@@ -286,12 +288,14 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     const jobFile = path.join(state, `${id}.job.json`);
     const payload = JSON.stringify({ input: base_, secrets, uid: process.getuid?.(), gid: process.getgid?.() });
     const put = sh("sudo", ["-n", "sh", "-c", 'mkdir -p -m 755 "$1" && install -m 600 -o root -g root /dev/stdin "$2"', "_", state, jobFile], { input: payload });
+    if (put.code !== 0 && lease) lease.unstarted = true;
     if (put.code !== 0) throw new Error(`could not hand the run to root (sudo): ${put.err}`);
     const unit = `ownci-${id}`;
     const start = sh("sudo", ["-n", "systemd-run", "--quiet", "--collect", `--unit=${unit}`, `--slice=ownci-${id.replace("-", "_")}.slice`,
       "-p", "RuntimeMaxSec=21600", "-p", "WorkingDirectory=/", "-p", `StandardOutput=append:${out}/runner.log`, "-p", `StandardError=append:${out}/runner.log`,
       "--setenv=HOME=/root", "--setenv=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
       ...selfArgv(), "ci", "run-inner", jobFile]);
+    if (start.code !== 0 && lease) lease.unstarted = true;
     if (start.code !== 0) throw new Error(`could not start ${unit}: ${start.err}`);
     stopRun = () => { sh("sudo", ["-n", "systemctl", "stop", `ownci-${id.replace("-", "_")}.slice`]); };
     const active = () => ["active", "activating", "deactivating"].includes(sh("systemctl", ["is-active", `${unit}.service`]).out);

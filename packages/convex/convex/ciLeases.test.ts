@@ -526,9 +526,9 @@ describe("a host of a pool that holds its hosts to their runs", () => {
       ...w, ask,
       claim: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.claim, lease(repository, sha, host)),
       beat: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.heartbeat, lease(repository, sha, host)),
-      show: (sha: string, host: string) => me.mutation(api.ciVerdicts.record, { repository: OURS, sha, name: "ci", run_kind: "landing", host, run_id: `castci-${sha.slice(0, 12)}-${host}`, started_at: Date.now(), status: "in_progress", jobs: [] }),
+      show: (sha: string, host: string, done?: "success") => me.mutation(api.ciVerdicts.record, { repository: OURS, sha, name: "ci", run_kind: "landing", host, run_id: `castci-${sha.slice(0, 12)}-${host}`, started_at: Date.now(), ...(done ? { status: "completed" as const, conclusion: done } : { status: "in_progress" as const }), jobs: [] }),
       release: (sha: string, host: string, unstarted: boolean) => me.mutation(api.ciLeases.release, { ...lease(OURS, sha, host), unstarted }),
-      finish: (sha: string, host: string) => me.mutation(api.ciLeases.finish, { ...lease(OURS, sha, host), conclusion: "success" }),
+      finish: (sha: string, host: string, how: { conclusion: string; unstarted?: boolean } = { conclusion: "success" }) => me.mutation(api.ciLeases.finish, { ...lease(OURS, sha, host), ...how }),
       age: (sha: string, ms: number, beat = false) => w.t.run(async (ctx) => { const r = (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!; await ctx.db.patch(r._id, { claimed_at: Date.now() - ms, ...(beat ? { heartbeat_at: Date.now() - ms } : {}) }); }),
       row: (sha: string) => w.t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!),
       benched: async () => (await w.t.query(internal.ciLeases.demand, { repository: OURS }))[0].benched_hosts ?? [],
@@ -619,6 +619,33 @@ describe("a host of a pool that holds its hosts to their runs", () => {
       await w.claim(SHA, "h1");
       expect(await w.release(SHA, "h1", unstarted)).toEqual({ released: true });
       expect(await w.row(SHA)).toMatchObject({ status: "queued" });
+      expect((await w.claim(SHA2, "h1")).claimed).toBe(!unstarted);
+    }
+  });
+
+  test("every run a job was taken from stays without a say, also once a later one finished it", async () => {
+    const w = await world();
+    await w.ask(OURS, SHA);
+    for (const h of ["h1", "h2"]) {
+      await w.claim(SHA, h);
+      await w.age(SHA, NO_RUN_MS + 1000);
+      await w.beat(SHA, h);
+    }
+    await w.claim(SHA, "h3");
+    await w.show(SHA, "h3", "success");
+    await w.finish(SHA, "h3");
+    for (const h of ["h1", "h2"]) expect(await w.show(SHA, h)).toMatchObject({ written: false, conclusion: "success" });
+  });
+
+  test("a job that ended without a run costs its host nothing later, unless the host could not start it", async () => {
+    for (const unstarted of [false, true]) {
+      const w = await world();
+      for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+      await w.claim(SHA, "h1");
+      await w.finish(SHA, "h1", { conclusion: unstarted ? "infra" : "refused", unstarted });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect(await w.claim(SHA, "h2")).toMatchObject({ claimed: false, reason: "done" });
+      expect(await w.benched()).toEqual(unstarted ? ["h1"] : []);
       expect((await w.claim(SHA2, "h1")).claimed).toBe(!unstarted);
     }
   });

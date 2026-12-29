@@ -193,6 +193,8 @@ export const deployTables = {
     attempts: v.number(),
     // The previous holder a takeover replaced, and why.
     taken_from: v.optional(v.object({ host: v.string(), run_id: v.optional(v.string()), heartbeat_at: v.number() })),
+    // The runs the job was taken from, every one: a late report of theirs never speaks for it (ciLeases.runRecorded).
+    displaced: v.optional(v.array(v.string())),
     conclusion: v.optional(v.string()),
     // A push lease finished at birth with its sha's passed landing run (ciLeases.ts adoptLanding): that lease.
     verdict_from: v.optional(v.id("ci_leases")),
