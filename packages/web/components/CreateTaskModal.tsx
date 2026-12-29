@@ -297,7 +297,6 @@ export function CreateTaskModal({ onClose, teamMembers, currentUser, defaults }:
     if (dictation.running()) dictation.finishThen(submitNow);
     else submitNow();
   };
-  const focusDescription = useCallback(() => editorRef.current?.commands.focus(), []);
 
   return (
     <CreateDialog
@@ -363,7 +362,7 @@ export function CreateTaskModal({ onClose, teamMembers, currentUser, defaults }:
           currentUser={currentUser}
         />
         <div className="ml-auto">
-          <DictateControls dictation={dictation} size="bare" onMenuClosed={focusDescription} />
+          <DictateControls dictation={dictation} size="bare" />
         </div>
       </div>
     </CreateDialog>

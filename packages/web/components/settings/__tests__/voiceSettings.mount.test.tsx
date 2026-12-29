@@ -23,10 +23,11 @@ test("the review reads at a glance, and as plain lines on the phone", async () =
   for (const l of lines) assert.equal(l.split(":").length, 2, `one colon per line: ${l}`);
 });
 
-async function mount(enabled: boolean, count: number) {
+async function mount(enabled: boolean, count: number, stored: Record<string, string> = {}) {
   const { JSDOM } = await import("jsdom");
   const d = new JSDOM('<div id="root"></div>', { url: "https://local.codecast.sh/", pretendToBeVisual: true });
   const w = d.window as any;
+  for (const [k, v] of Object.entries(stored)) w.localStorage.setItem(k, v);
   const restore = replaceGlobals({
     window: w, document: w.document, navigator: w.navigator, IS_REACT_ACT_ENVIRONMENT: true,
     HTMLElement: w.HTMLElement, HTMLButtonElement: w.HTMLButtonElement, Element: w.Element, Node: w.Node, MutationObserver: w.MutationObserver, getComputedStyle: w.getComputedStyle.bind(w),
@@ -135,6 +136,42 @@ test("Dictation is a plain switch above recognition: one press turns it on, one 
     assert.deepEqual(writes, [true, false]);
   } finally {
     await m.done();
+  }
+});
+
+test("the dictation language shows while Dictation is on, starts at what this device kept, and remembers a choice", async () => {
+  const m = await mount(false, 0);
+  try {
+    const { act } = await import("react");
+    const { useInboxStore } = await import("../../../store/inboxStore");
+    const { readDictationLanguage } = await import("../../../lib/dictation/host");
+    const KEY = "codecast.dictation.language";
+    const select = () => m.q('select[aria-label="Dictation language"]') as HTMLSelectElement | null;
+    const turn = (on: boolean) => act(async () => useInboxStore.setState({ currentUser: { ...useInboxStore.getState().currentUser, dictation_enabled: on } } as any));
+    const pick = (value: string) =>
+      act(async () => {
+        select()!.value = value;
+        select()!.dispatchEvent(new m.w.Event("change", { bubbles: true }));
+      });
+    await turn(false);
+    assert.equal(select(), null, "nothing to pick while there is no mic");
+    await turn(true);
+    assert.equal(select()!.options.length, 22);
+    assert.equal(select()!.selectedOptions[0].textContent, "Auto");
+    await pick("ja");
+    assert.equal(m.w.localStorage.getItem(KEY), "ja");
+    assert.equal(readDictationLanguage(), "ja", "what the next recording asks for");
+    assert.equal(select()!.selectedOptions[0].textContent, "Japanese");
+    await pick("");
+    assert.equal(m.w.localStorage.getItem(KEY), null);
+  } finally {
+    await m.done();
+  }
+  const kept = await mount(false, 0, { "codecast.dictation.language": "fr" });
+  try {
+    assert.equal((kept.q('select[aria-label="Dictation language"]') as HTMLSelectElement).value, "fr");
+  } finally {
+    await kept.done();
   }
 });
 

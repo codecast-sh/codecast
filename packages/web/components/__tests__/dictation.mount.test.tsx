@@ -38,7 +38,6 @@ test("no mic while dictation is off", async () => {
   useInboxStore.setState({ currentUser: { _id: "u", dictation_enabled: false } as any } as any);
   const c = await mountComposer();
   expect(c.button("Dictate")).toBeNull();
-  expect(c.button("Dictation settings")).toBeNull();
   await c.unmount();
 });
 
@@ -48,7 +47,8 @@ test("the mic sits just before send, in the row or the foot that holds it", asyn
     const mic = c.button("Dictate")!;
     const send = c.container.querySelector('button[aria-label="Send"]')!;
     expect(mic).not.toBeNull();
-    expect(c.button("Dictation settings")).not.toBeNull();
+    // The mic is the only control: its language is picked in Settings › Voice.
+    expect(mic.closest("[data-dictation]")!.querySelectorAll("button").length).toBe(1);
     // Same row as send, and before it.
     expect(mic.closest("div.flex")?.parentElement?.contains(send)).toBe(true);
     expect(mic.compareDocumentPosition(send) & w.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -77,9 +77,8 @@ test("press the mic, words stream in at the end, Enter sends them", async () => 
   await c.key("Enter");
   // Waiting for the last words: nothing sent yet.
   expect(c.container.querySelector('[data-dictation="finishing"]')).not.toBeNull();
-  // The box is full already, so the spinner beside ✕ is what says words are still coming.
+  // The box is full already, so the ring around ✕ is what says words are still coming.
   expect(c.container.querySelector('[aria-label="Finishing dictation"]')).not.toBeNull();
-  expect(c.container.querySelector('[data-dictate-slot]')!.parentElement!.hasAttribute("data-dictate-recording")).toBe(true);
   expect(c.sent).toEqual([]);
   await act(async () => { host.endFinish!(); });
   await flush();
@@ -213,17 +212,12 @@ test("any team of the person's without an OpenAI BAA dims the mic, and a click o
   const mic = c.button(line)!;
   expect([mic.disabled, mic.getAttribute("aria-disabled")]).toEqual([false, "true"]);
   expect(mic.getAttribute("data-dictation-reason")).toBe(line);
-  // The struck mic: dimmed alone it read as the row's other quiet icons. Its caret
-  // stays, dimmed, so the row keeps its width.
+  // The struck mic: dimmed alone it read as the row's other quiet icons.
   expect(mic.querySelector("svg")!.getAttribute("class")).toContain("lucide-mic-off");
-  const caret = c.button("Dictation settings")!;
-  for (const b of [mic, caret]) expect(b.className).toContain("text-sol-text-dim/40");
-  expect(mic.closest("[data-dictation]")!.querySelectorAll("[data-dictate-target]").length).toBe(2);
+  expect(mic.className).toContain("text-sol-text-dim/40");
   await c.press(line);
   expect(toasts).toEqual([`error: ${line}`]);
-  // The caret says the same, and neither starts a recording.
-  await act(async () => { caret.click(); });
-  expect(toasts).toEqual([`error: ${line}`, `error: ${line}`]);
+  // It says so, and starts no recording.
   expect(c.button("Cancel dictation")).toBeNull();
   expect(dictationRunning()).toBe(false);
   await c.unmount();
@@ -292,27 +286,6 @@ test("typing into the box mid-recording stops it and keeps the person's text", a
   // The person's own typing stopped it: nothing to say, on the mic or in a toast.
   expect(mic.getAttribute("data-dictation-reason")).toBeNull();
   expect(toasts).toEqual([]);
-  await c.unmount();
-});
-
-test("the caret menu lists the languages, the current one checked, and remembers a choice", async () => {
-  w.localStorage.removeItem("codecast.dictation.language");
-  const c = await mountComposer();
-  const caret = c.button("Dictation settings")!;
-  await act(async () => {
-    caret.dispatchEvent(new w.PointerEvent("pointerdown", { bubbles: true, button: 0, ctrlKey: false }));
-  });
-  await flush();
-  const menu = w.document.querySelector('[role="menu"]') as HTMLElement | null;
-  expect(menu?.textContent).toContain("Dictation settings");
-  expect(menu?.textContent).toContain("Language");
-  const items = Array.from(w.document.querySelectorAll('[role="menuitemcheckbox"]')) as HTMLElement[];
-  expect(items.length).toBe(22);
-  expect(items.find((i) => i.getAttribute("aria-checked") === "true")?.textContent).toBe("Auto");
-  const japanese = items.find((i) => i.textContent === "Japanese")!;
-  await act(async () => { japanese.click(); });
-  await flush();
-  expect(w.localStorage.getItem("codecast.dictation.language")).toBe("ja");
   await c.unmount();
 });
 
@@ -511,44 +484,6 @@ test("a comment box closes on Esc while another box records, and cancels its own
   await act(async () => { root.unmount(); });
   container.remove();
   await other.unmount();
-});
-
-test("a comment box: one Esc on the open language menu closes the menu, not the box", async () => {
-  const { CommentComposer } = await import("../comments/CommentComposer");
-  const container = w.document.createElement("div");
-  w.document.body.appendChild(container);
-  const root = createRoot(container);
-  let closed = 0;
-  await act(async () => {
-    root.render(
-      <ConvexProvider client={fakeConvex()}>
-        <CommentComposer conversationId="jx70000000000000000000000comment" enabled authed onSubmit={() => {}} onClose={() => { closed++; }} />
-      </ConvexProvider>,
-    );
-  });
-  const caret = container.querySelector('button[aria-label="Dictation settings"]') as HTMLButtonElement;
-  await act(async () => {
-    caret.dispatchEvent(new w.PointerEvent("pointerdown", { bubbles: true, button: 0, ctrlKey: false }));
-  });
-  await flush();
-  const menu = () => w.document.querySelector('[role="menu"]') as HTMLElement | null;
-  expect(menu()).not.toBeNull();
-  // Portalled to the body, but inside the box's React tree: its keydown reaches the box's capture handler.
-  const item = menu()!.querySelector('[role="menuitemcheckbox"]') as HTMLElement;
-  await act(async () => {
-    item.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
-  await flush();
-  expect(menu()).toBeNull();
-  expect(closed).toBe(0);
-  // With no menu open, Esc in the box closes it as before.
-  await act(async () => {
-    container.querySelector("textarea")!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
-  await flush();
-  expect(closed).toBe(1);
-  await act(async () => { root.unmount(); });
-  container.remove();
 });
 
 test("switching to the rich editor mid-recording carries the last words into it", async () => {
