@@ -118,6 +118,16 @@ export function sanitizeCanvasHtml(code: string): string {
   return getPurify().sanitize(code, PURIFY_CONFIG);
 }
 
+/** A diagram's SVG under the canvas's rules. Mermaid writes its labels as HTML inside foreignObject, which stays. */
+export function sanitizeDiagramSvg(svg: string): string {
+  return getPurify().sanitize(svg, {
+    ...PURIFY_CONFIG,
+    ADD_TAGS: [...PURIFY_CONFIG.ADD_TAGS, "foreignobject"],
+    ADD_ATTR: [...PURIFY_CONFIG.ADD_ATTR, "dominant-baseline"],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+  });
+}
+
 // A decision's page (lib/decisionPage.ts) says what it shows in the decision
 // kit's elements and their attributes (who wrote a message, when, which one is
 // at fault), so those stay whole. The rest of the policy is a canvas's: links
