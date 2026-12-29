@@ -33,7 +33,7 @@ import { isTeamMember } from "./privacy";
 import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 import { lineHostsRefuse } from "./ccSwitchAhead";
-import { withLimitMark } from "./lib/limitMarks";
+import { newestMark, withLimitMark } from "./lib/limitMarks";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation, POOL_PROFILE_PREFIX } from "@codecast/shared/contracts";
@@ -220,6 +220,11 @@ export class PoolReads {
 
   share(id: string): Promise<Share | null> {
     return this.once(`share|${id}`, () => shareById(this.ctx, id));
+  }
+
+  /** Drops the share rows read so far, for a caller that wrote to them. */
+  forgetShares(): void {
+    for (const key of [...this.memo.keys()]) if (/^(rows|share)\|/.test(key)) this.memo.delete(key);
   }
 
   /** The user and everyone on a team with them. */
@@ -589,7 +594,7 @@ async function bestSharedUsage(reads: PoolReads, userId: Id<"users">, emails: re
         seen.add(String(share._id));
         if (!(await reads.mayDraw(share, userId))) continue;
         const holder = holderProfile(await reads.holder(share), share.email);
-        const usage = holder?.usage;
+        const usage = withLimitMark(holder?.usage, share, Date.now());
         const at = usage?.fetched_at;
         if (!usage || typeof at !== "number" || at <= 0) continue;
         if (!best || at > best.at) best = { at, usage };
@@ -657,29 +662,31 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
 ): Promise<P[]> {
   const now = Date.now();
   const out: P[] = [];
-  if (profiles.some((p) => p.pool_share_id)) {
-    for (const p of profiles) {
-      if (!p.pool_share_id) { out.push(p); continue; }
-      const share = await reads.share(p.pool_share_id);
-      if (!share || !(await reads.mayDraw(share, userId))) continue;
-      const holder = holderProfile(await reads.holder(share), share.email);
-      // The holder's verdict on the account travels with its meter. A drawer
-      // never probes a copy it is not running, so without this a copy whose
-      // account lapsed kept its last reading (19% of the week, 74 hours old)
-      // and ranked as the roomiest target: the fleet moved onto it and every
-      // turn failed on "can't use your Claude subscription" (2026-12-18).
-      // The copy's own setup-token is the holder's sealed one, so it cannot
-      // vouch for the account: the copy reads as refused, which no live token
-      // overrides (canCarrySessions).
-      // The holder keeps the account's token, so a holder whose own login is
-      // dead with no live setup-token (a refused refresh, or an organization
-      // that refuses subscription access, which the heartbeat reports the same
-      // way) means every copy it sealed is dead with it.
-      const dead = p.access_refused_at ?? (profileNeedsSignIn(holder, Date.now()) ? holder?.login_expired_at : undefined);
-      out.push({ ...p, usage: withLimitMark(accountUsage(holder?.usage, p.usage), share, now), ...(dead ? { access_refused_at: dead } : {}) });
+  for (const p of profiles) {
+    if (!p.pool_share_id) {
+      // The person's own login of an account they pool: a limit message any
+      // machine printed counts here too.
+      const usage = withLimitMark(p.usage, p.email ? newestMark(await reads.rows(userId, normalizeEmail(p.email))) : undefined, now);
+      out.push(usage === p.usage ? p : { ...p, usage });
+      continue;
     }
-  } else {
-    out.push(...profiles);
+    const share = await reads.share(p.pool_share_id);
+    if (!share || !(await reads.mayDraw(share, userId))) continue;
+    const holder = holderProfile(await reads.holder(share), share.email);
+    // The holder's verdict on the account travels with its meter. A drawer
+    // never probes a copy it is not running, so without this a copy whose
+    // account lapsed kept its last reading (19% of the week, 74 hours old)
+    // and ranked as the roomiest target: the fleet moved onto it and every
+    // turn failed on "can't use your Claude subscription" (2026-12-18).
+    // The copy's own setup-token is the holder's sealed one, so it cannot
+    // vouch for the account: the copy reads as refused, which no live token
+    // overrides (canCarrySessions).
+    // The holder keeps the account's token, so a holder whose own login is
+    // dead with no live setup-token (a refused refresh, or an organization
+    // that refuses subscription access, which the heartbeat reports the same
+    // way) means every copy it sealed is dead with it.
+    const dead = p.access_refused_at ?? (profileNeedsSignIn(holder, Date.now()) ? holder?.login_expired_at : undefined);
+    out.push({ ...p, usage: withLimitMark(accountUsage(holder?.usage, p.usage), share, now), ...(dead ? { access_refused_at: dead } : {}) });
   }
   const filled = await fillUnmeasuredSharedUsage(reads, userId, out);
   return withSpendCap(filled, caps ?? await spendCapsOf(ctx, userId, Date.now()));

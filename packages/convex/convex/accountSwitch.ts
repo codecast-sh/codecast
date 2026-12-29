@@ -1,4 +1,4 @@
-import { rankForMachine, type AccountChoice, isClosedSession } from "@codecast/shared/contracts";
+import { rankForMachine, isClosedSession } from "@codecast/shared/contracts";
 // Claude Code account switching + mass-continue for limit-blocked sessions.
 //
 // The daemon owns the actual swap (the credential lives in the machine's
@@ -72,8 +72,10 @@ import {
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, MANUAL_SWITCH_FLIGHT_MS, dropLineHostRefused, holdsManualTarget, hostsLineWork, lineHostsRefuse } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
-import { keptAccounts, machinesByAccount } from "./lib/accountSpread";
-import { markLimits } from "./lib/limitMarks";
+import { accountChoice } from "./lib/accountSpread";
+import { applyLimitMarks } from "./lib/limitMarks";
+import { recordLimits } from "./lib/limitEvidence";
+import { isLiveStation, parentsOf } from "./lib/liveStations";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { notifySwitchAsk } from "./lib/switchAsk";
 import { poolMasks, requestedLogin } from "./lib/poolLogins";
@@ -239,31 +241,6 @@ async function workerParks(
     if (parents.get(parentId)) workers.push(worker);
   }
   return { workers, parents: [...parents.values()].filter((p): p is Doc<"conversations"> => !!p), stations };
-}
-
-// Each conversation's parent, read once.
-async function parentsOf(
-  ctx: { db: any },
-  convs: Doc<"conversations">[],
-): Promise<Map<string, Doc<"conversations"> | null>> {
-  const parents = new Map<string, Doc<"conversations"> | null>();
-  for (const conv of convs) {
-    const parentId = conv.parent_conversation_id;
-    if (parentId && !parents.has(parentId)) parents.set(parentId, await ctx.db.get(parentId));
-  }
-  return parents;
-}
-
-// A workflow station nests under its run's log (lib/runLog.ts), where no agent
-// runs, and is a process of its own: it is revived as itself (jx73gnf,
-// 2026-10-23) and never dismissed with the workers. Its run waits on the park,
-// so a cleared flag reads a hand stopped on its limit as one that finished:
-// eleven onefix correctness reviews passed on nothing but Codex's limit reply,
-// and their changes went to a person to approve (2026-11-14). A station whose
-// row was dismissed or killed has left its run.
-function isLiveStation(conv: Doc<"conversations">, parents: Map<string, Doc<"conversations"> | null>): boolean {
-  const parent = conv.parent_conversation_id ? parents.get(conv.parent_conversation_id) : null;
-  return !!parent && isWorkflowRunLog(parent) && !conv.inbox_dismissed_at && !conv.inbox_killed_at;
 }
 
 async function dismissSkippedWorkersAutomatically(
@@ -1651,17 +1628,6 @@ export async function runningClaudeModels(
   return fleetModels(counted.flatMap((c) => (c.agent_type !== "codex" && c.model ? [c.model] : [])));
 }
 
-/** What this machine weighs beside the meters when it picks its next account. */
-async function accountChoice(ctx: { db: any }, machine: Doc<"devices">, online: Doc<"devices">[], now: number): Promise<AccountChoice> {
-  const machines = machinesByAccount(online, machine.device_id, now);
-  if (machine.is_remote) return { machines };
-  const [shares, devices] = await Promise.all([
-    ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", machine.user_id)).collect(),
-    ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", machine.user_id)).collect(),
-  ]);
-  return { machines, kept: keptAccounts(shares, devices, machine.device_id) };
-}
-
 export const switchAheadCheck = internalMutation({
   // device_id: a cloud host on its own fleet store (recoveryFleet).
   args: { user_id: v.id("users"), device_id: v.optional(v.string()) },
@@ -1761,6 +1727,12 @@ export const autoSwitchCheck = internalMutation({
         await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: args.user_id, device_id, due_at: now });
       }
     }
+    // Before anything can end the pass: a limit message is a fact about the
+    // account, whether or not this machine may act on it. The person's pass
+    // reads every machine, so one that is kept for its records or whose
+    // recovery is off still tells the others.
+    const limits = await recordLimits(ctx, args.user_id, hostPass ? online.filter((d) => d.device_id === args.device_id) : online,
+      [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept], now);
     // Every re-check this pass books is for the same machine.
     const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };
     const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop);
@@ -1782,7 +1754,7 @@ export const autoSwitchCheck = internalMutation({
     // parked sessions on the account they are leaving, or hop to another, and
     // dismiss the workers the switch is about to continue.
     const heldFleet = fleetAccount(primary.cc_accounts, now);
-    const heldProfiles = await poolUsageOverlay(ctx, args.user_id, primary.cc_accounts?.profiles ?? []);
+    const heldProfiles = applyLimitMarks(await poolUsageOverlay(ctx, args.user_id, primary.cc_accounts?.profiles ?? []), limits.get(primary.device_id), now);
     const manualHold = {
       now,
       fleetEmail: heldFleet.email,
@@ -1846,8 +1818,7 @@ export const autoSwitchCheck = internalMutation({
       return { acted: "probe_settling" };
     }
     const activeEmail = heldFleet.email;
-    const marked = await markLimits(ctx, primary, [...listed.blocked, ...listed.skipped], heldProfiles, now);
-    const activeProfiles = dropLineHostRefused(marked, primary, activeEmail);
+    const activeProfiles = dropLineHostRefused(heldProfiles, primary, activeEmail);
     const activeProfile = activeProfiles.find((p) => p.email && p.email === activeEmail);
     const codex = primary.codex_accounts;
     const turns = recoveryTurns(pass, now, activeProfile, codex?.profiles.find((p) => p.email === codex.active_email), held ? state.last_action_at : undefined);

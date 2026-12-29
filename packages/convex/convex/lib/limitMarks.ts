@@ -8,6 +8,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { CcUsage } from "@codecast/shared/contracts";
 import { isBannerTurn, newestSignificantMessage } from "../inboxFilters";
 import { blockedAt, fleetAccount } from "../ccAccountsShared";
+import { runsOnClaudeProfile } from "../sessionLaunch";
 import { zonedWallToUtc } from "./spendCaps";
 
 const WINDOW_MS = 5 * 3600_000;
@@ -70,21 +71,40 @@ export function withLimitMark<U extends CcUsage | null | undefined>(usage: U, ma
   return { ...usage, fetched_at: seen, session: { percent: 100, resets_at: until }, extra: undefined };
 }
 
-/** Marks the accounts this machine's parked sessions stopped on, and returns
- *  its profiles with those marks applied, for the decision being taken. */
-export async function markLimits<P extends Metered & { pool_share_id?: string }>(
+/** The newest mark among an account's rows. */
+export function newestMark(rows: readonly Mark[]): Mark | undefined {
+  return rows.reduce<Mark | undefined>((best, r) => ((r.limit_seen_at ?? 0) > (best?.limit_seen_at ?? 0) ? r : best), undefined);
+}
+
+/** The accounts found at their limit, by address. */
+export type LimitMarks = Map<string, { limit_until: number; limit_seen_at: number }>;
+
+/** Profiles with marks applied. An account nobody shares has no row to keep
+ *  its mark on, so the decision being taken gets it from here. */
+export function applyLimitMarks<P extends Metered>(profiles: P[], marks: LimitMarks | undefined, now: number): P[] {
+  if (!marks?.size) return profiles;
+  return profiles.map((p) => ({ ...p, usage: withLimitMark(p.usage, marks.get(key(p.email)), now) }));
+}
+
+/** Marks the accounts this machine's parked sessions stopped on, on their
+ *  share rows, and returns the marks. `readProfiles` gives the machine's
+ *  accounts with their current meters; it is called only when a banner with a
+ *  reset still ahead needs its account named. */
+export async function markLimits(
   ctx: { db: any },
   machine: Doc<"devices">,
   parks: readonly Doc<"conversations">[],
-  profiles: P[],
+  readProfiles: () => Promise<(Metered & { pool_share_id?: string })[]>,
   now: number,
-): Promise<P[]> {
-  const fleet = fleetAccount(machine.cc_accounts, now);
-  const marks = new Map<string, { limit_until: number; limit_seen_at: number }>();
+): Promise<LimitMarks> {
+  const marks: LimitMarks = new Map();
   const read = parks
-    .filter((c) => c.pending_api_error_kind === "limit" && c.agent_type !== "codex" && !c.cc_account && c.owner_device_id === machine.device_id)
+    .filter((c) => c.owner_device_id === machine.device_id && c.pending_api_error_kind === "limit" && c.agent_type !== "codex" && !c.cc_account && !runsOnClaudeProfile(c)
+      // A stop older than the window prints a reset that has passed.
+      && now - blockedAt(c) <= WINDOW_MS + RESET_MATCH_MS)
     .sort((a, b) => blockedAt(b) - blockedAt(a))
     .slice(0, PARKS_READ);
+  const banners: { until: number; at: number }[] = [];
   for (const c of read) {
     const tail: Doc<"messages">[] = await ctx.db
       .query("messages")
@@ -94,11 +114,15 @@ export async function markLimits<P extends Metered & { pool_share_id?: string }>
     const banner = newestSignificantMessage(tail);
     if (!banner || !isBannerTurn(banner) || typeof banner.timestamp !== "number") continue;
     const until = sessionLimitUntil(banner.content, banner.timestamp);
-    if (until === undefined || until <= now) continue;
-    const email = accountAtLimit({ until, at: banner.timestamp, profiles, fleetEmail: fleet.email, fleetSince: machine.cc_accounts?.active_since });
-    if (email && !((marks.get(email)?.limit_seen_at ?? 0) >= banner.timestamp)) marks.set(email, { limit_until: until, limit_seen_at: banner.timestamp });
+    if (until !== undefined && until > now) banners.push({ until, at: banner.timestamp });
   }
-  if (!marks.size) return profiles;
+  if (!banners.length) return marks;
+  const profiles = await readProfiles();
+  const fleet = fleetAccount(machine.cc_accounts, now);
+  for (const { until, at } of banners) {
+    const email = accountAtLimit({ until, at, profiles, fleetEmail: fleet.email, fleetSince: machine.cc_accounts?.active_since });
+    if (email && (marks.get(email)?.limit_seen_at ?? 0) < at) marks.set(email, { limit_until: until, limit_seen_at: at });
+  }
   for (const [email, mark] of marks) {
     const profile = profiles.find((p) => key(p.email) === email);
     const share: Doc<"account_shares"> | null = profile?.pool_share_id ? await ctx.db.get(profile.pool_share_id as Id<"account_shares">) : null;
@@ -106,8 +130,10 @@ export async function markLimits<P extends Metered & { pool_share_id?: string }>
       .query("account_shares")
       .withIndex("by_user_email", (q: any) => q.eq("user_id", share?.user_id ?? machine.user_id).eq("email", share?.email ?? email))
       .collect();
-    // The same reset is one fact: later banners of it write nothing.
-    for (const row of rows) if (row.limit_until !== mark.limit_until) await ctx.db.patch(row._id, mark);
+    // The newest banner stands, a later one of the same reset included: a
+    // meter read between the two outranks the first (withLimitMark). A machine
+    // that reports an older banner late changes nothing.
+    for (const row of rows) if ((row.limit_seen_at ?? 0) < mark.limit_seen_at) await ctx.db.patch(row._id, mark);
   }
-  return profiles.map((p) => ({ ...p, usage: withLimitMark(p.usage, marks.get(key(p.email)), now) }));
+  return marks;
 }
