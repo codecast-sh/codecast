@@ -26,6 +26,7 @@ import { enqueuePendingMessage, formatSessionMessage } from "./pendingMessages";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "./inboxFilters";
 import { titleWaitingSession } from "./lib/provisionalTitle";
 import { runningSlotOf } from "./lib/fleetSlots";
+import { refusedStartPending } from "./lib/refusedStart";
 export { fleetSlotOf, runningSlotOf } from "./lib/fleetSlots";
 import {
   ACTIVE_AGENT_STATUSES,
@@ -249,6 +250,9 @@ async function atRest(ctx: any, slot: RunningSlot, now: number): Promise<boolean
   // window has not begun either.
   const conv = await ctx.db.get(slot.conversationId);
   if (conv?.start_queue_key !== undefined) return false;
+  // Refused by its machine, which may run the start again by itself and asks no
+  // one for a slot then: given away, this one would leave two workers running.
+  if (conv && refusedStartPending(conv)) return false;
   // No session row once the start window has passed: the daemon reaped it
   // after its heartbeats stopped, so no agent is running there.
   return now - slot.row.at >= WORKER_START_WINDOW_MS;

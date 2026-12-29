@@ -22,6 +22,11 @@ const reasonOf = (error: string) => error.split("\n")[0].slice(0, 300);
 /** The key of a worker whose parent has heard that its start was refused for `reason`. */
 export const refusedStartTold = (reason: string): string => TOLD + reason;
 
+/** Whether a worker's refused start may still run: its machine, or a person, can start it for as long as its brief is queued. */
+export function refusedStartPending(w: WorkerRow): boolean {
+  return !w.message_count && !!w.has_pending_messages && /^(0:)?start-refused:/.test(w.hand_wake_notified_key ?? "");
+}
+
 /** Why this worker did not start, while its parent is still to hear it, else null. */
 export async function refusedStartUntold(ctx: { db: any }, w: WorkerRow, now: number): Promise<string | null> {
   if (w.message_count || w.inbox_killed_at || !w.hand_wake_notified_key?.startsWith(UNTOLD)) return null;
