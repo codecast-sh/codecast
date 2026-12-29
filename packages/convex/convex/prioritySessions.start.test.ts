@@ -153,6 +153,9 @@ describe("never a second one", () => {
       const conv = await start(w, "stub-1");
       expect(String((await w.get(w.p1)).session_id)).toBe(String(seat));
       expect([conv.persistent, conv.is_private]).toEqual([undefined, true]);
+      // It has no folder either, so the always-on host is told it may start in its home.
+      const commands: any[] = ((await w.t.run((ctx: any) => ctx.db.query("daemon_commands").collect())) as any[]).filter((c) => c.command === "start_session");
+      expect(commands.map((c) => JSON.parse(c.args).home_ok)).toEqual([true]);
       await send(w, conv._id, "Hello", "c1");
       expect(await queued(w, conv._id)).toEqual(["Hello"]);
     }

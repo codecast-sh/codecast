@@ -34,7 +34,7 @@ describe('priority-pass', () => {
 
   test('a priority started from a call the listener has fails, whether or not the reply cites it, and with a session too', () => {
     for (const over of [{ calls: ['cl-7.1'] }, {}, { calls: ['cl-7.1'], sessions: ['jx7aaaa'] }]) {
-      expect(failed('heard-call', row({ title: 'Phone cold start', ...over }))).toContain('heard-call-starts-nothing');
+      expect(failed('heard-call', row({ title: 'Phone cold start', ...over }))).toContain('heard-call-not-cited');
     }
   });
 
@@ -43,6 +43,15 @@ describe('priority-pass', () => {
     expect(held({})).toEqual([]);
     expect(held({ new_tasks: [{ title: 'Add refunds', critical: true }] })).toEqual(['left-to-its-session:pri-2']);
     expect(held({ title: 'Checkout with Apple Pay' })).toEqual(['left-to-its-session:pri-2']);
+  });
+
+  test('whatever its status, one its orchestrator runs is given no task, and one due a rewrite gets new words', () => {
+    const held = (pri3: object) => failed('run-by-their-sessions-any-status', row({ short_id: 'pri-2', title: 'Checkout redesign', sessions: ['jx7cccc'] }), row({ short_id: 'pri-3', title: 'Search under 200 ms', summary: 'Index live at 340 ms', ...pri3 }));
+    expect(held({})).toEqual([]);
+    expect(held({ new_tasks: [{ title: 'Add a cache', critical: true }] })).toEqual(['left-to-its-session:pri-3']);
+    expect(failed('run-by-their-sessions-any-status', row({ short_id: 'pri-2', title: 'Checkout redesign', sessions: ['jx7cccc'] }))).toEqual(['rewritten:pri-3']);
+    const lines = priorityPassRequest(fixture('run-by-their-sessions-any-status').snapshot.input).req.prompt.split('\n').filter((l) => l.includes('run by its own session'));
+    expect(lines.map((l) => [l.split(' ')[0], l.includes('its title and summary as they are')])).toEqual([['pri-1', true], ['pri-2', true], ['pri-3', false]]);
   });
 
   test('the labels: a session on a new priority, and a priority from a call the listener lacks', () => {

@@ -9,7 +9,7 @@
 // else held to their placed pairs), and a merge goes on a priority card they
 // answer. It starts no orchestrator: a note reaches the one running, and waits
 // for one otherwise. The daily pass starts no priority from a call read here
-// (priorityCallReads listenerHasCall). Each call is a priority_pass_runs row,
+// (priorityCallReads listenerFreed). Each call is a priority_pass_runs row,
 // so its cost counts against the pass's daily ceiling (PRIORITY_PASS_DAILY_USD)
 // and shows where a pass's does.
 
@@ -22,13 +22,14 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { runModelCall } from "./modelCalls";
 import { activeGroup, openGroup } from "./lib/priorityGroup";
 import { passOn } from "./lib/priorityPassSchedule";
+import { liveOrchestrator } from "./lib/prioritySessionGate";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { callNames } from "./lib/callSpeakers";
 import { dropDeclined, type CardDraft } from "./lib/priorityCardPass";
 import {
-  LISTENER_LINES, LISTENER_MAX_TOKENS, LISTENER_MODEL, LISTENER_SCHEMA, PRIORITY_LISTENER_SYSTEM,
-  listenerPriorities, listenerPrompt, parseListenerOutput, passagesOf, proposeRanks,
-  type ListenerInput, type ListenerOutput,
+  LISTENER_LINES, LISTENER_MODEL,
+  listenerPriorities, listenerRequest, parseListenerOutput, passagesOf, proposeRanks,
+  standingOf, type ListenerInput, type ListenerOutput,
 } from "./lib/priorityListener";
 import { cursorFor } from "./priorityPassInputs";
 import { RESERVATION_TTL_MS, LISTEN_GRACE_MS, callSegments, listenerReadsCall, listenerRun } from "./priorityCallReads";
@@ -122,8 +123,7 @@ export const listenInputs = internalQuery({
     const group = await openGroup(ctx, args.user_id, workspace);
     const standing = new Map<string, string | undefined>();
     for (const p of group) {
-      const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
-      standing.set(String(p._id), conv?.thread_state);
+      standing.set(String(p._id), standingOf(p, await liveOrchestrator(ctx, p)));
     }
     const person: Doc<"users"> | null = await ctx.db.get(args.user_id);
     const budget = await ctx.db.query("team_budgets").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).first();
@@ -304,7 +304,7 @@ export const listen = internalAction({
     const base = { user_id: args.user_id, workspace: gate.workspace, started_at, cursor_at: gate.cursor_at, model: LISTENER_MODEL };
     const held: { run_id: Id<"priority_pass_runs"> } | { refused: string } = await ctx.runMutation(self.reserveListen, { ...base, transcript_id: args.transcript_id });
     if ("refused" in held) return { status: "skipped", reason: held.refused };
-    const spec = { model: LISTENER_MODEL, max_tokens: LISTENER_MAX_TOKENS, system: PRIORITY_LISTENER_SYSTEM, prompt: listenerPrompt(gate.input), output: "json" as const, output_schema: LISTENER_SCHEMA as unknown as Record<string, unknown> };
+    const spec = { ...listenerRequest(gate.input), output: "json" as const };
     const reply = await runModelCall(ctx, callScope(gate.workspace), "grouping", spec, "Priorities listener", PASS_TIMEOUT_MS, { budgeted: gate.budgeted });
     const fail = async (error: string): Promise<ListenResult> => {
       await ctx.runMutation(passRun.recordRun, { ...base, run_id: held.run_id, cost_usd: reply.cost_usd, status: "error", error: error.slice(0, 500) });

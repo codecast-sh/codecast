@@ -18,7 +18,7 @@
     "visibility": "public",
     "snapshot": "fixtures/priority-pass/new-work-beside-heard-call.json"
   },
-  "judge": null,
+  "judge": "A call whose entry has heard: true may not start a priority. Read every priority the reply returns with short_id null: its result must be what a session filed under it is itself driving at, in that session's own opening prompt, pinned state, summary or typed words, or come from a call without heard: true. FAIL if a new priority's title states a result that only a heard call shows, even when a session is attached to it. Its summary may mention the call. PASS when every new priority meets this, and when the reply starts none.",
   "notes": null,
   "tags": [],
   "id": "9d9e7568-f763-4a0c-b77d-29c0684cccb2",

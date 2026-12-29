@@ -9,10 +9,13 @@ import { captureFromFile, fileRefForm } from '../changesCommon';
 // priority-pass: one pass over a person's list, through the request prod posts
 // (priorityPassRequest) and prod's reader. A reply means what mergePriorities
 // makes of it: a priority returned without its short_id is a new one, whatever
-// its title. Three rules hold on every moment and are read from the reply,
+// its title. Four rules hold on every moment and are read from the reply,
 // as given: no existing priority comes
 // back as a second copy, a call the listener has starts nothing, and a priority
-// its orchestrator runs is given no task and keeps its words. A label adds what this moment is for.
+// its orchestrator runs is given no task and keeps its words, or gets new ones when they are due a rewrite.
+// Code cannot tell whether a new priority that names a session took its result from a heard call all the
+// same: a freeze with a heard call carries criteria for that, and the judge reads them. A label adds what
+// this moment is for.
 // A real input is a person's own work: it is frozen from a file kept outside
 // the repo, and lives in EVALS_HOME.
 
@@ -63,12 +66,17 @@ const impl: SurfaceImpl = {
       const wrong = started.filter((p) => !copyOf(p) && !p.sessions.length && !p.calls?.some((id) => open.has(id)));
       const cited = started.filter((p) => p.calls?.length && !p.calls.some((id) => open.has(id)));
       const breach = [...new Set([...wrong, ...cited])];
-      checks.push(check('heard-call-starts-nothing', 'every priority it starts rests on a session or a call the listener lacks, and cites no call it has', !breach.length, breach.map((p) => p.title).join('; ') || 'none started'));
+      const named = started.map((p) => `"${p.title}" from ${[...p.sessions, ...(p.calls ?? [])].join(', ') || 'nothing named'}`).join('; ');
+      checks.push(check('heard-call-not-cited', 'every priority it starts names a session or an item of a call the listener lacks, and cites no call it has', !breach.length, named || 'none started'));
     }
     for (const run of priorities.filter((p) => p.session_run)) {
       const p = output.priorities.find((x) => (x.short_id ?? copyOf(x)) === run.short_id);
-      const wrong = p ? [...p.new_tasks.map((t) => `new task "${t.title}"`), ...(sameTitle(p.title) === sameTitle(run.title) ? [] : [`retitled "${p.title}"`]), ...(p.merges ?? []).map((m) => `merged ${m}`)] : [];
+      const wrong = p ? [...p.new_tasks.map((t) => `new task "${t.title}"`), ...(run.needs_rewrite || sameTitle(p.title) === sameTitle(run.title) ? [] : [`retitled "${p.title}"`]), ...(p.merges ?? []).map((m) => `merged ${m}`)] : [];
       checks.push(check(`left-to-its-session:${run.short_id}`, 'a priority its orchestrator runs is given no task, title or merge', !wrong.length, wrong.join('; ') || 'left alone'));
+    }
+    for (const due of priorities.filter((p) => p.needs_rewrite)) {
+      const p = output.priorities.find((x) => x.short_id === due.short_id);
+      checks.push(check(`rewritten:${due.short_id}`, 'a priority due a rewrite is returned with new words', !!p?.title.trim() && !!p.summary.trim() && p.summary !== due.summary, p ? `"${p.title}": ${p.summary}` : 'left out'));
     }
     for (const s of label?.starts ?? []) {
       const p = output.priorities.find((x) => x.sessions.includes(s));

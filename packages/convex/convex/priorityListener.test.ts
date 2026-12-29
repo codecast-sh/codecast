@@ -3,7 +3,7 @@
 // reply becomes notes, new priorities, ranks and a merge card. It starts no
 // orchestrator. The model is a stubbed fetch returning fixed JSON; synthetic
 // data only.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import type { Id } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
@@ -11,7 +11,7 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { LISTENER_MODEL, listenerPrompt, passagesOf, proposeRanks, quotesOf } from "./lib/priorityListener";
 import { settlePriorityCard } from "./lib/priorityCardApply";
 import { H, pass, stubModel, world as passWorld } from "./priorityPassRun.testkit";
-import { listenerHasCall, passReadsCall } from "./priorityCallReads";
+import { LISTEN_GRACE_MS, listenerFreed, passReadsCall } from "./priorityCallReads";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 
 setDefaultTimeout(60_000);
@@ -358,6 +358,18 @@ describe("its reply", () => {
 });
 
 describe("the pass beside the listener", () => {
+  test("the listener reads where a priority stands from its running session's pin, else from its summary, never from a closed one's pin", async () => {
+    const w = await world();
+    const standing = async () => {
+      const gate: any = await w.t.query(fn.priorityListener.listenInputs, { user_id: w.ana, transcript_id: w.call });
+      return Object.fromEntries(gate.input.priorities.map((p: any) => [p.short_id, p.standing]));
+    };
+    await w.t.run(async (ctx: any) => { for (const p of [w.beta, w.grader, w.docs]) await ctx.db.patch(p, { summary: "Five people use it daily\nmore" }); });
+    expect(await standing()).toEqual({ "pri-101": "Beta waits on invites", "pri-102": "Five people use it daily", "pri-103": "Five people use it daily" });
+    await w.t.run(async (ctx: any) => { await ctx.db.patch(w.betaSession, { inbox_killed_at: Date.now() }); await ctx.db.patch(w.docs, { needs_rewrite: true }); });
+    expect(await standing()).toEqual({ "pri-101": "Five people use it daily", "pri-102": "Five people use it daily", "pri-103": undefined });
+  });
+
   test("the daily sweep, Run now and a correction reach everyone, in the experiment or not", async () => {
     const w = await world();
     const t0 = Date.now();
@@ -377,7 +389,7 @@ describe("the pass beside the listener", () => {
     await w.land();
     // A pass reads only what landed before its margin for late writes.
     await w.t.run((ctx: any) => ctx.db.patch(w.call, { summary_at: Date.now() - 10 * 60_000 }));
-    const heard = async (now?: number) => w.t.run(async (ctx: any) => listenerHasCall(ctx, w.ana, await ctx.db.get(w.call), Date.now() - 60_000, now ?? Date.now()));
+    const heard = async (now?: number) => w.t.run(async (ctx: any) => (await listenerFreed(ctx, w.ana, await ctx.db.get(w.call), Date.now() - 60_000, now ?? Date.now())) === null);
     expect(await heard()).toBe(true);
     const read: any = await w.t.query(fn.priorityPassInputs.passInputs, { user_id: w.ana, workspace: w.ws, window_start: Date.now() - 24 * H });
     expect(read.input.calls.map((c: any) => [c.id, c.heard])).toEqual([["cl-9", true]]);
@@ -393,6 +405,29 @@ describe("the pass beside the listener", () => {
     await w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("priority_pass_runs").collect()) await ctx.db.delete(r._id); });
     expect(await heard()).toBe(true);
     expect(await heard(Date.now() + 2 * H)).toBe(false);
+  });
+
+  test("a call a pass read while the listener had it comes back, once, when the listener fails, dies or never comes", async () => {
+    const M = 60_000;
+    for (const end of ["error", "died", "never came"] as const) {
+      const w = await world();
+      const t0 = Date.now() - 6 * H;
+      await w.t.run((ctx: any) => ctx.db.patch(w.call, { started_at: t0 - 2 * H, ended_at: t0 - H, summary: "s", action_items: ["Ana: ship it"], summary_status: "done", summary_at: t0 }));
+      if (end !== "never came") await w.t.run((ctx: any) => ctx.db.insert("priority_pass_runs", { user_id: w.ana, workspace: w.ws, started_at: t0, finished_at: t0 + (end === "error" ? 20 * M : 0), status: end === "error" ? "error" : "running", cursor_at: 0, model: "m", counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 }, transcript_id: w.call }));
+      const readAt = async (at: number, since: number) => {
+        setSystemTime(at);
+        try {
+          const read: any = await w.t.query(fn.priorityPassInputs.passInputs, { user_id: w.ana, workspace: w.ws, window_start: since });
+          return { calls: read.input.calls.map((c: any) => [c.id, c.heard]), read_to: read.read_to };
+        } finally { setSystemTime(); }
+      };
+      const first = await readAt(t0 + 12 * M, t0 - H);
+      expect([end, first.calls]).toEqual([end, [["cl-9", true]]]);
+      expect(first.read_to).toBeGreaterThan(t0);
+      const second = await readAt(t0 + LISTEN_GRACE_MS + H, first.read_to);
+      expect([end, second.calls]).toEqual([end, [["cl-9", undefined]]]);
+      expect([end, (await readAt(t0 + 3 * H, second.read_to)).calls]).toEqual([end, []]);
+    }
   });
 });
 

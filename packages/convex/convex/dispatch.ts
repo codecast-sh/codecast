@@ -1183,6 +1183,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
 
   createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; /** Started to do the linked task (SessionStart). */ task_start?: boolean; /** Started as the priority's orchestrator, from its goal line (SessionStart). */ orchestrator?: boolean; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+    // Whether it becomes the orchestrator or an ordinary session (orchestratorOpts), it has no folder and goes to the always-on host.
+    const homeOk = !!opts.orchestrator;
     const orchestrates = opts.orchestrator ? await orchestratorStart(ctx, userId, opts.priority) : null;
     if (opts.orchestrator) opts = await orchestratorOpts(ctx, userId, opts);
     // Fire and forget: this same create, out of sight, with the request as its first turn (spawn.ts).
@@ -1531,7 +1533,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // pin to; an older tab sends none, a pin as before.
       ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id, ...(opts.target_picked === false ? { targetIsDefault: true } : {}) } : {}),
       // It needs no checkout, and its owner's always-on host is often a remote one.
-      ...(orchestrates ? { homeOk: true } : {}),
+      ...(homeOk ? { homeOk } : {}),
       ...launch,
       ...(opts.stable_mode ? { stableMode: opts.stable_mode } : {}),
       ...(opts.stable_exclude?.length ? { stableExclude: opts.stable_exclude } : {}),

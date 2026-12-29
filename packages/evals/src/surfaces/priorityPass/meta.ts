@@ -9,6 +9,6 @@ export const meta: SurfaceMeta = {
   sources: surfaceSources('priority-pass', 'packages/convex/convex/lib/priorityPass.ts', 'packages/convex/convex/lib/priorityPassHeld.ts', 'packages/convex/convex/lib/priorityPassText.ts', 'packages/convex/convex/lib/priorityPassParse.ts', 'packages/convex/convex/lib/anthropic.ts'),
   reps: { check: 5 },
   maxUsdPerRep: 0.15,
-  // No judge: what the reply may start, touch and file is read from it by code.
+  // Code reads what the reply may start, touch and file. Only a freeze with a heard call has a judge (index.ts).
   criteria: null,
 };

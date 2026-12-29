@@ -360,7 +360,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     if (missingAgent) return;
     const text = nativeComposerText(field.inputRef.current as { _lastNativeText?: unknown } | null, field.value).trim();
     const firstImages = images.optimisticImages();
-    if (orchestrates && !text && firstImages.length === 0) return;
+    if (orchestrates && !text && !images.attached) return;
     setSubmitError(null);
     const store = useInboxStore.getState();
     const agent_type = toConvexAgentType(agentId);
@@ -411,7 +411,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     finishSessionCreate(stubId, empty);
   };
 
-  const canStart = !images.attaching && (!orchestrates || !!field.value.trim() || images.selectedImages.length > 0);
+  const canStart = !images.attaching && (!orchestrates || !!field.value.trim() || images.attached);
 
   // The launch model/effort rail for the selected agent — absent for clients
   // with no model UI (cursor, gemini), which hides the chip entirely.

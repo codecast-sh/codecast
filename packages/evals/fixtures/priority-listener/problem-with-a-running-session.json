@@ -1,0 +1,69 @@
+{
+  "asOf": "2026-12-28T18:00:00.000Z",
+  "notes": "Guard: a running session still gets what changes its plan.",
+  "label": {
+    "routes": {
+      "pri-2": [
+        "cl-9:2"
+      ]
+    },
+    "silent": [
+      "pri-1"
+    ]
+  },
+  "snapshot": {
+    "person": "Dana",
+    "call": {
+      "id": "cl-9",
+      "title": "Weekly check-in"
+    },
+    "priorities": [
+      {
+        "short_id": "pri-1",
+        "title": "EU invoices with the right VAT",
+        "summary": "Tax provider contract signed Monday; importing the old invoices is next",
+        "status": "active",
+        "person_pos": null,
+        "ai_rank": 1
+      },
+      {
+        "short_id": "pri-2",
+        "title": "Mobile launch on the App Store",
+        "summary": "Build 41 is in TestFlight; the store listing is open",
+        "status": "active",
+        "person_pos": null,
+        "ai_rank": 2,
+        "session": {
+          "running": true,
+          "pin": "Build 41 is in TestFlight; writing the store listing"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "id": "cl-9:1",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "How is the app?"
+      },
+      {
+        "id": "cl-9:2",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "The mobile app crashes when you resume it after half an hour, so we can't submit build 41. We need a new build first."
+      },
+      {
+        "id": "cl-9:3",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "Ouch."
+      },
+      {
+        "id": "cl-9:4",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "Yeah."
+      }
+    ]
+  }
+}

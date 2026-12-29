@@ -19,6 +19,7 @@ import { INTENT_READ_MODEL } from '../surfaces/intentRead/meta';
 import type { SurfaceMeta } from '../surface';
 import { labelsRemoteProblem, labelsRepoVisibility } from '../labels';
 import { snippetInstalled } from '../snippet';
+import { LISTENER_MODEL } from '../../../convex/convex/lib/priorityListener';
 import { PRIORITY_PASS_MODEL } from '../../../convex/convex/lib/priorityPass';
 
 // What `./evals` needs on this machine, and what is missing. `--init` makes
@@ -46,6 +47,7 @@ const PROD_CALL_MODEL: Record<string, string> = {
   'intent-read': INTENT_READ_MODEL,
   'session-narrative': NARRATIVE_MODEL,
   'priority-pass': PRIORITY_PASS_MODEL,
+  'priority-listener': LISTENER_MODEL,
 };
 
 /** The model prod calls a call surface on: its entry above, else CALL_MODEL. */

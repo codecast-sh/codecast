@@ -87,13 +87,17 @@ export const RESERVATION_TTL_MS = 15 * 60_000;
 export const LISTEN_GRACE_MS = 30 * 60_000;
 
 /**
- * The listener has the call for the person, so the pass starts no priority
- * from it: its run finished or is under way, or the summary landed so lately
- * that the run may still come. One it failed on, died on (still running
- * RESERVATION_TTL_MS after it started), or skipped at the day's ceiling, is
- * the pass's to start from.
+ * When a call became the pass's to start priorities from, or null while the
+ * listener has it: its run finished, is under way, or may still come. It is
+ * the pass's once that run failed or was skipped, died (still running
+ * RESERVATION_TTL_MS after it started), or never came LISTEN_GRACE_MS after
+ * the summary landed. The pass reads such a call again from that moment
+ * (priorityPassInputs callsIn): its cursor may have passed the summary while
+ * the listener had it.
  */
-export async function listenerHasCall(ctx: { db: any }, userId: Id<"users">, t: Doc<"transcripts">, landed: number, now: number): Promise<boolean> {
+export async function listenerFreed(ctx: { db: any }, userId: Id<"users">, t: Doc<"transcripts">, landed: number, now: number): Promise<number | null> {
   const run = await listenerRun(ctx, userId, t._id);
-  return run ? run.status === "ok" || (run.status === "running" && run.started_at > now - RESERVATION_TTL_MS) : now - landed < LISTEN_GRACE_MS;
+  if (run?.status === "ok") return null;
+  const at = !run ? landed + LISTEN_GRACE_MS : run.status === "running" ? run.started_at + RESERVATION_TTL_MS : run.finished_at;
+  return at <= now ? at : null;
 }

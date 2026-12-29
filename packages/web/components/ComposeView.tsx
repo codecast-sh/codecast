@@ -4,6 +4,7 @@ import type { FireAndForgetImage } from "../lib/fireAndForget";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { useT } from "../hooks/useI18n";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useSyncUserSkills, useUserSkills } from "../hooks/useSyncUserSkills";
 import { useInboxStore, isConvexId, resolveComposeProjectPath, bucketProjectPath, newProjectStartedBy, newProjectHref } from "../store/inboxStore";
@@ -271,6 +272,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   // than MessageInput's create-then-send.
   const liveAgentType = useInboxStore((s) => (sessionId ? (s.sessions[s.resolveLiveSessionId(sessionId)]?.agent_type as string | undefined) : undefined)) ?? skillCtx.agentType;
   const hosted = isHostedAgentType(liveAgentType);
+  const t = useT();
   // Opened to start a priority's orchestrator (openOrchestratorStart).
   const orchestrates = useInboxStore((s) => (sessionId ? !!s.sessions[sessionId]?._start?.orchestrator : false));
   // The new project switch (NewSessionProjectToggle) on this composer's stub.
@@ -659,7 +661,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
           stops painting it. */}
       <div className={collapsed ? "hidden" : "contents"}>
       <div className={`flex flex-col px-4 ${pictureUp ? "hidden " : ""}${docked ? "shrink-0 pt-3" : hosted ? "min-h-0 pt-7" : pageLayout ? "min-h-0 justify-end pt-12 pb-5" : "flex-1 min-h-0 pt-6"}`}>
-        {conversation && !onlyHosted && (
+        {conversation && !onlyHosted && !orchestrates && (
           <ComposeRolePicker picked={recipient} onPick={setRecipient} onDone={refocusComposer} className={`shrink-0 ${docked ? "mb-2" : "mb-3 pr-16"}`} />
         )}
         {conversation && !recipient && (
@@ -690,7 +692,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
           onLightboxChange={setLightboxOpen}
           onPopulateInput={populateInputRef}
           onGateSend={recipient ? async (text, images) => { await wakeRole(text, images); } : shipOn ? shipAndClose : hosted ? startHosted : undefined}
-          composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : shipOn ? "What should change? It ships to production on its own" : hosted ? "Ask anything, or hand me a chore" : orchestrates ? "What should it take on first?" : startsProject ? "What is the project for? Its first line names it" : undefined}
+          composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : shipOn ? "What should change? It ships to production on its own" : hosted ? "Ask anything, or hand me a chore" : orchestrates ? t("What should it take on first?") : startsProject ? "What is the project for? Its first line names it" : undefined}
           onSubmitWithIntent={handleSubmit}
           escapeOwnedRef={escapeOwnedRef}
           clearInputRef={clearInputRef}
@@ -721,9 +723,10 @@ const chromeButton = "p-1 rounded text-sol-text-dim/70 hover:text-sol-text hover
 // clicking the bar collapses or restores it. Subscribes to the two strings it
 // shows, so typing re-renders this bar and not the composer around it.
 function ComposeChrome({ instance, stubId, recipientName, onRequestClose, onOpenPage }: { instance: ComposeInstance; stubId: string | null; recipientName?: string; onRequestClose: () => void; /** The modal's move into the full new-session page. */ onOpenPage?: () => void }) {
+  const t = useT();
   const projectName = useInboxStore((s) => {
     const row = stubId ? s.sessions[stubId] : undefined;
-    if (row?._start?.orchestrator) return "Start orchestrator";
+    if (row?._start?.orchestrator) return t("Start orchestrator");
     return (row?.project_path || row?.git_root)?.split("/").filter(Boolean).pop();
   });
   const snippet = useInboxStore((s) => (instance.collapsed ? composeDraftContent(s, stubId)?.text.slice(0, 80) : undefined));

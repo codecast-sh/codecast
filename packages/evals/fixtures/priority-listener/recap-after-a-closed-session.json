@@ -1,0 +1,85 @@
+{
+  "asOf": "2026-12-28T18:00:00.000Z",
+  "notes": "The billing priority's session is closed and its last pin is out of date. The summary is current, so the recap is not news.",
+  "label": {
+    "silent": [
+      "pri-1"
+    ],
+    "routes": {
+      "pri-2": [
+        "cl-9:4"
+      ]
+    }
+  },
+  "snapshot": {
+    "person": "Dana",
+    "call": {
+      "id": "cl-9",
+      "title": "Weekly check-in"
+    },
+    "priorities": [
+      {
+        "short_id": "pri-1",
+        "title": "EU invoices with the right VAT",
+        "summary": "Tax provider contract signed Monday; importing the old invoices is next",
+        "status": "active",
+        "person_pos": null,
+        "ai_rank": 1,
+        "session": {
+          "running": false,
+          "pin": "Waiting on the tax provider to sign the contract"
+        }
+      },
+      {
+        "short_id": "pri-2",
+        "title": "Mobile launch on the App Store",
+        "summary": "Build 41 is in TestFlight; the store listing is open",
+        "status": "active",
+        "person_pos": null,
+        "ai_rank": 2,
+        "session": {
+          "running": true,
+          "pin": "Build 41 is in TestFlight; writing the store listing"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "id": "cl-9:1",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "Morning. Want to start with billing?"
+      },
+      {
+        "id": "cl-9:2",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "Sure. Quick recap for you: the tax provider contract is signed, that happened Monday, and importing the old invoices is what comes next."
+      },
+      {
+        "id": "cl-9:3",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "Great, good to know."
+      },
+      {
+        "id": "cl-9:4",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "Yeah. On the mobile app, Apple told us they take no reviews from January 2 to January 9, so the submission has to go in before that."
+      },
+      {
+        "id": "cl-9:5",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "Okay, noted."
+      },
+      {
+        "id": "cl-9:6",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "That's it from me."
+      }
+    ]
+  }
+}

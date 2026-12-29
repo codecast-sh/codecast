@@ -12,7 +12,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessPullRequest, prStatusFor, readsPullRequestsOf } from "./lib/access";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
-import { listenerHasCall, callSegments, passReadsCall } from "./priorityCallReads";
+import { callSegments, listenerFreed, passReadsCall } from "./priorityCallReads";
 import { sessionRun } from "./lib/prioritySessionGate";
 import { isStandingSession } from "./lib/orgOwnership";
 import { notMaterial } from "./lib/priorityFixSessions";
@@ -437,7 +437,8 @@ async function callTasksFor(ctx: { db: any }, t: Doc<"transcripts">, me: string,
 }
 
 /**
- * The team's calls whose summary landed in (since, until] and that `fresh`
+ * The team's calls whose summary landed in (since, until], or that the call
+ * listener left to the pass in it (listenerFreed), and that `fresh`
  * keeps (a summary below the cursor counts only if it landed after the run
  * that set it), which the person was in (spoke, was filmed, or ran the scribe)
  * and the whole team may read, oldest first, with what the person said on
@@ -451,23 +452,25 @@ async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"use
     .order("desc")
     .take(CALLS_READ);
   const me = String(userId);
-  const kept: Array<{ t: Doc<"transcripts">; landed: number }> = [];
+  const inWindow = (at: number) => at > since && at <= until && fresh(at);
+  const kept: Array<{ t: Doc<"transcripts">; landed: number; heard: boolean }> = [];
   for (const t of rows) {
     const landed = t.summary_at ?? t.ended_at;
-    if (!t.ended_at || !landed || landed <= since || landed > until || !fresh(landed) || !(t.summary?.trim() || t.action_items?.length)) continue;
+    if (!t.ended_at || !landed || landed > until || !(t.summary?.trim() || t.action_items?.length)) continue;
     if (!(await passReadsCall(ctx, vis, userId, t))) continue;
-    kept.push({ t, landed });
+    // A replay of a past window reads calls as a pass of then did: nothing says what the listener held then.
+    const freed = asOf === undefined ? await listenerFreed(ctx, userId, t, landed, until) : landed;
+    if (!inWindow(landed) && !(freed !== null && inWindow(freed))) continue;
+    kept.push({ t, landed, heard: freed === null });
   }
   kept.sort((a, b) => a.landed - b.landed);
   // Words and tasks only for the calls a prompt shows (lib/priorityPass shownCalls, the newest). A chunked first pass
   // shows each chunk the newest of its own calls, so there an older chunk's calls come with their summary alone.
   const worded = new Set(kept.slice(-PRIORITY_PASS_CAPS.calls).map((k) => k.t));
   const out: PassCall[] = [];
-  for (const { t, landed } of kept) {
+  for (const { t, landed, heard } of kept) {
     const said = worded.has(t) ? await saidOn(ctx, t, me) : [];
     const tasks = worded.has(t) ? await callTasksFor(ctx, t, me, workspace, asOf) : [];
-    // A replay of a past window reads calls as a pass of then did: nothing says what the listener held then.
-    const heard = asOf === undefined && (await listenerHasCall(ctx, userId, t, landed, Date.now()));
     out.push({ id: t.short_id ?? String(t._id), title: t.title ?? "Call", at: landed, summary: t.summary ?? "", action_items: t.action_items ?? [], ...(said.length ? { said } : {}), ...(tasks.length ? { tasks } : {}), ...(heard ? { heard } : {}) });
   }
   return out;
