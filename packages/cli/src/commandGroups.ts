@@ -266,14 +266,15 @@ Examples:
     hasOptions: true,
     description: `Decision stacks: an ordered set of decisions your human clears in one sitting
 
-  cast stack create "<title>" [--policy auto-default:24h] [--delegate @handle]
+  cast stack create "<title>" [--policy auto-default:24h]
   cast stack ls [--all]
   cast stack show ds-N
   cast stack add ds-N sd-N
   cast stack remove ds-N sd-N
   cast stack reorder ds-N sd-a,sd-b      # every member, in the new order
-  cast stack policy ds-N [--auto-default 24h | --no-auto-default] [--delegate @handle] [--due 3h|tomorrow|2026-09-20 | --no-due]
-  cast stack delegate ds-N @handle       # the role answers every open category for the stack's members`,
+  cast stack policy ds-N [--auto-default 24h | --no-auto-default] [--due 3h|tomorrow|2026-09-20 | --no-due]
+
+A person gives a stack to a role on the stack's page, signed in; the role then answers every open category for its members.`,
     load: () => import("./stackCommand.js").then((m) => m.registerStackCommand),
   },
   {

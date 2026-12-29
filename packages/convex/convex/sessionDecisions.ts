@@ -2339,7 +2339,7 @@ export async function grantCore(
 }
 
 // Web only: grants come from the card's "Let this role answer questions like
-// this here" or from `cast stack delegate` (decisionStacks.delegateStack).
+// this here" or from a stack's page (decisionStacks.delegateStack).
 // No api token path: every agent session holds its host's token, and a
 // role's host is by definition its admin, so a token path would let a role
 // session grant itself any open category.
