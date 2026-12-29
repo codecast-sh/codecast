@@ -270,6 +270,27 @@ describe("each trigger returns as it was", () => {
     });
   }
 
+  for (const delay of [0, 2 * MIN]) {
+    test(`an unclaimed event batch remains due after wake at ${delay}`, async () => {
+      const s = await session();
+      const pending = [{ event_type: "pr_comment", title: "A comment", at: T0 }];
+      const t = await s.trigger({ schedule_type: "event", interval_ms: undefined, event_filter: { event_type: "pr_comment" }, run_at: T0 + MIN, pending_events: pending });
+      const empty = await s.trigger({ schedule_type: "event", interval_ms: undefined, run_at: undefined, pending_events: [] });
+      await byRun(s);
+      later(delay);
+      await s.machine();
+      expect(await s.get(t)).toMatchObject({ status: "scheduled", run_at: Math.max(T0 + MIN, Date.now()), pending_events: pending });
+      expect((await s.get(empty)).run_at).toBeUndefined();
+      if (!delay) later(MIN);
+      const due = await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN });
+      expect(due.map((row) => row._id)).toContain(t);
+      expect(due.map((row) => row._id)).not.toContain(empty);
+      const before = await s.get(t);
+      await s.machine();
+      expect(await s.get(t)).toEqual(before);
+    });
+  }
+
   test("a time that passed fires once: a once a minute on, a recurring at its next slot, an event at its event", async () => {
     const s = await session();
     const once = await s.trigger({ schedule_type: "once", interval_ms: undefined, run_at: T0 + 10 * MIN });
@@ -284,6 +305,19 @@ describe("each trigger returns as it was", () => {
     expect((await s.get(hourly)).run_at).toBe(T0 + 5 * HOUR + 30 * MIN);
     expect(await s.get(event)).toMatchObject({ status: "scheduled" });
     expect((await s.get(event)).run_at).toBeUndefined();
+  });
+
+  test("recurring wake keeps a future slot and advances a past wall-clock slot", async () => {
+    for (const interval_ms of [undefined, HOUR]) {
+      const s = await session();
+      const cadence = { zone: "UTC", minutes: 13 * 60, weekdays: [1, 2, 3, 4, 5] };
+      const past = await s.trigger({ interval_ms, cadence, run_at: T0 - HOUR });
+      const ahead = await s.trigger({ interval_ms, cadence, run_at: T0 - HOUR, cadence_slot_at: T0 + 3 * HOUR });
+      await byRun(s);
+      await s.machine();
+      expect((await s.get(past)).run_at).toBe(T0 + HOUR);
+      expect((await s.get(ahead)).run_at).toBe(T0 + 3 * HOUR);
+    }
   });
 
   test("a second message, or a restore after it, moves nothing", async () => {

@@ -152,15 +152,13 @@ export function nextRecurringRun(task: Pick<Doc<"agent_tasks">, "interval_ms"> &
   return task.cadence ? nextCadenceRun(task.cadence, after) : after + (task.interval_ms ?? 0);
 }
 
-// The next slot of a recurring trigger a stop took: the one it was armed for
-// when that is still ahead, else the first later one on the same rhythm. Slots
-// that passed meanwhile are skipped. One that was not taken by a stop, or never
-// had a slot, starts an interval from now.
-function slotAfterStop(task: Doc<"agent_tasks">, now: number): number {
-  const slot = task.cadence_slot_at ?? task.run_at;
-  if (!task.canceled_on_kill_at || slot === undefined) return nextRecurringRun(task, now);
+/** The first recurring slot after now, keeping a future slot or the existing
+ * interval rhythm. Shared by completion, precheck skips and wake recovery. */
+export function nextRecurringSlot(task: Pick<Doc<"agent_tasks">, "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "cadence">>, now: number): number {
+  const slot = task.cadence_slot_at ?? task.run_at ?? now;
   if (slot > now) return slot;
-  return task.cadence ? nextCadenceRun(task.cadence, now) : slot + (Math.floor((now - slot) / task.interval_ms!) + 1) * task.interval_ms!;
+  if (task.cadence || !task.interval_ms) return nextRecurringRun(task, now);
+  return slot + (Math.floor((now - slot) / task.interval_ms) + 1) * task.interval_ms;
 }
 
 // Re-arm a retired schedule. Exists for the hide-gesture affordance: killing a
@@ -168,10 +166,12 @@ function slotAfterStop(task: Doc<"agent_tasks">, now: number): number {
 // cancelTasksBoundToConversation), and both the "Keep schedule" toast action
 // and undo-of-hide need to reverse exactly that side effect. Also revives a
 // failed schedule. Recurring re-arms one interval out (not an immediate fire),
-// or at the next slot it already had when a stop took it (slotAfterStop);
-// a once-task keeps its future run_at or re-arms a minute out.
+// or at the next slot it already had when a stop took it;
+// a once-task keeps its future run_at or re-arms a minute out. Pending event
+// batches keep their future time or become due now; empty event triggers stay disarmed.
 export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "completed" && task.status !== "failed") return false;
+  const now = Date.now();
   await patchTask(ctx, task, {
     status: "scheduled",
     canceled_on_kill_at: undefined,
@@ -192,12 +192,12 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
     cadence_slot_at: undefined,
     run_at:
       task.schedule_type === "event"
-        ? undefined
-        : task.schedule_type === "recurring" && task.interval_ms
-          ? slotAfterStop(task, Date.now())
-          : task.run_at && task.run_at > Date.now()
+        ? (task.pending_events?.length ? Math.max(task.run_at ?? now, now) : undefined)
+        : task.schedule_type === "recurring" && (task.interval_ms || task.cadence)
+          ? (task.canceled_on_kill_at ? nextRecurringSlot(task, now) : nextRecurringRun(task, now))
+          : task.run_at && task.run_at > now
             ? task.run_at
-            : Date.now() + 60_000,
+            : now + 60_000,
   });
   return true;
 }
