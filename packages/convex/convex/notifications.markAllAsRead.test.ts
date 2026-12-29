@@ -58,36 +58,13 @@ afterEach(async () => {
 test("mark all as read clears thousands of unread notifications", async () => {
   const t = convexTest({ schema, modules: allModules, transactionLimits: true });
   worlds.push(t);
-  const user = await t.run((ctx) => ctx.db.insert("users", { name: "Busy" } as any));
-  for (let start = 0; start < UNREAD; start += BATCH) {
-    await t.run(async (ctx) => {
-      for (let i = start; i < start + BATCH; i++) {
-        await ctx.db.insert("notifications", {
-          recipient_user_id: user, type: "session_idle", message: `Session ${i} is waiting`, read: false, created_at: i,
-        } as any);
-      }
-    });
-  }
+  const user = await seedUnread(t, "Busy", UNREAD);
 
   countWritesAsReads();
   // The click itself must go through: a refusal here becomes an error toast.
   await t.withIdentity({ subject: `${user}|session` }).mutation(api.notifications.markAllAsRead, {});
-  // Whatever the mutation hands to follow-up work finishes, and then nothing is unread.
-  // convex-test fires scheduled work on real timers, so wait for the queue to drain.
-  for (let i = 0; i < 200; i++) {
-    await new Promise((r) => setTimeout(r, 10));
-    await t.finishInProgressScheduledFunctions();
-    const open = await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect())
-      .filter((j) => j.state.kind === "pending" || j.state.kind === "inProgress").length);
-    if (open === 0) break;
-  }
-
-  const unread = await t.run(async (ctx) => {
-    let n = 0;
-    for await (const _ of ctx.db.query("notifications").withIndex("by_recipient_read", (q) => q.eq("recipient_user_id", user).eq("read", false))) n++;
-    return n;
-  });
-  expect(unread).toBe(0);
+  await drainScheduled(t);
+  expect(await unreadOf(t, user)).toBe(0);
 });
 
 async function seedUnread(t: ReturnType<typeof convexTest>, name: string, count: number) {
@@ -104,6 +81,7 @@ async function seedUnread(t: ReturnType<typeof convexTest>, name: string, count:
   return user;
 }
 
+/** Waits until whatever a mutation handed to follow-up work has finished: convex-test fires scheduled work on real timers. */
 async function drainScheduled(t: ReturnType<typeof convexTest>) {
   for (let i = 0; i < 200; i++) {
     await new Promise((r) => setTimeout(r, 10));
