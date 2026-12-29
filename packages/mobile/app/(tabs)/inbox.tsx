@@ -27,7 +27,7 @@ import { priorityOrderSig } from '@codecast/web/store/priorityOrder';
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { hiddenBucketTree, killAllIds } from '@codecast/web/store/hiddenBucketTree';
 import { inboxFoldsOf } from '@codecast/web/store/inboxFolds';
-import { partitionTriggerInbox, type TaskRow } from '@codecast/web/components/triggerTasks';
+import { partitionTriggerInbox, triggerDockView, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { DecisionsBadge } from '@/components/decisions/DecisionsBadge';
 import { useTriggers } from '@codecast/web/hooks/useSyncTriggers';
 import { SearchResults } from '@/components/search/SearchResults';
@@ -374,13 +374,15 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const { tasks: scheduleTaskRows, ready: schedulesReady } = useTriggers();
   const scheduleTasks = (schedulesReady || scheduleTaskRows.length > 0 ? scheduleTaskRows : undefined) as TaskRow[] | undefined;
   const schedulesSeenAt = useInboxStore((s) => s.clientState?.ui?.schedules_seen_at ?? 0);
+  const repeatingSeenAt = useInboxStore((s) => s.clientState?.ui?.schedules_repeating_seen_at ?? 0);
   const schedulePartition = useMemo(
     () => partitionTriggerInbox(scheduleTasks, visibleSessions, {
       sessionsWithQueuedMessages,
       seenAt: schedulesSeenAt,
+      repeatingSeenAt,
       focusedId: currentSessionId,
     }),
-    [scheduleTasks, visibleSessions, sessionsWithQueuedMessages, schedulesSeenAt, currentSessionId],
+    [scheduleTasks, visibleSessions, sessionsWithQueuedMessages, schedulesSeenAt, repeatingSeenAt, currentSessionId],
   );
   // The trigger bars under each card, as the ⋯ menu sets them (lib/cardBars).
   const cardBars = useInboxStore((s) => resolveCardBars(s.clientState?.ui as never));
@@ -641,7 +643,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const ListFooter = useMemo(() => (
     <InboxFooter
       triggers={schedulePartition.rows}
-      unreadTriggers={schedulePartition.unreadCount}
+      unreadTriggers={triggerDockView(schedulePartition.rows, true).unreadCount}
       stashed={stashedCards}
       closed={filteredKilled}
       heldKillId={heldKillId}

@@ -48,7 +48,7 @@ import Link from "next/link";
 import { fmtDuration, describeTaskCadence, isTaskOverdue, taskStateLabel } from "./triggerCadence";
 import { useLiveWatchRows } from "../hooks/useLiveWatchRows";
 import { useOpenWatchMessage } from "../hooks/useOpenWatchMessage";
-import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, triggerDockView, taskDisplayTitle, latestLoadedTriggerMessage, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, triggerDockView, triggersSeenStamp, taskDisplayTitle, latestLoadedTriggerMessage, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { scrollRowIntoView } from "../lib/scrollRowIntoView";
 import { useTriggers, fetchTriggerRuns } from "../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns, openRunInStore, type TriggerRun } from "./TriggerRunHistory";
@@ -536,7 +536,7 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
 // when the next fires, how many outcomes landed since you last looked, and a
 // red accent when one failed or flagged itself. Expanding opens a roster
 // overlay of full schedule rows (same anatomy as /schedules); CLOSING it marks
-// the briefing read (schedules_seen_at) — while open, the per-row "new" pills
+// what it showed read (triggersSeenStamp) — while open, the per-row "new" pills
 // stay visible so the count on the bar points at something.
 function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: {
   rows: TriggerRow[];
@@ -545,6 +545,7 @@ function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: 
   // A group header opens its home session plainly (no run to land on).
   onOpenSession: (session: InboxSession) => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   // Keyboard cursor into the roster: −1 = nothing selected (mouse mode).
   const [cursor, setCursor] = useState(-1);
@@ -561,13 +562,13 @@ function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: 
   // heartbeats never re-render a closed dock.
   const st = useTrackedStore([(s) => (open ? sessionsWakeSig(s.sessions) : "")]);
   // Mark the briefing read on CLOSE, not open: the per-row "new" pills are
-  // derived from schedules_seen_at, so stamping on open erased them the moment
+  // derived from the read watermark, so stamping on open erased them the moment
   // the roster appeared — you'd see "4 new" on the bar and nothing marked
   // inside. While open, the pills stay; every exit path funnels through here.
   const close = useCallback(() => {
-    useInboxStore.getState().updateClientUI({ schedules_seen_at: Date.now() });
+    useInboxStore.getState().updateClientUI(triggersSeenStamp(showAll, Date.now()));
     setOpen(false);
-  }, []);
+  }, [showAll]);
   // The roster is a popup, and popups owe the keyboard everything the mouse
   // gets: Esc exits, arrows move a cursor, Enter opens the selected schedule.
   // Arrow keys only bind once the roster is open, so global shortcuts and the
@@ -642,8 +643,8 @@ function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: 
                   useInboxStore.getState().updateClientUI({ triggers_show_all: key === "all" });
                 }}
                 items={[
-                  { key: "recurring", label: "Recurring", count: repeatingCount },
-                  { key: "all", label: "All", count: allRows.length },
+                  { key: "recurring", label: t("Recurring"), count: repeatingCount },
+                  { key: "all", label: t("All"), count: allRows.length },
                 ]}
               />
               <span className="ml-auto flex items-center gap-3">
@@ -697,7 +698,7 @@ function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: 
         onClick={toggle}
         aria-expanded={open}
         aria-haspopup="true"
-        aria-label={`Triggers: ${rows.length} armed`}
+        aria-label={showAll ? t("Triggers: {count} armed", { count: rows.length }) : t("Recurring triggers: {count} armed", { count: rows.length })}
         className="w-full flex items-center gap-1.5 overflow-hidden px-3 py-1.5 bg-sol-bg hover:bg-sol-bg-alt/60 transition-colors"
       >
         <Mark id="entity.trigger" labeled>
@@ -707,7 +708,7 @@ function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: 
           </svg>
         </Mark>
         <span className="shrink-0 whitespace-nowrap text-mark font-semibold uppercase tracking-wider text-sol-amber">
-          Triggers <span className="text-sol-amber/60 modern:text-sol-amber tabular-nums">{rows.length}</span>
+          {showAll ? t("Triggers") : t("Recurring triggers")} <span className="text-sol-amber/60 modern:text-sol-amber tabular-nums">{rows.length}</span>
         </span>
         {/* The next fire and the pills share what is left of the row and clip
             there, so the chevron keeps its slot on a narrow rail. */}
@@ -1140,16 +1141,18 @@ function SessionListPanelImpl({
   const { tasks: scheduleTaskRows, ready: schedulesReady } = useTriggers();
   const scheduleTasks = (schedulesReady || scheduleTaskRows.length > 0 ? scheduleTaskRows : undefined) as TaskRow[] | undefined;
   const schedulesSeenAt = s.clientState.ui?.schedules_seen_at ?? 0;
+  const repeatingSeenAt = s.clientState.ui?.schedules_repeating_seen_at ?? 0;
   const schedulePartition = useMemo(
     () => partitionTriggerInbox(scheduleTasks, visibleSessions, {
       sessionsWithQueuedMessages: s.sessionsWithQueuedMessages,
       seenAt: schedulesSeenAt,
+      repeatingSeenAt,
       focusedId,
       // Coarse clock so loop/subagent row membership (wakeup freshness,
       // liveness staleness) re-evaluates without data churn.
       now: coarseNow,
     }),
-    [scheduleTasks, visibleSessions, s.sessionsWithQueuedMessages, schedulesSeenAt, focusedId, coarseNow],
+    [scheduleTasks, visibleSessions, s.sessionsWithQueuedMessages, schedulesSeenAt, repeatingSeenAt, focusedId, coarseNow],
   );
   // Kill-gesture handlers read the partition through a ref so their identities
   // stay stable (SessionCard is memoized on them).

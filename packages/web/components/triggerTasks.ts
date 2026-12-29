@@ -356,17 +356,12 @@ export interface TriggerInboxPartition {
   // conv id → ALL armed inject schedules. Exactly the set the kill transition
   // cancels server-side; the kill toast and undo-revive read it.
   armedInjectByConv: Map<string, TaskRow[]>;
-  // Collapsed-header briefing numbers.
-  unreadCount: number;
-  nextRunAt?: number;
 }
 
 const EMPTY: TriggerInboxPartition = {
   rows: [],
   absorbedIds: new Set(),
   armedInjectByConv: new Map(),
-  unreadCount: 0,
-  nextRunAt: undefined,
 };
 
 // Roster order, shared by every surface that lists several triggers (the
@@ -390,6 +385,9 @@ export function partitionTriggerInbox(
     sessionsWithQueuedMessages?: Set<string>;
     // clientState.ui.schedules_seen_at — outcomes newer than this are unread.
     seenAt?: number;
+    // clientState.ui.schedules_repeating_seen_at: the same for what repeats
+    // only, stamped when the one-time triggers were hidden (triggersSeenStamp).
+    repeatingSeenAt?: number;
     // The session open in the conversation pane. Never absorbed — same rule as
     // the focused-session overlay in partitionWorkingSet: the session you're
     // viewing always has a card, so selection highlight and auto-scroll can
@@ -402,6 +400,7 @@ export function partitionTriggerInbox(
   } = {},
 ): TriggerInboxPartition {
   const seenAt = opts.seenAt ?? 0;
+  const repeatingSeenAt = Math.max(seenAt, opts.repeatingSeenAt ?? 0);
   const now = opts.now ?? Date.now();
   const sessList = Object.values(sessions);
   if (!tasks?.length && !sessList.some((s) => s.loop_state)) {
@@ -423,17 +422,11 @@ export function partitionTriggerInbox(
   const rows: TriggerRow[] = [];
   const absorbedIds = new Set<string>();
   const armedInjectByConv = new Map<string, TaskRow[]>();
-  let unreadCount = 0;
-  let nextRunAt: number | undefined;
 
   for (const task of tasks ?? []) {
     if (!ARMED_STATUSES.has(task.status)) continue;
 
-    const unread = !!task.last_run_at && task.last_run_at > seenAt;
-    if (unread) unreadCount++;
-    if (task.status === "scheduled" && task.run_at !== undefined) {
-      if (nextRunAt === undefined || task.run_at < nextRunAt) nextRunAt = task.run_at;
-    }
+    const unread = !!task.last_run_at && task.last_run_at > (isRepeating(task) ? repeatingSeenAt : seenAt);
 
     if (task.originating_conversation_id) {
       const convId = task.originating_conversation_id;
@@ -513,9 +506,6 @@ export function partitionTriggerInbox(
     // harness that no longer exists.
     if (sess.inbox_dismissed_at || sess.inbox_killed_at) continue;
     rows.push({ task: loopTaskRow(sess, loop), openId: sess._id, unread: false, kind: "loop" });
-    if (loop.status === "armed" && (nextRunAt === undefined || loop.wakeup_at < nextRunAt)) {
-      nextRunAt = loop.wakeup_at;
-    }
     // Same resting rule as inject-trigger homes: the machine is driving, so the
     // session lives behind its row. "Waking" is the machine's own turn; an
     // armed loop rests only while the agent is actually asleep (is_idle) —
@@ -534,7 +524,7 @@ export function partitionTriggerInbox(
   }
   rows.sort((a, b) => compareTriggerRoster(a.task, b.task));
 
-  return { rows, absorbedIds, armedInjectByConv, unreadCount, nextRunAt };
+  return { rows, absorbedIds, armedInjectByConv };
 }
 
 // "By trigger" lens grouping: each trigger row becomes a first-class group
@@ -628,11 +618,19 @@ export function groupTriggerRowsByHome(rows: TriggerRow[]): TriggerHomeGroup[] {
   return groups;
 }
 
+/** Everything but a one-time trigger: a schedule, an event, a loop. */
+const isRepeating = (task: Pick<TaskRow, "schedule_type">): boolean => task.schedule_type !== "once";
+
+/** The read watermark a closing dock writes: only for what it showed, so a
+ *  one-time outcome hidden behind the Recurring filter stays new. */
+export const triggersSeenStamp = (all: boolean, now: number) =>
+  all ? { schedules_seen_at: now } : { schedules_repeating_seen_at: now };
+
 /** What the trigger dock shows: everything that repeats (schedules, events,
  *  loops), and the one-time triggers too when `all`. The bar's next fire and
  *  unread count come from the same rows, so it never announces a hidden one. */
 export function triggerDockView(rows: TriggerRow[], all: boolean) {
-  const repeating = rows.filter((r) => r.task.schedule_type !== "once");
+  const repeating = rows.filter((r) => isRepeating(r.task));
   const shown = all ? rows : repeating;
   let next: TaskRow | undefined;
   for (const { task } of shown) {
