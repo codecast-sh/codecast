@@ -28,6 +28,9 @@ describe("the time", () => {
     expect(() => time("2026-12-28 17:00 Mars/Base")).toThrow("not a time zone it knows");
     expect(() => time("2026-02-30 17:00 ET")).toThrow("no such day");
     expect(() => time("2026-12-28 25:00 ET")).toThrow("no such day or time");
+    for (const zone of ["+99:99", "+05:60", "+14:01", "-12:01"]) expect(() => time(`2030-01-01T12:00${zone}`)).toThrow(`no clock is ${zone} from UTC`);
+    expect(time("2030-01-01T12:00+14:00")).toBe(Date.UTC(2029, 11, 31, 22, 0));
+    expect(time("2030-01-01T12:00-12:00")).toBe(Date.UTC(2030, 0, 2, 0, 0));
   });
 });
 
@@ -40,6 +43,9 @@ describe("the flag", () => {
   test("a time that has passed is refused", () => {
     expect(() => parseUntil("2026-12-28 09:00 ET :: x", NOW)).toThrow("already passed");
     expect(() => parseUntil("0h", NOW)).toThrow("already passed");
+  });
+  test("a number or a span past what a date can hold is refused", () => {
+    for (const s of ["99999999999999999", "99999999999d"]) expect(() => parseUntil(s, NOW)).toThrow("is not a time");
   });
   test("flag before spec, and --no-until only on an edit", () => {
     expect(resolveUntil(undefined, undefined, false, NOW)).toEqual({});

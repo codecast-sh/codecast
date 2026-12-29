@@ -54,7 +54,12 @@ export function parseUntilTime(raw: string, now: number): number {
   const zone = m[7].trim();
   if (!zone) return fail("it names no time zone, so the reader's clock could show another time");
   const offset = zone.match(/^([+-])(\d\d):?(\d\d)$/);
-  if (offset) return wall - (offset[1] === "-" ? -1 : 1) * (Number(offset[2]) * 60 + Number(offset[3])) * 60_000;
+  if (offset) {
+    const minutes = Number(offset[2]) * 60 + Number(offset[3]);
+    // The world's clocks run from 12 hours behind UTC to 14 ahead.
+    if (Number(offset[3]) > 59 || minutes > (offset[1] === "-" ? 12 : 14) * 60) return fail(`no clock is ${zone} from UTC`);
+    return wall - (offset[1] === "-" ? -1 : 1) * minutes * 60_000;
+  }
   const named = zoneNamed(zone);
   if (!named) return fail(`"${zone}" is not a time zone it knows`);
   return instantOf(wall, named) ?? fail(`the clocks in ${named} skip that time`);
