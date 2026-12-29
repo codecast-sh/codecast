@@ -3545,11 +3545,15 @@ export default defineSchema({
     pushed_by: v.optional(v.string()),
   })
     .index("by_repository_main", ["repository", "main_at"])
+    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
+    .index("by_team_repository_main", { fields: ["team_id", "repository", "main_at"], staged: true })
     .index("by_conversation_id", ["conversation_id"])
     // Whether any of a session's commits reached main, in one read (priorityRead's shipped).
     .index("by_conversation_main", ["conversation_id", "main_at"])
     .index("by_timestamp", ["timestamp"])
     .index("by_sha", ["sha"])
+    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
+    .index("by_team_sha", { fields: ["team_id", "sha"], staged: true })
     .index("by_repository", ["repository"])
     .index("by_repository_timestamp", ["repository", "timestamp"])
     .index("by_team_timestamp", ["team_id", "timestamp"])
@@ -7291,6 +7295,10 @@ export default defineSchema({
     // The provider twin lookup: every inbound issue event resolves its task
     // through this one index. issue-sync.md S1.1.
     .index("by_external", ["external.provider", "external.id"])
+    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
+    .index("by_external_workspace", { fields: ["external.provider", "external.id", "workspace"], staged: true })
+    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
+    .index("by_external_in_source", { fields: ["external.provider", "external.id", "external.source_id"], staged: true })
     .index("by_external_source", ["external.source_id", "external.gone"])
     // `cast task ls -q` searches one workspace's titles here (tasks.listTasksCore):
     // filtering a whole open set in memory ran out of memory on a large team.
@@ -7515,7 +7523,9 @@ export default defineSchema({
   })
     .index("by_task_id", ["task_id"])
     .index("by_task_created", ["task_id", "created_at"])
-    .index("by_external", ["external.provider", "external.id"]),
+    .index("by_external", ["external.provider", "external.id"])
+    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
+    .index("by_external_task", { fields: ["external.provider", "external.id", "task_id"], staged: true }),
 
   // What happened to a session and who did it (lifecycleEvents.ts): one row
   // per CHANGE of a lifecycle fact, written by the mutation wrapper. `cause`
