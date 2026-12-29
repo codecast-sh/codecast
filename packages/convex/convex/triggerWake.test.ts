@@ -447,6 +447,46 @@ describe("a project's or role's pause is judged when the session comes back", ()
   });
 });
 
+describe("event batches interrupted by a stop", () => {
+  for (const delivered of [false, true]) for (const hasLate of [false, true]) {
+    test(`delivery ${delivered ? "landed" : "cancelled"}, later events ${hasLate}`, async () => {
+      const s = await session();
+      const first = { event_type: "pr_comment", title: "First comment", at: T0 };
+      const late = { event_type: "pr_comment", title: "Later comment", at: T0 + 1000, after_claim: true };
+      const t = await s.trigger({ schedule_type: "event", interval_ms: undefined, run_at: T0, pending_events: [first] });
+      const claim = await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "d1" });
+      expect(claim).not.toBeNull();
+      await s.t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: s.id, api_token: TOKEN, origin: "scheduler", content: `<scheduled-task title="check" task-id="${t}">look</scheduled-task>` } as any);
+      if (delivered) await s.t.run(async (ctx) => {
+        for (const m of await ctx.db.query("pending_messages").collect()) {
+          if (m.origin === "scheduler") await ctx.db.patch(m._id, { status: "delivered", delivered_at: Date.now() });
+        }
+      });
+      later(1000);
+      if (hasLate) await s.t.run((ctx) => ctx.db.patch(t, { pending_events: [first, late] }));
+      await byPerson(s);
+      expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "d1" })).toBe(false);
+      later(MIN);
+      await s.person();
+      const expected = [...(delivered ? [] : [first]), ...(hasLate ? [late] : [])];
+      const row = await s.get(t);
+      expect(row.status).toBe("scheduled");
+      expect(row.pending_events ?? []).toEqual(expected);
+      const due = await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN });
+      expect(due.some((task) => task._id === t)).toBe(expected.length > 0);
+      if (!expected.length) expect(row.run_at).toBeUndefined();
+      await s.person();
+      expect(await s.get(t)).toEqual(row);
+      if (expected.length) {
+        expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "d2" })).not.toBeNull();
+        expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "d2" })).toBe(true);
+        expect((await s.get(t)).pending_events).toBeUndefined();
+        expect((await s.get(t)).run_at).toBeUndefined();
+      }
+    });
+  }
+});
+
 // A firing into the session is claimed, then its message is sent, then the machine reports it done. A stop can fall
 // between any two of these.
 describe("a once trigger caught mid-firing fires once at most", () => {

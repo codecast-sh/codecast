@@ -3,7 +3,7 @@
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
 import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
-import { type TaskCtx, patchTask, nextRecurringSlot } from "./agentTaskRows";
+import { type TaskCtx, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { roleCharterOf } from "./roleCharter";
@@ -316,10 +316,7 @@ export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type
   // fired while this run held the trigger were never shown to it: they stay,
   // and the trigger is due again at once.
   if (task.schedule_type === "event") {
-    const late = (task.pending_events ?? []).filter((e) => e.after_claim);
-    return late.length
-      ? { status: "scheduled", run_at: now, pending_events: late }
-      : { status: "scheduled", run_at: undefined, pending_events: undefined };
+    return { status: "scheduled", ...eventBatchAfterFiring(task, now) };
   }
   // A one-shot keeps its run_at: nothing reads it once the status is terminal,
   // and it is the record of when this trigger actually fired.
