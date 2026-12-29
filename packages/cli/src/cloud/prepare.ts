@@ -46,7 +46,7 @@ import {
   assertNoLaptopPaths,
   collectAgentAuthBundle,
   describeBundle,
-  keptLoginNote,
+  keptLoginNote, skippedLoginAdvice,
   laptopHome,
   type AgentAuthBundle,
 } from "../remote/agentAuth.js";
@@ -357,7 +357,7 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
   }
   const src = opts.deps?.sources?.() ?? { home: laptopHome(), now: Date.now(), deviceId: localDeviceId() };
   const { bundle, skipped, envSkipped } = agentLoginsBundleFor(host, opts.localGitRoot, { ...src, userId: config.user_id });
-  for (const s of skipped) log(`${s.id} login not pushed: ${s.reason}${s.reason === "access token expired" || s.reason === "logged-out stub" ? ` — run ${s.id} login on this machine` : ""}`);
+  for (const s of skipped) log([`${s.id} login not pushed: ${s.reason}`, skippedLoginAdvice(s)].filter(Boolean).join(" — "));
   if (envSkipped.length) log(`settings.json env keys left behind: ${envSkipped.map((e) => `${e.key} (${e.reason})`).join(", ")}`);
   try {
     assertNoLaptopPaths(bundle, src.home);
