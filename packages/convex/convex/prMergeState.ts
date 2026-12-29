@@ -30,6 +30,7 @@ export async function fetchMergeState(
     "X-GitHub-Api-Version": "2022-11-28",
   };
 
+  const read_at = Date.now();
   const response = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${pr.number}`, { headers });
   if (!response.ok) {
     return { ok: false, reason: `github ${response.status}` };
@@ -59,6 +60,8 @@ export async function fetchMergeState(
     draft: !!data.draft,
     requested_reviewers: (data.requested_reviewers ?? []).map((r: any) => r.login),
     behind_by: behindBy,
+    said_at: Date.parse(data.updated_at) || undefined,
+    read_at,
   });
   return { ok: true, retry: result.retry };
 }

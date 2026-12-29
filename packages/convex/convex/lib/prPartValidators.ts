@@ -29,4 +29,5 @@ export const prCheckValidator = v.object({
   suite_id: v.optional(v.string()),
   event: v.optional(v.string()),
   app: v.optional(v.string()),
+  sha: v.optional(v.string()),
 });

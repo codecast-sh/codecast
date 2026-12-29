@@ -218,6 +218,8 @@ export type CheckEntry = {
   // "gitguardian", ...). Present on the check_run payload itself, so it tells
   // an Actions check from another app's before any workflow_run arrives.
   app?: string;
+  // The commit it ran on. Absent on entries written before 2026-12-29.
+  sha?: string;
 };
 
 /** The app slug GitHub Actions stamps on every check_run it owns. */
