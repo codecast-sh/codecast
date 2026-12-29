@@ -57,7 +57,7 @@ import { setSlowSyncSink, timeSyncFs, stepTimes } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
 import { poolFile } from "./sim/pool.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
-import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
+import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerProgressSignature, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
 import { ProcessLineage } from "./processLineage.js";
 import {
@@ -381,7 +381,7 @@ import {
 import { SubagentFinishTracker } from "./subagentFinish.js";
 import { holdForInProcessSubagent } from "./subagentPromotionGate.js";
 import { TEST_SCRATCH_DIRNAME, geminiWorkspace, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, takeExcludedPaths, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
-import { holdWrite, notePassScope, passScope, queuedScopeRefusal, releaseHeldWrites } from "./queuedScope.js";
+import { holdLiveTurn, holdWrite, liveScopeRefusal, notePassScope, passScope, queuedScopeRefusal, releaseHeldWrites } from "./queuedScope.js";
 import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
@@ -20573,8 +20573,8 @@ const appServerConversations = new Map<string, string>();
 // Claude conversations that run through the Agent SDK in a host process instead
 // of a tmux pane (claudeSdk/backend.ts). Set up in the daemon's main.
 let claudeSdkBackend: ClaudeSdkBackend | null = null;
-const persistedAppServerThreads = new Map<string, PersistedAppServerThreadRecord>();
-const appServerTurnProgress = new Map<string, AppServerTurnProgress>();
+export const persistedAppServerThreads = new Map<string, PersistedAppServerThreadRecord>();
+export const appServerTurnProgress = new Map<string, AppServerTurnProgress>();
 const pendingAppServerForkParents = new Set<string>();
 const APP_SERVER_THREAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const APP_SERVER_DELTA_FLUSH_MS = 500;
@@ -21051,21 +21051,6 @@ function clearLiveAppServerThreadRegistrations(): void {
   }
 }
 
-function buildAppServerProgressSignature(messages: RawMessage[]): string {
-  return JSON.stringify(messages.map((message) => ({
-    uuid: message.uuid,
-    role: message.role,
-    content: message.content,
-    thinking: message.thinking,
-    toolCalls: message.toolCalls,
-    toolResults: message.toolResults,
-    images: message.images,
-    files: message.files,
-    subtype: message.subtype,
-    model: message.model,
-  })));
-}
-
 function scheduleAppServerPartialSync(
   turnId: string,
   conversationId: string,
@@ -21084,7 +21069,7 @@ function scheduleAppServerPartialSync(
   }, APP_SERVER_DELTA_FLUSH_MS);
 }
 
-async function flushAppServerPartialSync(
+export async function flushAppServerPartialSync(
   turnId: string,
   conversationId: string,
   syncService: SyncService,
@@ -21099,16 +21084,17 @@ async function flushAppServerPartialSync(
   }
   const messages = buildAppServerPartialMessages(progress);
   if (messages.length === 0 || !vaultSettled()) return; // the finished turn brings them
-  await syncAppServerTurnMessagesIfChanged(turnId, conversationId, messages, syncService, retryQueue, threadIdForLog);
+  await syncAppServerTurnMessagesIfChanged(turnId, conversationId, messages, syncService, retryQueue, threadIdForLog, true);
 }
 
-async function syncAppServerTurnMessagesIfChanged(
+export async function syncAppServerTurnMessagesIfChanged(
   turnId: string,
   conversationId: string,
   messages: RawMessage[],
   syncService: SyncService,
   retryQueue: RetryQueue,
   threadIdForLog: string,
+  streaming = false,
 ): Promise<void> {
   if (messages.length === 0) return;
   const progress = appServerTurnProgress.get(turnId);
@@ -21122,6 +21108,14 @@ async function syncAppServerTurnMessagesIfChanged(
     if (!current) return;
     const signature = buildAppServerProgressSignature(messages);
     if (current.lastSyncedSignature === signature) return;
+    const folder = persistedAppServerThreads.get(conversationId)?.cwd, refusal = liveScopeRefusal(folder, activeConfig ?? {});
+    if (refusal) {
+      if (streaming) return; // the finished item is held
+      holdLiveTurn(turnId, { conversationId, messages: messages.map(prepMessageForSync) }, folder!, refusal, retryQueue);
+      current.lastSyncedSignature = signature;
+      log(`[codex-app-server] holding ${messages.length} messages for thread ${threadIdForLog}: ${refusal}`);
+      return;
+    }
     const batchResult = await syncMessagesBatch(messages, conversationId, syncService, retryQueue);
     if (!batchResult.authExpired && !batchResult.conversationNotFound) {
       current.lastSyncedSignature = signature;
@@ -33975,7 +33969,7 @@ async function main(): Promise<void> {
   codexAppServerInstance.on("threadNameUpdated", async (threadId: string, name: string | null) => {
     if (!name) return;
     const entry = appServerThreads.get(threadId);
-    if (!entry) return;
+    if (!entry || liveScopeRefusal(entry.cwd, activeConfig ?? {})) return;
     try {
       await syncService.updateTitle(entry.conversationId, name);
       log(`[codex-app-server] updated title for thread ${threadId.slice(0, 8)}: ${name}`);
