@@ -6,8 +6,9 @@
 //     signed-out machine whose own login has room waits for a sign-in, which
 //     recovery cannot do, so its parks are listed at once;
 //   - a session on a machine kept for its records: the server refuses to
-//     continue it while that stands, and picks it up afterwards. One that waits
-//     for a review instead (a safety stop) is still listed;
+//     continue it while that stands, and picks it up afterwards. Its own card
+//     says so, and neither the banner nor the pill lists it (continuable). One
+//     that waits for a review instead (a safety stop) is still listed;
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
 import type { MachineWait } from "@codecast/shared/contracts";
@@ -56,13 +57,17 @@ export function laneExecutor<D extends LaneDevice>(devices: readonly D[]): (sess
 
 type Parked = OnMachine & { _id: string; pending_api_error_kind?: string | null; pending_api_error_at?: number | null; updated_at?: number; model?: string | null };
 
+/** The parks a continue or a review can end: all but those on a machine kept
+ *  for its records, which the server refuses to continue. */
+export function continuable<S extends Parked>(all: S[], deviceOf: (deviceId: string) => { reserved_for?: string | null } | undefined): S[] {
+  return all.filter((s) => UNREVIVABLE_BANNER_KINDS.has(s.pending_api_error_kind ?? "") || !s.owner_device_id || !isRecordsReservation(deviceOf(s.owner_device_id)));
+}
+
 /** `rows`: the parks that are the person's now. `atReset`: some wait for an
  *  account to reopen, so the pool has to be read: an account of the person's
  *  with room, kept off those machines, is one they can open to them. Only a
  *  reading of its current windows shows room; an unread one is a guess. */
-export function blockedForPerson<S extends Parked>(all: S[], accounts: RecoveryAccounts | undefined, pool: readonly LanePoolRow[], now: number, deviceOf?: (deviceId: string) => { reserved_for?: string | null } | undefined): { rows: S[]; atReset: boolean } {
-  const kept = (s: S) => !!s.owner_device_id && isRecordsReservation(deviceOf?.(s.owner_device_id));
-  const blocked = all.filter((s) => UNREVIVABLE_BANNER_KINDS.has(s.pending_api_error_kind ?? "") || !kept(s));
+export function blockedForPerson<S extends Parked>(blocked: S[], accounts: RecoveryAccounts | undefined, pool: readonly LanePoolRow[], now: number): { rows: S[]; atReset: boolean } {
   const limited = blocked.filter((s) => s.pending_api_error_kind === "limit");
   // The person's machine: every machine recovers under its mode (hostRecovery.recoveryFleet).
   const person = accounts?.find((d) => !d.is_remote);
