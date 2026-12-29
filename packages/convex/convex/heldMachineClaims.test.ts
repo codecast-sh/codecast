@@ -328,6 +328,35 @@ test("a resume in a terminal is told beforehand when the session has to stay whe
   }
 });
 
+test("a person given a session another account runs is told the same, for either machine", async () => {
+  const OTHER = "assigned-person-token";
+  for (const reserved_for of ["records, until lifted", "off: account blocked", undefined]) {
+    const on = async (owner_device_id: string, assigned: boolean, device: { device_id: string; reserved_for?: string }) => {
+      const s = await setupElsewhere(reserved_for, { owner_device_id });
+      await s.t.run(async (ctx) => {
+        const person = await ctx.db.insert("users", { name: "them" });
+        await ctx.db.insert("api_tokens", { user_id: person, token_hash: await hashToken(OTHER), name: "cli", created_at: 1, last_used_at: 1 });
+        await ctx.db.insert("devices", { user_id: person, label: "Theirs", platform: "darwin", last_seen: Date.now(), ...device });
+        if (assigned) {
+          await ctx.db.patch(s.conv, { owner_user_id: person });
+          await ctx.db.insert("session_owners", { conversation_id: s.conv, user_id: person, added_by: s.user, added_at: 1 });
+        }
+      });
+      const me = { api_token: OTHER, conversation_id: s.conv };
+      expect((await s.t.query(api.devices.getConversationOwner, me))?.owner_device_id).toBe(assigned ? owner_device_id : undefined);
+      return s.t.query(api.devices.resumeRefusal, { ...me, device_id: device.device_id });
+    };
+    const mine = { device_id: "theirs" };
+    const [leaving, unread, arriving] = [await on("kept", true, mine), await on("kept", false, mine), await on("home", true, { ...mine, reserved_for })];
+    if (reserved_for) {
+      expect(leaving).toContain("Kept is ");
+      expect(unread).toContain("this machine is ");
+      expect(arriving).toContain("Theirs is ");
+    } else expect([leaving, unread, arriving]).toEqual([null, null, null]);
+    expect(await on("home", true, mine)).toBeNull();
+  }
+});
+
 test("a queued move to the cloud ends when its session went to another laptop: that one is not stopped, and the old copy is not sent", async () => {
   const s = await setupElsewhere(undefined, { owner_device_id: "laptop" });
   const migration_id = await s.t.run(async (ctx) => {

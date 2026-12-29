@@ -155,6 +155,11 @@ export async function resumeHere<T>(
   const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : process.cwd();
   const result = await adoptConversationForResume({ thisDeviceId: deviceId(), getOwnerDeviceId: asked.getOwnerDeviceId, moveHere: asked.moveHere }, cwd);
   if (result.kind === "queued" || result.kind === "held") return stop(result);
+  if (result.kind === "failed") {
+    // A session another account runs cannot be taken over, and that refusal says nothing about a hold begun meanwhile.
+    const why = await asked.refusal().catch(() => null);
+    if (why) return stop({ kind: "held", why: `${STAYS}${why}` });
+  }
   const line = describeResumeOwnership(result, conversationId);
   if (line) console.log(result.kind === "failed" ? `! ${line}` : line);
   return prepared;

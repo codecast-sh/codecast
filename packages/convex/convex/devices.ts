@@ -48,7 +48,7 @@ import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
 import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
-import { leaveRefusal } from "./lib/sessionMigrationPlan";
+import { arriveRefusal, leaveRefusal } from "./lib/sessionMigrationPlan";
 import { copyRefusalBetween, moveRefusalTo, takeRefusal } from "./lib/machineChange";
 import { ownDevice } from "./lib/startQueue";
 
@@ -236,15 +236,22 @@ export const placementRefusal = query({
 });
 
 /** Why `cast resume` may not run this session on that machine, or null. Asked before it writes a transcript there; the
- *  change of owner (moveSessionToDevice) gives the same two answers again. Another account's session is left to that. */
+ *  change of owner (moveSessionToDevice) gives the same two answers again, but only for a session the caller runs. One
+ *  another account runs (assigned to the caller, say) can be resumed without changing owner, so this is where its hold is
+ *  read: the machine it is on under the account that runs it, the other under the caller's. A caller who may not read
+ *  the session is not told that machine's name. */
 export const resumeRefusal = query({
   args: { api_token: v.optional(v.string()), conversation_id: v.id("conversations"), device_id: v.string() },
   handler: async (ctx, args): Promise<string | null> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
     const conv = await ctx.db.get(args.conversation_id);
-    if (!conv || conv.user_id.toString() !== userId.toString() || conv.owner_device_id === args.device_id) return null;
-    return await templateMoveRefusal(ctx, conv, args.device_id) ?? await moveRefusalTo(ctx, conv, await ownDevice(ctx, userId, args.device_id));
+    if (!conv || conv.owner_device_id === args.device_id) return null;
+    const here = await ownDevice(ctx, userId, args.device_id);
+    if (conv.user_id.toString() === userId.toString()) return await templateMoveRefusal(ctx, conv, args.device_id) ?? await moveRefusalTo(ctx, conv, here);
+    if ((await checkConversationAccess(ctx, userId, conv as any)) !== "denied") return await moveRefusalTo(ctx, conv, here);
+    const there = conv.owner_device_id ? await ownDevice(ctx, conv.user_id, conv.owner_device_id) : null;
+    return leaveRefusal(there && { reserved_for: there.reserved_for }) ?? arriveRefusal(here);
   },
 });
 

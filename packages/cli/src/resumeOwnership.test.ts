@@ -127,6 +127,13 @@ describe("resumeHere", () => {
     expect(r).toMatchObject({ outcome: "exit 1", did: ["prepare"], said: expect.stringContaining("Nothing was started here") });
   });
 
+  it("starts nothing for another account's session whose machine is held while the transcript is written, and else goes on", async () => {
+    const notYours = async () => { throw new Error("not your conversation"); };
+    let asked = 0;
+    expect(await resume({ refusal: async () => (asked++ ? WHY : null), moveHere: notYours })).toMatchObject({ outcome: "exit 1", did: ["prepare"], said: `This session can't move: ${WHY}. Nothing was started here.` });
+    expect(await resume({ moveHere: notYours })).toMatchObject({ outcome: "s1", did: ["prepare"], said: expect.stringContaining("not your conversation") });
+  });
+
   it("without the server's word on a session that may be elsewhere, writes and starts nothing", async () => {
     const down = async () => { throw new Error("fetch failed"); };
     const nothing = { outcome: "exit 1", did: [], files: [], said: expect.stringContaining("(fetch failed), so nothing was started here") };
