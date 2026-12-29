@@ -10,9 +10,7 @@
  *   kind "agents": body is the AgentAuthBundle
  *
  * What a laptop sends here is already narrowed to the logins Claude and Codex
- * run on (recordsLogins.ts). With `asksBedrock` in the bundle the laptop also
- * holds an AWS login: `wants:aws` is printed when Claude or Codex runs through
- * Amazon Bedrock on this machine, and only then does the laptop send it.
+ * run on (recordsLogins.ts).
  *
  * Every file replaced is noted in ~/.codecast/login-renewals.jsonl: the time,
  * the file and the device that sent it (`from`), never a value.
@@ -64,19 +62,6 @@ def there(rel):
     dest = home_path(rel)
     check_components(dest)
     return dest, read_bytes(dest)
-
-def on_bedrock():
-    # Whether Claude or Codex runs through Amazon Bedrock here, by their own settings files.
-    try:
-        with open(home_path("~/.codex/config.toml"), encoding="utf-8") as f:
-            top = re.split(r"(?m)^\\s*\\[", f.read(), maxsplit=1)[0]
-        if re.search(r"(?m)^\\s*model_provider\\s*=\\s*[\\x22\\x27]amazon-bedrock[\\x22\\x27]", top):
-            return True
-    except (OSError, ValueError):
-        pass
-    settings = read_json(home_path("~/.claude/settings.json"))
-    env = settings.get("env") if isinstance(settings, dict) else None
-    return isinstance(env, dict) and str(env.get("CLAUDE_CODE_USE_BEDROCK", "")).lower() in ("1", "true", "yes", "on")
 
 def note_renewals(dests, sender):
     # One line per file replaced. A log that is a link or no plain file is not written through.
@@ -300,8 +285,6 @@ def renew_main():
     finally:
         if token:
             release_lock(token)
-    if kind == "agents" and body.get("asksBedrock") and on_bedrock():
-        out("wants:aws")
     for e in plan.errors:
         out("error:" + str(e).replace("\\n", " "))
     out("applied files=%d kept=%s deleted=0 env=%s trust=0" % (written, ",".join(plan.kept), ",".join(plan.env)))

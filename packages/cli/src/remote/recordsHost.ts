@@ -13,7 +13,7 @@ import { hostReservations, loginsTo, readHosts, reservationOf, takesOptInLogins,
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import { withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
 import { countCopy } from "./recordsCounts.js";
-import { keysForRecords, loginsForRecords, type RecordsBundles } from "./recordsLogins.js";
+import { keysForRecords, loginsForRecords } from "./recordsLogins.js";
 import type { RemoteHost } from "./session-move.js";
 
 /** The registry entries at this host's address: a Scaleway Mac's RemoteHost, or one built by hand, carries no reservation of its own. */
@@ -71,10 +71,10 @@ export function leftOut(host: RemoteHost, said: string): { pushed: true; said: s
 }
 
 /** `bundle` narrowed for a machine that only gets renewals (recordsLogins.ts); logins left out of it count as one copy refused. */
-export function agentsFor(host: RemoteHost, bundle: AgentAuthBundle): RecordsBundles {
+export function agentsFor(host: RemoteHost, bundle: AgentAuthBundle): AgentAuthBundle {
   const sent = loginsForRecords(bundle);
   if (sent.leftOut) countRefused(copiesTo(host));
-  return sent;
+  return sent.bundle;
 }
 
 /** The same for the provider key store. */
