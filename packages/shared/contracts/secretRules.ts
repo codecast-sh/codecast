@@ -127,3 +127,8 @@ export function parseDotenv(text: string): Array<[string, string]> {
     return pair ? [pair] : [];
   });
 }
+
+/** The env vars .env text sets: only names an env var can have, a later line winning, as a shell would. The Vault's import and `run --env-file` both read a file this way. */
+export function dotenvVars(text: string): Map<string, string> {
+  return new Map(parseDotenv(text).filter(([name]) => ENV_NAME_RE.test(name)));
+}

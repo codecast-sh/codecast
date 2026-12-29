@@ -10,8 +10,8 @@
 
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
-import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+import { envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenvLine } from "./secretRules";
+export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine, dotenvVars } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
 export type SecretKind = (typeof SECRET_KINDS)[number];
@@ -512,7 +512,7 @@ const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\
  *  match whole goes in as redactionChunks. Usernames and urls are not secret,
  *  nor is the word a program writes for a missing value (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 5;
+export const REDACTION_RULES_VERSION = 6;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -521,7 +521,7 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
   };
   const pushLong = (v: string) => {
     if (v.length <= SECRET_REDACTION_MAX) out.push(v);
-    else out.push(...redactionChunks(v));
+    else out.push(...redactionChunks(v).filter((chunk) => !isDrawnLine(chunk)));
   };
   if (kind === "key") {
     const value = (payload as KeyPayload).value;
@@ -544,16 +544,6 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
     for (const piece of storagePieces(p.local_storage)) push(piece);
   }
   return [...new Set(out.flatMap(wellFormedParts))].filter((v) => !isMissingValue(v));
-}
-
-// ---------------------------------------------------------------------------
-// .env files
-// ---------------------------------------------------------------------------
-
-
-/** The env vars .env text sets: only names an env var can have, a later line winning, as a shell would. The Vault's import and `run --env-file` both read a file this way. */
-export function dotenvVars(text: string): Map<string, string> {
-  return new Map(parseDotenv(text).filter(([name]) => ENV_NAME_RE.test(name)));
 }
 
 /** How long a line or a JSON string of a file must be to be matched on its own. */
@@ -587,6 +577,9 @@ const NETRC_SECRET_RE = /(?:^|\s)(?:password|account)\s+(\S+)/g;
 /** A .netrc entry starts `machine <host>` or `default`. Only such a text gets NETRC_SECRET_RE: in prose it reads "a password manager" as the password `manager`. */
 const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
 
+/** Made only of the characters of a markdown divider or rule (`|---|:--:|`, `=====`, `* * *`). The same in every document, so one stored file would break the tables of every transcript. Any other symbol keeps a line redacted: it may be a password. */
+const isDrawnLine = (text: string) => /^[\s|:=_*-]+$/.test(text);
+
 /**
  * The parts of a file secret a command prints on their own: each dotenv or
  * INI value (`grep KEY .env`), each YAML value that is one token or sits
@@ -594,8 +587,8 @@ const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
  * password (in a file shaped like one), each JSON string value (`jq -r .private_key`) and each line that
  * is one token (a base64 line of a PEM). A value under a credential name
  * counts from SECRET_REDACTION_MIN, any dotenv value from DOTENV_VALUE_MIN,
- * anything else from FILE_PIECE_MIN. PEM armour and urls are the same in
- * every file, so they are left out.
+ * anything else from FILE_PIECE_MIN. PEM armour, urls and drawn lines
+ * (isDrawnLine) are the same in every file, so they are left out.
  */
 function filePieces(content: string): string[] {
   const out: string[] = [];
@@ -618,6 +611,7 @@ function filePieces(content: string): string[] {
   for (const text of texts) {
     const netrc = NETRC_ENTRY_RE.test(text);
     for (const line of text.split(/\r?\n/)) {
+      if (isDrawnLine(line)) continue; // first: `---: |---|---|` also reads as a YAML pair
       const env = parseDotenvLine(line);
       if (env) {
         if (isCredentialName(env[0])) keep(env[1], SECRET_REDACTION_MIN);

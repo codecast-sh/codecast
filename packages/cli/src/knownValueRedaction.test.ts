@@ -606,6 +606,17 @@ describe("Vault values the redactor once dropped", () => {
     expect(redactWithMatcher(`    token: ${token}`, m)).toBe("    token: [redacted:known:zz-kube]");
   });
 
+  test("a table keeps its divider when a stored file holds the same one, and the file's secret beside it stays redacted", () => {
+    const token = b64(40, 4);
+    const m = fromVault("zz-doc", "file", { content: `| A | B | C | D | E |\n|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 |\n${token}\n` });
+    const table = "| Option | V | W | X | Y |\n|---|---|---|---|---|\n| one | 1 | 2 | 3 | ";
+    expect(redactWithMatcher(`${table}${token} |`, m)).toBe(`${table}[redacted:known:zz-doc] |`);
+    // A first column aligned right without an outer pipe reads as a YAML pair whose value is a narrower table's divider.
+    const open = fromVault("zz-doc", "file", { content: `A | B | C | D | E\n---: |---|---|---|---|\n1 | 2 | 3 | 4 | 5\n${token}\n` });
+    const narrow = "| Option | V | W | X |\n|---|---|---|---|\n| one | 1 | 2 | ";
+    expect(redactWithMatcher(`${narrow}${token} |`, open)).toBe(`${narrow}[redacted:known:zz-doc] |`);
+  });
+
   test("a key over 8192 characters is redacted printed whole and from any piece boundary on", () => {
     const value = b64(10_000, 7);
     const m = fromVault("zz-long", "key", { value });
