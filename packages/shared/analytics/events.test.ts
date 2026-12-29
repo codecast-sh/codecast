@@ -15,6 +15,7 @@ describe("the codecast event catalog", () => {
       ["first_run_start_chosen", { start: "assistant" }],
       ["install_script_downloaded", { script: "sh" }],
       ["desktop_dmg_downloaded", { version: "1.1.100" }],
+      ["records_machine_copies", { renewed: 1, refused: 4, unread: 0 }],
       ["setup_token_generated", {}],
       ["cli_authed", { method: "setup_token" }],
       ["cli_daemon_connected", { cli_version: "1.1.100", cli_platform: "darwin-arm64" }],

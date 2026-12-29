@@ -655,6 +655,7 @@ import type * as lib_realtimeMint from "../lib/realtimeMint.js";
 import type * as lib_recall from "../lib/recall.js";
 import type * as lib_reconfigureWrites from "../lib/reconfigureWrites.js";
 import type * as lib_recordingTranscription from "../lib/recordingTranscription.js";
+import type * as lib_recordsCopies from "../lib/recordsCopies.js";
 import type * as lib_recoveryPass from "../lib/recoveryPass.js";
 import type * as lib_registerOnly from "../lib/registerOnly.js";
 import type * as lib_regretRead from "../lib/regretRead.js";
@@ -1896,6 +1897,7 @@ declare const fullApi: ApiFromModules<{
   "lib/recall": typeof lib_recall;
   "lib/reconfigureWrites": typeof lib_reconfigureWrites;
   "lib/recordingTranscription": typeof lib_recordingTranscription;
+  "lib/recordsCopies": typeof lib_recordsCopies;
   "lib/recoveryPass": typeof lib_recoveryPass;
   "lib/registerOnly": typeof lib_registerOnly;
   "lib/regretRead": typeof lib_regretRead;
