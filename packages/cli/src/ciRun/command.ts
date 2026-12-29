@@ -144,6 +144,15 @@ type Deps = {
   log: (line: string) => void;
 };
 
+/**
+ * The transient root unit of a run's inner half. It never updates cast: an update as root leaves the host's binary
+ * root's, which the host's own daemon takes for an MDM install and never updates again (isManagedInstall). On
+ * 2026-12-29 codecast-ci-od-1 was so stuck on 1.1.444, which claims five jobs to run one, and held up every landing.
+ */
+export const innerUnit = (id: string, out: string): string[] => ["systemd-run", "--quiet", "--collect", `--unit=ownci-${id}`, `--slice=ownci-${id.replace("-", "_")}.slice`,
+  "-p", "RuntimeMaxSec=21600", "-p", "WorkingDirectory=/", "-p", `StandardOutput=append:${out}/runner.log`, "-p", `StandardError=append:${out}/runner.log`,
+  "--setenv=HOME=/root", "--setenv=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "--setenv=CODECAST_NO_AUTO_UPDATE=1"];
+
 export async function runCi(shaArg: string, opts: RunOptions, deps: Deps): Promise<number> {
   if (!opts.lease) return runCiOnce(shaArg, opts, deps);
   const lease: Lease = { lost: false, released: false, key: null };
@@ -287,10 +296,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     const put = sh("sudo", ["-n", "sh", "-c", 'mkdir -p -m 755 "$1" && install -m 600 -o root -g root /dev/stdin "$2"', "_", state, jobFile], { input: payload });
     if (put.code !== 0) throw new Error(`could not hand the run to root (sudo): ${put.err}`);
     const unit = `ownci-${id}`;
-    const start = sh("sudo", ["-n", "systemd-run", "--quiet", "--collect", `--unit=${unit}`, `--slice=ownci-${id.replace("-", "_")}.slice`,
-      "-p", "RuntimeMaxSec=21600", "-p", "WorkingDirectory=/", "-p", `StandardOutput=append:${out}/runner.log`, "-p", `StandardError=append:${out}/runner.log`,
-      "--setenv=HOME=/root", "--setenv=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-      ...selfArgv(), "ci", "run-inner", jobFile]);
+    const start = sh("sudo", ["-n", ...innerUnit(id, out), ...selfArgv(), "ci", "run-inner", jobFile]);
     if (start.code !== 0) throw new Error(`could not start ${unit}: ${start.err}`);
     stopRun = () => { sh("sudo", ["-n", "systemctl", "stop", `ownci-${id.replace("-", "_")}.slice`]); };
     const active = () => ["active", "activating", "deactivating"].includes(sh("systemctl", ["is-active", `${unit}.service`]).out);

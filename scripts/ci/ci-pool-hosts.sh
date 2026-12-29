@@ -383,7 +383,7 @@ fi
 
 # The daemon updates its own cast binary, and the CLI reads a root-owned one as an MDM install it never updates
 # (isManagedInstall): codecast-ci-od-1's was root's, so it stayed on the version it was imaged with, fell below the
-# floor and stalled the pool (2026-12-15; what made it root's is not known). Here, so every host and the next image
+# floor and stalled the pool (2026-12-15). The root half of a CI run updated it (ciRun/command.ts innerUnit). Here, so every host and the next image
 # are repaired; only a binary under ubuntu's home is ubuntu's (a checkout's wrapper in /usr/local/bin stays root's).
 cast_bin=$(readlink -f /home/ubuntu/.local/bin/cast 2>/dev/null || true)
 case "$cast_bin" in
