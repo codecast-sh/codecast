@@ -9,6 +9,7 @@ import {
   USAGE_WARN_PERCENT,
   withServerPoolMeters,
 } from "./usageCommand";
+import { parseUsageResponse } from "./ccAccounts";
 import { poolShown } from "./poolDisplay";
 import fs from "node:fs";
 import os from "node:os";
@@ -596,6 +597,26 @@ describe("pool copies read the server's meter", () => {
     const fresh = saved(now);
     expect(read(fresh, full)).toEqual(fresh);
     expect(read({ name: "(active login)", email: "a@x.com", active: true }, full)?.usage).toBe(full as any);
+  });
+
+  test("a newer reading of the week alone keeps the server's 5 hour refusal, until it resets", () => {
+    const server = { fetched_at: now - 5000, session: { percent: 100, resets_at: now + H } };
+    const weekOnly = parseUsageResponse({
+      seven_day: { utilization: 10, resets_at: new Date(now + 90 * H).toISOString() },
+      extra_usage: { is_enabled: true, utilization: 5 },
+    }, now);
+    const read = (usage: any, at = now) => withServerPoolMeters([
+      { name: "spare", email: "s@x.com", usage },
+      { name: "other", email: "o@x.com", usage: week(20, now) },
+    ], [{ name: "spare", email: "s@x.com", usage: server }], at);
+    const targets = (profiles: any[], at = now) => buildAccountUsage(profiles, at).filter((r) => r.switch_target).map((r) => r.name);
+    expect(targets(read(weekOnly))).toEqual(["other"]);
+    expect(read(weekOnly)[0]!.usage?.weekly?.percent).toBe(10);
+    expect(read(weekOnly, now + H)[0]!.usage?.session).toBeUndefined();
+    expect(targets(read({ ...weekOnly, session: { percent: 5, resets_at: now + 4 * H } }))).toContain("spare");
+    // The other way round: a server reading of the week alone does not drop the window measured here.
+    const here = { fetched_at: now - 6000, session: { percent: 100, resets_at: now + H } };
+    expect(withServerPoolMeters([{ name: "spare", email: "s@x.com", usage: here }], [{ name: "spare", email: "s@x.com", usage: weekOnly as any }], now)[0]!.usage?.session?.percent).toBe(100);
   });
 
   test("a name now on another account does not take the reading of the one it was on", () => {

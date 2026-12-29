@@ -42,6 +42,23 @@ export function isWindowRolled(w: { resets_at?: number } | undefined | null, now
   return !!w && w.resets_at != null && w.resets_at <= now;
 }
 
+/** Whether a reading measured the 5 hour window. A token probe or an update that
+ *  answers with the week alone does not, nor one still carrying a window that
+ *  had rolled when it was taken. */
+export function readsSession(usage: CcUsage | undefined | null): boolean {
+  return !!usage?.session && !isWindowRolled(usage.session, usage.fetched_at);
+}
+
+/** Two readings of one account as one: the newer, with the other's 5 hour
+ *  window when only the other measured one that is still open. */
+export function mergeReadings(a: CcUsage | undefined | null, b: CcUsage | undefined | null, now: number): CcUsage | undefined {
+  if (!a || !b) return a ?? b ?? undefined;
+  const [newer, older] = b.fetched_at > a.fetched_at ? [b, a] : [a, b];
+  if (readsSession(newer) || !readsSession(older) || isWindowRolled(older.session, now)) return newer;
+  // Credits that read as available beside a spent window are the older reading's to tell.
+  return { ...newer, session: older.session, ...(older.session!.percent >= 100 ? { extra: older.extra } : {}) };
+}
+
 /** A window's utilization AS OF `now`: 0 once it has rolled, since a fresh
  * window starts empty. The one place display and decision logic agree on what
  * a stale snapshot still means. */

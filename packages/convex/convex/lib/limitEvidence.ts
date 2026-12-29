@@ -14,13 +14,12 @@ export async function recordLimits(
   parks: readonly Doc<"conversations">[],
   now: number,
 ): Promise<void> {
-  const reads = new PoolReads(ctx);
+  // Without the marks already kept: an account marked for one machine would
+  // answer for every other account whose window resets at the same time.
+  const reads = new PoolReads(ctx, false);
   for (const machine of machines) {
-    await markLimits(ctx, machine, parks, () => {
-      // The machine before this one may have marked an account this one runs on.
-      reads.forgetLimits();
+    await markLimits(ctx, machine, parks, () =>
       // No spend caps: they say nothing about whose 5 hour window it is.
-      return poolUsageOverlay(ctx, userId, machine.cc_accounts?.profiles ?? [], [], reads);
-    }, now);
+      poolUsageOverlay(ctx, userId, machine.cc_accounts?.profiles ?? [], [], reads), now);
   }
 }

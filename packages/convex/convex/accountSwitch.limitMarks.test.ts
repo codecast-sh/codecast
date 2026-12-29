@@ -149,6 +149,30 @@ describe("a 5 hour refusal takes the account out everywhere", () => {
     expect(await rows("host")).toEqual([["pool-j", undefined, 0]]);
   });
 
+  for (const order of [["one", "two"], ["two", "one"]]) {
+    test(`two accounts refused until the same time are both marked, machine ${order[0]} read first`, async () => {
+      const w = await world();
+      const on: Record<string, string> = { one: "a@x.com", two: "b@x.com" };
+      for (const id of order) await w.device(w.ada, id, [w.profile("a", "a@x.com"), w.profile("b", "b@x.com")], { active_email: on[id] });
+      const marked = async () => (await w.rows("account_limits")).map((r) => [r.email, r.limit_seen_at]).sort();
+      for (const id of order) await w.refuse(id, w.now - 5000, w.banner(w.resetIn(2)));
+      await w.pass();
+      expect(await marked()).toEqual([["a@x.com", w.now - 5000], ["b@x.com", w.now - 5000]]);
+      // In a later pass the marks already kept are no evidence either.
+      await w.refuse("two", w.now - 1000, w.banner(w.resetIn(2)));
+      await w.pass();
+      expect(await marked()).toEqual([["a@x.com", w.now - 5000], ["b@x.com", w.now - 1000]]);
+    });
+  }
+
+  test("a newer reading of the week alone does not reopen a refused account", async () => {
+    const w = await pooled();
+    await w.refuse("host", w.now - 5000, w.banner(w.resetIn(2)));
+    await w.pass();
+    await w.patch(w.mac, { cc_accounts: { profiles: [w.profile("j", "j@x.com", { fetched_at: w.now, weekly: { percent: 10, resets_at: w.now + 90 * HOUR } })] } });
+    expect([await w.percent("mac", "j"), await w.percent("host", "pool-j")]).toEqual([100, 100]);
+  });
+
   test("a machine that went offline before the pass still takes the account out for the others", async () => {
     const w = await world();
     const one = await w.device(w.ada, "one", [w.profile("j", "j@x.com", w.usage(10, w.now - HOUR))], { active_email: "j@x.com" });
