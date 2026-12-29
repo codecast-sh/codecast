@@ -984,6 +984,34 @@ describe("agents texting people, and replies back to the session", () => {
     expect((await pendings(t)).map((p: any) => p.conversation_id)).toEqual([work, work]);
   });
 
+  test("six digits from a paired phone answer the agent, unless a pairing code is waiting", async () => {
+    const { t, ash, work } = await world();
+    await pair(t, ash);
+    await text(t, ash, "me", "What is the login code?", work);
+    const asked = (await outbound(t)).find((r: any) => r.kind === "text")!;
+    // More than the wrong codes an hour allows, so none of them counted as one.
+    for (let i = 0; i < 6; i++) expect((await inbound(t, "120778", { reply_to: asked.linq_message_id })).body.outcome).toBe("delivered_to_session");
+    expect((await inbound(t, "120 779")).body.outcome).toBe("delivered_to_session");
+    const got = await pendings(t);
+    expect(got.map((p: any) => p.conversation_id)).toEqual(Array(7).fill(work));
+    expect(got[0].content).toContain("120778");
+    expect(got[6].content).toContain("120 779");
+    const bodies = async () => (await rows(t)).filter((r: any) => r.direction === "inbound").map((r: any) => r.body);
+    expect((await bodies()).slice(-2)).toEqual(["120778", "120 779"]);
+
+    const { code } = await t.withIdentity({ subject: ash }).mutation(api.channels.linqInbound.startPairing, { handle: PHONE });
+    expect((await inbound(t, code)).body.outcome).toBe("paired");
+    expect((await bodies()).at(-1)).toBe("[pairing code]");
+    expect((await inbound(t, "120778", { reply_to: asked.linq_message_id })).body.outcome).toBe("delivered_to_session");
+
+    // A code that ran out no longer claims the person's replies.
+    await t.withIdentity({ subject: ash }).mutation(api.channels.linqInbound.startPairing, { handle: PHONE });
+    await t.run(async (ctx: any) => {
+      for (const l of await ctx.db.query("phone_links").collect()) await ctx.db.patch(l._id, { pair_code_expires_at: Date.now() - 1 });
+    });
+    expect((await inbound(t, "120778", { reply_to: asked.linq_message_id })).body.outcome).toBe("delivered_to_session");
+  });
+
   test("refuses an unknown handle, a teammate who never paired, one who turned teammates off, and a seventh text from one teammate in an hour", async () => {
     const { t, ash, team } = await world();
     expect(await text(t, ash, "@nobody", "hi")).toMatchObject({ ok: false, error: expect.stringContaining("No one called @nobody") });
