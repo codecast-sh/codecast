@@ -1,0 +1,26 @@
+{
+  "name": "title trigger-run-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:trigger-run-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:trigger-run-by-id",
+    "title": "title trigger-run-by-id"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/trigger-run-by-id.json"
+  },
+  "judge": "the title names the invoice email or its wording, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "4593a0e7-da7b-5250-ab36-cb73890c4a68",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}

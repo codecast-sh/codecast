@@ -10,11 +10,13 @@ import {
   titleRequest,
   type TitleRow,
 } from '../../../../convex/convex/titleGeneration';
+import { triggerSummaryRequest } from '../../../../convex/convex/lib/triggerSummary';
 import { toConvoMessages } from '../../adapters/convo';
 import { readSessionMoment, SESSION_LINE_FORMS } from '../../adapters/moment';
 import { gate, type SurfaceImpl, type SurfaceRequest } from '../../surface';
 
-// The title pass (and the name-only short-title pass) replayed from the rows
+// The title pass (with the name-only short-title pass and the pass that
+// names a scheduled task) replayed from the rows
 // prod's selector reads. A title snapshot holds the spine and the newest 20
 // rows exactly as getConversationForTitle would have read them at the
 // moment; the request is built by prod's own selectTitleInput and
@@ -23,13 +25,15 @@ import { gate, type SurfaceImpl, type SurfaceRequest } from '../../surface';
 type Row = TitleRow & { line: number };
 
 export interface TitleSnap {
-  mode?: 'title' | 'short-title';
+  mode?: 'title' | 'short-title' | 'trigger';
   /** title mode: the spine reads and the newest 20 rows (newest first), cut at the moment. */
   spine?: Row[];
   latest?: Row[];
   conversation?: { title?: string; subtitle?: string; title_is_custom?: boolean; message_count?: number; agent_type?: string };
   /** short-title mode: the name-only input. */
   shortTitle?: { kind: 'session' | 'task' | 'plan'; title: string; context?: string };
+  /** trigger mode: the scheduled task's prompt and when it runs, as generateDisplaySummary words it. */
+  trigger?: { prompt: string; scheduleLine: string };
   /** The session's title when it was captured, which may postdate the moment. */
   currentTitle?: string;
   /** What this snapshot could not reproduce exactly from the access-checked reads. */
@@ -49,6 +53,10 @@ export function titleSurfaceRequest(snap: TitleSnap): SurfaceRequest {
   if (snap.mode === 'short-title') {
     if (!snap.shortTitle) throw new Error('a short-title snapshot needs shortTitle');
     return pinNonce(shortTitleRequest(snap.shortTitle));
+  }
+  if (snap.mode === 'trigger') {
+    if (!snap.trigger) throw new Error('a trigger snapshot needs trigger');
+    return triggerSummaryRequest(snap.trigger);
   }
   return pinNonce(titleRequest(selectTitleInput({ spine: snap.spine ?? [], latest: snap.latest ?? [] }, snap.conversation ?? {})));
 }
@@ -101,7 +109,7 @@ const impl: SurfaceImpl = {
     const reply = parsed
       ? snap.mode === 'short-title'
         ? field('Short title', parsed.short_title)
-        : [field('Title', parsed.title), field('Short title', parsed.short_title), `Subtitle:\n${parsed.subtitle?.trim() || '(none)'}`].join('\n')
+        : [field('Title', parsed.title), ...(snap.mode === 'trigger' ? [] : [field('Short title', parsed.short_title)]), `Subtitle:\n${parsed.subtitle?.trim() || '(none)'}`].join('\n')
       : r.text;
     return { reply, parsed };
   },
@@ -116,6 +124,12 @@ const impl: SurfaceImpl = {
       ];
     }
     const title = parsed?.title?.trim();
+    if (snap.mode === 'trigger') {
+      // What generateDisplaySummary requires before it saves the title and the summary.
+      const summary = parsed?.subtitle?.trim();
+      const saved = Boolean(title && title.length < 80 && summary && summary.length <= 400 && !isRefusalProse(summary));
+      return [gate('parse', saved, saved ? `title "${title}"` : `not saved: ${out.reply.slice(0, 120)}`)];
+    }
     // The write condition generateTitle applies before it saves anything.
     const usable = Boolean(title && title.length < 200);
     const refusal = [title, parsed?.subtitle?.trim()].find((t) => t && isRefusalProse(t));
@@ -131,6 +145,7 @@ const impl: SurfaceImpl = {
       const s = snap.shortTitle;
       return toConvoMessages([{ line: 1, role: 'user', content: s ? `${s.kind} title: ${s.title}${s.context ? `\n\n${s.context}` : ''}` : '', timestamp: 0 }]);
     }
+    if (snap.mode === 'trigger') return toConvoMessages([{ line: 1, role: 'user', content: snap.trigger ? `Scheduled task (${snap.trigger.scheduleLine}): ${snap.trigger.prompt}` : '', timestamp: 0 }]);
     return toConvoMessages(shown(snap).map((r) => ({ ...r, content: r.content ?? '' })));
   },
 

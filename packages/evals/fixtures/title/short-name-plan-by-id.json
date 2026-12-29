@@ -1,0 +1,12 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic name-only pass for a plan titled by ids",
+ "snapshot": {
+  "mode": "short-title",
+  "shortTitle": {
+   "kind": "plan",
+   "title": "pl-88 phase 2 (after #812)",
+   "context": "Search results keep their scroll position when a person switches tabs, first on the web (#812), then on the phone."
+  }
+ }
+}

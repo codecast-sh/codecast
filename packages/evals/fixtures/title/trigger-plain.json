@@ -1,0 +1,11 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic guard: a standing duty with no id",
+ "snapshot": {
+  "mode": "trigger",
+  "trigger": {
+   "prompt": "Read the CI runs on main since the last run. For each red job, say which commit broke it and whether it is a flaky test. Tell the author when a real failure has stood for more than an hour.",
+   "scheduleLine": "every 240 minutes"
+  }
+ }
+}

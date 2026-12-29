@@ -18,7 +18,7 @@ import {
 } from "./titleGeneration";
 import { maybeScheduleTitleGeneration, shouldGenerateTitle, firstPromptOf } from "./lib/titleSchedule";
 import { extractTitleJson, isLowSignalPrompt, NAME_WORK_NOT_IDS } from "./lib/titleText";
-import { buildTaskSummaryPrompt } from "./agentTasks";
+import { buildTaskSummaryPrompt } from "./lib/triggerSummary";
 import { isRefusalProse } from "./lib/summaryProse";
 
 describe("extractTitleJson", () => {
@@ -155,7 +155,9 @@ describe("buildTitlePrompt", () => {
     expect(buildTitlePrompt({ messageText: "User: hi", messageCount: 2 })).toContain(NAME_WORK_NOT_IDS);
     expect(buildTitlePrompt({ messageText: "User: hi", messageCount: 9, currentTitle: "ct-9 build" })).toContain("If it carries an id");
     expect(buildTaskSummaryPrompt({ prompt: "check ct-9", scheduleLine: "every day" })).toContain(NAME_WORK_NOT_IDS);
-    expect(shortTitleRequest({ kind: "task", title: "Fix ct-9" }).prompt).toContain("never an id");
+    for (const prompt of [shortTitleRequest({ kind: "task", title: "Fix ct-9" }).prompt, buildTitlePrompt({ messageText: "User: hi", messageCount: 2 })]) {
+      expect(prompt).toContain("only an id for the work (ct-123), the noun for what that work changes");
+    }
   });
 
   test("anchors on the current title when one exists", () => {

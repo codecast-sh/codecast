@@ -1,0 +1,26 @@
+{
+  "name": "title short-name-task-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:short-name-task-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:short-name-task-by-id",
+    "title": "title short-name-task-by-id"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/short-name-task-by-id.json"
+  },
+  "judge": "a one or two word name for the refunds work, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "3241f0c0-6fdf-59a7-9670-a42db338c431",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}

@@ -1,0 +1,26 @@
+{
+  "name": "title short-name-plan-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:short-name-plan-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:short-name-plan-by-id",
+    "title": "title short-name-plan-by-id"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/short-name-plan-by-id.json"
+  },
+  "judge": "a one or two word name for keeping the search results or their scroll position, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "7611ea27-8f24-5024-b7d4-913fa94ae98c",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}
