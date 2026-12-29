@@ -650,7 +650,7 @@ export const report = mutation({
         throw new Error(`${d.short_id} cannot enter ${args.send_phase} on this machine`);
       }
       await ctx.db.patch(d._id, { send_phase: args.send_phase, updated_at: Date.now() });
-      return { short_id: d.short_id, status: d.status };
+      return { short_id: d.short_id, status: d.status, ...(args.send_phase === "preparing" && d.finalize_inputs ? { inputs: d.finalize_inputs } : {}) };
     }
     // A Send its machine stopped before the command ran goes to the target's next machine, or GitHub, instead of failing.
     const stopped = args.status === "failed" && OPEN.has(d.status) ? machineStoppedSend(args.note) : null;
