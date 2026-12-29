@@ -107,7 +107,7 @@ export function optionsLike(options: Partial<CreateHostOptions>, host: CloudHost
 
 export function registerHostCreateCommand(hosts: Command): void {
   hosts.command("create <platform>")
-    .description("Launch an AWS Linux or Mac instance, register it, and set it up for sessions")
+    .description("Launch an AWS Linux or Mac instance, register it, and set it up for sessions. From an image: for additional machines only, never to bring back a lost one, because it clears worktrees and snapshot refs from the copy")
     .option("--like <host>", "Copy region, network, key and profile from this registered host (cast hosts ls)")
     .option("--name <name>", "Unique machine name; rerunning reuses its existing instance (default with --like: codecast-<platform>-<random>)")
     .option("--image <ami>", "Ubuntu 24.04 AMI of the instance type's architecture, or macOS AMI matching the dedicated host (default: the newest image from cast hosts image, else codecast's public base image; Canonical's arm64 Ubuntu for a Graviton type)")
