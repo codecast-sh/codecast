@@ -39,6 +39,7 @@ import { commandAnswer, commandMasksFor, findSessionCommandByRequest, reissueMis
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
+import { activityEventReader } from "./lib/activityAccess";
 import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice, isUnattendedConversation, isTestArtifactPath, repositoryKeyOfRemote, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { activeTeamMembershipFor, canAccessTask, canAccessDoc, workspaceGrantsAccess } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
@@ -1154,7 +1155,8 @@ export const getPendingCommands = query({
 
     const commands = await query.order("desc").take(100);
 
-    return commands;
+    // The endpoint answer holds the daemon's bearer: its owner's alone (getCommandResult), staff included.
+    return commands.map((c) => (c.command === "get_terminal_endpoint" && c.user_id !== authUserId ? { ...c, result: undefined } : c));
   },
 });
 
@@ -1757,9 +1759,13 @@ export const getUserAbstractActivity = query({
         .withIndex("by_actor", (q) => q.eq("actor_user_id", args.user_id))
         .order("desc")
         .take(args.team_id ? 60 : 15);
-      const teamEvents = args.team_id
-        ? teamEventsRaw.filter(e => String(e.team_id) === String(args.team_id)).slice(0, 15)
-        : teamEventsRaw;
+      const reader = activityEventReader(ctx, viewerId);
+      const teamEvents: typeof teamEventsRaw = [];
+      for (const e of teamEventsRaw) {
+        if (teamEvents.length >= 15) break;
+        if (args.team_id && String(e.team_id) !== String(args.team_id)) continue;
+        if (await reader.mayRead(e)) teamEvents.push(e);
+      }
 
       const weekEvents = teamEvents.filter(e => e.timestamp > oneWeekAgo);
       const monthEvents = teamEvents.filter(e => e.timestamp > oneMonthAgo);
@@ -2069,9 +2075,10 @@ export const getUserProfileFeed = query({
     if (args.team_id) sendQuery = sendQuery.filter((q) => q.eq(q.field("team_id"), args.team_id));
     const sendPage = await sendQuery.paginate(paginationOpts);
 
-    // Privacy gate: a send's team is routing, not visibility. Drop sends into
-    // private sessions so a teammate's profile never exposes their text.
-    const isVisible = await getProfileVisibilityPredicate(ctx, userId, args.user_id, args.team_id);
+    // Privacy gate: a send's team is routing, not visibility. A send is the
+    // session's own words, so it needs the session's content shared, not only
+    // its summary.
+    const isVisible = await getProfileVisibilityPredicate(ctx, userId, args.user_id, args.team_id, "content");
     const conversations = new Map<string, Doc<"conversations"> | null>();
     for (const send of sendPage.page) {
       // A picked decision option is a tap, not typing.
@@ -2144,9 +2151,11 @@ export const getUserProfileFeed = query({
       .withIndex("by_actor", (q) => q.eq("actor_user_id", args.user_id))
       .order("desc")
       .take(20);
+    const eventReader = activityEventReader(ctx, userId);
     for (const e of teamEvents) {
       if (args.team_id && String(e.team_id) !== String(args.team_id)) continue;
       if (!(await workspaceGrantsAccess(ctx, userId, `team:${e.team_id}`))) continue;
+      if (!(await eventReader.mayRead(e))) continue;
       const typeMap: Record<string, string> = {
         commit_pushed: "pushed",
         pr_created: "opened PR",
