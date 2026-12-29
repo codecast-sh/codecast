@@ -142,7 +142,7 @@ export type ModManifest = {
   permissions?: {
     read?: ModCollection[] | "*";
     write?: ModWrite[] | "*";
-    /** Origins the mod may fetch from, e.g. "https://api.github.com". "*" for any. */
+    /** Origins the mod may fetch from and load pictures from, e.g. "https://api.github.com". "*" for any. */
     fetch?: string[] | "*";
     /** App connectors (by source name, e.g. "union") whose readers the mod may call with $.connector.read, as the person viewing it. */
     connectors?: string[];
@@ -303,7 +303,8 @@ export function permissionsSig(manifest: Pick<ModManifest, "permissions"> | unde
   return `r=${norm(p.read)};w=${norm(p.write)};f=${norm(p.fetch)}${p.connectors?.length ? `;c=${norm(p.connectors)}` : ""}`;
 }
 
-function fetchAllows(fetch: unknown, origin: string): boolean {
+/** Whether a mod's fetch grant covers an origin. A picture it draws is a request too, so the same grant decides both. */
+export function fetchAllows(fetch: unknown, origin: string): boolean {
   return fetch === "*" || (isList(fetch) && fetch.includes(origin));
 }
 
