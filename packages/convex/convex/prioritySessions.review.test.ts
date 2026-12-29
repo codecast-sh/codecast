@@ -9,6 +9,7 @@ import { insertPriorityNote } from "./lib/priorityNotes";
 import { sessionFieldsFor } from "./prioritySessions";
 import { sessionRun } from "./lib/prioritySessionGate";
 import { applyHideTransition } from "./cleanup";
+import { enqueuePendingMessage } from "./pendingMessages";
 import { ADA, DAY, NOW, pri, ps, world } from "./prioritySessions.lifecycle.testkit";
 
 setDefaultTimeout(60_000);
@@ -229,5 +230,38 @@ describe("every write by a priority's own session bumps written_at", () => {
     const res = await w.t.mutation(pri.cliMoveSession, { api_token: ADA, session: "jx7ada1", short_id: "pri-2", conversation_id: "uuid-jx7pri1" });
     expect(res.error).toBeUndefined();
     expect((await w.get(w.p1)).written_at).toBeGreaterThan(1);
+  });
+});
+
+describe("a closed orchestrator and what others send it", () => {
+  const ends = { killed: { inbox_killed_at: NOW }, closed: { inbox_dismissed_at: NOW, inbox_closed_at: NOW }, completed: { status: "completed" } };
+  for (const [name, patch] of Object.entries(ends)) test(`${name}: another session's send is refused, an automatic one waits held, and neither wakes it; its owner's message does and takes the note along`, async () => {
+    const w = await world();
+    const a = await w.seat(w.p1, "jx7pri1", patch);
+    const before = await w.get(a);
+    const send = (args: object) => w.t.mutation(api.pendingMessages.sendSessionMessage, { to: "jx7pri1", api_token: ADA, body: "the fix is in", ...args } as any);
+    await expect(send({ from: "jx7ada1", wake: true })).rejects.toThrow('cast priorities tell pri-1');
+    expect(await queued(w, a)).toEqual([]);
+
+    const enqueue = (fields: object) => w.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(a), w.ada, { content: "x", ...fields } as any));
+    await enqueue({ content: "a trigger fired", origin: "scheduler" });
+    await enqueue({ content: "a worker settled" });
+    expect((await queued(w, a, ["held"])).map((m) => m.content)).toEqual(["a trigger fired", "a worker settled"]);
+    expect(await w.get(a)).toEqual(before);
+
+    await enqueue({ content: "Where are we?", human: true });
+    expect((await queued(w, a, ["pending"])).map((m) => m.content).sort()).toEqual(["Where are we?", "a trigger fired", "a worker settled"]);
+    expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(true);
+  });
+
+  test("a running one, and a closed session that runs no priority, take a session's send as before", async () => {
+    const w = await world();
+    const running = await w.seat(w.p1, "jx7pri1");
+    const other = await w.conv("jx7oth1", { inbox_killed_at: NOW });
+    for (const [to, conv] of [["jx7pri1", running], ["jx7oth1", other]] as const) {
+      await w.t.mutation(api.pendingMessages.sendSessionMessage, { to, from: "jx7ada1", api_token: ADA, body: "hi", wake: true } as any);
+      expect(await queued(w, conv, ["pending"])).toHaveLength(1);
+    }
+    expect((await w.get(other)).inbox_killed_at).toBeUndefined();
   });
 });

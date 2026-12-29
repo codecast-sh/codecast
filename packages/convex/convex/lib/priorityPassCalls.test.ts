@@ -1,7 +1,7 @@
 // The call action items a priority takes up (lib/priorityPass): the ids the prompt shows, and the plan's items from a reply's.
 import { describe, expect, test } from "bun:test";
 import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, PRIORITY_PASS_SCHEMA_WHY, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
 import { fitLines } from "./priorityPassText";
 import { parsePriorityPassOutput } from "./priorityPassParse";
 
@@ -85,20 +85,31 @@ describe("a call the listener has already read", () => {
   const session = { id: "s1", kind: "session" as const, title: "pricing", first_prompt: "", pin: null, idle_summary: null, last_active: NOW - H, tasks: [], prs: [], pin_events: [], typed: [] };
   const made = (inp: PriorityPassInput, p: Partial<PriorityProposal>) => mergePriorities(inp, out([proposal({ title: "Pricing relaunch", ...p })])).creates.length;
 
-  test("the prompt says so, and the reply starts no priority resting on it alone", () => {
+  test("the prompt says so, and a priority the reply starts from its items is not made, a session on it or not", () => {
     const inp = input({ calls: [heard] });
     expect(buildPriorityPassPrompt(inp).prompt).toContain("already read for new priorities");
     expect(made(inp, { calls: ["cl-7.1"] })).toBe(0);
     expect(made(inp, { calls: ["cl-7.1"], tasks: [{ id: "ct-9", critical: true }] })).toBe(0);
-    expect(made(inp, {})).toBe(0);
+    const plan = mergePriorities(input({ calls: [heard], sessions: [session] }), out([proposal({ calls: ["cl-7.1"], sessions: ["s1"] })]));
+    expect([plan.creates, plan.sessions]).toEqual([[], []]);
   });
 
-  test("one with the person's own session, or from a call the listener failed on, still starts; its items still go to an existing priority", () => {
-    expect(made(input({ calls: [heard], sessions: [session] }), { calls: ["cl-7.1"], sessions: ["s1"] })).toBe(1);
+  test("one that cites no item of it, or an item of a call the listener lacks too, still starts; its items still go to an existing priority", () => {
+    expect(made(input({ calls: [heard] }), {})).toBe(1);
+    expect(made(input({ calls: [heard], sessions: [session] }), { sessions: ["s1"] })).toBe(1);
+    expect(made(input({ calls: [heard, { ...heard, id: "cl-8", heard: undefined }] }), { calls: ["cl-7.1", "cl-8.1"] })).toBe(1);
     expect(made(input({ calls: [{ ...heard, heard: undefined }] }), { calls: ["cl-7.1"] })).toBe(1);
     const plan = mergePriorities(input({ calls: [heard], priorities: [priority("pri-1")] }), out([proposal({ short_id: "pri-1", calls: ["cl-7.2"] })]));
     expect(plan.call_items).toEqual([{ priority: "pri-1", items: [{ call: "cl-7", item: "Jason: fix the grader" }] }]);
   });
+});
+
+test("the reply must give every priority's short_id, null on a new one: left out, an existing one came back as a second copy", () => {
+  expect(PRIORITY_PASS_SCHEMA.properties.priorities.items.required).toContain("short_id");
+  expect(PRIORITY_PASS_SCHEMA_WHY.properties.priorities.items.required).toContain("short_id");
+  const inp = input({ priorities: [priority("pri-1")] });
+  const { output } = parsePriorityPassOutput({ priorities: [proposal({ short_id: "pri-1" }), { ...proposal({ title: "New" }), short_id: null }], unassigned: [] }, inp);
+  expect(output!.priorities.map((p) => p.short_id)).toEqual(["pri-1", undefined]);
 });
 
 describe("a priority its orchestrator runs", () => {

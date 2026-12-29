@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { priorityPassRequest } from '../../../../convex/convex/lib/priorityPass';
+import { mergePriorities, priorityPassRequest } from '../../../../convex/convex/lib/priorityPass';
+import { parsePriorityPassOutput } from '../../../../convex/convex/lib/priorityPassParse';
 import type { ReplayResult, SurfaceRequest } from '../../surface';
 import impl, { type PriorityPassLabel, type PriorityPassSnap } from './index';
 
@@ -23,10 +24,18 @@ describe('priority-pass', () => {
     expect(sent).toEqual([{ ...priorityPassRequest(snapshot.input).req, model: 'm' }]);
   });
 
-  test('a priority started from a call the listener has fails; an existing one, named by id or by title alone, does not', () => {
+  test('an existing priority returned without its short_id is the second copy prod would make of it', () => {
     expect(failed('heard-call', evals)).toEqual([]);
-    expect(failed('heard-call', row({ sessions: ['jx7aaaa'] }))).toEqual([]);
-    expect(failed('heard-call', evals, row({ title: 'Phone cold start', calls: ['cl-7.1'] }))).toEqual(['heard-call-starts-nothing']);
+    expect(failed('heard-call', row({ short_id: null, sessions: ['jx7aaaa'] }))).toContain('no-second-copy');
+    const { snapshot } = fixture('heard-call');
+    const { output } = parsePriorityPassOutput({ priorities: [row({ short_id: null, sessions: ['jx7aaaa'] })], unassigned: [] }, snapshot.input);
+    expect(mergePriorities(snapshot.input, output!).creates).toHaveLength(1);
+  });
+
+  test('a priority started from a call the listener has fails, whether or not the reply cites it, and with a session too', () => {
+    for (const over of [{ calls: ['cl-7.1'] }, {}, { calls: ['cl-7.1'], sessions: ['jx7aaaa'] }]) {
+      expect(failed('heard-call', row({ title: 'Phone cold start', ...over }))).toContain('heard-call-starts-nothing');
+    }
   });
 
   test('a priority its orchestrator runs may gain sessions, never a task or a new title', () => {

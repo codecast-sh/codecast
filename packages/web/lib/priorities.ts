@@ -215,6 +215,12 @@ export function paintedRow(s: PaintState, shortId: string): PriorityRow | undefi
   return (lookup(s.priorities, shortId) as PriorityRow | undefined) ?? detailOf(s, shortId)?.base;
 }
 
+/** Its orchestrator's start: the priority names the session at once, so its goal line offers Discuss, never a second Start. One it already has stands. */
+export function paintOrchestratorStart(s: PaintState, shortId: string, session: string): void {
+  const row = paintedRow(s, shortId);
+  if (row?.mine && !row.session_id) row.session_id = session;
+}
+
 /** A move on a priority the list does not hold (the phone opens one page): its own rank steps, as the server's echo will say. */
 export function paintDetachedMove(row: PriorityRow, to: PriorityMove): void {
   if (row.status !== "active" || row.rank == null) return;

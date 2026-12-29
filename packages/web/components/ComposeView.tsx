@@ -468,6 +468,10 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
       else toast.success(said);
       return;
     }
+    // An orchestrator starts with its first message, never before one: an empty Enter leaves the composer as it was.
+    // MessageInput painted the message on the stub before calling this, so a send always shows here.
+    const st = useInboxStore.getState();
+    if (st.sessions[sessionId]?._start?.orchestrator && !st.pendingMessages[sessionId]?.length) return;
     // First send → mark sent (so close-cleanup never prunes this row) and fire the
     // deferred server create. This runs a tick before MessageInput's own send
     // awaits awaitConvexId(sessionId), so the in-flight create is already tracked

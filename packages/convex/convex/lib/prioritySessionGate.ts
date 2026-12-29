@@ -8,6 +8,7 @@ import { PRIORITY_SESSIONS_EXPERIMENT } from "@codecast/shared/contracts/priorit
 import { isClosedRow } from "@codecast/shared/contracts";
 import { hasExperiment } from "./experiments";
 import { prioritiesOn } from "./priorityPassSchedule";
+import { priorityOfOwnSession } from "./prioritySessionRow";
 
 /**
  * A closed orchestrator: gone, killed, closed (mid-turn included), ended or completed. No note, call
@@ -39,6 +40,11 @@ export async function orchestratorLeftAsleep(ctx: { db: any }, p: Pick<Doc<"prio
 export async function liveOrchestrator(ctx: { db: any }, p: Pick<Doc<"priorities">, "session_id">): Promise<Doc<"conversations"> | null> {
   const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
   return !conv || sessionDead(conv) || (await leftAsleep(ctx, conv)) ? null : conv;
+}
+
+/** The priority whose orchestrator this conversation is, when it is closed (sessionDead); null for a running one and every other session. */
+export async function closedOrchestratorOf(ctx: { db: any }, conv: Doc<"conversations">): Promise<Doc<"priorities"> | null> {
+  return sessionDead(conv) ? await priorityOfOwnSession(ctx, conv) : null;
 }
 
 /**

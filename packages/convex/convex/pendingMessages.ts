@@ -59,6 +59,7 @@ import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/joi
 import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, orchestratorStart, withStartBrief } from "./lib/startBrief";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { closedOrchestratorOf } from "./lib/prioritySessionGate";
 import { startLead } from "@codecast/shared/contracts/prioritySessionBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
@@ -511,6 +512,11 @@ export async function enqueuePendingMessage(
   // A screen recording rides this send: from now on it is sent, and kept.
   await noteScreenRecordingSent(ctx, conversation._id, fromUserId, fields.content);
 
+  // A closed orchestrator stays closed: only its owner writing in it brings it back. Whatever else is sent to it,
+  // by any producer, waits as a held note that the owner's next message takes along.
+  const byOwner = fields.human === true && String(fromUserId) === String(conversation.user_id);
+  const toClosedOrchestrator = !byOwner && !!(await closedOrchestratorOf(ctx, conversation));
+
   if (fields.until_stopped && !conversation.register_only) {
     return await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
@@ -530,7 +536,7 @@ export async function enqueuePendingMessage(
   // that asks what it is for (jx73gnf, 2026-10-23). Whatever is sent stays on
   // its record and wakes nothing. The run's gates are answered by their own
   // mutation (respondToGate), never through here.
-  if (fields.hold || (fields.defer && !conversation.standing_role_id) || isWorkflowRunLog(conversation)) {
+  if (fields.hold || (fields.defer && !conversation.standing_role_id) || isWorkflowRunLog(conversation) || toClosedOrchestrator) {
     return await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
       fromUserId,
@@ -1175,6 +1181,12 @@ export async function performSessionSend(
     if (cost.killed && !ownWorker) {
       throw new Error(killedSendMessage(await distinctShortRef(ctx, target), cost));
     }
+  }
+
+  // A closed priority orchestrator is its owner's to bring back, --wake or not (enqueuePendingMessage would only hold this).
+  if (!args.raw && (senderConversation || isCrossUser)) {
+    const closedFor = await closedOrchestratorOf(ctx, target);
+    if (closedFor) throw new Error(`Not sent. ${await distinctShortRef(ctx, target)} ran ${closedFor.short_id} and is closed; only its owner writing in it brings it back. To leave word for it: cast priorities tell ${closedFor.short_id} "<text>"`);
   }
 
   // Display name for the sender: the direct wrapper always carries it, and a

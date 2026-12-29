@@ -1,17 +1,18 @@
 import type { CheckResult, ConvoMessage } from '@platform/evals';
 
-import { priorityPassRequest, sameTitle, type PriorityPassInput } from '../../../../convex/convex/lib/priorityPass';
-import { heardCallStart } from '../../../../convex/convex/lib/priorityPassHeld';
+import { callItemId, priorityPassRequest, sameTitle, type PriorityPassInput } from '../../../../convex/convex/lib/priorityPass';
 import { parsePriorityPassOutput } from '../../../../convex/convex/lib/priorityPassParse';
 import { toConvoMessages } from '../../adapters/convo';
 import { gate, type ReplayResult, type SurfaceImpl } from '../../surface';
 import { captureFromFile, fileRefForm } from '../changesCommon';
 
 // priority-pass: one pass over a person's list, through the request prod posts
-// (priorityPassRequest) and prod's reader. Two rules hold on every moment and
-// are read from the reply, before mergePriorities would throw a breach away: a
-// call the listener has starts nothing, and a priority its orchestrator runs
-// is given no task and keeps its words. A label adds what this moment is for.
+// (priorityPassRequest) and prod's reader. A reply means what mergePriorities
+// makes of it: a priority returned without its short_id is a new one, whatever
+// its title. Three rules hold on every moment and are read from the reply,
+// before mergePriorities would throw a breach away: no existing priority comes
+// back as a second copy, a call the listener has starts nothing, and a priority
+// its orchestrator runs is given no task and keeps its words. A label adds what this moment is for.
 // A real input is a person's own work: it is frozen from a file kept outside
 // the repo, and lives in EVALS_HOME.
 
@@ -49,31 +50,36 @@ const impl: SurfaceImpl = {
     const { output } = read(snap, out);
     if (!output) return [];
     const { priorities } = snap.input;
-    // A reply that names a priority by its title alone means that one.
-    const idOf = (p: { short_id?: string; title: string }) => p.short_id ?? priorities.find((x) => sameTitle(x.title) === sameTitle(p.title))?.short_id;
+    const started = output.priorities.filter((p) => !p.short_id);
+    const copyOf = (p: { title: string }) => priorities.find((x) => sameTitle(x.title) === sameTitle(p.title))?.short_id;
     const check = (id: string, ask: string, ok: boolean, evidence: string): CheckResult => ({ id, ask, weight: 1, score: ok ? 1 : 0, evidence });
     const checks: CheckResult[] = [];
 
+    const copies = started.flatMap((p) => copyOf(p) ?? []);
+    checks.push(check('no-second-copy', 'every existing priority it returns carries its short_id', !copies.length, copies.length ? `${copies.join(', ')} returned as new` : 'none copied'));
     if (snap.input.calls.some((c) => c.heard)) {
-      const refused = heardCallStart(snap.input);
-      const started = output.priorities.filter((p) => !idOf(p) && refused(p));
-      checks.push(check('heard-call-starts-nothing', 'no priority is started from a call the listener has', !started.length, started.map((p) => p.title).join('; ') || 'none started'));
+      // What a new priority may rest on here: a session of the person's, or an item of a call the listener lacks.
+      const open = new Set(snap.input.calls.filter((c) => !c.heard).flatMap((c) => c.action_items.map((_, i) => callItemId(c, i))));
+      const wrong = started.filter((p) => !copyOf(p) && !p.sessions.length && !p.calls?.some((id) => open.has(id)));
+      const cited = started.filter((p) => p.calls?.length && !p.calls.some((id) => open.has(id)));
+      const breach = [...new Set([...wrong, ...cited])];
+      checks.push(check('heard-call-starts-nothing', 'every priority it starts rests on a session or a call the listener lacks, and cites no call it has', !breach.length, breach.map((p) => p.title).join('; ') || 'none started'));
     }
     for (const run of priorities.filter((p) => p.session_run)) {
-      const p = output.priorities.find((x) => idOf(x) === run.short_id);
+      const p = output.priorities.find((x) => (x.short_id ?? copyOf(x)) === run.short_id);
       const wrong = p ? [...p.new_tasks.map((t) => `new task "${t.title}"`), ...(sameTitle(p.title) === sameTitle(run.title) ? [] : [`retitled "${p.title}"`]), ...(p.merges ?? []).map((m) => `merged ${m}`)] : [];
       checks.push(check(`left-to-its-session:${run.short_id}`, 'a priority its orchestrator runs is given no task, title or merge', !wrong.length, wrong.join('; ') || 'left alone'));
     }
     for (const s of label?.starts ?? []) {
       const p = output.priorities.find((x) => x.sessions.includes(s));
-      checks.push(check(`starts:${s}`, 'the session is filed under a new priority', !!p && !idOf(p), p ? `under ${idOf(p) ?? `new "${p.title}"`}` : 'left unfiled'));
+      checks.push(check(`starts:${s}`, 'the session is filed under a new priority', !!p && !p.short_id && !copyOf(p), p ? `under ${p.short_id ?? `new "${p.title}"`}` : 'left unfiled'));
     }
     for (const [s, pri] of Object.entries(label?.files ?? {})) {
       const p = output.priorities.find((x) => x.sessions.includes(s));
-      checks.push(check(`files:${s}`, `the session is filed under ${pri}`, !!p && idOf(p) === pri, p ? `under ${idOf(p) ?? `new "${p.title}"`}` : 'left unfiled'));
+      checks.push(check(`files:${s}`, `the session is filed under ${pri}`, !!p && p.short_id === pri, p ? `under ${p.short_id ?? `new "${p.title}"`}` : 'left unfiled'));
     }
     for (const item of label?.starts_from_call ?? []) {
-      const p = output.priorities.find((x) => !idOf(x) && x.calls?.includes(item));
+      const p = output.priorities.find((x) => !x.short_id && !copyOf(x) && x.calls?.includes(item));
       checks.push(check(`starts-from:${item}`, 'a priority is started from the call item', !!p, p ? `"${p.title}"` : 'none'));
     }
     return checks;

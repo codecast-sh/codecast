@@ -63,6 +63,14 @@ test("the composer names the priority, offers no pickers, creates nothing until 
   const stubId = (useInboxStore.getState() as any).composes[0].stubId as string;
   // No folder anywhere, and Send is not held for one: it runs in none.
   expect(folderPickUnblocks(useInboxStore.getState() as any, stubId)).toBe(false);
+  // Enter in the empty box starts nothing and leaves the composer open.
+  const enter = async () => {
+    const box = w.document.querySelector("textarea")!;
+    await act(async () => { box.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 20)); });
+  };
+  await enter();
+  expect(creates()).toEqual([]);
+  expect(useInboxStore.getState().composes).toHaveLength(1);
   await act(async () => { void useInboxStore.getState().createSessionFromStub(stubId).catch(() => {}); await new Promise((r) => setTimeout(r, 20)); });
   expect(creates()).toHaveLength(1);
   expect(creates()[0][1][0]).toMatchObject({ session_id: stubId, agent_type: "claude_code", model: "opus", priority: "pri-7", orchestrator: true });

@@ -20,7 +20,7 @@ import type {
   PriorityStatus,
 } from "@codecast/shared/contracts/priorities";
 import { PRIORITY_NEW_TASKS_MAX, effectivePriorityOrder, personHeld } from "@codecast/shared/contracts/priorities";
-import { heardCallStart, passHeld } from "./priorityPassHeld";
+import { passHeld, startsFromHeardCall } from "./priorityPassHeld";
 import type { SurfaceRequest } from "./anthropic";
 import { STRONG_MODEL } from "./anthropic";
 import { MODEL_CALL_LIMITS } from "@codecast/shared/contracts/modelCall";
@@ -192,7 +192,7 @@ Not every session belongs to a priority. A standing role (a recurring duty, such
 Calls: what the person took on in a call they were in (an item they own, or one given to everyone on the call) is work toward a result, like a session. File it under the priority whose result it serves. Being said on a call does not make it a priority: it starts a new one only when it names a result no priority holds and is a priority by everything above, and a fix, a one-off or a single feature from a call is never one. What the person said on a call is their own words, read like what they typed; the summary and action items are another reader's account of the whole call. Calls are context, never sessions: name only sessions in sessions. Each call action item has an id in brackets ([cl-12.3]). On each priority you return, list in calls the ids of the action items it is the work of. A priority an item feeds counts as changed, so return it with that id. Leave calls empty when no item is its work, and never cite another person's item.
 
 Keeping the list:
-- Return only the priorities that changed or gained sessions, tasks or plans: an existing one with its short_id, a new one without. A priority you leave out stays as it is. Always return a priority marked "rewrite": it lost sessions you can no longer see, so write its title and summary again from only what is shown of it now. It is the same priority when it is the same result, even if the words changed; rename it freely.
+- Return only the priorities that changed or gained sessions, tasks or plans: an existing one with its short_id, exactly as the input shows it, and a new one with short_id null. An existing one returned with short_id null becomes a second copy of it. A priority you leave out stays as it is. Always return a priority marked "rewrite": it lost sessions you can no longer see, so write its title and summary again from only what is shown of it now. It is the same priority when it is the same result, even if the words changed; rename it freely.
 - Before you create a priority, read every existing one: when an existing priority's result holds the new work, file the work there rather than starting another.
 - Every pass, read the whole list as one: when two existing priorities are the same result, return one of them and list the other's short_id in merges. An existing priority that is only a feature, a fix, polish or a part of another priority's result goes the same way: merge it into the priority whose result it serves. Never merge two priorities with different results, and never gather unrelated work under one broad title: a grab-bag (research on several subjects, a stream of unrelated chores, everything on one screen or system) is not a priority. When a priority has come to hold two results, keep the larger there and start a priority for the other, moving its sessions.
 - A priority is done when the result it names is in place. Work that goes on past that point is a new priority, named for the next result, never more work on the finished one. When the result is in place, mark its open leftover tasks not critical: they are polish, and the priority finishes. "quiet" when nothing in it moved for about ${QUIET_DAYS} days and it is not done. Otherwise "active". Never set a priority aside; only the person does that, and one they set aside stays set aside whatever you return.
@@ -227,7 +227,8 @@ export const PRIORITY_PASS_SCHEMA = {
       items: {
         type: "object",
         properties: {
-          short_id: STRING,
+          // Always given, null on a new priority: left optional, replies dropped it from existing ones, which made second copies.
+          short_id: { anyOf: [STRING, { type: "null" }] },
           title: STRING,
           summary: STRING,
           // Never "done": its critical tasks decide that (settleStatus), and a reply's done is ignored (mergePriorities).
@@ -247,7 +248,7 @@ export const PRIORITY_PASS_SCHEMA = {
             items: { type: "object", properties: { title: STRING, ...TIERED }, required: ["title", "critical"], additionalProperties: false },
           },
         },
-        required: ["title", "summary", "status", "serves", "rank", "sessions", "tasks", "plans", "new_tasks"],
+        required: ["short_id", "title", "summary", "status", "serves", "rank", "sessions", "tasks", "plans", "new_tasks"],
         additionalProperties: false,
       },
     },
@@ -340,7 +341,7 @@ function priorityBlock(p: PassPriority, position: number | undefined): string {
   const c = PRIORITY_PASS_CAPS;
   const rank = position == null ? "unranked" : `rank ${position}${p.person_pos != null ? " (placed by the person)" : ""}`;
   const hide = !!p.needs_rewrite; // its words may tell of sessions gone from view: withheld, so a rewrite cannot copy them back
-  const status = p.status === "set_aside" ? "set aside by the person" : p.status_set_by === "person" ? `${p.status} (set by the person)` : p.archived ? `${p.status}, hidden by the person` : p.snoozed_until ? `${p.status}, snoozed by the person until ${day(p.snoozed_until)}` : p.session_run ? `${p.status}, run by its own session (return its title, summary and status as they are, with tasks, plans and new_tasks empty: that session plans its work; file sessions under it as usual)` : p.status;
+  const status = p.status === "set_aside" ? "set aside by the person" : p.status_set_by === "person" ? `${p.status} (set by the person)` : p.archived ? `${p.status}, hidden by the person` : p.snoozed_until ? `${p.status}, snoozed by the person until ${day(p.snoozed_until)}` : p.session_run ? `${p.status}, run by its own session (return its short_id, title, summary and status as they are, with tasks, plans and new_tasks empty: that session plans its work; file sessions under it as usual)` : p.status;
   const head = `${p.short_id} · ${hide ? "(title withheld: write it again)" : `"${p.title}"`} · ${status} · ${rank}${p.serves ? ` · serves ${p.serves}` : ""} · last active ${day(p.last_active_at)}`;
   const lines = [`${head}${hide ? " · rewrite" : ""}`, `  Where it stands: ${hide ? "(withheld: write it again from what is shown)" : p.summary}`];
   const tasks = [...p.tasks].sort((a, b) => taskOrder(a) - taskOrder(b)).slice(0, c.tasks_per_priority);
@@ -509,7 +510,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
   const rows: Row[] = [];
   const mergedAway = new Set<string>();
   let creates = 0;
-  const startsHeardCall = heardCallStart(input);
+  const startsHeardCall = startsFromHeardCall(input);
 
   for (const [order, prop] of output.priorities.entries()) {
     const prior = prop.short_id ? byId.get(prop.short_id) ?? null : null;

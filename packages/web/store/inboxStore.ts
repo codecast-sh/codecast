@@ -394,6 +394,7 @@ import { stubNeedsFolder } from "../lib/stubNeedsFolder";
 // so existing call sites that import from the store keep working.
 export { resolveAssigneeInfo, resolveSessionAuthor, computePlanProgress, mergeLiveTasks } from "../lib/liveEntities";
 import { deriveDocDisplayTitle, inboxPinned, isForeignSession } from "../lib/liveEntities";
+import { paintOrchestratorStart } from "../lib/priorities";
 import { feedCoverMetaKey } from "../lib/feedCatchup";
 import { coarseNowOf, INBOX_CLOCK_MS, tickCoarseClocks } from "../hooks/useCoarseNow";
 import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/settingsSections";
@@ -8879,6 +8880,10 @@ function rekeyPending(pending: Record<string, any>, oldId: string, newId: string
       (key.endsWith(":bucket_id") || key.endsWith(":_postCreateBucketId"))) {
       pending[key] = { ...entry, value: newId };
     }
+    // A priority's orchestrator painted at its start (createSession): the lock names the session by its real id too.
+    if (entry.type === "field" && entry.value === oldId && key.startsWith("priorities:") && key.endsWith(":session_id")) {
+      pending[key] = { ...entry, value: newId };
+    }
     const newKey = key.replace(`:${oldId}`, `:${newId}`);
     if (newKey !== key) {
       pending[newKey] = pending[key];
@@ -9278,6 +9283,10 @@ function rekeyId(draft: any, oldId: string, newId: string) {
   for (const row of Object.values(draft.bucketAssignments || {}) as BucketAssignmentItem[]) {
     if (row.conversation_id === oldId) row.conversation_id = newId;
     if (row.bucket_id === oldId) row.bucket_id = newId;
+  }
+  // The priority whose orchestrator was started on the stub (createSession) names the real session.
+  for (const row of [...Object.values(draft.priorities || {}), ...Object.values(draft.priorityDetails || {}).map((d: any) => d?.base)] as any[]) {
+    if (row?.session_id === oldId) row.session_id = newId;
   }
   // A project stub listed under a goal: the list follows the project when its
   // server row supersedes the stub. The lock on the list moves in rekeyPending,
@@ -12929,6 +12938,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     } as InboxSession;
     nextSession._launchSnapshot = launchSnapshotFromRow(nextSession);
     this.sessions[sessionId] = nextSession;
+    if (opts.orchestrator && opts.priority) paintOrchestratorStart(this as any, opts.priority, sessionId);
     const np = opts.new_project;
     const me = String(this.currentUser?._id ?? "");
     if (np && !this.projects[np.client_key] && (np.team_id || me)) {

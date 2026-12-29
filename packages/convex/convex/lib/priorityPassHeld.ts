@@ -13,19 +13,14 @@ import { callItemId, shownCalls, type PriorityPassInput } from "./priorityPass";
 export const passHeld = (p: Parameters<typeof personHeld>[0] & { session_run?: boolean }): boolean => personHeld(p) || !!p.session_run || p.status === "evaluating";
 
 /**
- * Whether a proposed new priority rests on a call the listener has (PassCall
- * `heard`) and nothing else: it holds no session, plan or merge and no task but
- * one made from such a call, and cites an item of one (or, citing none, a heard
- * call is all that could have named it). The listener starts what a call names,
- * so the same call never starts it twice.
+ * Whether a proposed new priority was started from calls the listener has
+ * (PassCall `heard`): the reply cites action items for it, and every one is of
+ * such a call. The listener starts what those calls name, so none starts twice.
+ * It reads the ids the reply cites and guesses at nothing else: a proposal that
+ * cites none starts, and the prompt is what keeps a call's work out of it. The
+ * sessions of one refused stay unfiled, which later passes read again.
  */
-export function heardCallStart(input: PriorityPassInput): (prop: PriorityProposal) => boolean {
-  const heard = shownCalls(input.calls).filter((c) => c.heard);
-  const items = new Set(heard.flatMap((c) => c.action_items.map((_, i) => callItemId(c, i))));
-  const tasks = new Set(heard.flatMap((c) => (c.tasks ?? []).map((t) => t.short_id)));
-  return (prop) => {
-    if (!heard.length || prop.sessions.length || prop.plans.length || prop.merges?.length || prop.tasks.some((t) => !tasks.has(t.id))) return false;
-    const cited = prop.calls ?? [];
-    return cited.length ? cited.every((id) => items.has(id)) : heard.length === input.calls.length && !input.corrections?.length;
-  };
+export function startsFromHeardCall(input: PriorityPassInput): (prop: Pick<PriorityProposal, "calls">) => boolean {
+  const heard = new Set(shownCalls(input.calls).filter((c) => c.heard).flatMap((c) => c.action_items.map((_, i) => callItemId(c, i))));
+  return (prop) => !!prop.calls?.length && prop.calls.every((id) => heard.has(id));
 }
