@@ -66,7 +66,13 @@ const useAuth = () => ({ isLoading: false, isAuthenticated: false, fetchAccessTo
 const host = win.document.createElement("div");
 win.document.body.appendChild(host);
 const root = createRoot(host);
-afterAll(() => { act(() => root.unmount()); closeDomWindow(dom); restoreGlobals(); });
+afterAll(async () => {
+  act(() => root.unmount());
+  // The transcript sends itself a scroll event a second after it opens, unmounted or not.
+  await new Promise((r) => setTimeout(r, 1100));
+  closeDomWindow(dom);
+  restoreGlobals();
+});
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 200)); });
 const show = async (messages: unknown[], density = "full") => {
   await act(async () => { root.render(null); });
@@ -89,6 +95,7 @@ test("commits and pushes with nothing between them draw as one row that names th
   expect(rows()).toHaveLength(0);
   const text = groups()[0].textContent;
   expect(text).toContain(TITLE);
+  expect(text).toContain("×3");
   expect(text).toContain("pushed 1 commit");
   expect(text).toContain("2 branches");
 });

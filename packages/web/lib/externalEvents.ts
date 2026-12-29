@@ -326,7 +326,7 @@ export type ExternalEventPhrase = {
   count: number;
   /** Set when the phrase carries an outcome that deserves its own color. */
   accent?: ExternalEventAccent;
-  /** The change itself, when every commit in the group is the same one. */
+  /** What the commits are called, when they all share one title. */
   title?: string;
 };
 
@@ -377,11 +377,11 @@ export function summarizeExternalEvents(events: ExternalEventRecord[]): External
         case "pr_ready":
           return { kind, count: n, text: "merges cleanly", accent: "green" };
         case "commit": {
-          // A rebase or a landing commits the same change again under a new
-          // sha: that is one change, and it can be named.
-          const titles = new Set(rows.map((r) => r.title || r._id));
-          const title = titles.size === 1 ? rows[0].title : undefined;
-          return { kind, count: titles.size, text: plural(titles.size, "commit"), ...(title ? { title } : {}) };
+          // One commit can arrive as several events; its sha says it is one.
+          const count = new Set(rows.map((r) => r.sha || r._id)).size;
+          // A change rebased or landed again keeps its title under each sha.
+          const title = rows.every((r) => r.title === rows[0].title) ? rows[0].title : undefined;
+          return { kind, count, text: plural(count, "commit"), ...(title ? { title } : {}) };
         }
         case "push": {
           const moved = rows.reduce((sum, r) => sum + (Number(r.meta?.commits_count) || 0), 0);
