@@ -282,7 +282,7 @@ describe("Modern row words", () => {
   test("the transcript's height cache keys Modern apart, so a style switch never reuses heights", () => {
     const view = readFileSync(join(import.meta.dir, "..", "..", "ConversationView.tsx"), "utf8");
     expect(view).toContain('${modernStyle ? ":m" : ""}');
-    expect(view).toMatch(/\[feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, expandedGroups, modernStyle\]/);
+    expect(view).toMatch(/\[feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, gitRuns, expandedGroups, modernStyle\]/);
   });
 
   test("the files-changed chip sits in the header row, never floating over the feed", () => {

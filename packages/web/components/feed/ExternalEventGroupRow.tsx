@@ -20,19 +20,30 @@ const MAX_FACES = 3;
 
 export function ExternalEventGroupRow({
   group,
+  density = "feed",
+  open: openProp,
+  onToggle,
   onNavigate,
   className = "",
 }: {
   group: ExternalEventGroup;
+  /** A transcript reads down the page: one line, its members oldest first. */
+  density?: "feed" | "transcript";
+  /** Set with onToggle by a surface that keeps the open state itself. */
+  open?: boolean;
+  onToggle?: () => void;
   onNavigate?: (path: string) => void;
   className?: string;
 }) {
   const now = useCoarseNow(60_000);
-  const [open, setOpen] = useState(false);
+  const [openHere, setOpenHere] = useState(false);
+  const open = openProp ?? openHere;
+  const toggle = onToggle ?? (() => setOpenHere((v) => !v));
+  const transcript = density === "transcript";
   const events = useMemo(() => group.events.map(externalEventRowToExternalEvent), [group.events]);
 
   if (events.length === 1) {
-    return <ExternalEventRow event={events[0]} density="feed" onNavigate={onNavigate} className={className} />;
+    return <ExternalEventRow event={events[0]} density={density} onNavigate={onNavigate} className={className} />;
   }
 
   const lead = group.phrases[0];
@@ -43,7 +54,7 @@ export function ExternalEventGroupRow({
   const accent = lead.accent ?? style.accent;
   const Icon = style.icon;
 
-  const actors = uniqueBy(events.map((e) => e.actor).filter(Boolean), (a) => a!.user_id ?? a!.login ?? a!.name ?? "");
+  const actors = uniqueBy(events.map((e) => e.actor).filter(Boolean), (a) => a!.login ?? a!.user_id ?? a!.name ?? "");
   const sessions = uniqueBy(events.map((e) => e.refs.session_id).filter((id): id is string => !!id), (id) => id);
   const pr = events.find((e) => e.refs.pr)?.refs.pr;
   const commits = uniqueBy(events.map((e) => e.refs.commit).filter((c) => !!c), (c) => c!.sha);
@@ -59,11 +70,11 @@ export function ExternalEventGroupRow({
         role="button"
         tabIndex={0}
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            setOpen((v) => !v);
+            toggle();
           }
         }}
         className="flex items-start gap-2 px-1 py-1 rounded outline-none cursor-pointer focus-visible:ring-1 focus-visible:ring-sol-blue/50 hover:bg-sol-bg-alt/30 transition-colors"
@@ -76,7 +87,7 @@ export function ExternalEventGroupRow({
         </span>
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-baseline gap-1.5 flex-wrap text-meta leading-5">
+          <div className={`flex items-baseline gap-1.5 text-meta leading-5 ${transcript ? "" : "flex-wrap"}`}>
             {actors.length > 0 ? (
               <span className="inline-flex items-center flex-shrink-0 self-center">
                 <span className="inline-flex items-center -space-x-1">
@@ -96,15 +107,20 @@ export function ExternalEventGroupRow({
                 {i > 0 ? <span className="text-sol-text-dim/50">·</span> : null}
                 {p.accent ? (
                   <AccentWord accent={p.accent}>{p.text}</AccentWord>
+                ) : p.title ? (
+                  <>
+                    <span className="text-sol-text-dim flex-shrink-0">{externalEventStyle(p.kind).verb}</span>
+                    <span className="text-sol-text truncate min-w-0" title={p.title}>{p.title}</span>
+                  </>
                 ) : (
-                  <span className="text-sol-text">{p.text}</span>
+                  <span className={`text-sol-text ${transcript ? "flex-shrink-0" : ""}`}>{p.text}</span>
                 )}
               </React.Fragment>
             ))}
             {branch ? (
               <span className="font-mono text-meta text-sol-text-dim/80 flex-shrink-0 truncate max-w-[16rem]" title={branches.join("\n")}>{branch}</span>
             ) : null}
-            <span className="inline-flex items-center gap-0.5 text-meta text-sol-text-dim flex-shrink-0">
+            <span className="inline-flex items-center self-center gap-0.5 text-meta text-sol-text-dim flex-shrink-0">
               <ChevronRight className={`w-3 h-3 transition-transform ${open ? "rotate-90" : ""}`} />
               {events.length} events
             </span>
@@ -116,23 +132,25 @@ export function ExternalEventGroupRow({
             </span>
           </div>
 
-          <EventRefPills
-            refs={{ pr: pr ?? undefined, commit: commits.length === 1 ? commits[0] : undefined }}
-            sessionIds={sessions.slice(0, 3)}
-            onNavigate={onNavigate}
-          />
+          {transcript ? null : (
+            <EventRefPills
+              refs={{ pr: pr ?? undefined, commit: commits.length === 1 ? commits[0] : undefined }}
+              sessionIds={sessions.slice(0, 3)}
+              onNavigate={onNavigate}
+            />
+          )}
         </div>
       </div>
 
       {open ? (
         <div className="ml-[25px] mt-0.5 pl-2 border-l border-sol-border/20 space-y-0.5">
-          {events.map((event) => (
+          {(transcript ? [...events].reverse() : events).map((event) => (
             <ExternalEventRow
               key={event.id}
               event={event}
-              density="feed"
+              density={density}
               onNavigate={onNavigate}
-              omitRefs={sessions.length === 1 ? ["session_id"] : undefined}
+              omitRefs={transcript || sessions.length === 1 ? ["session_id"] : undefined}
             />
           ))}
         </div>
