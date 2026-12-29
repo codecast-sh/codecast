@@ -78,7 +78,7 @@ export const addCommit = mutation({
         if (conversation.team_id && await isConversationTeamVisible(ctx, conversation)) {
           await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
             team_id: conversation.team_id,
-            actor_user_id: conversation.user_id,
+            actor_user_id: userId,
             event_type: "commit_pushed" as const,
             title: args.message.split('\n')[0],
             description: args.repository,
