@@ -18,7 +18,7 @@ function world(conv: Record<string, unknown> = {}, opts: { teamOwned?: boolean }
   const db = makeFakeDb({
     users: [{ _id: JAMIE, name: "Jamie" }, { _id: SAM, name: "Sam" }],
     teams: [
-      { _id: LIBRARY, name: "Society Library", invite_code: "L", created_at: 1 },
+      { _id: LIBRARY, name: "Harbor Library", invite_code: "L", created_at: 1 },
       { _id: UNION, name: "Union", invite_code: "U", created_at: 1 },
       { _id: STRANGERS, name: "Strangers", invite_code: "X", created_at: 1 },
     ],

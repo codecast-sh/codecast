@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { formatTaskResume, formatTaskResumeUnavailable, restoresTaskContext, type TaskResumeContext } from "@codecast/shared/tasks";
 import { fitProjectContextBlock, utf8Bytes, type ProjectContext } from "@codecast/shared/contracts/projectContext";
+import { dropRecordFile } from "./workspace/recordHold.js";
 import { readTaskPulseFor } from "./taskPulse.js";
 import { checkoutWords } from "./checkoutWords.js";
 import { STABLE_CONTEXT_BUDGET, codecastHooksDir, installCodexSessionStartHook, removeCodexSessionStartHook, wrapForClient, type StableHookClient, type StableContextConfig } from "./stableContext.js";
@@ -64,9 +65,10 @@ LOG="$CC_DIR/${TASK_CONTEXT_LOG_FILE}"
 export PATH="$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 command -v codecast >/dev/null 2>&1 || exit 0
 # Silent to the agent when the CLI itself fails (an older one without the
-# verb); the log, capped as the CLI caps it, says why.
+# verb); the log, capped as the CLI caps it, says why. A host with a
+# never-touch list lets it grow, and the CLI sets it aside if held.
 codecast _task-context${clientArg} <<<"$INPUT" 2>/dev/null \\
-  || { rc=$?; [ "$(wc -c <"$LOG" 2>/dev/null || echo 0)" -gt ${LOG_CAP_BYTES} ] && : >"$LOG"; echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $SESSION_ID codecast _task-context exited $rc" >>"$LOG"; } 2>/dev/null
+  || { rc=$?; [ "$(wc -c <"$LOG" 2>/dev/null || echo 0)" -gt ${LOG_CAP_BYTES} ] && [ ! -e "$CC_DIR/host-trees.json" ] && : >"$LOG"; echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $SESSION_ID codecast _task-context exited $rc" >>"$LOG"; } 2>/dev/null
 exit 0
 `;
 }
@@ -145,8 +147,8 @@ export function logFailure(sessionId: string | undefined, reason: string): void 
   try {
     const file = path.join(defaultConfigDir(), TASK_CONTEXT_LOG_FILE);
     const line = `${new Date().toISOString()} ${sessionId ?? "-"} ${reason}\n`;
-    if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_CAP_BYTES) fs.writeFileSync(file, line);
-    else fs.appendFileSync(file, line);
+    if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_CAP_BYTES) dropRecordFile(file, "logs");
+    fs.appendFileSync(file, line);
   } catch {}
 }
 

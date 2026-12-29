@@ -1,12 +1,14 @@
 // Land's check (landed.ts): the commit on origin's main that carries a branch,
 // however it landed, and the line that ends Land when nothing did. Real git.
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { landedCommit, landedOrWait, recordMerge, runLanded, type LandedIO } from "./landed";
 
+// A case runs 15 or more git processes, which passed 5 s on a loaded machine.
+setDefaultTimeout(30_000);
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
 let dir = "";
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: ENV }).trim();

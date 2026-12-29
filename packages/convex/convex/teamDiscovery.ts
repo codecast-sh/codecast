@@ -2,7 +2,7 @@
 //
 // Teams on codecast form on day one or not at all: nobody has ever invited a
 // second person into a one-person team, and coworkers kept signing up alone
-// (seven littlebird.ai accounts outside the Littlebird team on 2026-10-06).
+// (seven meadowlark.example accounts outside the Meadowlark team on 2026-10-06).
 // So a team admin can let people at the company's email domain find the team
 // and ask to join; an admin approves each request.
 //

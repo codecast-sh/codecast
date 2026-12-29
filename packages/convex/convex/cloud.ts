@@ -20,6 +20,7 @@ import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuar
 import { internal } from "./_generated/api";
 import { grantsContentsWrite, installationForRepo } from "./githubApp";
 import { getInstallationToken } from "./lib/githubAppToken";
+import { installationSaysCanPush, viewerCanPush } from "./lib/githubRest";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueStartSession } from "./lib/startQueue";
@@ -603,16 +604,17 @@ export type HostGitCredentialRefusal = { reason: string };
  * That rule alone is wider than a push credential may be. A team's
  * installation covers every repository the team installed the app on, and any
  * member of that team reaches it here, including one who cannot push to the
- * repository on GitHub. So this answer carries `personal`: true when the
- * installation is the caller's OWN, and false when it is a team's. The action
- * mints on a personal installation at once, and on a team's only after GitHub
- * itself says this person may push (hostGitCredential).
+ * repository on GitHub. So this answer carries `personal`: true only when the
+ * installation is on the caller's own GitHub account, where every repository is
+ * theirs. The action mints on that at once, and on any other installation only
+ * after GitHub itself says this person may push (hostGitCredential). A personal
+ * installation on an organization is one of those others: `own_install` marks it.
  */
 export async function hostGitInstallationFor(
   ctx: { db: any; auth?: any },
   userId: Id<"users">,
   args: { device_id: string; repository: string; host?: string },
-): Promise<{ installation_id: number; account_login: string; personal: boolean; repository: string } | HostGitCredentialRefusal> {
+): Promise<{ installation_id: number; account_login: string; personal: boolean; own_install?: true; repository: string } | HostGitCredentialRefusal> {
   const device = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
@@ -633,10 +635,14 @@ export async function hostGitInstallationFor(
         `from codecast settings, integrations, or grant this host's device key from settings, devices`,
     };
   }
+  const githubId: string | undefined = (await ctx.db.get(userId))?.github_id;
+  const isOwn = !!installation.scope_user_id && String(installation.scope_user_id) === String(userId);
+  const personal = isOwn && installation.account_type === "User" && !!githubId && String(installation.account_id) === githubId;
   return {
     installation_id: installation.installation_id,
     account_login: installation.account_login,
-    personal: !!installation.scope_user_id && String(installation.scope_user_id) === String(userId),
+    personal,
+    ...(isOwn && !personal ? { own_install: true as const } : {}),
     repository,
   };
 }
@@ -680,6 +686,7 @@ export const hostGitInstallation = internalQuery({
       viewer_github_token: githubTokenFor(user, "repo"),
       viewer_github_gap: githubAccessGap(user, "repo"),
       viewer_github_login: user?.github_username ?? null,
+      viewer_github_id: user?.github_id ?? null,
     };
   },
 });
@@ -688,40 +695,16 @@ export type HostGitInstallationAnswer = {
   installation_id: number;
   account_login: string;
   personal: boolean;
+  /** The caller's personal installation, on an account that is not their own GitHub user. */
+  own_install?: true;
   repository: string;
   viewer_user_id: Id<"users">;
   viewer_github_token: string | null;
   /** Why there is no token: not linked, or linked without repo access. Null when there is one. */
   viewer_github_gap?: "link" | "connect" | null;
   viewer_github_login: string | null;
+  viewer_github_id?: string | null;
 };
-
-/**
- * Does GitHub say the owner of `token` may push to `repository`? One repository
- * read with the person's own OAuth token answers it: `permissions.push` is
- * what GitHub grants THEM, whatever the installation covers. "expired" when
- * GitHub refuses the token itself (401: revoked, or replaced by a newer sign-in),
- * null when the question could not be asked (no token, GitHub unreachable).
- * The caller treats both as a refusal.
- */
-export async function viewerCanPush(
-  repository: string,
-  token: string | null,
-  fetchImpl: typeof fetch = fetch,
-): Promise<boolean | "expired" | null> {
-  if (!token) return null;
-  try {
-    const r = await fetchImpl(`https://api.github.com/repos/${repository}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
-    });
-    if (r.status === 401) return "expired";
-    if (!r.ok) return r.status === 403 || r.status === 404 ? false : null;
-    const body: any = await r.json();
-    return body?.permissions?.push === true;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The credential `cast git-credential` prints on the host: the username and
@@ -736,10 +719,10 @@ export async function viewerCanPush(
  * nothing here prints it, and the CLI writes it only to git's stdin protocol.
  *
  * What this does NOT narrow: anyone holding the caller's api_token can ask for
- * any repository the caller's OWN installations cover, one repository at a
- * time. A team's installation is wider than one person's access, so before
- * minting from one this asks GitHub, with the person's own OAuth credential,
- * whether they may push to that repository (viewerCanPush).
+ * any repository on the caller's OWN GitHub account the App covers, one at a
+ * time. Any other installation is wider than one person's access, so before
+ * minting from one this asks GitHub whether they may push to that repository
+ * (viewerCanPush, or installationSaysCanPush for a personal installation).
  *
  * A refusal is an answer, not an error — the helper exits quietly and git
  * falls through to its next credential helper (the device key over ssh, or the
@@ -764,11 +747,17 @@ export const hostGitCredential = action({
         ...(args.host ? { host: args.host } : {}),
       });
     if ("reason" in resolved) return resolved;
-    // A team's installation covers repositories this person may not be able to
-    // push to on GitHub, so GitHub decides, with their own credential. Their
-    // own installation needs no second opinion: it is their access already.
+    // An installation covers repositories this person may not be able to push to
+    // on GitHub, so GitHub decides, with their own credential. Only the
+    // installation on their own GitHub account needs no second opinion.
     if (!resolved.personal) {
-      const allowed = await viewerCanPush(resolved.repository, resolved.viewer_github_token);
+      let allowed = await viewerCanPush(resolved.repository, resolved.viewer_github_token);
+      // A personal installation on an organization worked without a repo grant, so it asks GitHub with the App's token instead of asking the person for one.
+      if ((allowed === null || allowed === "expired") && resolved.own_install && resolved.viewer_github_login && resolved.viewer_github_id) {
+        const app = await getInstallationToken(ctx, { installation_id: resolved.installation_id }).catch(() => null);
+        const said = app && await installationSaysCanPush(app.token, resolved.repository, { login: resolved.viewer_github_login, id: resolved.viewer_github_id });
+        if (typeof said === "boolean") allowed = said;
+      }
       // GitHub refused the token itself: forget it, so Settings > Accounts offers "Allow repo access" at once.
       if (allowed === "expired" && resolved.viewer_github_token) {
         await ctx.runMutation(internal.githubApi.forgetRevokedGithubToken, { user_id: resolved.viewer_user_id, token: resolved.viewer_github_token });

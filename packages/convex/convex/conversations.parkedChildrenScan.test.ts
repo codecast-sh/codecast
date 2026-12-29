@@ -80,7 +80,7 @@ describe("parked rows skip the per-row children scan", () => {
         { _id: ME, name: "Me", email: "me@example.com" },
         { _id: "users_bot", name: "Anchor", email: "bot@example.com" },
       ],
-      plans: [{ _id: "plans_p", short_id: "pl-1", title: "The plan", status: "active" }],
+      plans: [{ _id: "plans_p", user_id: ME, short_id: "pl-1", title: "The plan", status: "active" }],
       conversations: [1, 2, 3].map((i) => ({
         _id: `conversations_${i}`, user_id: ME, status: "active", updated_at: NOW - i, started_at: NOW - H, message_count: 0,
         active_plan_id: "plans_p", acting_user_id: "users_bot",

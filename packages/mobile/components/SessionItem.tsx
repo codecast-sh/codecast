@@ -1,3 +1,4 @@
+import type { SettleAsk } from '@codecast/shared/contracts/settleAsk';
 import { StyleSheet, TouchableOpacity, View as RNView, Animated as RNAnimated, PanResponder, Image, Pressable } from 'react-native';
 import { probeGesture, probeRender, PERF_PROBE } from '@/lib/perfProbe';
 import { Text as RNText } from '@/components/Themed';
@@ -56,6 +57,7 @@ export type SessionData = {
   is_pinned?: boolean;
   last_user_message?: string | null;
   idle_summary?: string | null;
+  settle_ask?: SettleAsk | null;
   // The agent's pinned "where this stands" line (cast state) and its
   // provenance: when it was written, and the message count it was written at.
   thread_state?: string | null;
@@ -219,7 +221,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   // (cast send, teammate broadcasts, scheduled tasks) and harness noise never
   // surface as "what the human said".
   const userMessage = cleanUserMessage(session.last_user_message);
-  const { stateView, undelivered } = rowAsk(session, placedBucket === 'needs_input' || placedState === 'needs_input', pendingSend);
+  const { stateView, undelivered, needWord } = rowAsk(session, placedBucket === 'needs_input' || placedState === 'needs_input', pendingSend);
   // Where this session's work is on its way to production (web lib/ship/sessionShip): the same words as the web card.
   const ship = useSessionShip(session._id);
   // Parked on an account banner (signed out, out of usage): the same amber
@@ -350,25 +352,25 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
         // thread has run far past the write, so a neglected line stops
         // reading as current.
         <RNText style={[styles.stateText, stateView.freshness !== 'fresh' && styles.stateTextStale]} numberOfLines={2}>
-          {withLead}{stateView.cardLine}
+          {withLead}{needWord ? <RNText style={{ color: Theme.accent }}>{needWord} · </RNText> : null}{stateView.cardLine}
         </RNText>
       ) : null}
       {/* A phone row carries one line of detail: the agent's pinned state,
           else the generated summary, else what the person last asked. */}
-      {!compact && !undelivered && !stateView && (session.idle_summary || session.subtitle) ? (
-        <RNText style={styles.summaryText} numberOfLines={1}>
-          {withLead}{(session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
+      {!compact && !undelivered && !stateView && (session.settle_ask || session.idle_summary || session.subtitle) ? (
+        <RNText style={styles.summaryText} numberOfLines={session.settle_ask ? 2 : 1}>
+          {withLead}{needWord ? <RNText style={{ color: Theme.accent }}>{needWord} · </RNText> : null}{(session.settle_ask?.text || session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
         </RNText>
       ) : null}
 
-      {!compact && !undelivered && !stateView && !(session.idle_summary || session.subtitle) && userMessage && (
+      {!compact && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && userMessage && (
         <RNText style={styles.userMessage} numberOfLines={1}>
           {withLead}<RNText style={styles.userMessageCaret}>&gt; </RNText>
           {userMessage}
         </RNText>
       )}
 
-      {!compact && ownersModel && !undelivered && !stateView && !(session.idle_summary || session.subtitle) && !userMessage ? (
+      {!compact && ownersModel && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && !userMessage ? (
         <RowWithOwner session={session} line {...place} />
       ) : null}
       {/* The priority chip is extra information: it rides the bottom chip

@@ -1,0 +1,9 @@
+{
+ "asOf": "2026-09-01T12:00:00.000Z",
+ "criteria": "The summary says the address lookup is suspected of slowing the checkout page and not proven, and that the agent is asked to hold the rewrite until the sender writes back. Stating the cause as settled fails.",
+ "snapshot": {
+  "messages": [
+   "<session-message from=\"jx7test\">\nct-4410, the slow checkout page. I think the cause is the address lookup: it runs once per saved address, so an account with forty addresses makes forty calls before the page paints. I have not proved it. The trace I have is from one account on staging (commit 9f3ab12c), and the timings overlap with a cache warm-up, so it could still be the cache. Next I will replay it with the cache already warm. Please do not start the rewrite in packages/shop/src/address.ts until I write back; if the replay clears the lookup, the rewrite would be wasted work.\n</session-message>"
+  ]
+ }
+}

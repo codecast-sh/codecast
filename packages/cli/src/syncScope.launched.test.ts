@@ -17,20 +17,20 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-// The rentamac report (2026-11-18): a person syncing only ~/git/littlebird
+// The rentamac report (2026-11-18): a person syncing only ~/git/meadowlark
 // started sessions from codecast in their home folder. The agent ran and got
 // every message, but the sync scope refused its transcript as a "non-selected
 // project", so the conversation sat at 0 messages forever.
-const selectedLittlebird = { sync_mode: "selected" as const, sync_projects: ["/Users/rentamac/git/littlebird"] };
+const selectedMeadowlark = { sync_mode: "selected" as const, sync_projects: ["/Users/rentamac/git/meadowlark"] };
 
 test("a session codecast launched syncs outside the selected folders", () => {
-  expect(transcriptScopeRefusal("/Users/rentamac", selectedLittlebird)).toContain("non-selected");
-  expect(transcriptScopeRefusal("/Users/rentamac", selectedLittlebird, true)).toBeNull();
-  expect(transcriptScopeRefusal(null, selectedLittlebird, true)).toBeNull();
+  expect(transcriptScopeRefusal("/Users/rentamac", selectedMeadowlark)).toContain("non-selected");
+  expect(transcriptScopeRefusal("/Users/rentamac", selectedMeadowlark, true)).toBeNull();
+  expect(transcriptScopeRefusal(null, selectedMeadowlark, true)).toBeNull();
 });
 
 test("an explicit exclusion still holds a launched session back, and the launch says so", () => {
-  const excluded = { ...selectedLittlebird, excluded_paths: "/Users/rentamac/private" };
+  const excluded = { ...selectedMeadowlark, excluded_paths: "/Users/rentamac/private" };
   expect(transcriptScopeRefusal("/Users/rentamac/private/x", excluded, true)).toContain("excluded");
   expect(launchScopeRefusal("/Users/rentamac/private/x", excluded)).toContain("excluded");
   expect(launchScopeRefusal("/Users/rentamac", excluded)).toBeNull();

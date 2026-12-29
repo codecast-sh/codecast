@@ -1,4 +1,4 @@
-import { ReactRenderer, ReactNodeViewRenderer } from "@tiptap/react";
+import { ReactRenderer, ReactNodeViewRenderer, mergeAttributes } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Node } from "@tiptap/core";
 import Link from "@tiptap/extension-link";
@@ -9,6 +9,8 @@ import Mention from "@tiptap/extension-mention";
 import Typography from "@tiptap/extension-typography";
 import Highlight from "@tiptap/extension-highlight";
 import ImageExtension from "@tiptap/extension-image";
+import { closedPictureOf } from "../../lib/closedPictures";
+import { ClosedPictureNodeView } from "./ClosedPictureNodeView";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import { Table } from "@tiptap/extension-table";
 import { TableRow } from "@tiptap/extension-table-row";
@@ -155,6 +157,24 @@ const MarkdownLink = Link.extend({
 });
 
 /**
+ * An image as Tiptap draws it, except a closed picture's: its address opens
+ * nothing by itself, so it is drawn as it is in a message, with the reader's
+ * sign-in. The document keeps the address.
+ */
+const ClosedAwareImage = ImageExtension.extend({
+  addNodeView() {
+    const closed = ReactNodeViewRenderer(ClosedPictureNodeView);
+    const own = this.options.HTMLAttributes;
+    return (props) => {
+      if (closedPictureOf(props.HTMLAttributes.src)) return closed(props);
+      const dom = document.createElement("img");
+      for (const [name, value] of Object.entries(mergeAttributes(own, props.HTMLAttributes))) if (value != null) dom.setAttribute(name, String(value));
+      return { dom };
+    };
+  },
+});
+
+/**
  * Text, writing `[Image N]` attachment tokens back verbatim. The default
  * serializer escapes the brackets, and the agent then gets `\[Image 1\]`
  * instead of a reference to the image it was sent.
@@ -218,7 +238,7 @@ export function createBaseExtensions(opts: {
     SlashCommandExtension,
     Typography,
     Highlight.configure({ HTMLAttributes: { class: "editor-highlight" } }),
-    ImageExtension.configure({ HTMLAttributes: { class: "editor-image" } }),
+    ClosedAwareImage.configure({ HTMLAttributes: { class: "editor-image" } }),
     CodeBlockLowlight.extend({
       addNodeView() {
         return ReactNodeViewRenderer(CodeBlockNodeView);

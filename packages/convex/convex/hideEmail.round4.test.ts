@@ -25,7 +25,16 @@ async function pooled() {
 describe("what a pooled copy gives away to a person who presses on it", () => {
   test("the profile sessions launch on reads as the label", async () => {
     const w = await pooled();
-    const a: any = await w.as(w.max).query((api as any).accountSwitch.listAccountProfiles, {});
+    const listed = async (): Promise<any> => w.as(w.max).query((api as any).accountSwitch.listAccountProfiles, {});
+    // Without a fleet store the copy runs nothing: sessions are on the machine's login, and the list says so.
+    const off = await listed();
+    expect(off.devices[0].launch_profile).toBeUndefined();
+    expect(JSON.stringify(off)).not.toMatch(LEAK);
+    await w.t.run(async (c: any) => {
+      const box = (await c.db.query("devices").collect()).find((d: any) => d.device_id === "max-box");
+      await c.db.patch(box._id, { cc_accounts: { ...box.cc_accounts, fleet_store: true } });
+    });
+    const a = await listed();
     expect(a.devices[0].launch_profile).toBe(w.label);
     expect(JSON.stringify(a)).not.toMatch(LEAK);
   });

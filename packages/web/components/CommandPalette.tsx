@@ -12,6 +12,7 @@ import { useCreateKinds, type CreateEnv, type CreateKind } from "../hooks/useCre
 import { docTypeIcon } from "../lib/docTypeStyle";
 import { DocTypeMark } from "./docs/DocTypeMark";
 import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
+import { viewedHasOverview } from "../store/overviewRailStore";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
 import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
 import { openTaskCompose } from "../lib/taskCompose";
@@ -91,6 +92,7 @@ import {
   SquareX as StageCloseGlyph,
   Maximize2 as StageExpandGlyph,
   ChevronsRight as StageNextGlyph,
+  ScrollText,
 } from "lucide-react";
 import { popOutPeople } from "./people/popOutPeople";
 import { AskHeldLine, useHostedAskGate } from "./simple/useHostedAskGate";
@@ -110,7 +112,7 @@ import { PalettePickHeader } from "./PalettePickPreview";
 import { PaletteQueryInput, type PaletteQueryInputHandle } from "./PaletteQueryInput";
 import { groupClass, itemClass, paletteClass, paletteInputClass } from "./paletteStyles";
 import { DecisionPalette } from "./decisions/DecisionPalette";
-import { NavIcon, PaletteSearchBar, PaletteSessionRow, PaletteSearchResultRow, PaletteTaskRow } from "./PaletteRows";
+import { NavIcon, PaletteSearchBar, PaletteSessionRow, PaletteSearchResultRow, PaletteTaskRow, RowTime } from "./PaletteRows";
 import { RailIcon } from "./sidebar/RailIcon";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { formatDateSmart } from "@codecast/shared/time";
@@ -341,6 +343,7 @@ const GLOBAL_COMMANDS: ReadonlyArray<{
   { action: "tab.next", label: "Next tab", icon: ArrowDown, keywords: "tab switch navigate" },
   { action: "tab.prev", label: "Previous tab", icon: ArrowUp, keywords: "tab switch navigate" },
   { action: "pane.prev", label: "Focus previous pane", icon: StageNextGlyph, keywords: "split pane focus cycle", hidden: () => !stageIsSplit() },
+  { action: "sidebar.toggleOverview", label: "Toggle session overview", icon: ScrollText, keywords: "summary story goal status timeline about", hidden: () => !viewedHasOverview() },
   { action: "sidebar.toggleComments", label: "Toggle comments rail", icon: MessageSquare, keywords: "discussion thread comments" },
   { action: "ui.toggleShortcutsHelp", label: "Keyboard shortcuts help", icon: Keyboard, keywords: "keys bindings hotkeys cheatsheet" },
   { action: "ui.iconLegend", label: "Icon legend", icon: CircleHelp, keywords: "icons marks glyphs symbols what does this mean legend key help" },
@@ -3045,7 +3048,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 <span className="text-meta text-sol-text-dim/70 font-mono truncate max-w-[140px] flex-shrink-0">{d.source_file.split("/").pop()}</span>
               )}
               <span className="text-meta text-sol-text-dim flex-shrink-0 capitalize">{d.doc_type || "note"}</span>
-              <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(d.updated_at, Date.now())}</span>
+              <RowTime row={d} />
             </CommandPrimitive.Item>
           ))}
         </CommandPrimitive.Group>
@@ -3070,7 +3073,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 <span className="truncate flex-1">{p.title || "Untitled"}</span>
                 {st && <span className={`text-meta flex-shrink-0 ${st.color}`}>{st.label}</span>}
                 <ShortId id={p.short_id} className="text-meta text-sol-text-dim tabular-nums" />
-                <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(p.updated_at, Date.now())}</span>
+                <RowTime row={p} />
               </CommandPrimitive.Item>
             );
           })}
@@ -3460,7 +3463,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 />
                 <SessionIdentityLine row={identityRowOf(fav)} title={sessionCardTitle(fav)} className="flex-1" />
                 <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{fav.message_count} msgs</span>
-                <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(fav.updated_at, Date.now())}</span>
+                <RowTime row={fav} />
               </CommandPrimitive.Item>
             ))}
           </CommandPrimitive.Group>

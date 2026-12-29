@@ -58,6 +58,13 @@ describe('filterMenuSections', () => {
     expect(labelSection.empty).toBe(1);
   });
 
+  test('lists every workspace the viewer is in, one without sessions at 0', () => {
+    seed();
+    const state = { ...useInboxStore.getState(), teams: [{ _id: 'team1' }, { _id: 'team2' }], currentUser: { _id: 'me' } };
+    const sections = filterMenuSections({ state: state as never, countRows: rows, bucketByConv, subsByParent: subs, labels, namedMachine: named });
+    expect(sections.find((s) => s.heading === 'Workspaces')!.rows.map((r) => [r.term.id, r.count])).toEqual([['ws:team:team1', 3], ['ws:user:me', 1], ['ws:team:team2', 0]]);
+  });
+
   test('every row counts what the list holds once that row is picked (count parity)', () => {
     seed();
     const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, subsByParent: subs, labels, namedMachine: named, showEmptyLabels: true });

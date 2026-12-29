@@ -8,6 +8,8 @@ import type { PublishDeps } from "./castApi.js";
 import { bundleSizeError, formatBytes, PUBLISH_MAX_BYTES } from "./publishCommand.js";
 import type { PublishPayload } from "./publish.js";
 import { entryPath, INLINE_BUDGET_BYTES } from "./publishBudget.js";
+import { closedPictureAddresses } from "@codecast/shared/contracts/closedPictures";
+import { webBaseUrl } from "./config/readLocalConfig.js";
 import { canNamePictures, pagePicturePath, pagePicturesIn, storedPictureUrls, unmovedPictureUrls } from "@codecast/shared/contracts/pagePictures";
 
 type Picture = { bytes: Buffer; mediaType: string };
@@ -34,6 +36,17 @@ function warnKept(url: string, why: string): void {
   process.stderr.write(fmt.warning(`picture not copied into the page: ${url} (${why}). It keeps that address, which opens for anyone who has it, also when the page is locked\n`));
 }
 
+/** A page has no sign-in to check, so a closed picture cannot show on one. The
+ *  publish stops before anything is sent, and says how the picture can go in. */
+function refuseClosedPictures(texts: { path: string; text: string }[]): void {
+  const named = texts.flatMap((t) => closedPictureAddresses(t.text, webBaseUrl()).map((address) => `  ${address}${t.path ? ` (in ${t.path})` : ""}`));
+  if (!named.length) return;
+  throw new Error(
+    `not published: the page names ${named.length === 1 ? "a closed picture, which opens" : "closed pictures, which open"} only for signed-in people of a workspace:\n${named.join("\n")}\n` +
+    `Put the picture's file into the page instead (cast image get <address> saves it). Everyone who can open the page then sees it, so set a password if they should not.`,
+  );
+}
+
 /** Add the page's stored pictures to its files. The text goes as written: the
  * server points it at the copies it stored (`from`), so one too old to know
  * them publishes the page as it was. A picture that cannot be copied keeps its
@@ -44,6 +57,8 @@ export async function takePictures(deps: PublishDeps, payload: PublishPayload): 
   const files = (payload.files ?? []).filter((f) => f.content_b64 !== undefined).map((f) => ({ path: f.path, bytes: Buffer.from(f.content_b64!, "base64") }));
   const texts = files.filter((f) => canNamePictures(f.path)).map((f) => ({ path: f.path, size: f.bytes.byteLength, text: f.bytes.toString("utf-8") }));
   if (payload.content !== undefined) texts.push({ path: "", size: Buffer.byteLength(payload.content), text: payload.content });
+
+  refuseClosedPictures(texts);
 
   const carried = new Set(files.map((f) => f.path));
   for (const at of new Set(texts.flatMap((t) => pagePicturesIn(t.text)))) {

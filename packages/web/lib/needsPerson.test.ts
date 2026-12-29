@@ -1,0 +1,82 @@
+import { expect, test } from "bun:test";
+import { blockedLanes, type LanePoolRow } from "./blockedLanes";
+import { blockedForPerson, laneExecutor, RECOVERY_TIME_MS, waitsForPerson, type RecoveryAccounts } from "./needsPerson";
+
+const now = Date.parse("2026-12-28T05:20:00Z");
+const usage = (percent: number) => ({ fetched_at: now, weekly: { percent, resets_at: now + 3_600_000 } });
+const machine = (device_id: string, percent: { current: number; other: number }, more: object = {}): any => ({
+  device_id, label: device_id, online: true, is_remote: false, fleet_store: true, launch_profile: "current", active_email: "current@example.com",
+  profiles: [{ name: "current", email: "current@example.com", usage: usage(percent.current) }, { name: "other", email: "other@example.com", usage: usage(percent.other) }],
+  ...more,
+});
+const auto = { auto_switch: true, ask_first: false };
+const parked = (id: string, kind: string, minutes: number, owner = "mac") => ({ _id: id, agent_type: "claude_code", owner_device_id: owner, pending_api_error_kind: kind, pending_api_error_at: now - minutes * 60_000 });
+const asked = (rows: any[], machines: RecoveryAccounts | undefined, pool: LanePoolRow[] = []) => blockedForPerson(rows, machines, pool, now).rows.map((r) => r._id);
+
+test("with recovery on, a limit park is recovery's until it has had its time", () => {
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const late = RECOVERY_TIME_MS / 60_000;
+  const rows = [parked("fresh", "limit", late - 1), parked("late", "limit", late), parked("safety", "safety", 1), parked("auth", "auth", 1), parked("dropped", "connection", 1)];
+  expect(asked(rows, [mac])).toEqual(["late", "safety", "auth", "dropped"]);
+});
+
+test("with every account of the machine spent, no press can end the wait, so none is asked", () => {
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const host = machine("host", { current: 100, other: 100 }, { is_remote: true });
+  expect(asked([parked("here", "limit", 90), parked("there", "limit", 90, "host")], [mac, host])).toEqual(["here"]);
+});
+
+test("with recovery off or asking, and before the accounts are known, every park is the person's", () => {
+  const rows = [parked("a", "limit", 1), parked("b", "limit", 1)];
+  for (const mode of [{}, { auto_switch: true, ask_first: true }, { auto_continue: true }]) {
+    expect(asked(rows, [machine("mac", { current: 100, other: 30 }, mode)])).toEqual(["a", "b"]);
+  }
+  expect(asked(rows, undefined)).toEqual(["a", "b"]);
+});
+
+test("an account with room that is kept off a spent machine is one the person can open to it", () => {
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const host = machine("host", { current: 100, other: 100 }, { is_remote: true });
+  const rows = [parked("there", "limit", 180, "host")];
+  const kept: LanePoolRow = { mine: true, team_id: null, email: "kept@example.com", device_ids: ["mac"], usage: usage(5) };
+  // The pool is read only once something waits for a reset.
+  expect(blockedForPerson(rows, [mac, host], [], now)).toEqual({ rows: [], atReset: true });
+  expect(asked(rows, [mac, host], [kept])).toEqual(["there"]);
+  expect(asked(rows, [mac, host], [{ ...kept, usage: usage(100) }])).toEqual([]);
+  expect(blockedForPerson([parked("here", "limit", 180)], [mac], [], now).atReset).toBe(false);
+});
+
+test("a park on a signed-out machine is the person's at once while a login saved there has room", () => {
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const signedOut = (percent: number) => machine("rented", { current: 100, other: 100 }, {
+    fleet_store: undefined, launch_profile: undefined, active_email: undefined,
+    profiles: [{ name: "me", email: "me@example.com", login_expired_at: now - 1000, usage: usage(percent) }, { name: "pool", email: "pool@example.com", pool_share_id: "s1", setup_token: { expires_at: now + 86_400_000 }, usage: usage(100) }],
+  });
+  const rows = [parked("a", "limit", 1, "rented")];
+  expect(asked(rows, [mac, signedOut(10)])).toEqual(["a"]);
+  // Its account is spent too, so signing in would end nothing.
+  expect(asked(rows, [mac, signedOut(100)])).toEqual([]);
+});
+
+test("a Codex park is judged on the ChatGPT login it runs on, never on Claude's meters", () => {
+  const codex = { ...parked("c", "limit", 180), agent_type: "codex" };
+  const login = (percent: number, name = "chatgpt") => ({ name, email: `${name}@example.com`, usage: usage(percent) });
+  const mac = (claude: number, chatgpt: number) => machine("mac", { current: claude, other: claude }, { ...auto, codex_accounts: { active_email: "chatgpt@example.com", profiles: [login(chatgpt), login(100, "older")] } });
+  expect(asked([codex], [mac(100, 5)])).toEqual(["c"]);
+  expect(asked([codex], [mac(5, 100)])).toEqual([]);
+  // It holds the login it started with after the machine signs into another.
+  expect(asked([{ ...codex, codex_account: "older" }], [mac(5, 5)])).toEqual([]);
+  // A Claude account kept off the machine would not bring it back.
+  expect(asked([codex], [mac(5, 100)], [{ mine: true, team_id: null, email: "kept@example.com", device_ids: ["other"], usage: usage(5) }])).toEqual([]);
+  // The banner draws the same: a lane of its own beside the Claude one.
+  const rows = [codex, parked("a", "limit", 180)];
+  const executorFor = laneExecutor([mac(100, 5)]);
+  const lanes = blockedLanes({ sessions: rows, executorFor: (s) => executorFor(s as any), pool: [], now });
+  expect(lanes.map((l) => [l.label, l.state, l.sessionIds, l.accounts.length])).toEqual([["mac · Codex", "continue", ["c"], 0], ["mac", "wait", ["a"], 0]]);
+});
+
+test("only a machine that is offline asks for its waiting sessions", () => {
+  const machines: Record<string, any> = { off: { online: false }, slow: { online: true, loop_freeze_1h_ms: 3_000_000 }, up: { online: true } };
+  const waits = ["off", "slow", "up", "gone"].map((deviceId) => ({ deviceId, rows: [], since: 0 }));
+  expect(waitsForPerson(waits, (id) => machines[id]).map((w) => w.deviceId)).toEqual(["off", "gone"]);
+});

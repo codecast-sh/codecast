@@ -11,19 +11,19 @@ import { usePoolFlowRows } from "./useSyncWorkflows";
 import { useInboxStore } from "../store/inboxStore";
 import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
 import { appPool, ownFlowsOf, workspaceRepoFlows, type AppFlow, type OwnFlow, type RepoFlowsRow } from "../lib/line/flowPool";
+import { sessionWorkspaceOf, type SessionRows } from "../lib/sessionFlowWorkspace";
 
 const FOR_CHECKOUT = makeFunctionReference<"query">("repoFlows:forCheckout");
 const FOR_WORKSPACE = makeFunctionReference<"query">("repoFlows:forWorkspace");
 
 export type { RepoFlowsRow };
+export { sessionWorkspaceOf };
 
 const NONE: OwnFlow[] = [];
 const rowSig = (r: RepoFlowsRow) => `${r.root}|${r.updated_at}`;
 
 /** The repository an origin remote names, the way a checkout reports its flows under it. */
 export const repositoryOfRemote = (remote: string | null | undefined): string | null => repositoryKeyOfRemote(remote ?? undefined);
-
-type SessionRows = { sessions?: Record<string, any>; conversations?: Record<string, any> };
 
 /** A session's origin remote. A sessions row can lack it while the conversation row has it, so both are read. */
 export function sessionRemoteOf(s: SessionRows, id: string): string | null {
@@ -33,15 +33,6 @@ export function sessionRemoteOf(s: SessionRows, id: string): string | null {
 /** A session's checkout: its git top level, the key a checkout reports its flows under. */
 export function sessionRootOf(s: SessionRows, id: string): string | null {
   return s.sessions?.[id]?.git_root ?? s.conversations?.[id]?.git_root ?? null;
-}
-
-/** The workspace whose pool a session's flows come from: the team the session is routed to (its directory's team, the
- *  one `cast flow run` there reads), else the viewer's personal one. Null while the session or the viewer is unknown. */
-export function sessionWorkspaceOf(s: SessionRows & { currentUser?: { _id?: unknown } | null }, id: string): string | null {
-  if (!s.sessions?.[id] && !s.conversations?.[id]) return null;
-  const team = s.sessions?.[id]?.team_id ?? s.conversations?.[id]?.team_id;
-  if (team) return `team:${team}`;
-  return s.currentUser?._id ? `user:${s.currentUser._id}` : null;
 }
 
 /** Of the rows held for a checkout and its repository: the checkout's own, else what the repository's default branch

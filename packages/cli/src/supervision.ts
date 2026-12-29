@@ -113,12 +113,34 @@ const WATCHDOG_PASS_TIMEOUT_SECONDS = 200;
 // Log rotation for both script forms. copytruncate (copy then truncate-in-place)
 // keeps launchd's open append fd valid so it resumes writing at offset 0 after we
 // shrink the file.
+//
+// While the host's never-touch list (workspace/treePolicy.ts) holds anything, or
+// cannot be read, no earlier copy is replaced: each gets the next free number.
+// Only the file codecast itself writes for "nothing held" counts as that. A copy
+// that did not finish is removed again, or a full disk would gather one a minute.
 const ROTATE_LOGS_SH = `MAX_LOG_BYTES=52428800
+records_held() {
+  hold_list="\${HOME}/.codecast/host-trees.json"
+  [ -e "\$hold_list" ] || [ -L "\$hold_list" ] || return 1
+  case "\$(tr -d '[:space:]' < "\$hold_list" 2>/dev/null)" in
+    '{"archive":{"on":'*',"idle_days":'*'},"hold":{"host":false,"paths":[]}}') return 1 ;;
+  esac
+  return 0
+}
 rotate_log() {
   [ -f "\$1" ] || return 0
   sz=\$(wc -c < "\$1" 2>/dev/null | tr -d '[:space:]')
   [ "\${sz:-0}" -gt "\$MAX_LOG_BYTES" ] || return 0
-  cp "\$1" "\$1.1" 2>/dev/null && : > "\$1" && log "rotated \$1 (\$sz bytes)"
+  copy="\$1.1"
+  if records_held; then
+    copy_n=1
+    while [ -e "\$1.\$copy_n" ]; do copy_n=\$((copy_n + 1)); done
+    copy="\$1.\$copy_n"
+    cp "\$1" "\$copy" 2>/dev/null || { rm -f "\$copy"; return 0; }
+    : > "\$1" && log "rotated \$1 (\$sz bytes)"
+    return 0
+  fi
+  cp "\$1" "\$copy" 2>/dev/null && : > "\$1" && log "rotated \$1 (\$sz bytes)"
 }
 rotate_logs() {
   for f in launchd.err.log launchd.out.log daemon.log; do

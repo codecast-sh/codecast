@@ -11,10 +11,10 @@
 // microphone with expo-audio, this returns a no-op and the file still
 // transcribes after stop.
 
-import { NativeEventEmitter, NativeModules } from "react-native";
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import type { ConvexReactClient } from "convex/react";
 import { openAsrPcmSession, type AsrPcmSession } from "@codecast/web/lib/calls/asrPipe";
-import { callsNativeAvailable } from "./calls/livekitNative";
+import { callsNativeAvailable, ensureLivekitGlobals } from "./calls/livekitNative";
 
 export type AsrCapture = {
   finish(): Promise<void>;
@@ -62,13 +62,30 @@ export type MicTapOpen = { tap: MicTap } | { unavailable: "permanent" | "transie
 const PERMANENT: MicTapOpen = { unavailable: "permanent" };
 const TRANSIENT: MicTapOpen = { unavailable: "transient" };
 
-/** Whether this binary can tap the microphone as PCM at all (LiveKit's native
- *  module with its audio sink). False means an app update, not a retry. */
+/** Whether this binary can tap the microphone as PCM on its own, with no call
+ *  running: LiveKit's native audio sink and, on iOS, the call that starts the
+ *  microphone. False means an app update, not a retry. */
 export function micTapSupported(): boolean {
-  return callsNativeAvailable() && !!NativeModules.LivekitReactNativeModule?.createAudioSinkListener;
+  if (!callsNativeAvailable() || !NativeModules.LivekitReactNativeModule?.createAudioSinkListener) return false;
+  return Platform.OS !== "ios" || !!NativeModules.WebRTCModule?.audioDeviceModuleStartLocalRecording;
 }
 
-export async function openMicTap(): Promise<MicTapOpen> {
+/** Start WebRTC's microphone on iOS and return what stops it. getUserMedia only
+ *  makes a track: the audio engine records once a call publishes it, so outside
+ *  a call the sink hears nothing until this runs. Null when the engine already
+ *  records (a huddle's microphone, never this tap's to stop). */
+async function startMicrophone(webrtc: typeof import("@livekit/react-native-webrtc")): Promise<(() => void) | null> {
+  if (Platform.OS !== "ios" || webrtc.AudioDeviceModule.isRecording()) return null;
+  // Registering also sets the policy that configures and activates the audio
+  // session as the engine starts, and releases it as it stops.
+  ensureLivekitGlobals();
+  await webrtc.AudioDeviceModule.startLocalRecording();
+  return () => void webrtc.AudioDeviceModule.stopLocalRecording().catch(() => {});
+}
+
+/** `startMic`: nothing else is recording, so the tap starts the microphone
+ *  itself. A huddle's scribe leaves it out (the call records). */
+export async function openMicTap({ startMic = false }: { startMic?: boolean } = {}): Promise<MicTapOpen> {
   if (!callsNativeAvailable()) return PERMANENT;
   let webrtc: typeof import("@livekit/react-native-webrtc");
   try {
@@ -101,11 +118,14 @@ export async function openMicTap(): Promise<MicTapOpen> {
   let sink: ((samples: Int16Array, sampleRate: number) => void) | null = null;
   let tag: string | null = null;
   let sub: { remove(): void } | null = null;
+  let stopMic: (() => void) | null = null;
   let closed = false;
   function close() {
     if (closed) return;
     closed = true;
     sink = null;
+    stopMic?.();
+    stopMic = null;
     try {
       sub?.remove();
     } catch {}
@@ -129,6 +149,7 @@ export async function openMicTap(): Promise<MicTapOpen> {
       sink(samples, samples.length * 100);
     });
     tag = LiveKitModule.createAudioSinkListener(track._peerConnectionId ?? -1, track.id);
+    if (startMic) stopMic = await startMicrophone(webrtc);
   } catch {
     close();
     return TRANSIENT;
@@ -159,8 +180,11 @@ export async function startAsrCapture(opts: {
   /** True once nobody wants the capture (dictation cancelled while the tap
    *  opened): the tap closes and no key is minted. Resolves null then. */
   signal?: { readonly aborted: boolean };
+  /** Start the microphone too (openMicTap). The room recorder leaves it out:
+   *  its own recorder holds the microphone. */
+  startMic?: boolean;
 }): Promise<AsrCapture | null> {
-  const opened = await openMicTap();
+  const opened = await openMicTap({ startMic: opts.startMic });
   if (!("tap" in opened)) return null;
   const tap = opened.tap;
   if (opts.signal?.aborted) {

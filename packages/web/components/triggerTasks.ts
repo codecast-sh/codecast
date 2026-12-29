@@ -81,6 +81,9 @@ export type TaskRow = {
   created_by_conversation_id?: string;
   created_by_conversation_title?: string;
   target_conversation_id?: string;
+  // `cast trigger add --spawn --wake` on a one-off trigger: wakes the creator
+  // session on a clean report as well as on failure or --needs-attention.
+  wake_creator?: boolean;
   // The routine's home is a hosted assistant conversation (agentTasks
   // hostedHomeStamp): the hosted assistant's routine.
   hosted_home?: boolean;
@@ -623,4 +626,61 @@ export function groupTriggerRowsByHome(rows: TriggerRow[]): TriggerHomeGroup[] {
     g.rows.push(row);
   }
   return groups;
+}
+
+/** True when a trigger spawns fresh child sessions (`--spawn`) rather than
+ *  injecting into an originating home conversation. */
+export const isSpawnTriggerTask = (task: Pick<TaskRow, "originating_conversation_id">): boolean =>
+  !task.originating_conversation_id;
+
+/** True when a `--spawn` trigger wakes its creator on a clean report too
+ *  (`--once --spawn --wake`; see shared triggerLifecycle runOwnerWakeOf). */
+export const spawnWakesCreatorOnFinish = (
+  task: Pick<TaskRow, "originating_conversation_id" | "schedule_type" | "wake_creator">,
+): boolean => isSpawnTriggerTask(task) && task.schedule_type === "once" && !!task.wake_creator;
+
+/** Accessible label for the ↳ child arrow on a trigger row or collapsed card
+ *  strip, accurate to how the trigger(s) relate to `hostSession` (the session
+ *  card they sit under, or null in a project-grouped roster). */
+export function triggerChildArrowLabel(
+  rows: readonly TriggerRow[],
+  hostSession: Pick<InboxSession, "_id" | "agent_task_id"> | null,
+): string {
+  if (rows.length === 1) {
+    const row = rows[0];
+    if (row.kind === "loop") return "Loop: the agent wakes itself in this session";
+    const t = row.task;
+    if (!isSpawnTriggerTask(t)) {
+      return !hostSession || t.originating_conversation_id === hostSession._id
+        ? "Trigger: fires into this session"
+        : "Trigger: fires into another session";
+    }
+    if (!hostSession) return "Trigger: runs in a fresh session";
+    if (t.created_by_conversation_id === hostSession._id) {
+      return spawnWakesCreatorOnFinish(t)
+        ? "Trigger: runs in a fresh session; wakes this session when it finishes"
+        : "Trigger: runs in a fresh session; wakes this session on failure or attention";
+    }
+    if (hostSession.agent_task_id === t._id) return "Trigger: spawned this run";
+    return "Trigger: runs in a fresh session";
+  }
+
+  const firesHere = (r: TriggerRow) =>
+    r.kind === "loop" || (!isSpawnTriggerTask(r.task) && (!hostSession || r.task.originating_conversation_id === hostSession._id));
+  const spawnsFromHere = (r: TriggerRow) =>
+    r.kind !== "loop" && isSpawnTriggerTask(r.task) && !!hostSession && r.task.created_by_conversation_id === hostSession._id;
+  const spawnedThisRun = (r: TriggerRow) =>
+    r.kind !== "loop" && isSpawnTriggerTask(r.task) && !!hostSession && hostSession.agent_task_id === r.task._id && r.task.created_by_conversation_id !== hostSession._id;
+
+  if (rows.every(firesHere)) return `${rows.length} triggers fire into this session`;
+  if (rows.every(spawnsFromHere)) {
+    const allWake = rows.every((r) => spawnWakesCreatorOnFinish(r.task));
+    const anyWake = rows.some((r) => spawnWakesCreatorOnFinish(r.task));
+    if (allWake) return `${rows.length} triggers run in fresh sessions; wake this session when they finish`;
+    if (anyWake) return `${rows.length} triggers run in fresh sessions; wake this session on finish, failure, or attention`;
+    return `${rows.length} triggers run in fresh sessions; wake this session on failure or attention`;
+  }
+  if (rows.every(spawnedThisRun)) return `${rows.length} triggers spawned this run`;
+  if (rows.some(firesHere)) return `${rows.length} triggers (some fire here, some run in fresh sessions)`;
+  return `${rows.length} triggers run in fresh sessions`;
 }

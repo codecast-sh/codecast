@@ -556,7 +556,7 @@ export default function ClaudeAccountsSettings() {
           <div className="text-sm font-medium text-sol-text">No daemon is reporting accounts yet</div>
           <p className="mt-1 text-xs text-sol-text-muted leading-relaxed">
             Account profiles are reported by the codecast daemon on each machine. Make sure the daemon is
-            running and up to date (<CopyableCommand cmd="cast restart" />), then save your current login:
+            running (<CopyableCommand cmd="cast restart" />) and up to date (<CopyableCommand cmd="cast update" />), then save your current login:
           </p>
           <div className="mt-2"><CopyableCommand cmd="cast accounts save <name>" /></div>
         </SettingsSection>

@@ -91,7 +91,7 @@ function OptionPageCard({ index, label, slug, picked, decisionId, onAnswer }: { 
           slug={slug}
           version={version}
           hasThumb={row?.has_thumb}
-          gated={!!row?.has_password || !!row?.email_gate}
+          gated={!!meta?.gated || !!row?.has_password || !!row?.email_gate}
           fallback={<span className="w-full h-full flex items-center justify-center text-sol-text-dim font-mono text-2xl select-none">{"</>"}</span>}
         />
       </button>

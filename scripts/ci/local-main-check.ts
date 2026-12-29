@@ -27,9 +27,10 @@
 // Here the doubt falls the other way: a file main passes or lacks, one never run again, a failure no test run can
 // judge, and more than MAX_MAIN_RUNS files all go to the session. --until <epoch seconds>: no file starts later than leaves it time to finish.
 //   bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> --scratch <workspace name> [--task ct-N] [--tree <dir>] [--until <epoch s>]
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join } from "node:path";
+import { startLogOver } from "../../packages/cli/src/workspace/recordHold";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { aloneVerdict, isTestFailure, suiteOf, type Alone } from "./local-flaky";
 import { ciBun, runnerEnv, stopTree } from "./local";
@@ -303,7 +304,7 @@ async function runOnMain(files: string[], sha: string, reruns: number, scratch: 
     const { dir: cwd, rel } = suiteOf(where === "change" ? tree! : dir, file);
     const logPath = join(logDir, `${where}.${rel.replaceAll("/", "_")}${attempt ? `.rerun${attempt}` : ""}.log`);
     // One descriptor for both streams, so they append in turn rather than each writing over the other from offset 0.
-    const log = openSync(logPath, "w");
+    const log = startLogOver(logPath);
     const proc = Bun.spawn([bun, "test", `./${rel}`], { cwd, env, stdin: "ignore", stdout: log, stderr: log });
     let stopped = false;
     const timer = setTimeout(() => { stopped = true; void stopTree(proc.pid); }, ms);

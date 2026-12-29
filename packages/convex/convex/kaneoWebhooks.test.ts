@@ -477,13 +477,14 @@ describe("a delivery writes only after a read", () => {
     expect(await w.feed()).toBe(before);
   });
 
-  test("a task held under another source is that source's: nothing is read into it, moved or fired", async () => {
+  test("two teams that sync the same Kaneo project each have their own task: neither reads into, moves or fires the other's", async () => {
     const w = await world();
     kaneo();
     await w.deliver("task.created");
-    // Another team's source for the same Kaneo id: the link belongs to the first source.
+    // Another team's source for the same Kaneo id.
     const other = await w.t.run(async (ctx) => {
       const team = await ctx.db.insert("teams", { name: "Other", created_at: NOW, invite_code: "other" } as any);
+      await ctx.db.insert("team_memberships", { user_id: w.ids.user, team_id: team, role: "admin", joined_at: NOW } as any);
       await ctx.db.insert("app_installations", {
         provider: "kaneo", team_id: team, connected_by: w.ids.user,
         access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
@@ -497,15 +498,20 @@ describe("a delivery writes only after a read", () => {
       } as any);
     });
     const before = await w.feed();
-    for (const [event, setup] of [["task.deleted", GONE], ["task.title_changed", undefined], ["task.moved", undefined]] as const) {
+    for (const [event, setup, answer] of [["task.deleted", GONE, { skipped: "no_task" }], ["task.moved", undefined, { skipped: "no_task" }]] as const) {
       kaneo({ task: task({ title: "Taken over", projectId: event === "task.moved" ? "proj_other" : "proj_k1" }), ...(setup ? { fail: setup } : {}) });
-      expect(await w.deliver(event, "task_1", other), event).toEqual({ skipped: "foreign_task" });
+      expect(await w.deliver(event, "task_1", other), event).toEqual(answer);
     }
-    const [row] = await w.tasks();
+    expect(await w.tasks()).toHaveLength(1);
+    expect(await w.feed()).toBe(before);
+    kaneo({ task: task({ title: "Theirs" }) });
+    expect(await w.deliver("task.title_changed", "task_1", other)).toEqual({ applied: true });
+    const rows = await w.tasks();
+    expect(rows.map((r: any) => r.title).sort()).toEqual(["Fix the sync", "Theirs"]);
+    const row = rows.find((r: any) => r.title === "Fix the sync")!;
     expect(row.status).toBe("open");
     expect(row.title).toBe("Fix the sync");
     expect(row.external.source_id).toBe(w.ids.source);
-    expect(await w.feed()).toBe(before);
   });
 
   test("a deleted task we never held is skipped", async () => {

@@ -315,6 +315,8 @@ export interface SessionActivityInput {
   activity?: { at: number } | null;
   /** conv.agent_type: a hosted conversation is never unresponsive for want of a daemon. */
   agentType?: string;
+  /** runsInParentProcess(conv): a subagent inside its parent's process has no daemon of its own. */
+  runsInParent: boolean;
   now: number;
 }
 
@@ -348,6 +350,7 @@ export function deriveSessionActivity(input: SessionActivityInput): SessionActiv
   const isUnresponsive = isUnservedSession({
     status: input.status,
     agentType: input.agentType,
+    runsInParent: input.runsInParent,
     daemonAlive: input.daemonAlive,
     lastRoleIsUser,
     hasPending: input.hasPending,

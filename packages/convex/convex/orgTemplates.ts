@@ -29,6 +29,7 @@ import { trustOf } from "./lib/orgCaps";
 import type { OrgTemplateBindArgs, OrgTemplateBindResult, OrgTemplateBindSecret } from "@codecast/shared/contracts/orgTemplateBind";
 import { truncateStr } from "@codecast/shared/render";
 import { roleCharterOf } from "./lib/roleCharter";
+import { storageUrl } from "./lib/storageUrl";
 
 /** The one value beside a workspace key that grants visibility: a template every workspace may hire. */
 export const CODECAST_TEMPLATE_ACCESS = "codecast";
@@ -177,7 +178,7 @@ export async function performRelease(ctx: Ctx, userId: Id<"users">, args: { temp
   if (!row) throw new Error("Template not found");
   const release = releaseOf(row, args);
   if (!release) throw new Error(`Release ${args.template_id}@${args.version} with this digest is not published`);
-  const storage_url = release.storage_id && ctx.storage ? await ctx.storage.getUrl(release.storage_id) : null;
+  const storage_url = await storageUrl(ctx, release.storage_id);
   return { template_id: row.template_id, version: release.version, digest: release.digest, status: release.status, manifest: release.manifest, storage_url: storage_url ?? null };
 }
 

@@ -8,6 +8,26 @@ import { insertTaskComment } from "../tasks";
 const COMMENT_LINK_WINDOW_MS = 5 * 60 * 1000;
 
 /**
+ * The row that holds a provider's comment: on this task, or on another task of
+ * the same workspace. A comment id says nothing about another workspace's rows,
+ * for the reason an issue id does not (lib/issueTasks.ts).
+ */
+async function heldComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedComment): Promise<any> {
+  const rows: any[] = await ctx.db
+    .query("task_comments")
+    .withIndex("by_external", (q: any) =>
+      q.eq("external.provider", comment.provider).eq("external.id", comment.id))
+    .collect();
+  const here = rows.find((c) => String(c.task_id) === String(taskId));
+  if (here || rows.length === 0) return here;
+  const workspace = (await ctx.db.get(taskId))?.workspace;
+  for (const row of rows) {
+    if (workspace && (await ctx.db.get(row.task_id))?.workspace === workspace) return row;
+  }
+  return undefined;
+}
+
+/**
  * Land one provider comment on the task. True when it is new.
  *
  * Three cases in order: we already have it by provider id (update the text,
@@ -17,11 +37,7 @@ const COMMENT_LINK_WINDOW_MS = 5 * 60 * 1000;
  */
 export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedComment, first = false): Promise<boolean> {
   if (!comment.id) return false;
-  const existing = await ctx.db
-    .query("task_comments")
-    .withIndex("by_external", (q: any) =>
-      q.eq("external.provider", comment.provider).eq("external.id", comment.id))
-    .first();
+  const existing = await heldComment(ctx, taskId, comment);
 
   if (existing) {
     // The stored text is the first one or an edit of it.

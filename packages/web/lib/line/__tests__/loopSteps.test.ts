@@ -196,7 +196,7 @@ test("source labels read as words", () => {
 
 
 test("a finding's gist is what its finder says happened and the evidence it quotes, never the restated title", () => {
-  const detail = "**A contact deals with one consistent Union representative.** (severity 5/10, ex-broker-private-2)\n\nAkash had been dealing with Quinn, and the follow-ups came from Riley.\n\n> Good speaking today.\n\nBreaks expectation `ex-broker-private-2`.\n\n1 finding in this AgentWatch cluster (comms judge).";
-  expect(findingGist({ title: "Not met: A contact deals with one consistent Union representative", detail_md: detail })).toEqual({ says: "Akash had been dealing with Quinn, and the follow-ups came from Riley.", quote: "Good speaking today." });
+  const detail = "**A contact deals with one consistent Union representative.** (severity 5/10, ex-broker-private-2)\n\nMilan had been dealing with Quinn, and the follow-ups came from Riley.\n\n> Good speaking today.\n\nBreaks expectation `ex-broker-private-2`.\n\n1 finding in this AgentWatch cluster (comms judge).";
+  expect(findingGist({ title: "Not met: A contact deals with one consistent Union representative", detail_md: detail })).toEqual({ says: "Milan had been dealing with Quinn, and the follow-ups came from Riley.", quote: "Good speaking today." });
   expect(findingGist({ title: "T", detail_md: "" })).toEqual({ says: null, quote: null });
 });

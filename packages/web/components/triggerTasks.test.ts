@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { cleanPromptSliceTitle, foreignTriggerConvIds, groupSessionsByTrigger, groupTriggerRowsByHome, isTriggerFailing, lastRunHeadline, latestLoadedTriggerMessage, mergeTriggerRosters, partitionTriggerInbox, splitResultSummary, taskDisplayTitle, taskGist, triggerEndVerb, triggerEndWords, type TaskRow } from "./triggerTasks";
+import { cleanPromptSliceTitle, foreignTriggerConvIds, groupSessionsByTrigger, groupTriggerRowsByHome, isSpawnTriggerTask, isTriggerFailing, lastRunHeadline, latestLoadedTriggerMessage, mergeTriggerRosters, partitionTriggerInbox, spawnWakesCreatorOnFinish, splitResultSummary, taskDisplayTitle, taskGist, triggerChildArrowLabel, triggerEndVerb, triggerEndWords, type TaskRow, type TriggerRow } from "./triggerTasks";
 import { isSessionHardBlocked, type InboxSession } from "../store/inboxStore";
 import { orderSections } from "../store/__tests__/placeTestHarness";
 
@@ -739,5 +739,55 @@ describe("triggerEndVerb / triggerEndWords", () => {
   it("names the ending in the mode's noun", () => {
     expect(triggerEndWords("cancel", "Routine")).toEqual({ label: "Cancel routine", ask: "Cancel this routine?", confirm: "Cancel it" });
     expect(triggerEndWords("delete", "Trigger")).toEqual({ label: "Delete", ask: "Delete this trigger?", confirm: "Delete it" });
+  });
+});
+
+describe("isSpawnTriggerTask / spawnWakesCreatorOnFinish / triggerChildArrowLabel", () => {
+  const trRow = (id: string, over: Partial<TaskRow> = {}, kind?: "loop"): TriggerRow => ({
+    task: { _id: id, title: id, prompt: id, status: "scheduled", schedule_type: "recurring", run_count: 0, created_at: 0, ...over },
+    unread: false,
+    ...(kind ? { kind } : {}),
+  });
+
+  it("distinguishes inline triggers, recurring spawns, and once --spawn --wake", () => {
+    expect(isSpawnTriggerTask({ originating_conversation_id: "home" })).toBe(false);
+    expect(isSpawnTriggerTask({})).toBe(true);
+    expect(spawnWakesCreatorOnFinish({ schedule_type: "once", wake_creator: true })).toBe(true);
+    expect(spawnWakesCreatorOnFinish({ schedule_type: "recurring", wake_creator: true })).toBe(false);
+    expect(spawnWakesCreatorOnFinish({ schedule_type: "once", wake_creator: true, originating_conversation_id: "home" })).toBe(false);
+  });
+
+  it("labels single rows accurately for creator, run, project group, and inline home", () => {
+    const creator = { _id: "parent", agent_task_id: null };
+    const run = { _id: "run1", agent_task_id: "t_spawn" };
+    const inline = trRow("t_in", { originating_conversation_id: "parent" });
+    const spawn = trRow("t_spawn", { created_by_conversation_id: "parent" });
+    const spawnWake = trRow("t_once", { schedule_type: "once", wake_creator: true, created_by_conversation_id: "parent" });
+    const loop = trRow("t_loop", { originating_conversation_id: "parent" }, "loop");
+
+    expect(triggerChildArrowLabel([loop], creator)).toBe("Loop: the agent wakes itself in this session");
+    expect(triggerChildArrowLabel([inline], creator)).toBe("Trigger: fires into this session");
+    expect(triggerChildArrowLabel([inline], run)).toBe("Trigger: fires into another session");
+    expect(triggerChildArrowLabel([spawn], creator)).toBe("Trigger: runs in a fresh session; wakes this session on failure or attention");
+    expect(triggerChildArrowLabel([spawnWake], creator)).toBe("Trigger: runs in a fresh session; wakes this session when it finishes");
+    expect(triggerChildArrowLabel([spawn], run)).toBe("Trigger: spawned this run");
+    expect(triggerChildArrowLabel([spawn], null)).toBe("Trigger: runs in a fresh session");
+  });
+
+  it("labels multi-trigger strips accurately across inline, spawn, wake, and mixed sets", () => {
+    const creator = { _id: "parent", agent_task_id: null };
+    const inline1 = trRow("i1", { originating_conversation_id: "parent" });
+    const inline2 = trRow("i2", { originating_conversation_id: "parent" });
+    const spawn1 = trRow("s1", { created_by_conversation_id: "parent" });
+    const spawn2 = trRow("s2", { created_by_conversation_id: "parent" });
+    const spawnWake = trRow("sw", { schedule_type: "once", wake_creator: true, created_by_conversation_id: "parent" });
+    const spawnWake2 = trRow("sw2", { schedule_type: "once", wake_creator: true, created_by_conversation_id: "parent" });
+
+    expect(triggerChildArrowLabel([inline1, inline2], creator)).toBe("2 triggers fire into this session");
+    expect(triggerChildArrowLabel([spawn1, spawn2], creator)).toBe("2 triggers run in fresh sessions; wake this session on failure or attention");
+    expect(triggerChildArrowLabel([spawnWake, spawnWake2], creator)).toBe("2 triggers run in fresh sessions; wake this session when they finish");
+    expect(triggerChildArrowLabel([spawn1, spawnWake], creator)).toBe("2 triggers run in fresh sessions; wake this session on finish, failure, or attention");
+    expect(triggerChildArrowLabel([inline1, spawn1], creator)).toBe("2 triggers (some fire here, some run in fresh sessions)");
+    expect(triggerChildArrowLabel([spawn1, spawn2], null)).toBe("2 triggers run in fresh sessions");
   });
 });

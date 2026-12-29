@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Eye, EyeOff, Star } from "lucide-react";
+import { ChevronRight, Eye, EyeOff, GripVertical, Star } from "lucide-react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -48,6 +48,8 @@ export { useDefaultModelPin } from "../hooks/useModelPreferences";
 
 /** The drag type a model row adds to its drag, so the list accepts a drop only from one of its own rows. */
 const MODEL_DRAG_TYPE = "codecast/model-row";
+// The quiet text of a row stays legible on the row's highlight (4.5:1 in every theme).
+const ON_HIGHLIGHT = "group-data-[highlighted]:text-sol-text-secondary";
 // A row's buttons show on hover, on the highlighted row and on focus. They keep their place in the name's line, so nothing moves.
 const REVEAL = "opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 focus-visible:opacity-100";
 
@@ -236,7 +238,9 @@ export function ModelEffortRows({
           prefs.step(shownKeys, m.key, e.key === "ArrowUp" ? -1 : 1);
           focusRow(m.key);
         } : undefined}
-        className={`group relative flex items-start gap-2 ${dragKey === m.key ? "opacity-40" : ""}`}
+        // The highlight is the cyan tint in every style (the classic mustard leaves the quiet text
+        // under 4.5:1), and a row that can be dragged shows a grab cursor and a grip.
+        className={`group relative flex items-start gap-2 focus:bg-sol-cyan/10 data-[highlighted]:bg-sol-cyan/10 ${movable ? "cursor-grab active:cursor-grabbing" : ""} ${dragKey === m.key ? "opacity-40" : ""}`}
       >
         {hint0 && <div aria-hidden className={`pointer-events-none absolute left-1 right-1 h-0.5 rounded bg-sol-cyan ${hint0.after ? "-bottom-px" : "-top-px"}`} />}
         <span className={`mt-0.5 w-3 shrink-0 text-center text-xs ${isCurrent(m.key) ? "text-sol-cyan" : "text-transparent"}`}>●</span>
@@ -246,6 +250,7 @@ export function ModelEffortRows({
             <span className={`min-w-0 truncate text-xs ${isCurrent(m.key) ? "text-sol-text font-medium" : "text-sol-text-secondary"}`}>{label}</span>
             {pinnable && (
               <span className="-my-0.5 flex shrink-0 items-center gap-0.5">
+                {movable && <GripVertical aria-hidden data-model-grip className={`h-3 w-3 text-sol-text-muted transition-opacity ${REVEAL}`} />}
                 <button
                   type="button"
                   aria-label={isStarred ? t("Unstar") : t("Star")}
@@ -268,7 +273,7 @@ export function ModelEffortRows({
               </span>
             )}
           </span>
-          {hint && <span className={`text-meta truncate ${isHidden ? "text-sol-text-muted" : "text-sol-text-dim"}`}>{hint}</span>}
+          {hint && <span className={`text-meta truncate ${isHidden ? "text-sol-text-muted" : "text-sol-text-dim"} ${ON_HIGHLIGHT}`}>{hint}</span>}
         </span>
         {pinnable && (
           <button
@@ -280,7 +285,7 @@ export function ModelEffortRows({
             className={`mt-0.5 shrink-0 rounded border px-1.5 py-0.5 text-meta whitespace-nowrap transition-all ${
               isDefault
                 ? "border-sol-cyan/50 text-sol-cyan"
-                : `border-sol-border/40 ${isHidden ? "text-sol-text-muted" : "text-sol-text-dim"} hover:text-sol-text hover:border-sol-border ${defaultKey ? "opacity-0 group-hover:opacity-100" : ""}`
+                : `border-sol-border/40 ${isHidden ? "text-sol-text-muted" : "text-sol-text-dim"} ${ON_HIGHLIGHT} hover:text-sol-text hover:border-sol-border ${defaultKey ? "opacity-0 group-hover:opacity-100" : ""}`
             }`}
             title={isDefault ? "Clear default — new sessions fall back to the agent's own setting" : "Launch every new session with this model"}
           >
@@ -308,7 +313,9 @@ export function ModelEffortRows({
     );
   }
   return (
-    <div ref={rowsRef}>
+    // The list owns its keys while focus is in it (data-owns-keys): the new-session page's own
+    // ⌥↑/⌥↓ chord stands aside, so Alt+↑/↓ here reorders the row under focus.
+    <div ref={rowsRef} data-owns-keys="">
       {profileScope && !profileScope.locked && <ClaudeProfileRows scope={profileScope} keepOpen={keepOpen} />}
       {profileScope?.profile ? <ClaudeProfileModelRows scope={profileScope} keepOpen={keepOpen} /> : (
         <>
@@ -322,6 +329,7 @@ export function ModelEffortRows({
                 onClick={() => setShowHidden((v) => !v)}
                 className="mx-2 my-0.5 flex items-center gap-1 rounded px-1.5 py-0.5 text-meta text-sol-text-muted hover:text-sol-text"
               >
+                <ChevronRight aria-hidden className={`h-3 w-3 transition-transform ${showHidden ? "rotate-90" : ""}`} />
                 <EyeOff className="h-3 w-3" />
                 {t("{count} hidden", { count: hiddenRows.length })}
               </button>
@@ -332,7 +340,8 @@ export function ModelEffortRows({
       )}
       {/* A bare catalog (agy) lists every model above, and a static client's few models are all listed or behind the hidden row: search only helps a longer inventory. */}
       {dynamic && all.length > models.filter((m) => m.key !== "default").length && (
-        <>
+        // A rule above the box starts the search: what it lists may repeat a model listed above.
+        <div data-model-search className="mt-1 border-t border-sol-border/60 pt-0.5">
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -347,7 +356,7 @@ export function ModelEffortRows({
               <div className="px-3 py-1.5 text-meta text-sol-text-dim">{t("No models match \"{search}\"", { search })}</div>
             )}
           </div>
-        </>
+        </div>
       )}
       {part !== "model" && cfg.efforts.length > 0 && !lane && <>
         <DropdownMenuSeparator />

@@ -45,6 +45,12 @@ export const UNDO_BAR_MS = 5000;
  *  to dismissUndoBar. */
 export const UNDO_BAR_EXIT_MS = 140;
 const NOTICE_MS = 2500;
+/** A failure is a sentence to read, at any text size: it stays up longer than "Copied". */
+export const FAILURE_MS = 6000;
+/** Lines a failure may take before it is clipped: its reason comes last, so it must fit at FAILURE_FONT_CAP too. */
+const FAILURE_LINES = 8;
+/** How far a failure's words grow with the phone's text size. Free, the largest size fits twelve letters on a line and the reason is cut. */
+export const FAILURE_FONT_CAP = 2;
 
 export type UndoBarItem = {
   /** Each showing has its own key, so the bar restarts its countdown. */
@@ -53,6 +59,8 @@ export type UndoBarItem = {
   note?: string;
   durationMs: number;
   tone: 'quiet' | 'kill';
+  /** Lines the title may take. One, unless a notice carries a sentence (showFailure). */
+  lines?: number;
   onUndo?: () => void;
   /** Close advice's card: what the closed session asked, clamped to two lines. */
   ask?: string;
@@ -85,6 +93,14 @@ export function setUndoBarDock(top: number | null) {
  *  bar below the root. */
 export function undoBarLift(hostBottom: number, dockTop: number): number {
   return Math.max(0, hostBottom - dockTop);
+}
+
+/** What the bar sits above, as a height over its host's bottom: a docked stack
+ *  or else the tab bar, and the keyboard when that reaches higher (a field on a
+ *  screen with no docked stack). The host is not measured yet on the first frame. */
+export function undoBarFloor(hostBottom: number | null, dockTop: number | null, keyboardTop: number | null, tabBar: number): number {
+  const over = (top: number | null) => (hostBottom != null && top != null ? undoBarLift(hostBottom, top) : 0);
+  return Math.max(over(dockTop) || tabBar, over(keyboardTop));
 }
 
 let shown = 0;
@@ -147,6 +163,33 @@ function relive(key: number, patch: Partial<Omit<UndoBarItem, 'key' | 'life'>> &
 /** A plain notice on the bar, with nothing to undo ("Copied", "Bookmarked"). */
 export function showNotice(title: string) {
   show({ title, durationMs: NOTICE_MS, tone: 'quiet' });
+}
+
+/**
+ * A write the server refused (lib/dispatchFailureNotice): a notice of its own,
+ * wrapped, held longer. It waits behind a bar that is still inside its undo
+ * window or showing a card, so a failure never costs a gesture its Undo, and
+ * an account change drops it with the rest of the queue. Failures take turns,
+ * and one already on the bar or waiting is not said again: a write that keeps
+ * being refused must not queue a bar for every try. `note` has a line of its
+ * own under the words, so long words never cut it off.
+ */
+export function showFailure(title: string, note?: string) {
+  const item = useUndoBar.getState().item;
+  const said = (i: Omit<UndoBarItem, 'key' | 'life'> | null) => !!i?.lines && i.title === title && i.note === note;
+  if (said(item) || queued.some((c) => said(c.item))) return;
+  const card: Card = { item: { title, note, durationMs: FAILURE_MS, tone: 'quiet', lines: FAILURE_LINES }, alive: () => true };
+  if (item?.lines) queued.push(card);
+  else offerCard(card);
+}
+
+/** No failure is said any more: the one on the bar and those waiting go, and everything else stays. */
+export function dropFailures() {
+  queued = queued.filter((c) => !c.item.lines);
+  const item = useUndoBar.getState().item;
+  if (!item?.lines) return;
+  leaveUndoBar(item.key);
+  dismissUndoBar(item.key);
 }
 
 /** The bar showing `key` starts to leave on its own (its life ran out, a

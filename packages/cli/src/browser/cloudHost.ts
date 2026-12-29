@@ -37,7 +37,7 @@ import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
-import { isCiReservation } from "@codecast/shared/contracts";
+import { isRecordsReservation, machineCopies } from "@codecast/shared/contracts";
 import type { HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
@@ -77,6 +77,8 @@ export interface CloudHost {
   reservedFor?: string;
   /** When the server last said whether this host is reserved. */
   reservationReadAt?: number;
+  /** When the server first answered with no device row for this host: nobody has reserved it, which is not the same as never having asked. */
+  reservationAskedAt?: number;
   /** The host's git device key (~/.codecast/git/id_ed25519.pub), as last read by the host git setup. */
   gitPubkey?: string;
   /** What the host's key could do against the origin last probed (cloud/hostGit.ts). */
@@ -172,6 +174,12 @@ async function reservationRows(): Promise<ReservationRow[]> {
   return cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });
 }
 
+/** An entry's reservation as last read, and whether the server has ever answered for it: an entry with neither a label nor a time says nothing either way. */
+export function reservationOf(h: CloudHost): Pick<RemoteHost, "reservedFor" | "reservationKnown"> {
+  const known = !!(h.reservedFor || h.reservationReadAt || h.reservationAskedAt);
+  return { ...(h.reservedFor ? { reservedFor: h.reservedFor } : {}), ...(known ? { reservationKnown: true } : {}) };
+}
+
 /** How long a reservation read from the server still answers for a host while the server is out of reach. */
 const RESERVATION_READ_MS = 10 * 60_000;
 
@@ -194,10 +202,17 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
   return hosts.map((host) => {
     if (!devices) return { host, told: !!host.reservedFor || now - (host.reservationReadAt ?? 0) < RESERVATION_READ_MS };
     const mine = devices.filter((d) => d.device_id === host.deviceId || d.cloud_host?.instance_id === host.id);
-    if (!mine.length) return { host, told: false };
-    const reservedFor = mine.map((d) => d.reserved_for?.trim()).find(Boolean);
+    if (!mine.length) {
+      // An empty roster is what a signed-out laptop gets, so it is no answer.
+      if (!devices.length || host.reservationAskedAt) return { host, told: false };
+      record(host.id, { reservationAskedAt: now });
+      return { host: { ...host, reservationAskedAt: now }, told: false };
+    }
+    // A machine with several device rows is kept for its records when any of them says so.
+    const labels = mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l);
+    const reservedFor = labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0];
     if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
-    return { host: { ...host, reservedFor }, told: true };
+    return { host: { ...host, reservedFor, reservationReadAt: now }, told: true };
   });
 }
 
@@ -210,6 +225,9 @@ export async function openCloudHosts(): Promise<CloudHost[]> {
   return (await hostReservations()).map((r) => r.host).filter((h) => !h.reservedFor);
 }
 
+/** Whether cast ever picks this host for a run that names none: Linux, the default a cloud session gets, with an address. A Mac host is used when named. */
+export const pickedUnnamed = (h: CloudHost): boolean => !!h.address && !isMacHost(h);
+
 /**
  * The registered hosts cast may send a run to on its own: those the server says are not reserved. Nobody watches where
  * such a run goes, so a host whose reservation cannot be told takes none.
@@ -220,10 +238,11 @@ export async function hostsOpenToRuns(rows?: () => Promise<ReservationRow[]>): P
 
 /**
  * The registered hosts a laptop's credentials travel to (the Claude login, provider keys, the agent-login bundle):
- * all but CI machines (isCiReservation), whose reservation is read from their device rows by hostReservations.
+ * all but CI machines (isCiReservation), whose reservation is read from their device rows by hostReservations. A
+ * machine kept for its records stays in: the copies themselves only renew there (remote/recordsHost.ts).
  */
 export function credentialPushHosts(hosts: CloudHost[]): CloudHost[] {
-  return hosts.filter((h) => !isCiReservation({ reserved_for: h.reservedFor }));
+  return hosts.filter((h) => machineCopies({ reserved_for: h.reservedFor }).signIns !== "none");
 }
 
 /**
@@ -479,13 +498,13 @@ export async function ensureUp(
         // A running host whose OS hung (out of memory, a kernel stall) never
         // answers again on its own, and its daemon is dead with it: every
         // later wake would wait here and fail the same way. Restart it once.
-        if (!opts.runningAt && !rebooted && provider.reboot && provider.impaired?.(host)) {
-          onProgress(`${host.id} is running but its OS is not responding (instance status impaired)`);
-          const { rebootRefusal } = await import("../hosts/autoReboot.js");
-          const left = await rebootRefusal(host);
+        const impaired = !opts.runningAt && !rebooted && provider.reboot ? provider.impaired?.(host) : undefined;
+        if (impaired) {
+          onProgress(`${host.id} is running but its OS is not responding (instance status impaired); asking to reboot it`);
+          const { autoReboot } = await import("../hosts/autoReboot.js");
+          const left = await autoReboot(host, provider, impaired.since);
           if (left) throw await neverAcceptedSsh(host, address, false, `its OS is not responding and codecast did not reboot it: ${left}`);
           onProgress(`rebooting ${host.id}`);
-          provider.reboot(host);
           rebooted = true;
           onPhase("booting");
           sshDeadline = Date.now() + bootLeash;
@@ -682,6 +701,8 @@ export function toRemoteHost(host: CloudHost): RemoteHost {
     homeDir: home,
     ...(host.proxyCommand ? { proxyCommand: host.proxyCommand } : {}),
     ...(host.logins ? { logins: host.logins } : {}),
+    ...reservationOf(host),
+    fromRegistry: true,
   };
 }
 

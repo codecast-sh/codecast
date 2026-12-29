@@ -277,12 +277,14 @@ export interface GuidanceSectionStatus {
   slug: string;
   /** Which instruction file this row is about. */
   file: string;
-  state: "current" | "stale" | "missing";
+  /** `unkeyed`: on disk with no on/off key in config.json, whatever its text. */
+  state: "current" | "stale" | "missing" | "unkeyed";
   /** The cast version stamped in the installed section; null before stamps. */
   stamp: string | null;
 }
 
-/** One row per enabled snippet per instruction file. Pure: doctor reads the
+/** One row per enabled snippet per instruction file, plus one per section on
+ *  disk that has no key. Pure: doctor reads the
  *  files and hands them in, so this is testable without a HOME. */
 export function guidanceSectionStatus(input: {
   files: Array<{ label: string; text: string }>;
@@ -294,13 +296,15 @@ export function guidanceSectionStatus(input: {
   const rows: GuidanceSectionStatus[] = [];
   for (const descriptor of SNIPPET_CATALOG) {
     const section = descriptor.section;
-    if (!section || bag[descriptor.enabledKey] !== true) continue;
+    const key = bag[descriptor.enabledKey];
+    if (!section || (key !== true && key !== undefined)) continue;
     const expected = stripSnippetStamp(
       renderSectionBody(descriptor, input.mode, input.version),
     ).trim();
     for (const file of input.files) {
       const blocks = findOwnedSections(file.text, section.spec);
       if (blocks.length === 0) {
+        if (key === undefined) continue; // never installed here
         rows.push({ slug: descriptor.slug, file: file.label, state: "missing", stamp: null });
         continue;
       }
@@ -308,7 +312,7 @@ export function guidanceSectionStatus(input: {
       rows.push({
         slug: descriptor.slug,
         file: file.label,
-        state: stripSnippetStamp(installed).trim() === expected ? "current" : "stale",
+        state: key === undefined ? "unkeyed" : stripSnippetStamp(installed).trim() === expected ? "current" : "stale",
         stamp: readSnippetStamp(installed),
       });
     }

@@ -22,6 +22,7 @@
 
 import { policyRefusal } from "./config/managedPolicy.js";
 import type { HostInfoWire } from "./run/hostRunner.js";
+import type { CloudHost } from "./browser/cloudHost.js";
 import type { HostRoom } from "./run/cli.js";
 import { CheckFailure, hasRealErrors, summarize, type FailureKind, type GivenUp, type ProjectOutcome, type ShortHere } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
@@ -30,11 +31,11 @@ import { queueMark, STILL_ON_HOST, STILL_RUNNING, type QueueMark } from "./stati
 
 /**
  * What this machine could not judge and another machine may: its admission saying no, a pass here that outlived the
- * wait, or a watcher that died here. A dead one was only ever asked again here, and web's died twice on one host, of
+ * wait, a watcher that died here, or no node or bun to check with. A dead one was only ever asked again here, and web's died twice on one host, of
  * a full heap and then with no reason logged, while no other machine was tried (ct-116010, Dec 21). Asking again here
  * for a slow pass waited out Verify's hour on a starved or wedged watcher: sim on Ashot Main Mac never finished in 58 min while web and mobile passed (ct-113748, Dec 21).
  */
-export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy", "wait-elapsed", "heap", "died", "no-node"]);
+export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy", "wait-elapsed", "heap", "died", "no-node", "no-bun"]);
 
 /**
  * How long one `cast check --elsewhere` asks this machine, across all its projects. They are asked in turn, or side
@@ -94,6 +95,8 @@ export interface ElsewhereDeps {
   refusal: () => string | null;
   /** Aborted once the answer no longer matters: nothing more is asked or added, and a run on a host is cancelled. */
   signal?: AbortSignal;
+  /** Why no host was offered at all (noneOffered). */
+  noneOffered?: () => Promise<string>;
   /** Add one of this person's own hosts for checks, none of `have` (hosts/adopt.ts adoptForCheck). */
   adopt: (have: string[]) => Promise<{ adopted?: { id: string }; why?: string; noOther?: true }>;
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`. */
@@ -147,6 +150,14 @@ export function failureSaid(stderr: string): string | undefined {
 }
 
 const NO_HOST = "no other machine is registered to take it (`cast run hosts` lists none)";
+const NONE_FREE = "no registered host a typecheck can go to is known to be free for any work (`cast run hosts` says why)";
+const NONE_SUITED = "no registered host takes a typecheck by itself: each is a Mac or has no address (`cast remote hosts` lists them)";
+
+/** Why none of these registered hosts was offered: one cast picks by itself is left out only while it is reserved, or while nobody can say whether it is. */
+export async function noneOffered(hosts: CloudHost[]): Promise<string> {
+  const { pickedUnnamed } = await import("./browser/cloudHost.js");
+  return hosts.some(pickedUnnamed) ? NONE_FREE : hosts.length ? NONE_SUITED : NO_HOST;
+}
 
 export async function checkElsewhere(projects: string[], needGb: number, deps: ElsewhereDeps, budgetS = ELSEWHERE_BUDGET_S): Promise<ElsewhereResult> {
   const began = Date.now();
@@ -204,10 +215,8 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     if (deps.signal?.aborted || !tried.every((t) => t.full) || budgetS - elapsedS() < MIN_HOST_WAIT_S) break;
     const { adopted, why, noOther } = await deps.adopt([...looked]);
     if (noOther) allSeen = true;
-    if (!adopted && why) {
-      if (tried.length) deps.note(`every host is full, and no other was added: ${why}`);
-      else none = `${NO_HOST}, and none was added: ${why}`;
-    }
+    if (!adopted && tried.length && why) deps.note(`every host is full, and no other was added: ${why}`);
+    if (!adopted && !tried.length) none = `${(await deps.noneOffered?.()) ?? NO_HOST}${why ? `, and none was added: ${why}` : ""}`;
     if (!adopted || looked.has(adopted.id)) break;
     added.add(adopted.id);
   }
@@ -229,6 +238,7 @@ function hereWhy({ kind, detail }: CheckFailure): string {
     case "wait-elapsed": return detail.unasked ? "its time ran out before the typecheck's turn" : "its typecheck pass outlived the wait";
     case "heap": return "its typecheck watcher ran out of heap";
     case "no-node": return "no node to run tsc";
+    case "no-bun": return "no bun to check with";
     default: return "its typecheck watcher died";
   }
 }
@@ -288,6 +298,7 @@ export const realDeps = (root: string, note: (line: string) => void, signal?: Ab
     if (process.env.CAST_RUN_LOCAL_HOST) return hosts;
     return [...hosts, ...(await checkHostRoom()).filter((c) => !hosts.some((h) => h.id === c.id))];
   },
+  noneOffered: async () => noneOffered((await import("./browser/cloudHost.js")).readHosts()),
   adopt: async (have) => {
     if (process.env.CAST_RUN_LOCAL_HOST) return { why: "CAST_RUN_LOCAL_HOST stands in for every host" };
     const r = await (await import("./hosts/adopt.js")).adoptForCheck(note, { have, signal });
@@ -398,7 +409,7 @@ export async function checkRefusedElsewhere(
     // Room mends only what lacked it: each kind of dead watcher keeps the remedy cast check gives for it (summarize).
     const unfit = refused.every((x) => neverHere(x.failure.detail.short)) && !!result.allSeen && result.tried.every((t) => t.tooSmall);
     const remedies = unfit ? [ADD_BIGGER] : noRoom || busy || slow ? [MAKE_ROOM] : [];
-    for (const kind of ["heap", "no-node", "died"] as const) {
+    for (const kind of ["heap", "no-node", "no-bun", "died"] as const) {
       const hint = summarize(refused.filter((x) => x.failure.kind === kind)).hint;
       if (hint) remedies.push(hint[0]!.toUpperCase() + hint.slice(1));
     }

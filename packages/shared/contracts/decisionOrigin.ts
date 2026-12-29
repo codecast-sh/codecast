@@ -28,7 +28,15 @@ export type DecisionOriginRaw =
 export type DecisionTaskAuthor = { by_person?: true; by_name?: string; by_agent?: true; tracker?: { name: string; ref: string } };
 
 /** What an agent was told when another session or a trigger started it, as written. */
-export type DecisionOriginBrief = { text: string; truncated?: boolean; at: number; message_id: string };
+export type DecisionOriginBrief = {
+  text: string;
+  truncated?: boolean;
+  at: number;
+  message_id: string;
+  /** The session that wrote it, which need not be the hop before this one. Absent when no session is known to have
+   *  written it, or the viewer may not open the one that did. */
+  by_title?: string;
+};
 
 /** One step between the raw thing and the decision, oldest first. */
 export type DecisionOriginHop =
@@ -83,7 +91,6 @@ export function originSteps(origin: DecisionOrigin): DecisionOriginStep[] {
     key: `m:${raw.message_id}`, kind: "message", by: raw.by_name, by_user_id: raw.by_user_id, title: raw.conversation_title, text: raw.text, truncated: raw.truncated, at: raw.at,
     open: { kind: "session", id: raw.conversation_id, message_id: raw.message_id, at: raw.at },
   };
-  let above: string | undefined;
   for (const h of hops) {
     if (h.kind === "call") {
       const words = raw?.kind === "call" ? raw : null;
@@ -97,11 +104,13 @@ export function originSteps(origin: DecisionOrigin): DecisionOriginStep[] {
       });
     } else {
       const open = h.readable ? { kind: "session" as const, id: h.conversation_id } : undefined;
-      if (h.brief) steps.push({ key: `b:${h.conversation_id}`, kind: "brief", by: above, agent: true, title: h.title, text: h.brief.text, truncated: h.brief.truncated, at: h.brief.at, open: { ...open!, message_id: h.brief.message_id, at: h.brief.at } });
+      if (h.brief) steps.push({
+        key: `b:${h.conversation_id}`, kind: "brief", by: h.brief.by_title, agent: true, title: h.title, text: h.brief.text, truncated: h.brief.truncated, at: h.brief.at,
+        open: { ...open!, message_id: h.brief.message_id, at: h.brief.at },
+      });
       const typed = raw?.kind === "message" && raw.conversation_id === h.conversation_id ? message() : null;
       if (typed) steps.push(typed);
       else if (!h.brief) steps.push({ key: `s:${h.conversation_id}`, kind: "session", title: h.title, ...(h.launched ? { agent: true as const } : {}), ...(open ? { open } : {}) });
-      above = h.title;
     }
   }
   const lead = steps.find((s) => s.text && (s.kind === "message" || s.kind === "call")) ?? steps.find((s) => s.kind === "task" && !s.agent && (s.text || s.person || s.by)) ?? steps.find((s) => s.text && s.kind === "brief") ?? steps.find((s) => s.text);

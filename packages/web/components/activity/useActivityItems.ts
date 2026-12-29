@@ -38,7 +38,7 @@ import {
 // stamps (last_heartbeat, updated_at) and the streamed message_count stay out:
 // the clock covers what time changes.
 const ownSessionsSig = makeCollectionSig<InboxSession>((s) => [
-  s.title ?? "", s.short_title ?? "", s.subtitle ?? "", s.idle_summary ?? "", s.thread_state ?? "", s.thread_state_status ?? "",
+  s.title ?? "", s.short_title ?? "", s.subtitle ?? "", s.idle_summary ?? "", s.settle_ask?.need ?? "", s.settle_ask?.text ?? "", s.thread_state ?? "", s.thread_state_status ?? "",
   s.agent_status ?? "", s.is_idle ? 1 : 0, s.awaiting_input ? 1 : 0, s.is_connected ? 1 : 0, s.is_unresponsive ? 1 : 0,
   s.pending_api_error ? 1 : 0, s.pending_api_error_kind ?? "", s.session_error ?? "", s.user_rest ?? "",
   s.inbox_killed_at ?? 0, s.inbox_dismissed_at ?? 0, s.inbox_stashed_at ?? 0, s.inbox_snoozed_until ?? 0,
@@ -106,7 +106,7 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
           status,
           now,
           live,
-          stateLine: threadStateView(own, own.message_count, now)?.cardLine,
+          stateLine: threadStateView(own, own.message_count, now, status === "needs_you" ? "blocked" : undefined)?.cardLine,
           summary: sessionCardSummary(own),
           prompt: null,
           hosted,

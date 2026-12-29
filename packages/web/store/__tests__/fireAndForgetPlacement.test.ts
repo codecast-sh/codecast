@@ -11,7 +11,7 @@ const SHIP = "f".repeat(32);
 const MINE = "m".repeat(32);
 
 const row = (id: string, extra: Record<string, unknown>) =>
-  ({ _id: id, session_id: `s-${id}`, title: id, agent_type: "claude_code", agent_status: "stopped", is_idle: true, message_count: 8, updated_at: NOW - 5_000, ...extra }) as InboxSession;
+  ({ _id: id, session_id: `s-${id}`, title: id, agent_type: "claude_code", agent_status: "stopped", is_idle: true, message_count: 8, started_at: BORN, updated_at: NOW - 5_000, ...extra }) as InboxSession;
 
 const place = (sessions: Record<string, InboxSession>) => {
   __resetInboxPlacementCacheForTests();

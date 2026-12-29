@@ -41,10 +41,12 @@ function configDirCandidates(home: string, entries: fs.Dirent[]): string[] {
     .map((e) => path.join(home, e.name));
 }
 
+const resolveConfigDir = (home: string, dir: string) => path.resolve(dir.replace(/^~(?=$|\/)/, home));
+
 /** The extra config dirs: the marked candidates plus CLAUDE_CONFIG_DIR, sorted, the default excluded. */
 function selectConfigDirs(home: string, marked: string[], envConfigDir?: string): string[] {
   const found = new Set(marked);
-  if (envConfigDir) found.add(path.resolve(envConfigDir.replace(/^~(?=$|\/)/, home)));
+  if (envConfigDir) found.add(resolveConfigDir(home, envConfigDir));
   found.delete(defaultClaudeConfigDir(home));
   return [...found].sort();
 }
@@ -90,6 +92,12 @@ export function claudeConfigDirs(home: string = homeDir()): string[] {
 /** The projects dir (transcripts) of every config dir, default first. */
 export function claudeProjectsDirs(home: string = homeDir()): string[] {
   return claudeConfigDirs(home).map((d) => path.join(d, "projects"));
+}
+
+/** The projects dir a Claude started from this process reads and writes: CLAUDE_CONFIG_DIR's, which it inherits, else the default's. */
+export function inheritedClaudeProjectsDir(home: string = homeDir()): string {
+  const dir = process.env.CLAUDE_CONFIG_DIR?.trim();
+  return path.join(dir ? resolveConfigDir(home, dir) : defaultClaudeConfigDir(home), "projects");
 }
 
 /** claudeConfigDirs through fs.promises, sharing its cache, for callers that

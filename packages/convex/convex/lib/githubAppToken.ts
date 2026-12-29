@@ -156,6 +156,7 @@ export async function getInstallationToken(
         ...(name ? { "Content-Type": "application/json" } : {}),
       },
       ...(name ? { body: JSON.stringify({ repositories: [name], permissions }) } : {}),
+      signal: AbortSignal.timeout(15_000),
     });
   let response = await mint(name ? HOST_TOKEN_PERMISSIONS : undefined);
   if (name && response.status === 422) response = await mint({ contents: "write" });

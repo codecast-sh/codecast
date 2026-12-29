@@ -26,6 +26,17 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "side-home-"));
 const answers: Array<{ result?: string; error?: string }> = [];
 let server: ReturnType<typeof Bun.serve>;
 
+/** A long program whose environment names its session on every platform: macOS hides the environment of the programs it
+ *  ships (sleep, sh, perl), which leaves nothing to know them by outside a tmux server that answers. */
+const idleScript = path.join(home, "idle.cjs");
+fs.writeFileSync(idleScript, `const [, , tag, detach] = process.argv;
+if (detach) require("node:child_process").spawn(process.execPath, [__filename, tag], { detached: true, stdio: "ignore" }).unref();
+else setInterval(() => {}, 1e6);
+`);
+const idle = (tag: string) => `${process.execPath} ${idleScript} ${tag}`;
+/** Starts idle(tag) in a session of its own and exits, as setsid with `&` does; macOS has no setsid. */
+const detachIdle = (tag: string) => `${idle(tag)} detach`;
+
 beforeAll(() => {
   process.env.HOME = home;
   // A kill also runs `cast browser reap` as a child: it finds this folder, never the machine's own browsers.
@@ -45,6 +56,8 @@ afterAll(() => {
   else process.env.AGENT_BROWSER_SOCKET_DIR = savedBrowserDir;
   server.stop(true);
   killIsolatedTmuxServer();
+  // A test that failed midway leaves its idle programs behind.
+  for (const row of snapshotProcessTable()) if (row.command.includes(`${path.basename(home)}/${path.basename(idleScript)}`)) try { process.kill(row.pid, "SIGKILL"); } catch { /* gone */ }
   fs.rmSync(home, { recursive: true, force: true });
 });
 beforeEach(() => { answers.length = 0; });
@@ -216,14 +229,15 @@ describe.skipIf(!hasTmux())("a session's side sessions", () => {
 
   test("a session moved to another machine leaves its program here, named in the result, and stops its background job", async () => {
     // A program that put a helper in the background: the helper left the pane's tree and is still the program's.
-    const helper = `sleep 903.${process.pid}`, job = `sleep 902.${process.pid}`;
-    const s = await parkedSession({ program: `sh -c '(setsid ${helper} &) ; exec sleep 901'` });
-    const pidOf = async (command: string) => {
-      const find = () => snapshotProcessTable().find((row) => row.command === command)?.pid;
-      await pollUntil(() => !!find(), command);
+    const helper = `helper.${process.pid}`, job = `job.${process.pid}`;
+    const s = await parkedSession({ program: `sh -c '${detachIdle(helper)} ; exec sleep 901'` });
+    const pidOf = async (tag: string) => {
+      // By the end of its command: it runs under the script's real path, and macOS's temp folder is a link.
+      const find = () => snapshotProcessTable().find((row) => row.command.endsWith(`${path.basename(idleScript)} ${tag}`))?.pid;
+      await pollUntil(() => !!find(), tag);
       return find()!;
     };
-    spawnSync("sh", ["-c", `setsid ${job} >/dev/null 2>&1 &`], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: s.session } as Record<string, string>, stdio: "ignore" });
+    spawnSync("sh", ["-c", detachIdle(job)], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: s.session } as Record<string, string>, stdio: "ignore" });
     const [helperPid, jobPid] = [await pidOf(helper), await pidOf(job)];
 
     const answer = JSON.parse((await run("release_session", { conversation_id: s.conversation, session_id: s.session })).result!);
@@ -240,13 +254,13 @@ describe.skipIf(!hasTmux())("a session's side sessions", () => {
   }, 60_000);
 
   test("a move whose tmux server does not answer reports the program as left running, never as stopped, and leaves it", async () => {
-    const s = await parkedSession();
+    const s = await parkedSession({ program: `exec ${idle(`program.${process.pid}`)}` });
     const serverPid = Number(tmux(["display-message", "-p", "-t", `=${s.side}:`, "#{pid}"]));
     let quiesced: { outside: Array<{ pid?: number; name: string; via: string }> };
     process.kill(serverPid, "SIGSTOP");
     try { quiesced = JSON.parse((await run("quiesce_session", { conversation_id: s.conversation, session_id: s.session, mode: "force" })).result!); }
     finally { process.kill(serverPid, "SIGCONT"); }
-    expect(quiesced.outside).toContainEqual({ pid: s.programPid, name: "sleep (in a tmux pane)", via: "left_running" });
+    expect(quiesced.outside).toContainEqual({ pid: s.programPid, name: `${path.basename(process.execPath)} (in a tmux pane)`, via: "left_running" });
     expect(quiesced.outside.filter((p) => p.via !== "left_running")).toEqual([]);
     const released = JSON.parse((await run("release_session", { conversation_id: s.conversation, session_id: s.session })).result!);
     expect(released).toMatchObject({ stopped: [], left_running: [{ tmux: s.side, pids: [s.programPid] }] });

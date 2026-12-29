@@ -20,10 +20,11 @@ import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfi
 import type { JobOs } from "@codecast/shared/contracts/ciWorkflow";
 import type { RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
 import { LocalExecutor, setSetupTimeout, sh, SlotExecutor } from "./executor.js";
-import { admissionRefusal, ciSlotCount, ciSlotDir, describeReadings, holdCiSlot, hostNote, hostReadings, markAvoid, requeueInfra, sampleResources, setAside, thresholdsOf, withHostNote, type RunResources } from "./host.js";
+import { admissionRefusal, clearResults, ciSlotCount, ciSlotDir, describeReadings, holdCiSlot, hostNote, hostReadings, markAvoid, requeueInfra, sampleResources, setAside, thresholdsOf, withHostNote, type RunResources } from "./host.js";
 import { Masker } from "./mask.js";
 import { runCommit, type RunInput } from "./run.js";
 import { entryArgv } from "../bunIsolation.js";
+import { mayDelete } from "../workspace/recordHold.js";
 
 export type RunOptions = {
   repo?: string;
@@ -34,6 +35,8 @@ export type RunOptions = {
   before?: string;
   base?: string;
   landing?: string;
+  /** The pull request a fork's head came from, as the server's lease says (convex ciForkGate.ts). */
+  forkPr?: number;
   only?: string;
   os?: JobOs;
   unsandboxed?: boolean;
@@ -114,14 +117,19 @@ function fetchMirror(mirror: string, branch: string, sha: string): void {
  * that run is infra, and another attempt may pass. `gone` marks a branch the repository no longer has: its landing
  * landed and was deleted, or was dropped, so nothing waits on the run and it ends superseded, not as a red (9 of
  * Union's 11 "infra" landing reds on Dec 18 were runs queued for branches deleted by the time a host took them).
+ *
+ * `forkPr` is a fork's head the server cleared by its people's write access (convex ciForkGate.ts, which alone writes it
+ * on a lease): the sha must then be on that pull request's head instead, and one a force push replaced is gone.
  */
-export function landingRefusal(mirror: string, landing: string, sha: string): { why: string; gone?: true } | null {
+export function landingRefusal(mirror: string, landing: string, sha: string, forkPr?: number): { why: string; gone?: true } | null {
   if (!/^[\w./-]+$/.test(landing) || landing.startsWith("-")) return { why: `"${landing}" is not a branch name` };
-  const script = `git -C "$1" ls-remote --exit-code origin "refs/heads/$2" >/dev/null; rc=$?; [ $rc = 2 ] && exit 12; [ $rc = 0 ] || exit 1
-git -C "$1" fetch -q origin "refs/heads/$2" || exit 1
+  const ref = forkPr ? `refs/pull/${forkPr}/head` : `refs/heads/${landing}`;
+  const script = `git -C "$1" ls-remote --exit-code origin "$2" >/dev/null; rc=$?; [ $rc = 2 ] && exit 12; [ $rc = 0 ] || exit 1
+git -C "$1" fetch -q origin "$2" || exit 1
 git -C "$1" merge-base --is-ancestor "$3" FETCH_HEAD || exit 11`;
-  const r = sh("flock", [`${mirror}.lock`, "sh", "-c", script, "_", mirror, landing, sha], { timeoutMs: 10 * 60_000 });
+  const r = sh("flock", [`${mirror}.lock`, "sh", "-c", script, "_", mirror, ref, sha], { timeoutMs: 10 * 60_000 });
   if (r.code === 0) return null;
+  if (forkPr && (r.code === 11 || r.code === 12)) return { why: `${sha.slice(0, 12)} is no longer on pull request #${forkPr}`, gone: true };
   if (r.code === 12) return { why: `the repository has no branch ${landing}`, gone: true };
   if (r.code === 11) return { why: `${sha.slice(0, 12)} is not on the repository's branch ${landing}: a landing run tests only the repository's own branches` };
   throw new Error(`fetching branch ${landing} into ${mirror}: ${r.err}`);
@@ -218,11 +226,11 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   try {
   // A sha run again here (a retry, a lease taken back) starts from an empty verdict directory: job logs append, and
   // the last run's lines would read as this run's failures.
-  for (const stale of ["jobs", "runner.log", "verdict.json", "not-triggered.txt", "admission.json", "resources.json"]) rmSync(path.join(out, stale), { recursive: true, force: true });
+  clearResults(out);
   mkdirSync(path.join(out, "jobs"), { recursive: true });
-  // A pool host's landing run holds the secrets, so its sha must be the repository's own. A refusal is final: the
-  // lease finishes as refused, so the asker reads why instead of watching it retried into infra.
-  const offBranch = opts.landing && !opts.unsandboxed ? landingRefusal(source, opts.landing, sha) : null;
+  // A pool host's landing run holds the secrets, so its sha must be the repository's own, or a fork's the server cleared. A
+  // refusal is final: the lease finishes as refused, so the asker reads why instead of watching it retried into infra.
+  const offBranch = opts.landing && !opts.unsandboxed ? landingRefusal(source, opts.landing, sha, opts.forkPr) : null;
   if (offBranch) {
     deps.log(`not run: ${offBranch.why}`);
     concluded(offBranch.gone ? `superseded: ${offBranch.why}` : "refused");
@@ -269,7 +277,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     masker.addAll(merged);
     const executor = new LocalExecutor(config);
     const r = await runCommit({ ...base_, secrets: merged, executor, masker, say: deps.log, onVerdict: () => void beat() }).finally(() => executor.dispose());
-    if (!r.triggered) { deps.log(`not run: ${r.why} (GitHub runs no CI for it either)`); rmSync(out, { recursive: true, force: true }); concluded("not_triggered"); return 0; }
+    if (!r.triggered) { deps.log(`not run: ${r.why} (GitHub runs no CI for it either)`); if (mayDelete(out)) rmSync(out, { recursive: true, force: true }); concluded("not_triggered"); return 0; }
     verdict = r.verdict;
   } else {
     // The inner half's job, root-only: its vault values never touch argv, a log or a file anyone else reads.

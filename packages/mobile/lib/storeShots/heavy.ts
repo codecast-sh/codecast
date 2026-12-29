@@ -13,7 +13,7 @@ export const HEAVY_SESSIONS = Number(process.env.EXPO_PUBLIC_STORE_SHOTS_HEAVY ?
 const LIVE = 120;
 const TOP = 55;
 const MIN = 60_000;
-const PROJECTS = ["littlebird", "littlebird", "littlebird", "lb2", ".claude", "union", "codecast"];
+const PROJECTS = ["meadowlark", "meadowlark", "meadowlark", "ml2", ".claude", "union", "codecast"];
 
 const heavyId = (i: number) => `jx7heavy${String(i).padStart(24, "0")}`;
 

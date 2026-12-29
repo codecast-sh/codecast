@@ -8,7 +8,6 @@ import { WORKER_SETTLE_WORDS, parseScheduledTask, roleCardInitiativeLine, withou
 import { AREA_STATUS_WORDS } from "@codecast/shared/contracts/orgAreas";
 import { ShortcutTooltip } from "../../KeyboardShortcutsHelp";
 import { waitingWords } from "../../triggerCadence";
-import { CollapsibleBody } from "../../CollapsibleBody";
 import { EntityIdPill } from "../../EntityIdPill";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE } from "../../messageMarkdown";
@@ -17,6 +16,9 @@ import { cleanStickyContent } from "../classify";
 import { formatFullTimestamp, formatRelativeTime } from "../../../lib/conversationFormat";
 import { MD_COMPONENTS_NO_IMG } from "../../../lib/conversationMarkdown";
 import { ReactMarkdown } from "../markdown";
+import { QuietRow, QuietSummary } from "./quietRow";
+import { ownPress } from "../../../lib/quietRow";
+import { useMessageGist } from "../../../hooks/useMessageGist";
 
 // Renders BOTH scheduled-run delivery formats: the `<scheduled-task>` wrapper an
 // inject-type schedule drops into an existing conversation, and the plain-text
@@ -33,17 +35,23 @@ function FoldToggle({ label, open, onToggle }: { label: string; open: boolean; o
   );
 }
 
-/** The session a trigger fired for (org-staffing.md S28): which one waits,
- *  why, since when, and the first line of what it pinned. */
-function WaitingSessionLine({ waiting: w, firedAt, words, wordsClass = "text-sol-text-muted" }: { waiting: WaitingSession; firedAt: number; words?: string; wordsClass?: string }) {
+/** The session a trigger fired for (org-staffing.md S28), on the closed line: which one waits, why and since when. */
+function WaitingWords({ waiting: w, firedAt }: { waiting: WaitingSession; firedAt: number }) {
   return (
-    <div className="mx-3 mb-1.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px]" data-waiting-session={w.short_id}>
-      <EntityIdPill shortId={w.short_id} compact />
-      {(w.role ?? w.silent_lead) && <span className="text-sol-text-dim">@{w.role ?? w.silent_lead}</span>}
-      <span className={wordsClass} title={w.since ? formatFullTimestamp(w.since) : undefined}>{words ?? waitingWords(w, firedAt)}</span>
-      {w.state && <span className="basis-full truncate text-sol-text" title={w.state}>{w.state}</span>}
-    </div>
+    <span className="flex min-w-0 shrink items-center gap-1.5" data-waiting-session={w.short_id}>
+      <span className="shrink-0" {...ownPress}><EntityIdPill shortId={w.short_id} compact /></span>
+      {(w.role ?? w.silent_lead) && <span className="shrink-0 text-sol-text-dim">@{w.role ?? w.silent_lead}</span>}
+      <span className="truncate" title={w.since ? formatFullTimestamp(w.since) : undefined}>{waitingWords(w, firedAt)}</span>
+    </span>
   );
+}
+
+/** The trigger's title, opening the trigger, where the person edits, pauses or cancels it. */
+function TriggerName({ frame, title }: { frame: ScheduledTaskFrame | null; title: string }) {
+  const className = "min-w-0 max-w-[30%] shrink-0 truncate font-medium text-sol-text-muted";
+  return frame?.trigger
+    ? <Link href={`/triggers/${frame.trigger}`} {...ownPress} data-cc-inline-link className={`${className} no-underline hover:underline`}>{title || frame.trigger}</Link>
+    : <span className={className}>{title}</span>;
 }
 
 /** A role's trigger run (org-staffing.md S25, S28): one line at rest (the
@@ -63,56 +71,47 @@ function changeWords(c: NonNullable<ScheduledTaskFrame["change"]>): string {
  *  the person (ConversationView turnEndedSilent). A wake it answered needs
  *  no mark: the answer is the next thing on screen. */
 function RoleWakeBlock({ frame, timestamp, unanswered = false }: { frame: ScheduledTaskFrame; timestamp: number; unanswered?: boolean }) {
-  "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
-  const [open, setOpen] = useState(false);
   const role = frame.role!;
   const w = frame.waiting;
   const c = frame.change ?? null;
-  const stop = (e: React.MouseEvent) => e.stopPropagation();
   const prompt = withoutStashedRunNote(frame.body);
-  // At rest a wake is a quiet log line, so a run of them reads as a list: one
-  // icon for the trigger family, its title as plain text that opens the
-  // trigger, and the waiting session as the line's one pill. Opened, it takes
-  // the card the detail sits in.
+  // The trigger reads as its title, which opens the trigger; the waiting
+  // session is the line's one pill.
   return (
-    <div className={`rounded border-l-2 ${open ? "mb-3 border-sol-violet/60 bg-sol-violet/5" : "mb-0.5 border-transparent"}`} data-role-wake={role.handle} data-open={open || undefined}>
-      <div role="button" tabIndex={0} onClick={() => setOpen(!open)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(!open); } }} className="flex min-w-0 cursor-pointer items-center gap-2 rounded px-3 py-1 text-[12px] hover:bg-sol-violet/5" title={open ? "Hide what woke it" : "Show what woke it"}>
-        <Zap className="w-3.5 h-3.5 shrink-0 text-sol-violet/70" />
-        {frame.trigger
-          ? <Link href={`/triggers/${frame.trigger}`} onClick={stop} data-cc-inline-link className="min-w-0 shrink truncate text-sol-text-muted no-underline hover:underline">{frame.title || frame.trigger}</Link>
-          : <span className="min-w-0 shrink truncate text-sol-text-muted">{frame.title}</span>}
+    <QuietRow
+      family="brief"
+      attrs={{ "data-role-wake": role.handle }}
+      icon={<Zap />}
+      title="Trigger"
+      accent="border-sol-violet/40"
+      timestamp={timestamp}
+      searchText={[w?.state, c?.line, prompt].filter(Boolean).join("\n")}
+      head={<>
+        <TriggerName frame={frame} title={frame.title} />
         {/* What the person focused this run on (orgReview.ts), on the closed line. */}
-        {frame.focus && <span className="min-w-0 shrink truncate text-sol-text-dim" data-run-focus={frame.focus}>{frame.focus}</span>}
-        {w && (
-          <span className="flex min-w-0 shrink items-center gap-1.5" data-waiting-session={w.short_id}>
-            <span className="shrink-0" onClick={stop}><EntityIdPill shortId={w.short_id} compact /></span>
-            <span className="truncate text-sol-text-dim">{waitingWords(w, timestamp)}</span>
-          </span>
-        )}
+        {frame.focus && <span className="min-w-0 shrink truncate text-sol-text" data-run-focus={frame.focus}>{frame.focus}</span>}
+        {w && <WaitingWords waiting={w} firedAt={timestamp} />}
         {unanswered && <span className="shrink-0 rounded border border-sol-yellow/40 px-1 text-meta text-sol-yellow" data-role-wake-unanswered>no reply</span>}
-        {c && <span className="min-w-0 shrink truncate text-sol-text-dim" data-area-change={c.kind}>{changeWords(c)}</span>}
-        <span className="ml-auto shrink-0 text-meta text-sol-text-dim" title={formatFullTimestamp(timestamp)}>{formatRelativeTime(timestamp)}</span>
-        {open ? <ChevronDown className="w-3 h-3 shrink-0 text-sol-text-dim" /> : <ChevronRight className="w-3 h-3 shrink-0 text-sol-text-dim" />}
+        {c && <span className="min-w-0 shrink truncate text-sol-text" data-area-change={c.kind}>{changeWords(c)}</span>}
+      </>}
+    >
+      <div className="space-y-2 text-[12px]" data-role-wake-detail>
+        {w?.state && <p className="text-sol-text">{w.state}</p>}
+        {c && <p className="text-sol-text" data-area-change-line>{c.line}</p>}
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sol-text-muted" data-role-card>
+          <dt className="text-sol-text-dim">Role</dt><dd>{role.name} <span className="text-sol-text-dim">@{role.handle}</span>{role.reports_to && <span className="text-sol-text-dim">, reports to {role.reports_to}</span>}</dd>
+          <dt className="text-sol-text-dim">Looks after</dt><dd>{role.scope.length ? role.scope.join(", ") : "no area of its own"}</dd>
+          {role.charter && <><dt className="text-sol-text-dim">Charter</dt><dd>{role.charter}</dd></>}
+          {role.goals.length > 0 && <><dt className="text-sol-text-dim">Goals</dt><dd>{role.goals.join("; ")}</dd></>}
+          {(role.initiatives?.length ?? 0) > 0 && <><dt className="text-sol-text-dim">Serves</dt><dd data-role-card-serves>{role.initiatives!.map((i) => <span key={i.short_id} className="block">{roleCardInitiativeLine(i)}</span>)}</dd></>}
+        </dl>
+        {prompt && (
+          <div className="border-t border-sol-border/30 pt-1.5 text-sol-text-dim prose prose-invert prose-sm max-w-none" data-role-wake-prompt>
+            <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={MD_COMPONENTS_NO_IMG}>{prompt}</ReactMarkdown>
+          </div>
+        )}
       </div>
-      {open && (
-        <div className="space-y-2 px-3 pb-2.5 pt-0.5 text-[12px]" data-role-wake-detail>
-          {w?.state && <p className="text-sol-text">{w.state}</p>}
-          {c && <p className="text-sol-text" data-area-change-line>{c.line}</p>}
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sol-text-muted" data-role-card>
-            <dt className="text-sol-text-dim">Role</dt><dd>{role.name} <span className="text-sol-text-dim">@{role.handle}</span>{role.reports_to && <span className="text-sol-text-dim">, reports to {role.reports_to}</span>}</dd>
-            <dt className="text-sol-text-dim">Looks after</dt><dd>{role.scope.length ? role.scope.join(", ") : "no area of its own"}</dd>
-            {role.charter && <><dt className="text-sol-text-dim">Charter</dt><dd>{role.charter}</dd></>}
-            {role.goals.length > 0 && <><dt className="text-sol-text-dim">Goals</dt><dd>{role.goals.join("; ")}</dd></>}
-            {(role.initiatives?.length ?? 0) > 0 && <><dt className="text-sol-text-dim">Serves</dt><dd data-role-card-serves>{role.initiatives!.map((i) => <span key={i.short_id} className="block">{roleCardInitiativeLine(i)}</span>)}</dd></>}
-          </dl>
-          {prompt && (
-            <div className="border-t border-sol-border/30 pt-1.5 text-sol-text-dim prose prose-invert prose-sm max-w-none" data-role-wake-prompt>
-              <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={MD_COMPONENTS_NO_IMG}>{prompt}</ReactMarkdown>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+    </QuietRow>
   );
 }
 
@@ -177,82 +176,71 @@ function HostedRoutineRunLine({ frame, timestamp }: { frame: ScheduledTaskFrame;
   );
 }
 
-export function ScheduledTaskBlock({ content: rawContent, timestamp, hosted = false, unanswered = false }: { content: string; timestamp: number; hosted?: boolean; unanswered?: boolean }) {
-  "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
+/** A trigger firing, or the prompt a spawned run opens with: the trigger's name
+ *  and what it tells the agent to do on one line, opening to the prompt. A run
+ *  that fired for a waiting session names that session instead. */
+export function ScheduledTaskBlock({ content: rawContent, timestamp, hosted = false, unanswered = false, messageId, conversationId }: { content: string; timestamp: number; hosted?: boolean; unanswered?: boolean; messageId?: string; conversationId?: string }) {
   const [showPlumbing, setShowPlumbing] = useState(false);
-  const [showPrompt, setShowPrompt] = useState(false);
   const content = rawContent.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
   const spawned = parseSpawnedTaskPrompt(content);
   const frame = spawned ? null : parseScheduledTask(content);
+  const waiting = frame?.waiting;
+  const prompt = spawned?.prompt ?? ((frame && withoutStashedRunNote(frame.body)) || cleanStickyContent(content));
+  const ownLine = hosted || !!frame?.role || !!frame?.workers?.length || !!waiting;
+  const gist = useMessageGist(prompt, ownLine ? undefined : messageId, conversationId);
   if (hosted && frame) return <HostedRoutineRunLine frame={frame} timestamp={timestamp} />;
   if (frame?.role) return <RoleWakeBlock frame={frame} timestamp={timestamp} unanswered={unanswered} />;
   if (frame?.workers?.length) return <WorkerReportBlock frame={frame} timestamp={timestamp} />;
-  const title = spawned?.title || frame?.title || "Trigger Run";
-  const prompt = spawned?.prompt ?? (frame?.body || cleanStickyContent(content));
+  // A trigger made without a title is named by its prompt's opening words, which the summary beside it already says.
+  const named = spawned?.title || frame?.title || "";
+  const title = named && !prompt.replace(/\s+/g, " ").trim().startsWith(named.replace(/(…|\.\.\.)$/, "").trim()) ? named : "Trigger";
   const prevFailed = !!spawned?.previousRun && /^Failed/i.test(spawned.previousRun.summary);
 
   return (
-    // Orange is a trigger's colour wherever it appears (its pill, /triggers);
-    // the pill carries the bolt, so the frame draws one only when there is no pill.
-    <div className="mb-3 rounded border-l-2 border-sol-orange/60 bg-sol-orange/5" data-cc-row="brief">
-      <div className="flex items-center gap-2 px-3 pt-2 pb-1" data-cc-row-head>
-        {!frame?.trigger && <Zap data-cc-row-icon className="w-3.5 h-3.5 text-sol-orange/70 shrink-0" />}
-        <span data-cc-row-verb className="text-mark font-medium tracking-wide uppercase text-sol-orange/70 shrink-0">{spawned ? "Trigger run" : "Trigger"}</span>
+    <QuietRow
+      family="brief"
+      icon={<Zap />}
+      title={spawned ? "Trigger run" : "Trigger"}
+      // Orange is a trigger's colour wherever it appears (its pill, /triggers).
+      accent="border-sol-orange/40"
+      timestamp={timestamp}
+      searchText={[waiting?.state, prompt, spawned?.contextSummary, spawned?.previousRun?.summary].filter(Boolean).join("\n")}
+      head={<>
+        <TriggerName frame={frame} title={title} />
         {/* Apply is the norm and unmarked; read-only runs get the chip. */}
         {spawned && spawned.mode !== "apply" && (
           <ShortcutTooltip label="Read-only run — investigates and reports, changes nothing" hint="file-editing tools are disabled">
-            <span className="px-1 py-0 rounded border text-meta font-semibold shrink-0 border-sol-cyan/40 text-sol-cyan/90 bg-sol-cyan/10">
-              read-only
-            </span>
+            <span className="shrink-0 text-meta text-sol-cyan/90">read-only</span>
           </ShortcutTooltip>
         )}
-        {/* The trigger's pill carries its title and opens it, where the person
-            edits, pauses or cancels it; a run without one names itself. */}
-        {frame?.trigger ? <span className="min-w-0 truncate"><EntityIdPill shortId={frame.trigger} /></span> : <span data-cc-row-text className="text-xs text-sol-text-muted truncate">{title}</span>}
-        <span data-cc-row-meta className="text-meta text-sol-text-dim ml-auto shrink-0" title={formatFullTimestamp(timestamp)}>{formatRelativeTime(timestamp)}</span>
+        {prevFailed && <span className="shrink-0 text-meta text-sol-red">last run failed</span>}
+        {waiting ? <WaitingWords waiting={waiting} firedAt={timestamp} /> : <QuietSummary text={gist} />}
+      </>}
+    >
+      {waiting?.state && <p className="mb-1.5 text-[12px] text-sol-text">{waiting.state}</p>}
+      <div className="text-sm text-sol-text prose prose-invert prose-sm max-w-none">
+        <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={MD_COMPONENTS_NO_IMG}>{prompt}</ReactMarkdown>
       </div>
-      {frame?.waiting && <WaitingSessionLine waiting={frame.waiting} firedAt={timestamp} />}
-      {/* The prompt is authored markdown in both wire formats (spawn header
-          and <scheduled-task> inject) — render it as prose either way. A trigger
-          briefing is often long, so it starts clipped behind an Expand. */}
-      {/* A run that names a waiting session leads with that session; the
-          trigger's standing prompt is the same every firing, so it folds. */}
-      {frame?.waiting ? (
-        <div className="px-3 pb-2">
-          <FoldToggle label="trigger prompt" open={showPrompt} onToggle={() => setShowPrompt(!showPrompt)} />
-          {showPrompt && (
-            <div className="mt-1 text-sm text-sol-text prose prose-invert prose-sm max-w-none">
-              <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={MD_COMPONENTS_NO_IMG}>{prompt}</ReactMarkdown>
-            </div>
-          )}
-        </div>
-      ) : (
-        <CollapsibleBody className="px-3 pb-2 modern:ml-6 modern:mt-0.5 modern:mb-2 modern:rounded-card modern:border modern:border-sol-border modern:bg-[var(--cc-m-tint)] modern:px-4 modern:py-3" toggleClassName="mt-1">
-          <div className="text-sm text-sol-text prose prose-invert prose-sm max-w-none">
-            <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={MD_COMPONENTS_NO_IMG}>{prompt}</ReactMarkdown>
-          </div>
-        </CollapsibleBody>
-      )}
       {spawned?.contextSummary && (
-        <div className="mx-3 mb-2 rounded border border-sol-border/30 bg-sol-bg/40 px-2 py-1.5 text-meta leading-relaxed text-sol-text-muted">
+        <div className="mt-2 rounded border border-sol-border/30 bg-sol-bg/40 px-2 py-1.5 text-meta leading-relaxed text-sol-text-muted">
           <span className="font-medium text-sol-text-dim">Context from originating session: </span>
           {spawned.contextSummary}
         </div>
       )}
       {spawned?.previousRun && (
-        <div className={`mx-3 mb-2 rounded border px-2 py-1.5 text-meta leading-relaxed ${prevFailed ? "border-sol-red/30 bg-sol-red/5 text-sol-red/90" : "border-sol-border/30 bg-sol-bg/40 text-sol-text-muted"}`}>
+        <div className={`mt-2 rounded border px-2 py-1.5 text-meta leading-relaxed ${prevFailed ? "border-sol-red/30 bg-sol-red/5 text-sol-red/90" : "border-sol-border/30 bg-sol-bg/40 text-sol-text-muted"}`}>
           <span className={`font-medium ${prevFailed ? "text-sol-red" : "text-sol-text-dim"}`}>Previous run ({spawned.previousRun.ago}): </span>
           {spawned.previousRun.summary}
         </div>
       )}
       {spawned?.instructions && (
-        <div className="px-3 pb-2">
+        <div className="mt-2">
           <FoldToggle label="run instructions" open={showPlumbing} onToggle={() => setShowPlumbing(!showPlumbing)} />
           {showPlumbing && (
             <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-sol-border/30 bg-sol-bg/60 p-2 text-meta leading-relaxed text-sol-text-dim font-mono">{spawned.instructions}</pre>
           )}
         </div>
       )}
-    </div>
+    </QuietRow>
   );
 }

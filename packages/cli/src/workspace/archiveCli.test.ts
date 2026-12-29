@@ -101,6 +101,15 @@ test("switched on, held, swept, listed and brought back, then acquired again wit
   expect((await sweep()).released).toEqual([]);
 });
 
+test("holding the host says how much room the kept records use, and holding a path does not", () => {
+  fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "daemon.log.1"), "x".repeat(2 * 1024 * 1024));
+  expect(cast(repo, "hold", repo).out).not.toContain("kept besides worktrees");
+  const held = cast(repo, "hold", "--host", "--reason", "records are being kept").out;
+  expect(held).toContain("the whole host: records are being kept");
+  expect(held).toMatch(/kept besides worktrees: .*logs 2 MB.*GB free/);
+  expect(cast(repo, "hold").out).toContain("kept besides worktrees");
+});
+
 test("unhold lets a piece of kept trash go, and leaves the list as it is", () => {
   const kept = path.join(repo, ".codecast", "worktrees", "_trash-kept-x");
   fs.mkdirSync(kept, { recursive: true });

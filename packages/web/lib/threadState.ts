@@ -14,6 +14,7 @@ import {
   threadStateFreshness,
   threadStateHeadline,
   threadStateCardLine,
+  threadStateAskRow,
   threadStateRows,
   threadStateShown,
   parseThreadStateStatus,
@@ -25,6 +26,7 @@ import {
   type ThreadStateStatus,
   type WorkState,
 } from "@codecast/shared/contracts";
+import { SETTLE_NEED_WORD, type SettleAsk } from "@codecast/shared/contracts/settleAsk";
 
 /** The declared status a placement amounts to: what the inbox section a row
  *  files under says about who acts next. `idle` and `new` rows claim nothing. */
@@ -165,10 +167,17 @@ export function compactAge(ms: number): string {
 // final words ask, offer or hand the person an item, so the row files under
 // Needs You, where the pin's line would say the work is delivered. The card
 // line is then the classifier's: the action it reads as theirs.
-type VerdictFields = { settle_verdict?: string | null; idle_summary?: string | null };
+type VerdictFields = { settle_verdict?: string | null; settle_ask?: SettleAsk | null; idle_summary?: string | null };
 function overruledDoneLine(f: ThreadStateFields & VerdictFields): string | null {
   if (f.thread_state_status !== "done" || !doneClaimRefuted({ settleVerdict: f.settle_verdict })) return null;
-  return f.idle_summary?.trim() || null;
+  // A row settled before the ask had its own field holds only the summary.
+  return (f.settle_ask?.text ?? f.idle_summary)?.trim() || null;
+}
+
+/** The word for what a session filed under Needs You needs, said before the
+ *  ask on every card: "Decision", "Question", "Access", "Your step". */
+export function sessionNeedWord(row: { settle_ask?: SettleAsk | null }): string | null {
+  return row.settle_ask?.need ? SETTLE_NEED_WORD[row.settle_ask.need] : null;
 }
 
 export function threadStateView(
@@ -206,7 +215,11 @@ export function threadStateView(
     text,
     headline: threadStateHeadline(text),
     rows,
-    cardLine: overruledDoneLine(fields!) ?? threadStateCardLine(text, rows),
+    // Under Needs You the line is the ask: the pin's own, else the one the
+    // classifier read in the final message.
+    cardLine: overruledDoneLine(fields!)
+      ?? (placed === "blocked" && !threadStateAskRow(rows) ? fields!.settle_ask?.text.trim() : null)
+      ?? threadStateCardLine(text, rows),
     status: declaredStatusShown(parseThreadStateStatus(fields?.thread_state_status), placed),
     // Only a standing ask gets here stale: drawn, and dimmed for its age.
     freshness: freshness === "stale" ? "aging" : freshness,

@@ -50,7 +50,7 @@ export function registerRouteCommand(program: Command, deps: OrgInitDeps): void 
     .option("--task <ct-N>", "The task it is about (line 2)")
     .option("--plan <pl-N>", "The plan it is about (line 2)")
     .option("--project <ref>", "The project it is about: title or pr-N (line 2)")
-    .option("--team <name|id|personal>", "Workspace (default: the active one)")
+    .option("--team <name|id|personal>", "Workspace (default: this session's own, personal included, else the active one)")
     .option("--dry", "Say where it would land and why; write nothing")
     .addOption(new Option("--dry-run", "Same as --dry").hideHelp())
     .option("--json", "Machine-readable output")
@@ -69,7 +69,7 @@ with whoever started it), 4 read (the semantic router). Unsure, the router
 answers with choices and files nothing; pick one with --to.`)
     .action(async (request: string, options: any) => {
       const body = request === "-" ? readStdinBody() : request;
-      const ws = await deps.readWorkspace(options.team);
+      const ws = await (options.dry || options.dryRun ? deps.readWorkspace : deps.writeWorkspace)(options.team);
       const result: RouteCliResult = await deps.cliPost("/cli/route", {
         request: body,
         ...deps.workspaceArgs(ws),

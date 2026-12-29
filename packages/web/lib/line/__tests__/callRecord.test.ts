@@ -57,8 +57,8 @@ describe("a call read through the app's history reader", () => {
 
 Summary:
 ## Names
-- Caio Senatore — the contact; IT Director at Mouts IT.
-- Riley — Union colleague who spoke with Caio earlier (the caller says May 18) and sent him leads.
+- Nico Valmonte — the contact; IT Director at Fjord IT.
+- Riley — Union colleague who spoke with Nico earlier (the caller says May 18) and sent him leads.
 - Union — the caller's firm.
 - San Francisco — where the caller is based.
 
@@ -73,13 +73,13 @@ Transcript (6 lines, [mm:ss] from call start):
 
   test("a mention of the caller inside another person's line does not name the caller", () => {
     const c = readCallRecord(RILEY)!;
-    expect(c.contact).toBe("Caio Senatore");
+    expect(c.contact).toBe("Nico Valmonte");
     expect(c.caller).toBeNull();
-    expect(callHead(c).who).toBe("Call with Caio Senatore");
+    expect(callHead(c).who).toBe("Call with Nico Valmonte");
   });
 
   test("the call times a finding cites mark the line said then", () => {
-    const finding = 'Samvit promised "a confirmation email" [10:52]. Caio: "yeah" [10:52–11:07].';
+    const finding = 'Samvit promised "a confirmation email" [10:52]. Nico: "yeah" [10:52–11:07].';
     expect(citedTimes(finding)).toEqual(["10:52", "10:52"]);
     const c = readCallRecord(RILEY, [], citedTimes(finding))!;
     expect(c.lines.filter((l) => l.marked).map((l) => l.at)).toEqual(["10:53"]);

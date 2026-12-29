@@ -11,6 +11,7 @@ import * as net from "node:net";
 import * as crypto from "node:crypto";
 import { spawnScoped, type MemoryReport } from "../memoryScope.js";
 import { execFileAsync } from "../proc.js";
+import { dropRecordFile, mayDelete } from "../workspace/recordHold.js";
 import { LAUNCHD_LABEL_ENV, startLaunchdJobAsync, stopLaunchdJob } from "../launchdJob.js";
 import { sdkHostDir, sdkHostPaths, writeFileAtomic, type SdkHostPaths } from "./paths.js";
 import type { SdkLaunchSpec } from "./options.js";
@@ -33,6 +34,15 @@ export interface SdkHostClientEvents {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000;
+
+/** What a request came to. `refused` only when the host itself said no: without it a failed request
+ *  got no answer (a timeout, a lost connection), and the host may still have done it. */
+export interface HostReply {
+  ok: boolean;
+  error?: string;
+  data?: unknown;
+  refused?: boolean;
+}
 
 export { isPidAlive as pidAlive };
 
@@ -72,7 +82,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   private readonly dir: string | undefined;
   private socket: net.Socket | null = null;
   private connecting: Promise<void> | null = null;
-  private waiters = new Map<string, { resolve: (f: Extract<HostFrame, { type: "reply" }>) => void; timer: ReturnType<typeof setTimeout> }>();
+  private waiters = new Map<string, { resolve: (r: HostReply) => void; timer: ReturnType<typeof setTimeout> }>();
   private _state: SdkHostState | null = null;
   private closed = false;
   private goneReported = false;
@@ -145,7 +155,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
         if (!w) return;
         clearTimeout(w.timer);
         this.waiters.delete(frame.id);
-        w.resolve(frame);
+        w.resolve({ ok: frame.ok, error: frame.error, data: frame.data, ...(!frame.ok && { refused: true }) });
         return;
       }
       case "activity":
@@ -181,9 +191,9 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   private onClose(socket: net.Socket): void {
     if (this.socket !== socket) return;
     this.socket = null;
-    for (const [id, w] of this.waiters) {
+    for (const w of this.waiters.values()) {
       clearTimeout(w.timer);
-      w.resolve({ type: "reply", id, ok: false, error: "host connection closed" });
+      w.resolve({ ok: false, error: "host connection closed" });
     }
     this.waiters.clear();
     // Before the first state there is no pid to judge by, and the caller is still retrying the connect.
@@ -212,7 +222,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   }
 
   /** Send a request and wait for its reply. Never throws; a failed request replies ok:false. */
-  async request(frame: ClientFrame & { id?: string }, timeoutMs = REQUEST_TIMEOUT_MS): Promise<{ ok: boolean; error?: string; data?: unknown }> {
+  async request(frame: ClientFrame & { id?: string }, timeoutMs = REQUEST_TIMEOUT_MS): Promise<HostReply> {
     if (!this.socket || this.socket.destroyed) {
       try {
         await this.connect();
@@ -227,7 +237,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
         this.waiters.delete(id);
         resolve({ ok: false, error: "host did not reply in time" });
       }, timeoutMs);
-      this.waiters.set(id, { resolve: (f) => resolve({ ok: f.ok, error: f.error, data: f.data }), timer });
+      this.waiters.set(id, { resolve, timer });
       this.socket!.write(encodeFrame(withId));
     });
   }
@@ -293,8 +303,9 @@ export async function launchSdkHost(spec: SdkLaunchSpec, opts: LaunchHostOptions
   const dir = opts.dir ?? sdkHostDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const paths = sdkHostPaths(spec.sessionId, dir);
+  if (!mayDelete(paths.spec)) dropRecordFile(paths.spec, "claude-sdk"); // the write would replace the last launch's
   writeFileAtomic(paths.spec, JSON.stringify(spec));
-  fs.rmSync(paths.state, { force: true });
+  dropRecordFile(paths.state, "claude-sdk");
   const argv = hostArgv(opts.castArgv, paths.spec, opts.shellPrefix);
   // A label of its own per launch: the unload a dying host sends for its own job must never
   // reach the host that replaces it under the same session id.
@@ -362,11 +373,12 @@ export async function attachSdkHost(sessionId: string, dir?: string, waitMs = 60
   }
 }
 
-/** Remove what a dead host left behind (state, spec, plist, socket); `withLog` also its log, once the session is forgotten. */
+/** Remove what a dead host left behind (state, spec, plist, socket); `withLog` also its log, once the session is forgotten. A held machine keeps the state and spec aside and the log in place. */
 export function cleanupDeadHost(sessionId: string, dir?: string, withLog = false): void {
   const p = sdkHostPaths(sessionId, dir);
   // A host killed outright never unloaded its own job; its state names the job's label.
   const label = readHostState(sessionId, dir)?.launchdLabel;
   if (label) stopLaunchdJob(label);
-  for (const f of [p.state, p.spec, p.plist, p.socket, ...(withLog ? [p.log] : [])]) fs.rmSync(f, { force: true });
+  for (const f of [p.state, p.spec]) dropRecordFile(f, "claude-sdk");
+  for (const f of [p.plist, p.socket, ...(withLog && mayDelete(p.log) ? [p.log] : [])]) fs.rmSync(f, { force: true });
 }

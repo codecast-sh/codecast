@@ -7,6 +7,7 @@
  */
 
 import { callPartDeepHref } from '@codecast/shared/contracts';
+import { closedPictureToken } from '@codecast/shared/contracts/closedPictures';
 import { entityRoute, flowSlugOf, isOrgObjectKind, orgObjectOfRef, parseProposalChangeRef, parseEntityUrl, parseMessageRefUrl, parseRepoObjectId, parseSharedEntityUrl, parseSharePath, sharePath, isAppHost, type EntityType } from '@codecast/shared/entities';
 import { laneRedirectTarget, pageAliasTarget } from '@codecast/web/lib/laneRedirect';
 import { settingsPathFor } from '@codecast/web/lib/settingsSections';
@@ -283,6 +284,9 @@ export function mobileRouteForUrl(url: string): string | null {
     const machine = query('offload');
     if (machine) return `/offload/${encodeURIComponent(machine)}`;
   }
+  // A closed picture, for people of its workspace (`cast image --closed`).
+  const picture = closedPictureToken(path);
+  if (picture) return `/picture/${picture}`;
   const published = /^\/a\/([^/]+)\/?$/.exec(path);
   if (published) {
     const comment = query('c');

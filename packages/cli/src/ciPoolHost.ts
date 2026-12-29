@@ -225,7 +225,7 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
           continue;
         }
         const argv = [...castArgv(), "ci", "run", lease.sha, "--lease", id, "--attempt", String(claim.lease?.attempts ?? 1), "--os", lane, "--repository", marker.repo,
-          ...(lease.event === "pull_request" ? ["--event", "pull_request", ...(lease.landing ? ["--landing", lease.landing] : [])] : []),
+          ...(lease.event === "pull_request" ? ["--event", "pull_request", ...(lease.landing ? ["--landing", lease.landing] : []), ...(lease.fork_pr ? ["--fork-pr", String(lease.fork_pr)] : [])] : []),
           // The claim's `before`: a run that supersedes queued commits below it diffs from below them (ciLeases.claim).
           ...((claim.lease?.before ?? lease.before) ? ["--before", claim.lease?.before ?? lease.before] : []),
           // The macOS lane has no sandbox yet (no slot users or namespaces on macOS): its runs go unsandboxed.

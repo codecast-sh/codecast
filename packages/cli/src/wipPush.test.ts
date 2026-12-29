@@ -134,6 +134,8 @@ function hanging() {
   git(cwd, "config", "ssh.variant", "simple");
   return { cwd, sha: git(cwd, "rev-parse", "HEAD") };
 }
+/** The remote's server when asked who may read it: a sign-in is needed, so the push goes ahead. */
+const signInNeeded = (async () => new Response("", { status: 401 })) as unknown as typeof fetch;
 /** The transport shell and its child, once the push has started them. */
 async function transportPids(cwd: string): Promise<number[]> {
   const file = path.join(cwd, ".git", "pids");
@@ -147,7 +149,7 @@ const running = async (cwd: string, pids: number[]) => (await snapshotProcessTab
 describe.skipIf(process.platform === "win32")("a push that never ends", () => {
   test("is stopped at its limit with every process it started", async () => {
     const { cwd, sha } = hanging();
-    const push = pushWipSnapshot(cwd, { remote: "origin", conversationIds: ["c"], sha, timeoutMs: loadScaledMs(5_000) });
+    const push = pushWipSnapshot(cwd, { remote: "origin", conversationIds: ["c"], sha, timeoutMs: loadScaledMs(5_000), fetchImpl: signInNeeded });
     const pids = await transportPids(cwd);
     const res = await push;
     expect(res).toMatchObject({ ok: false, cannotFinish: true });
@@ -158,7 +160,7 @@ describe.skipIf(process.platform === "win32")("a push that never ends", () => {
 
   test("ends with a daemon that exits", async () => {
     const { cwd, sha } = hanging();
-    const push = pushWipSnapshot(cwd, { remote: "origin", conversationIds: ["c"], sha });
+    const push = pushWipSnapshot(cwd, { remote: "origin", conversationIds: ["c"], sha, fetchImpl: signInNeeded });
     const pids = await transportPids(cwd);
     stopWipPushes();
     expect((await push).ok).toBe(false);
@@ -169,7 +171,7 @@ describe.skipIf(process.platform === "win32")("a push that never ends", () => {
     const { cwd, sha } = hanging();
     // A "daemon" that starts the push and is gone at once.
     const script = path.join(cwd, ".git", "daemon.ts");
-    fs.writeFileSync(script, `import { pushWipSnapshot } from ${JSON.stringify(path.join(import.meta.dir, "wipSnapshot.ts"))};\nvoid pushWipSnapshot(${JSON.stringify(cwd)}, { remote: "origin", conversationIds: ["c"], sha: ${JSON.stringify(sha)} });\nawait new Promise(() => setInterval(() => {}, 1000));\n`);
+    fs.writeFileSync(script, `import { pushWipSnapshot } from ${JSON.stringify(path.join(import.meta.dir, "wipSnapshot.ts"))};\nvoid pushWipSnapshot(${JSON.stringify(cwd)}, { remote: "origin", conversationIds: ["c"], sha: ${JSON.stringify(sha)}, fetchImpl: async () => new Response("", { status: 401 }) });\nawait new Promise(() => setInterval(() => {}, 1000));\n`);
     const daemon = spawn(process.execPath, [script], { stdio: "ignore" });
     const pids = await transportPids(cwd);
     // Only this test's push: the machine may hold real ones.

@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { execFileAsync } from "./proc.js";
+import { redactSecretsDeep } from "./secretRedaction.js";
 
 /** The run's script: `<host session>/workflows/scripts/<name>-<runId>.js`. */
 export async function workflowScriptFor(hostDir: string, runId: string): Promise<string | null> {
@@ -89,7 +90,7 @@ const graphs = workflowRunGraphs();
  */
 export async function postWorkflowIngest(url: string, token: string, hostDir: string, payload: { external_run_id: string } & Record<string, unknown>) {
   const post = async (body: Record<string, unknown>) => {
-    const resp = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: token, ...body }) });
+    const resp = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: token, ...redactSecretsDeep(body) }) });
     const respText = await resp.text().catch(() => "");
     return { resp, respText, ok: resp.ok && !respText.includes('"error"') };
   };

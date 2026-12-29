@@ -439,6 +439,6 @@ export async function signInOnOpen(url: string, conversation: () => string | nul
   if (!port) return null;
   let used: SecretMeta | null = null;
   const held = await useVaultSignin(url, { port, conversation, log, used: (meta) => (used = meta), ...(bridge ? { connect: (ep: CdpEndpoint, sites: string[]) => bridgeBrowserConn(ep, undefined, sites) } : {}) });
-  if (held) exitForApproval(held);
+  if (held) exitForApproval(held, undefined, false);
   return used;
 }

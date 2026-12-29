@@ -156,7 +156,7 @@ test("a private session's card offers the workspaces its session can move to, th
     // No team on the card: its session is private, so nobody can take it yet.
     sessionDecisions: { d1: { _id: "d1", status: "pending", conversation_id: "c1", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } },
     sessions: { c1: { _id: "c1", user_id: "u1", is_private: true, team_visibility: "private" } },
-    teams: [{ _id: "k97b3xkt3wvhmc3p03dgwxtfr583m6bg", name: "Union" }, { _id: "k97b3xkt3wvhmc3p03dgwxtfr583m6bh", name: "Acme" }],
+    teams: [{ _id: "k970000000000000000000000000001m", name: "Union" }, { _id: "k970000000000000000000000000002m", name: "Acme" }],
     decisionHandoffParties: {},
     moveSessionToWorkspace: (...args: any[]) => moved.push(args),
   } as any);
@@ -169,7 +169,7 @@ test("a private session's card offers the workspaces its session can move to, th
   expect(rows.filter((t) => t === "Acme" || t === "Union")).toEqual(["Acme", "Union"]);
   expect(rows).not.toContain("Personal");
   await click([...container.querySelectorAll("button")].find((b) => b.textContent === "Union"));
-  expect(moved).toEqual([["c1", "k97b3xkt3wvhmc3p03dgwxtfr583m6bg"]]);
+  expect(moved).toEqual([["c1", "k970000000000000000000000000001m"]]);
   expect(passed).toEqual([]);
   // The server restamps the card with the team: the open picker lists that team's people.
   await act(async () => {

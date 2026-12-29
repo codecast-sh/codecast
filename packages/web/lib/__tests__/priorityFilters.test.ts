@@ -274,7 +274,7 @@ describe("filterTerms (the toolbar's Filter face)", () => {
   });
 
   test("workspaces by the shorter side: the ones shown, else Not each hidden one", () => {
-    const four = [{ key: "user:me", name: "Personal" }, ...workspaces, { key: "team:c", name: "Society Library" }];
+    const four = [{ key: "user:me", name: "Personal" }, ...workspaces, { key: "team:c", name: "Harbor Library" }];
     expect(filterTerms({ ...base, workspaces: four, off: ["team:a", "team:b", "team:c"] })).toEqual(["Personal"]);
     expect(filterTerms({ ...base, workspaces: four, off: ["team:b", "team:c"] })).toEqual(["Personal", "Codecast"]);
     expect(filterTerms({ ...base, workspaces: four, off: ["team:b"] })).toEqual(["Not Union"]);

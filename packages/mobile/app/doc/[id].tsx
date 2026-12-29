@@ -7,9 +7,9 @@ import {
   TouchableOpacity,
   View as RNView,
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, useRouter, Stack } from "expo-router";
 import { api } from "@codecast/convex/convex/_generated/api";

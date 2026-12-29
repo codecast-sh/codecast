@@ -53,7 +53,7 @@ describe("references in prose", () => {
     expect(alone.children).toHaveLength(1);
     expect(alone.children[0]).toMatchObject({ type: "link", children: [{ value: `embed:view:union:conversation/${CONTACT}` }] });
 
-    const inline: any = para(`Kerri's thread union:conversation/${CONTACT} shows it.`);
+    const inline: any = para(`Tilda's thread union:conversation/${CONTACT} shows it.`);
     remarkEntityIds()(inline);
     const p = inline.children[0];
     expect(p.type).toBe("paragraph");

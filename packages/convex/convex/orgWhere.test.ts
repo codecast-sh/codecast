@@ -29,8 +29,8 @@ function db() {
       { _id: "m2", user_id: SAM, team_id: TEAM, role: "member", joined_at: 1 },
     ],
     projects: [{ _id: P, user_id: ME, team_id: TEAM, workspace: WS, short_id: "pr-1", title: "Growth", goal: "Reach 1k teams", status: "active", created_at: 1, updated_at: 1 }],
-    plans: [{ _id: PLAN, team_id: TEAM, workspace: WS, project_id: P, short_id: "pl-1", title: "Search", status: "active", created_at: 1, updated_at: 1 }],
-    tasks: [{ _id: "tasks_t1", team_id: TEAM, workspace: WS, plan_id: PLAN, short_id: "ct-1", title: "Fix sitemap", status: "open", created_at: 1, updated_at: 1 }],
+    plans: [{ _id: PLAN, user_id: ME, team_id: TEAM, workspace: WS, project_id: P, short_id: "pl-1", title: "Search", status: "active", created_at: 1, updated_at: 1 }],
+    tasks: [{ _id: "tasks_t1", user_id: ME, team_id: TEAM, workspace: WS, plan_id: PLAN, short_id: "ct-1", title: "Fix sitemap", status: "open", created_at: 1, updated_at: 1 }],
     org_roles: [
       role({ _id: GROWTH, short_id: "or-1", handle: "growth", name: "Growth lead", reports_to: { kind: "user", user_id: ME }, scope: { project_ids: [P], plan_ids: [] } }),
       role({ _id: SEO, short_id: "or-2", handle: "seo", name: "SEO lead", reports_to: { kind: "role", role_id: GROWTH }, scope: { project_ids: [], plan_ids: [PLAN] } }),
@@ -94,6 +94,17 @@ describe("org.where", () => {
     const text = orgContextBlock(w);
     expect(text).toContain("Spawned by: jx1 Sitemap fix. That session is your lead.");
     expect(text).toContain("it answers to Ashot");
+  });
+
+  test("the task, the plan and the lead are named only when the person may open them", async () => {
+    const ctx = { db: db() };
+    for (const id of ["tasks_t1", PLAN]) await ctx.db.patch(id as any, { workspace: `user:${SAM}`, user_id: SAM });
+    await ctx.db.patch("conversations_bound" as any, { user_id: SAM, is_private: true, team_visibility: "private" });
+    await ctx.db.patch("conversations_worker" as any, { active_task_id: "tasks_t1" });
+    const w = (await computeOrgWhere(ctx, ME as any, TEAM, await ctx.db.get("conversations_worker" as any)))!;
+    expect(w.work).toMatchObject({ task: null, plan: null });
+    expect(w.session).toMatchObject({ short_id: "jx2", lead: null });
+    expect(JSON.stringify([w.work, w.session])).not.toMatch(/Fix sitemap|Search|Sitemap fix/);
   });
 
   test("a standing session is its role, and its card carries what the area serves", async () => {

@@ -404,7 +404,6 @@
   "components/decisions/__tests__/decisionOpenSession.mount.test.tsx": 1.5,
   "components/decisions/__tests__/decisionParties.mount.test.tsx": 1.8,
   "components/decisions/__tests__/decisionPlaceHitArea.browser.test.tsx": 6.5,
-  "components/decisions/__tests__/DecisionReexplain.markup.test.tsx": 1,
   "components/decisions/__tests__/decisionsMineMatchesSidebar.mount.test.tsx": 2.3,
   "components/decisions/__tests__/examplePieces.test.ts": 1.1,
   "components/decisions/__tests__/freeAnswerFirst.mount.test.tsx": 1.9,

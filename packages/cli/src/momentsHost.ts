@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { mayDelete } from "./workspace/recordHold.js";
 import { spawn, findOnPath, TOOL_PATH, execFileAsync } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { MOMENT_LIMITS, type ExtractorInput } from "@codecast/shared/contracts/moments";
@@ -142,6 +143,7 @@ export function keepOnHost(claim: MomentClaim, output: string, version: string, 
 export function pruneHostMoments(now: number): number {
   let removed = 0;
   const root = shadowDir();
+  if (!mayDelete(root)) return 0;
   for (const source of fs.existsSync(root) ? fs.readdirSync(root, { withFileTypes: true }) : []) {
     if (!source.isDirectory()) continue;
     const dir = path.join(root, source.name);

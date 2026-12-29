@@ -69,6 +69,19 @@ describe("export", () => {
     expect(back.grid[0][0]).toBe("2024-01-06");
   });
 
+  test("a date a file shows in its own code exports as it always did, whatever a copy of its preview writes", async () => {
+    const styles = `<styleSheet><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy h:mm"/></numFmts><cellXfs count="1"><xf numFmtId="164"/></cellXfs></styleSheet>`;
+    const [table] = await readXlsx(workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1" s="0"><v>45297.8965625</v></c></row></sheetData>` }], { styles }));
+    const ops: ArtifactOp[] = [
+      { k: "tab:S", put: { kind: "tab", name: "S", order: 0 } },
+      { k: "c:S!A1", put: { kind: "cell", input: table.grid[0][0] } },
+      { k: "c:S!B1", put: { kind: "cell", input: '=TEXT(A1,"dd/mm/yyyy h:mm")' } },
+    ];
+    const live = new LiveSheet();
+    live.update([...foldOps(new Map(), ops)].map(([k, st]) => toElement(k, st)) as ArtifactElement[]);
+    expect(sheetCsv(live.model, live.wb, "S")).toBe("2024-01-06 21:31,06/01/2024 21:31\r\n");
+  });
+
   test("a cell longer than Excel's own limit comes back whole", async () => {
     const long = "a<b&c".repeat(9_000) + "z";
     const live = new LiveSheet();

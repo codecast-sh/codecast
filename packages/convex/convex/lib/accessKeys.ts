@@ -362,12 +362,6 @@ export async function rememberSessionId(ctx: { db: any }, conversationId: unknow
   await ctx.db.patch(row._id, { earlier_session_ids: [...earlier, leaving] });
 }
 
-/** Give a conversation a new session id and keep its temporary row's list of earlier ones. */
-export async function setConversationSessionId(ctx: { db: any }, conversation: { _id: unknown; session_id?: string }, sessionId: string): Promise<void> {
-  await ctx.db.patch(conversation._id, { session_id: sessionId });
-  await rememberSessionId(ctx, conversation._id, conversation.session_id, sessionId);
-}
-
 /** A chat line that names a session: its mentions, the session that wrote it, the one it gives context from, a fork it
  *  started, or one it binds. Each such session stops being temporary. */
 export async function makePermanentFromChat(ctx: Ctx, row: { mentions?: unknown[]; origin_session_id?: unknown; context_session_id?: unknown; fork_conversation_id?: unknown; bound_session_id?: unknown }): Promise<void> {

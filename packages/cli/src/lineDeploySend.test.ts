@@ -57,7 +57,7 @@ describe("a deploy's Send held on this machine", () => {
     before(bodyOf("async function checkSourceChanged("), '["build", ');
     before(bodyOf("async function checkSourceChanged("), "SOURCE_RESTART_FILE, JSON.stringify(");
     const watchdog = bodyOf("// 3b. Check min_cli_version");
-    before(watchdog, "await performUpdate()");
+    before(watchdog, "await performUpdate(");
     before(watchdog.slice(watchdog.indexOf("// 3c.")), "process.kill(daemonPid");
   });
 });

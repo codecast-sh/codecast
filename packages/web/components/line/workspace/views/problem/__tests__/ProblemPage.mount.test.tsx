@@ -71,7 +71,7 @@ const signals = [
   { _id: "s0", short_id: "sg-10", source: "person", kind: "bug", title: "Sender identity re-derived per send", observed_at: T0 - 3 * DAY, created_at: T0 - 3 * DAY, task_id: "t1", user_id: "u2",
     detail_md: "Evidence read Oct 8 on the box: the thread's second send came from Riley.\n\nCause: the sender is chosen per send, not per thread.", evidence_url: "https://admin.unionmatching.com/admin/agent-runs?run=3a3b" },
   { _id: "s1", short_id: "sg-11", source: "agentwatch", kind: "prompt_miss", title: "Not met: A contact deals with one consistent representative", observed_at: shippedAt + 3 * DAY, created_at: shippedAt + 3 * DAY, task_id: "t1",
-    detail_md: "**A contact deals with one consistent representative.** (severity 6/10, ex-1)\n\nGabe heard from Quinn, then Riley.\n\n> Quick update on the note I sent Monday\n\nBreaks expectation `ex-1`.\n\n128 findings in this AgentWatch cluster (comms judge).", evidence_url: "https://admin.unionmatching.com/admin/agent-watch?cluster=c&finding=f" },
+    detail_md: "**A contact deals with one consistent representative.** (severity 6/10, ex-1)\n\nOtis heard from Quinn, then Riley.\n\n> Quick update on the note I sent Monday\n\nBreaks expectation `ex-1`.\n\n128 findings in this AgentWatch cluster (comms judge).", evidence_url: "https://admin.unionmatching.com/admin/agent-watch?cluster=c&finding=f" },
   { _id: "s2", short_id: "sg-12", source: "judge:comms", kind: "bug", judge: "comms", moment: "mo-7", subject: "ex-1", title: "Riley signed Quinn's thread", observed_at: shippedAt + 4 * DAY, created_at: shippedAt + 4 * DAY, task_id: "t1" },
 ];
 
@@ -149,7 +149,7 @@ describe("ProblemPage", () => {
     // Open the AgentWatch finding: its words whole, without its bookkeeping, and the link named for where it goes; no "Judge is wrong".
     await click(rows[1].querySelector(".fr-row"));
     const open = host.querySelector('[data-line-finding="sg-11"] .fr-open')!;
-    expect(text(open)).toContain("Gabe heard from Quinn, then Riley.");
+    expect(text(open)).toContain("Otis heard from Quinn, then Riley.");
     expect(text(open)).toContain("Quick update on the note I sent Monday");
     expect(text(open)).not.toMatch(/128 findings|Breaks expectation|severity 6/);
     // The link is small: where it goes in a word, named in full on its title.
@@ -219,7 +219,7 @@ describe("ProblemPage", () => {
 
   test("a question waits in the band with its answer box; Answer marks the problem ready with the answer", async () => {
     const m = build([second, base]);
-    const t = { ...task, status: "open", readiness: "needs_context", readiness_note: "Akash dealt with Quinn but the follow-ups were signed Riley. It can't be worked yet because nothing says whether Quinn has left or is still active?" };
+    const t = { ...task, status: "open", readiness: "needs_context", readiness_note: "Milan dealt with Quinn but the follow-ups were signed Riley. It can't be worked yet because nothing says whether Quinn has left or is still active?" };
     const p = props(m);
     const issue = p.model.issues.find((i: any) => i.id === "t1")!;
     (issue as any).ask = t.readiness_note;
