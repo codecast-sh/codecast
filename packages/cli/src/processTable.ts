@@ -545,8 +545,7 @@ export function findStaleTmuxServers(procs: ProcRow[], livePid: number | null, o
 /**
  * What the daemon's unattended sweep may kill.
  *
- * Three guards, all here so they can be tested without a process table or a
- * tmux.
+ * The guards are all here so they can be tested without a process table or a tmux.
  *
  * No live pid means no kills at all: findStaleTmuxServers reports EVERY server
  * when it cannot name the live one, because none of them can be it, so a tmux
@@ -554,6 +553,11 @@ export function findStaleTmuxServers(procs: ProcRow[], livePid: number | null, o
  *
  * Only this user's servers are candidates, because on a shared agent box
  * another account's server is neither stale nor ours.
+ *
+ * Only a server that `onDefaultSocket` shows sat on the default socket can be
+ * its leftover. One started under a TMUX_TMPDIR of its own has the same command
+ * line and is somebody's running work (a test backend, 2026-12-28), so it is
+ * neither killed nor signalled, and nor is one whose socket cannot be read.
  *
  * And a server whose tree holds this process is refused outright. A daemon
  * started from inside a tmux pane, which is the ordinary from-source shape,
@@ -572,7 +576,8 @@ export function findStaleTmuxServers(procs: ProcRow[], livePid: number | null, o
 export function staleTmuxServerKillPlan(
   procs: ProcRow[],
   livePid: number | null,
-  ownerUid?: number,
+  ownerUid: number | undefined,
+  onDefaultSocket: (pid: number) => boolean,
   selfPid: number = process.pid,
 ): { kill: StaleTmuxServer[]; restore: StaleTmuxServer[]; selfHosted: StaleTmuxServer[]; refused: "tmux-unreachable" | "owner-unknown" | null } {
   if (!Number.isInteger(livePid) || livePid! <= 1) return { kill: [], restore: [], selfHosted: [], refused: "tmux-unreachable" };
@@ -581,6 +586,7 @@ export function staleTmuxServerKillPlan(
   const kill: StaleTmuxServer[] = [];
   const selfHosted: StaleTmuxServer[] = [];
   for (const server of findStaleTmuxServers(procs, livePid, ownerUid)) {
+    if (!onDefaultSocket(server.pid)) continue;
     // An ambiguous server is spared for the same reason a self-hosting one is:
     // its tree walk returned nothing, so the table cannot say what it holds,
     // and "holds nothing" and "holds this daemon" look identical from here.
