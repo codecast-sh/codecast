@@ -63,22 +63,46 @@ test('a canvas with a script never gets one: a grey box says why, and nothing is
   expect(asked.flat()).toEqual([]);
 });
 
-test('a tapped link opens through the app, never the system browser, and the canvas stays', async () => {
+test('a canvas with a script only gets its link shown; choosing it opens it through the app, never the system browser', async () => {
   const { createOnShouldStartLoadWithRequest } = await import('react-native-webview/lib/WebViewShared');
   const props = await webViewOf('<a href="https://codecast.sh/tasks/ct-4102">task</a><script>1</script>');
   const loads: Array<[string, boolean]> = [];
   const ask = createOnShouldStartLoadWithRequest((ok, url) => { loads.push([url, ok]); }, props.originWhitelist, props.onShouldStartLoadWithRequest);
   const urls = ['about:blank', 'about:srcdoc', 'https://codecast.sh/tasks/ct-4102', 'mailto:alex@acme.dev', 'data:text/html,x', 'file:///etc/hosts'];
   const press = (url: string) => TestRenderer.act(async () => { ask({ nativeEvent: { url, lockIdentifier: 1 } } as any); });
+  const bar = () => r.root.findAll((n) => n.type === ('TouchableOpacity' as any) && n.props.accessibilityRole === 'link');
+  const now = Date.now;
+  const choose = async (after: number) => { Date.now = () => now() + after; await TestRenderer.act(async () => { bar()[0]!.props.onPress(); }); Date.now = now; };
+  opened.length = 0;
+  // What a script asks for while a slider is dragged looks just like this.
+  await press('https://codecast.sh@evil.test/tasks/ct-4102');
+  expect(opened).toEqual([]);
+  expect(shown()).toBe(1);
+  expect(bar()[0]!.findAllByType('Text' as any).map((t) => t.props.children)).toEqual(['evil.test', '/tasks/ct-4102']);
+  await choose(0);
+  expect(opened).toEqual([]);
   await press('https://example.com/');
+  await choose(1_000);
+  expect(opened).toEqual(['https://example.com/']);
+  expect(bar()).toEqual([]);
   expect(shown()).toBe(1);
   loads.length = opened.length = 0;
-  for (const url of urls) await press(url);
+  for (const url of urls) { await press(url); if (url.startsWith('mailto:')) await choose(1_000); }
   expect(loads).toEqual(urls.map((url, i) => [url, i < 2]));
-  expect(opened).toEqual(['https://codecast.sh/tasks/ct-4102', 'mailto:alex@acme.dev']);
+  expect(opened).toEqual(['mailto:alex@acme.dev']);
+  await press('https://codecast.sh/tasks/ct-4102');
+  await choose(1_000);
+  expect(opened).toEqual(['mailto:alex@acme.dev', 'https://codecast.sh/tasks/ct-4102']);
   expect(system).toEqual([]);
   // Its screen would open under the canvas, so the canvas is gone.
   expect(shown()).toBe(0);
+});
+
+test('a canvas without a script opens a tapped link at once', async () => {
+  const props = await webViewOf('<a href="https://example.com/">x</a>');
+  opened.length = 0;
+  await TestRenderer.act(async () => { props.onShouldStartLoadWithRequest({ url: 'https://example.com/' }); });
+  expect(opened).toEqual(['https://example.com/']);
 });
 
 test("the closed card of a canvas with a script never shows text from before the script ran", async () => {
