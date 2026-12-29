@@ -65,11 +65,37 @@ function keep(ops: RetryOperation[]): void {
   const file = codecastPath("held-writes.json");
   writeFileAtomic(file, JSON.stringify(ops), { sync: true });
   memo = { file, ops };
+  clearTimeout(later);
+  later = undefined;
+}
+
+const LATER_MS = 10_000;
+let later: ReturnType<typeof setTimeout> | undefined;
+let atExit = false;
+
+/** Writes what `keepSoon` left for later. The file holds every held turn, pictures included, so a long turn does not write it for each item. */
+export function flushHeldWrites(): void {
+  if (!later || !memo) return;
+  try {
+    keep(memo.ops);
+  } catch {
+    later = undefined;
+    keepSoon(memo.ops);
+  }
+}
+
+/** Held from now on, on disk within 10 seconds or when the process exits. */
+function keepSoon(ops: RetryOperation[]): void {
+  memo = { file: codecastPath("held-writes.json"), ops };
+  later ??= setTimeout(flushHeldWrites, LATER_MS);
+  later.unref?.();
+  if (!atExit) process.once("exit", flushHeldWrites);
+  atExit = true;
 }
 
 /** Takes a refused write out of the retry queue's hands. On disk before this returns. */
-export function holdWrite(op: RetryOperation): void {
-  keep([...held().filter((other) => other.id !== op.id), op]);
+export function holdWrite(op: RetryOperation, store = keep): void {
+  store([...held().filter((other) => other.id !== op.id), op]);
 }
 
 /**
@@ -84,13 +110,13 @@ const LIVE = "live-";
 
 /**
  * Holds a refused live turn, whose rollout no pass reads again. A turn is held
- * once: each call brings all its lines so far, and replaces the last. When the
- * held writes cannot be read it waits in the queue instead.
+ * once: each call brings all its lines so far, and replaces the last. It is on
+ * disk soon after. When the held writes cannot be read it waits in the queue.
  */
 export function holdLiveTurn(turnId: string, write: Record<string, unknown> & { conversationId: string }, folder: string, refusal: string, queue: RetryQueue): void {
   const params = { ...write, scope: { folder, launched: true } satisfies PassScope };
   try {
-    holdWrite({ id: LIVE + turnId, type: "addMessages", params, attempts: 0, nextRetryAt: 0, createdAt: Date.now() });
+    holdWrite({ id: LIVE + turnId, type: "addMessages", params, attempts: 0, nextRetryAt: 0, createdAt: Date.now() }, keepSoon);
   } catch {
     queue.add("addMessages", params, refusal);
   }
@@ -133,5 +159,7 @@ export async function releaseHeldWrites(queue: RetryQueue, config: Config, folde
 
 /** Test seam: the next read goes to disk, as after a restart. */
 export function resetHeldWritesMemo(): void {
+  clearTimeout(later);
+  later = undefined;
   memo = null;
 }
