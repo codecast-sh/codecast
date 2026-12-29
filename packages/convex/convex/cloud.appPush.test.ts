@@ -22,6 +22,8 @@ const OTHER = "users_2" as any;
 const TEAM = "teams_1" as any;
 const HOST = "box-0001-full-device-id";
 const REPO = "acme/widgets";
+// A bound login travels with the device it is bound to.
+const BOUND = `cast-bound-here.${HOST}`;
 const BASIC = "gho_basic";
 const READ_TOKEN = "ghs_metadata_only";
 const PUSH_TOKEN = "ghs_push";
@@ -122,7 +124,7 @@ async function login(db: any, args: Record<string, any> = {}, entries = ENTRIES)
       if (name === "githubApp:cacheToken") return null;
       throw new Error(`unexpected mutation ${name}`);
     },
-  }, { api_token: "cast-one", device_id: HOST, repository: REPO, ...args });
+  }, { api_token: BOUND, device_id: HOST, repository: REPO, ...args });
   return { answer, writes };
 }
 const reasonOf = async (db: any, args?: Record<string, any>) => {
@@ -343,18 +345,20 @@ describe("the switch", () => {
 });
 
 describe("the machine is the one its login is bound to", () => {
-  // A bound login travels with the device it is bound to, here not the one the request names.
+  // Bound to a device other than the one the request names.
   const BOUND_ELSEWHERE = "cast-bound-elsewhere.box-2";
   const session = (id: string) => ({ getUserIdentity: async () => ({ subject: `${id}|session` }) });
   const answer = async (app_push: boolean | undefined, args: Record<string, any>, auth: any = { getUserIdentity: async () => null }): Promise<any> =>
     hostGitAnswer({ db: await database({ devices: [host({ app_push })] }), auth }, { device_id: HOST, repository: REPO, ...args }, ENTRIES);
 
-  test("a login bound to another machine gets the answer from before, whatever the switch says", async () => {
+  test("a login bound to another machine, and one bound to none, get the answer from before, whatever the switch says", async () => {
     for (const app_push of [true, undefined]) {
-      expect(await answer(app_push, { api_token: BOUND_ELSEWHERE })).not.toHaveProperty("app_push");
-      const db = await database({ devices: [host({ app_push })] });
-      expect(await reasonOf(db, { api_token: BOUND_ELSEWHERE })).toBe(TODAY_BASIC);
-      expect(asked()).toEqual([]);
+      for (const api_token of [BOUND_ELSEWHERE, "cast-one"]) {
+        expect(await answer(app_push, { api_token })).not.toHaveProperty("app_push");
+        const db = await database({ devices: [host({ app_push })] });
+        expect(await reasonOf(db, { api_token })).toBe(TODAY_BASIC);
+        expect(asked()).toEqual([]);
+      }
     }
   });
 
@@ -368,12 +372,10 @@ describe("the machine is the one its login is bound to", () => {
     }
   });
 
-  test("a login bound to the listed machine, and one bound to none, go on", async () => {
-    for (const api_token of [`cast-bound-here.${HOST}`, "cast-one"]) {
-      expect((await answer(true, { api_token })).app_push).toEqual({ on: true, github_id: "77", token: BASIC });
-      expect((await answer(undefined, { api_token })).app_push.on).toBe(false);
-      expect((await login(await database(), { api_token })).answer.password).toBe(PUSH_TOKEN);
-    }
+  test("a login bound to the listed machine goes on", async () => {
+    expect((await answer(true, { api_token: BOUND })).app_push).toEqual({ on: true, github_id: "77", token: BASIC });
+    expect((await answer(undefined, { api_token: BOUND })).app_push.on).toBe(false);
+    expect((await login(await database(), { api_token: BOUND })).answer.password).toBe(PUSH_TOKEN);
   });
 });
 
@@ -421,7 +423,7 @@ describe("everyone else gets the answer they got before", () => {
     for (const account_type of ["Organization", "User"]) {
       for (const app_push of [undefined, false, true]) {
         const over = { devices: [host({ app_push })], github_app_installations: [installation({ team_id: undefined, scope_user_id: USER, account_type })] };
-        const got: any = await hostGitAnswer({ db: await database(over), auth: { getUserIdentity: async () => null } }, { api_token: "cast-one", device_id: HOST, repository: REPO }, ENTRIES);
+        const got: any = await hostGitAnswer({ db: await database(over), auth: { getUserIdentity: async () => null } }, { api_token: BOUND, device_id: HOST, repository: REPO }, ENTRIES);
         expect(got).toMatchObject({ personal: false, own_install: true });
         expect(got).not.toHaveProperty("app_push");
         // The installation's token asks about the stored login; the person's own sign-in is not used.
@@ -439,14 +441,16 @@ describe("everyone else gets the answer they got before", () => {
 
   test("the query's answer has the extra field for the listed machine alone", async () => {
     const db = await database();
-    const answer = (a: any, entries?: AppPushEntry[]) => hostGitAnswer({ db, auth: { getUserIdentity: async () => null } }, { api_token: "cast-one", device_id: HOST, repository: REPO, ...a }, entries);
+    const answer = (a: any, entries?: AppPushEntry[]) => hostGitAnswer({ db, auth: { getUserIdentity: async () => null } }, { api_token: BOUND, device_id: HOST, repository: REPO, ...a }, entries);
     expect((await answer({}, ENTRIES)) as any).toMatchObject({ app_push: { on: true, github_id: "77", token: BASIC } });
     expect(Object.keys(await answer({}))).not.toContain("app_push");
   });
 });
 
-test("the fixed list holds one entry, by hash", () => {
-  expect(APP_PUSH_MACHINES).toHaveLength(1);
-  expect(APP_PUSH_MACHINES[0].repository).toBe(APP_PUSH_MACHINES[0].repository.toLowerCase());
-  expect(APP_PUSH_MACHINES[0].hash).toMatch(/^[0-9a-f]{64}$/);
+test("the fixed list holds one entry at most, by hash", () => {
+  expect(APP_PUSH_MACHINES.length).toBeLessThanOrEqual(1);
+  for (const { repository, hash } of APP_PUSH_MACHINES) {
+    expect(repository).toBe(repository.toLowerCase());
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+  }
 });

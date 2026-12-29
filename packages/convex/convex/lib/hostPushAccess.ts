@@ -20,9 +20,7 @@ export type AppPushEntry = { repository: string; hash: string };
  * one needs a reviewed change. Any login of the person can turn the machine's switch on or off, so the off that holds
  * is removing the entry.
  */
-export const APP_PUSH_MACHINES: readonly AppPushEntry[] = [
-  { repository: "codecast-sh/codecast", hash: "5acccdb659f1808bfb02fe6b31aad571cde39a178b38bb9f0176797556c43adc" },
-];
+export const APP_PUSH_MACHINES: readonly AppPushEntry[] = [];
 
 /** The listed entry that names this machine AND this person: any account can register any device id. */
 async function entriesFor(deviceId: string, userId: Id<"users">, entries: readonly AppPushEntry[]) {
@@ -36,7 +34,8 @@ export type AppPushAsk = { on: boolean; github_id: string | null; token: string 
 /**
  * `{ app_push }` when a listed machine asks for its repository through a team's installation and the person's token
  * lacks repo access. Empty for everyone else, whose answer stays as it is: also for a request without the person's
- * token (a browser session) and for a token bound to another machine, since `deviceId` is only what the request says.
+ * token (a browser session) and for a token not bound to this very machine, since `deviceId` is only what the request
+ * says and any of the person's other logins could name it.
  * The switch is the device row's `app_push`, read on every request; a row without it is off.
  */
 export async function appPushAsk(
@@ -49,7 +48,7 @@ export async function appPushAsk(
   if (!user || resolved.personal || resolved.own_install || githubTokenFor(user, "repo")) return {};
   if (!(await entriesFor(deviceId, user._id, entries)).some((e) => e.repository === resolved.repository)) return {};
   const caller = await deviceTokenCaller(ctx, api_token);
-  if (caller?.userId !== user._id || (caller?.boundDeviceId && caller.boundDeviceId !== deviceId)) return {};
+  if (caller?.userId !== user._id || caller?.boundDeviceId !== deviceId) return {};
   const device = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", user._id).eq("device_id", deviceId))
