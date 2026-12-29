@@ -182,8 +182,11 @@ test("a session the classifier files under Needs you, with no pin, shows the ask
     root.render(<ThreadStatePanel conversationId={ID} messageCount={8} />);
   });
   expect(host.textContent).toContain("Pick where the status goes.");
-  expect(host.textContent).toContain("Both layouts passed the mobile check.");
-  expect(host.textContent).toContain("Decision");
+  await act(async () => host.querySelector("button")!.click());
+  const card = document.querySelector("[data-cc-state-card]");
+  expect(card?.textContent).toContain("Both layouts passed the mobile check.");
+  expect(card?.textContent).toContain("Decision");
+  expect(card?.querySelector('[aria-label="Clear the pinned state"]')).toBeNull();
   await act(async () => {
     useInboxStore.setState({ sessions: { [ID]: { ...useInboxStore.getState().sessions[ID], settle_ask: null } } } as any);
   });

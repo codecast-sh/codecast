@@ -4460,7 +4460,7 @@ const ConversationViewInner = (
       />
     </div>
   ) : null;
-  const threadStatePanel = conversation ? (
+  const goalPanel = conversation ? (
     <div data-cc-thread-state>
       <SessionGoalPill conversationId={conversation._id.toString()} sessionTitle={conversation.title || "This session"} canSteer={effectiveIsOwner} />
       {goalReview && (
@@ -4470,19 +4470,22 @@ const ConversationViewInner = (
           onConfirm={confirmGoal}
         />
       )}
-      <ThreadStatePanel
-        conversationId={conversation._id.toString()}
-        threadState={conversation.thread_state}
-        threadStateAt={conversation.thread_state_at}
-        threadStateMsgCount={conversation.thread_state_msg_count}
-        threadStateStatus={conversation.thread_state_status}
-        messageCount={conversation.message_count}
-        canClear={effectiveIsOwner}
-      />
       {ownerComposerMounted && canAnswerSession && !guest && !decisionItem && (
         <ContinueSession id={conversation._id.toString()} send={handleSendInlineMessage} />
       )}
     </div>
+  ) : null;
+  const threadStatePanel = conversation ? (
+    <ThreadStatePanel
+      conversationId={conversation._id.toString()}
+      threadState={conversation.thread_state}
+      threadStateAt={conversation.thread_state_at}
+      threadStateMsgCount={conversation.thread_state_msg_count}
+      threadStateStatus={conversation.thread_state_status}
+      messageCount={conversation.message_count}
+      canClear={effectiveIsOwner}
+      strip={!ownerComposerMounted}
+    />
   ) : null;
 
   // The session's one input box. `mate`: the viewer may send but does not own
@@ -4501,7 +4504,7 @@ const ConversationViewInner = (
         )}
         <CollabRequestBanner conversationId={conversation._id.toString()} />
         {composerNode}
-      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
+      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} goalNode={mate || onSendOverride ? undefined : goalPanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
         <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
       ) : undefined} branchMapNode={!mate && treePopoverOpen ? (
         <ForkMapBox
@@ -5623,13 +5626,13 @@ const ConversationViewInner = (
 
       </div>
 
-      {/* The pinned thread state belongs under the composer's status line
-          (threadStateNode on MessageInput below). When the owner composer is
+      {/* The pinned thread state belongs on the composer's status line, and the
+          goal above its box (threadStateNode and goalNode on MessageInput below). When the owner composer is
           not mounted — a permission prompt owns the input, or a non-owner is
-          reading — it sits here between the feed and whatever replaces the
-          composer, outside data-sv-feed so it can't perturb the virtualizer.
-          It renders nothing when the agent has not pinned a state. */}
-      {!ownerComposerMounted && !onSendOverride && threadStatePanel}
+          reading — they sit here between the feed and whatever replaces the
+          composer, outside data-sv-feed so they can't perturb the virtualizer.
+          Each renders nothing when it has nothing to say. */}
+      {!ownerComposerMounted && !onSendOverride && <>{goalPanel}{threadStatePanel}</>}
 
       {/* A hosted conversation's own approval and a permission ask live in
           the transcript's flow (hostedTailCard); the rest dock above the composer. */}
