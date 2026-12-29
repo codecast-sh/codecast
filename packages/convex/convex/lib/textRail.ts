@@ -6,32 +6,10 @@
 // A leaf: no Convex function is defined here and nothing heavier than the
 // generated api is imported, so conversations.ts, deploys.ts and
 // lib/decisionPush.ts can stage an alert without growing their import graph.
-import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { sha256Hex } from "./hash";
-import type { Doc, Id } from "../_generated/dataModel";
+import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 
 type Ctx = { db: any; scheduler?: { runAfter: (ms: number, fn: any, args: any) => Promise<unknown> } };
-
-const phoneHash = (handle: string) => sha256Hex(`linq-stop:${handle}`);
-
-// Older links only carry opted_out_at. Preserve those STOPs when the
-// person removes or replaces the link, just like a STOP before pairing.
-export async function phoneOptOut(ctx: QueryCtx, handle: string) {
-  const hash = await phoneHash(handle);
-  return ctx.db.query("phone_opt_outs").withIndex("by_hash", (q) => q.eq("handle_hash", hash)).unique();
-}
-
-export async function changePhoneConsent(ctx: MutationCtx, handle: string, change: "stop" | "start") {
-  const row = await phoneOptOut(ctx, handle);
-  if (change === "stop" && !row) await ctx.db.insert("phone_opt_outs", { handle_hash: await phoneHash(handle) });
-  if (change === "start" && row) await ctx.db.delete(row._id);
-}
-
-export async function deletePhoneLink(ctx: MutationCtx, link: Doc<"phone_links">) {
-  if (link.opted_out_at) await changePhoneConsent(ctx, link.handle, "stop");
-  await ctx.db.delete(link._id);
-}
 
 export type TextAlertKind = "decision" | "blocked" | "deploy_failed";
 

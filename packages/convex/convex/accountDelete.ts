@@ -3,11 +3,11 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { deleteBookmarkWithRevision } from "./bookmarkViewWrites";
 import { noteRequestedLogDelete } from "./lib/recordsKept";
-import { deletePhoneLink } from "./lib/textRail";
 import { forgetVoice } from "./lib/voiceForget";
+import { sha256Hex } from "./lib/hash";
 
 // Deleting an account runs in budgeted background passes: an account with a
 // few hundred sessions holds far more rows than one mutation can delete inside
@@ -65,6 +65,28 @@ const CONVERSATIONS_PER_PASS = 100;
 export async function deleteImageUpload(ctx: MutationCtx, image: Doc<"image_uploads"> | Doc<"closed_pictures">): Promise<void> {
   if (await ctx.db.system.get(image.storage_id)) await ctx.storage.delete(image.storage_id);
   await ctx.db.delete(image._id);
+}
+
+// A STOP outlives the link and the account it was sent to. The rules live here
+// so users.ts loads no extra file.
+const phoneHash = (handle: string) => sha256Hex(`linq-stop:${handle}`);
+
+// Older links only carry opted_out_at. Preserve those STOPs when the
+// person removes or replaces the link, just like a STOP before pairing.
+export async function phoneOptOut(ctx: QueryCtx, handle: string) {
+  const hash = await phoneHash(handle);
+  return ctx.db.query("phone_opt_outs").withIndex("by_hash", (q) => q.eq("handle_hash", hash)).unique();
+}
+
+export async function changePhoneConsent(ctx: MutationCtx, handle: string, change: "stop" | "start") {
+  const row = await phoneOptOut(ctx, handle);
+  if (change === "stop" && !row) await ctx.db.insert("phone_opt_outs", { handle_hash: await phoneHash(handle) });
+  if (change === "start" && row) await ctx.db.delete(row._id);
+}
+
+export async function deletePhoneLink(ctx: MutationCtx, link: Doc<"phone_links">) {
+  if (link.opted_out_at) await changePhoneConsent(ctx, link.handle, "stop");
+  await ctx.db.delete(link._id);
 }
 
 async function deleteOwned(
