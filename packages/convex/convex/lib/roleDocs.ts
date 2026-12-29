@@ -43,9 +43,15 @@ export async function readRoleDoc(ctx: { db: any }, role: RoleRow, kind: RoleDoc
  *  written from it for others (a state line, a summary, a proposal) carries
  *  none of its words then, whoever runs the write. */
 export async function roleDocLimited(ctx: { db: any }, role: RoleRow, kind: RoleDocKind): Promise<boolean> {
+  return (await textLimitedFrom(ctx, role, kind, NOBODY)) !== null;
+}
+
+/** The text a limit keeps from `viewer`, or null when it keeps none. It is for
+ *  finding its words in something they are about to read, never for showing. */
+export async function textLimitedFrom(ctx: { db: any }, role: RoleRow, kind: RoleDocKind, viewer: RoleDocViewer): Promise<string | null> {
   const id = kind === "brief" ? role.brief_doc_id : role.charter_doc_id;
   const doc = id ? await ctx.db.get(id) : null;
-  return !!doc && !(await limitLeavesOpen(ctx, doc, NOBODY));
+  return doc && !(await limitLeavesOpen(ctx, doc, viewer)) ? String(doc.content ?? "") : null;
 }
 
 /** The document, or null both when there is none and when it can't be opened. */

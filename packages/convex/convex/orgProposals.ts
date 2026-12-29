@@ -639,7 +639,7 @@ export async function performAcceptAll(ctx: Ctx & { runMutation?: (ref: any, arg
   // accept were checked by the call that started them.
   if (!args.continuation) refuseIfRevised(proposal, rows, args.seen);
   // What this person can't read waits, undecided; asked for by number, it is refused.
-  const { closed } = args.lead ? { closed: [] } : await proposalAsReadBy(ctx, userId, proposal, rows);
+  const { closed } = args.lead ? { closed: [] as number[] } : await proposalAsReadBy(ctx, userId, proposal, rows);
   if (seqs && !args.tried) refuseClosedAccept(proposal.short_id, rows.filter((c) => approvable(c) && seqs.has(c.seq) && closed.includes(c.seq)).map((c) => c.seq));
   const batch = rows.filter(approvable).filter((c) => !closed.includes(c.seq)).filter((c) => !kinds || kinds.has(c.change.kind)).filter((c) => !seqs || seqs.has(c.seq)).filter((c) => !triedSet.has(String(c._id)));
   // A change on a role this proposal creates goes only with that role (it
