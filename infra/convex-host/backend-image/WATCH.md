@@ -1,7 +1,7 @@
 # Watching the switch
 
-**Nobody restarts or changes this server without telling the Infra lead and the Head of
-Infrastructure first** (Head of Infrastructure, 2026-12-23).
+**Nobody restarts or changes this server without a person's yes (Ashot), and the Infra lead
+hears of it first.**
 
 For whoever watches `switch.sh` change the production backend. Codecast is down
 while it works, so nothing here needs codecast: save this file on the machine you
@@ -10,7 +10,7 @@ there before `go`.
 
 The restart turns on two settings that make Convex delete replaced document versions
 faster (ct-117591). They go in just before `go`, below. It either keeps the version that
-runs or moves to the new one too; the Head of Infrastructure says which. Set it in every
+runs or moves to the new one too; the Infra lead says which. Set it in every
 terminal you use on the watching machine:
 
 ```bash
@@ -30,8 +30,8 @@ one. A session goes on only while its turn stays open.
 
 - **The watcher**, a session on Ashot's Main Mac, does everything here. It holds the only
   ssh key to the server and keeps one turn open from the last checks until codecast serves.
-- **The Infra lead and the Head of Infrastructure** give their go before the restart. From
-  the `switching` line until codecast serves they cannot reach the watcher, so the watcher
+- **Ashot** gives the yes to the restart beforehand, and the Infra lead knows it is coming. From
+  the `switching` line until codecast serves no session can reach the watcher, so the watcher
   decides alone, by this page.
 - **Ashot is asleep, and no other person is named for the night.** Only the watcher can reach them, with
   `imsg` on that Mac, which needs nothing from codecast. That is why the test text has to
@@ -67,7 +67,7 @@ no `go` until someone knows what. `check` names changed environment values only,
 the two settings are in, any other kind of change would go unnamed.
 
 The backend last started at 2026-12-24T16:22:27Z, with a memory limit of 256 GiB. A later start
-means someone restarted it: ask the Head of Infrastructure first. Whatever `.env` held at that
+means someone restarted it: ask the Infra lead first. Whatever `.env` held at that
 start is already running, so any value `check` names was changed after it.
 
 The data disk needs a finished snapshot from the last day, because deleted versions do not
@@ -110,7 +110,7 @@ reply has to say that it rang. Without that reply there is no `go` tonight.
 
 Stop if the server's `switch.sh` has another hash than yours, either start time is not the
 one you expect, `check` ends REFUSED or prints a DRIFT line, the backup check does not end BACKUP OK, no snapshot from the last day is `completed`,
-the Infra lead has not said go, the dry run says anything else, or one of those is missing.
+Ashot has not said yes to this restart, the dry run says anything else, or one of those is missing.
 
 Open the watch in one terminal and leave it. It reconnects by itself:
 
@@ -193,7 +193,7 @@ ssh convex-prod 'date -u +%T; docker stats --no-stream --format "{{.Name}} {{.Me
 
 The old version held 121 of its 256 GiB on 2026-12-23, 17.5 hours after its start, and the
 one before it reached 183 in a week. A new one starts far lower. Above 175 GiB, tell the
-Head of Infrastructure, who decides. Above 230 GiB for 5 minutes, go back without asking,
+Infra lead, who decides. Above 230 GiB for 5 minutes, go back without asking,
 as below: at the limit the kernel kills it.
 
 ### The load on Postgres
@@ -231,7 +231,7 @@ It prints `exactly these differ:` and the two names, then `running detached`, an
 on the running container. If the connection drops, the restart goes on; follow the log.
 
 `STOPPED` before `running detached` means nothing was restarted and `.env` is as it was: something
-else changed since the backend started. Tell the Head of Infrastructure what it names. If it
+else changed since the backend started. Tell the Infra lead what it names. If it
 stops for any other reason, or prints `NOT STARTED`, run the same command again: it goes by
 what the running backend has. Do not wait for another night.
 

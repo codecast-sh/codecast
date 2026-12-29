@@ -1,8 +1,7 @@
 # The production Convex host
 
-**Nobody restarts or changes this server without telling the Infra lead
-(`cast send jx7fe2r`) and the Head of Infrastructure (`cast send jx7b8x6b`)
-first.** Everyone on codecast is on it.
+**Nobody restarts or changes this server without a person's yes (Ashot), and the
+Infra lead (`cast role wake @infra`) hears of it first.** Everyone on codecast is on it.
 
 What is actually running, as of 2026-11-12. The files beside this one are the
 source of truth for configuration; this file records the facts about the machine
