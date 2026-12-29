@@ -168,6 +168,62 @@ describe("send", () => {
     expect(logged).not.toContain("@");
   });
 
+  const seven = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ email: `p${n}@people.dev` }));
+  async function tested(people: Person[]) {
+    const w = await world(people);
+    await w.t.action(internal.accountNotice.count, NO_TESTS);
+    await w.t.action(internal.accountNotice.test, { user_id: w.ids[0], ...w.text, ...NO_TESTS });
+    mails = [];
+    return w;
+  }
+
+  test("a stop in the middle lets no further mail out, and resume sends the rest once", async () => {
+    const { t, text, settled } = await tested(seven);
+    // The stop arrives while the second mail is on its way.
+    const plain = globalThis.fetch;
+    let stopped: any;
+    globalThis.fetch = (async (url: string, init: any) => {
+      if (mails.length === 1 && !stopped) stopped = await t.mutation(internal.accountNotice.stop, {});
+      return plain(url, init);
+    }) as unknown as typeof fetch;
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 7 });
+    await settled();
+    expect(stopped).toEqual({ stopped: 5 });
+    expect(mails).toHaveLength(2);
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ sent: 2, failed: 5, queued: 0 });
+    expect(await t.mutation(internal.accountNotice.resume, text)).toEqual({ queued: 5 });
+    await settled();
+    expect(mails.map((m) => m.to[0]).sort()).toEqual(seven.map((p) => p.email));
+  });
+
+  test("a daily limit holds the rest back for a day, also across a stop and a resume", async () => {
+    const { t, text, settled } = await tested(seven);
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 7, per_day: 0 })).rejects.toThrow(/per_day/);
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 7, per_day: 3 });
+    await settled();
+    expect(mails).toHaveLength(3);
+    const waiting = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+    const next = waiting.filter((f) => f.state.kind === "pending").map((f) => f.scheduledTime - Date.now());
+    expect(next).toHaveLength(1);
+    expect(next[0]).toBeGreaterThan(23.9 * 3_600_000);
+    expect(next[0]).toBeLessThan(24.1 * 3_600_000);
+
+    await t.mutation(internal.accountNotice.stop, {});
+    await t.mutation(internal.accountNotice.resume, { ...text, per_day: 3 });
+    await settled();
+    expect(mails).toHaveLength(3);
+
+    // A day later.
+    const age = () => t.run(async (ctx) => { for (const m of await ctx.db.query("account_notice_mails").collect()) await ctx.db.patch(m._id, { updated_at: m.updated_at - 25 * 3_600_000 }); });
+    await age();
+    await t.action(internal.accountNotice.pass, text);
+    expect(mails).toHaveLength(6);
+    await age();
+    await t.action(internal.accountNotice.pass, text);
+    expect(new Set(mails.map((m) => m.to[0])).size).toBe(7);
+    expect(mails).toHaveLength(7);
+  });
+
   test("stops after three failures in a row", async () => {
     const { t, ids, text, settled } = await world([1, 2, 3, 4, 5].map((n) => ({ email: `p${n}@people.dev` })));
     await t.action(internal.accountNotice.count, NO_TESTS);
