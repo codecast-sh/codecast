@@ -21,6 +21,7 @@ import type { AccessInput, AccessSummary } from "@codecast/shared/contracts/secr
 import { withoutSecrets } from "@codecast/shared/contracts/secretShapes";
 import { followersSig, sameViewAnchor, type FollowerRow, type ViewAnchor } from "../lib/follow";
 import { settingsDataKey } from "../lib/settingsData";
+import { folderWorkspaceInStore } from "../lib/priorityStartFolder";
 import { declaredOfPlacement } from "../lib/threadState";
 import type { ThreadStateStatus } from "@codecast/shared/contracts";
 import { crawlScopesClearedBy, crawlWatermarkScope } from "../hooks/syncMetaKeys";
@@ -294,8 +295,8 @@ import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidat
 import type { DeviceNameSource } from "@codecast/shared/contracts";
 import { priorityRankOfForFilters, type PriorityRankOf } from "./priorityChips";
 export { cardPriorityRankOf, priorityChipRows, priorityRankOfFromState, type PriorityRankOf } from "./priorityChips";
-import { chipBucketFilters, chipProjectFilters, passesFilterTerms, toggleTermList, writeBucketTerms, writeProjectTerms, type BucketFilterTerm, type ProjectFilterTerm } from "./filterTerms";
-import { machineChipKey, priorityChipKeysOf, projectAxisLabel, projectAxisNoun, projectChipLabel, workProjectChipKey, workProjectOf, workspaceChipKeyOf, workspaceChipName, type WorkProjectSource } from "./workProjects";
+import { chipBucketFilters, chipProjectFilters, includedProjectTerm, passesFilterTerms, toggleTermList, writeBucketTerms, writeProjectTerms, type BucketFilterTerm, type ProjectFilterTerm } from "./filterTerms";
+import { machineChipKey, priorityChipKeysOf, projectAxisLabel, projectAxisNoun, projectChipLabel, workProjectChipKey, workProjectIdOfChipKey, workProjectOf, workspaceChipKeyOf, workspaceChipName, type WorkProjectSource } from "./workProjects";
 import { pendingJoinRow } from "../lib/teamMachines";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "./browserTabsView";
 import { projectRootOf } from "../lib/recentProjectPaths";
@@ -708,6 +709,10 @@ export type InboxSession = ToolBlockerRow & {
   // Local only: a stub started from its project's own composer, so the create
   // makes it the project's canonical session (session-projects.md SP4).
   _projectDefault?: boolean;
+  // Local only: the one project the inbox was filtered to when this stub was
+  // opened, and the folder it opened on. inheritedProjectOf decides at create
+  // whether the session is still filed there.
+  _filterProject?: { id: string; path?: string };
   // Local only: the new-session composer's Project toggle. The create makes a
   // project named after the first message, with this session as its
   // canonical one (session-projects.md SP4).
@@ -2100,8 +2105,8 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // otherwise, so it outlives the route — and the reload. Unstamped: the
   // sidebar's shape is a per-device layout preference like the rest.
   nav_sections?: Record<string, boolean>;
-  layout_order?: string[]; // the rail's saved layouts as dragged, by client key or id; unlisted ones go last (lib/workbenchSwitch.ts)
-  hidden_layouts?: string[]; // teammates' shared layouts this person removed from their own rail, by id (lib/workbenchSwitch.ts)
+  layout_order?: string[]; // the rail's saved layouts as dragged, by client key or id; unlisted ones go last (lib/workbenchList.ts)
+  hidden_layouts?: string[]; // teammates' shared layouts this person removed from their own rail, by id (lib/workbenchList.ts)
   /** Teammates' shared mods this person runs (lib/mods/host): mod ids. Their own mods run by their own switch. */
   mods_installed?: string[];
   zen_mode?: boolean;
@@ -5401,11 +5406,12 @@ export function sortLabels(buckets: Record<string, BucketItem>): BucketItem[] {
 // the explicit target. A session started for a team's room (a huddle agent)
 // then takes that team's most used shared repo: recentProjects is already
 // ranked by use, limited to my machines, and tagged with the team each folder
-// shares into, so it is the first entry shared with that team. Otherwise the current conversation's project — except
-// that an active project-filter chip is an explicit "I'm working in this
-// project" (same rule as Ctrl+N's resolveNewSessionContext in DashboardLayout):
-// the conversation only seeds the default when it lives inside the filtered
-// project; otherwise the filter's own path wins. Then the most recent project.
+// shares into, so it is the first entry shared with that team. Then the inbox
+// filter: exactly one included project (includedProjectTerm) is an explicit "I'm
+// working in this project" (same rule as Ctrl+N's resolveNewSessionContext in
+// DashboardLayout and the phone's sheet), so it outranks the saved default, and
+// the conversation only seeds when it lives inside that project. Otherwise the
+// saved default, the current conversation's project, the label's, the most recent.
 // Can resolve to nothing — the daemon starts in $HOME and the null-state
 // ProjectSwitcher lets the user pick before send.
 //
@@ -5416,38 +5422,81 @@ export function sortLabels(buckets: Record<string, BucketItem>): BucketItem[] {
 export function resolveComposeProjectPath(opts: {
   context?: { projectPath?: string; gitRoot?: string };
   conversation: { projectPath?: string; gitRoot?: string };
-  activeProjectFilter?: string | null;
-  activeProjectPath?: string | null;
-  // Exclude-mode chip: "everything but this project" expresses no preference
-  // for where a NEW session should live, so the filter neither vetoes the
-  // conversation's path nor seeds its own.
-  projectFilterExclude?: boolean;
+  // The label filter's directory (bucketProjectPath).
+  labelPath?: string;
   recentProjects?: Array<{ path: string; team_id?: string | null }>;
-  machineRoster?: Array<Pick<MachineCandidate, "local_project_roots">>;
   teamId?: string | null;
   // The person's saved default project (savedDefaultProject, already checked
-  // against their machines): it outranks everything but an explicit caller
-  // context and a team room's repo.
+  // against their machines).
   defaultProject?: string;
-}): string | undefined {
+} & ProjectFilterSource): string | undefined {
   const { context, conversation, recentProjects, machineRoster, teamId } = opts;
   const teamPath = teamId
     ? recentProjects?.find((p) => p.team_id != null && String(p.team_id) === teamId && (!machineRoster || pathOnMyMachines(machineRoster, p.path)))?.path
     : undefined;
-  const activeProjectFilter = opts.projectFilterExclude ? null : opts.activeProjectFilter;
-  const activeProjectPath = opts.projectFilterExclude ? null : opts.activeProjectPath;
-  // Only a folder chip names a folder; a project or machine chip leaves the
-  // conversation's own folder free to seed.
+  const filterFolder = filteredFolder(opts);
   const rawConvPath =
-    !activeProjectFilter || projectAxisNoun(activeProjectFilter) !== "folder" || getProjectName(conversation.gitRoot, conversation.projectPath) === activeProjectFilter
+    !filterFolder || getProjectName(conversation.gitRoot, conversation.projectPath) === filterFolder.name
       ? conversation.projectPath || conversation.gitRoot
       : undefined;
   // The viewed session may run in a worktree; a new session starts from its checkout.
   const convPath =
     rawConvPath && (!machineRoster || pathOnMyMachines(machineRoster, rawConvPath)) ? projectRootOf(rawConvPath) : undefined;
-  const chipPath = ownCheckoutPath(activeProjectPath, { name: activeProjectFilter, recentProjects, machineRoster });
+  const filterPath = filterFolder ? convPath ?? filteredProjectPath(opts) : undefined;
+  const labelPath = ownCheckoutPath(opts.labelPath, { recentProjects, machineRoster });
   const recentPath = recentProjects?.find((p) => !machineRoster || pathOnMyMachines(machineRoster, p.path))?.path;
-  return context?.projectPath || context?.gitRoot || teamPath || opts.defaultProject || convPath || chipPath || recentPath || undefined;
+  return context?.projectPath || context?.gitRoot || teamPath || filterPath || opts.defaultProject || convPath || labelPath || recentPath || undefined;
+}
+
+type ProjectFilterSource = Parameters<typeof chipProjectFilters>[0] & {
+  projects?: Record<string, { project_path?: string; workspace?: string } | undefined>;
+  sessions?: Record<string, InboxSession>;
+  recentProjects?: Array<{ path: string }>;
+  machineRoster?: Array<Pick<MachineCandidate, "local_project_roots">>;
+};
+
+const projectFilterFacts = (st: ProjectFilterSource) => ({ projects: st.projects, sessions: st.sessions, recentProjects: st.recentProjects, machineRoster: st.machineRoster });
+
+// The folder the filter's one included project names: a folder term's own name
+// and path, a project's (`pj:`) checkout. Null when the filter names none, a
+// project with no checkout on record included.
+function filteredFolder(st: ProjectFilterSource): { name: string; path: string | null } | null {
+  const term = includedProjectTerm(st);
+  if (!term) return null;
+  const projectId = workProjectIdOfChipKey(term.id);
+  if (!projectId) return { name: term.id, path: term.path };
+  const path = st.projects?.[projectId]?.project_path;
+  return path ? { name: getProjectName(path), path } : null;
+}
+
+/** Where a new session starts under a filter down to one project: my checkout
+ *  of it. Undefined when the filter names no single project, or none of my
+ *  machines has it. One rule for web and the phone. */
+export function filteredProjectPath(st: ProjectFilterSource): string | undefined {
+  const folder = filteredFolder(st);
+  if (!folder) return undefined;
+  // A term can carry no path (a saved layout, a filter set by name alone).
+  const known = projectFilterFacts(st);
+  const path = folder.path ? ownCheckoutPath(folder.path, { ...known, name: folder.name }) : findProjectPathByName(folder.name, known);
+  return path && projectRootOf(path);
+}
+
+/** The project a composer stub inherits from the filter it was opened under
+ *  (`_filterProject`), so the session it starts stays in the list the person
+ *  is looking at. Null once they chose otherwise: a linked task, plan or
+ *  priority, the new project switch, or a folder that is neither the one it
+ *  opened on nor the project's own. A filter is a guess about filing, so it
+ *  never crosses workspaces: the folder's must be the project's. */
+export function inheritedProjectOf(st: ProjectFilterSource & Parameters<typeof folderWorkspaceInStore>[0], stub: Partial<InboxSession> | undefined): string | null {
+  const from = stub?._filterProject;
+  const path = stub?.git_root || stub?.project_path;
+  if (!from || !path || stub._linkedObject || stub._start || stub._newProject) return null;
+  const project = st.projects?.[from.id];
+  if (!project?.workspace || project.workspace !== folderWorkspaceInStore(st, path)) return null;
+  const own = filteredProjectPath({ ...projectFilterFacts(st), activeProjectFilter: workProjectChipKey(from.id) });
+  const name = getProjectName(projectRootOf(path));
+  const fits = !own || [own, from.path].some((p) => p && getProjectName(projectRootOf(p)) === name);
+  return fits ? from.id : null;
 }
 
 // A filter path names a project, not a place a new session can start: a chip's
@@ -5474,13 +5523,9 @@ export function ownCheckoutPath(
  *  folder of its own: the compose default, read off the live store. */
 export function defaultNewSessionPath(st: {
   currentConversation: { projectPath?: string; gitRoot?: string };
-  activeProjectFilter?: string | null;
-  activeProjectPath?: string | null;
-  projectFilterExclude?: boolean;
   recentProjects?: Array<{ path: string; team_id?: string | null }>;
-  machineRoster?: Array<Pick<MachineCandidate, "local_project_roots">>;
   clientState?: { ui?: { default_project?: string | null } | null };
-}, teamId?: string | null): string | undefined {
+} & ProjectFilterSource, teamId?: string | null): string | undefined {
   return resolveComposeProjectPath({
     teamId,
     defaultProject: savedDefaultProject(st.clientState?.ui, st.machineRoster ?? []),
@@ -5488,6 +5533,9 @@ export function defaultNewSessionPath(st: {
     activeProjectFilter: st.activeProjectFilter,
     activeProjectPath: st.activeProjectPath,
     projectFilterExclude: st.projectFilterExclude,
+    extraProjectFilters: st.extraProjectFilters,
+    projects: st.projects,
+    sessions: st.sessions,
     recentProjects: st.recentProjects,
     machineRoster: st.machineRoster,
   });
@@ -6456,7 +6504,7 @@ export function findReusableBlankSession(
     pendingSessionCreates: Record<string, Promise<string>>;
     currentUser?: any;
   },
-  opts: { agentType: string; projectPath?: string; gitRoot?: string },
+  opts: { agentType: string; projectPath?: string; gitRoot?: string; projectId?: string | null },
   now: number = Date.now(),
 ): string | null {
   const me = state.currentUser?._id?.toString?.();
@@ -6479,6 +6527,8 @@ export function findReusableBlankSession(
     if (s.active_task || s.active_plan) continue;
     if (s.agent_type !== opts.agentType) continue;
     if ((s.project_path || s.git_root) !== wantPath) continue;
+    // A blank already filed in a project serves only that project (a repo link files none by choice).
+    if ((s.project_via_link && !opts.projectId ? null : s.project_id ?? null) !== (opts.projectId ?? null)) continue;
     // Teammate sessions can be injected into this cache — only reuse our own.
     if (s.user_id && (!me || s.user_id.toString() !== me)) continue;
     const born = s.started_at ?? s.updated_at ?? 0;
@@ -6988,7 +7038,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // `resumeStubId` picks an existing never-created stub (a kept compose draft)
   // back up instead of seeding a new one; its row already carries the project,
   // agent and draft.
-  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; create: (stubId: string) => Promise<string> }) => { stubId: string; ready: Promise<string>; materialize: () => Promise<string> };
+  // `inheritFilter`: a composer that opened on no choice of its own files the session in the one
+  // project the inbox is filtered to (inheritedProjectOf); `openedOn` is the folder it opened on.
+  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; inheritFilter?: { openedOn?: string }; create: (stubId: string) => Promise<string> }) => { stubId: string; ready: Promise<string>; materialize: () => Promise<string> };
   // Ghost removal: hard-drop cached session rows nothing will re-deliver
   // (orphaned optimistic stubs). Plants the exclude pending entries that
   // authorize the IDB row delete and block re-adds.
@@ -12888,6 +12940,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       has_pending: false,
       last_user_message: null,
       ...(linkedObject ? { _linkedObject: linkedObject } : {}),
+      ...(existing?._filterProject ? { project_id: undefined } : {}), // decided anew by each create (inheritedProjectOf)
       ...(opts.project_id ? { project_id: opts.project_id, ...(opts.project_default ? { _projectDefault: true } : {}) } : {}),
       // Started as a new project: the session sits in the project's stub (the
       // projects altKey retires it when the server row lands) and is its
@@ -12974,8 +13027,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // for normal sessions, the createQuickSession mutation when isolated/worktree
   // options are needed). The stub uses the same Math.random id scheme as
   // createSession — never 32 chars, so isConvexId() correctly treats it as local.
-  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; create: (stubId: string) => Promise<string> }) => {
+  beginOptimisticSession: (opts: { agentType: string; projectPath?: string; gitRoot?: string; reuse?: boolean; deferCreate?: boolean; landing?: boolean; resumeStubId?: string; background?: boolean; inheritFilter?: { openedOn?: string }; create: (stubId: string) => Promise<string> }) => {
     const store = get();
+    const filterTerm = opts.inheritFilter ? includedProjectTerm(store) : null;
+    const filterProjectId = workProjectIdOfChipKey(filterTerm?.id);
+    const filterProject = filterProjectId && isConvexId(filterProjectId) ? { _filterProject: { id: filterProjectId, path: opts.inheritFilter?.openedOn } } : {};
     // Only an INCLUDE label chip files new sessions — excluding a label means
     // "hide it", never "file new work there".
     const bucketAtCreate = store.bucketFilterExclude ? null : store.activeBucketFilter;
@@ -12983,7 +13039,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // minting another one — repeated summon/abandon cycles otherwise strand an
     // empty "New Session" row (and a pre-warmed daemon process) per summon.
     if (opts.reuse) {
-      const existing = findReusableBlankSession(store as any, opts);
+      const existing = findReusableBlankSession(store as any, { ...opts, projectId: inheritedProjectOf(store, { project_path: opts.projectPath, git_root: opts.gitRoot, ...filterProject }) });
       if (existing) {
         const pendingCreate = store.pendingSessionCreates[existing];
         const ready = pendingCreate ?? Promise.resolve(existing);
@@ -13028,6 +13084,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         started_at: now, updated_at: now, message_count: 0, status: "active",
         title: stubTitle(opts.agentType), messages: [],
         ...(bucketAtCreate ? { _postCreateBucketId: bucketAtCreate } : {}),
+        ...filterProject,
         ...(opts.landing ? { _landing: true } : {}),
       });
       // Also seed the inbox session row. The conversation page resolves a stub from
@@ -13042,6 +13099,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         git_root: opts.gitRoot, agent_type: opts.agentType, message_count: 0,
         is_idle: true, has_pending: false, last_user_message: null,
         ...(bucketAtCreate ? { _postCreateBucketId: bucketAtCreate } : {}),
+        ...filterProject,
         ...(opts.landing ? { _landing: true } : {}),
       });
     }
@@ -16075,9 +16133,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
   applyWorkbench: action(function (this: Draft, snap: WorkbenchSnapshot, id?: string, pathname?: string | null) {
     const conversationId = this.currentSessionId ?? this.viewingDismissedId ?? null;
     const allowTerminal = typeof window === "undefined" || window.innerWidth >= 768;
-    this.workspace = applyWorkbenchPure(this.workspace as WorkspaceState, snap, { conversationId, allowTerminal });
     this.activeWorkbenchId = id ?? null;
-    persistWorkspace(this);
+    // The phone opens a layout without its slots (mobile lib/savedLayouts):
+    // the arrangement stays as it is and nothing about it is written.
+    if (Object.keys(snap.slots).length > 0) {
+      this.workspace = applyWorkbenchPure(this.workspace as WorkspaceState, snap, { conversationId, allowTerminal });
+      persistWorkspace(this);
+    }
     const zen = snap.zen ?? false;
     if (!this.clientState.ui) this.clientState.ui = {} as ClientUI;
     // Taken before any view pref moves, so the inbox's Group and Sort count as
@@ -17010,6 +17072,7 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
   const agentType = cur?.agent_type || fallback?.agentType || defaultAgentType(s);
   const projectPath = cur?.project_path ?? fallback?.projectPath;
   const gitRoot = cur?.git_root ?? fallback?.gitRoot ?? projectPath;
+  const projectId = cur?._filterProject ? inheritedProjectOf(s, cur) : cur?.project_id;
   // Fold in the blank session's chosen model/effort. The launch picker stamps
   // these on the stub row (setConversationModel) with no server round-trip;
   // this is where the choice reaches the daemon's launch flags. The row stores
@@ -17063,8 +17126,9 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     ...cur?._start,
     // The project the stub was started in (session-projects.md SP1), and
     // whether it is the project's own composer (its canonical session).
-    ...(cur?.project_id ? { project_id: cur.project_id, ...(cur._projectDefault ? { project_default: true } : {}) } : {}),
-    ...(cur?._newProject && !cur?.project_id ? { new_project: newProjectFor(s, stubId, fallback?.firstMessage?.content) } : {}),
+    // One inherited from the inbox filter is decided here, on the stub's last picks.
+    ...(projectId ? { project_id: projectId, ...(cur._projectDefault ? { project_default: true } : {}) } : {}),
+    ...(cur?._newProject && !projectId ? { new_project: newProjectFor(s, stubId, fallback?.firstMessage?.content) } : {}),
     // A profile the machine can start (a machine without it starts the default account, as the picker shows).
     ...(claudePick.profile
       ? { claude_profile: claudePick.profile, ...(claudePick.model ? { model: claudePick.model } : {}) }

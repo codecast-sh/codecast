@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SavedViewRow } from "../../store/inboxStore";
-import { reorderedWorkbenchKeys, sortedWorkbenches } from "../workbenchSwitch";
+import { reorderedWorkbenchKeys, sortedWorkbenches } from "../workbenchList";
 
 function row(id: string, name: string, created_at: number, extra: Partial<SavedViewRow> = {}): SavedViewRow {
   return { _id: id, name, page: "workspace", prefs: {} as any, created_at, updated_at: created_at, is_mine: true, ...extra };

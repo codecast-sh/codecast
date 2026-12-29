@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { createWorkspace } from "../../store/workspace";
-import { saveCurrentWorkbench, switchToWorkbench, updateCurrentWorkbench, workbenchLanding, workbenchWorkspace } from "../workbenchSwitch";
+import { workbenchLanding, workbenchWorkspace } from "../workbenchList";
+import { saveCurrentWorkbench, switchToWorkbench, updateCurrentWorkbench } from "../workbenchSwitch";
 
 const UNION = "a".repeat(32), CODECAST = "b".repeat(32), GONE = "c".repeat(32);
 const get = () => useInboxStore.getState();

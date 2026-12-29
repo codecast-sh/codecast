@@ -63,7 +63,7 @@ for (const platform of ["ios", "android"] as const) {
 
     test("no web route or desktop stage file reaches the native bundle", () => {
       const webOnly = [...graph.nodes.keys()].filter((f) =>
-        /packages\/web\/(app\/|components\/RoutePane|components\/stage\/)/.test(f),
+        /packages\/web\/(app\/|components\/RoutePane|components\/stage\/|lib\/stage\.ts|lib\/workbenchSwitch\.ts)/.test(f),
       );
       expect(webOnly.map(chainTo)).toEqual([]);
     });

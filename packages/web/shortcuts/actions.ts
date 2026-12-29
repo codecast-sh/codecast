@@ -32,7 +32,8 @@ import { toggleTriageBarCompact } from "../components/triage/graduation";
 import { checkMilestone } from "../tips/useTips";
 import { menuVerb, noteKeyboardNavigation, noteRowVerbActed, rowVerbIds, watchHoverTarget } from "../lib/hoverTarget";
 import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest, toggleSessionsLikeFirst } from "../store/undoActions";
-import { switchToWorkbench, sortedWorkbenches } from "../lib/workbenchSwitch";
+import { sortedWorkbenches } from "../lib/workbenchList";
+import { switchToWorkbench } from "../lib/workbenchSwitch";
 import { nextInPinnedStage, openSessionInPinnedStage, pinnedStageTarget } from "../lib/stage";
 
 // The session a per-session chord (stash/kill/defer/pin/rename/label) acts on:

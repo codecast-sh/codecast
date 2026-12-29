@@ -16,7 +16,7 @@ import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspace
 import { FOLDERS_HEADING, type NavGates } from "../../lib/navRegistry";
 import { placeSection, RAIL_MORE_EVENT } from "../../lib/navPlace";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import { sortedWorkbenches } from "../../lib/workbenchSwitch";
+import { sortedWorkbenches } from "../../lib/workbenchList";
 import { useNeedsInputCount } from "../../hooks/useNeedsInputCount";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { useThreadUnread } from "../../hooks/useThreadsSync";

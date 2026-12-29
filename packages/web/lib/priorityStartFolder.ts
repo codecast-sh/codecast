@@ -83,10 +83,24 @@ export function startFolderInStore(st: StartFolderState, shortId: string): Start
   return priorityOwnFolder(items, (p) => pathOnMyMachines(roster, p)) ?? workspaceStartFolderInStore(st, priorityWorkspaceIn(st, shortId));
 }
 
+/** The person's folder rules off the store, undefined until they have loaded. */
+function folderRulesIn(st: Pick<StartFolderState, "settingsData" | "currentUser">): FolderRule[] | undefined {
+  const key = settingsDataKey("directoryMappings", st.currentUser?._id ? String(st.currentUser._id) : null);
+  return (key ? st.settingsData?.[key]?.value : undefined) as FolderRule[] | undefined;
+}
+
+/** The workspace a folder's rule puts a session in, as the server decides it
+ *  (convex/privacy resolveTeamForPath): the rule's team, else personal, an
+ *  unmapped or locked folder included. Null while the rules or the viewer are unknown. */
+export function folderWorkspaceInStore(st: Pick<StartFolderState, "settingsData" | "currentUser">, path: string): string | null {
+  const rules = folderRulesIn(st);
+  if (!rules) return null;
+  const rule = matchDirectoryMapping(rules, path);
+  return rule?.team_id && !rule.private ? `team:${rule.team_id}` : `user:${String(st.currentUser!._id)}`;
+}
+
 /** The Start folder for a workspace (`team:<id>`) off the store, or null: a team task's start uses it too (lib/taskCompose). */
 export function workspaceStartFolderInStore(st: StartFolderState, workspace: string | undefined): StartFolder | null {
-  const key = settingsDataKey("directoryMappings", st.currentUser?._id ? String(st.currentUser._id) : null);
-  const rules = (key ? st.settingsData?.[key]?.value : undefined) as FolderRule[] | undefined;
   const roster = (st.machineRoster ?? []) as MachineCandidate[];
-  return startFolderFor(workspace, rules, (st.recentProjects ?? []).map((p) => p.path), (p) => pathOnMyMachines(roster, p));
+  return startFolderFor(workspace, folderRulesIn(st), (st.recentProjects ?? []).map((p) => p.path), (p) => pathOnMyMachines(roster, p));
 }

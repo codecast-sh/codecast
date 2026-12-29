@@ -129,16 +129,18 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     const resumeStubId = standalone && !initialQuery && !context && !shot ? findKeptComposeDraft(store) : null;
     const resumed = resumeStubId ? store.sessions[resumeStubId] : undefined;
     const ctx = store.currentConversation;
-    // Caller context > current conversation (unless a project-filter chip is
-    // active and the conversation lives elsewhere) > filter chip > recent — see
-    // resolveComposeProjectPath for the full rationale.
+    // Caller context > the one project the filter includes > saved default >
+    // current conversation > label > recent: see resolveComposeProjectPath.
     const path = resolveComposeProjectPath({
       context,
       conversation: ctx,
       activeProjectFilter: store.activeProjectFilter,
-      // A label chip nulls activeProjectPath; derive its directory instead.
-      activeProjectPath: store.activeProjectPath ?? bucketProjectPath(store),
+      activeProjectPath: store.activeProjectPath,
       projectFilterExclude: store.projectFilterExclude,
+      extraProjectFilters: store.extraProjectFilters,
+      labelPath: store.projectFilterExclude ? undefined : bucketProjectPath(store),
+      projects: store.projects,
+      sessions: store.sessions,
       recentProjects: store.recentProjects,
       machineRoster: store.machineRoster,
       defaultProject: savedDefaultProject(store.clientState.ui, store.machineRoster),
@@ -159,6 +161,8 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
       gitRoot: path || undefined,
       deferCreate: true,
       resumeStubId: resumeStubId ?? undefined,
+      // An opener that named a folder, task or start chose already; else the one filtered project files it.
+      inheritFilter: context?.projectPath || context?.gitRoot || context?.linkedTask || context?.start || context?.launch ? undefined : { openedOn: path },
       // Source project + agent from the LIVE stub at create time, NOT this
       // closure's mount-time `path`/`agentType`: the user may have switched
       // either in the null-state pickers before sending, and that switch (written

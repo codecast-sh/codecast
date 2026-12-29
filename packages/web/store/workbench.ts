@@ -132,7 +132,7 @@ export type WorkbenchSnapshot = {
   path?: string;
   /** The workspace this layout opens in: a team's id, or null for the person's
    *  own. Absent = a save from before layouts recorded one, whose row's team_id
-   *  says instead. Read it through workbenchWorkspace (lib/workbenchSwitch). */
+   *  says instead. Read it through workbenchWorkspace (lib/workbenchList). */
   workspace?: string | null;
   /** Zen hides the whole chrome; it is part of the arrangement like any rail. */
   zen?: boolean;
@@ -315,6 +315,25 @@ export function applyWorkbench(
   return next;
 }
 
+/** Is the live filter the one this snapshot says? All of a layout the phone
+ *  can drift from, and the filter half of matchesWorkbench. */
+export function matchesWorkbenchFilter(
+  snap: WorkbenchSnapshot,
+  opts?: { filter?: WorkbenchFilter; buckets?: BucketNames; inboxScope?: "mine" | "team" },
+): boolean {
+  // Team's sessions is part of the filter too. Older layouts that never
+  // recorded scope leave it alone on apply, so it cannot make them drift.
+  if (snap.views && "inbox_scope" in snap.views
+    && (snap.views.inbox_scope ?? "mine") !== (opts?.inboxScope ?? "mine")) return false;
+  // Both sides go through the same resolution, so a shared layout whose label
+  // resolves by name still counts as the one you are in — and a chip you change
+  // by hand is drift, exactly what the update affordance exists to surface.
+  const buckets = opts?.buckets ?? {};
+  const wantFilter = resolveWorkbenchFilter(snap.filter, buckets);
+  const haveFilter = resolveWorkbenchFilter(opts?.filter, buckets);
+  return sameFilterTerms(wantFilter.labels, haveFilter.labels) && sameFilterTerms(wantFilter.projects, haveFilter.projects);
+}
+
 /**
  * Is the live chrome still arranged the way this snapshot says? Compares what
  * occupies each slot, how it presents, and the filter; sizes, sidebar
@@ -328,17 +347,7 @@ export function matchesWorkbench(
   opts?: { zen?: boolean; filter?: WorkbenchFilter; buckets?: BucketNames; inboxScope?: "mine" | "team" },
 ): boolean {
   if ((snap.zen ?? false) !== (opts?.zen ?? false)) return false;
-  // Team's sessions is part of the filter too. Older layouts that never
-  // recorded scope leave it alone on apply, so it cannot make them drift.
-  if (snap.views && "inbox_scope" in snap.views
-    && (snap.views.inbox_scope ?? "mine") !== (opts?.inboxScope ?? "mine")) return false;
-  // Both sides go through the same resolution, so a shared layout whose label
-  // resolves by name still counts as the one you are in — and a chip you change
-  // by hand is drift, exactly what the update affordance exists to surface.
-  const buckets = opts?.buckets ?? {};
-  const wantFilter = resolveWorkbenchFilter(snap.filter, buckets);
-  const haveFilter = resolveWorkbenchFilter(opts?.filter, buckets);
-  if (!sameFilterTerms(wantFilter.labels, haveFilter.labels) || !sameFilterTerms(wantFilter.projects, haveFilter.projects)) return false;
+  if (!matchesWorkbenchFilter(snap, opts)) return false;
   for (const id of SLOT_IDS) {
     // Ignored on apply (see applyWorkbench), so ignored here too — an old
     // save's pinned companion must not keep a workbench from ever matching.
