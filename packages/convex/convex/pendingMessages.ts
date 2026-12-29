@@ -366,6 +366,7 @@ export async function enqueuePendingMessage(
   fromUserId: Id<"users">,
   fields: {
     content: string;
+    parentRequest?: boolean;
     image_storage_id?: Id<"_storage">;
     image_storage_ids?: Id<"_storage">[];
     client_id?: string;
@@ -597,7 +598,9 @@ export async function enqueuePendingMessage(
     ...wakeHideFields(conversation, { machine: hideWake }),
     ...(fields.origin !== "scheduler" && !fields.quiet && conversation.inbox_snoozed_until ? { inbox_snoozed_until: undefined } : {}),
     ...(answersThreadState ? answeredThreadStateFields() : {}),
-    // New input opens a new turn, which owes its own report (workerSettle.ts).
+    // Only a new request from the parent renews automatic delivery. This
+    // runs after client-id deduplication, so a retry cannot reopen work.
+    ...(fields.parentRequest ? { worker_return: undefined } : {}),
     ...(conversation.reported_to_parent_at ? { reported_to_parent_at: undefined } : {}),
   });
   // "I messaged it, show it to me": a nested session through its parent, or
@@ -1134,6 +1137,8 @@ export async function performSessionSend(
   const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
+    parentRequest: !!senderConversation && !args.raw && !args.direct && (args.intent ?? "request") === "request" &&
+      target.is_subagent === true && String(target.parent_conversation_id) === String(senderConversation._id),
     content: args.raw
       ? body
       : args.direct
@@ -1154,7 +1159,7 @@ export async function performSessionSend(
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,
   });
   if (senderConversation && !args.raw && !args.direct && String(senderConversation.parent_conversation_id) === String(target._id)) {
-    await ctx.db.patch(senderConversation._id, { reported_to_parent_at: Date.now() });
+    await ctx.db.patch(senderConversation._id, { reported_to_parent_at: Date.now(), ...(args.intent === "done" && !senderConversation.has_pending_messages ? { worker_return: "done" as const } : {}) });
   }
 
   // Immediate liveness signal so the CLI can warn "the session looks offline" right away,

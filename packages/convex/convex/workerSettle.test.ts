@@ -84,13 +84,28 @@ describe("a spawned worker's settle wakes its parent", () => {
     expect(msg.content).toContain('title="Worker jx7afeya has stopped"');
   });
 
-  test("a worker that works on and settles again tells again", async () => {
+  test("a completed assignment does not report subsequent activity", async () => {
     const { ctx, tables } = world([worker("jx75tw6")], [session("jx75tw6", "done")]);
     await tell(ctx, "jx75tw6");
     const w = tables.conversations.find((c) => c._id === "conversations_jx75tw6");
     Object.assign(w, { message_count: 60, thread_state: "Raised the gate cap", thread_state_msg_count: 59 });
-    expect(await tell(ctx, "jx75tw6")).toEqual({ told: 1 });
-    expect(wakes(tables)).toHaveLength(2);
+    expect((await tell(ctx, "jx75tw6")).told).toBe(0);
+    expect(wakes(tables)).toHaveLength(1);
+  });
+
+  test("one idle fallback, then completion, even with intervening turns", async () => {
+    const w = worker("jx75tw6", { thread_state_status: undefined });
+    const status = session("jx75tw6", "idle");
+    const { ctx, tables } = world([w], [status]);
+    expect((await tell(ctx, "jx75tw6")).told).toBe(1);
+    w.message_count++;
+    expect((await tell(ctx, "jx75tw6")).told).toBe(0);
+    status.agent_status = "done";
+    expect((await tell(ctx, "jx75tw6")).told).toBe(1);
+    w.message_count++;
+    status.agent_status = "permission_blocked";
+    expect((await tell(ctx, "jx75tw6")).told).toBe(1);
+    expect(wakes(tables)).toHaveLength(3);
   });
 
   test("stalls and blocks tell too, in their own words", async () => {
