@@ -77,3 +77,14 @@ test('a tapped link opens through the app, never the system browser, and the can
   // Its screen would open under the canvas, so the canvas is gone.
   expect(shown()).toBe(0);
 });
+
+test("the closed card of a canvas with a script never shows text from before the script ran", async () => {
+  const card = async (code: string) => {
+    await TestRenderer.act(async () => { r = TestRenderer.create(<CastCanvas code={code} live />); });
+    return r.root.findAllByType('Text' as any).map((t) => t.props.children);
+  };
+  const body = '<p>NOT RUNNING, frames 0</p>';
+  expect(await card(`<div data-canvas-title="Owl">${body}</div><script>1</script>`)).toEqual(['Owl']);
+  expect(await card(`${body}<script>1</script>`)).toEqual(['Interactive']);
+  expect(await card(`<div data-canvas-title="Owl">${body}</div>`)).toEqual(['Owl', 'NOT RUNNING, frames 0']);
+});
