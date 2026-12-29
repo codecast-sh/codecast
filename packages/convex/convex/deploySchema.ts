@@ -205,6 +205,8 @@ export const deployTables = {
     updated_at: v.number(),
   })
     .index("by_mark_due", ["mark_due_at"])
+    // One workspace's leases of a window (shipToLive.ciLeases).
+    .index("by_workspace_queued", ["workspace", "queued_at"])
     .index("by_repository_sha_lane", ["repository", "sha", "lane"])
     .index("by_repository_lane_status", ["repository", "lane", "status", "queued_at"])
     // Landing runs and main runs, each on its own (ciLeases.pending).
