@@ -32,6 +32,7 @@ web/app/explore/page.tsx 1  # signed-out or guest page, its viewer has no store
 web/app/join/[code]/page.tsx 2  # signed-out or guest page, its viewer has no store
 web/app/meet/[token]/page.tsx 2  # signed-out or guest page, its viewer has no store
 web/app/oauth/authorize/page.tsx 1  # signed-out or guest page, its viewer has no store
+web/app/settings/installed-apps/page.tsx 1  # holds an installed page's gate keys, and its permissions drive grants
 web/app/settings/profile/page.tsx 1  # live presence or an in-flight request, a held answer would be false
 web/app/settings/team/join/page.tsx 1  # signed-out or guest page, its viewer has no store
 web/app/settings/team/page.tsx 1  # preview of a consequential act, must be current
@@ -42,6 +43,7 @@ web/app/team/[username]/page.tsx 1  # debt: move to the store
 web/app/team/charts/page.tsx 1  # debt: move to the store
 web/app/u/[username]/page.tsx 4  # signed-out or guest page, its viewer has no store
 web/components/AuthProviderButtons.tsx 1  # signed-out or guest page, its viewer has no store
+web/components/CollabComposer.tsx 1  # whether the viewer may send, must be current
 web/components/ConfigEditor.tsx 1  # live presence or an in-flight request, a held answer would be false
 web/components/DesktopProvider.tsx 2  # a gate or a desktop handoff, acts on the live answer only
 web/components/GuestSuggestComposer.tsx 1  # signed-out or guest page, its viewer has no store
@@ -57,6 +59,7 @@ web/components/calls/RoomThread.tsx 1  # a call in progress, its live transcript
 web/components/chat/ChatSearch.tsx 1  # search results, answered per keystroke
 web/components/conversation/NewSessionSharing.tsx 1  # who will see a new session, must be current
 web/components/editor/CollabDocEditor.tsx 2  # live presence or an in-flight request, a held answer would be false
+web/components/installedApps/InstallAsApp.tsx 1  # its answer can hold a page's gate keys
 web/components/installedApps/InstalledAppsFacts.tsx 1  # a gate or a desktop handoff, acts on the live answer only
 web/components/live/SharedLiveArtifact.tsx 1  # signed-out or guest page, its viewer has no store
 web/components/ops/RemoveSource.tsx 1  # preview of a consequential act, must be current
@@ -64,15 +67,19 @@ web/components/priorities/StartLinkNotice.tsx 1  # who will see a new session, m
 web/components/secrets/AccessSection.tsx 2  # access and secrets, never kept on disk
 web/components/secrets/SaveSignin.tsx 2  # access and secrets, never kept on disk
 web/components/settings/AccessLogPanel.tsx 1  # access and secrets, never kept on disk
+web/components/settings/McpToolReview.tsx 1  # preview of a consequential act, must be current
 web/components/settings/PasskeysSection.tsx 1  # access and secrets, never kept on disk
 web/components/settings/SharePanel.tsx 1  # preview of a consequential act, must be current
 web/components/simple/assistantPromise.ts 1  # a gate or a desktop handoff, acts on the live answer only
 web/components/simple/billing.ts 2  # a gate or a desktop handoff, acts on the live answer only
 web/components/simulator/SimulatorPane.tsx 1  # whether a machine is reachable right now
+web/components/team/InvitePanel.tsx 1  # holds the team's invite code
 web/components/terminal/ConversationTerminal.tsx 1  # whether a machine is reachable right now
 web/hooks/useArtifactContentSearch.ts 1  # search results, answered per keystroke
 web/hooks/useAutoScribe.ts 1  # a call in progress, its live transcript
 web/hooks/useCallSearch.ts 1  # search results, answered per keystroke
+web/hooks/useChatTyping.ts 1  # live presence or an in-flight request, a held answer would be false
+web/hooks/useConversationMessages.ts 1  # one-time lookups of where a jump lands
 web/hooks/useDocPresence.ts 1  # live presence or an in-flight request, a held answer would be false
 web/hooks/useEnsureCommitFiles.ts 1  # live presence or an in-flight request, a held answer would be false
 web/hooks/useFileChangeBodies.ts 1  # the caller feeds the store with the answer
@@ -94,4 +101,3 @@ web/hooks/useTakeoverPreviews.ts 1  # preview of a consequential act, must be cu
 web/hooks/useTeamFeed.ts 1  # the caller feeds the store with the answer
 web/lib/calls/roomRecordingEnd.ts 1  # a call in progress, its live transcript
 web/lib/useProviderKeyCommand.ts 1  # live presence or an in-flight request, a held answer would be false
-web/components/settings/McpToolReview.tsx 1  # preview of a consequential act, must be current

@@ -21,14 +21,13 @@ export function useRoomThreadUnread(
   roomKey: string | null | undefined,
   open = false,
 ): { rows: ThreadRow[] | null | undefined; unread: number; latest: ThreadRow | null; arrived: ThreadRow | null } {
-  const rows = useStoredQuery(api.callChat.list, roomKey ? { room_key: roomKey } : "skip").data as
-    | ThreadRow[]
-    | null
-    | undefined;
+  const thread = useStoredQuery(api.callChat.list, roomKey ? { room_key: roomKey } : "skip");
+  const rows = thread.data as ThreadRow[] | null | undefined;
   const seen = useRoomThreadSeen(roomKey);
   const newestAt = rows?.[rows.length - 1]?.at ?? 0;
   const base = useRef<{ roomKey: string; at: number } | null>(null);
-  if (roomKey && rows && base.current?.roomKey !== roomKey) base.current = { roomKey, at: newestAt };
+  // The backlog is what the server's first answer holds: a held one is older, and the lines since would read as arrivals.
+  if (roomKey && thread.live && rows && base.current?.roomKey !== roomKey) base.current = { roomKey, at: newestAt };
   const b = base.current;
   const since = b && b.roomKey === roomKey ? b.at : Infinity;
   const arrived = rows?.findLast((r) => r.agent && r.at > since && isArrival(r)) ?? null;
