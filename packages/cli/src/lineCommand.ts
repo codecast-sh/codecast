@@ -169,11 +169,26 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       if (after?.status !== "live") process.exit(code || 1);
     });
   registerDeployPauseCommands(deploy, deps);
+  // A runner can wake after its deploy moved. Name the machine even with an older, unbound login.
+  const deployPost = async (path: string, body: Record<string, unknown>, exitOnError = true) => {
+    if (path === "/cli/line/deploy/report") body = { ...body, device_id: (await import("./remote/device.js")).deviceId() };
+    return apiPost(deps, path, body, { exitOnError });
+  };
   deploy.command("send-phase", { hidden: true })
     .argument("<deploy>").argument("<phase>")
     .action(async (deploy: string, send_phase: string) => {
+      const result = await deployPost("/cli/line/deploy/report", { deploy, status: "running", send_phase });
+      if (result.inputs) console.log(JSON.stringify(result.inputs));
+    });
+  deploy.command("queue-finalize", { hidden: true })
+    .argument("<deploy>")
+    .action(async (deploy: string) => {
       const { deviceId } = await import("./remote/device.js");
-      await apiPost(deps, "/cli/line/deploy/report", { deploy, status: "running", device_id: deviceId(), send_phase });
+      const { awaitLive } = await import("./lineDeployLive.js");
+      const inputs = JSON.parse((await import("node:fs")).readFileSync(0, "utf8"));
+      const job = await apiPost(deps, "/cli/deploys/queue-finalize", { deploy, device_id: deviceId(), inputs }, { retries: 2 });
+      console.log(`Waiting for Linux finalize ${job}`);
+      process.exit(await awaitLive({ deploy: job, waitMs: 90 * 60_000, read: ref => apiPost(deps, "/cli/deploys/get", { ref }, { read: true }) }));
     });
   deploy
     .command("targets")
@@ -243,7 +258,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .action(async (ref: string) => {
       const { runDeployGraph, deployProfileFor } = await import("./lineDeploy.js");
       const root = process.env.CODECAST_CWD || process.cwd();
-      const post = (path: string, body: Record<string, unknown>) => apiPost(deps, path, body);
+      const post = deployPost;
       const d = await apiPost(deps, "/cli/deploys/get", { ref }, { read: true });
       if (!d) { console.error(`No deploy ${ref}`); process.exit(1); }
       // A target's deploy (it names an action) runs the target's commands; a line's, the profile's [line.deploy].
@@ -291,8 +306,8 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const r = await runDeployStep({
         step: step as any, deploy: ref, root: profileRoot, profile, runId: options.run || undefined,
         read,
-        post: (path, body) => apiPost(deps, path, body),
-        report: (path, body) => apiPost(deps, path, body, { exitOnError: false }),
+        post: deployPost,
+        report: (path, body) => deployPost(path, body, false),
       }).finally(() => held?.release());
       // The command's own output is the station's output already; only the exit and its cause are said again, last, where
       // the Returned station's note reads them (`exited 1: <cause>`).
@@ -306,7 +321,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const { watchDeploy } = await import("./lineDeploy.js");
       const { loadLineProfile } = await import("./lineProfile.js");
       const { profile } = loadLineProfile(process.env.CODECAST_CWD || process.cwd());
-      console.log(await watchDeploy({ deploy: ref, watchDays: profile.watch_days, read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }), post: (path, body) => apiPost(deps, path, body) }));
+      console.log(await watchDeploy({ deploy: ref, watchDays: profile.watch_days, read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }), post: deployPost }));
     });
   deploy
     .command("return")
@@ -324,7 +339,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const r = await returnDeploy({
         deploy: ref, runId: options.run || undefined, note: options.note, scope: where, read,
         readRun: (id) => apiPost(deps, "/cli/workflow-runs/get", { run_id: id }, { read: true }),
-        post: (path, body) => apiPost(deps, path, body),
+        post: deployPost,
       });
       const { LINE_DEPLOY_STEP_LABELS } = await import("@codecast/shared/contracts/lineDeploy");
       if (r.movedTo) return void console.log(`${ref} could not be sent from this machine; ${r.movedTo} sends it`);

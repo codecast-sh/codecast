@@ -19,7 +19,7 @@ const MAC = "aaaa1111c0ffee01";
 const sha = (n: number) => `${n.toString(16).padStart(2, "0")}ab`.repeat(10);
 const CLI = { name: "cli", command: "scripts/cut.sh $sha", runs: "here" as const, live: { kind: "json" as const, url: "https://dl.example.dev/latest.json", sha_field: "sourceCommit", version_field: "version" }, policy: "press" as const, paths: ["cli/**"], machine: "aaaa1111", fallback_workflow: "cut-cli-release.yml" };
 
-async function world(opts: { macSeen?: number; target?: Record<string, unknown>; sha?: string | null } = {}) {
+async function world(opts: { repository?: string; macSeen?: number; target?: Record<string, unknown>; sha?: string | null } = {}) {
   const t = convexTest(schema, allModules);
   const now = Date.now();
   const ids = await t.run(async (ctx) => {
@@ -32,12 +32,12 @@ async function world(opts: { macSeen?: number; target?: Record<string, unknown>;
     for (const n of [1, 2, 3]) {
       await ctx.db.insert("commits", {
         sha: sha(n), message: `change ${n}`, author_name: "Ana", author_email: "a@x", timestamp: now - 60_000, files_changed: 1, insertions: 1, deletions: 0,
-        repository: REPO, team_id: team, branch: "main", main_at: now - 60_000 + n, files: [{ filename: `cli/${n}.ts`, status: "modified", additions: 1, deletions: 0, changes: 1 }],
+        repository: opts.repository ?? REPO, team_id: team, branch: "main", main_at: now - 60_000 + n, files: [{ filename: `cli/${n}.ts`, status: "modified", additions: 1, deletions: 0, changes: 1 }],
       } as any);
     }
     return { user, team, workspace: `team:${team}` };
   });
-  await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: ids.team, repository: REPO, targets: [(opts.target ?? CLI) as any], device_id: MAC, root: "/src/codecast" });
+  await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: ids.team, repository: opts.repository ?? REPO, targets: [(opts.target ?? CLI) as any], device_id: MAC, root: "/src/codecast" });
   await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: ids.team, target: "cli", ...(opts.sha === null ? {} : { sha: opts.sha ?? sha(2) }) } as any);
   const deploys = () => t.run(async (ctx) => await ctx.db.query("deploys").collect());
   const dp = async (short = "dp-1") => (await deploys()).find((d) => d.short_id === short)!;
@@ -381,4 +381,57 @@ describe("the fallback cut's run", () => {
     expect(await w.next()).toEqual({ waiting: "dp-1 is going out" });
     expect((await w.dp("dp-2")).dispatch).toMatchObject({ state: "queued" });
   });
+});
+
+describe("the Mac hands a signed cut to Linux once", () => {
+  for (const lost of ["offline", "full", "during build", "publishing", "unpublished", "no primary"]) {
+    test(lost, async () => {
+      const repository = "codecast-sh/codecast";
+      const { t, user, team, dp, sweep, patchDeploy, deploys } = await world({ repository });
+      const first = "bbbb2222c0ffee02", second = "cccc3333c0ffee03";
+      const linux = { name: "cli-finalize", command: "bun scripts/cli-release-finalize.ts $sha", machine: first, paths: [], policy: "press" as const, runs: "here" as const, live: { kind: "marker" as const } };
+      for (const device_id of [first, second]) {
+        await t.run(async ctx => { await ctx.db.insert("devices", { user_id: user, device_id, label: device_id, platform: "linux", last_seen: Date.now() } as any); });
+        if ((lost === "unpublished" && device_id === second) || (lost === "no primary" && device_id === first)) continue;
+        await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: team, repository, device_id, root: "/repo",
+          targets: [CLI, linux, { ...linux, name: "mobile", standby: [second] }] });
+      }
+      const running = (deploy: string, device_id: string, extra: Record<string, unknown>) =>
+        t.mutation(api.deploys.report, { api_token: TOKEN, deploy, device_id, status: "running", ...extra });
+      await running("dp-1", MAC, { entering: "send" });
+      const identity = { version: "1.2.3", source_commit: sha(2) };
+      const inputs = { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false };
+      const ask = (device_id: string) => t.mutation(api.deployTargets.queueFinalize, { api_token: TOKEN, device_id, deploy: "dp-1", inputs });
+      await expect(ask(second)).rejects.toThrow("Only the machine");
+      const job = await ask(MAC);
+      expect(await ask(MAC)).toBe(job);
+      expect(await deploys()).toHaveLength(2);
+      const prepare = async (machine: string) => {
+        await running(job, machine, { entering: "send" });
+        expect(await running(job, machine, { send_phase: "preparing" })).toMatchObject({ inputs });
+      };
+      if (lost === "full") {
+        await t.mutation(api.deploys.report, { api_token: TOKEN, deploy: job, device_id: first, status: "failed", note: "Stopped at Send: device busy: all slots taken" });
+      } else {
+        if (lost === "during build" || lost === "publishing") await prepare(first);
+        if (lost === "publishing") await running(job, first, { send_phase: "publishing" });
+        await patchDeploy({ updated_at: 1 }, job);
+        await t.run(async ctx => {
+          const devices = await ctx.db.query("devices").collect();
+          await ctx.db.patch(devices.find(d => d.device_id === first)!._id, { last_seen: 1 });
+        });
+        await sweep();
+      }
+      const stays = lost === "publishing" || lost === "unpublished";
+      expect((await dp(job)).device_id).toBe(stays ? first : second);
+      if (!stays) {
+        await prepare(second);
+        await expect(running(job, first, { send_phase: "publishing" })).rejects.toThrow();
+        await running(job, second, { send_phase: "publishing" });
+        await expect(running(job, second, { send_phase: "publishing" })).rejects.toThrow();
+      }
+      expect(await sweep()).toEqual({ moved: [] });
+      expect((await dp()).device_id).toBe(MAC);
+    });
+  }
 });
