@@ -6,12 +6,17 @@ import type { Message, MessageFeedDensity, TimelineItem } from "../components/co
 import { assistantParts } from "../lib/assistantParts";
 import { cleanKeepsSystemRow } from "../lib/cleanThread";
 import { isLimitNoticeSuperseded } from "../lib/conversationProcessor";
-import { commitToExternalEventRow, foldExternalEventRuns } from "../lib/externalEvents";
+import { commitToExternalEventRow, foldExternalEventRuns, pullRequestToExternalEventRow } from "../lib/externalEvents";
 import { foldHostedRetries, type RetryFoldRow } from "../lib/hostedNotice";
 import { drawnWorkflowEvent } from "../lib/rowDraws";
 import type { useTimelineTurns } from "./useTimelineTurns";
 
 type Turns = ReturnType<typeof useTimelineTurns>;
+
+/** A row of git activity: an event, or a linked commit's or pull request's card. */
+export function isGitItem(item: TimelineItem): item is Extract<TimelineItem, { type: "external_event" | "commit" | "pull_request" }> {
+  return item.type === "external_event" || item.type === "commit" || item.type === "pull_request";
+}
 
 /** Which transcript rows draw nothing as the feed stands, and the git rows that fold across them. */
 export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded }: Pick<Turns, "userMsgKindMap" | "turnAggregates" | "cleanRows" | "hiddenRows" | "nudgeRuns"> & {
@@ -115,12 +120,13 @@ export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggr
     const clean = cleanRows?.get(msg._id);
     return !assistantParts(clean ? { content: clean.text, toolCalls: clean.tools } : { ...msg, toolCalls: msg.tool_calls }, showThinking).visible;
   };
-  // Commits, pushes and the rest of a session's git activity draw as one row
+  // Git rows one after another, whatever their kind, draw as one row
   // when nothing the reader sees sits between them.
   const gitRuns = useMemo(
     () => foldExternalEventRuns(timeline.map((item, index) =>
       item.type === "external_event" ? { event: item.data }
         : item.type === "commit" ? { event: commitToExternalEventRow(item.data) }
+        : item.type === "pull_request" ? { event: pullRequestToExternalEventRow(item.data) }
         : item.type === "message" ? { drawsNothing: () => drawsNothing(item.data as Message, index) }
         : {})),
     // What drawsNothing reads.

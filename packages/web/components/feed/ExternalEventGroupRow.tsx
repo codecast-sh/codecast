@@ -65,6 +65,12 @@ export function ExternalEventGroupRow({
   // A run across worktrees names how many branches it touched; one branch names itself.
   const branches = uniqueBy(group.events.map((e) => e.branch).filter((b): b is string => !!b), (b) => b);
   const branch = branches.length > 1 ? `${branches.length} branches` : branches[0];
+  const prs = uniqueBy(group.events.filter((e) => e.pr_number !== undefined), (e) => `${e.repository}#${e.pr_number}`);
+  const prLabel = prs.length > 1 ? `${prs.length} PRs` : prs.length ? `#${prs[0].pr_number}` : null;
+  // A transcript line says what needs acting on, then names the change, then counts the rest.
+  const urgent = group.phrases.filter((p) => p.accent === "red");
+  const named = group.phrases.find((p) => p.title) ?? (urgent.length ? undefined : lead);
+  const first = [...urgent, ...(named ? [named] : [])];
   const newest = events[0];
   const oldest = events[events.length - 1];
 
@@ -121,15 +127,16 @@ export function ExternalEventGroupRow({
             ) : null}
             {transcript ? (
               <>
-                {phrase(lead)}
+                {first.map((p) => <React.Fragment key={p.kind}>{phrase(p)}</React.Fragment>)}
                 {/* On a narrow pane the extras give way first, then the title. */}
                 <span className="truncate min-w-0 shrink-[9999]">
-                  {group.phrases.slice(1).map((p) => (
+                  {group.phrases.filter((p) => !first.includes(p)).map((p) => (
                     <React.Fragment key={p.kind}>
                       <span className="text-sol-text-dim/50 mr-1.5">·</span>
-                      <span className="text-sol-text mr-1.5">{p.text}</span>
+                      <span className="text-sol-text mr-1.5" style={p.accent ? { color: accentVar(p.accent) } : undefined}>{p.text}</span>
                     </React.Fragment>
                   ))}
+                  {prLabel ? <span className="font-mono text-sol-text-dim/80 mr-1.5">{prLabel}</span> : null}
                   {branch ? <span className="font-mono text-sol-text-dim/80" title={branches.join("\n")}>{branch}</span> : null}
                 </span>
               </>
