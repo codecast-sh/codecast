@@ -326,14 +326,17 @@ export function createSessionOwnersSlice(): SessionOwnersSliceActions {
           stamps.parent_conversation_id = change.adopt_parent;
           stamps.adopted_at = row.adopted_at ?? Date.now();
           stamps.parent_released_at = row.parent_released_at ?? Date.now();
+          stamps.owners_changed_at = Date.now();
         } else if (change.detach_parent) {
           stamps.parent_conversation_id = null;
           stamps.adopted_at = null;
         } else if (change.restore_parent && next.parentSession) {
           stamps.parent_released_at = null;
         } else if (parentBefore && !next.parentSession) {
-          // Released, or taken over: the link stays, stamped released.
+          // Released, or taken over: the link stays, stamped released, and by
+          // a person, so a finished one is listed too (shared finishedChild).
           stamps.parent_released_at = row.parent_released_at ?? Date.now();
+          stamps.owners_changed_at = Date.now();
         }
         for (const [field, value] of Object.entries(stamps)) if ((row[field] ?? null) !== (value ?? null)) row[field] = value;
       }
