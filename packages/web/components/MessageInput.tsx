@@ -66,7 +66,7 @@ import { DictateControls } from "./dictation/DictateControls";
 import { composerChord, isReplayedKey, replayKey, useComposerDictation } from "../lib/dictation/useDictation";
 import type { ComposeEditorHandle } from "./editor/ComposeEditor";
 import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
-import { inFlightPending, isAliveIdleStatus, pendingRowHoldReason, type LiveAgentStatus } from "../lib/pendingBanner";
+import { deliverableAt, inFlightPending, isAliveIdleStatus, pendingRowHoldReason, type LiveAgentStatus } from "../lib/pendingBanner";
 import { ghostRestartContextFor, deriveRestartStage, restartPhaseOf } from "../hooks/useSessionRestart";
 import { useConversationCommands } from "../hooks/useSessionCommands";
 import { latestRestartRow, recoveryProgressSince, requestSessionRestart, sessionCommandStartedAt } from "../lib/sessionCommands";
@@ -454,7 +454,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       autoRestartTriggeredRef.current = false;
       return;
     }
-    const age = Date.now() - existingPending.created_at;
+    const age = Date.now() - deliverableAt(existingPending);
     // Stale pendings from old sessions are noise — only banner for recent messages
     if (age > 10 * 60_000) return;
     if (isExistingMessageDead) {

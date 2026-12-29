@@ -236,9 +236,14 @@ export function pendingMessageHeldForStop(messageId: string, pending?: PendingLo
   return row?.status === "held" && !!row.queued;
 }
 
-/** When the message could first be delivered: its send, or its release for one that was held. Every "late" clock starts here. */
+/** When a message could first be delivered: its send, or its release for one that was held. Every "late" clock, the bubble's and the composer's, starts here. */
+export function deliverableAt(row: { created_at: number; deliverable_at?: number }): number {
+  return Math.max(row.created_at, row.deliverable_at ?? row.created_at);
+}
+
+/** The same for a bubble, which knows its message's id and send time. */
 export function pendingMessageDeliverableAt(messageId: string, sentAt: number, pending?: PendingLookup | null): number {
-  return Math.max(sentAt, serverPendingRowFor(messageId, pending)?.deliverable_at ?? sentAt);
+  return deliverableAt({ created_at: sentAt, deliverable_at: serverPendingRowFor(messageId, pending)?.deliverable_at });
 }
 
 /** Whether the server marked this submitted message unconfirmed (no echo arrived, or a later send bypassed it). */

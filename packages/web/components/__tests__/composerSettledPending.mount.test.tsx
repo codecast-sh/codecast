@@ -54,12 +54,12 @@ beforeEach(() => {
   } as any);
 });
 
-async function composerStatusFor(status: string): Promise<string> {
+async function composerStatusFor(status: string, row: Record<string, unknown> = {}): Promise<string> {
   // Past every stuck threshold (30-120s) and inside the 10 minute window.
   const createdAt = Date.now() - 3 * 60_000;
   useInboxStore.setState({
     pendingMessageStatus: {
-      [CONV_ID]: { _id: CONV_ID, conversation_id: CONV_ID, message_id: "pm_settled_1", client_id: "c1", created_at: createdAt, retry_count: 0, status, content: "hi" },
+      [CONV_ID]: { _id: CONV_ID, conversation_id: CONV_ID, message_id: "pm_settled_1", client_id: "c1", created_at: createdAt, retry_count: 0, status, content: "hi", ...row },
     },
   } as any);
   const { MessageInput } = await import("../MessageInput");
@@ -94,3 +94,18 @@ for (const status of ["delivered", "cancelled"]) {
     expect(commands).toEqual([]);
   });
 }
+
+// Stop and send holds its message until the turn has stopped. Its delivery
+// starts at the release, and a resume then would interrupt it.
+test("a message released just now is not late for the time it was held", async () => {
+  const text = await composerStatusFor("pending", { queued: true, deliverable_at: Date.now() });
+  expect(text).not.toContain("Waiting for connection");
+  expect(text).not.toContain("Cancel");
+  expect(commands).toEqual([]);
+});
+
+test("a released message still undelivered past the threshold resumes, however long it was held", async () => {
+  const text = await composerStatusFor("pending", { queued: true, created_at: Date.now() - 20 * 60_000, deliverable_at: Date.now() - 3 * 60_000 });
+  expect(text).toContain("Cancel");
+  expect(commands).toContain("resumeSession");
+});
