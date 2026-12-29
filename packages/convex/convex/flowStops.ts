@@ -298,7 +298,7 @@ async function handIncident(ctx: any, cause: Doc<"tasks">, owner: ChangeOwner, n
   await patchTask(ctx, cause, { assignee: to, updated_at: now });
   await subscribeUser(ctx, owner.user_id, cause._id, "assignee", "agent");
   const said = `${cause.short_id} "${cause.title}" stops other changes, and it is yours to clear.`;
-  if (owner.session) await tellOwnerSession(ctx, owner.session, `${said} Each of those changes resumes when it closes. Read it with cast task show ${cause.short_id}.`, `incident:${cause._id}`);
+  if (owner.session) await tellOwnerSession(ctx, owner.session, `${said} Read it with cast task show ${cause.short_id}, resolve the cause, and verify recovery before closing it. Closing it resumes the blocked changes.`, `incident:${cause._id}`);
   else await emitNotification(ctx, { event_type: "task_assigned", actor_name: "codecast", entity_type: "task", entity_id: String(cause._id), message: said, direct_recipient_id: owner.user_id });
 }
 
