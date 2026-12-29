@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { blockedHeadlineCause } from "@codecast/convex/convex/ccAccountsShared";
+import { keptStoppedText } from "@codecast/shared/contracts";
 import { tActive } from "@codecast/shared/i18n";
 import { apiErrorBadge } from "./apiErrorBadge";
 import { nothingToContinue } from "./limitContinue";
@@ -88,9 +89,7 @@ export async function reviveBlockedSessions({
     // A machine kept for its records starts nothing: its sessions got no
     // command either, and each says so itself (session_error).
     const { kept_ids: keptIds = [], kept_on: keptOn = [] } = res as { kept_ids?: string[]; kept_on?: string[] };
-    const keptText = keptIds.length > 0
-      ? `${keptIds.length} left stopped: ${keptOn.join(", ")} ${keptOn.length === 1 ? "is kept for its" : "are kept for their"} records`
-      : "";
+    const keptText = keptStoppedText(keptIds.length, keptOn);
     if (nothingToContinue(res)) {
       if (keptText) toast.info(keptText);
       for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
