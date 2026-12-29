@@ -29,6 +29,10 @@ import { isPriorityCard, priorityCardVisibleTo, PRIORITY_CARD_HANDOFF_REFUSED } 
 type Ctx = { db: any };
 type StackRow = Doc<"decision_stacks">;
 
+// Giving a stack to a role writes grants, so it takes a signed-in person, as a card's own grant does
+// (sessionDecisions.grant): every agent session holds its host's token, and a role's host may delegate to it.
+const delegateNeedsPerson = (ref: string) => ({ error: `Only a signed-in person gives a stack to a role: on its page, https://codecast.sh/decisions/stacks${ref ? `/${ref}` : ""}` });
+
 function seatOf(stack: StackRow): ScopedSeat {
   return { host_user_id: stack.owner_user_id, scope_user_id: stack.scope_user_id, team_id: stack.team_id };
 }
@@ -203,6 +207,7 @@ export const createStack = mutation({
     const userId = await authUser(ctx, args.api_token);
     if (!userId) return { error: "Unauthorized" };
     const { api_token: _t, ...rest } = args;
+    if (_t && (args.delegate || args.policy?.delegate_role_id)) return delegateNeedsPerson("");
     return createStackCore(ctx, userId, rest);
   },
 });
@@ -333,6 +338,7 @@ export const setStackPolicy = mutation({
     const found = await accessibleStack(ctx, userId, args.stack, true);
     if ("error" in found) return found;
     const { stack } = found;
+    if (args.api_token && args.delegate) return delegateNeedsPerson(stack.short_id);
     const now = Date.now();
     const policy = { ...stack.policy };
     if (args.clear_auto_default) policy.auto_default_after_ms = undefined;
