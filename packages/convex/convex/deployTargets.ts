@@ -42,7 +42,6 @@ import {
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
-import { noteNews, statusNews } from "./lib/githubNews";
 import { checkSuiteCi, ciOf, deliveredCi, greenCommitHolding, mergePick, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
@@ -612,12 +611,7 @@ export const backfillStatuses = internalMutation({
   args: { rows: v.array(v.object({ repository: v.string(), sha: v.string(), context: v.string(), state: v.string(), url: v.optional(v.string()), description: v.optional(v.string()), at: v.number() })) },
   handler: async (ctx, args) => {
     const out: string[] = [];
-    for (const r of args.rows) {
-      // Skipped only for a status GitHub sent after this read. The one it read may have been heard before a target
-      // named its context, and recorded no deploy then: read back, it counts as the later word (DP14).
-      if ((await noteNews(ctx, { about: statusNews(r.repository, r.sha, r.context), said_at: r.at }, Date.now())).old) continue;
-      out.push(...(await recordGithubDeployStatus(ctx, { ...r, on_default_branch: true })));
-    }
+    for (const r of args.rows) out.push(...(await recordGithubDeployStatus(ctx, { ...r, on_default_branch: true })));
     return out;
   },
 });

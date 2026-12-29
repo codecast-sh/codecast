@@ -1,6 +1,8 @@
 // Pure readers of GitHub pull request and review payloads, in the shapes the
 // pull_requests and reviews rows store (githubWebhooks.ts writes them).
 
+import { v } from "convex/values";
+
 // GitHub's review states, mapped onto the ones this schema stores. A dismissed
 // review has been withdrawn: it stays in the history as dismissed, and the
 // review decision counts it as nothing.
@@ -11,6 +13,8 @@ export function mapReviewState(state: string | undefined): "approved" | "changes
   if (normalized === "dismissed") return "dismissed";
   return "commented";
 }
+
+export const autoMergeValidator = v.union(v.null(), v.object({ merge_method: v.optional(v.string()), enabled_by: v.optional(v.string()) }));
 
 /** GitHub's auto-merge request on a pull request payload, in the row's shape. */
 export function autoMergeFrom(prPayload: any): { merge_method?: string; enabled_by?: string } | null {

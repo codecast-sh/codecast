@@ -157,15 +157,28 @@ test("renamed since: the row's tasks are those GitHub's title names now, not the
   expect((await task.read()).status).toBe("in_review");
 });
 
-test("a sync stored the merge without its tasks and the close was heard: the late opened links and lands them", async () => {
+test("a sync stored the merge without its tasks: the close links and lands them, or the late opened when that close linked none", async () => {
+  const landed = { status: "done", landed: { own_at: Date.parse(MERGED_AT) + 60_000 }, stands: "landed" };
+  const stored = { state: "merged", head_ref: "ct-9-fix-thing", merged_at: Date.parse(MERGED_AT) };
   const w = await world(onTask(merged));
   const task = await w.waitingTask();
-  await w.seed({ state: "merged", head_ref: "ct-9-fix-thing", merged_at: Date.parse(MERGED_AT) });
+  await w.seed(stored);
   await w.deliver("closed", onTask(merged));
-  expect((await task.read()).status).toBe("in_review");
+  expect(await task.read()).toMatchObject(landed);
   await w.deliver("opened", onTask(pull()));
-  expect(await task.read()).toMatchObject({ status: "done", landed: { own_at: Date.parse(MERGED_AT) + 60_000 }, stands: "landed" });
+  expect(await task.read()).toMatchObject(landed);
   expect(await w.heard()).toEqual(["pr_merged", "pr_opened"]);
+
+  // Closes heard before ct-120903 linked no tasks.
+  const before = await world(onTask(merged));
+  const waiting = await before.waitingTask();
+  const pr = await before.seed(stored);
+  await before.t.run((ctx) => ctx.db.insert("external_events", {
+    team_id: before.team, source: "github", repository: REPO, kind: "pr_merged", title: "Merged", pr_id: pr, dedupe_key: `pr_merged:${pr}`, created_at: Date.parse(MERGED_AT),
+  } as any));
+  expect((await waiting.read()).status).toBe("in_review");
+  await before.deliver("opened", onTask(pull()));
+  expect(await waiting.read()).toMatchObject(landed);
 });
 
 test("the team feed tells a merge once: by the opened that stored it, not again after a sync that told it", async () => {
