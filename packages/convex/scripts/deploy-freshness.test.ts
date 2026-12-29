@@ -245,6 +245,13 @@ describe("deploy.sh and a main that moves", () => {
     expect(r.stderr).toContain("BEHIND origin/main");
     expect(r.stderr).toContain("landed meanwhile");
   });
+
+  test("refuses the same way in a checkout whose plain fetch leaves main out", () => {
+    const r = deploy("git push -q origin main:feature && git -C ../work remote set-branches origin feature && git commit -q --allow-empty -m 'landed unseen' && git push -q origin main");
+    expect(r).toMatchObject({ code: 1, pushed: false, checked: true });
+    expect(r.stderr).toContain("BEHIND origin/main");
+    expect(r.stderr).toContain("landed unseen");
+  });
 });
 
 test("deploy.sh goes on when who is signed in to cast cannot be read: run.sh's refusal is not its own", () => {

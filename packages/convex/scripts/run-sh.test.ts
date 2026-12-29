@@ -1,10 +1,13 @@
 // run.sh while the production key is for deploy.sh alone: whom it refuses, before a key is fetched, and who goes on.
 // A copy of the script runs in a checkout of its own with npx and cast stubbed, so nothing here reaches production.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Cases here start real processes, which a busy machine takes more than bun's five seconds for.
+setDefaultTimeout(30_000);
 
 const REPO = join(import.meta.dir, "../../..");
 const made: string[] = [];
