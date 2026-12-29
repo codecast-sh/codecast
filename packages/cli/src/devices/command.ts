@@ -25,6 +25,8 @@ import {
   VAULT_LIST_BLOCK,
   type AgentToolSetupStatus,
 } from "@codecast/shared/contracts";
+import { apiPost } from "../castApi.js";
+import { convexSiteOf } from "@codecast/shared/contracts/convexSite";
 import { commandGroup } from "../commandGroupLookup.js";
 import { fmt, icons } from "../colors.js";
 import { formatAgeShort } from "../publishCommand.js";
@@ -102,6 +104,13 @@ function listNames(names: Map<string, { name: string; host?: string }>): Map<str
 }
 
 const seen = (d: any) => (d.online ? fmt.success("online") : fmt.muted(`${formatAgeShort(Date.now() - d.last_seen)} ago`));
+
+/** A session's full id from the short one people type. */
+async function sessionId(b: Backend, ref: string): Promise<string> {
+  const deps = { getCliEndpoint: () => ({ siteUrl: convexSiteOf(b.raw.url) ?? die("this server has no address for the command line"), apiToken: b.token }), detectCurrentSessionId: () => null };
+  const res = await apiPost(deps, "/cli/read", { conversation_id: ref, start_line: 1, end_line: 1 }, { read: true });
+  return res.conversation?.id ?? die(`no session ${ref}`);
+}
 
 function version(d: any, latest: string | null): string {
   if (!d.cli_version) return fmt.muted("—");
@@ -284,13 +293,18 @@ export function registerDevicesCommand(program: Command): void {
   devices
     .command("reserve <device> <purpose...>")
     .description("Keep one of your machines for one job: automatic placement skips it, so work lands there only by name (--device, a move, a line slot)")
-    .action(async (needle: string, words: string[]) => {
+    .option("--allow <session>", "On a machine kept for its records: a session that may still go on over a usage limit when named alone, or also change account with <session>:move. Repeat for more; the list replaces the one before, and --allow none empties it", (v: string, all: string[]) => [...all, v], [] as string[])
+    .action(async (needle: string, words: string[], o: { allow: string[] }) => {
       const purpose = words.join(" ").trim();
       if (!purpose) die("Name the job it is kept for, e.g. cast devices reserve <device> Union line");
       const b = await backend();
       const d = await ownDevice(b, needle);
-      const res = await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, purpose });
-      console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} is reserved for ${res.reserved_for}`);
+      const allow = await Promise.all(o.allow.filter((ref) => ref !== "none").map(async (ref) => {
+        const move = ref.endsWith(":move");
+        return { conversation_id: await sessionId(b, move ? ref.slice(0, -5) : ref), ...(move ? { move } : {}) };
+      }));
+      const res = await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, purpose, ...(o.allow.length ? { allow } : {}) });
+      console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} is reserved for ${res.reserved_for}${allow.length ? `; ${allow.length} named session${allow.length === 1 ? "" : "s"} may go on` : ""}`);
     });
 
   devices

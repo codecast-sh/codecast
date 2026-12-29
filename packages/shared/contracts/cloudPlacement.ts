@@ -192,6 +192,13 @@ export const RECORDS_KEPT_NOTE =
 export const withoutKeptNote = (conv: { session_error?: string | null }): { session_error?: undefined } =>
   conv.session_error === RECORDS_KEPT_NOTE ? { session_error: undefined } : {};
 
+/** What a continue or an account switch left out, named by machine: "3 left stopped: Worker 1 is kept for its records". Empty when nothing was. */
+export function keptStoppedText(count: number | undefined, machines: readonly string[] = []): string {
+  if (!count) return "";
+  const why = machines.length === 1 ? `${machines[0]} is kept for its records` : `${machines.join(", ")} are kept for their records`;
+  return `${count} left stopped: ${why}`;
+}
+
 /** The cleaned purpose a person typed for a reservation, or null to clear it. */
 export function cleanReservationPurpose(raw: string | null | undefined): string | null {
   const purpose = (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
