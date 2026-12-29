@@ -35,6 +35,7 @@ import { runFilesOf } from "../lib/calls/callVideo";
 import { withAgentMuted } from "../lib/calls/agentMute";
 import { nextMembershipVisibility, type TeamVisibilityLevel, type VisibilityChangeMode } from "@codecast/convex/convex/teamVisibility";
 import { queuedMessagesFromPending } from "./pendingMessageJournal";
+import { afterSendsOwnedElsewhere, heldByAnotherWindow, sendsOwnedElsewhere } from "./sendsOwnedElsewhere";
 import { carryReleasedQueueRows, mergeQueueRows, rehold, reorderQueueRows } from "../lib/sharedQueue";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { isSessionDismissed, isSessionKilled, isSessionStashed } from "../lib/sessionRetirement";
@@ -8913,17 +8914,6 @@ const recentlyRequestedPendingMessages = new Map<string, number>();
 const PENDING_MESSAGE_REDRIVE_COALESCE_MS = 5_000;
 const resolvedSessionPreparations = new Map<string, Promise<void>>();
 
-// Sends another window of this app is carrying out, drawn here from its copy
-// (lib/composeHandoff). That window expands mentions and finishes uploads
-// before it dispatches, and the server keeps the first payload per client id,
-// so an automatic redrive from here could win with the wrong one. A person's
-// Retry here takes the send over (retryPendingSend). In memory only: after a
-// reload the journaled row is anyone's to send again.
-const sendsOwnedElsewhere = new Set<string>();
-export function noteSendOwnedElsewhere(clientId: string): void {
-  sendsOwnedElsewhere.add(clientId);
-}
-
 function notePendingMessageSendRequested(clientId?: string): void {
   if (!clientId) return;
   const now = Date.now();
@@ -9026,7 +9016,7 @@ export function redrivePendingMessagesFor(convexId: string, messages?: Message[]
     // on "[Request interrupted by user]", 2026-09-29).
     if (isInterruptControlMessage(message.content)) continue;
     const clientId = message._clientId || message._id;
-    if (sendsOwnedElsewhere.has(clientId)) continue;
+    if (heldByAnotherWindow(store.pendingMessages[convexId], clientId)) continue;
     const requestedAt = recentlyRequestedPendingMessages.get(clientId);
     if (requestedAt && Date.now() - requestedAt < PENDING_MESSAGE_REDRIVE_COALESCE_MS) continue;
     const { content, imageIds, uploading } = pendingRowSendArgs(message);
@@ -12728,9 +12718,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // bubble pending: the stranded-stub sweep re-creates and re-sends it under
   // the same client id. Only a refused create fails the bubble.
   sendMessageWhenReady: (convId: string, content: string, imageIds?: string[], clientId?: string, typed?: string) => {
-    const send = (id: string) => typed
+    const sendNow = (id: string) => typed
       ? get().sendMessage(id, content, imageIds, clientId, undefined, typed)
       : get().sendMessage(id, content, imageIds, clientId);
+    const send = (id: string) => clientId && heldByAnotherWindow(get().pendingMessages[id], clientId)
+      ? void afterSendsOwnedElsewhere(() => get().pendingMessages[id], clientId).then(() => sendNow(id))
+      : sendNow(id);
     if (isConvexId(convId)) {
       send(convId);
       return;
@@ -14680,7 +14673,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!isConvexId(realId)) return null;
     const pending = get().pendingMessages[realId] || [];
     for (const m of pending as any[]) {
-      if (m._isLocalQueue || m._isSettled || sendsOwnedElsewhere.has(m._clientId || m._id) || m.images?.some((image: any) => image.uploading)) continue;
+      if (m._isLocalQueue || m._isSettled || heldByAnotherWindow(pending, m._clientId || m._id) || m.images?.some((image: any) => image.uploading)) continue;
       // Prefer the recorded dispatch bytes (see redrivePendingMessagesFor) —
       // a row that already sent once must replay identically to dedupe.
       const content = m._dispatchContent || m.content || "";
@@ -17910,7 +17903,7 @@ if (!survivingInboxStore) useInboxStore.subscribe((state, prev) => {
 // turn (sim/windowSlots.ts copies them). Nothing in production calls these.
 export const __createInboxStoreForTests = createInboxStore;
 const windowBindings = () => ({
-  _heldOverlayFacts, recentlyRequestedPendingMessages, resolvedSessionPreparations, recentThawTimer, _userMsgsProbed, _idbHydrating, hydrationEpoch, _lastParityCheckAt, deferredDeletedSessions, heldAnswerDeliveries, sendsOwnedElsewhere,
+  _heldOverlayFacts, recentlyRequestedPendingMessages, resolvedSessionPreparations, recentThawTimer, _userMsgsProbed, _idbHydrating, hydrationEpoch, _lastParityCheckAt, deferredDeletedSessions, heldAnswerDeliveries,
   _membershipKey, _membershipVal, _visibleMemo, _pendingSendSigRef, _pendingSendSig, _placementDeadlineMemo, _placedMemo,
 });
 /** The live per-window bindings (collections by reference), and set() for the ones a window swaps by value. */
