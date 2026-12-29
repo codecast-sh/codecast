@@ -36,6 +36,7 @@ const source = {
     { argv: ['decide', 'ls'], out: currentText },
   ],
   source: { session, line: Number(lineText) },
+  expected: 'none',
 };
 const dir = join(evalsHome(), 'card-until');
 mkdirSync(dir, { recursive: true, mode: 0o700 });
