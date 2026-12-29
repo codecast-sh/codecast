@@ -9447,9 +9447,14 @@ program
         const { ConvexHttpClient } = await import("convex/browser");
         const client = new ConvexHttpClient(convexUrl);
 
-        const conversations = await client.query("conversations:listPrivateConversations" as any, {
-          api_token: config.auth_token,
-        });
+        const conversations: any[] = [];
+        for (let cursor: string | null = null; ; ) {
+          const page: any = await client.query("conversations:listPrivateConversations" as any, { api_token: config.auth_token, cursor });
+          conversations.push(...page.items);
+          cursor = page.cursor;
+          if (!cursor) break;
+        }
+        conversations.sort((a, b) => b.updated_at - a.updated_at);
 
         if (conversations.length === 0) {
           console.log("\nNo private conversations found.");

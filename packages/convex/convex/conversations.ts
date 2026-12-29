@@ -5687,61 +5687,62 @@ export const setSkipTitleGeneration = mutation({
   },
 });
 
+/** The start of what the person first wrote, for a session that has no title. */
+async function firstUserLine(ctx: Pick<QueryCtx, "db">, conversationId: Id<"conversations">): Promise<string | null> {
+  const messages = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversationId))
+    .order("asc")
+    .take(5);
+  const text = messages.find((m) => m.role === "user" && !m.tool_results?.length && m.content?.trim())?.content?.trim();
+  return text ? clipText(text, 120) + (text.length > 120 ? "..." : "") : null;
+}
+
+const PRIVATE_PAGE = 100;
+const PRIVATE_PAGE_BYTES = 6 * 1024 * 1024;
+const PRIVATE_TITLE_READS = 15;
+
+/** One page of the person's private sessions, newest first. A session's row can be large, so a page is bounded by bytes as well as count. */
+export async function privateConversationsPage(ctx: Pick<QueryCtx, "db">, userId: Id<"users">, cursor: string | null) {
+  const page = await ctx.db
+    .query("conversations")
+    .withIndex("by_user_private", (q) => q.eq("user_id", userId).eq("is_private", true))
+    .order("desc")
+    .paginate({ numItems: PRIVATE_PAGE, cursor, maximumBytesRead: PRIVATE_PAGE_BYTES });
+  let titleReads = 0;
+  const items = [];
+  for (const c of page.page) {
+    const title = c.title
+      || (titleReads++ < PRIVATE_TITLE_READS ? await firstUserLine(ctx, c._id) : null)
+      || (c.slug ? formatSlugAsTitle(c.slug) : null)
+      || "New Session";
+    items.push({
+      conversation_id: c._id,
+      session_id: c.session_id,
+      title,
+      agent_type: c.agent_type,
+      started_at: c.started_at,
+      updated_at: c.updated_at,
+      message_count: c.message_count,
+      project_path: c.project_path,
+    });
+  }
+  return { items, cursor: page.isDone ? null : page.continueCursor };
+}
+
 export const listPrivateConversations = query({
   args: {
     api_token: v.string(),
+    // Absent from a CLI that reads no pages: it gets the newest page as a plain list.
+    cursor: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Unauthorized: valid API token required");
     }
-
-    const conversations = await ctx.db
-      .query("conversations")
-      .withIndex("by_user_private", (q) => q.eq("user_id", authUserId).eq("is_private", true))
-      .collect();
-
-    const result = await Promise.all(
-      conversations.map(async (c) => {
-        const messages = await ctx.db
-          .query("messages")
-          .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id))
-          .order("asc")
-          .take(20);
-
-        let firstUserMessage = "";
-        for (const msg of messages) {
-          const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
-          if (msg.role === "user" && !hasToolResults) {
-            const text = msg.content?.trim();
-            if (text) {
-              firstUserMessage = clipText(text, 120);
-              if (text.length > 120) firstUserMessage += "...";
-              break;
-            }
-          }
-        }
-
-        const title = c.title
-          || firstUserMessage
-          || (c.slug ? formatSlugAsTitle(c.slug) : null)
-          || "New Session";
-
-        return {
-          conversation_id: c._id,
-          session_id: c.session_id,
-          title,
-          agent_type: c.agent_type,
-          started_at: c.started_at,
-          updated_at: c.updated_at,
-          message_count: c.message_count,
-          project_path: c.project_path,
-        };
-      })
-    );
-
-    return result.sort((a, b) => b.updated_at - a.updated_at);
+    const page = await privateConversationsPage(ctx, authUserId, args.cursor ?? null);
+    return args.cursor === undefined ? page.items.sort((a, b) => b.updated_at - a.updated_at) : page;
   },
 });
 
