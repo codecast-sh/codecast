@@ -19,6 +19,9 @@ describe("the time", () => {
     expect(time("2027-03-14 01:30 ET")).toBe(Date.UTC(2027, 2, 14, 6, 30));
     expect(time("2027-03-14 03:30 ET")).toBe(Date.UTC(2027, 2, 14, 7, 30));
     expect(() => time("2027-03-14 02:30 ET")).toThrow("skip that time");
+    for (const zone of ["ET", "America/New_York"]) expect(() => time(`2027-11-07 01:30 ${zone}`)).toThrow("ambiguous");
+    expect(time("2027-11-07T01:30-04:00")).toBe(Date.UTC(2027, 10, 7, 5, 30));
+    expect(time("2027-11-07T01:30-05:00")).toBe(Date.UTC(2027, 10, 7, 6, 30));
   });
   test("one that names no single instant is refused, with how to write it", () => {
     expect(() => time("2026-12-28 17:00")).toThrow('names no time zone');
