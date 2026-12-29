@@ -126,6 +126,43 @@ test("the merge came first: the late opened lands its task as the merge would ha
   expect(await w.told("pr_merged")).toBe(1);
 });
 
+const orders = <T,>(list: T[]): T[][] => (list.length < 2 ? [list] : list.flatMap((x, i) => orders([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest])));
+
+test("checks that failed are on the pull request and told once, whichever of them, its opened and a sync comes first", async () => {
+  const sha = "old-head";
+  for (const others of [[], ["sync"]]) for (const order of orders(["opened", "run", "suite", "status", ...others])) {
+    const w = await world(pull());
+    await w.t.run(async (ctx) => { for (const row of await ctx.db.query("agent_tasks").collect()) await ctx.db.patch(row._id, { event_filter: { event_type: "pr_check_failed", repository: REPO } }); });
+    const stored = async (event_type: string, body: Record<string, unknown>) => ({ event_id: await w.t.run((ctx) => ctx.db.insert("github_webhook_events", {
+      delivery_id: `c-${Math.random()}`, event_type, processed: false, created_at: Date.now(), payload: JSON.stringify({ repository: { full_name: REPO, default_branch: "main" }, sender: { login: "ci", id: 1 }, ...body }),
+    } as any)) });
+    const run = (status: string, conclusion: string | null) => ({ check_run: { id: 77, name: "test", status, conclusion, head_sha: sha, html_url: "https://ci/77", pull_requests: [{ number: 12 }], app: { slug: "other-ci" }, check_suite: { id: 9 } } });
+    const steps: Record<string, () => Promise<unknown>> = {
+      opened: () => w.deliver("opened", pull()),
+      // Its own created delivery comes after it finished.
+      run: async () => { for (const r of [run("completed", "failure"), run("queued", null)]) await w.t.mutation(internal.githubWebhooks.processCheckRunEvent, await stored("check_run", r)); },
+      suite: async () => w.t.mutation(internal.githubWebhooks.processCheckSuiteEvent, await stored("check_suite", { check_suite: { id: 9, status: "completed", conclusion: "failure", head_sha: sha, pull_requests: [{ number: 12 }], app: { name: "Other CI" } } })),
+      status: async () => w.t.mutation(internal.githubWebhooks.processStatusEvent, await stored("status", { sha, context: "lint", state: "failure", branches: [], created_at: OPENED_AT, updated_at: OPENED_AT })),
+      sync: () => w.t.mutation(internal.pull_requests.syncPRFromGitHub, {
+        team_id: w.team, github_pr_id: 555, repository: REPO, number: 12, title: "A change", body: "", state: "open", author_github_username: "ana", head_ref: "fix-thing", base_ref: "main", head_sha: sha,
+        created_at: Date.parse(OPENED_AT), updated_at: Date.parse(OPENED_AT),
+      }),
+    };
+    for (const step of order) {
+      const before = (await w.heard()).length;
+      await steps[step]();
+      if (step === "sync") expect([order, (await w.heard()).length]).toEqual([order, before]);
+    }
+    const row = await w.row();
+    const checks = (await w.t.run((ctx) => ctx.db.query("pull_request_parts").collect())).find((p) => p.part === "checks")?.checks ?? [];
+    expect([order, row.head_sha, row.checks_state, checks.map((c) => c.name).sort()]).toEqual([order, sha, "failure", ["lint", "test"]]);
+    // A suite that came before any run of it stood in for them, and was told as well when the row was there.
+    const failures = (await w.t.run((ctx) => ctx.db.query("external_events").collect())).filter((e) => e.kind === "pr_check").map((e) => e.title).filter((t) => t !== "CI failed: Other CI checks").sort();
+    expect([order, failures]).toEqual([order, ["CI failed: lint", "CI failed: test"]]);
+    if (order.indexOf("run") < order.indexOf("suite")) expect([order, await w.told("pr_check_failed")]).toEqual([order, 2]);
+  }
+});
+
 test("a push to the task's branch since the merge is not landed by a late opened", async () => {
   const w = await world(onTask(merged));
   const task = await w.waitingTask();

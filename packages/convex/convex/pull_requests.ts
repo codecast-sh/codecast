@@ -9,7 +9,7 @@ import { patchPullRequest } from "./prShepherd";
 import { noteNews, pullNews } from "./lib/githubNews";
 import { autoMergeValidator } from "./githubPrPayload";
 import { authorFieldsToWrite, pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
-import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts, writePrParts } from "./lib/prParts";
+import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts } from "./lib/prParts";
 import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
 import { linkPullRequestSessions, pullRequestsLinkedToConversation, syncPullRequestSessions, SESSION_CARD_MAX_SESSIONS, SESSION_CARD_PR_FIELDS } from "./lib/prSessions";
 import {
@@ -263,7 +263,7 @@ export const syncPRFromGitHub = internalMutation({
     }
 
     await noteNews(ctx, news);
-    const { base_sha, ...rowFields } = fields;
+    const { head_sha, base_sha, ...rowFields } = fields;
     const prId = await ctx.db.insert("pull_requests", {
       ...rowFields,
       author_github_username: args.author_github_username,
@@ -275,7 +275,8 @@ export const syncPRFromGitHub = internalMutation({
       pr_comment_posted: false,
       created_at: args.created_at,
     });
-    await writePrParts(ctx, prId, { base_sha });
+    // The head goes in where every head does, which brings the checks heard of it. Nothing is told: the webhook owns that.
+    await patchPullRequest(ctx, prId, { head_sha, base_sha, updated_at: args.updated_at });
     return { pr_id: prId, created: true };
   },
 });

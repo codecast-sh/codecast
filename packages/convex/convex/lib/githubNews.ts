@@ -22,11 +22,20 @@ export const pullNews = (github_pr_id: number) => `pull:${github_pr_id}`;
 /** Head, base, draft and reviewers as read from GitHub (applyMergeState): that read brings no title or state, so it is no news of those. */
 export const headNews = (github_pr_id: number) => `head:${github_pr_id}`;
 export const statusNews = (repository: string, sha: string, context: string) => `status:${normalizeRepository(repository)}:${sha.toLowerCase()}:${context}`;
-/** The last heard statuses of a commit, as checks. */
-export async function statusChecksOf(ctx: Pick<MutationCtx, "db">, repository: string, sha: string): Promise<CheckEntry[]> {
-  const about = statusNews(repository, sha, "");
-  // ";" is the character after ":", so this is every context of the commit.
-  const rows = await ctx.db.query("github_news").withIndex("by_about", (q) => q.gte("about", about).lt("about", `${about.slice(0, -1)};`)).take(100);
+const runNews = (repository: string, sha: string, id: string) => `check:${normalizeRepository(repository)}:${sha.toLowerCase()}:${id}`;
+
+/** Hold a check run or suite whose pull request has no row yet. A run that finished is not put back by its own `created`. */
+export async function holdCheck(ctx: Pick<MutationCtx, "db">, repository: string, sha: string, entry: CheckEntry): Promise<void> {
+  const about = runNews(repository, sha, entry.external_id ?? entry.name);
+  if ((await heardOf(ctx, about))?.check?.status === "completed" && entry.status !== "completed") return;
+  await noteNews(ctx, { about, said_at: Date.now(), check: { ...entry, sha } });
+}
+
+/** What was heard of a commit's checks apart from any pull request: its last statuses, and the runs held for it. */
+export async function checksHeardOf(ctx: Pick<MutationCtx, "db">, repository: string, sha: string): Promise<CheckEntry[]> {
+  // ";" is the character after ":", so this is every one of the commit.
+  const under = (about: string) => ctx.db.query("github_news").withIndex("by_about", (q) => q.gte("about", about).lt("about", `${about.slice(0, -1)};`)).take(200);
+  const rows = [...(await under(statusNews(repository, sha, ""))), ...(await under(runNews(repository, sha, "")))];
   return rows.flatMap((r) => (r.check ? [r.check] : []));
 }
 /** What a status or a deployment said of a commit's deploy (deployTargetsCi.recordGithubDeployStatus). */
