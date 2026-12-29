@@ -23,9 +23,9 @@ export type AppPushEntry = { repository: string; hash: string };
 export const APP_PUSH_MACHINES: readonly AppPushEntry[] = [];
 
 /** The listed entry that names this machine AND this person: any account can register any device id. */
-async function entriesFor(deviceId: string, userId: Id<"users">, entries: readonly AppPushEntry[]) {
+async function entriesFor(deviceId: string, userId: Id<"users">) {
   const hash = await sha256Hex(`${deviceId}:${userId}`);
-  return entries.filter((e) => e.hash === hash);
+  return APP_PUSH_MACHINES.filter((e) => e.hash === hash);
 }
 
 /** What the app path needs to know about the person. Server only: `token` is their basic sign-in. */
@@ -43,10 +43,9 @@ export async function appPushAsk(
   user: any,
   { device_id: deviceId, api_token }: { device_id: string; api_token?: string },
   resolved: { personal: boolean; own_install?: true; repository: string },
-  entries: readonly AppPushEntry[] = APP_PUSH_MACHINES,
 ): Promise<{ app_push?: AppPushAsk }> {
   if (!user || resolved.personal || resolved.own_install || githubTokenFor(user, "repo")) return {};
-  if (!(await entriesFor(deviceId, user._id, entries)).some((e) => e.repository === resolved.repository)) return {};
+  if (!(await entriesFor(deviceId, user._id)).some((e) => e.repository === resolved.repository)) return {};
   const caller = await deviceTokenCaller(ctx, api_token);
   if (caller?.userId !== user._id || caller?.boundDeviceId !== deviceId) return {};
   const device = await ctx.db
@@ -121,28 +120,22 @@ export async function appPushRefusal(
   return `your GitHub account (${login}) cannot push to ${repository}, so the ${at.account_login} installation will not push for you`;
 }
 
-/** Turn the app path on or off for a machine: a listed one, by any login of its own person. */
-export async function setAppPushOn(
-  ctx: { db: any },
-  userId: Id<"users">,
-  deviceId: string,
-  enabled: boolean,
-  entries: readonly AppPushEntry[] = APP_PUSH_MACHINES,
-): Promise<null> {
-  const device = await ctx.db
-    .query("devices")
-    .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId))
-    .first();
-  if (!device) throw new Error("Unknown device");
-  if (!(await entriesFor(deviceId, userId, entries)).length) {
-    throw new Error("app_push is not available for this machine: it is on no list of machines that may push through the codecast GitHub App");
-  }
-  await ctx.db.patch(device._id, { app_push: enabled });
-  return null;
-}
-
-/** devices.applyDeviceSnippet hands the `app_push` setting here, for the caller it already checked. */
+/**
+ * Turn the app path on or off for a machine: a listed one, by any login of its own person.
+ * devices.applyDeviceSnippet hands the `app_push` setting here, for the caller it already checked.
+ */
 export const setAppPush = internalMutation({
   args: { user_id: v.id("users"), device_id: v.string(), enabled: v.boolean() },
-  handler: (ctx, args) => setAppPushOn(ctx, args.user_id, args.device_id, args.enabled),
+  handler: async (ctx, { user_id, device_id, enabled }): Promise<null> => {
+    const device = await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q) => q.eq("user_id", user_id).eq("device_id", device_id))
+      .first();
+    if (!device) throw new Error("Unknown device");
+    if (!(await entriesFor(device_id, user_id)).length) {
+      throw new Error("app_push is not available for this machine: it is on no list of machines that may push through the codecast GitHub App");
+    }
+    await ctx.db.patch(device._id, { app_push: enabled });
+    return null;
+  },
 });
