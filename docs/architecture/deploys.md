@@ -398,7 +398,10 @@ pin is cleared only by a publish from its own machine of a file without the
 key. If its own machine has not published yet, only a standby that has published can run it. A `here` target's `standby` lists machines, by device id in
 order, that take a send its machine cannot (`deploySenders.ts`). Each records
 its checkout when it publishes, and its publish leaves the target on its own
-machine. A Send that its machine stopped before the command ran (no room to
+machine. Before checkout, Send checks the checkout disk and the temporary
+directory disk using the same free-space rule as new worktrees (5% or 15 GiB,
+whichever is less, with a higher recovery threshold after a disk failure).
+A Send that its machine stopped before the command ran (no room to
 make the target's tree, or a tree that could not be made or set up), or that
 no daemon picked up in ten minutes, moves the
 same dp-N to the first standby it has not been on that has published, is the

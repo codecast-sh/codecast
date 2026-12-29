@@ -11,6 +11,8 @@
 
 import { pauseLine, type DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { diskRoomShort } from "./diskFull.js";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
 import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
@@ -308,6 +310,14 @@ export async function runDeployStep(opts: {
   const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
   if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };
   const env = deployEnv(process.env, { sha, id: opts.deploy, actor, ...(d.url ? { url: d.url } : {}), ...(version ? { version } : {}) });
+  // Even an up-to-date checkout can build gigabytes under TMPDIR. Refuse before
+  // making a tree or starting the command so the server can move the same send.
+  if (opts.step === "send") {
+    for (const dir of [opts.root, tmpdir()]) {
+      const short = diskRoomShort(dir);
+      if (short) return { code: 1, note: `device short of disk: ${dir} on ${short}` };
+    }
+  }
   // A checkout whose HEAD does not hold the deploy's commit on the default branch runs the step in the target's kept
   // worktree at that commit (deployAtCommit.ts).
   const at = await (opts.checkout ?? stepCheckout)(opts.root, sha, command, { target: d.target, log });
