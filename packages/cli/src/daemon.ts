@@ -140,6 +140,7 @@ import { reparentNotice, type ReparentCommandFacts } from "./sessionMoveNotice.j
 import { defaultRemote, knownValuesInPush, pushWipSnapshot, restoreWipSnapshot } from "./wipSnapshot.js";
 import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 import { createTurnSnapshot, snapshotToPush, type TurnSnapshot } from "./treeSnapshot.js";
+import { holdExistingHeads } from "./snapshotRefs.js";
 import { hashPath } from "./hash.js";
 import { originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { GitPlaneReporter } from "./gitPlaneReport.js";
@@ -22324,7 +22325,10 @@ const TURN_SNAPSHOT_BACKOFF_MS = 10 * 60_000;
 const pendingTurnSnapshots = new Map<string, { timer: ReturnType<typeof setTimeout>; turns: Map<string, number> }>();
 const turnSnapshotParkedUntil = new Map<string, number>();
 
+const snapshotNotesLogged = new Set<string>();
+
 function noteSnapshotCost(root: string, snap: TurnSnapshot): void {
+  for (const line of snap.notes.map((n) => `[WIP] ${path.basename(root)}: ${n}`)) if (!snapshotNotesLogged.has(line)) log(line), snapshotNotesLogged.add(line);
   if (snap.tookMs > TURN_SNAPSHOT_SLOW_MS) {
     turnSnapshotParkedUntil.set(root, Date.now() + TURN_SNAPSHOT_BACKOFF_MS);
     log(`[WIP] snapshot of ${path.basename(root)} took ${snap.tookMs}ms; turn snapshots parked for ${TURN_SNAPSHOT_BACKOFF_MS / 60_000} min`);
@@ -22508,6 +22512,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       if (!snap) return;
       if (snap.sha !== taken.sha) {
         log(`[WIP] ${label}: new snapshot chain, an earlier one held a file snapshots leave out or git now ignores (or git could not tell)`);
+        noteSnapshotCost(t.cwd, snap);
         await record(snap);
       }
       // A known secret value (a Vault value written to a file git does not
@@ -31977,6 +31982,14 @@ async function main(): Promise<void> {
   setInterval(() => { maintainCcUsageSnapshots("periodic").catch(() => {}); }, CC_USAGE_REFRESH_INTERVAL_MS);
   setTimeout(() => { maintainCodexUsageSnapshot("daemon start").catch(() => {}); void import("./gatewayUsage.js").then((m) => m.maintainGatewayUsage()).catch(() => {}); }, 75_000 * bootPacing.fanoutOffsetScale);
   setInterval(() => { maintainCodexUsageSnapshot("periodic").catch(() => {}); void import("./gatewayUsage.js").then((m) => m.maintainGatewayUsage()).catch(() => {}); }, CC_USAGE_REFRESH_INTERVAL_MS);
+
+  // The snapshot chains already here get their refs, whether snapshots are on or not (snapshotRefs.ts).
+  setTimeout(() => {
+    const home = process.env.HOME || "";
+    void Promise.all([enumerateLocalRootsAsync(home), recentSessionFolders(home, () => true)])
+      .then((roots) => holdExistingHeads({ roots: roots.flat(), log }))
+      .catch((err) => log(`[WIP] chain refs: ${err instanceof Error ? err.message : String(err)}`));
+  }, 150_000 * bootPacing.fanoutOffsetScale);
 
   // The Codex panes this daemon's predecessor left running. Restored before the
   // first reconcile so a restart comes back knowing which account each pane is
