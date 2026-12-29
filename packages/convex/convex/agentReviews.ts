@@ -122,6 +122,10 @@ export const startForCli = mutation({
 /** Queued reviews one lease call reads while looking for its own person's. */
 export const LEASE_SCAN_MAX = 500;
 
+/** Whose machines run a judge's reviews: its publisher's, while they are in its workspace. */
+const runsJudge = async (ctx: any, userId: Id<"users">, judge: Doc<"judges"> | null): Promise<boolean> =>
+  !!judge && judge.publisher_user_id === userId && (await workspaceGrantsAccess(ctx, userId, judge.workspace));
+
 /** The machine's lease on up to `n` queued reviews of judges its person published, oldest first; leases nobody renewed go back first. */
 export const lease = internalMutation({
   args: { api_token: v.string(), device_id: v.string(), n: v.number() },
@@ -151,7 +155,7 @@ export const lease = internalMutation({
         await ctx.db.patch(r._id, { status: "cancelled", error: "its judge was removed or is no longer an agent judge", updated_at: now });
         continue;
       }
-      if (judge.publisher_user_id !== auth.userId) continue;
+      if (!(await runsJudge(ctx, auth.userId, judge))) continue;
       const moment = await ctx.db.get(r.moment_id);
       if (!moment) {
         await ctx.db.patch(r._id, { status: "cancelled", error: "its moment is gone", updated_at: now });
@@ -230,7 +234,7 @@ export const renewForCli = mutation({
     const lost: string[] = [];
     for (const ref of args.reviews.slice(0, 100)) {
       const r = await ctx.db.query("agent_reviews").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first();
-      if (!r || r.status !== "running" || r.claim_device !== args.device_id) { lost.push(ref); continue; }
+      if (!r || r.status !== "running" || r.claim_device !== args.device_id || !(await runsJudge(ctx, auth.userId, await ctx.db.get(r.judge_id)))) { lost.push(ref); continue; }
       // Written only once half the lease is spent: a renewal every pass would rewrite every running row twice a minute.
       if ((r.lease_until ?? 0) - now < LEASE_MS / 2) await ctx.db.patch(r._id, { lease_until: now + LEASE_MS, updated_at: now });
     }
@@ -250,7 +254,8 @@ export const handing = internalQuery({
     if (!auth) throw new Error("Unauthorized");
     const review = await ctx.db.query("agent_reviews").withIndex("by_short_id", (q: any) => q.eq("short_id", args.review)).first();
     if (!review || review.status !== "running" || review.claim_device !== args.device_id) throw new Error(`${args.review} is not running on this machine`);
-    const judge = (await ctx.db.get(review.judge_id))!;
+    const judge: Doc<"judges"> = (await ctx.db.get(review.judge_id))!;
+    if (!(await runsJudge(ctx, auth.userId, judge))) throw new Error("Unauthorized");
     const moment = (await ctx.db.get(review.moment_id))!;
     const source = (await ctx.db.get(review.source_id))!;
     return { review, judge, moment, source };

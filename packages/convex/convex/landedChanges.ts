@@ -137,6 +137,7 @@ export const nightly = internalMutation({
       const prof = p.line_profile;
       if (!p.team_id || !prof?.device_id || !prof.publisher_user_id || !prof.root) continue;
       const k = `${p.team_id}|${prof.device_id}`;
+      if (!asks.has(k) && !(await workspaceGrantsAccess(ctx, prof.publisher_user_id, `team:${p.team_id}`))) continue;
       const a = asks.get(k) ?? { user: prof.publisher_user_id, device: prof.device_id, team: p.team_id, roots: new Set<string>() };
       a.roots.add(prof.root);
       asks.set(k, a);

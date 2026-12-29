@@ -164,6 +164,7 @@ import { installationTokenForPR } from "./lib/prAppAccess";
 import type { MappedPull } from "./githubApi";
 import { openedPullNow } from "./lib/openedPull";
 import { makePermanent } from "./lib/accessKeys";
+import { isTeamMember } from "./privacy";
 export { resolveTeamForRepository };
 
 /**
@@ -2086,6 +2087,12 @@ export const postPRCommentIfNeeded = internalMutation({
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation) {
       return { posted: false, reason: "Conversation not found" };
+    }
+
+    // The comment goes out under this person's name with their token, on the team's pull request: only while they are on
+    // that team. A session found by its commits can be anyone's.
+    if (!(await isTeamMember(ctx, conversation.user_id, pr.team_id))) {
+      return { posted: false, reason: "The session's owner is not on this pull request's team" };
     }
 
     const user = await ctx.db.get(conversation.user_id);

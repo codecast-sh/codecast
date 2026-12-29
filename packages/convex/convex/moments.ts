@@ -28,6 +28,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { nextShortId } from "./counters";
 import { ownDevice } from "./lib/startQueue";
+import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { scopeArgs } from "./lib/ingestScopeArgs";
 import { scopeOf, sourceByRef } from "./lib/ingestScope";
 import { resolveWorkspaceProject } from "./lib/projectRef";
@@ -242,6 +243,8 @@ export const claim = mutation({
       if (out.length >= limit || ex.publisher_user_id !== auth.userId) continue;
       const source = await ctx.db.get(ex.source_id);
       if (!source || source.status === "paused") continue;
+      // Someone who left the workspace published this once; its moments are no longer theirs to read.
+      if (!(await workspaceGrantsAccess(ctx, auth.userId, source.workspace))) continue;
       for (const status of ["waiting", "extracting"] as const) {
         const due: Doc<"moments">[] = await ctx.db
           .query("moments")
@@ -284,7 +287,7 @@ export const finishing = internalQuery({
     const moment = await ctx.db.query("moments").withIndex("by_short_id", (q: any) => q.eq("short_id", args.moment)).first();
     if (!moment || moment.status !== "extracting" || moment.claim_device !== args.device_id) throw new Error(`${args.moment} is not leased to this machine`);
     const ex = await ctx.db.query("moment_extractors").withIndex("by_source_kind", (q: any) => q.eq("source_id", moment.source_id).eq("kind", moment.kind)).first();
-    if (!ex || ex.publisher_user_id !== auth.userId) throw new Error("Unauthorized");
+    if (!ex || ex.publisher_user_id !== auth.userId || !(await workspaceGrantsAccess(ctx, auth.userId, moment.workspace))) throw new Error("Unauthorized");
     const source = (await ctx.db.get(moment.source_id))!;
     return { moment, source, judges: await liveJudges(ctx, moment), window: await windowOf(ctx, moment, ex.quiet_ms) };
   },
@@ -517,7 +520,7 @@ export const judgedFinishing = internalQuery({
     const ex = await ctx.db.query("moment_extractors").withIndex("by_source_kind", (q: any) => q.eq("source_id", moment.source_id).eq("kind", moment.kind)).first();
     if (args.device_id) {
       const auth = await verifyApiToken(ctx, args.api_token ?? "");
-      if (!auth || !ex || ex.device_id !== args.device_id || ex.publisher_user_id !== auth.userId) throw new Error("Unauthorized");
+      if (!auth || !ex || ex.device_id !== args.device_id || ex.publisher_user_id !== auth.userId || !(await workspaceGrantsAccess(ctx, auth.userId, moment.workspace))) throw new Error("Unauthorized");
     } else {
       const { workspaceKey } = await scopeOf(ctx, args);
       if (moment.workspace !== workspaceKey) throw new Error(`No moment ${args.moment} in this workspace`);

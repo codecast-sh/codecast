@@ -136,7 +136,9 @@ export const publish = mutation({
       // Until a standby joins, mobile and desktop follow the publishing checkout as before.
       const linux = primary && ["mobile", "desktop", "cli-finalize"].includes(name) && (!t.machine || t.machine === primary);
       const machine = t.machine ?? (linux && mobile?.standby?.length ? primary : undefined);
-      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(machine, row, from) : from;
+      // The machine of a publisher who left the team keeps nothing: the pin stays, and the target waits for its machine to publish.
+      const held = row && !(await workspaceGrantsAccess(ctx, row.publisher_user_id, workspace)) ? { machine: row.machine } : row;
+      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(machine, held, from) : from;
       const standby = t.standby ?? (linux ? mobile?.standby : undefined);
       const fields = {
         command: t.command,
