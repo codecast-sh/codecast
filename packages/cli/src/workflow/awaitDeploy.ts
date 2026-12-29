@@ -165,14 +165,14 @@ export async function holds(cwd: string, ancestor: string, sha: string): Promise
  * A target the run owns: Live means every touched target carries the change. `send`: a release target that runs here,
  * which the stage sends and then waits on. `wait`: a push target (it deploys itself when main moves), an auto one (the
  * server sends it once CI on main is green), a release target in a flow that sends nothing (`send=""`), one a person
- * or a role sends (`others`: a press target, the line profile's own), or one Merge sent before the merge (`merge`: a
+ * sends (`others`: a press target, the line profile's own), or one Merge sent before the merge (`merge`: a
  * target whose `ship` step runs before_push), which the run only ever waits on.
  */
 export type Duty = {
   target: string;
   action: "send" | "wait";
   how: "release" | "push" | "auto" | "others" | "merge";
-  /** Who sends an `others` target: "a person", or the line's role ("@release"). */
+  /** Who sends an `others` target: "a person". */
   by?: string;
   deadlineMs: number;
   /** Its send waits for main CI's verdict: the CI its `ci_workflow` names, else its `ci` step's workflow or every check. */
@@ -186,13 +186,12 @@ export type Duty = {
 export type DeployDuties = { duties: Duty[]; /** Touched targets held back on purpose (`except`), which the run does not wait on. */ left: string[] };
 
 /**
- * The target a line profile's `[line.deploy]` sends, with who sends it: a person pressing Deploy, or the line's role.
+ * The target a line profile's `[line.deploy]` sends, with who sends it: a person pressing Deploy.
  * The run never sends it, whatever its policy says; it waits for it.
  */
-export function lineHeld(deploy: { command?: string | null; target?: string | null; trigger?: string | null; role?: string | null } | null | undefined): Record<string, string> {
+export function lineHeld(deploy: { command?: string | null; target?: string | null; trigger?: string | null } | null | undefined): Record<string, string> {
   if (!deploy?.command && !deploy?.target) return {};
-  const name = (deploy.target ?? "deploy").toLowerCase();
-  return { [name]: deploy.trigger === "role" && deploy.role ? `@${deploy.role}` : "a person" };
+  return { [(deploy.target ?? "deploy").toLowerCase()]: "a person" };
 }
 
 /**

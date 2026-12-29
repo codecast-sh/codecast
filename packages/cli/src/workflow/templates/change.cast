@@ -100,7 +100,7 @@ digraph change {
     prompt="@change/conflict.md"]
 
   // An exit marked shared="<breakage>" is a stop of the pipeline every change goes through, not of this change: the
-  // same breakage on two changes is one incident for @release (convex flowStops.ts), whichever exit said it. Main
+  // same breakage on two changes is one incident for whoever's change caused it (convex flowStops.ts), whichever exit said it. Main
   // moving and a long line for the lease are congestion, not breakage: unmarked, each is the change's own to resume.
   nopr      [shape=Msquare, label="No pull request", stop="$pr.output"]
   rejected  [shape=Msquare, label="Rejected", stop="The reviewer rejected the change: $verdicts.json.why"]
@@ -124,10 +124,10 @@ digraph change {
   nobody    [shape=Msquare, label="Needs a person", stop="This change edits CI, so CI can't vouch for it, and no session is behind the run to take it to a person."]
   dropped   [shape=Msquare, label="Dropped", stop="$stop_reason"]
   // The decide segment's presenter posted no card (it failed, or found nothing a person must decide): the flow's own
-  // asking is at fault, not the change, so it goes to the flow's machine owner.
+  // asking is at fault, not the change, so it is a machine stop, told to the run's owner.
   unasked   [shape=Msquare, label="Nobody asked", machine=true, whole_stop=true, stop="$stop_reason"]
   unshipped [shape=Msquare, label="Not merged", stop="$merge.output"]
-  // A role's hand whose role keeps its merge off (a Release Captain's, by design): the role merges the change itself.
+  // A role's hand whose role keeps its merge off: the role merges the change itself.
   // Not a stop: the server records that merge and completes the run at Live once deploys carry it (deployCarries.ts).
   handed    [shape=Msquare, label="Handed to its role", keep_subject=true]
 

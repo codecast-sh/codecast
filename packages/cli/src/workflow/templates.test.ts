@@ -317,7 +317,8 @@ describe("line.cast template", () => {
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "36", ...ACME_VARS })).toEqual(["in_line"]);
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "5", ...EMPTY_VARS })).toEqual(["exit"]);
     for (const id of ["unshipped", "in_line"]) expect(graph.nodes.get(id)).toMatchObject({ machine: true, resume: "ship" });
-    expect(graph.machine_owner).toBe("@release");
+    // No role answers for the line's machinery: a machine stop is told to the run's owner.
+    expect(graph.machine_owner).toBeUndefined();
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "3", ...ACME_VARS })).toEqual(["rebase"]);
   });
 

@@ -49,7 +49,7 @@ describe("runShip", () => {
     expect(runShip(at("backend: waiting on main CI at 9f8e7d6 (red since 1a2b3c4: test-web; held 2m, then 45m)"))).toMatchObject({ words: "Waiting for green main", tone: "wait" });
     expect(runShip(at("backend: waiting on main CI at 9f8e7d6 (running; held 2m, then 45m)"))).toMatchObject({ words: "Waiting on main CI", tone: "wait" });
     expect(runShip(at("web: waiting for the server to send 4a6e413 once main CI is green (held 3m, then 30m)"))).toMatchObject({ words: "Waiting on main CI", tone: "wait" });
-    expect(runShip(at("web: waiting for Release Captain to send it (held 3m, then 1d)"))).toMatchObject({ words: "Waiting for Release Captain to deploy", tone: "wait" });
+    expect(runShip(at("web: waiting for a person to send it (held 3m, then 1d)"))).toMatchObject({ words: "Waiting for a person to deploy", tone: "wait" });
     expect(runShip(run("r", "c", { current_node_id: "deploy__wait", merge: { sha: "abc" } }))).toMatchObject({ words: "Waiting to deploy", tone: "wait" });
     expect(runShip(run("r", "c", { status: "completed", current_node_id: "ship__landed" }))).toMatchObject({ words: "Done", tone: "ok" });
     expect(runShip(run("r", "c", { status: "completed", current_node_id: "ship__landed", merge: { sha: "abc" } }))).toMatchObject({ words: "Merged", tone: "ok" });

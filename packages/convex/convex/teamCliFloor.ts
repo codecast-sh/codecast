@@ -1,7 +1,6 @@
 // A team's CLI floor and its fleet (ct-102483). A team forces its own members'
 // machines onto a release without platform staff: the floor is set by a team
-// admin, or by the team's Release Captain (the role holding the team's deploy
-// grant) from its session. The global min_cli_version stays staff-only
+// admin, and no role holds it. The global min_cli_version stays staff-only
 // (systemConfig.setMinCliVersion). Every device is held to the highest floor
 // that applies to its owner (systemConfig.effectiveMinCliVersion).
 
@@ -11,15 +10,13 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { personNamer } from "./lib/personNaming";
-import { deployGrantOf } from "./lib/deployAllowance";
-import { roleForSession } from "./orgRoles";
+import { workspaceAdmins } from "./lib/roleLadder";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { isBelowMinimum, isValidVersion, INVALID_VERSION_MESSAGE } from "@platform/flags";
 import { getSystemConfig, highestFloor } from "./systemConfig";
 import { deployByRef } from "./lib/deployRows";
 import { workspaceGrantsAccess } from "./lib/access";
-import { liveRoleByHandle } from "./lib/orgAccess";
-import { tellRole } from "./pendingMessages";
+import { emitNotification } from "./notificationRouter";
 import { isStaff } from "./lib/staff";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { installationCoversRepo } from "./githubApp";
@@ -27,31 +24,22 @@ import { CLI_RELEASE_LATEST_URL, CLI_RELEASE_REPOSITORY } from "@codecast/shared
 
 const FLEET_WINDOW_MS = 24 * 3600_000;
 
-export const TEAM_FLOOR_HOLDERS = "the team's admins and its Release Captain (the role holding the team's deploy grant, from its standing session)";
-
-/** Whether the caller may move the team's floor and read its fleet: a team admin, or the session's role when it is the team's and holds a live deploy grant. */
-export async function mayForceTeamFleet(ctx: any, userId: Id<"users">, teamId: Id<"teams">, fromSession?: string, now = Date.now()): Promise<boolean> {
+/** Whether the caller may move the team's floor and read its fleet: a team admin, whatever session or role they act from. */
+export async function mayForceTeamFleet(ctx: any, userId: Id<"users">, teamId: Id<"teams">): Promise<boolean> {
   const m = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId)).first();
-  if (!m) return false;
-  if (m.role === "admin") return true;
-  const role = fromSession ? await roleForSession(ctx, userId, fromSession).catch(() => null) : null;
-  // Only the role's standing session speaks for it: any member can file their
-  // own session under a role, which must not hand them the role's grant.
-  if (!role?.is_standing) return false;
-  const row: Doc<"org_roles"> | null = await ctx.db.get(role.role_id);
-  return !!row && String(row.team_id) === String(teamId) && row.status === "active" && !!deployGrantOf(row, now);
+  return m?.role === "admin";
 }
 
-async function requireTeamFleet(ctx: any, args: { api_token?: string; team_id: Id<"teams">; from_session?: string }): Promise<Doc<"teams">> {
+async function requireTeamFleet(ctx: any, args: { api_token?: string; team_id: Id<"teams"> }): Promise<Doc<"teams">> {
   const userId = await requireUserOrToken(ctx, args.api_token);
   const team: Doc<"teams"> | null = await ctx.db.get(args.team_id);
-  if (!team || !(await mayForceTeamFleet(ctx, userId, args.team_id, args.from_session))) {
-    throw new Error(`Forcing a team's machines onto a release is held by ${TEAM_FLOOR_HOLDERS}`);
+  if (!team || !(await mayForceTeamFleet(ctx, userId, args.team_id))) {
+    throw new Error(`Forcing a team's machines onto a release is held by the team's admins`);
   }
   return team;
 }
 
-/** Raise the team's floor. Never lowers it: a finish that lands after a newer release's keeps the newer floor. */
+/** Raise the team's floor (`from_session` is accepted from running CLIs and ignored). Never lowers it: a finish that lands after a newer release's keeps the newer floor. */
 export const set = mutation({
   args: { api_token: v.optional(v.string()), team_id: v.id("teams"), version: v.string(), from_session: v.optional(v.string()) },
   handler: async (ctx, args) => {
@@ -87,7 +75,7 @@ export async function forcePublishedRelease(ctx: any, t: Doc<"deploy_targets">, 
 
 /**
  * Lower the team's floor to `version`, or clear it when none is given: a team
- * admin's alone (the Release Captain only raises). The way back from a floor
+ * admin's alone. The way back from a floor
  * set past every published release, which no machine can reach.
  */
 export const lower = mutation({
@@ -133,20 +121,31 @@ export const forcedRelease = query({
 });
 const FORCED_RELEASE_READ = 200;
 
+/** Notify a team's admins, the people who may raise its floor, unless one was told of this deploy in words starting
+ *  the same (`head`). Returns how many were told. */
+async function tellAdmins(ctx: any, teamId: Id<"teams">, deploy: string, head: string, rest: string): Promise<number> {
+  const fresh: Id<"users">[] = [];
+  for (const admin of await workspaceAdmins(ctx, teamId)) {
+    const recent: Doc<"notifications">[] = await ctx.db.query("notifications").withIndex("by_recipient_created", (q: any) => q.eq("recipient_user_id", admin)).order("desc").take(NOTICES_READ);
+    if (!recent.some((n) => n.entity_type === "deploy" && n.entity_id === deploy && n.message.startsWith(head))) fresh.push(admin);
+  }
+  if (!fresh.length) return 0;
+  return (await emitNotification(ctx, { event_type: "deploy_behind", actor_name: "codecast", entity_type: "deploy", entity_id: deploy, link: "/deploys", message: `${head}${rest}`, recipient_ids: fresh })).notified;
+}
+const NOTICES_READ = 200;
+
 /**
- * Tell the team's Release Captain (@release) what a release's finish left
- * undone: the force it could not make (`not_forced` set), or else the team's
- * machines still online and below the release after the finish's wait. Any
- * member may: the finish runs as whoever shipped. The message lands in the
- * captain's session labelled as codecast, so it carries only what the server
- * read itself: the deploy must be a live `cli` deploy in this team's workspace
- * that the caller can read, its version and id come from that row, a refused
- * force says only that the floor was not raised (`not_forced`'s text, the
- * CLI's refusal, is not repeated), and laggards are counted and named by
- * their device rows' ids, never by the labels, owners' names, versions or
- * errors members' machines wrote. Sent as the caller (from_user_id says who),
- * once per deploy and kind. `told` is the role's handle, or null when
- * no @release can be reached or there is nothing to say.
+ * Tell the team's admins what a release's finish left undone: the force it
+ * could not make (`not_forced` set), or else the team's machines still online
+ * and below the release after the finish's wait. Any member may: the finish
+ * runs as whoever shipped. The notice carries only what the server read
+ * itself: the deploy must be a live `cli` deploy in this team's workspace that
+ * the caller can read, its version and id come from that row, a refused force
+ * says only that the floor was not raised (`not_forced`'s text, the CLI's
+ * refusal, is not repeated), and laggards are counted, never named by the
+ * labels, versions or errors members' machines wrote. Once per deploy and
+ * kind. `told` is "admins", or null when there is nobody to tell or nothing
+ * to say.
  */
 export const tellRelease = mutation({
   // `version` and the text of `not_forced` are read from the deploy and ignored; running CLIs still send them.
@@ -161,38 +160,33 @@ export const tellRelease = mutation({
     if (args.version !== undefined && args.version !== d.version) throw new Error(`${d.short_id} is release ${d.version}, not ${args.version}`);
     const team: Doc<"teams"> | null = await ctx.db.get(ws.teamId);
     if (!team) throw new Error(`${d.short_id}'s team is gone`);
-    const role = await liveRoleByHandle(ctx, { team_id: team._id }, RELEASE_HANDLE);
-    if (!role) return { told: null };
     const version = d.version;
-    let content: string;
-    // The caller is named by from_user_id, never by a name in the text.
     if (args.not_forced !== undefined) {
-      content = `${d.short_id}: release ${version} changed the daemon, but your team's machines were not forced onto it: the finish its sender ran could not raise the floor. Raise it with cast force-update ${version} --team ${team._id}.`;
-    } else {
-      const lagging = (await teamFleet(ctx, team, version, Date.now())).lagging;
-      if (!lagging.length) return { told: null };
-      // Device rows' ids and checked versions only: labels, owners' names and update errors are what members' machines wrote.
-      const ids = lagging.slice(0, 20).map((m) => `${m.id} (${shownVersion(m.cli_version)})`).join(", ");
-      content = `${d.short_id}: ${lagging.length} of your team's machines are online and still below ${version} after the release's wait: ${ids}${lagging.length > 20 ? ", ..." : ""}. The deploy's note names them: cast line deploy show ${d.short_id}`;
+      const told = await tellAdmins(ctx, team._id, d.short_id, `${d.short_id}: release ${version} changed the daemon`, `, but your team's machines were not forced onto it: the finish its sender ran could not raise the floor. Raise it with cast force-update ${version} --team ${team._id}.`);
+      return { told: told ? ADMINS : null };
     }
-    const sent = await tellRole(ctx, role._id, { content, from_user_id: userId, client_id: `team-cli-floor:${d.short_id}:${args.not_forced !== undefined ? "not-forced" : "lagging"}` });
-    return { told: sent ? role.handle : null };
+    const lagging = (await teamFleet(ctx, team, version, Date.now())).lagging.length;
+    if (!lagging) return { told: null };
+    const told = await tellAdmins(ctx, team._id, d.short_id, `${d.short_id}: machines still below ${version}`, ` after the release's wait: ${lagging} of your team's are online. The deploy's note names them: cast line deploy show ${d.short_id}`);
+    return { told: told ? ADMINS : null };
   },
 });
-const RELEASE_HANDLE = "release";
+/** What `told` answers: the CLI prints it after an @. */
+const ADMINS = "admins";
 
-/** A version a message to a role may carry: x.y.z, else "unknown" (a heartbeat's cli_version is the machine's own string). */
+/** A version a notice may carry: x.y.z, else "unknown" (a heartbeat's cli_version is the machine's own string). */
 const shownVersion = (v: string | null | undefined) => (v && RELEASE_VERSION.test(v) ? v : "unknown");
 
 /**
  * A release that changes the daemon, finished without raising the global
  * floor, forces only the deploy's own team. Forcing another team's machines
- * is that team's Release Captain's call, so each other team whose members'
- * machines (seen in the last day) run older, and whose floor is below the
- * release, has its @release told once per deploy with the command to do it.
- * It writes into every other team's inbox, so only codecast's own CLI
- * release may ask: a `cli` deploy of CLI_RELEASE_REPOSITORY in a team
- * workspace whose team holds a GitHub App installation on that repository
+ * is that team's admins' call, so each other team that has set a floor of its
+ * own (one that has not follows the global floor), whose floor is below the
+ * release and whose members' machines (seen in the last day) run older, has
+ * its admins told once per deploy with the command to do it. It notifies
+ * people in every other such team, so only codecast's own CLI release may
+ * ask: a `cli` deploy of CLI_RELEASE_REPOSITORY in a team workspace whose
+ * team holds a GitHub App installation on that repository
  * (an install GitHub confirmed, where a deploy target's repository is only
  * what its publisher claimed), or any deploy when platform staff ask. The
  * message carries only the checked version, the deploy's id and the told
@@ -214,40 +208,32 @@ export const tellOtherTeams = mutation({
     const global = await getSystemConfig(ctx, "min_cli_version");
     if (global && !isBelowMinimum(global, args.version)) return { asked: 0 };
     let asked = 0;
-    // Only teams with a @release can be told: read those roles, never every team.
-    const roles: Doc<"org_roles">[] = await ctx.db.query("org_roles").withIndex("by_handle", (q: any) => q.eq("handle", RELEASE_HANDLE)).take(OTHER_TEAMS_MAX + 1);
-    if (roles.length > OTHER_TEAMS_MAX) console.warn(`[teamCliFloor.tellOtherTeams] ${d.short_id}: more than ${OTHER_TEAMS_MAX} @release roles; only the first ${OTHER_TEAMS_MAX} are read`);
-    const seen = new Set<string>();
-    for (const role of roles.slice(0, OTHER_TEAMS_MAX)) {
-      if (!role.team_id || role.status === "retired" || seen.has(String(role.team_id))) continue;
-      seen.add(String(role.team_id));
-      if (d.team_id && String(role.team_id) === String(d.team_id)) continue;
-      const team: Doc<"teams"> | null = await ctx.db.get(role.team_id);
-      if (!team) continue;
+    const teams: Doc<"teams">[] = await ctx.db.query("teams").filter((q: any) => q.neq(q.field("min_cli_version"), undefined)).take(OTHER_TEAMS_MAX + 1);
+    if (teams.length > OTHER_TEAMS_MAX) console.warn(`[teamCliFloor.tellOtherTeams] ${d.short_id}: more than ${OTHER_TEAMS_MAX} teams set a floor; only the first ${OTHER_TEAMS_MAX} are read`);
+    for (const team of teams.slice(0, OTHER_TEAMS_MAX)) {
+      if (d.team_id && String(team._id) === String(d.team_id)) continue;
       const floor = highestFloor([global, team.min_cli_version]);
       if (floor && !isBelowMinimum(floor, args.version)) continue;
-      await ctx.scheduler.runAfter(0, internal.teamCliFloor.tellOtherTeam, { role_id: role._id, deploy: d.short_id, version: args.version });
+      await ctx.scheduler.runAfter(0, internal.teamCliFloor.tellOtherTeam, { team_id: team._id, deploy: d.short_id, version: args.version });
       asked++;
     }
     return { asked };
   },
 });
 
-/** One other team's @release told of a release its machines run older than (tellOtherTeams checked the ask). */
+/** One other team's admins told of a release its machines run older than (tellOtherTeams checked the ask). */
 export const tellOtherTeam = internalMutation({
-  args: { role_id: v.id("org_roles"), deploy: v.string(), version: v.string() },
+  args: { team_id: v.id("teams"), deploy: v.string(), version: v.string() },
   handler: async (ctx, args) => {
-    const role: Doc<"org_roles"> | null = await ctx.db.get(args.role_id);
-    const team: Doc<"teams"> | null = role?.team_id ? await ctx.db.get(role.team_id) : null;
-    if (!role || !team) return;
+    const team: Doc<"teams"> | null = await ctx.db.get(args.team_id);
+    if (!team) return;
     // Read again: the floors may have moved since the ask.
     const floor = highestFloor([await getSystemConfig(ctx, "min_cli_version"), team.min_cli_version]);
     if (floor && !isBelowMinimum(floor, args.version)) return;
     const f = await teamFleet(ctx, team, args.version, Date.now());
     const older = f.lagging.length + f.offline.length;
     if (!older) return;
-    const content = `CLI release ${args.version} (${args.deploy}) changes the running daemon. Your team's floor is ${floor ? shownVersion(floor) : "unset"}, and ${older} of its machines seen in the last day run older. Forcing them restarts each daemon and is your call: cast force-update ${args.version} --team ${team._id}`;
-    await tellRole(ctx, role._id, { content, client_id: `team-cli-floor:${args.deploy}:${team._id}` });
+    await tellAdmins(ctx, team._id, args.deploy, `CLI release ${args.version} (${args.deploy}) changes the running daemon.`, ` Your team's floor is ${floor ? shownVersion(floor) : "unset"}, and ${older} of its machines seen in the last day run older. Forcing them restarts each daemon and is your call: cast force-update ${args.version} --team ${team._id}`);
   },
 });
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;

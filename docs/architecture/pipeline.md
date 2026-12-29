@@ -97,7 +97,7 @@ command: passes") rather than passing silently, and a deploy sent outside
 codecast (a GitHub workflow run, `cast ship mark`) says its steps were not
 followed here rather than drawing them as passed.
 
-What runs a release (a person's press, a role's grant, a train on green main)
+What runs a release (a person's press, a train on green main)
 stays the deploy path's (DP4); the pipeline shows it and does not add a
 second driver. Union's train (pl-1075) and its culprit routing land as
 stations of this lane when they exist.

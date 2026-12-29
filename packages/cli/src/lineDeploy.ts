@@ -4,8 +4,7 @@
 // (`[line.deploy] command` in .codecast/line.toml), and records them on one
 // deploy object (dp-N). `cast line deploy` shows what waits and, with --go,
 // asks for the deploy and runs it here; `cast line deploy run dp-N` runs a
-// deploy the Line page or the line's role asked for (the daemon's
-// line_deploy command). Either way the deploy's steps run as the stations
+// deploy the Line page asked for (the daemon's line_deploy command). Either way the deploy's steps run as the stations
 // of the shipped line-deploy graph (DP8): `cast line deploy step` runs one,
 // and a failed one comes back to the line through `cast line deploy return`.
 
@@ -31,8 +30,6 @@ export type DeployStageReply = {
   root: string | null;
   waiting: Array<{ run_id: string; /** Left out where the project's readers may not read the task. */ task_id?: string; task_short_id: string | null; task_title: string | null; sha: string; branch: string; at: number; pr_url?: string }>;
   open: { short_id: string; status: string; target: string; created_at: number; steps?: Array<{ id: string; status: string }> } | null;
-  /** The role trigger (DP4): the role, whether it may deploy now, why not, today's count. */
-  auto?: { role: string; allowed: boolean; reason: string | null; used: number; limit: number | null } | null;
   /** The target against main; absent from a backend older than ct-114502. */
   production?: DeployTargetBehind | null;
 };
@@ -93,7 +90,6 @@ export function formatStage(s: DeployStageReply): string {
   const name = s.project.title ?? s.project.short_id ?? s.project._id;
   if (!s.deploy?.command) out.push(`${name}: no deploy stage. Add [line.deploy] command to .codecast/line.toml and publish it (cast line profile --publish).`);
   else out.push(`${name}: deploys to ${s.deploy.target ?? "(no target named)"} with: ${s.deploy.command}`);
-  if (s.auto) out.push(`@${s.auto.role} sends what waits${s.auto.limit !== null ? ` (${s.auto.used} of ${s.auto.limit} today)` : ""}${s.auto.allowed ? "." : `, but waits: ${s.auto.reason}.`}`);
   if (s.open) out.push(`${s.open.short_id} is ${s.open.status === "requested" ? "waiting for its machine" : "going out"} to ${s.open.target}.${s.open.steps?.length ? ` ${formatSteps(s.open.steps)}` : ""}`);
   out.push(...formatBehind(s.production));
   if (!s.waiting.length) out.push(productionCurrent(s.production) ? "Nothing is waiting to go out: every shipped fix is live." : "No shipped fix is waiting to go out.");

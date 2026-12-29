@@ -174,14 +174,13 @@ export function deployHold(line: string | null | undefined): DeployHold {
 }
 
 /**
- * Who a handle is, as a person reads it: a role (`@handle`) by its title from the roster when the caller has it, the
- * Release Captain's (pl-1075 Words) when it does not; anyone else as named.
+ * Who a handle is, as a person reads it: its title from the roster when available, else the handle.
  */
 export function whoWords(by: string | null | undefined, roles?: ReadonlyArray<{ handle?: string; name?: string }>): string | null {
   if (!by) return null;
   if (!by.startsWith("@")) return by;
   const title = roles?.find((r) => `@${r.handle}` === by)?.name;
-  return title ?? (by === "@release" ? "Release Captain" : by);
+  return title ?? by;
 }
 
 /** A landed change's Deploy in a pill's words: "Deploying" only while a deploy carries it. */

@@ -121,7 +121,7 @@ describe("line profile (LP2)", () => {
 
   test("[line.deploy] takes a command, a target and a known trigger", () => {
     const err = (t: string) => { try { parseLineProfileText(t); } catch (e) { return (e as Error).message; } return null; };
-    expect(err(`[line.deploy]\ntrigger = "nightly"`)).toContain("person, role, schedule, count");
+    expect(err(`[line.deploy]\ntrigger = "nightly"`)).toContain("person, schedule, count");
     expect(parseLineProfileText(`[line.deploy]\nwhen = "now"`).warnings.join("\n")).toContain('unknown key "when"');
     const r = resolveLineProfile(parseLineProfileText(`[line.deploy]\ncommand = "./deploy.sh"\n`).values);
     expect(r.profile.deploy).toEqual({ command: "./deploy.sh", target: null, trigger: "person" });
@@ -129,12 +129,11 @@ describe("line profile (LP2)", () => {
     expect(r.sources["deploy.trigger"]).toBe("default");
   });
 
-  test("[line.deploy] names the role that deploys and a command per step; unset ones stay off the profile", () => {
-    const err = (t: string) => { try { parseLineProfileText(t); } catch (e) { return (e as Error).message; } return null; };
-    expect(err(`[line.deploy]\ncommand = "./deploy.sh"\ntrigger = "role"`)).toContain("needs role");
+  test("[line.deploy] names a command per step, unset ones stay off the profile, and a retired role trigger is ignored", () => {
     const parsed = parseLineProfileText(`[line.deploy]\ncommand = "./deploy.sh --no-watch"\ntrigger = "role"\nrole = "@Release"\nci = "cast line deploy ci"\nlive = "curl -sf https://x/health"\n`);
     const r = resolveLineProfile(parsed.values);
-    expect(r.profile.deploy).toEqual({ command: "./deploy.sh --no-watch", target: null, trigger: "role", role: "release", ci: "cast line deploy ci", live: "curl -sf https://x/health" });
+    expect(r.profile.deploy).toEqual({ command: "./deploy.sh --no-watch", target: null, trigger: "person", ci: "cast line deploy ci", live: "curl -sf https://x/health" });
+    expect(parsed.warnings).toEqual([expect.stringContaining("only a person starts this line's deploys")]);
     expect(r.sources["deploy.live"]).toBe("file");
     expect(parseLineProfileText(`[line.deploy]\ntrigger = "count"`).warnings[0]).toContain("not built yet");
   });

@@ -15,7 +15,7 @@ one target. Short id `dp-N`.
 |---|---|
 | `target` | the surface or environment it went to: `backend`, `production` |
 | `status` | `requested` (asked for, no machine has started it), `running`, `live`, `failed`, `cancelled` |
-| `trigger` | `person` (Deploy on the Line page, `cast line deploy --go`), `role` (the profile's role, DP4), `schedule` / `count` (reserved), `outside` (the team's own path, recorded from its marker) |
+| `trigger` | `person` (Deploy on the Line page, `cast line deploy --go`), `schedule` / `count` (reserved), `outside` (the team's own path, recorded from its marker) |
 | `started_by` | who or what started it: a person, the CLI, a source |
 | `source` | who reported it: `cast ship mark`, a source's name, `line` |
 | `sha`, `previous_sha`, `version`, `url`, `commits` | what went out, when the reporter knows |
@@ -60,9 +60,9 @@ deploy path, as one deploy.
   and `$actor` expand, and `CAST_DEPLOY_SHA`, `CAST_DEPLOY_ID`,
   `CAST_DEPLOY_ACTOR` and, once the send named one, `CAST_DEPLOY_URL` are
   set), `target` (what its markers name, so a marker finds the deploy it
-  finishes), `trigger` and `role` (DP4), and a command for each other step
+  finishes), `trigger` (DP4), and a command for each other step
   (`ci`, `gate`, `rollout`, `live`, DP8). No command, no stage: the line
-  stops at Ship. The role and step keys ride the published profile only when
+  stops at Ship. The step keys ride the published profile only when
   set, so a profile that names none publishes the shape an older backend
   accepts.
 - When `target` names a target `.codecast/deploy.toml` declares (DP10), that
@@ -77,7 +77,7 @@ deploy path, as one deploy.
   dispatch rides) writes one `requested` deploy whose `carries` are the
   waiting fixes (`how: sent`), refusing while another is going out or nothing
   waits.
-- From the web, or from the role (DP4), the request queues `line_deploy` on
+- From the web, the request queues `line_deploy` on
   the machine that publishes the profile, which runs `cast line deploy run
   dp-N` in that checkout (the daemon gives it ten hours: CI and an eval gate
   take hours). From a terminal, `cast line deploy` shows the stage and `--go`
@@ -130,58 +130,25 @@ band's "In production" and the deploy's own page all read the same rows.
 
 ## DP4. What starts the stage
 
-Two things start it, side by side.
+A person starts it: the Deploy button on the Line page's Deploys view (through
+the shared confirm flow), or `cast line deploy --go`. Nothing schedules it, and
+no role starts it.
 
-- **A person**: the Deploy button on the Line page's Deploys view (through
-  the shared confirm flow), or `cast line deploy --go`. Always available,
-  whatever the trigger, and counted against nothing.
-- **The line's role**, when the profile says `trigger = "role"` and
-  `role = "<handle>"` (a team's Release Captain, `@release`). Every ten minutes
-  `deploys.autoDeploy` (crons.ts) reads the roles that hold a live deploy
-  grant and their teams' projects whose profile names them. For each, the
-  role asks for a deploy (`trigger: role`, `started_by` the role) when fixes
-  wait, nothing is going out, the newest waiting fix merged at least 30
-  minutes ago (`DEPLOY_SETTLE_MS`, so a burst of merges goes out as one
-  deploy), and the line's last deploy did not fail on the same fixes (after a
-  failure the role waits for a newer fix, or a person presses Deploy, so a
-  red gate cannot spend the day's limit retrying). The ask increments the
-  role's `counters.deploys` and tells the role one line in its standing
-  session. It runs on the machine that publishes the profile, as that
-  profile's publisher.
-
-Codecast and Union use no role here. Whatever reaches main on either deploys
-itself, by its targets' own policy (DP10), and no agent role or session gives a
-go, a slot, an order or a freeze (Ashot, 2026-12-27). Only CI and checks in
-code, the change flow's one independent review, a yes a written rule reserves
-for a person, or a production pause a person ordered or a rollback brought
-(DP17, DP19) stops a change. The session whose change broke main or a deploy
-fixes it. When it does not, or none is named, `@eng` on codecast and `@ops` on
-Union answer for it with a fix forward or a revert. A rollback needs the
-pause permission (DP17): a session of someone who holds it may roll back its
+Main ships by itself. Whatever reaches main deploys at once, by its targets'
+own policy (DP10), and no agent role or session gives a go, a slot, an order or
+a freeze (Ashot, 2026-12-27). Only CI and checks in code, the change flow's one
+independent review, a yes a written rule reserves for a person, or a production
+pause a person ordered or a rollback brought (DP17, DP19) stops a change; the
+landing lease only puts merges in order. The session whose change broke main or
+a deploy fixes it. When it does not, or none is named, `@eng` on codecast and
+`@ops` on Union answer for it with a fix forward or a revert. A rollback needs
+the pause permission (DP17): a session of someone who holds it may roll back its
 own change's regression, and any other session fixes forward or reverts and
 brings the need for a rollback to someone who holds it.
-
-What lets the role deploy is a person's act: the role's `deploy` authority
-grant (org-hire.md H4: id `deploy`, kind `publish`, a `per_day` limit and an
-expiry), written through `cast role authority` or the role page like any
-grant, human only. `deployAllowance` (shared/contracts/lineDeploy.ts) reads
-it from the role row alone: the role active and starting work on its own,
-the grant live, a daily limit set, and room under it today. A grant with no
-`per_day` allows nothing. The trigger, the stage (`deploys.stage` returns
-`auto`: the role, whether it may deploy now, why not, today's count) and the
-Deploys view all read this one answer. Revoking the grant stops the role;
-the button stays.
 
 The eval gate is the team's, not codecast's: Union's runs inside its own
 deploy path (deploy.yml's `gate` and `evals` jobs, on the deploy sha, with
 production's secrets), and the line's Gate station reads its verdict (DP8).
-A role never skips it: the role's send is the profile's command as written.
-
-A profile key a CLI does not know stops every line run that CLI loads the
-profile for (`lineProfile.ts` refuses unknown keys), so a `[line.deploy]`
-table goes into a repository's profile only once every machine that runs its
-line has a CLI that reads it, and the role and step keys only once that CLI
-has them too.
 
 ## DP5. What happened after
 
@@ -216,9 +183,7 @@ through `packages/convex/run.sh`.
 - A merged pull request's and a main commit's pill end with how far the change
   has gone (DP16).
 - The Line app's Deploys view: what waits to go out per project with its
-  Deploy press (through the shared confirm flow) and, on a role-trigger line,
-  the role that sends it with today's deploys against its limit or why it
-  waits, on a link to the role; every deploy with its state,
+  Deploy press (through the shared confirm flow); every deploy with its state,
   findings per day with each deploy marked (the picked deploy's carried
   problems drawn on their own), and one deploy whole: when, who, its steps
   as its run's stations stand (DP8), what it carried with each problem's
@@ -281,8 +246,7 @@ Union's profile, when its machines can read it:
 [line.deploy]
 command = "outreach/deploy.sh --sha $sha --actor $actor --no-watch"
 target = "production"
-trigger = "role"
-role = "release"
+trigger = "person"
 ci = "cast line deploy ci --workflow ci.yml"
 gate = "cast line deploy follow --jobs gate,evals"
 rollout = "cast line deploy follow --jobs deploy"
@@ -797,7 +761,7 @@ script. They are read only by the CLI; the server's copy leaves them out
 | `after = ["backend"]` | sent only once those targets are live with this release; an `after` the release does not touch is not waited on; a cycle or an unknown name refuses the file |
 | `ci = "<command>"` | the line-deploy graph's CI station: the deploy sha's verdict before the send (`cast line deploy ci --workflow ci.yml`) |
 | `finish = "<command>"` | the Finish station once live; `$version` is what went out |
-| `deadline = "45m"` | how long a change flow's Deploy stage waits for the target to go live, from when it can first go out, before it calls the deploy stuck; default a day for a target a person or a role sends, 60m for one it sends, 30m for one that deploys itself; at most 24h |
+| `deadline = "45m"` | how long a change flow's Deploy stage waits for the target to go live, from when it can first go out, before it calls the deploy stuck; default a day for a target a person sends, 60m for one it sends, 30m for one that deploys itself; at most 24h |
 | `start = "merge"` | an auto target whose `run` sends `$sha` is sent when its commit lands on main, while that commit's CI still runs or before it starts (the newest waiting commit whose CI is running, passed or not started), and its send waits for the verdict before it publishes (`autoDeployTargetsCore`). Absent, it is sent once CI passed. One send at a time either way |
 
 Targets run side by side except where `after` orders them; a target whose
@@ -833,8 +797,8 @@ still name a target the commit removed. Of the targets the change's files touch:
   head main moved to between the gate and the request, and failed there while
   that head was red or running, is held the same way and sent again at green.
   One whose `after` target the run sends goes in the same `cast deploy`, which
-  orders them; one whose `after` target the run does not send (a person, a
-  role, a push, the server, or a target held back with `except`) is held unsent,
+  orders them; one whose `after` target the run does not send (a person,
+  a push, the server, or a target held back with `except`) is held unsent,
   `mobile: held until backend is live with 1a2b3c4 (held 3m, then 60m)`, until that
   target's record shows a live deploy carrying the commit (the Merge station's
   pre-merge deploy counts). An `after` the change does not touch is not waited
@@ -852,9 +816,9 @@ still name a target the commit removed. Of the targets the change's files touch:
 - `auto` targets: it waits until the server sends them from green main CI (every
   CI workflow, deploy workflows left out).
 - `press` targets, and the target the line profile's `[line.deploy]` sends
-  whatever its policy (by a person's Deploy, or the line's role, DP4): it never
+  whatever its policy (by a person's Deploy, DP4): it never
   sends them and only waits, a day by default, `production: waiting for a person
-  to send it (2h of 24h)` or `waiting for @release to send it`. The station
+  to send it (2h of 24h)`. The station
   parks, so that day holds no slot.
 
 A target held back with `except` is not waited on; the last line names it. A
@@ -888,7 +852,7 @@ spends its own hour waiting for that person. Until then it reads `held 12m, then
 main's open culprit for the repository (main-red.md, `/cli/main-red/open`) that
 the commit's history holds, and, when the server names none or cannot answer,
 the oldest commit of the red run main's first-parent history ends in. Deadlines default to
-a day for a target a person or a role sends, an hour for one the stage sends and
+a day for a target a person sends, an hour for one the stage sends and
 half an hour for one that deploys itself, ten minutes for one Merge sent; `deadline`
 overrides each, up to a day.
 The whole wait is capped at the longest deadline and an hour, from the station's
@@ -948,8 +912,8 @@ web's store holds each answer in `deployReach`, keyed by its ref.
 A pause (`deploy_pauses`, one standing per repository) stops every send to
 the repository's targets: `deployTargets.request` refuses a deploy or a
 redeploy while one stands, and auto targets wait. It records who paused, why
-and when, and what ends it: nothing, when the person who paused or the
-team's Release Captain lifts it, or a commit green on main (a rollback's, DP19).
+and when, and what ends it: the person who paused lifting it, or a commit
+green on main (a rollback's, DP19).
 A lifted pause is kept as the record (`lifted_at`, `lifted_by`), and the
 lift runs the auto-deploy check at once, so what the pause held goes out then.
 
@@ -966,14 +930,13 @@ rollback is cancelled there instead of running it, so one that was
 sending when the pause landed stops as it reaches its Gate.
 
 Pausing, lifting and rolling back are a permission of their own, separate
-from any deploy grant: team admins (founders) hold it, a member holds it
-once an admin grants it (`team_memberships.production_pause`, `cast line
-deploy grant <person>`), and a role holds it with the `production-pause`
-authority grant (the team's Release Captain) when the call comes from its
-session. Lifting is for whoever paused, or the team's Release Captain.
+from sending a deploy: team admins hold it, and a member holds it once an
+admin grants it (`team_memberships.production_pause`, `cast line deploy
+grant <person>`). No role holds it: a session acts with the permission of the
+person it runs as, whatever role it is filed under. Only the person who paused
+lifts it, while they hold the permission.
 
-On codecast and Union no role holds that grant, and a pause is a person's
-decision. An agent sets and lifts one only as part of something a person
+A pause is a person's decision. An agent sets and lifts one only as part of something a person
 approved, such as a planned restart; a session of someone who holds the
 permission does it as that person. An agent that sees a danger puts the stop
 in code or brings the fact to a person. A rollback's pause (DP19) comes with
@@ -1072,10 +1035,10 @@ order it:
 2. reads what it takes off production, the commits on main after the
    commit it puts back up to the live one, and whether any carries a
    migration (a path under `migrations/` or `drizzle/`);
-3. files the commit that will end it as a task, to the team's Release Captain
-   (the role holding the pause authority, `@release` first) or unassigned when
-   the team has none, as on codecast and Union, where whoever rolls back
-   assigns it to `@eng` or `@ops`. The task is a revert of
+3. files the commit that will end it as a task, assigned to the owner of the
+   newest change it took off, or to whoever rolled back when codecast knows no
+   owner. The sessions behind the newest changes taken off are each told, and
+   the one whose change was newest is told the task is its own. The task is a revert of
    each commit, or a fix forward when a migration rules the revert out (or
    the range could not be read whole: unknown, or more commits than codecast
    reads at once);
@@ -1091,13 +1054,14 @@ a deploy of main's head would ship the change again while its CI runs. The
 webhook of each passing CI run checks, and a sweep every five minutes is the
 backstop. When main has more commits since the rollback than codecast reads at
 once and the task's commit is not among them, the pause stays and its
-reminder says the ending commit could not be found, so its lifter lifts it by
-hand. Whoever paused, or the team's Release Captain, can lift it sooner.
+reminder says the ending commit could not be found, so the person who rolled
+back lifts it by hand. They can also lift it sooner.
 
-A standing pause reminds whoever lifts it every four hours, on weekdays
-from 9:00 to 18:00 in the team's zone only: a rollback's reminds the
-team's Release Captain of its task, any other, and a rollback's in a team
-without one, the one who paused (`production_paused`).
+A standing pause sends a reminder every four hours, on weekdays from 9:00 to
+18:00 in the team's zone only. A rollback's goes to whoever its task is with:
+the session behind the newest change taken off, else the person assigned. Any
+other goes to the person who paused (`production_paused`), as does a rollback's
+that will not lift by itself.
 
 ## DP20. A CLI release makes the team's machines update
 
@@ -1109,11 +1073,9 @@ global one. The heartbeat and the daemon's forced-update check
 (`systemConfig.getMinCliVersion` with its token) both serve that highest
 floor (`systemConfig.effectiveMinCliVersion`).
 
-A team's admins raise its floor, and so does its Release Captain: the role
-holding the team's deploy grant, from its standing session, never a
-session a member merely filed under the role (`teamCliFloor.set`). The
-Release Captain only raises; the team's admins also lower or clear it
-(`teamCliFloor.lower`), the way back from a floor no release reaches.
+A team's admins raise its floor (`teamCliFloor.set`), and lower or clear it
+(`teamCliFloor.lower`), the way back from a floor no release reaches. No role
+holds it.
 `cast force-update <version> --team <team>` raises it, `--team <team>
 --lower-to <version>` and `--team <team> --clear` lower and clear it;
 without `--team` only platform staff may run it, and it sets the global
@@ -1135,7 +1097,7 @@ counts, because any member can publish a target. Other teams keep their own
 floor. The floor never moves down by itself: a bad release is answered by a
 newer one, and a team admin lowers the floor when none can go out. A live
 release the floor is still below 8h on is listed by `cast release sweep`
-(`soaked`) for a team admin or the team's Release Captain to force.
+(`soaked`) for a team admin to force.
 
 `cast force-update <version> --deploy dp-N` (releaseFinish.ts) is the way to
 force by hand and record it on the deploy. It forces only when the daemon
@@ -1154,19 +1116,19 @@ a source checkout or a managed install; one with automatic update off takes a
 forced release too) are
 appended to the deploy's note, re-read after the wait so a note written
 meanwhile is kept. A run whose caller may not raise the team's floor
-records "Not forced" with the refusal, and the team's @release hears it
-with the version (`teamCliFloor.tellRelease`); machines still lagging after
-the wait reach @release by name and version, once.
+records "Not forced" with the refusal, and the team's admins are notified
+with the version (`teamCliFloor.tellRelease`); when machines still lag after
+the wait, the admins are told how many, once.
 
 Platform staff running it also raise the global floor, which
 forces every team. Anyone else forces only the deploy's team: forcing
-another team's machines is that team's Release Captain's call. So the
+another team's machines is its admins' call. So the
 server (`teamCliFloor.tellOtherTeams`; the caller cannot read other teams)
-tells each other team's @release, once per deploy, when its members'
-machines seen in the last day run older and its floor is below the
-release: the version, that it changes the daemon, the team's floor, how
+notifies the admins of each other team that has set a floor of its own, once
+per deploy, when its members' machines seen in the last day run older and
+that floor is below the release: the version, that it changes the daemon, the team's floor, how
 many machines run older, and `cast force-update <version> --team <team>`.
-The caller learns only how many teams were told, which the deploy's note
+The caller learns only how many teams are checked, which the deploy's note
 records.
 
 ## DP21. Why each change waits, and what proves what runs

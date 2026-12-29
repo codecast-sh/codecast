@@ -93,7 +93,7 @@ async function* candidatesInOrder(ctx: Ctx, role: any, expected: number): AsyncG
   for (const task of await linePool(ctx, role, assignees)) {
     if (seen.has(String(task._id))) continue;
     seen.add(String(task._id));
-    // A run-stop incident handed to the role is @release's to clear, never a hand's fix work (flowStops.ts).
+    // A run-stop incident handed to the role is its owner's to clear, never a hand's fix work (flowStops.ts).
     if (task.status !== "open" || task.workflow_run_id || task.ephemeral || holdsFlowStop(task.cause?.fingerprints)) continue;
     if (!assignees.has(task.assignee) && !(isReadyCause(task) && !task.assignee)) continue;
     ranked.push({ task, priority: startValue(task) });

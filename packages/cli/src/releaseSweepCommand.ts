@@ -1,6 +1,6 @@
-// `cast release sweep`: what the workspace's Release Captain must act on now
-// (convex releaseSweep.ts), one line per exception with the id to act on and
-// the command that acts. Precheck semantics, so it gates the captain's hourly
+// `cast release sweep`: what needs action on the workspace's deploys and releases
+// now (convex releaseSweep.ts), one line per exception with the id to act on and
+// the command that acts. Precheck semantics, so it can gate a scheduled
 // check: exit 0 when anything needs action, 1 when the hour is quiet, 2 when
 // the sweep itself failed (never read as quiet). `--new` is the gate for a
 // `state` precheck: it wakes the check on an exception not seen in a week,
@@ -16,7 +16,7 @@ export const SWEEP_FOUND_EXIT = 0;
 export const SWEEP_QUIET_EXIT = 1;
 export const SWEEP_ERROR_EXIT = 2;
 
-// Everything printed here reaches @release as its input (a `--new` firing's message), so it holds only ids, counts,
+// Everything printed here can reach an agent as its input (a `--new` firing's message), so it holds only ids, counts,
 // shas, versions, times, states and the commands that act, as the server sends them (convex releaseSweep.ts). Free
 // text other people write (titles, stop reasons, device labels, names) never does: `project` keeps only these fields,
 // whatever a server answers, and each line points at the command that shows the rest.
@@ -151,7 +151,7 @@ export function sweepVerdict(s: Sweep, previous: unknown, now: number): { wake: 
   const keys = sweepKeys(s);
   const fresh = keys.filter((k) => !(k in seen));
   for (const k of keys) seen[k] = [seen[k]?.[0] ?? now, now];
-  const full = fresh.length ? [`New: ${fresh.join("; ")}`, ...formatSweep(s, now)].join("\n") : keys.length ? `no new exception; ${keys.length} standing` : "nothing needs the Release Captain";
+  const full = fresh.length ? [`New: ${fresh.join("; ")}`, ...formatSweep(s, now)].join("\n") : keys.length ? `no new exception; ${keys.length} standing` : "nothing needs action";
   const message = full.length > TRIGGER_PRECHECK_MESSAGE_CHARS ? `${full.slice(0, TRIGGER_PRECHECK_MESSAGE_CHARS - 1)}…` : full;
   const verdict = { wake: fresh.length > 0, state: { seen }, message };
   // Its whole stdout must fit what a state precheck reads, or the verdict is refused and no firing ever wakes: drop
@@ -199,13 +199,13 @@ export async function runSweep(o: { read: () => Promise<Sweep>; json?: boolean; 
   const code = sweepCount(s) ? SWEEP_FOUND_EXIT : SWEEP_QUIET_EXIT;
   if (o.quiet) return code;
   if (o.json) o.log(JSON.stringify(s, null, 2));
-  else if (code === SWEEP_QUIET_EXIT) o.log("Nothing needs the Release Captain: no open incident, late target, failed run, lagging machine, unretired session or soaked release.");
+  else if (code === SWEEP_QUIET_EXIT) o.log("Nothing needs action: no open incident, late target, failed run, lagging machine, unretired session or soaked release.");
   else for (const line of formatSweep(s, (o.now ?? Date.now)())) o.log(line);
   return code;
 }
 
-/** The sweep's request: the workspace, and the calling session when there is one, so the Release Captain's standing
- *  session reads the team's laggards (anyone else needs to be a team admin). */
+/** The sweep's request: the workspace, and the calling session when there is one. The session grants nothing: a team's
+ *  laggards are read by its admins. */
 export function sweepRequest(scope: Record<string, unknown>, session: string | undefined): Record<string, unknown> {
   return { ...scope, ...(session ? { from_session: session } : {}) };
 }
@@ -213,18 +213,17 @@ export function sweepRequest(scope: Record<string, unknown>, session: string | u
 export function registerReleaseCommand(program: Command, deps: GroupDeps): void {
   const release = program.command("release").description(commandGroup("release").description);
   release.command("sweep")
-    .description("What the Release Captain must act on now: open incidents, targets past their deadline, failed runs outside an incident, machines below the floor, live sessions not retired, a CLI release soaked above the floor. Exits 0 when something needs action, 1 when quiet, 2 on error (a precheck)")
+    .description("What needs action on deploys and releases now: open incidents, targets past their deadline, failed runs outside an incident, machines below the floor, live sessions not retired, a CLI release soaked above the floor. Exits 0 when something needs action, 1 when quiet, 2 on error (a precheck)")
     .option("--team <name|id>", "The workspace (default: your active team)")
     .option("--json", "Machine-readable output")
     .option("--new", `The gate for a state precheck: reads the keys it saw from $${TRIGGER_PRECHECK_STATE_ENV}, prints {"wake", "state", "message"}, and wakes only on an exception not seen in 7 days`)
     .option("--quiet", "Print nothing; the exit code alone answers")
     .addHelpText("after", `
-Gate the Release Captain's hourly check on new exceptions, not on standing ones
+Gate a scheduled check on new exceptions, not on standing ones
 (a teammate's machine below the floor, an incident whose fix is in flight) nor on
 ones that only went away or came back (a failed run aging out of the sweep, a
-laggard laptop asleep for a night): give its check this precheck, read in state mode.
-  cast role tune @release --team <id> --precheck "cast release sweep --new --team <id>" --why "Wake on new exceptions only"
-  cast trigger update <the check's tr-N> --precheck-mode state
+laggard laptop asleep for a night): give its trigger this precheck, read in state mode.
+  cast trigger update <tr-N> --precheck "cast release sweep --new --team <id>" --precheck-mode state
 Each firing it keeps one key per exception (kind and id, sorted, no times) with
 when it was first and last listed, and drops a key 7 days after it was last
 listed. It wakes only when the sweep lists a key not kept, and hands the run the
@@ -236,7 +235,6 @@ what stands then. An error (exit 2) skips and keeps the state. cast trigger log
         const { loadWorkspaceRoster, resolveWorkspaceForRead, workspaceScope } = await import("./resolveWorkspace.js");
         // Every failure throws, so it reads as an error (2), never as a quiet hour (1).
         const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true, exitOnError: false }));
-        // The Release Captain's own session reads the team's laggards; anyone else needs to be a team admin.
         return await apiPost(deps, "/cli/release/sweep", sweepRequest(workspaceScope(resolveWorkspaceForRead(roster, opts.team)), deps.flow.callingSession()), { read: true, exitOnError: false }) as Sweep;
       };
       // A state precheck always sets the variable ("null" on its first firing); unset, this is no state precheck.

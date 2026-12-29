@@ -119,8 +119,8 @@ export interface WorkflowNode {
   // gets a note and the run's owner hears it, never followers as a blocker.
   machine?: boolean;
   // A stop that says the shared pipeline is broken (main red, CI or a deploy
-  // down), not this change: the same stop on two changes is one incident for the
-  // workspace's @release, and the runs it stopped resume when it closes (convex
+  // down), not this change: the same stop on two changes is one incident for
+  // whoever's change caused it, and the runs it stopped resume when it closes (convex
   // flowStops.ts). The value names the breakage (`shared="main_red"`), so every
   // flow composing one segment, and every exit that means the same breakage, is
   // one incident; a bare `shared=true` names it by the exit's own id. A segment

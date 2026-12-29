@@ -88,7 +88,7 @@ async function tellSession(ctx: any, conv: Doc<"conversations">, text: string, c
 }
 
 /** The codecast user a GitHub login names, when the workspace admits them. */
-async function memberByLogin(ctx: any, login: string | undefined, workspace: string): Promise<Id<"users"> | null> {
+export async function memberByLogin(ctx: any, login: string | undefined, workspace: string): Promise<Id<"users"> | null> {
   if (!login) return null;
   const user = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).first();
   return user && (await workspaceGrantsAccess(ctx, user._id, workspace)) ? user._id : null;
@@ -100,7 +100,7 @@ async function memberByLogin(ctx: any, login: string | undefined, workspace: str
  * recorded the sha. A trailer alone only links and an author is only an email: anyone with push access may write
  * both to name a teammate's session, and a brief starts a turn in it.
  */
-async function sessionToTell(ctx: any, commit: Doc<"commits"> | null, h: Doc<"main_ci_runs">): Promise<Doc<"conversations"> | null> {
+export async function sessionToTell(ctx: any, commit: Doc<"commits"> | null, h: Pick<Doc<"main_ci_runs">, "workspace" | "team_id">): Promise<Doc<"conversations"> | null> {
   if (!commit) return null;
   const id = await conversationFromSessionTrailer(ctx, commit.message, linkScope(h));
   const conv: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;

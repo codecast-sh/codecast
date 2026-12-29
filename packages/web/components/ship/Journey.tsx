@@ -254,7 +254,7 @@ export function JourneyNowBar({ now, run, now_ms, children, again, personal = fa
   const since = (at: number | null | undefined) => (at ? <span className="sj-since">{ageShort(now_ms - at)}</span> : null);
   // The conversation on screen: opening the run's session from inside it goes nowhere, so the brief it sent is the press.
   const here = useInboxStore((s) => (s.currentSessionId ? String(s.currentSessionId) : null));
-  // A deploy a role sends names the role by its title (the Release Captain for @release); read only while one waits.
+  // An older run's line can name a role's handle as the sender: shown by its title; read only while one waits.
   const roles = useInboxStore((s) => (now.kind === "landed" && now.hold.kind === "press" ? roleRowsOf(s as any).roles : undefined));
   const stop = now.kind === "stopped" || now.kind === "failed" ? now : null;
   const subject = useContext(SessionWord);
