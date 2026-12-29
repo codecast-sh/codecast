@@ -53,7 +53,7 @@ import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
 import { PRIORITY_SESSION_MODEL } from '@codecast/shared/contracts/prioritySessionBrief';
-import { lookup } from '@codecast/web/lib/liveEntities';
+import { OrchestratorIntro } from '@/components/session/OrchestratorIntro';
 import { awaitSessionLanding, closeCompose, hostedAttachmentRefusal, linkedCreateArgs, openingAgent, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
@@ -170,7 +170,6 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const defaultOptions = useAgentsByUse(usePinnedPickerOptions(defaultAgent), visible && sharedImages.length > 0);
   // A priority's orchestrator: the server fixes what the pickers choose, so the sheet is its name and the first message.
   const orchestrates = start?.orchestrator ? start.priority ?? null : null;
-  const orchestratorTitle = useInboxStore((s) => (orchestrates ? (lookup(s.priorities, orchestrates) ?? lookup(s.priorityDetails, orchestrates)?.base)?.title as string | undefined : undefined));
   const agentId: AgentClientId = orchestrates ? "claude" : onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
   const hosted = isHostedAgentType(agentId);
   // The pinned agents, and always the hosted assistant: the phone has no
@@ -550,12 +549,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               />
             </RNView>
           ) : (<>
-          {orchestrates ? (
-            <RNView testID="orchestrator-intro">
-              <RNText style={modalStyles.orchestratorTitle}>{`Orchestrator for ${orchestratorTitle ?? orchestrates}`}</RNText>
-              <RNText style={modalStyles.hintText}>Only you see it · Claude Opus</RNText>
-            </RNView>
-          ) : null}
+          {orchestrates ? <OrchestratorIntro priority={orchestrates} /> : null}
           <RNView style={modalStyles.prompt}>
             {/* Starting a session needs no words: send is live unless a file is still uploading. An orchestrator starts with its first message. */}
             <MessageComposer
@@ -772,7 +766,6 @@ const modalStyles = themedStyles((Theme) => StyleSheet.create({
   body: { flex: 1, paddingHorizontal: Spacing.lg, paddingTop: Spacing.md },
   bodyContent: { paddingBottom: Spacing.lg },
   prompt: { marginTop: Spacing.sm, marginBottom: Spacing.md },
-  orchestratorTitle: { fontSize: 16, lineHeight: 22, fontWeight: '600', color: Theme.text },
   promptCard: { marginLeft: 0, marginRight: 0, marginTop: 0 },
   promptInput: { minHeight: 72 },
   agentRow: { marginBottom: Spacing.md },
