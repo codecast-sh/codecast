@@ -18,7 +18,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // lib/sessionNarrativeTrigger, a leaf over the generated api: removing or rewriting a session's words, or handing it to
 // a new owner, drops the overview made from them in the same mutation, and a turn's end asks for a new one.
 const BUDGETS: Record<string, number> = {
-  "users.ts": 161,
+  "users.ts": 162, // 2026-12-29: main sat at 161, and the list of rows that act as an account (lib/accountAccess, a leaf that imports nothing), shared by sign-in and account deletion, is the one more
   "conversations.ts": 203, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more
   "agentTasks.ts": 180,
   "messages.ts": 151,
