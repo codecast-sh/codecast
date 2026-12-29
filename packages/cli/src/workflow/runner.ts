@@ -712,7 +712,8 @@ async function waitOnStation(
     context["worktree"] = worktreeName;
     // A line run starts with its branch alone (lineTrialBranch.ts freshRunBranch), so its tree is made here, on
     // that branch. The daemon's own create would take a warm slot cut from the checkout's HEAD instead.
-    if (!options.dryRun) await restoreRunTree(cwd, context);
+    const stopped = options.dryRun ? null : await restoreRunTree(cwd, context);
+    if (stopped) return couldNotStart(node, context, stopped);
   }
   // A resumed run waits on the hand its runner left working (runResume.ts)
   // rather than starting the station over; a hand stopped when the run ended

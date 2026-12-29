@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { listWatchers, statePath, watchDir, writeWatchState } from "../check.js";
+import { readState, writeState } from "../workspace/contract.js";
 import { parseWorkflowSource } from "./parser.js";
 import { lineRunDir, runWorkflow, type WorkflowRunOutcome } from "./runner.js";
 import { releaseEndedRunTree, restoreRunTree, restoreRunWorktree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
@@ -96,6 +97,59 @@ describe("a resumed run's worktree", () => {
     git(repoRoot, "worktree", "remove", "--force", newer);
     expect(await restoreRunTree(repoRoot, { worktree: NAME, branch: BRANCH })).toBeNull();
     expect(fs.existsSync(tree())).toBe(true);
+  });
+
+  describe("whose setup failed on a machine that keeps every tree", () => {
+    const install = (command: string) => fs.writeFileSync(path.join(repoRoot, ".codecast", "workspace.toml"), `[setup]\ninstall = ["echo tried >> .codecast/tries; ${command}"]\n`);
+    const tries = () => fs.readFileSync(path.join(tree(), ".codecast", "tries"), "utf8").split("\n").length - 1;
+    const restore = () => restoreRunWorktree(repoRoot, NAME, BRANCH, { noPorts: true });
+    const quiet = async <T>(run: () => Promise<T>): Promise<T> => {
+      const error = console.error;
+      console.error = () => {};
+      try { return await run(); } finally { console.error = error; }
+    };
+    beforeEach(() => {
+      git(repoRoot, "worktree", "remove", "--force", tree());
+      fs.mkdirSync(process.env.CODECAST_DIR!, { recursive: true });
+      fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), JSON.stringify({ hold: { host: "kept for now" } }));
+      install("exit 9");
+    });
+
+    test("a retry runs the setup in the same tree, and what somebody left there stays", async () => {
+      const built = git(repoRoot, "rev-parse", BRANCH);
+      await quiet(async () => { await expect(restore()).rejects.toThrow(/exit 9|code 9|status 9/); });
+      expect(readState(repoRoot, NAME)?.state).toBe("broken");
+      fs.writeFileSync(path.join(tree(), "left.txt"), "mine\n");
+      // A second failure is no tree to work in either.
+      await quiet(async () => { await expect(restore()).rejects.toThrow(/exit 9|code 9|status 9/); });
+      expect(tries()).toBe(2);
+      install("true");
+      expect(await restore()).toBe("restored");
+      expect(tries()).toBe(3);
+      expect(readState(repoRoot, NAME)?.state).toBe("ready");
+      expect(fs.readFileSync(path.join(tree(), "left.txt"), "utf8")).toBe("mine\n");
+      expect(git(tree(), "rev-parse", "HEAD")).toBe(built);
+      expect(await restore()).toBe("present");
+      expect(tries()).toBe(3);
+    });
+
+    test("the run is told the setup did not finish, rather than let its station work in the tree", async () => {
+      for (let n = 1; n <= 2; n++) {
+        expect(await quiet(() => restoreRunTree(repoRoot, { worktree: NAME, branch: BRANCH }))).toContain(`the setup of this run's worktree ${NAME} did not finish: `);
+        expect(tries()).toBe(n);
+      }
+      install("true");
+      expect(await restoreRunTree(repoRoot, { worktree: NAME, branch: BRANCH })).toBeNull();
+    });
+
+    test("a tree whose setup finished and whose check failed is used as it stands", async () => {
+      install("true");
+      expect(await restore()).toBe("restored");
+      const ready = readState(repoRoot, NAME)!;
+      writeState(repoRoot, { ...ready, state: "broken", contract: { ok: false, checks: [] } });
+      expect(await restore()).toBe("present");
+      expect(tries()).toBe(1);
+    });
   });
 
   test("a run resumed past its card finds the checkout at its next station", async () => {
