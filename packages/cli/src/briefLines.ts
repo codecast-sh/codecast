@@ -100,11 +100,11 @@ export type BriefPersonRow = {
   sessions_changed: Array<{ short_id: string; title: string; state: string; state_line: string | null }>;
 };
 
-export function briefPeopleLines(people: BriefPersonRow[], now: number): string[] {
+export function briefPeopleLines(people: BriefPersonRow[], now: number, closed = false): string[] {
   const out: string[] = [];
   for (const p of people) {
     out.push(`    ${c.cyan}${p.name}${c.reset} ${c.dim}· ${p.goals.length} goal${p.goals.length === 1 ? "" : "s"} · ${p.sessions_changed.length} session${p.sessions_changed.length === 1 ? "" : "s"} changed${c.reset}`);
-    if (!p.has_section) out.push(`      ${c.dim}no goals yet: write them under "## Goals: ${p.name}" in the brief${c.reset}`);
+    if (!p.has_section && !closed) out.push(`      ${c.dim}no goals yet: write them under "## Goals: ${p.name}" in the brief${c.reset}`);
     p.goals.forEach((g, i) => {
       const tone = g.stalled ? c.yellow : "";
       out.push(`      ${i + 1}. ${g.text}${g.priority ? ` ${c.dim}(${g.priority})${c.reset}` : ""} ${tone}${c.dim}· ${goalStateLine(g, now)}${c.reset}`);
@@ -209,7 +209,7 @@ export function briefTextLines(brief: any, now: number): string[] {
     `  today: ${usedOf(u.wakes, u.caps.wakes_per_day)} wakes · ${usedOf(u.hands, u.caps.hands_per_day)} sessions started · ${usedOf(u.tokens, u.caps.tokens_per_day)} tokens${u.uncounted_sessions ? ` ${c.dim}(tokens not counted for ${u.uncounted_sessions} session${u.uncounted_sessions === 1 ? "" : "s"})${c.reset}` : ""}`,
     ...(f.hands.length ? [`  sessions under it:`, ...f.hands.map(briefHandLine)] : []),
     ...briefReportLines(f.reports ?? [], now),
-    ...(f.people?.length ? [`  ${f.reports?.length ? "their goals and sessions" : "people who report to it"}:`, ...briefPeopleLines(f.people, now)] : []),
+    ...(f.people?.length ? [`  ${f.reports?.length ? "their goals and sessions" : "people who report to it"}:`, ...briefPeopleLines(f.people, now, !!brief.brief_closed)] : []),
     ...briefCharterLines(String(brief.charter ?? "")),
     // How to move them, only for an area read by a number (contracts/metricClimb).
     ...(briefServesNumbers(f) ? ["", ...metricClimbLines().map((line, i) => (i === 0 ? `  ${c.bold}${line}${c.reset}` : `  ${line}`))] : []),
@@ -217,7 +217,8 @@ export function briefTextLines(brief: any, now: number): string[] {
     `  ${c.bold}## Brief${c.reset}`,
     ...String(brief.narrative || "(no narrative yet: cast brief edit -)").split("\n").map((line) => `  ${line}`),
     // The playbook (S38): how full the brief is, and the shape of what it lacks.
-    ...playbookGuideLines(brief.narrative).map((line, i) => `${i === 0 ? "\n" : ""}  ${c.dim}${line}${c.reset}`),
+    // One this account can't open has nothing to fill in, and must not be written anew.
+    ...(brief.brief_closed ? ["Go on without it, and don't write a new one: a save is refused."] : playbookGuideLines(brief.narrative)).map((line, i) => `${i === 0 ? "\n" : ""}  ${c.dim}${line}${c.reset}`),
   ];
 }
 
