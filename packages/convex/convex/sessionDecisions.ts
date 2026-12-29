@@ -77,6 +77,7 @@ import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
 import { invalidUntil, nextUntil, reaskedUntil, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
 import { tellSooner, untilInput } from "./lib/cardUntil";
+import { retireUntilWake } from "./lib/cardUntilDelivery";
 import { upsertDecisionDoc } from "./lib/decisionDoc";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
@@ -908,6 +909,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
 // web's generic dispatch patch (settleClientResolution), so the two paths
 // cannot drift. Returns whether a run consumed the answer as its open gate.
 async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: AnsweredBy, now: number): Promise<boolean> {
+  await retireUntilWake(ctx, row);
   await setInboxStatus(ctx, row._id, "done");
   await stopSparedReaders(ctx, row);
   await scoreOverride(ctx, row, verdict, by, now);
@@ -1280,6 +1282,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // Held for its readers: a card asked with them, or a re-ask of a card already in their hands or read before.
   const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, trial: !!trialProject }) || existing?.status === "checking";
   if (existing) {
+    await retireUntilWake(ctx, existing);
     // A question a person gave to a teammate or escalated (decisionHandoff.ts) stays theirs when it is asked again.
     const given = existing.passed_to?.kind === "user" ? existing.asked_user_ids ?? [existing.passed_to.id as Id<"users">] : null;
     // The re-ask lands on the open row: text, category and task move with it,
@@ -1573,6 +1576,7 @@ export const edit = mutation({
     const followed = await followOptions(ctx, row, options, now);
     // A read card whose words change, or whose presenter answers its readers, is a new version read again (rereadOnEdit).
     const { reread, fields: readFields } = rereadOnEdit(row, args), until = nextUntil(row.until, args.until);
+    if (row.until?.sent && until?.at !== row.until.at) await retireUntilWake(ctx, row);
     // Readers' rewrites (decisionReexplain.ts) were of the old question, options or words.
     if (args.context_md !== undefined || args.question !== undefined || args.options !== undefined) await clearReexplains(ctx, row._id);
     await ctx.db.patch(row._id, {
