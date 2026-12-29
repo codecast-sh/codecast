@@ -106,7 +106,7 @@ async function purge(id: string, conversation: string, extra: object = {}) {
   const row = { session_id: id, conversation_id: conversation, deleted_at: Date.now() - 1_800_000, expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - H, agent_type: "codex", ...extra };
   const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }), client: async () => ({ token: "t", client: { query: async () => ({ deleted: [row], next: null }) } }) as any });
   const log: string[] = [];
-  await runTemporaryCleanup({ ...deps, log: (l) => log.push(l) });
+  await runTemporaryCleanup({ ...deps, files: { ...deps.files, deletes: () => true }, log: (l) => log.push(l) });
   return log;
 }
 const holdsLink = (id: string, conversation: string) => { const m = JSON.parse(fs.readFileSync(path.join(dir, "conversations.json"), "utf-8")); return m[id] === conversation; };
