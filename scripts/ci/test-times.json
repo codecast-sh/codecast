@@ -3453,7 +3453,6 @@
   "src/workflow/landed.test.ts": 1.4,
   "src/workflow/lateHandoff.test.ts": 1,
   "src/workflow/lineShip.test.ts": 0.1,
-  "src/workflow/localCiStation.test.ts": 2.7,
   "src/workflow/machineOwner.test.ts": 0.1,
   "src/workflow/mergeScratch.test.ts": 9.3,
   "src/workflow/mergeStation.batch.test.ts": 9.9,

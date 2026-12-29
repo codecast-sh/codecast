@@ -232,8 +232,9 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
 
 // ── The holder's half (step 2): the landings waiting behind it go with it ───────────────────────────────────────────
 
-/** How many landings one batch carries, the holder's own included (Union's BATCH_MAX, Ashot sd-6876: start with 4). */
-export const BATCH_MAX = 4;
+/** How many landings one batch carries, the holder's own included. It started at 4 (sd-6876); each change now reaches
+ *  Land with a CI pass of its own (checkCi.ts), so a red batch is rare and a line of changes moves twice as fast. */
+export const BATCH_MAX = 8;
 /** How a landing's holder text starts on the repository's lease (mergeStation.ts), so the line's landings read apart
  *  from a pull request's merge or a checkout's deploy, which keep their own turn. */
 export const LANDING_HOLDER = "the landing of ";
