@@ -391,19 +391,20 @@ export const VISUAL_SNIPPET_END = "<!-- /codecast-visual -->";
 export const VISUAL_SNIPPET = `
 ## Visual Canvas
 
-When structure or magnitude carries the meaning (comparisons, flows, timelines, metrics, dashboards), make a \`cast-canvas\` block of self-contained HTML/CSS/SVG the centerpiece of the reply, or of a \`cast decide\` card when the picture shows the choices of a question you are asking. Codecast renders it inline, themed, expandable to fullscreen. Keep markdown for ordinary prose, and let the prose around a visual add only what the picture does not say.
+A \`cast-canvas\` block is a web page of your own, drawn inline in the message at full width and height. Whatever a browser can show, you can put in front of the person: HTML, CSS, SVG, JavaScript, WebGL, a fragment or a whole document. Reach for it whenever seeing or trying something beats reading about it, in a reply or a \`cast decide\` card, and keep prose for what words say better.
 
 \`\`\`cast-canvas
-<div data-canvas-title="Shown in the header"> … </div>
+<div data-canvas-title="Its name"> … </div>
+<script type="module"> … </script>
 \`\`\`
 
-**Theme with \`--sol-*\` tokens; never hardcode colors.** Text \`--sol-text/-text-muted/-text-dim\` · surfaces \`--sol-card/-bg-alt/-border\` · accents \`--sol-blue/green/yellow/red/magenta/cyan/orange/violet\` · soft fill \`color-mix(in srgb, var(--sol-blue) 14%, transparent)\`. Compose like a report: title, one-line takeaway, panels.
+**The form is yours to choose.** Start from what this subject looks like and how it behaves: a model to turn, a simulation to run, a working mockup, an annotated drawing, a map, a timeline, a small tool, a plain chart, or something nobody has a name for. Give it the size, the layout and the look it deserves.
 
-**Sandboxed: no scripts, no network**; third-party images and fonts are stripped. Upload an image first with \`cast image <file-or-url>\`, which prints a stable URL for \`<img src>\` or \`![alt](url)\`. Never link local paths (\`/tmp/…\`); the human's browser cannot read them.
+**It runs sandboxed.** Libraries load from jsdelivr, unpkg, cdnjs and esm.sh (\`import * as THREE from "https://esm.sh/three"\`), fonts from Google Fonts, and nothing else does, so put your data inline. Upload pictures with \`cast image <file-or-url>\`, which prints a stable URL; a local path (\`/tmp/…\`) never loads.
 
-Built in: tabs (\`<div class="cast-tabs"><section data-tab="Label">…</section></div>\`), sortable tables (\`<table class="cast-table">\`), tooltips (\`data-tip="text"\`), and charts (\`<div class="cast-chart" data-spec='{"marks":[{"type":"barY","data":[…],"x":"label","y":"value"}]}'></div>\`, any Observable Plot mark or transform by name).
+**There to use when they help:** colors that follow the reader's light or dark theme (\`var(--sol-text)\`, \`-text-muted\`, \`-card\`, \`-bg-alt\`, \`-border\`, \`-blue/green/yellow/red/magenta/cyan/orange/violet\`), tabs (\`<div class="cast-tabs"><section data-tab="Label">…</section></div>\`), sortable tables (\`<table class="cast-table">\`), tooltips (\`data-tip="text"\`) and Observable Plot charts (\`<div class="cast-chart" data-spec='{"marks":[{"type":"barY","data":[…],"x":"label","y":"value"}]}'></div>\`).
 
-When the reader should explore (zoom, drill in, hover thousands of points), publish a page with its own script instead (\`cast publish\`) and put its URL alone on a line. \`cast guide visual\` covers images, charts and pages in detail.
+Publish a page (\`cast publish\`) when the result needs its own link, live data or shared state. \`cast guide visual\` has the detail.
 ${VISUAL_SNIPPET_END}
 `;
 
@@ -411,19 +412,21 @@ ${VISUAL_SNIPPET_END}
 export const VISUAL_REFERENCE = `
 A canvas is a snapshot of the numbers you put in it. A product number codecast already watches stays live as its ID alone on a line (\`mw-12\` draws the metric's chart, \`eg-2242\` the issue's count and last 72 hours), so build a dashboard of those cards and keep the canvas for what only you can compute.
 
-Full CSS and SVG work: grid/flex, gradients, \`<defs>\`+\`<use>\`, animations, hover states, \`<details>\`. \`data-canvas-size="wide"\` on the root uses the full screen width. \`data:\` URIs work in a canvas but bloat the message.
+Everything a page can draw works: CSS grid, gradients and animation, SVG with \`<defs>\`+\`<use>\`, and in a script 2D canvas, WebGL, workers and WebAssembly. \`data-canvas-size="wide"\` on the root uses the full screen width. \`data:\` URIs work in a canvas but bloat the message.
+
+**Writing a script.** The canvas is as wide as the conversation (about 600 to 900 px, a phone's width on a phone) and as tall as its content, shown whole, so size to the width with a \`ResizeObserver\` and give a scene or plot a fixed pixel height. A fragment starts at the message's own edges with no padding or backdrop; a whole HTML document (\`<!doctype html><html>…</html>\`) keeps its own margins, fonts and background. Read a token's value for WebGL or 2D canvas with \`getComputedStyle(document.documentElement).getPropertyValue("--sol-blue")\`. The wheel scrolls the conversation until the reader presses the canvas, then reaches your script. An error shows in the canvas. Fonts may come from Google Fonts. Use your own colors where color is the subject, and tokens elsewhere so it reads in light and dark. State lasts while the message stays open, and storage does not outlive it. The reader may not touch anything, so the first frame should already make the point. When a script is more than a few lines, run it before you send it: put the block in an HTML file and look at it with \`cast browser open\`, \`shot\` and \`errors\`.
 
 Run \`cast image shot.png\` to get a stable link and Markdown. A URL works in place of the file. Set the caption with \`--alt "30-day overview"\`. Use \`--url\` or \`--markdown\` to print just that line.
 
 Embed the link with \`![alt](url)\` in a reply or message, or with \`<img src="url">\` in a canvas. The alt text is the caption, so write a real one. An image shows small and folds past a short height, which suits most screenshots; when its detail is the point, add a title: \`![alt](url "wide")\` spans the column and shows the whole image, \`"small"\` makes a thumbnail. Images in one paragraph sit side by side, so \`![before](u1) ![after](u2)\` reads as a comparison.
 
-An uploaded image opens for anyone who has its address. \`cast image --closed shot.png\` makes one that only signed-in people of this session's workspace can open; everyone else sees a grey box, also in a conversation shared by link. A pull request, a chat outside codecast and a published page cannot show a closed image. \`cast image get <url>\` downloads one you may open.
+An uploaded image opens for anyone who has its address. \`cast image --closed shot.png\` makes one that only signed-in people of this session's workspace can open; everyone else sees a grey box, also in a conversation shared by link. A canvas with a script shows the grey box to everyone, so put a closed image in a canvas without a script, or beside the canvas in the reply. A pull request, a chat outside codecast and a published page cannot show a closed image. \`cast image get <url>\` downloads one you may open.
 
 Use \`cast image rm <url>\` to permanently delete your upload. Every page that embeds it loses the image.
 
 **Charts take every Observable Plot mark and transform by name**, so fit the form to the data: \`dot\`, \`boxY\`, \`density\`, \`cell\` heatmaps, stacked \`areaY\`, \`arrow\`, \`vector\`, and on. Multi-series: \`fill\`/\`stroke\` as a field plus \`"color":{"legend":true}\`; facet with \`fx\`/\`fy\`; aggregate with transforms (\`"transform":{"kind":"binX","out":{"y":"count"}}\`, likewise \`groupX\`, \`hexbin\`, \`dodgeX\`, \`windowY\`) rather than pre-summing. \`"tip":true\` on a mark shows each value on hover. \`"y":{"grid":true}\` adds gridlines.
 
-**Explorable pages.** A canvas runs no code, so zooming, drilling into a treemap, switching what a view measures, or hovering across thousands of points belong in a self-contained HTML page with its own script (a CDN library such as D3 is fine) and its data inline. Style it with the same \`--sol-*\` tokens: codecast injects them into every published page and keeps them on the reader's palette, light or dark. Use a fluid width and fixed pixel heights so the frame can fit the page; one meant to be read in the reply can be laid out for the conversation column, the width it embeds at. \`cast publish page.html\`, then put the URL alone on its line: it embeds live in the reply, short, and the reader expands it; \`<meta name="codecast:height" content="640">\` opens it at the height the page needs to read. Look at it before you reply (\`cast browser open <url>\`, \`shot\`, \`errors\`) and republish until it is right. A published page is unlisted and open to anyone holding the link; gate it only when the human asks.
+**A page instead of a canvas.** What needs its own link, live data, shared state or more code than belongs in a message is a self-contained HTML page with its own script and its data inline. Style it with the same \`--sol-*\` tokens: codecast injects them into every published page and keeps them on the reader's palette, light or dark. Use a fluid width and fixed pixel heights so the frame can fit the page; one meant to be read in the reply can be laid out for the conversation column, the width it embeds at. \`cast publish page.html\`, then put the URL alone on its line: it embeds live in the reply, short, and the reader expands it; \`<meta name="codecast:height" content="640">\` opens it at the height the page needs to read. Look at it before you reply (\`cast browser open <url>\`, \`shot\`, \`errors\`) and republish until it is right. A published page is unlisted and open to anyone holding the link; gate it only when the human asks.
 `;
 
 export const FORKS_SNIPPET_END = "<!-- /codecast-forks -->";
@@ -1238,7 +1241,7 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     desc: "Inline HTML visuals from agents (cast-canvas)",
     detail:
       "Teaches agents to render rich visuals inline with a `cast-canvas` HTML block: " +
-      "charts, reports, mockups, diagrams, and small widgets render sandboxed in the " +
+      "charts, mockups, diagrams, 3D models, simulations and other small interactive pages run sandboxed in the " +
       "conversation, expandable to fullscreen, instead of ASCII art. Agents only reach for " +
       "it when a visual beats prose; the default stays markdown. Also teaches `cast image`: " +
       "upload a screenshot or image and get a stable link that renders inline in messages and canvases.",
