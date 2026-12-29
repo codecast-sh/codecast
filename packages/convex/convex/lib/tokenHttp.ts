@@ -2,8 +2,9 @@
 // reaches (Sentry, PostHog, a product's app connector, and the validate call
 // that proves a pasted token). Every call:
 //   - refuses a host inside our own network (loopback, private, link-local,
-//     CGNAT, unique-local, the deployment's own hosts), since Convex runs
-//     these fetches from inside codecast's network;
+//     CGNAT, unique-local, the deployment's own hosts), by name or by any
+//     address the name resolves to (lib/guardedFetch fetchTargetRefusal), since
+//     Convex runs these fetches from inside codecast's network;
 //   - refuses redirects, so a token is never carried to a host nobody named,
 //     and cancels the redirect's body;
 //   - is aborted after a timeout;
@@ -13,7 +14,7 @@
 // with no Convex imports, so the adapters, replays and tokenConnectors can all
 // load it without a cycle.
 
-import { internalHostRefusal, type FetchLike } from "./guardedFetch";
+import { dohResolver, fetchTargetRefusal, internalHostRefusal, withoutResolvedAddress, type FetchLike, type Resolver } from "./guardedFetch";
 
 export type { FetchLike };
 /** The literal-host check every server fetch shares (lib/guardedFetch); token calls go to a host a person pasted. */
@@ -74,6 +75,8 @@ export interface TokenHttpRequest {
   timeoutMs?: number;
   /** The service's name in messages ("Sentry", "PostHog"). */
   vendor: string;
+  /** Tests pass a fake; the default resolves over DNS-over-HTTPS through the fetch it is given. */
+  resolve?: Resolver;
 }
 
 export interface TokenHttpResult {
@@ -103,8 +106,8 @@ export async function tokenHttp(fetchImpl: FetchLike, req: TokenHttpRequest): Pr
   const maxBytes = req.maxBytes ?? TOKEN_HTTP_MAX_BYTES;
   const fail = (failure: TokenHttpResult["failure"], error: string, status = 0, bytes = 0): TokenHttpResult => ({ ok: false, status, link: null, bytes, ms: ms(), error, failure });
 
-  const refused = internalHostRefusal(req.url);
-  if (refused) return fail("refused_host", `${req.vendor} is not called inside codecast's network (${refused})`);
+  const refused = await fetchTargetRefusal(req.url, req.resolve ?? dohResolver(fetchImpl));
+  if (refused) return fail("refused_host", `${req.vendor} was not called: ${withoutResolvedAddress(refused)}`);
   const origin = new URL(req.url).origin;
   let res: Response;
   try {
