@@ -492,7 +492,8 @@ export async function runRecorded(ctx: any, team: Id<"teams">, a: { repository: 
   const own = leases.find((l) => of(l.run_id) && l.host === a.host);
   if (own) {
     if (own.started_at === undefined) await ctx.db.patch(own._id, { started_at: now });
-    await benchHost(ctx, await poolOf(ctx, team, a.repository), a.host);
+    // Only a run going now shows that its host works: a finished one's report can come again after the host got stuck.
+    if (own.status === "running") await benchHost(ctx, await poolOf(ctx, team, a.repository), a.host);
     return true;
   }
   return !leases.some((l) => of(l.taken_from?.run_id) || l.displaced?.some(of));

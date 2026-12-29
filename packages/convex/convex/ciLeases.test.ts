@@ -637,6 +637,21 @@ describe("a host of a pool that holds its hosts to their runs", () => {
     for (const h of ["h1", "h2"]) expect(await w.show(SHA, h)).toMatchObject({ written: false, conclusion: "success" });
   });
 
+  test("a finished run's report coming again does not lift a later bench", async () => {
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    await w.claim(SHA, "h1");
+    await w.show(SHA, "h1", "success");
+    await w.finish(SHA, "h1");
+    await w.claim(SHA2, "h1");
+    await w.age(SHA2, NO_RUN_MS + 1000);
+    await w.beat(SHA2, "h1");
+    expect(await w.benched()).toEqual(["h1"]);
+    await w.show(SHA, "h1", "success");
+    expect(await w.benched()).toEqual(["h1"]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+  });
+
   test("a job that ended without a run costs its host nothing later, unless the host could not start it", async () => {
     for (const unstarted of [false, true]) {
       const w = await world();

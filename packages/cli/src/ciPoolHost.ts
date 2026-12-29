@@ -216,10 +216,11 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
         // this host would run it with the repository's secrets. It ends as refused, so it stops waking the pool.
         const landed = (lease.event ?? "push") === "push" ? await onBranch(mirror, branch, String(lease.sha)) : true;
         if (landed === null) {
-          // The mirror could not be brought up to date: give the sha back rather than refuse a commit main may hold.
-          await post("/cli/ci/lease/release", leaseKey);
+          // The mirror could not be brought up to date: give the sha back rather than refuse a commit main may hold. The
+          // next one would go the same way here, so this is a host that cannot start a run, as below.
+          await post("/cli/ci/lease/release", { ...leaseKey, unstarted: true });
           log(`ci pool: gave back ${String(lease.sha).slice(0, 10)} (${lane}): fetching ${branch} failed, so whether it is on ${branch} is unknown`);
-          continue;
+          return;
         }
         if (!landed) {
           await post("/cli/ci/lease/finish", { ...leaseKey, conclusion: "refused" });

@@ -138,6 +138,23 @@ describe("the CI pool's daemon tick", () => {
     expect(started).toHaveLength(1);
   });
 
+  test("a host that cannot fetch main hands its one claim back as unstarted, and claims no more", async () => {
+    const w = hostWorld("no-origin", "runs_per_host = 2\n");
+    sh("git", ["-C", w.marker.mirror!, "remote", "set-url", "origin", path.join(tmp, "nowhere")]);
+    const claims: string[] = [], released: unknown[] = [], started: string[][] = [];
+    const unknown = ["ab".repeat(20), "cd".repeat(20)];
+    const post = async (route: string, body: any) => {
+      if (route.endsWith("/claim")) claims.push(body.sha);
+      if (route.endsWith("/release")) { released.push([body.sha, body.unstarted]); return { released: true }; }
+      if (route.endsWith("/pending")) return { leases: unknown.map((sha) => ({ sha, event: "push" })) };
+      return w.post(route, body);
+    };
+    await withHome(w.home, () => tickCiPool({ marker: { ...w.marker, slots: 5 }, post, log: () => {}, spawnRun: (x) => { started.push(x); return process.pid; }, readings: () => idle }));
+    expect(claims).toEqual([unknown[0]!]);
+    expect(released).toEqual([[unknown[0], true]]);
+    expect(started).toEqual([]);
+  });
+
   test("a cleared fork's lease starts its run with the pull request it came from", async () => {
     const w = hostWorld("fork-pr", "runs_per_host = 1\n");
     const lease = { sha: "ef".repeat(20), event: "pull_request", landing: "fix", fork_pr: 7 };

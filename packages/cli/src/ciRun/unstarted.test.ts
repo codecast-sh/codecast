@@ -46,7 +46,7 @@ esac`);
     }).catch(() => {});
     console.log(JSON.stringify(said));
   `);
-});
+}, 60_000);
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const run = (name: string, attempt: number) => new Promise<unknown>((resolve, reject) => {
