@@ -1,6 +1,8 @@
 import type { ConvoMessage, GateResult } from '@platform/evals';
 
-import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, shapeSettleTail, type SettleVerdict } from '../../../../convex/convex/idleSummary';
+import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, settleRequests, shapeSettleTail, type SettleContext, type SettleVerdict } from '../../../../convex/convex/idleSummary';
+import { isNavigableUserMessage } from '../../../../convex/convex/userMessagesFilter';
+import { isMachineDeliveredMessage } from '../../../../shared/contracts/machineMessages';
 import { toConvoMessages, type MessageRow } from '../../adapters/convo';
 import { readSessionMoment, SESSION_LINE_FORMS, type SessionMoment } from '../../adapters/moment';
 import type { Captured, SurfaceImpl } from '../../surface';
@@ -16,6 +18,8 @@ type SettleRow = Pick<MessageRow, 'role' | 'content'> & Partial<Omit<MessageRow,
 export interface SettleSnap {
   /** The rows prod's getMessagesForSummary hands shapeSettleTail: the newest SETTLE_TAIL_MESSAGES, newest first. */
   newestFirst: SettleRow[];
+  /** What prod reads beside the tail: the person's requests and the agent's pin. */
+  context?: SettleContext;
 }
 
 export interface SettleLabel {
@@ -25,8 +29,20 @@ export interface SettleLabel {
 
 const REF_FORMS = `settle@ takes a fixture or a session line, like settle@fixture:<case> or settle@jx7c6zk:142 (${SESSION_LINE_FORMS})`;
 
+/** The pin standing at the moment, read back from the agent's last `cast state` call; a later message from the person takes it down. */
+function pinAt(newestFirst: MessageRow[]): SettleContext['pin'] {
+  for (const row of newestFirst) {
+    if (row.role === 'user' && isNavigableUserMessage(row as never) && !isMachineDeliveredMessage(row.content)) return null;
+    for (const call of row.tool_calls ?? []) {
+      const m = JSON.stringify(call.input ?? '').match(/cast state --status (\w+)\s+(?:-\s*<<\W*EOF\W*?n(.*?)\\+nEOF|\\*"(.*?)\\*")/);
+      if (m) return { status: m[1], text: (m[2] ?? m[3] ?? '').replace(/\\+n/g, '\n').replace(/\\+"/g, '"') };
+    }
+  }
+  return null;
+}
+
 /** The request prod posts for this moment. */
-export const settleRequestFor = (snap: SettleSnap) => settleRequest(shapeSettleTail(snap.newestFirst));
+export const settleRequestFor = (snap: SettleSnap) => settleRequest(shapeSettleTail(snap.newestFirst), snap.context);
 
 /** Fixtures carry no clock; their rows read as a minute apart, ending here. */
 const FIXTURE_CLOCK = Date.parse('2026-09-01T12:00:00.000Z');
@@ -39,7 +55,11 @@ const FIXTURE_CLOCK = Date.parse('2026-09-01T12:00:00.000Z');
  */
 export function settleCapture(moment: SessionMoment): Captured {
   const id = moment.conversation.id;
-  const snapshot: SettleSnap = { newestFirst: moment.rows.slice(-SETTLE_TAIL_MESSAGES).reverse() };
+  const newestFirst = [...moment.rows].reverse();
+  const snapshot: SettleSnap = {
+    newestFirst: newestFirst.slice(0, SETTLE_TAIL_MESSAGES),
+    context: { requests: settleRequests(newestFirst, moment.rows.find((r) => isNavigableUserMessage(r as never))), pin: pinAt(newestFirst) },
+  };
   return {
     snapshot,
     subject: { kind: 'session', id, title: moment.conversation.title ?? id },

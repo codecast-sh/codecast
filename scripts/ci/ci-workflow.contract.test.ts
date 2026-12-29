@@ -212,13 +212,9 @@ describe("code_paths", () => {
 // or it drifts red unnoticed (bun test strips types). A program counts when one
 // of the packages the typecheck job filters to runs it from its own script.
 describe("typecheck", () => {
-  // A known gap, not a second toolchain: packages/mobile is not typechecked in
-  // CI. `cast check mobile` is its only check. Drop it from this list when the
-  // job's matrix gains it.
-  const NOT_IN_TYPECHECK_JOB = ["mobile"];
   const checkToml = Bun.TOML.parse(
     readFileSync(new URL("../../.codecast/check.toml", import.meta.url), "utf8"),
-  ) as { projects: Record<string, string> };
+  ) as { projects: Record<string, string>; bun: { version: string } };
   // The pool's one group (CI_WIDE), then the groups GitHub runs, for a push and a pull request alike.
   const matrixSets: Array<Array<{ key: string; programs: string }>> = [...String(jobs.typecheck.strategy.matrix.include).matchAll(/'(\[.*?\])'/g)].map((m) => JSON.parse(m[1]!));
   const run: string = jobs.typecheck.steps.find((step: any) => step.name === "Typecheck").run;
@@ -226,7 +222,7 @@ describe("typecheck", () => {
   test("covers every program in .codecast/check.toml exactly once, on a push and on a pull request", () => {
     // Several jobs on GitHub, on a push too: one job checked every program in a row, 575-782s after any Convex change.
     expect(matrixSets.map((groups) => groups.length)).toEqual([1, 3]);
-    const expected = Object.keys(checkToml.projects).filter((p) => !NOT_IN_TYPECHECK_JOB.includes(p)).sort();
+    const expected = Object.keys(checkToml.projects).sort();
     for (const groups of matrixSets) {
       expect(groups.flatMap((g) => g.programs.split(" ")).sort()).toEqual(expected);
       expect(new Set(groups.map((g) => g.key)).size).toBe(groups.length);
@@ -240,7 +236,8 @@ describe("typecheck", () => {
     expect(run).toContain('bun check -p "$tsconfig" --no-pretty --all --no-script');
     expect(run).toContain("|| status=1");
     const setup = jobs.typecheck.steps.find((step: any) => step.uses === SETUP_BUN);
-    expect(setup.with["bun-version"]).toBe("1.5.0");
+    // The bun `cast check` runs on every machine, so a Ship's Check and CI give one verdict.
+    expect(setup.with["bun-version"]).toBe(checkToml.bun.version);
   });
 });
 
@@ -474,7 +471,7 @@ describe("injection suites", () => {
 describe("tests outside packages/", () => {
   test("run in test-always", () => {
     const step = (jobs["test-always"].steps as any[]).find((s) => String(s.name ?? "").startsWith("Tests outside packages/"));
-    for (const file of ["./scripts/line.test.ts", "./scripts/cli-release-ci-watch.test.ts", "./infra/artifact-edge/worker.test.js", "./infra/replay-player/src/clock.test.ts", "infra/call-face-worker/turns.test.mjs", "infra/call-scribe/turns.test.mjs", "infra/call-scribe/scribe.test.mjs"]) {
+    for (const file of ["./scripts/line.test.ts", "./scripts/cli-release-ci-watch.test.ts", "./scripts/cli-release-disk.test.ts", "./infra/artifact-edge/worker.test.js", "./infra/replay-player/src/clock.test.ts", "infra/call-face-worker/turns.test.mjs", "infra/call-scribe/turns.test.mjs", "infra/call-scribe/scribe.test.mjs"]) {
       expect(step.run, file).toContain(file);
       expect(Bun.file(new URL(`../../${file.replace(/^\.\//, "")}`, import.meta.url)).size, file).toBeGreaterThan(0);
     }

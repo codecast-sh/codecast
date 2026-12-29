@@ -5,38 +5,36 @@
  * session that wrote it (attribute.ts, as `cast ship checkout` reads it), and
  * the sweep's state on it. Reported when that changes, never every minute.
  *
- * A file a level has been held on for LEVEL_STUCK_FILE_MS asks for help,
- * once per writer and file: each session that last wrote some of the
- * conflicting files hears about those files only, as a machine wake with the
- * brief and merge files of levelConflicts.ts, and the files no session wrote
- * go to a finding on the repository's project. Nobody is asked twice about
- * the same file in one hold. The episode, who it has told
- * and who could never be told are kept on disk, so a daemon restart neither
- * forgets nor asks again.
+ * A file that has held a level for LEVEL_STUCK_FILE_MS is settled without a
+ * model where nobody is there to settle it: its writer finished, or no session
+ * wrote it, so the edit is set aside and the checkout moves on (setAside.ts).
+ * A writer still around is asked to merge its own files, once per file, as a
+ * machine wake with the brief and merge files of levelConflicts.ts; its edit is
+ * set aside too if the file is still unmerged LEVEL_IDLE_WRITER_MS after the
+ * ask, whether the writer stayed or stopped, and never sooner. A hold none of this settles gets one finding (LEVEL_UNSETTLED_MS).
+ * The episode, who it has told and who could never be told are kept on disk, so
+ * a daemon restart neither forgets nor asks again.
  */
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { formatSessionMessage } from "@codecast/shared/contracts";
-import { ownerOf, type LeadRole } from "@codecast/shared/contracts/orgLead";
 import {
-  CHECKOUT_IDLE_MS, CHECKOUT_PATHS_MAX, CHECKOUT_SESSIONS_MAX, checkoutHash, levelAskClientId, LEVEL_STUCK_FILE_MS,
+  CHECKOUT_IDLE_MS, CHECKOUT_PATHS_MAX, CHECKOUT_SESSIONS_MAX, checkoutHash, levelAskClientId, LEVEL_FORBID, LEVEL_STUCK_FILE_MS, LEVEL_TOLD_PATHS_MAX,
   toldOf, type CheckoutLevel, type CheckoutReport, type CheckoutSession, type CheckoutTold,
 } from "@codecast/shared/contracts/checkouts";
 import { defaultConfigDir } from "../config/configDir.js";
-import { claudeProjectDirName } from "../projectPathResolver.js";
-import { getAllSyncRecords } from "../syncLedger.js";
 import { gitTry } from "../wipSnapshot.js";
-import { attributeYielding, isMidTurn, relIn, yieldToLoop, type Attribution } from "./attribute.js";
-import { heldBrief, type SendBrief } from "./levelConflicts.js";
-import { checkoutLocation, directoryWorkspace } from "../directoryTeam.js";
+import { attributeYielding, isMidTurn, yieldToLoop, type Attribution } from "./attribute.js";
+import { briefRacedStale, heldBrief, type SendBrief } from "./levelConflicts.js";
 import { isTransientSkip, levelOne, type LevelSweepOutcome } from "./levelSweep.js";
+import { dropAside, saveAside, tellResumed, type Aside } from "./setAside.js";
 import { attributionSince, upstreamRef } from "./shipCheckout.js";
 
 type Post = (urlPath: string, body: Record<string, unknown>) => Promise<any>;
 
-/** A stuck level's ask waits for the writer to be known. */
+/** Nothing more to do for a stuck level this pass. */
 class DeferFiling extends Error {}
 
 /**
@@ -49,12 +47,15 @@ type Episode = { key: string; files: string[]; reason: string; since: number; to
   seen?: Record<string, number>;
   /** The files each reader has been told of (by conversation, "" for the finding): told again only about one it was not. */
   toldFiles?: Record<string, string[]>;
-  /** When the clearing agent was started (startClearer), and its session: once an episode. `decision` is an older daemon's card. */
-  owner?: { at: number; agent?: string | null; decision?: string | null } };
+  /** When each writer was first asked about each file (askKey): how long it has had to merge it. */
+  askedAt?: Record<string, number>;
+  /** How many times files left the hold while others kept it (CheckoutLevel `left`). */
+  left?: number };
 
 /** The last grouping of a root's uncommitted paths, kept while the same paths stay dirty (attribution reads every transcript). */
 type Grouped = { sig: string; at: number; uncommitted: CheckoutReport["uncommitted"] };
-type RootState = { levelled_at?: number; stuck?: Episode; hash?: string; grouped?: Grouped };
+/** `asides`: edits set aside here whose reader has not heard yet; they outlive the episode. */
+type RootState = { levelled_at?: number; stuck?: Episode; hash?: string; grouped?: Grouped; asides?: Aside[] };
 
 /** How long a grouping of unchanged dirty paths stands before it is read again (sessions move from working to finished). */
 export const REGROUP_MS = 5 * 60_000;
@@ -100,10 +101,20 @@ export function nextLevel(prev: RootState, o: LevelSweepOutcome, now: number): {
   // refusal naming no file (HEAD moved under the level) leaves the episode as it was.
   const seenAt = (f: string) => prior?.seen?.[f] ?? (prior?.files.includes(f) ? prior.since : now);
   const seen = (held: string[]) => Object.fromEntries(held.map((f) => [f, seenAt(f)]));
+  // A file that left the hold is news if it comes back: its writer is asked again and gets its hour from that ask, and
+  // `left` makes that ask a new one to the server, though its files are the ones an earlier ask named.
+  const forget = (e: Episode): Partial<Episode> => {
+    if (e.files.every((f) => files.includes(f))) return {};
+    return {
+      left: (e.left ?? 0) + 1,
+      ...(e.toldFiles ? { toldFiles: Object.fromEntries(Object.entries(e.toldFiles).map(([who, told]) => [who, told.filter((f) => files.includes(f))])) } : {}),
+      ...(e.askedAt ? { askedAt: Object.fromEntries(Object.entries(e.askedAt).filter(([k]) => files.includes(k.slice(k.indexOf("\n") + 1)))) } : {}),
+    };
+  };
   const stuck: Episode = prior && !files.length && prior.files.length ? { ...prior, reason }
-    : prior && (prior.key === key || files.some((f) => prior.files.includes(f))) ? { ...prior, key, files, reason, seen: seen(files) }
+    : prior && (prior.key === key || files.some((f) => prior.files.includes(f))) ? { ...prior, ...forget(prior), key, files, reason, seen: seen(files) }
     : { key, files, reason, since: now, told: [], seen: Object.fromEntries(files.map((f) => [f, now])) };
-  return { level: { state: "stuck", files: stuck.files, reason, since: stuck.since, told: toldOf(stuck) }, state: { ...prev, stuck } };
+  return { level: { state: "stuck", files: stuck.files, reason, since: stuck.since, told: toldOf(stuck), ...(stuck.left ? { left: stuck.left } : {}) }, state: { ...prev, stuck } };
 }
 
 const num = (s: string | null | undefined) => (s && /^\d+$/.test(s.trim()) ? Number(s.trim()) : null);
@@ -169,7 +180,7 @@ export async function attributeInSlices(root: string, paths: string[], now: numb
 }
 
 /** One checkout's report and the attribution it was read with (the filing names the writer from it). */
-export async function checkoutReport(root: string, ids: { repository: string; deviceId: string }, level: CheckoutLevel, now = Date.now(), grouped?: Grouped, budgetMs?: number): Promise<{ report: CheckoutReport; attribution: Attribution | null; grouped: Grouped | undefined }> {
+export async function checkoutReport(root: string, ids: { repository: string; deviceId: string }, level: CheckoutLevel, now = Date.now(), grouped?: Grouped, budgetMs?: number, attribute = attributeInSlices): Promise<{ report: CheckoutReport; attribution: Attribution | null; grouped: Grouped | undefined }> {
   const branch = await gitTry(root, ["symbolic-ref", "--short", "-q", "HEAD"]);
   const head = await gitTry(root, ["rev-parse", "HEAD"]);
   let upstream: string | null = null;
@@ -183,7 +194,7 @@ export async function checkoutReport(root: string, ids: { repository: string; de
   const sig = checkoutHash(paths);
   const reuse = grouped && grouped.sig === sig && now - grouped.at < REGROUP_MS ? grouped : null;
   const attribution = paths.length && !reuse
-    ? await attributeInSlices(root, paths, now, budgetMs)
+    ? await attribute(root, paths, now, budgetMs)
     : null;
   // Read only in part: no owner it names can be trusted yet (a later write may sit unread), so none is named.
   const uncommitted = reuse?.uncommitted
@@ -229,165 +240,82 @@ export function listFile(r: Pick<CheckoutReport, "device_id" | "path">, who: str
 /** The longest a reader waits between failed sends: a send that keeps failing is still tried hourly while the episode lasts. */
 export const LEVEL_SEND_BACKOFF_MAX_MS = 60 * 60_000;
 
-/**
- * How long a level may stay held before an agent is started to clear it. The writers hear first (LEVEL_STUCK_FILE_MS),
- * but they are often finished sessions, and the finding for the rest reached nobody: one held file kept a checkout
- * 723 commits behind for 16 days (ct-110113).
- */
-export const LEVEL_OWNER_MS = 60 * 60_000;
+/** How long a writer has, from the ask, to merge a file before the edit is set aside. */
+export const LEVEL_IDLE_WRITER_MS = 60 * 60_000;
 
-/** The attempts key for the clearing agent's start. */
-const OWNER = "owner";
-/** Marks an episode that has logged finding no session to nest the clearing agent under. */
-const OWNER_NOBODY = "owner:nobody";
+/** How long a file may hold a level before a finding says so, whatever kept it from being settled: nothing holds in silence. */
+export const LEVEL_UNSETTLED_MS = 4 * 60 * 60_000;
 
-/** The brief of the agent started in the checkout to clear the held files. */
-export function ownerBrief(root: string, upstream: string | null, files: string[], list: string): string {
-  const main = upstream ?? "origin/main";
-  return [
-    `The shared checkout ${root} has stopped moving onto ${main}: ${files.length === 1 ? "one file holds" : `${files.length} files hold`} uncommitted edits that do not merge with ${main}'s newer version (all listed in ${list}). Every session working there reads old code until it moves. Get it level without losing anyone's work.`,
-    `Other sessions work in this checkout, so never move it: no git switch, checkout, stash, reset, commit or add there. HEAD, the index and every unlisted file stay as they are.`,
-    `For each listed file: if its edit is already on ${main} (a copy of work that shipped), take ${main}'s version. If the session that wrote it is still working (cast blame names it), ask it to settle its file with cast send and leave the file to it. Otherwise save the edit first, then take ${main}'s version. Save it as a patch: \`git -C ${root} diff HEAD -- <file> > "$(git -C ${root} rev-parse --path-format=absolute --git-common-dir)/codecast/saved/<file with / as ->.patch"\` (make the folder first). Take ${main}'s version by writing its content over the file: \`git -C ${root} show ${main}:<file> > ${root}/<file>\`.`,
-    `Then run \`cast land level --checkout ${root}\` until it says Levelled. Never overwrite an edit you have not saved. Finish with one line per file: what you did and where any saved edit is.`,
-    `You are a worker: your result goes to the session that started you, never to a person. However this ends (levelled, nothing left to do, or stopped by something only a person can settle), your last step is \`cast state --status done "<where the checkout stands>"\`, with anything still needed named in that line and in your final reply.`,
-  ].join("\n\n");
-}
+/** The attempts keys for setting the held edits aside, and for the unsettled hold's finding. */
+const ASIDE = "aside";
+const UNSETTLED = "unsettled";
+
+const askKey = (conversation: string, file: string) => `${conversation}\n${file}`;
 
 /**
- * Whether a held level still needs its clearing agent, read again just before the agent starts: the stuck state comes
- * from the sweep's level, and the report pass reads transcripts in between, so by the start another level or a writer
- * may have cleared it (3 of 4 clearing agents on one checkout found nothing to do, ct-112030). A fresh fetch and a dry
- * level (levelOne): the files that still conflict, or why no agent should start.
+ * Each held file by what it waits for: `ask`, its writer is around to merge it; `aside`, nobody is, so the edit can be
+ * set aside; neither while it is inside its grace, being written, or its writer is in the middle of a turn. `heldFor`
+ * and `quietFor` are how long the file has conflicted and how long since it was last written; `askedFor` how long its
+ * writer has known of it, null when it was never told. A writer that was asked has its hour from the ask, also when it
+ * goes quiet before then, since the ask says so. One who is around keeps its edit until it has been asked, so one that
+ * cannot be asked (a teammate's session) keeps it until it finishes.
  */
-export type Recheck = { held: string[] } | { why: string };
-
-export async function recheckHeld(root: string): Promise<Recheck> {
-  const o = await levelOne(root, Date.now(), { dryRun: true });
-  if ("skipped" in o) {
-    return { why: o.skipped === "level" ? "it is level with its upstream now" : `the level does not run there now (${o.skipped})` };
-  }
-  if (o.result.ok) return { why: `it now levels onto ${o.result.to.slice(0, 9)} cleanly, so the next sweep moves it` };
-  if (!o.result.conflicts.length) return { why: o.result.reason ?? "the level refuses for a reason no file holds" };
-  return { held: o.result.conflicts };
-}
-
-/** The standing session a clearing agent works for: who it nests under, and the role whose session that is. */
-export type StandingParent = { session: string; role: string };
-
-/**
- * The standing session of the role that owns a checkout's upkeep, in the workspace the checkout's folder belongs to
- * (directoryWorkspace, as session start reads it). Clearing a checkout belongs to no project or plan, and the org's
- * rule gives such work to the whole-workspace role (ownerOf: the Head of People while it names no scope). A role's
- * standing session stays listed, so a worker under it never stands as its own inbox row, and its settle wakes that
- * session. Null when the workspace has no such role, it has no standing session, or another person hosts it.
- */
-export async function standingParentFor(post: Post, root: string): Promise<StandingParent | null> {
-  const at = await directoryWorkspace({ post, session: undefined, cwd: root, active: async () => ({ kind: "personal" }), location: () => checkoutLocation(root) });
-  const org = await post("/cli/org/roles", at.ws.kind === "team" ? { team_id: at.ws.teamId } : {});
-  type Seat = LeadRole & { handle?: string; host_user_id?: string; standing?: { conversation_id?: string } | null };
-  const roles: Seat[] = Array.isArray(org?.roles) ? org.roles : [];
-  const me = Array.isArray(org?.people) ? org.people.find((p: { is_me?: boolean }) => p?.is_me)?.user_id : undefined;
-  const owner = ownerOf({}, roles);
-  const candidates = owner.kind === "owner" ? [owner.role] : owner.kind === "watchers" ? owner.roles : [];
-  // A worker nests only under a session of the person whose machine starts it (spawn.ts resolveSpawnParent), and a
-  // standing session is usually its role's host's (startClearer falls back when a seat adopted someone else's).
-  const seat = candidates.find((r) => typeof r.standing?.conversation_id === "string" && !!me && String(r.host_user_id ?? "") === String(me));
-  return seat ? { session: seat.standing!.conversation_id!, role: `@${seat.handle ?? "role"}` } : null;
-}
-
-/**
- * Clear a level held past LEVEL_OWNER_MS: start one agent in the checkout, briefed (ownerBrief) to save every held edit
- * as a patch and take main's version, leaving a still-working writer's file to it, and to pin itself done however it
- * ends. Nothing is lost, so no person is asked. The agent is a worker of the standing session that owns the
- * checkout's upkeep (standingParentFor), so its result reaches a session that stays, never a person's inbox. With no
- * such session, or when the server refuses it, it nests under a session that wrote a held file, newest first, else one
- * with work in the checkout, else the newest that worked there at all (newestSessionOnMachine). It always starts stashed:
- * a finished writer ages out of the inbox, and a worker whose parent is not listed stands as its own row (ct-112030).
- * A checkout left behind by sessions long gone is the one most in need of clearing, so it is never skipped for want of
- * a writer. Returns the agent's session and who it works for, or null when there is no session to nest it under.
- */
-export async function startClearer(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { dir?: string; newestSession?: (root: string) => string | null; standingParent?: (root: string) => Promise<StandingParent | null> } = {}): Promise<{ agent: string | null; parent: string } | null> {
-  const standing = await (opts.standingParent ?? ((root: string) => standingParentFor(post, root)))(report.path).catch(() => null);
-  const writers = level.files.map((f) => attribution.owners.get(f)).filter((w): w is NonNullable<typeof w> => !!w).sort((a, b) => b.lastActivity - a.lastActivity);
-  // The server's own id where it is known: a session id the server never recorded resolves to nothing there.
-  const parents = [...new Set([
-    standing?.session,
-    ...writers.map((w) => w.conversationId ?? w.sessionId),
-    ...report.uncommitted.sessions.map((s) => s.conversation_id ?? s.session_id),
-    (opts.newestSession ?? newestSessionOnMachine)(report.path),
-  ].filter((s): s is string => !!s))];
-  if (!parents.length) return null;
-  const list = listFile(report, OWNER, opts.dir);
-  fs.mkdirSync(path.dirname(list), { recursive: true });
-  fs.writeFileSync(list, `${level.files.join("\n")}\n`);
-  const repo = report.repository.split("/").pop() ?? report.repository;
-  const spawn = (parentSession: string) => post("/cli/spawn", {
-    prompt: ownerBrief(report.path, report.upstream, level.files, list),
-    project_path: report.path,
-    git_root: report.path,
-    title: `Clear the ${level.files.length === 1 ? "file" : "files"} holding ${repo} behind main`,
-    parent_session: parentSession,
-    stashed: true,
-    device: report.device_id,
-  });
-  const agentOf = (result: any) => typeof result?.short_id === "string" ? result.short_id : typeof result?.conversation_id === "string" ? result.conversation_id : null;
-  // The server refuses a parent it does not find among this person's sessions (spawn.ts resolveSpawnParent): a standing
-  // session another account runs, or a writer that never synced. The next one is tried; any other failure is thrown,
-  // since that start may have gone through.
-  let refused: unknown;
-  for (const parent of parents) {
-    try {
-      return { agent: agentOf(await spawn(parent)), parent: standing?.session === parent ? standing.role : parent };
-    } catch (err) {
-      if (!String((err as Error)?.message ?? err).includes("not found among your sessions")) throw err;
-      refused = err;
+export function settleBy(files: string[], attribution: Pick<Attribution, "owners">, times: { now: number; heldFor: (f: string) => number; quietFor: (f: string) => number; askedFor: (f: string) => number | null }): { ask: string[]; aside: string[] } {
+  const ask: string[] = [];
+  const aside: string[] = [];
+  for (const f of files) {
+    if (times.heldFor(f) < LEVEL_STUCK_FILE_MS) continue;
+    const writer = attribution.owners.get(f);
+    const around = !!writer && (isMidTurn(writer) || times.now - writer.lastActivity < CHECKOUT_IDLE_MS);
+    const asked = times.askedFor(f);
+    if (!around) {
+      if ((asked === null || asked >= LEVEL_IDLE_WRITER_MS) && times.quietFor(f) >= LEVEL_STUCK_FILE_MS) aside.push(f);
+      continue;
     }
+    ask.push(f);
+    if (!isMidTurn(writer) && (asked ?? 0) >= LEVEL_IDLE_WRITER_MS && times.quietFor(f) >= LEVEL_IDLE_WRITER_MS) aside.push(f);
   }
-  throw refused;
+  return { ask, aside };
+}
+
+/** How long since `f` was last written; a file deleted here has been quiet for good. */
+function quietFor(root: string, f: string, now: number): number {
+  try { return now - fs.lstatSync(path.join(root, f)).mtimeMs; } catch { return Infinity; }
 }
 
 /**
- * The newest session this machine's daemon syncs that worked in `root`: its folder, a folder under it or one of its
- * worktrees (`.codecast/worktrees/...`). A session elsewhere on the machine is never picked, since the clearing agent
- * reports to it. A project dir's name only narrows the candidates: it maps `/` and `-` alike, so `~/code/sit-data`
- * shares `~/code/sit`'s prefix; each is confirmed by the folder its transcript records.
+ * Set `files` aside and level the checkout past them. The level fetches and reads everything again, so one that no
+ * longer needs it, or that now meets another conflict, moves nothing here and the save is dropped. Returns the edits
+ * by who should hear of them, or why nothing was set aside. `record` keeps them on disk before anything moves, marked
+ * pending, so a daemon stopped partway still knows whose edits the ref holds (setAside.ts confirmAside).
  */
-export function newestSessionOnMachine(root: string): string | null {
-  const name = claudeProjectDirName(root);
-  const candidates = Object.entries(getAllSyncRecords())
-    .filter(([file, record]) => {
-      if (!record.conversationId || file.includes(`${path.sep}subagents${path.sep}`)) return false;
-      const dir = path.basename(path.dirname(file));
-      return dir === name || dir.startsWith(`${name}-`);
-    })
-    .sort(([, a], [, b]) => b.lastSyncedAt - a.lastSyncedAt);
-  for (const [file, record] of candidates) {
-    const cwd = transcriptCwd(file);
-    if (cwd && (samePath(cwd, root) || relIn(root, cwd) !== null)) return record.conversationId!;
+export async function setAside(root: string, files: string[], attribution: Pick<Attribution, "owners">, sendBrief: SendBrief, now: number, record: (asides: Aside[]) => void = () => {}): Promise<{ asides: Aside[]; ref: string; to: string; note: string | null } | { why: string }> {
+  const { ref, blobs } = await saveAside(root, files, now);
+  const byWriter = (held: string[]): Aside[] => {
+    const by = new Map<string | null, Aside>();
+    for (const f of held) {
+      const writer = attribution.owners.get(f);
+      const conversation = writer?.conversationId ?? null;
+      const around = !!writer && now - writer.lastActivity < CHECKOUT_IDLE_MS;
+      const a = by.get(conversation) ?? { ref, files: [], at: now, conversation, transcript: conversation && !around ? writer!.transcript || null : null };
+      a.files.push(f);
+      by.set(conversation, a);
+    }
+    return [...by.values()];
+  };
+  record(byWriter(files).map((a) => ({ ...a, pending: true })));
+  const o = await levelOne(root, now, { saved: blobs });
+  const moved = !("skipped" in o) && (o.result.ok || (await gitTry(root, ["rev-parse", "HEAD"])) === o.result.to);
+  if ("skipped" in o || !moved) {
+    await dropAside(root, ref);
+    return { why: "skipped" in o ? o.skipped : o.result.reason ?? "refused" };
   }
-  return null;
-}
-
-/** The folder a transcript records its session working in: the first line in its head that carries a `cwd`. */
-function transcriptCwd(file: string): string | null {
-  let head = "";
-  try {
-    const fd = fs.openSync(file, "r");
-    try {
-      const buf = Buffer.alloc(256 * 1024);
-      head = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString("utf-8");
-    } finally { fs.closeSync(fd); }
-  } catch { return null; }
-  for (const line of head.split("\n")) {
-    if (!line.includes('"cwd"')) continue;
-    try { const cwd = JSON.parse(line)?.cwd; if (typeof cwd === "string" && cwd) return cwd; } catch { /* a line cut at the head's end */ }
-  }
-  return null;
-}
-
-function samePath(a: string, b: string): boolean {
-  if (path.resolve(a) === path.resolve(b)) return true;
-  try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
+  // A file written again while the level ran kept that edit, so it was not set aside: its writer is briefed as for any race.
+  const note = await briefRacedStale(root, o.gitDir, o.result, { send: sendBrief }).catch(() => null);
+  const kept = new Set(o.result.conflicts);
+  const asides = byWriter(o.result.written.concat(o.result.deleted).filter((f) => blobs.has(f) && !kept.has(f)));
+  if (!asides.length) await dropAside(root, ref);
+  return { asides, ref, to: o.result.to, note };
 }
 
 /** After the n-th failed send to one reader, the wait before the next: 1, 2, 4 ... minutes, at most LEVEL_SEND_BACKOFF_MAX_MS. */
@@ -396,26 +324,42 @@ export const levelSendBackoffMs = (n: number) => Math.min(60_000 * 2 ** (n - 1),
 /** Who a told entry reached: its conversation, or "" for the finding. */
 const readerOf = (t: CheckoutTold) => (t.to === "session" ? t.conversation_id : "");
 
+/** The finding for files that have held a checkout past LEVEL_UNSETTLED_MS. */
+function unsettledWords(r: Pick<CheckoutReport, "path" | "upstream" | "behind">, files: string[], host: string): { title: string; body: string } {
+  const main = r.upstream ?? "origin/main";
+  const n = files.length;
+  return {
+    title: `${path.basename(r.path)} on ${host}: ${n} file${n === 1 ? "" : "s"} still hold${n === 1 ? "s" : ""} the checkout behind ${main}`,
+    body: [
+      `The shared checkout ${r.path} has not followed ${main} for over ${LEVEL_UNSETTLED_MS / 3_600_000} hours${r.behind ? ` (${r.behind} commit${r.behind === 1 ? "" : "s"} behind)` : ""}. ${n === 1 ? "This file conflicts" : "These files conflict"} with it, and the level sweep could not settle ${n === 1 ? "it" : "them"}:`,
+      ...files.slice(0, LEVEL_TOLD_PATHS_MAX).map((f) => `  ${f}`),
+      ...(n > LEVEL_TOLD_PATHS_MAX ? [`  +${n - LEVEL_TOLD_PATHS_MAX} more`] : []),
+      "The sweep leaves a file alone while something keeps writing it, while its writer is still at work, until it has read which session wrote it, or when the path is not a file it can save. The daemon's [LEVEL] log lines on that machine say what it tried.",
+      LEVEL_FORBID,
+    ].join("\n"),
+  };
+}
+
 /** What the checkout is held at: the level's base (HEAD) and the upstream commit it could not reach. */
 export type Held = { gitDir: string; from: string; to: string };
 
 /**
  * Ask everyone a stuck level has not yet told of a file it holds now: each session about the conflicting files it last
- * wrote (of `due`, those past their grace), as a machine wake, and one finding for the files no session wrote. A
- * reader told of every file it holds (`toldAbout`; one in `level.told` with no list was told of all) hears nothing
- * again. Each ask's full list is written to a file it names, and each file's three-way merge under the checkout's
+ * wrote (of `ask`, those whose writer is around to merge them), as a machine wake. A reader told of every file it
+ * holds (`toldAbout`; one in `level.told` with no list was told of all) hears nothing again. `due` is every file past
+ * its grace, whoever it waits for. Each ask's full list is written to a file it names, and each file's three-way merge under the checkout's
  * merge directory. Each ask carries levelAskClientId,
  * which the pipeline page's ask shares, so a writer the page told already is answered with that ask, not a second.
- * A send that failed comes back in `failed` (by conversation, "" for the finding) and is asked again on a later
+ * A send that failed comes back in `failed` (by conversation) and is asked again on a later
  * pass with the same client id; a writer the server will never deliver to (a teammate's session) comes back in
  * `unreachable`, to be skipped for the rest of the episode. Readers in `skip` (given up, or waiting out a backoff after a
  * failed send) are not asked this pass.
  */
-export async function tellWriters(deps: { post: Post; sendBrief: SendBrief }, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners"> | null, held: Held, opts: { teamId?: string | null; host?: string; now?: number; dir?: string; skip?: string[]; due?: string[]; toldAbout?: Record<string, string[]> } = {}): Promise<{ told: CheckoutTold[]; toldFiles: Record<string, string[]>; unreachable: string[]; failed: Array<{ who: string; why: string }> }> {
+export async function tellWriters(deps: { sendBrief: SendBrief }, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners"> | null, held: Held, opts: { host?: string; now?: number; dir?: string; skip?: string[]; due?: string[]; ask?: string[]; toldAbout?: Record<string, string[]> } = {}): Promise<{ told: CheckoutTold[]; toldFiles: Record<string, string[]>; unreachable: string[]; failed: Array<{ who: string; why: string }> }> {
   const at = opts.now ?? Date.now();
   const host = opts.host ?? os.hostname();
   const due = opts.due ?? level.files;
-  const { writers, nobody } = conflictGroups(due, attribution);
+  const { writers } = conflictGroups(opts.ask ?? due, attribution);
   // The brief counts the other sessions' files among those asked about, never a file still inside its grace.
   const asked = { ...level, files: due };
   const skip = new Set(opts.skip ?? []);
@@ -428,18 +372,19 @@ export async function tellWriters(deps: { post: Post; sendBrief: SendBrief }, re
   const told: CheckoutTold[] = [];
   const unreachable: string[] = [];
   const failed: Array<{ who: string; why: string }> = [];
-  const brief = async (who: string, mine: string[], whose: "session" | "nobody") => {
+  const brief = async (who: string, mine: string[]) => {
     const list = listFile(report, who, opts.dir);
     fs.mkdirSync(path.dirname(list), { recursive: true });
     fs.writeFileSync(list, `${mine.join("\n")}\n`);
-    return heldBrief({ root: report.path, gitDir: held.gitDir, upstream: report.upstream, behind: report.behind, level: asked, mine, from: held.from, to: held.to, list, host, whose });
+    return heldBrief({ root: report.path, gitDir: held.gitDir, upstream: report.upstream, behind: report.behind, level: asked, mine, from: held.from, to: held.to, list, host, whose: "session" });
   };
   for (const [conversation, mine] of writers) {
     if (skip.has(conversation) || !isNews(conversation, mine)) continue;
-    const { title, body } = await brief(conversation, mine, "session");
+    const { title, body } = await brief(conversation, mine);
     const message = formatSessionMessage("codecast", `${title}\n\n${body}`, { name: "level sweep" });
-    // The files asked about are in the id: an ask about a file the writer was not yet told of is a new one.
-    const clientId = levelAskClientId({ device_id: report.device_id, path: report.path, files: due, since: level.since, conversation });
+    // The writer's own files are in the id: an ask about a file it was not yet told of is a new one, also when that file
+    // was held all along and only changed hands. The server drops a repeated id and answers as if it had sent it.
+    const clientId = levelAskClientId({ device_id: report.device_id, path: report.path, files: due, mine, since: level.since, left: level.left, conversation });
     const outcome = await deps.sendBrief(conversation, message, clientId).catch(() => "failed" as const);
     if (outcome === "sent") {
       told.push({ at, files: mine.length, to: "session", conversation_id: conversation });
@@ -448,33 +393,14 @@ export async function tellWriters(deps: { post: Post; sendBrief: SendBrief }, re
     else if (outcome === "unreachable") unreachable.push(conversation);
     else failed.push({ who: conversation, why: "the send failed" });
   }
-  if (nobody.length && !skip.has("") && isNews("", nobody)) {
-    const { title, body } = await brief("nobody", nobody, "nobody");
-    try {
-      await deps.post("/cli/signal/add", {
-        source: "level",
-        kind: "bug",
-        fingerprint: `level:${report.device_id}:${report.path}:${checkoutHash(nobody)}`,
-        title,
-        detail_md: body,
-        subject: `level:${report.repository}`,
-        project_path: report.path,
-        ...(opts.teamId ? { team_id: opts.teamId } : {}),
-      });
-      told.push({ at, files: nobody.length, to: "finding" });
-      toldFiles[""] = nobody;
-    } catch (e) {
-      failed.push({ who: "", why: String((e as Error)?.message ?? e) });
-    }
-  }
   return { told, toldFiles, unreachable, failed };
 }
 
 /**
- * After a sweep: each root's level state moved on, a stuck episode past LEVEL_STUCK_FILE_MS filed once, and every
+ * After a sweep: each root's level state moved on, held files settled (settleBy), and every
  * checkout whose report changed sent (checkouts.report). Roots no longer on disk are reported gone.
  */
-export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string; newestSession?: (root: string) => string | null; standingParent?: (root: string) => Promise<StandingParent | null>; recheck?: (root: string) => Promise<Recheck> }): Promise<{ sent: number; filed: number }> {
+export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null | Promise<string | null>; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string; attribute?: typeof attributeInSlices }): Promise<{ sent: number; filed: number }> {
   const now = deps.now ?? Date.now();
   let left = deps.budgetMs ?? REPORT_BUDGET_MS;
   const spend = (a: Attribution | null) => { left = Math.max(0, left - (a?.tookMs ?? 0)); return a; };
@@ -488,12 +414,12 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
   // otherwise spend each pass's budget ahead of the rest.
   const groupedAt = (o: LevelSweepOutcome) => state.roots[o.root]?.grouped?.at ?? 0;
   for (const o of [...defaultFolders(outcomes)].sort((a, b) => groupedAt(a) - groupedAt(b))) {
-    const repository = deps.repositoryOf(o.root);
+    const repository = await deps.repositoryOf(o.root);
     if (!repository) continue;
     await yieldToLoop();
     const prev = state.roots[o.root] ?? {};
     const next = nextLevel(prev, o, now);
-    const read = await checkoutReport(o.root, { repository, deviceId: deps.deviceId }, next.level, now, prev.grouped, left);
+    const read = await checkoutReport(o.root, { repository, deviceId: deps.deviceId }, next.level, now, prev.grouped, left, deps.attribute);
     spend(read.attribution);
     let report = read.report;
     next.state.grouped = read.grouped;
@@ -501,17 +427,48 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
     // Held: HEAD is still where the level started. A level that raced a writer moved it, and briefed that writer itself.
     // Each file's grace runs from when it was first seen conflicting, so a file that joins a long hold waits its own.
     const seenAt = next.state.stuck?.seen ?? {};
-    const due = level.state === "stuck" ? level.files.filter((f) => now - (seenAt[f] ?? level.since) >= LEVEL_STUCK_FILE_MS) : [];
+    const heldFor = (f: string) => (level.state === "stuck" ? now - (seenAt[f] ?? level.since) : 0);
+    const due = level.state === "stuck" ? level.files.filter((f) => heldFor(f) >= LEVEL_STUCK_FILE_MS) : [];
+    let settled = false;
     if (level.state === "stuck" && due.length && "result" in o && report.head_sha === o.result.from) {
       try {
-        const attribution = read.attribution ?? spend(await attributeInSlices(o.root, level.files, now, left))!;
-        // Who to ask is each file's last writer: until every transcript is read, ask nobody (a later pass will).
+        // Held long past its grace, it reads for a full budget however little of the pass's is left.
+        const overdue = level.files.every((f) => heldFor(f) >= LEVEL_IDLE_WRITER_MS);
+        const attribution = read.attribution && !(read.attribution.partial && overdue) ? read.attribution : spend(await (deps.attribute ?? attributeInSlices)(o.root, level.files, now, overdue ? REPORT_BUDGET_MS : left))!;
+        // Whose a file is stands on its last writer: until every transcript is read, nothing is asked or set aside,
+        // however long it takes (what is read is kept, so each pass gets further).
         if (attribution.partial) throw new DeferFiling();
         const episode = next.state.stuck!;
+        const askedFor = (f: string) => {
+          const at = episode.askedAt?.[askKey(attribution.owners.get(f)?.conversationId ?? "", f)];
+          return at === undefined ? null : now - at;
+        };
+        const { ask, aside } = settleBy(level.files, attribution, { now, heldFor, quietFor: (f) => quietFor(o.root, f, now), askedFor });
         // A reader whose last send failed waits out its backoff; one the server refused for good is not asked again.
         const attempts = { ...(episode.attempts ?? {}) };
         const waiting = Object.keys(attempts).filter((k) => now < (attempts[k]?.next ?? 0));
-        const { told, toldFiles, unreachable, failed } = await tellWriters(deps, report, level, attribution, { gitDir: o.gitDir, from: o.result.from, to: o.result.to }, { host: deps.host, now, dir: deps.askDir, skip: [...(episode.unreachable ?? []), ...waiting], due, toldAbout: episode.toldFiles });
+        // A level is all or nothing, so edits are set aside only once that frees every file it is held on.
+        if (aside.length === level.files.length) {
+          if (waiting.includes(ASIDE)) throw new DeferFiling();
+          const n = (attempts[ASIDE]?.n ?? 0) + 1;
+          next.state.stuck = { ...episode, attempts: { ...attempts, [ASIDE]: { n, next: now + levelSendBackoffMs(n) } } };
+          const before = next.state.asides ?? [];
+          // On disk at once: a daemon stopped before the pass ends must still tell the writer when it comes back.
+          const keep = (asides: Aside[]) => {
+            next.state.asides = [...before, ...asides];
+            state.roots[o.root] = { ...next.state };
+            saveCheckoutState(state, deps.stateFile);
+          };
+          const done = await setAside(o.root, level.files, attribution, deps.sendBrief, now, keep);
+          keep("why" in done ? [] : done.asides);
+          if ("why" in done) log(`[LEVEL] ${o.root}: held on ${level.files.length} file(s) nobody is working on, not set aside: ${done.why}`);
+          else {
+            settled = true;
+            log(`[LEVEL] ${o.root}: levelled to ${done.to.slice(0, 9)}, ${done.asides.length ? `setting aside ${done.asides.flatMap((a) => a.files).join(", ")} (${done.ref})` : "setting nothing aside"}${done.note ? `; ${done.note}` : ""}`);
+          }
+          throw new DeferFiling();
+        }
+        const { told, toldFiles, unreachable, failed } = await tellWriters(deps, report, level, attribution, { gitDir: o.gitDir, from: o.result.from, to: o.result.to }, { host: deps.host, now, dir: deps.askDir, skip: [...(episode.unreachable ?? []), ...waiting], due, ask, toldAbout: episode.toldFiles });
         const retries = failed.map((f) => {
           const n = (attempts[f.who]?.n ?? 0) + 1;
           const wait = levelSendBackoffMs(n);
@@ -523,7 +480,13 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
         const all = [...level.told.filter((t) => !retold.has(readerOf(t))), ...told];
         const knows = { ...(episode.toldFiles ?? {}) };
         for (const [who, files] of Object.entries(toldFiles)) knows[who] = [...new Set([...(knows[who] ?? []), ...files])];
-        next.state.stuck = { ...episode, told: all, toldFiles: knows, filed: undefined, attempts, unreachable: [...(episode.unreachable ?? []), ...unreachable] };
+        // From the first ask about a file; one an earlier daemon asked about without a time counts from now.
+        const askedAt = { ...(episode.askedAt ?? {}) };
+        for (const f of ask) {
+          const c = attribution.owners.get(f)?.conversationId;
+          if (c && knows[c]?.includes(f)) askedAt[askKey(c, f)] ??= now;
+        }
+        next.state.stuck = { ...episode, told: all, toldFiles: knows, askedAt, filed: undefined, attempts, unreachable: [...(episode.unreachable ?? []), ...unreachable] };
         report = { ...report, level: { ...level, told: all } };
         filed += told.length;
         const who = (c: string) => c || "the finding";
@@ -537,40 +500,31 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
         if (!(e instanceof DeferFiling)) log(`[LEVEL] ${o.root}: could not file the stuck level: ${(e as Error)?.message ?? e}`);
       }
     }
-    // Held past LEVEL_OWNER_MS: an agent is started to clear it, once an episode.
-    const held = next.state.stuck;
-    if (level.state === "stuck" && held && !held.owner && now - level.since >= LEVEL_OWNER_MS && "result" in o && report.head_sha === o.result.from && now >= (held.attempts?.[OWNER]?.next ?? 0)) {
+    const host = deps.host ?? os.hostname();
+    const signal = (fingerprint: string, title: string, body: string) => deps.post("/cli/signal/add", {
+      source: "level", kind: "bug", fingerprint, title, detail_md: body, subject: `level:${report.repository}`, project_path: o.root,
+    });
+    // Held far past every grace, by a file always being written, a writer never quiet, transcripts never read through or
+    // a path that cannot be saved: one finding an episode, since otherwise only the daemon's log would say so.
+    const stale = level.state === "stuck" && !settled ? level.files.filter((f) => heldFor(f) >= LEVEL_UNSETTLED_MS) : [];
+    const stuck = next.state.stuck;
+    if (stale.length && stuck && report.level.state === "stuck" && !toldOf(stuck).some((t) => t.to === "finding") && now >= (stuck.attempts?.[UNSETTLED]?.next ?? 0)) {
+      const { title, body } = unsettledWords(report, stale, host);
       try {
-        // A partial read still names a session to nest under, so a checkout whose transcripts never finish reading (one
-        // stuck for weeks) is not skipped for it: the agent saves every held edit, whoever wrote it.
-        // It happens once an episode, so it reads for a full budget however little of the pass's is left.
-        const attribution = read.attribution && !read.attribution.partial ? read.attribution : await attributeInSlices(o.root, level.files, now, REPORT_BUDGET_MS);
-        // The last read before the start: the sweep's check is a pass old, and the attribution above can take minutes.
-        const recheck = await (deps.recheck ?? recheckHeld)(o.root);
-        const started = "held" in recheck
-          ? await startClearer(deps.post, report, { ...level, files: recheck.held }, attribution, { dir: deps.askDir, newestSession: deps.newestSession, standingParent: deps.standingParent })
-          : undefined;
-        if (!("held" in recheck)) {
-          // Cleared, or no longer a level an agent can clear: the next sweep ends the episode. Should it not, look again
-          // later, never every pass.
-          const n = (held.attempts?.[OWNER]?.n ?? 0) + 1;
-          next.state.stuck = { ...held, attempts: { ...(held.attempts ?? {}), [OWNER]: { n, next: now + levelSendBackoffMs(n) } } };
-          log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()}, but ${recheck.why} when its clearing agent was due; started none`);
-        } else if (started) {
-          next.state.stuck = { ...held, owner: { at: now, agent: started.agent } };
-          log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()} on ${recheck.held.length} file(s); started an agent to clear it${started.agent ? ` (${started.agent})` : ""}, a worker of ${started.parent}`);
-        } else {
-          // No session on this machine worked in it yet: look again later, not every pass (each look reads transcripts).
-          // Said once an episode, under its own key: the owner's backoff count also counts failed starts.
-          const n = (held.attempts?.[OWNER]?.n ?? 0) + 1;
-          if (!held.attempts?.[OWNER_NOBODY]) log(`[LEVEL] ${o.root}: stuck since ${new Date(level.since).toISOString()}; no session on this machine worked in it to start a clearing agent under`);
-          next.state.stuck = { ...held, attempts: { ...(held.attempts ?? {}), [OWNER]: { n, next: now + levelSendBackoffMs(n) }, [OWNER_NOBODY]: { n: 1, next: 0 } } };
-        }
+        await signal(`level-unsettled:${deps.deviceId}:${o.root}:${stuck.since}`, title, body);
+        const told: CheckoutTold[] = [...toldOf(stuck), { at: now, files: stale.length, to: "finding" }];
+        next.state.stuck = { ...stuck, told, filed: undefined };
+        report = { ...report, level: { ...report.level, told } };
+        filed++;
       } catch (e) {
-        const n = (held.attempts?.[OWNER]?.n ?? 0) + 1;
-        next.state.stuck = { ...held, attempts: { ...(held.attempts ?? {}), [OWNER]: { n, next: now + levelSendBackoffMs(n) } } };
-        log(`[LEVEL] ${o.root}: could not start an agent to clear it: ${(e as Error)?.message ?? e}`);
+        const n = (stuck.attempts?.[UNSETTLED]?.n ?? 0) + 1;
+        next.state.stuck = { ...stuck, attempts: { ...(stuck.attempts ?? {}), [UNSETTLED]: { n, next: now + levelSendBackoffMs(n) } } };
+        log(`[LEVEL] ${o.root}: could not file the unsettled hold: ${(e as Error)?.message ?? e}`);
       }
+    }
+    if (next.state.asides?.length) {
+      const finding = (title: string, body: string, a: Aside) => signal(`level-aside:${deps.deviceId}:${o.root}:${a.ref}`, title, body);
+      next.state.asides = await tellResumed(o.root, next.state.asides, { sendBrief: deps.sendBrief, finding, upstream: report.upstream, host, now, log });
     }
     const hash = checkoutHash(report);
     state.roots[o.root] = { ...next.state, hash: next.state.hash };

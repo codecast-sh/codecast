@@ -5,12 +5,14 @@ import * as path from "node:path";
 import { gitSshUrl, HOST_EXCLUDES, remoteHome, shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { hostProbeOrigin } from "./hostGit.js";
 import { MANIFEST_REL_PATH } from "../workspace/resolver.js";
+import { detectProject } from "../workspace/detect.js";
+import { parseManifest } from "../workspace/manifest.js";
 import { collectCopyFiles, manifestCopyEntries, sourceStat, validateRelativePath } from "../workspace/copyFiles.js";
 import { buildMirrorBundle } from "./mirror/bundle.js";
 import { kindForPath, transformForHost } from "./mirror/transform.js";
-import { collectProjectContext } from "./mirror/discovery.js";
+import { collectProjectContext, CREDENTIAL_FILE_NAMES, matchesContextPattern } from "./mirror/discovery.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
-import { leftBehindInRepo, reportLeft, withoutLeftBehind } from "../remote/leaveBehind.js";
+import { isLeftBehind, leaveBehindNames, leftBehindInRepo, reportLeft, withoutLeftBehind } from "../remote/leaveBehind.js";
 import { HOST_PATH_EXPORT, runSide, type Skipped, type SnapshotResult } from "./syncSide.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { readSyncScope } from "./syncScope.js";
@@ -292,11 +294,15 @@ export async function planLaptopSeed(seedCwd: string): Promise<CloudSeed> {
   leftBehindInRepo(seedCwd, undefined, ["HEAD"]);
   // The whole working folder travels, gitignored files included: the same
   // program and rules as a live sync (cloud/syncSide.ts), so the session
-  // starts with what a sync would have carried. The seed goes only to the
-  // person's own host over ssh, never to a shared remote.
+  // starts with what a sync would have carried, except files named like a
+  // credential: those stay, and the project's setup files among them go by
+  // stageCloudInputs. The seed goes only to the person's
+  // own host over ssh, never to a shared remote.
+  let sentApart: string[] = [];
+  try { sentApart = namedCopyEntries(seedCwd); } catch { /* a broken manifest stops the start where its files are copied */ }
   let snap: SnapshotResult;
   try {
-    snap = await runSide<SnapshotResult>({ op: "snapshot", cwd: seedCwd, commit: true, scope: readSyncScope(seedCwd) });
+    snap = await runSide<SnapshotResult>({ op: "snapshot", cwd: seedCwd, commit: true, scope: readSyncScope(seedCwd), credentialNames: { sentApart } });
   } catch (e) {
     const detail = ((e as Error).message ?? String(e)).trim().split("\n").find(Boolean) ?? "unknown git failure";
     throw new Error(`seed snapshot failed: ${detail}`);
@@ -381,8 +387,18 @@ export function listDanglingSeedRefs(host: RemoteHost, repoPath: string): string
 export const DANGLING_SEED_REFS_SCRIPT =
   `for n in $(git for-each-ref --format='%(refname:strip=3)' ${CLOUD_SEED_REF_PREFIX}); do [ -d ".codecast/workspaces/$n" ] || echo "$n"; done`;
 
-/** The setup files a cloud start copies. The credential files that stay here are added to `left`. */
-export function cloudCopyFiles(localGitRoot: string, left: string[] = []): string[] {
+/** The copy entries the project wrote down itself: `[setup] copy` in its workspace manifest, else its .wt-setup-files. None when both are absent and copyFiles only guessed. */
+export function namedCopyEntries(root: string): string[] {
+  const named = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup.copy ?? [];
+  if (named.length) return named;
+  return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
+}
+
+/** Whether a repo-relative path, or a folder around it, is named like a credential. */
+const isCredentialName = (rel: string) => rel.split("/").some((seg) => CREDENTIAL_FILE_NAMES.some((p) => matchesContextPattern(p, seg.toLowerCase())));
+
+/** The setup files a cloud start copies. The credential files that stay here are added to `left`: the ones this machine keeps, and with `namedOnly` the ones the project never named, only guessed from its folder. */
+export function cloudCopyFiles(localGitRoot: string, left: string[] = [], opts: { namedOnly?: boolean } = {}): string[] {
   const root = fs.realpathSync(localGitRoot);
   // Both of these must be real files before anything is read through them.
   sourceStat(root, MANIFEST_REL_PATH);
@@ -393,7 +409,26 @@ export function cloudCopyFiles(localGitRoot: string, left: string[] = []): strin
       .files.filter((f) => f.scope === "project")
       .map((f) => f.relativePath),
   );
-  return withoutLeftBehind(root, collectCopyFiles(root, [...candidates, MANIFEST_REL_PATH, ".wt-setup-files"], { known }), left);
+  const files = withoutLeftBehind(root, collectCopyFiles(root, [...candidates, MANIFEST_REL_PATH, ".wt-setup-files"], { known }), left);
+  if (!opts.namedOnly || namedCopyEntries(root).length) return files;
+  return files.filter((rel) => {
+    if (!isCredentialName(rel)) return true;
+    const file = path.join(root, rel);
+    if (!left.includes(file)) left.push(file);
+    return false;
+  });
+}
+
+/** What a start from this checkout copies as setup files and what stays: a file the snapshot left for its name only stays when it is not copied beside it. */
+export function cloudCopyPlan(root: string, skipped: Skipped[] = [], opts: { namedOnly?: boolean } = {}): { files: string[]; stays: Skipped[] } {
+  const kept: string[] = [];
+  const files = cloudCopyFiles(root, kept, opts);
+  const stays = skipped.filter((s) => s.reason !== "credential" || !files.includes(s.path));
+  for (const file of kept) {
+    const rel = path.relative(fs.realpathSync(root), file);
+    if (!stays.some((s) => s.reason === "credential" && s.path === rel)) stays.push({ path: rel, reason: "credential" });
+  }
+  return { files, stays };
 }
 
 const receiveFile = `
@@ -465,16 +500,21 @@ export function stageCloudInputs(
   localGitRoot: string,
   repoPath: string,
   name: string,
-  opts: { warn?: (m: string) => void; reuse?: boolean; seed?: CloudSeed } = {},
+  opts: { warn?: (m: string) => void; reuse?: boolean; seed?: CloudSeed; moved?: boolean } = {},
 ): string {
   absoluteRemotePath(repoPath);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
     throw new Error(`worktree name ${JSON.stringify(name)} — use letters, digits, dot, dash, underscore`);
   }
   const root = fs.realpathSync(localGitRoot);
-  const left = (opts.seed?.skipped ?? []).filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
-  const files = cloudCopyFiles(root, left);
+  // A start that moved to another machine than the one asked for takes only the credential files the project names.
+  const { files, stays } = cloudCopyPlan(root, opts.seed?.skipped, { namedOnly: opts.moved });
+  const left = stays.filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
   reportLeft(left, opts.warn);
+  const names = leaveBehindNames();
+  if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {
+    (opts.warn ?? ((m: string) => console.error(`  ${m}`)))("credential files stay unless the project names them: add one to copy under [setup] in .codecast/workspace.toml to send it");
+  }
   const inputRoot = path.posix.join(repoPath, ".codecast/workspaces", name, "inputs");
   // `reuse`: an existing state dir of that name keeps its record and only
   // has its inputs snapshot recreated (the shared-checkout record); a

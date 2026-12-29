@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { ROUTES, routeHref, tabRoutes, type RouteEntry } from "./routes.manifest";
-import { NON_TAB_EXACT, NON_TAB_PREFIXES } from "../lib/tabRoutes";
+import { NON_TAB_EXACT, NON_TAB_PREFIXES, isNonTabRoute } from "../lib/tabRoutes";
+import { MCP_ROUTES } from "@codecast/shared/contracts/agentAccess";
 import { isUnderRoot } from "../components/simple/laneBoot";
 import { APP_SURFACES, APP_SURFACE_EXCLUDED_PATHS } from "@codecast/shared/contracts";
 
@@ -371,6 +372,29 @@ describe("non-tab routes (tabRouting.ts) are NOT tagged tab-routable in the mani
       return !isNonTabHref(href);
     });
     expect(leaks.map((r) => routeHref(r.path))).toEqual([]);
+  });
+
+  it("every route with no tab page lives outside the tab shell", () => {
+    // A tab that took one would match no page and draw a blank pane.
+    const blank = ROUTES.filter((r) => !r.tab)
+      .map((r) => routeHref(r.path))
+      .filter((href) => !isNonTabRoute(href.replace(/:\w+/g, "x1")));
+    expect(blank).toEqual([]);
+  });
+
+  it("every address the server answers itself lives outside the tab shell", () => {
+    const served = readdirSync(join(webRoot, "server"))
+      .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+      .flatMap((f) => [...read(`server/${f}`).matchAll(/\bapp\.(?:get|post|all|use)\(\s*["'`](\/[^"'`]*)["'`]/g)].map((m) => m[1]))
+      .map((p) => p.replace(/\$\{\w+\}|:\w+|\*/g, "x1"));
+    expect(served).toContain("/download/mac");
+    expect(served.length).toBeGreaterThan(12);
+    const files = readdirSync(join(webRoot, "public"), { recursive: true, withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => `/${relative(join(webRoot, "public"), join(e.parentPath, e.name))}`);
+    expect(files.length).toBeGreaterThan(20);
+    const taken = [...served, ...Object.keys(MCP_ROUTES), ...files].filter((p) => !isNonTabRoute(p));
+    expect(taken).toEqual([]);
   });
 
   it("known tab-routing gaps stay honest (each listed gap is still a real gap)", () => {

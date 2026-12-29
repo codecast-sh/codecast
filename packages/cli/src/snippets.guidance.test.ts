@@ -211,6 +211,26 @@ describe("guidanceSectionStatus — what cast doctor reads", () => {
     expect(rows[0]).toMatchObject({ state: "missing", stamp: null });
   });
 
+  test.each([["today's", current], ["old", drift(current)]])(
+    "a section on disk with no key reads as unkeyed (%s text), and only where it is on disk", (_age, text) => {
+      expect(guidanceSectionStatus({
+        files: [{ label: "CLAUDE.md", text: fileWith(text) }, { label: "AGENTS.md", text: "" }],
+        config: {},
+        version: "1.0.0",
+        mode: "full",
+      })).toEqual([{ slug: "calls", file: "CLAUDE.md", state: "unkeyed", stamp: "1.0.0" }]);
+    });
+
+  test("a person's own section under one of our headings is not graded", () => {
+    const heading = calls.section!.spec.headings[0];
+    expect(guidanceSectionStatus({
+      files: [{ label: "CLAUDE.md", text: `${heading}\n\nmy own words\n` }],
+      config: {},
+      version: "1.0.0",
+      mode: "full",
+    })).toEqual([]);
+  });
+
   test("a snippet that is off is not graded at all", () => {
     expect(guidanceSectionStatus({
       files: [{ label: "CLAUDE.md", text: fileWith(current) }],

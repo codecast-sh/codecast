@@ -47,14 +47,14 @@ describe("codecast's ci.yml, planned as GitHub runs it", () => {
       "build",
       "typecheck (web)",
       "typecheck (cli evals ci-scripts)",
-      "typecheck (convex sim playground)",
+      "typecheck (mobile convex sim playground)",
       "test-mobile",
       "lint",
       "verify",
     ]);
     // A pull request spreads the same work wider: three typecheck jobs and four web shards.
     const pr = started("pull_request", ["packages/web/components/Foo.tsx"]).names;
-    expect(pr.filter((n) => n.startsWith("typecheck"))).toEqual(["typecheck (web)", "typecheck (cli evals ci-scripts)", "typecheck (convex sim playground)"]);
+    expect(pr.filter((n) => n.startsWith("typecheck"))).toEqual(["typecheck (web)", "typecheck (cli evals ci-scripts)", "typecheck (mobile convex sim playground)"]);
     expect(pr.filter((n) => n.startsWith("test-web"))).toEqual(["test-web (1/4)", "test-web (2/4)", "test-web (3/4)", "test-web (4/4)"]);
   });
 

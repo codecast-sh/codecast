@@ -15,6 +15,7 @@
 
 import { spawn, spawnSync } from "../proc.js";
 import { osUserName } from "../agentEnv.js";
+import { mayDelete } from "../workspace/recordHold.js";
 import { closeSync, createWriteStream, existsSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -441,13 +442,13 @@ const TRASH = /-trash-[0-9a-f]{8}$/;
  * killed before dispose() ran and whose reaper died with the host), and a tree already set aside under `-trash-` that no
  * process holds open (its rm died), at once rather than after hours. A live run's HOME never carries `-trash-`, and a
  * tree its rm is still removing is open in that rm, so neither is taken. In the background, as the run starting this
- * sweep would otherwise wait minutes on them.
+ * sweep would otherwise wait minutes on them. A held machine keeps them all.
  */
 export function sweepStaleHomes(dir: string = os.tmpdir(), maxAgeMs = STALE_HOME_MS, now = Date.now()): string[] {
   const removed: string[] = [];
   let names: string[] = [];
   try { names = readdirSync(dir); } catch { return removed; }
-  const homes = names.filter((n) => n.startsWith("castci-home-")).map((n) => path.join(dir, n));
+  const homes = names.filter((n) => n.startsWith("castci-home-")).map((n) => path.join(dir, n)).filter(mayDelete);
   const freshTrash: string[] = [];
   for (const full of homes) {
     try {
@@ -525,9 +526,10 @@ export function removeInBackground(dir: string): void {
 /**
  * Removes `home` once process `pid` has exited, from outside the run: the HOME of a run killed before dispose() (for
  * memory, at its time limit, cancelled) goes as soon as the run does. dispose() sets the HOME aside first, so a run that
- * ends normally leaves this nothing to do.
+ * ends normally leaves this nothing to do. A held machine keeps what a killed run left.
  */
 export function reapWhenGone(pid: number, home: string): void {
+  if (!mayDelete(home)) return;
   spawnOutsideRun(["sh", "-c", 'while kill -0 "$1" 2>/dev/null; do sleep 2; done; exec rm -rf -- "$2"', "castci-reap", String(pid), home]);
 }
 

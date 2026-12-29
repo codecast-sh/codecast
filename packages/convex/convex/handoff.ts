@@ -265,8 +265,11 @@ export const briefInput = internalQuery({
   },
 });
 
+/** A recovery's brief reads up to 60k tokens and may run to 6,000. */
+const BRIEF_MS = 90_000;
+
 async function askForBrief(gate: VendorGate, input: HandoffBriefInput): Promise<string | null> {
-  const reply = await callModel({ ...handoffBriefRequest(input), label: "Handoff brief", gate });
+  const reply = await callModel({ ...handoffBriefRequest(input), label: "Handoff brief", timeout_ms: BRIEF_MS, gate });
   return reply?.text ?? null;
 }
 

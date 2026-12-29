@@ -21,6 +21,7 @@
 import { internalMutation, mutation } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
 import { ownerOf, type OwnedWork } from "@codecast/shared/contracts/orgLead";
 import { parseStandingSection, standingLineFor, standingLineFrom, withStandingLines, type StandingLine } from "@codecast/shared/contracts/briefStanding";
 import { applyRunNow } from "./agentTasks";
@@ -28,6 +29,7 @@ import { insertTask } from "./lib/triggerInsert";
 import { ROLE_HANDOFF_TITLE_PREFIX, roleHandoffPrompt, roleHandoffTitle, type HandoffReceiverSpec } from "./lib/orgRoutine";
 import { liveRoleByHandle, rolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
 import { mirrorBriefState, performRetireRole, roleForSession } from "./orgRoles";
+import { RELEASE_STALLED_MS, resumeStalledUndos } from "./orgRelease";
 import { writeDocBody } from "./lib/docBody";
 import { getAuthenticatedUserId, reachableRole, tellRole } from "./pendingMessages";
 
@@ -285,19 +287,41 @@ export async function closeHandoff(ctx: Ctx, from: any, how: "done" | "deadline"
   return { how, retired: true };
 }
 
-/** Every handoff past its deadline closes with what was written. */
-export async function sweepCore(ctx: Ctx, now = Date.now()): Promise<{ closed: string[] }> {
-  const closed: string[] = [];
+/** Every handoff past its deadline closes with what was written. Each closes in
+ *  its own transaction, so one role that cannot close never holds back the
+ *  others; it is tried again on the next sweep. A retired role whose release
+ *  stopped part way (orgRelease.ts) goes on from where it was, and so does the
+ *  undo of one. */
+export async function sweepCore(ctx: Ctx, now = Date.now()): Promise<{ due: string[]; resumed: string[] }> {
+  const due: string[] = [];
+  const resumed: string[] = [];
   const roles: any[] = await ctx.db.query("org_roles").collect();
   for (const role of roles) {
+    if (role.releasing && role.releasing.at < now - RELEASE_STALLED_MS) {
+      await ctx.scheduler?.runAfter(0, internal.orgRelease.next, { role_id: role._id });
+      resumed.push(role.short_id);
+    }
     if (!role.handing_over || role.handing_over.deadline > now) continue;
-    await closeHandoff(ctx, role, "deadline", now);
-    closed.push(role.short_id);
+    await ctx.scheduler?.runAfter(0, internal.orgHandoff.closeOverdue, { role_id: role._id });
+    due.push(role.short_id);
   }
-  return { closed };
+  resumed.push(...await resumeStalledUndos(ctx, now));
+  return { due, resumed };
 }
 
-export const sweep = internalMutation({ args: {}, handler: async (ctx) => sweepCore(ctx) });
+export const sweep = internalMutation({ args: {}, handler: async (ctx): Promise<{ due: string[]; resumed: string[] }> => sweepCore(ctx) });
+
+/** Close one handoff the sweep found overdue, unless it closed or moved since. */
+export async function closeOverdueCore(ctx: Ctx, roleId: Id<"org_roles">, now = Date.now()): Promise<{ how: string; retired: boolean } | null> {
+  const role = await ctx.db.get(roleId);
+  if (!role?.handing_over || role.handing_over.deadline > now) return null;
+  return closeHandoff(ctx, role, "deadline", now);
+}
+
+export const closeOverdue = internalMutation({
+  args: { role_id: v.id("org_roles") },
+  handler: async (ctx, { role_id }): Promise<{ how: string; retired: boolean } | null> => closeOverdueCore(ctx, role_id),
+});
 
 export const write = mutation({
   args: { api_token: v.optional(v.string()), from_session: v.optional(v.string()), from_role: v.optional(v.string()), receiver: v.string(), body: v.string() },

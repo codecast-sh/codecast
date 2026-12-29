@@ -64,6 +64,7 @@ import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
 import { upsertComment } from "./lib/issueComments";
+import { taskForIssue } from "./lib/issueTasks";
 import { FIELDS_VERSION, claimFieldsRead, missesFields, readFieldsPages, writeFieldsRead, writeTrackerFields } from "./lib/trackerFields";
 
 const normalizedFieldsValidator = v.record(v.string(), v.union(v.null(), trackerFieldValueValidator));
@@ -145,14 +146,6 @@ async function sourceFor(ctx: any, provider: string, externalId: string) {
     .query("issue_sync_sources")
     .withIndex("by_provider_external", (q: any) =>
       q.eq("provider", provider).eq("external_id", externalId))
-    .first();
-}
-
-async function taskByExternal(ctx: any, provider: string, id: string) {
-  if (!id) return null;
-  return await ctx.db
-    .query("tasks")
-    .withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", id))
     .first();
 }
 
@@ -338,7 +331,7 @@ export const onLinearEvent = internalMutation({
       // the issue, so rebuild the minimum applyRemote needs to touch comments.
       const issue = data.issue
         ? normalizeLinearIssue(data.issue, { now })
-        : await issueFromTask(ctx, "linear", comment.issue_id);
+        : await issueFromTask(ctx, source as SourceDoc, "linear", comment.issue_id);
       if (!issue) return await done("no_issue");
       await applyRemoteInner(ctx, {
         source_id: source._id,
@@ -371,8 +364,8 @@ export const onLinearEvent = internalMutation({
  * its parent. Comment-only, so the fields that would drive a diff are the
  * task's own — nothing can move on this path.
  */
-async function issueFromTask(ctx: any, provider: string, issueId: string): Promise<NormalizedIssue | null> {
-  const task = await taskByExternal(ctx, provider, issueId);
+async function issueFromTask(ctx: any, source: SourceDoc, provider: string, issueId: string): Promise<NormalizedIssue | null> {
+  const task = await taskForIssue(ctx, source, provider, issueId);
   if (!task?.external) return null;
   const ext = task.external;
   return {
@@ -526,7 +519,9 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const { issue } = args;
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
-  let task = await taskByExternal(ctx, issue.provider, issue.id);
+  // Without its source, nothing says which workspace the issue belongs to.
+  if (!source) return { skipped: "no_source" };
+  let task: any = await taskForIssue(ctx, source, issue.provider, issue.id);
   // Still told below (a feed row, a trigger); only what it says of the issue is out of date. GitHub's times are whole
   // seconds, and `opened` comes before anything else a task can know.
   const late = overtakenIssue(task, issue);
@@ -536,7 +531,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   if (!task) {
     // Nothing to attach a comment or a deletion to, and no home to create in.
-    if (args.comment_only || issue.deleted || !source) return { skipped: "no_task" };
+    if (args.comment_only || issue.deleted) return { skipped: "no_task" };
     task = await createTaskFromIssue(ctx, source, issue, now);
     created = true;
   } else if (!args.comment_only && !overtaken) {
@@ -552,7 +547,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   let parentPending = false;
   if (!args.comment_only && !overtaken) {
-    const link = await linkParent(ctx, task, issue);
+    const link = await linkParent(ctx, source, task, issue);
     parentPending = link === "pending";
     if (link === "moved") {
       diff = { ...diff, parent_id: "moved" } as TaskDiff & { parent_id: string };
@@ -594,13 +589,14 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
  */
 async function linkParent(
   ctx: any,
+  source: SourceDoc,
   task: any,
   issue: NormalizedIssue,
 ): Promise<"same" | "moved" | "pending" | "refused"> {
   const current = task.parent_id ? String(task.parent_id) : "";
   let want: any = null;
   if (issue.parent_issue_id) {
-    want = await taskByExternal(ctx, issue.provider, issue.parent_issue_id);
+    want = await taskForIssue(ctx, source, issue.provider, issue.parent_issue_id);
     if (!want) return "pending";
   }
   const next = want ? String(want._id) : "";

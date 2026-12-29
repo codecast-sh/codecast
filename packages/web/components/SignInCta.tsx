@@ -31,10 +31,14 @@ type LoginFlowState = {
 // server already kicked off, rejected says why and brings the button back.
 export function SignInCta({
   device,
+  signInAs,
   authSessionIds,
   disabled,
 }: {
   device: { device_id: string; label?: string; active_email?: string; login_flow?: LoginFlowState };
+  /** The saved login to sign the machine in as, when not the one it names. */
+  signInAs?: string;
+  /** The sessions the sign-in restarts; none when all it does is give the others an account to continue on. */
   authSessionIds: string[];
   disabled: boolean;
 }) {
@@ -65,20 +69,20 @@ export function SignInCta({
   const rejectedRecent =
     flow?.status === "rejected" && !!flow.finished_at && now - flow.finished_at < 10 * 60 * 1000;
 
-  // The button always launches a sign-in for the machine's CURRENT login
-  // (requestLoginFlow stamps active_email at click time), so it is labeled
-  // with the live active_email — an account switch under the banner, or a
+  // The button launches a sign-in for `signInAs`, else for the machine's
+  // CURRENT login (requestLoginFlow stamps active_email at click time), so it
+  // is labeled with that or the live active_email — an account switch under the banner, or a
   // cc_login_flow row left over from an earlier incident, must not pin the
   // old address. flow.email only labels the flow it belongs to: the pending
   // spinner and the confirmed panel.
-  const email = device.active_email ?? flow?.email;
+  const email = signInAs ?? device.active_email ?? flow?.email;
   const who = email ?? "your Claude account";
   const flowWho = flow?.email ?? who;
 
   const handleClick = async (force = false) => {
     setLaunching(true);
     try {
-      await requestLogin({ device_id: device.device_id, ...(force ? { force: true } : {}) });
+      await requestLogin({ device_id: device.device_id, ...(signInAs ? { email: signInAs } : {}), ...(force ? { force: true } : {}) });
       // The device row's pending stamp echoes back through listAccountProfiles;
       // keep the local flag briefly so the button can't double-fire meanwhile.
       setTimeout(() => setLaunching(false), 5_000);
@@ -95,7 +99,7 @@ export function SignInCta({
         <div className="min-w-0 text-meta leading-snug">
           <div className="font-semibold text-sol-text">Finish signing in as {flowWho} in your browser</div>
           <div className="text-sol-text-dim">
-            The sign-in page opened on {device.label || "your machine"} — the blocked sessions restart on their own once it completes.
+            The sign-in page opened on {device.label || "your machine"} — {authSessionIds.length > 0 ? "the blocked sessions restart on their own once it completes." : "the blocked sessions can continue once it completes."}
           </div>
           <button
             onClick={() => handleClick(true)}
@@ -123,7 +127,7 @@ export function SignInCta({
           <div className="text-sol-text-dim">
             {revived > 0
               ? `Restarting ${revived} blocked session${revived === 1 ? "" : "s"} on the fresh login.`
-              : "The blocked sessions restart on their own."}
+              : "The blocked sessions can continue on it."}
           </div>
         </div>
       </div>
@@ -155,7 +159,9 @@ export function SignInCta({
           {rejectedRecent ? `Try signing in as ${who} again` : `Sign in as ${who}`}
         </Button>
         <span className="text-meta leading-snug text-sol-text-dim">
-          Opens your browser to re-authenticate, then restarts the signed-out session{authSessionIds.length === 1 ? "" : "s"} automatically.
+          {authSessionIds.length > 0
+            ? `Opens your browser to re-authenticate, then restarts the signed-out session${authSessionIds.length === 1 ? "" : "s"} automatically.`
+            : "Opens your browser to re-authenticate. The blocked sessions can then continue on this account."}
         </span>
       </div>
     </div>

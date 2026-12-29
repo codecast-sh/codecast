@@ -68,6 +68,7 @@ export const ChatThreadPanel = memo(function ChatThreadPanel({
   composer,
   now,
   targetMessageId,
+  loading,
   onClose,
   onSend,
   onReact,
@@ -98,6 +99,8 @@ export const ChatThreadPanel = memo(function ChatThreadPanel({
   /** A permalink to a REPLY: the panel is the only place that message exists, so
    *  the link lands nowhere unless the panel scrolls to it. */
   targetMessageId?: string;
+  /** The thread's page has not landed: `replies` is only what was cached. */
+  loading?: boolean;
   onClose: () => void;
   onSend: (content: string, attachments?: ChatAttachment[], opts?: { broadcast?: boolean }) => string | void;
   onReact?: (messageId: string, emoji: string) => void;
@@ -108,7 +111,7 @@ export const ChatThreadPanel = memo(function ChatThreadPanel({
   /** The reader is actually looking: a hidden tab must not clear the header count. */
   canReportRead?: boolean;
   /** The newest reply is on screen. */
-  onReachedBottom?: () => void;
+  onReachedBottom?: (shown: ChatMessageView[]) => void;
 }) {
   const { width, onResizeDown } = useEdgeResize({ storageKey: WIDTH_KEY, min: MIN_W, fallback: DEFAULT_W, max: maxWidth });
 
@@ -147,6 +150,7 @@ export const ChatThreadPanel = memo(function ChatThreadPanel({
         now={now}
         inThread
         targetMessageId={targetMessageId}
+        loading={loading}
         canReportRead={canReportRead}
         onReachedBottom={onReachedBottom}
         header={root && (

@@ -10,7 +10,7 @@ import { allModules } from "./testModules.testkit";
 import { conversationForAccess } from "./conversations";
 import { buildCargo, projectAction } from "./syncLog";
 import { INBOX_OWNER_ROW_FIELDS } from "@codecast/shared/contracts";
-import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
+import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
 import { collectInboxSessionsByIds, _resetChildAuqProbeCacheForTests } from "./conversations";
 import { NOW, EPOCH, H, conv as inboxConv, db as inboxDb } from "./conversations.projection.testkit";
 
@@ -128,8 +128,8 @@ describe("the owner-only field lists", () => {
 
 describe("a share link", () => {
   test("never names the profile, and the shared view hides both fields", () => {
-    expect(SHARE_HIDDEN_CONVERSATION_FIELDS).toContain("opencode_profile");
-    expect(SHARE_HIDDEN_CONVERSATION_FIELDS).toContain("opencode_profile_model");
+    expect(SHARE_LINK_CONVERSATION_FIELDS as readonly string[]).not.toContain("opencode_profile");
+    expect(SHARE_LINK_CONVERSATION_FIELDS as readonly string[]).not.toContain("opencode_profile_model");
   });
 });
 

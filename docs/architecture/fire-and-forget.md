@@ -23,7 +23,7 @@ The row is born with the hide a Close leaves when a machine wakes a closed sessi
 | Ends a turn with no pin | comes back at the settle | comes back only when the settle classifier reads the turn as asking |
 | A person writes to it | comes back | comes back |
 
-While the birth hide holds (closedSession `isFireAndForgetHidden`), the inbox projection files the row in the `hidden` bucket, so it is in no list, the stashed and retired lists included, running or retired. Anything that brings it back clears the stash, and from then on it lists like any session. A person's own stash or close stamps anew, so it never reads as the birth hide.
+While the birth hide holds (closedSession `isFireAndForgetHidden`), the inbox projection files the row in the `hidden` bucket, so it is in no list, the stashed and retired lists included, running or retired. Anything that brings it back clears the stash, and from then on it lists like any session. A person's own stash or close stamps anew, so it never reads as the birth hide: the birth hide carries the row's own `started_at`, which is written once.
 
 ## Shipping
 

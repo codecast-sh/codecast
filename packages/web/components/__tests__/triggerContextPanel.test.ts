@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { liveTriggersFor, pillsShown } from "../triggerStrip";
+import { liveTriggersFor, pillsShown, triggerTriageNote } from "../triggerStrip";
 import type { TaskRow } from "../triggerTasks";
 
 // The strip above a conversation shows the triggers that are still live there.
@@ -67,5 +67,19 @@ describe("pillsShown", () => {
 
   test("the focused trigger keeps its pill past the fold", () => {
     expect(pillsShown(live, live[5]).map((t) => t._id)).toEqual(["a", "b", "f"]);
+  });
+});
+
+describe("triggerTriageNote", () => {
+  const textOf = (t: Partial<TaskRow>, conv = HOME, isLoop = false, isRun = false) =>
+    triggerTriageNote(task("t", t), conv, isLoop, isRun).map((p) => p.text).join("");
+
+  test("describes recurring spawn, once --spawn --wake, target thread, run, and inline triggers accurately", () => {
+    expect(textOf({ created_by_conversation_id: HOME })).toContain("only wakes this session if a run fails, ends without reporting, or asks for attention");
+    expect(textOf({ created_by_conversation_id: HOME, schedule_type: "once", wake_creator: true })).toContain("wakes this session when it finishes, fails, or asks for attention");
+    expect(textOf({ created_by_conversation_id: "other", target_conversation_id: HOME })).toContain("posts its summary here without waking this session");
+    expect(textOf({ created_by_conversation_id: "other" }, HOME, false, true)).toContain("Dismissing this run leaves the trigger armed");
+    expect(textOf({ originating_conversation_id: HOME })).toContain("the trigger still fires here");
+    expect(textOf({ originating_conversation_id: "other" })).toContain("keeps the target session running quietly");
   });
 });

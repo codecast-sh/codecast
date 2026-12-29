@@ -47,6 +47,9 @@ export type Popup =
       /** Set on a sheet that picks several: a tap runs at once, the sheet stays
        *  up and draws these rows again, and Done takes it down. */
       redraw?: () => SheetItem[];
+      /** Set with `redraw`: the sheet calls it while it is on screen, and the
+       *  `redraw` it hands over draws the rows again when what they show changed. */
+      subscribe?: (redraw: () => void) => () => void;
     }
   | { kind: 'alert'; title: string; message?: string; buttons: AlertButton[] }
   | {
@@ -103,9 +106,11 @@ export function showActionSheet(title: string | undefined, items: SheetItem[], o
 }
 
 /** A menu that picks several. A tap acts at once and `items` is read again for
- *  the new checks; the sheet stays until Done, a tap outside or a drag down. */
-export function showPickSheet(title: string | undefined, items: () => SheetItem[]) {
-  push({ kind: 'sheet', title, items: items(), redraw: items });
+ *  the new checks; the sheet stays until Done, a tap outside or a drag down.
+ *  `subscribe`, when given, runs while the sheet is mounted (and is undone when
+ *  it goes), so rows that change under it are drawn again without a tap. */
+export function showPickSheet(title: string | undefined, items: () => SheetItem[], subscribe?: (redraw: () => void) => () => void) {
+  push({ kind: 'sheet', title, items: items(), redraw: items, subscribe });
 }
 
 /** A dialog. With no buttons it is a notice with one OK. */

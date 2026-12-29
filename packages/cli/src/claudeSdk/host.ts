@@ -18,6 +18,7 @@ import { buildMatcher, collectFromEnv, redactWithMatcher } from "../knownValueRe
 import { redactSecrets } from "../secretRedaction.js";
 import * as net from "node:net";
 import { spawn } from "../proc.js";
+import { dropRecordFile } from "../workspace/recordHold.js";
 import type { Options, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeSdkSession, MINIMUM_CLAUDE_VERSION, versionAtLeast } from "./session.js";
 import { GrokAcpSession } from "./grokSession.js";
@@ -281,10 +282,10 @@ export async function runClaudeSdkHost(opts: RunHostOptions): Promise<{ stop: ()
       for (const c of clients) c.end();
       server.close();
       fs.rmSync(paths.socket, { force: true });
-      fs.rmSync(paths.spec, { force: true });
+      dropRecordFile(paths.spec, "claude-sdk");
       fs.rmSync(paths.plist, { force: true });
       // A stopped host has no state; the daemon resumes the session from its own binding.
-      fs.rmSync(paths.state, { force: true });
+      dropRecordFile(paths.state, "claude-sdk");
       exit(0);
     }, 200);
   });

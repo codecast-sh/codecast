@@ -50,7 +50,7 @@ import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, Ch
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
-import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
+import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
@@ -189,21 +189,6 @@ function HostedStuckLine({ onRetry, sending, onCancel, cancelling }: { onRetry: 
   );
 }
 
-/** A message sent while the agent is mid-turn: it waits for the agent's next
- *  step, as the terminal shows it queued under its input box. Cancel is
- *  offered only before the daemon types it into the agent's input box; after
- *  that the agent takes it whatever the server row says. The dot holds still:
- *  a line that can stand for a whole turn must not animate. */
-function QueuedForTurnLine({ indent, onCancel, cancelling }: { indent: string; onCancel?: () => void; cancelling?: boolean }) {
-  return (
-    <div className={`flex items-center flex-wrap gap-2 mt-2 ${indent} text-xs text-sol-text-muted`} data-testid="pending-message-in-turn">
-      <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 flex-shrink-0" />
-      <span>Queued · goes in at the agent's next step</span>
-      {onCancel && <CancelPendingButton onClick={onCancel} disabled={cancelling} quiet />}
-    </div>
-  );
-}
-
 /** `quiet`: an ink hover rather than the orange one. */
 function CancelPendingButton({ onClick, disabled, quiet = false }: { onClick: () => void; disabled?: boolean; quiet?: boolean }) {
   return (
@@ -336,6 +321,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     !!isPending,
   );
   const messageReachedSession = pendingMessageReachedSession(messageId, conversationPending);
+  const unconfirmed = pendingMessageUnconfirmed(messageId, conversationPending);
   const holdReason = pendingMessageHoldReason(messageId, conversationPending);
   const holdScreen = pendingMessageHoldScreen(messageId, conversationPending);
   const [holdScreenOpen, setHoldScreenOpen] = useState(false);
@@ -368,6 +354,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     // however long that takes.
     bootGraceElapsed: hostedConversation && agentStatus === "waiting" ? false : bootGraceElapsed,
     messageReachedSession,
+    unconfirmed,
   });
   // Live restart progress, scoped to THIS click: the conversation feed carries the
   // last few kill/resume commands for the conversation, which can include rows
@@ -407,7 +394,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     setRetryWaitingLong(false);
     try {
       const retryClientId = pendingRetryClientId(messageId);
-      if (isPending && retryClientId && content.trim()) {
+      if (isPending && retryClientId && (content.trim() || unconfirmed)) {
         // The replay rule lives in the store (retryPendingSend); this bubble
         // only reports how it came out.
         const status = await retryPendingSend(conversationId, retryClientId, content);
@@ -545,7 +532,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           </>
         )}
       </ContextMenu>
-      <div data-cc-user-message-toolbar className={`absolute -top-2 right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
+      <div data-cc-user-message-toolbar data-cc-tap-actions className={`absolute -top-2 right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
         {onStartShareSelection && (
           <button
             onClick={() => onStartShareSelection(messageId)}
@@ -742,11 +729,8 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
 
       {/* Session still coming up (cold boot / resume): the daemon injects the message
           and flips to "working" once the pane is ready, so reassure rather than alarm.
-          While the agent is mid-turn the bubble says it is queued for the agent's next
-          step, both before and after the daemon types it in (see pendingBannerState). */}
-      {isPending && !holdReason && messageReachedSession && bannerState === "in_turn" && !hostedConversation && (
-        <QueuedForTurnLine indent={indent} />
-      )}
+          While the agent is mid-turn ("in_turn") the bubble adds no line: the stripes mark
+          the message until the agent takes it. Cancel is in the right-click menu. */}
       {/* The daemon said why it is holding the message: say that, not "stuck".
           Restarting cannot fix it; the message goes out once the cause clears. */}
       {isPending && holdReason && (
@@ -787,18 +771,13 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
       )}
-      {bannerState === "in_turn" && !hostedConversation && (
-        <QueuedForTurnLine indent={indent} onCancel={handleCancelPending} cancelling={cancelState !== "idle"} />
-      )}
-      {/* A hosted conversation says its wait once, in the composer's status line. */}
-      {bannerState === "queued" && !hostedConversation && (
-        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-queued">
+      {/* A cold launch or resume says it is starting. Any other message on its way
+          draws no line: past the grace it turns "stuck", which offers Cancel. A hosted
+          conversation says its wait once, in the composer's status line. */}
+      {bannerState === "queued" && (agentStatus === "starting" || agentStatus === "resuming") && !hostedConversation && (
+        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-starting">
           <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 animate-pulse flex-shrink-0" />
-          {/* Cold launch/resume genuinely "starts up"; an alive-but-parked session
-              (or one the daemon has claimed: "connected") is just being delivered to. */}
-          <span>{agentStatus === "starting" || agentStatus === "resuming"
-            ? "Starting up — your message will send once the session is ready"
-            : "Queued — delivering your message to the agent"}</span>
+          <span>Starting up — your message will send once the session is ready</span>
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
       )}
@@ -1407,7 +1386,7 @@ function AssistantBlockImpl({
         </button>
       )}
       {(hasContent || visibleThinking || hasToolCalls) && !live && (
-        <div data-cc-assistant-message-toolbar className={`absolute ${toolbarTop} right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
+        <div data-cc-assistant-message-toolbar data-cc-tap-actions data-cc-toolbar-above={toolbarTop === "-top-7" || toolbarTop === "-top-6" ? "" : undefined} className={`absolute ${toolbarTop} right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
           {/* Respond actions (quote into your reply) live on each block's left
               gutter — see MessageReview. This corner is META only: a plain row
               of icon buttons, distinct icons + tooltips so link vs share read clearly. */}
@@ -1641,6 +1620,7 @@ function AssistantBlockImpl({
       {onForkFromMessage && messageUuid && !onlyToolCalls && !shareSelectionMode && !(forkChildren && forkChildren.length) && (
         <button
           data-cc-message-action
+          data-cc-tap-actions
           onClick={() => onForkFromMessage(messageUuid)}
           className={`absolute right-2 -bottom-3 ${TOOLBAR_SHELL} select-none opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto transition-opacity duration-150`}
           title="Fork the conversation from this message"

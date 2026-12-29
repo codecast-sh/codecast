@@ -7,7 +7,7 @@ import * as path from "path";
 import { execFileSync } from "child_process";
 import { cardToRead, readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
 import { READER_ANGLES, readerBrief, withAddendum, type CardToRead } from "@codecast/shared/contracts/cardReaderBrief";
-import { describeRead, formatDecisionList, pickDecisionTarget, type DecisionRow } from "./decideCommand";
+import { describeRead, attachedPages, formatDecisionList, pageAccessLine, pickDecisionTarget, type DecisionRow } from "./decideCommand";
 
 const card: CardToRead = { handle: "sd-42", version: 2, question: "Should a declined card get one retry?", report_url: "https://codecast.sh/a/abc123", task: "ct-9", asked_in: "jx7abcd" };
 
@@ -20,6 +20,66 @@ describe("each reader's brief", () => {
       expect(brief.trimEnd()).toEndWith("EOF");
       expect(brief).toContain("cast decide read sd-42 --version 2 --verdict pass|revise|stand_down --findings -");
     }
+  });
+
+  test("a closed page is handed at the address that opens it, with a word on keeping its key; an open one is not", () => {
+    const pages = { report_url: "https://codecast.sh/a/abc123?m=u1.key", options: [{ label: "Blue", url: "https://codecast.sh/a/def456?m=u1.other" }] };
+    for (const angle of READER_ANGLES) {
+      const brief = readerBrief(angle, { ...card, pages }, null);
+      expect(brief).toContain("Its page: https://codecast.sh/a/abc123?m=u1.key (closed to everyone outside this card's team)");
+      expect(brief).toContain('The page of the answer "Blue": https://codecast.sh/a/def456?m=u1.other (closed to everyone outside this card\'s team)');
+      expect(brief).toContain("never write that part into your findings");
+      expect(readerBrief(angle, card, null)).not.toContain("is a key");
+    }
+  });
+
+  test("on a card with an open and a closed page, each says for itself whether it is closed", () => {
+    const [open, shut] = ["https://codecast.sh/a/abc123", "https://codecast.sh/a/def456?m=u1.key"];
+    const [isOpen, isShut] = ["(not closed to people outside this card's team)", "(closed to everyone outside this card's team)"];
+    for (const angle of READER_ANGLES) {
+      const openReport = readerBrief(angle, { ...card, pages: { report_url: open, options: [{ label: "Blue", url: shut }] } }, null);
+      expect(openReport).toContain(`Its page: ${open} ${isOpen}`);
+      expect(openReport).toContain(`The page of the answer "Blue": ${shut} ${isShut}`);
+      const shutReport = readerBrief(angle, { ...card, pages: { report_url: shut, options: [{ label: "Blue", url: open }] } }, null);
+      expect(shutReport).toContain(`Its page: ${shut} ${isShut}`);
+      expect(shutReport).toContain(`The page of the answer "Blue": ${open} ${isOpen}`);
+      for (const brief of [openReport, shutReport]) expect(brief).not.toContain("The page is closed");
+    }
+  });
+
+  test("the command says who a page just published opens for", () => {
+    const url = "https://codecast.sh/a/abc123";
+    expect(pageAccessLine([{ url, card_only: true }], false)).toContain("you, this card's team");
+    expect(pageAccessLine([{ url, card_only: false }], true)).toContain("anyone with the link (--public)");
+    expect(pageAccessLine([{ url, card_only: false }], false)).toContain("keeps the access it had");
+    // A page attached by its link was not published here: nothing to say.
+    expect(pageAccessLine([{ url }], false)).toBeNull();
+  });
+
+  test("a page attached by link or slug that is open is named, with what to do for a closed one", () => {
+    const published = [{ slug: "abc123" }, { slug: "file01", card_only: false }];
+    const given = ["abc123", "def456", "file01", undefined];
+    const { open, shut } = attachedPages({ open_pages: ["abc123", "def456", "file01", "older1"] }, given, published);
+    expect(shut).toEqual([]);
+    expect(open).toEqual(["abc123", "def456"]);
+    const line = pageAccessLine([{ slug: "abc123" } as any], false, open)!;
+    expect(line).toContain("stays open to anyone with the link");
+    expect(line).toContain("/a/abc123");
+    expect(line).toContain("/a/def456");
+    expect(line).toContain("a file name never published before");
+    expect(line).not.toContain("\n");
+    // Opened on purpose, or a server that does not say: no line.
+    expect(pageAccessLine([], true, open)).toBeNull();
+  });
+
+  test("--public with a closed page attached by link or slug says it stays closed and how to open it", () => {
+    const { open, shut } = attachedPages({ open_pages: ["abc123"] }, ["abc123", "def456", undefined], []);
+    expect([open, shut]).toEqual([["abc123"], ["def456"]]);
+    const line = pageAccessLine([], true, open, shut)!;
+    expect(line).toContain("still closed: https://codecast.sh/a/def456");
+    expect(line).toContain("cast publish set def456 --public");
+    expect(line).not.toContain("abc123");
+    expect(pageAccessLine([], false, [], shut)).toBeNull();
   });
 
   test("the cold reader is not told where the card came from; the record reader is", () => {

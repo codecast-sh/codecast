@@ -8,9 +8,10 @@
 //
 // Components never call these directly: components/live/useLiveArtifact.ts
 // batches gestures (preview + commit) and keeps the undo stack.
+import { current, isDraft } from "mutative";
 import { action, asyncAction, sync } from "./mutativeMiddleware";
 import { applyOp, fromElement, type ArtifactOp, type ElementState } from "@codecast/shared/artifacts";
-import { forEachLock, forEachRow, lockRowId, rowOf, setLock, setRow } from "@platform/engine";
+import { deleteRow, forEachLock, forEachRow, lockRowId, rowOf, setLock, setRow } from "@platform/engine";
 
 export type LiveLayer = "main" | "draft" | "comments";
 
@@ -103,7 +104,9 @@ export function createLiveArtifactsSlice(): LiveArtifactsSliceActions {
   const impl: LiveSliceImpl = {
     liveDropStub: sync(function (this: LiveDraft & { docs: Record<string, any>; pending: Record<string, any> }, stubId: string) {
       const prefix = `${stubId}|`;
-      for (const id of Object.keys(this.liveElements)) if (id.startsWith(prefix)) delete this.liveElements[id];
+      const rows = this.liveElements;
+      // Walked plain: through the draft, every row of every doc would become a proxy.
+      forEachRow(isDraft(rows) ? current(rows) : rows, (_row, id) => { if (id.startsWith(prefix)) deleteRow(rows, id); });
       delete this.liveHeads[stubId];
       delete this.docs[stubId];
       for (const key of Object.keys(this.pending)) if (key === `docs:${stubId}` || key.startsWith(`docs:${stubId}:`)) delete this.pending[key];

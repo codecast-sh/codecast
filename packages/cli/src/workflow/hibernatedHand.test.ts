@@ -42,6 +42,8 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
   // What the nth status read says of the wake; null when the read fails. And whether the nth send to the hand goes through.
   let wakeStatus: (n: number) => string | null;
   let sendOk: (n: number) => boolean;
+  // The end of the hand's transcript at the nth inbox read; null when the read of it fails.
+  let tailAt: (n: number) => Array<Record<string, unknown>> | null;
 
   const sentToHand = () => calls.filter((c) => c.route === "/cli/messages/send" && c.body.to === "conv_hand");
 
@@ -55,6 +57,7 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
     awakeShift = 0;
     wakeStatus = () => "delivered";
     sendOk = () => true;
+    tailAt = () => [];
     // A card waits more than 20 minutes.
     minutesAt = (n) => n === 5 ? 25 : 0;
     tasks = { "ct-9": { short_id: "ct-9", status: "in_progress" } };
@@ -79,6 +82,10 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
       if (route === "/cli/messages/status") {
         const status = wakeStatus(calls.filter((c) => c.route === route).length);
         return status ? reply({ sends: [{ created_at: Date.now(), status }] }) : down();
+      }
+      if (route === "/cli/read") {
+        const messages = tailAt(reads)?.slice(-body.tail);
+        return messages ? reply({ conversation: { id: "conv_hand" }, messages }) : down();
       }
       if (route === "/cli/work/get") return reply(tasks[body.short_id] ?? null);
       return reply({ ok: true });
@@ -224,5 +231,204 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
     wakeStatus = (n) => n < 8 ? "pending" : "delivered";
     expect(await run()).toBe("completed");
     expect(kills()).toBe(0);
+  }, 30000);
+
+  // ct-120442: codecast restarted under a driver that had waited 18.7 h, and for one read the row lost "hibernated" and
+  // read live and done, with the dormant pin it had all along. The run took that pin for its answer and ended Not merged.
+  const working = { work_state: "working", is_live: true, agent_status: "working" };
+  const parked = { work_state: "done", agent_status: "hibernated", hibernated_at: 1, thread_state_status: "dormant" };
+  const misread = { work_state: "done", is_live: true, agent_status: "dormant", hibernated_at: 1, thread_state_status: "dormant" };
+  const answered = { work_state: "done", is_live: true, agent_status: "idle", thread_state_status: "done", message_count: 120 };
+  const PIN_AT = Date.UTC(2026, 11, 27, 19, 49, 48);
+  const pin = { ...dormant, at: PIN_AT };
+  const after = (seconds: number) => new Date(PIN_AT + seconds * 1000).toISOString();
+  // The turn that pinned: its brief, the pin's own tool result and the words it ended on, which land after the pin.
+  const pinningTurn = [
+    { role: "user", content: "land it", timestamp: after(-600) },
+    { role: "assistant", content: "", tool_calls: [{ name: "Bash" }], timestamp: after(-1) },
+    { role: "user", content: "", tool_results: [{ content: "pinned" }], timestamp: after(1) },
+    { role: "assistant", content: "Waiting on the card.", timestamp: after(90) },
+  ];
+  const resume = () => runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, reviveGraceMs: 50, resumed: { node_id: "drive", hands: { drive: "conv_hand" } } } as unknown as RunOptions);
+
+  describe.each([1, 10])("a parked hand that reads live and done for %i read(s) after a restart", (times) => {
+    beforeEach(() => { minutesAt = () => 0; tailAt = () => pinningTurn; });
+
+    test("stays on the pin the run has seen it wait on, then routes on its answer", async () => {
+      rowAt = (n) => ({ message_count: 90, ...(n < 3 ? working : n < 6 ? parked : n < 6 + times ? misread : n < 8 + times ? parked : answered) });
+      pinAt = (n) => n < 8 + times ? pin : merged;
+      expect(await run()).toBe("completed");
+      expect([reached("merged"), reached("stopped")]).toEqual([true, false]);
+      expect(reads).toBe(8 + times);
+    }, 30000);
+
+    // The restart also syncs what the turn wrote after its pin, so the transcript grows with no turn begun.
+    test("stays on the pin when the rest of the turn that pinned is synced with the misread", async () => {
+      rowAt = (n) => ({ message_count: n < 6 ? 90 : 92, ...(n < 3 ? working : n < 6 ? parked : n < 6 + times ? misread : n < 8 + times ? parked : answered) });
+      pinAt = (n) => n < 8 + times ? pin : merged;
+      expect(await run()).toBe("completed");
+      expect([reached("merged"), reached("stopped")]).toEqual([true, false]);
+      expect(reads).toBe(8 + times);
+    }, 30000);
+
+    test("stays on it under a runner started again, which has not seen the wait", async () => {
+      rowAt = (n) => ({ message_count: 90, ...(n <= 1 + times ? misread : n < 4 + times ? parked : answered) });
+      pinAt = (n) => n < 4 + times ? pin : merged;
+      expect(await resume()).toBe("completed");
+      expect([reached("merged"), reached("stopped")]).toEqual([true, false]);
+      expect(calls.some((c) => c.route === "/cli/spawn" || c.route === "/cli/sessions/kill")).toBe(false);
+      // The transcript is read once for as long as it does not move.
+      expect(calls.filter((c) => c.route === "/cli/read").length).toBe(1);
+    }, 30000);
+  });
+
+  // A turn can work on for a while after its pin.
+  test.each(["seen by this runner", "found by one started again"])("a pin that forty tool calls of its own turn follow stands (%s)", async (who) => {
+    minutesAt = () => 0;
+    const calling = Array.from({ length: 40 }, (_, i) => ({ role: "assistant", content: "", tool_calls: [{ name: "Bash" }], timestamp: after(2 + i) }));
+    tailAt = () => [...pinningTurn.slice(0, 3), ...calling, pinningTurn[3]];
+    const again = who.startsWith("found");
+    rowAt = (n) => ({ message_count: 90, ...(again || n >= 6 ? n < 9 ? misread : answered : n < 3 ? working : parked) });
+    pinAt = (n) => n < 9 ? pin : merged;
+    expect(await (again ? resume() : run())).toBe("completed");
+    expect([reached("merged"), reads]).toEqual([true, 9]);
+  }, 30000);
+
+  test("a runner started again waits while the transcript cannot be read", async () => {
+    minutesAt = () => 0;
+    rowAt = (n) => ({ message_count: 90, ...(n < 6 ? misread : answered) });
+    pinAt = (n) => n < 6 ? pin : merged;
+    tailAt = (n) => n < 4 ? null : pinningTurn;
+    expect(await resume()).toBe("completed");
+    expect(reached("merged")).toBe(true);
+  }, 30000);
+
+  // The harness writes rows of its own after a turn (its figures, a recap): no turn began.
+  test("a system row long after the pin ends nothing", async () => {
+    minutesAt = () => 0;
+    rowAt = (n) => ({ message_count: 90, ...(n < 6 ? misread : answered) });
+    pinAt = (n) => n < 6 ? pin : merged;
+    tailAt = () => [...pinningTurn, { role: "system", content: "Recap", timestamp: after(1800) }];
+    expect(await resume()).toBe("completed");
+    expect(reached("merged")).toBe(true);
+  }, 30000);
+
+  test("a pin that cannot be read during that wait ends nothing", async () => {
+    minutesAt = () => 0;
+    rowAt = (n) => ({ message_count: 90, ...(n < 3 ? working : n < 6 ? parked : n < 9 ? misread : answered) });
+    pinAt = (n) => n < 6 ? pin : n < 9 ? null as any : merged;
+    expect(await run()).toBe("completed");
+    expect(reached("merged")).toBe(true);
+  }, 30000);
+
+  // What does end the wait: something new from the hand, from a person, or its end.
+  describe("the wait still ends at once", () => {
+    // Row `n` is the first that carries the news.
+    const NEWS = 7;
+    beforeEach(() => { minutesAt = () => 0; });
+    const waitThen = (news: Record<string, unknown>, pinned: Record<string, unknown> = pin) => {
+      rowAt = (n) => ({ message_count: 90, ...(n < 3 ? working : n < NEWS ? parked : { ...misread, ...news }) });
+      pinAt = (n) => n < NEWS ? pin : pinned;
+    };
+
+    test("when it pins done", async () => {
+      waitThen({ thread_state_status: "done" }, merged);
+      expect(await run()).toBe("completed");
+      expect([reached("merged"), reads]).toEqual([true, NEWS]);
+    }, 30000);
+
+    test("when it is killed", async () => {
+      waitThen({ is_killed: true, is_live: false, work_state: "idle", agent_status: "stopped" });
+      await run();
+      expect([reached("merged"), reads]).toEqual([false, NEWS]);
+    }, 30000);
+
+    // A question is read twice before it counts, as for any live hand.
+    test("when it has an open question", async () => {
+      waitThen({ awaiting_input: true, work_state: "needs_input" });
+      await run();
+      expect([reached("stopped"), reads]).toEqual([true, NEWS + 1]);
+    }, 30000);
+
+    // Everything a further turn can begin with, as the transcript shows it.
+    const closing = { role: "assistant", content: "Landed.", timestamp: after(3660) };
+    const furtherTurns: Array<[string, Array<Record<string, unknown>>]> = [
+      ["a background task's notice", [{ role: "user", content: "<task-notification><status>completed</status></task-notification>", timestamp: after(3600) }, closing]],
+      ["a monitor's event", [{ role: "user", content: "<task-notification><event>merged</event></task-notification>", timestamp: after(3600) }, closing]],
+      ["a trigger", [{ role: "user", content: "<scheduled-task title=\"Check\">look</scheduled-task>", timestamp: after(3600) }, closing]],
+      ["a wake of the harness's own", [{ role: "system", content: "look again", timestamp: after(3600) }, closing]],
+      ["a prompt the transcript leaves out", [closing]],
+    ];
+
+    test.each(furtherTurns)("when it ended a further turn without pinning again, begun by %s", async (_by, turn) => {
+      waitThen({ message_count: 96, agent_status: "done" });
+      tailAt = () => [...pinningTurn, ...turn];
+      await run();
+      expect([reached("stopped"), reads]).toEqual([true, NEWS]);
+    }, 30000);
+
+    test.each(furtherTurns)("under a runner started again, when a turn began after the pin by %s", async (_by, turn) => {
+      rowAt = () => ({ message_count: 96, ...misread });
+      pinAt = () => pin;
+      tailAt = () => [...pinningTurn, ...turn];
+      await resume();
+      // One read finds the hand, the next settles it.
+      expect([reached("stopped"), reads]).toEqual([true, 2]);
+    }, 30000);
+
+    // The row of a hand that ended such a turn can keep the old pin's "dormant" for a while, read needs_input, or park,
+    // before it reads done: none of that says the pin still stands, whoever runs the wait (ct-120442's review).
+    const between: Array<[string, Record<string, unknown>, number]> = [
+      ["one dormant read", { ...misread, work_state: "dormant" }, 1],
+      ["four dormant reads", { ...misread, work_state: "dormant" }, 4],
+      ["three needs_input reads", { ...misread, work_state: "needs_input" }, 3],
+      ["two parked reads", parked, 2],
+    ];
+    describe.each(between)("when it ended a further turn and %s came before done", (_what, quiet, times) => {
+      const turn = furtherTurns[0][1];
+      const TURN = 6;
+      // A run that never settles meets the station's limit here instead of hanging.
+      beforeEach(() => { minutesAt = (n) => n === 60 ? 49 * 60 : 0; });
+      test("under the runner that saw the wait", async () => {
+        rowAt = (n) => ({ message_count: n < TURN ? 90 : n === TURN ? 94 : 96, ...(n < 3 ? working : n < TURN ? parked : n === TURN ? working : n <= TURN + times ? quiet : misread) });
+        pinAt = () => pin;
+        tailAt = () => [...pinningTurn, ...turn];
+        await run();
+        expect([reached("stopped"), reads]).toEqual([true, TURN + times + 1]);
+      }, 30000);
+
+      test("under a runner started again", async () => {
+        rowAt = (n) => ({ message_count: 96, ...(n <= 1 + times ? quiet : misread) });
+        pinAt = () => pin;
+        tailAt = () => [...pinningTurn, ...turn];
+        await resume();
+        expect([reached("stopped"), reads]).toEqual([true, times + 2]);
+      }, 30000);
+
+      test("and a hand still parked on its pin goes on waiting through the same reads", async () => {
+        rowAt = (n) => ({ message_count: n < TURN ? 90 : 92, ...(n < 3 ? working : n < TURN ? parked : n <= TURN + times ? quiet : n < 14 ? misread : answered) });
+        pinAt = (n) => n < 14 ? pin : merged;
+        tailAt = () => pinningTurn;
+        expect(await run()).toBe("completed");
+        expect([reached("merged"), reads]).toEqual([true, 14]);
+      }, 30000);
+    });
+
+    test("under a runner started again, when everything it can read came long after the pin", async () => {
+      rowAt = () => ({ message_count: 400, ...misread });
+      pinAt = () => pin;
+      tailAt = () => [{ role: "assistant", content: "Landed.", timestamp: after(3660) }];
+      await resume();
+      expect([reached("stopped"), reads]).toEqual([true, 2]);
+    }, 30000);
+  });
+
+  // The stamp of a park outlives a process that died, so it proves no park: such a hand is still woken.
+  test("a hand that died with its park's stamp still on the row is woken", async () => {
+    minutesAt = (n) => n === 6 ? 10 : 0;
+    rowAt = (n) => ({ message_count: 90, ...(n < 3 ? working : n < 5 ? parked : n < 9 ? { work_state: "done", agent_status: "stopped", hibernated_at: 1, thread_state_status: "dormant" } : answered) });
+    pinAt = (n) => n < 9 ? pin : merged;
+    expect(await run()).toBe("completed");
+    expect(sentToHand().length).toBe(1);
   }, 30000);
 });

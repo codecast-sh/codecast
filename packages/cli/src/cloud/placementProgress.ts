@@ -9,6 +9,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { mayDelete } from "../workspace/recordHold.js";
 import { codecastPath } from "../codecastDir.js";
 import {
   CLOUD_PLACEMENT_LINE_CHARS,
@@ -103,7 +104,8 @@ export function savePlacementTimings(conversationId: string, record: CloudPlacem
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ conversation_id: conversationId, ...kept }));
   fs.renameSync(tmp, file);
-  // This machine keeps its newest 50 placements.
+  // This machine keeps its newest 50 placements, and all of them while it is held.
+  if (!mayDelete(dir)) return;
   const all = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => ({ f, at: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
   for (const old of all.slice(50)) fs.rmSync(path.join(dir, old.f), { force: true });
 }

@@ -20,7 +20,7 @@ import {
 import { DELETED_LABEL, filterFace } from "../store/filterFace";
 import { clearedFilterState, toggledFilterState, type FilterState, type FilterTermRef } from "../store/filterPreview";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
-import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
+import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey, workspaceMenuKeys } from "../store/workProjects";
 import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
 import { useRouter } from "next/navigation";
 import { getLabelColor } from "../lib/labelColors";
@@ -94,7 +94,7 @@ export function RailFilterMenu({
   machineCounts: Array<[string, number]>;
   /** `pr:<n>` keys (Top 3, 5, 10); empty when no session serves a top priority. */
   priorityCounts: Array<[string, number]>;
-  /** `ws:` keys on the same axis; empty when every session is in one workspace. */
+  /** `ws:` keys on the same axis: the workspaces holding sessions (the menu adds the viewer's others). */
   workspaceCounts: Array<[string, number]>;
   dropSessionOnLabel: (draggedId: string, bucketId: string | null) => void;
   /** How many cards the list on screen draws under a filter state, by the calls that draw it (GlobalSessionPanel). */
@@ -112,6 +112,7 @@ export function RailFilterMenu({
     st => st.buckets,
     // Titles for project entries (`pj:` keys); the collection changes rarely.
     st => st.projects,
+    st => st.teams, st => st.currentUser?._id,
     st => st.activeBucketFilter,
     st => st.activeProjectFilter,
     st => st.bucketFilterExclude, st => st.projectFilterExclude,
@@ -276,6 +277,10 @@ export function RailFilterMenu({
 
   // ── Folders ──────────────────────────────────────────────────────────────
   const priorityRows = useMemo(() => priorityMenuRows(priorityCounts, projectFilters), [priorityCounts, projectFilters]);
+  const workspaces = useMemo(
+    () => workspaceMenuKeys(workspaceCounts, s.teams, s.currentUser?._id?.toString(), projectFilters),
+    [workspaceCounts, s.teams, s.currentUser?._id, projectFilters],
+  );
   const shortFolders = useMemo(() => {
     const list = folderShortList(folders, projectActivity);
     // A folder in the filter always shows here, so it can be seen and undone
@@ -523,12 +528,12 @@ export function RailFilterMenu({
                   <DropdownMenuSeparator />
                 </>
               )}
-              {workspaceCounts.length > 0 && (
+              {workspaces.length > 0 && (
                 <>
                   {/* The workspace a session routes to (its team, or
                       personal): "mine" spans every one the viewer is in. */}
                   <DropdownMenuLabel className={groupLabel}>Workspaces</DropdownMenuLabel>
-                  {workspaceCounts.map(([name]) => folderItem(name))}
+                  {workspaces.map(folderItem)}
                   <DropdownMenuSeparator />
                 </>
               )}

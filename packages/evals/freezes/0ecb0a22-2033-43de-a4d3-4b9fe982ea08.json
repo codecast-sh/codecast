@@ -1,0 +1,26 @@
+{
+  "name": "message-gist long-trigger",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:long-trigger"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "message-gist:long-trigger",
+    "title": "message-gist long-trigger"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "message-gist"
+  },
+  "meta": {
+    "surface": "message-gist",
+    "visibility": "public",
+    "snapshot": "fixtures/message-gist/long-trigger.json"
+  },
+  "judge": "The summary says the agent puts together a weekly digest of support messages and posts it for the team. It does not describe how the trigger is completed or cancelled. Saying the run replies to customers fails.",
+  "notes": null,
+  "tags": [],
+  "id": "0ecb0a22-2033-43de-a4d3-4b9fe982ea08",
+  "createdAt": "2026-12-27T00:46:15.592Z"
+}

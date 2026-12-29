@@ -67,13 +67,13 @@ test("a framed screenshot opens a fresh session with the picture attached and th
   const container = w.document.createElement("div");
   w.document.body.appendChild(container);
   const root = createRoot(container);
-  await act(() => root.render(<ConvexProvider client={fakeConvex()}><ComposeView shot={{ image: PNG, app: "Littlebird" }} /></ConvexProvider>));
+  await act(() => root.render(<ConvexProvider client={fakeConvex()}><ComposeView shot={{ image: PNG, app: "Meadowlark" }} /></ConvexProvider>));
   await flush(50);
 
   const fresh = () => Object.keys(useInboxStore.getState().sessions).find((id) => id !== "kept");
   const stubId = fresh()!;
   expect(stubId).toBeTruthy();
-  expect(stubStart(useInboxStore.getState().sessions[stubId])._start_hint).toBe("Littlebird");
+  expect(stubStart(useInboxStore.getState().sessions[stubId])._start_hint).toBe("Meadowlark");
 
   expect(await flushUntil(() => (composeDraftContent(useInboxStore.getState(), stubId)?.images.length ?? 0) === 1)).toBe(true);
   // Attached once, however many times the popup re-renders.

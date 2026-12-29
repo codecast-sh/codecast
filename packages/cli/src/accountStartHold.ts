@@ -5,7 +5,8 @@
  *
  * A blank start would lose more than the account: the worktree, the model, the effort and the definition with its tool
  * policy ride only in the start_session. So a refused start is saved whole, a delivery holds the message for as long as
- * the account cannot be used, and once it can, the saved start is run again and takes the message.
+ * the account cannot be used, and once it can, the saved start is run again and takes the message. A machine on the
+ * shared account pool does not wait: its store moved off the named account, so the start runs on what it carries now.
  *
  * The saved start is kept until a start of the conversation is up, or the session is deleted. A later start that does not
  * require the account replaces it: a switched session falls back to the default login and comes up, with what the saved
@@ -14,15 +15,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fromConvexAgentType } from "@codecast/shared/contracts";
-import { startAccountProblem } from "./ccAccounts.js";
+import { heldStartArgs, startAccountProblem } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
 import type { Config } from "./config/types.js";
 import { writeFileAtomic } from "./fsAtomic.js";
 import { StartUnderWayHoldError } from "./pendingDeliveryAdmission.js";
 import { BlankStartHoldError } from "./terminalHold.js";
 
-/** A start_session command as it came: its id, and its args as sent. */
-export interface RefusedStart { id: string; args: string }
+/** A start_session command as it came: its id, and its args as sent. `at`: when it was refused. A start saved before that
+ *  was kept has waited for its account since, long enough for its brief to be stale, so it goes on waiting for that one. */
+export interface RefusedStart { id: string; args: string; at?: number }
 /** What the daemon runs a command with, for a start that is run again. */
 interface StartRunner {
   readConfig(): Config | null;
@@ -74,6 +76,13 @@ export function recordAccountStart(conversationId: string, start: RefusedStart |
   if (replay?.stopped && start?.id === replay.id) return;
   if (!start && (replay || !refusedStart(conversationId))) return;
   save(conversationId, start);
+}
+
+/** A start_session came up: its saved start is spent. The answer is its result, with the account it was moved off (heldStartArgs). */
+export function startUp(args: string | undefined, result: string): string {
+  const { conversation_id, cc_account_left } = JSON.parse(args || "{}");
+  recordAccountStart(conversation_id, null);
+  return cc_account_left ? JSON.stringify({ ...JSON.parse(result), cc_account_left }) : result;
 }
 
 function save(conversationId: string, start: RefusedStart | null): void {
@@ -128,7 +137,7 @@ export async function startArgs(id: string, args: string | undefined, sync: Sess
   const next = carriedStart(args);
   const killed = accountStartKills(conversationId) !== killsBefore;
   if (ended && !killed) return next;
-  recordAccountStart(conversationId, { id, args: JSON.stringify(next) });
+  recordAccountStart(conversationId, { id, args: JSON.stringify(next), at: Date.now() });
   const why = killed ? STOPPED : STILL_ENDING;
   sync?.setSessionError(conversationId, `Not started: ${why}`).catch(() => {});
   throw new Error(why);
@@ -167,7 +176,7 @@ export function accountStartKills(conversationId: string): number {
 export function refuseAccountStart(id: string, args: Record<string, unknown>, conversationId: string | undefined, sync: SessionErrors, log: (line: string) => void): string | undefined {
   const problem = startAccountProblem(args);
   if (!problem) return undefined;
-  if (conversationId) recordAccountStart(conversationId, { id, args: JSON.stringify(args) });
+  if (conversationId) recordAccountStart(conversationId, { id, args: JSON.stringify(args), at: Date.now() });
   log(`[REMOTE] start_session refused: ${problem}`);
   if (conversationId) sync?.setSessionError(conversationId, `Not started: ${problem}`).catch(() => {});
   return `Not started: ${problem}`;
@@ -183,10 +192,10 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
   if (accountStartKills(conversationId) !== killsBefore) throw new BlankStartHoldError("claude", STOPPED, "it is tried again within 5 minutes");
   const start = refusedStart(conversationId);
   if (!start) return false;
-  const problem = startAccountProblem(JSON.parse(start.args));
-  if (problem) {
-    sync?.setSessionError(conversationId, `Not started: ${problem}`).catch(() => {});
-    throw new BlankStartHoldError("claude", problem, "it is sent within 5 minutes of signing in");
+  const ready = heldStartArgs(JSON.parse(start.args), start.at !== undefined);
+  if ("problem" in ready) {
+    sync?.setSessionError(conversationId, `Not started: ${ready.problem}`).catch(() => {});
+    throw new BlankStartHoldError("claude", ready.problem, "it is sent within 5 minutes of the account being ready here");
   }
   const config = daemon.readConfig();
   const { promise: done, resolve: settle } = Promise.withResolvers<void>();
@@ -196,7 +205,7 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
     // result replaces the refusal, and stamps the worktree on the conversation.
     daemon.forgetProcessedCommand(start.id);
     daemon.primedClaims.set(start.id, Promise.resolve(null));
-    if (config) await daemon.executeCommandBatch([{ id: start.id, command: "start_session", args: start.args }], config, "REFUSED START");
+    if (config) await daemon.executeCommandBatch([{ id: start.id, command: "start_session", args: JSON.stringify(ready.args) }], config, "REFUSED START");
   } finally {
     daemon.primedClaims.delete(start.id);
     replaying.delete(conversationId);

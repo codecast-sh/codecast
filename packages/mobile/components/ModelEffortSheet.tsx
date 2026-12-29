@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { themedStyles, useTheme } from '@/constants/Theme';
+import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { Text } from '@/components/Themed';
 import { Feather, FontAwesome } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -11,8 +11,9 @@ import { modelStepOp } from '@codecast/shared/contracts/modelPreferences';
 import { Theme } from '../constants/Theme';
 import { useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { tActive } from '@codecast/shared/i18n';
-import { MODEL_CONTROL_SIZE, heldSheetHeight, modelSheetMaxHeight, profilesMaxHeight } from '@/lib/modelSheetLayout';
+import { LIST_FADE_HEIGHT, MODEL_CONTROL_SIZE, MODEL_FONT_CAP, heldSheetHeight, modelSheetMaxHeight, profilesHeight, profilesMaxHeight, type RowBox } from '@/lib/modelSheetLayout';
 import { useSheetScroll } from '@/lib/useSheetScroll';
+import { FadeGradient } from '@/components/CollapsibleBody';
 import { ClaudeProfileModelSheetRows, ClaudeProfileSheetRows, type ClaudeProfileScope } from '@/components/ClaudeProfileSheetRows';
 
 /** The "N hidden" row's name among the rows; no model key holds a space. */
@@ -63,6 +64,13 @@ export function ModelEffortSheet({
   const measured = useRef<number | null>(null);
   const [held, setHeld] = useState<number | null>(null);
   const list = useSheetScroll();
+  const profileList = useSheetScroll();
+  // Where the profile rows lie, by their place in the list: its height is chosen so that its edge cuts one of them.
+  const [profileRows, setProfileRows] = useState<Array<RowBox | undefined>>([]);
+  const onProfileRow = (index: number, e: LayoutChangeEvent) => {
+    const { y, height } = e.nativeEvent.layout;
+    setProfileRows((rows) => rows[index]?.y === y && rows[index]?.height === height ? rows : Object.assign([...rows], { [index]: { y, height } }));
+  };
   const hiddenOpen = showHidden || manage;
   const win = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -79,6 +87,7 @@ export function ModelEffortSheet({
     setHeld(null);
     setShowHidden(false);
     list.reset();
+    profileList.reset();
   }, [visible]);
   const toggleManage = () => {
     // Taller rows would push the list back under the finger: the row at the top edge stays where it is.
@@ -109,13 +118,14 @@ export function ModelEffortSheet({
         onLayout={(e) => { measured.current = e.nativeEvent.layout.height; }}
       >
       {profileScope && (
-        <ScrollView style={[styles.profiles, { maxHeight: profilesMaxHeight(cap) }]} keyboardShouldPersistTaps="handled">
-          <DragArea><ClaudeProfileSheetRows scope={profileScope} /></DragArea>
+        <ScrollView {...profileList.scrollProps} style={[styles.profiles, { maxHeight: profilesHeight(profilesMaxHeight(cap), ['default', ...profileScope.profiles].map((_, i) => profileRows[i])) }]} keyboardShouldPersistTaps="handled">
+          <DragArea onLayout={profileList.onContent}><ClaudeProfileSheetRows scope={profileScope} onRow={onProfileRow} /></DragArea>
         </ScrollView>
       )}
+      {profileScope && profileList.moreBelow && <FadeGradient colors={[Theme.cardBg + '00', Theme.cardBg]} style={styles.listFade} pointerEvents="none" />}
       {!profileScope?.profile && (
         <View style={styles.headingRow}>
-          <Text style={styles.sectionLabel}>Model</Text>
+          <Text style={styles.sectionLabel} maxFontSizeMultiplier={CHROME_FONT_CAP}>Model</Text>
           {!!agentType && (
             <TouchableOpacity
               style={[styles.control, styles.headingControl]}
@@ -124,7 +134,7 @@ export function ModelEffortSheet({
               accessibilityState={{ selected: manage }}
             >
               {/* The word, not a tick: a tick marks the chosen model in the rows below. */}
-              {manage ? <Text style={styles.doneText}>{tActive('Done')}</Text> : <Feather name="edit-2" size={14} color={Theme.textDim} />}
+              {manage ? <Text style={styles.doneText} maxFontSizeMultiplier={CHROME_FONT_CAP}>{tActive('Done')}</Text> : <Feather name="edit-2" size={14} color={Theme.textDim} />}
             </TouchableOpacity>
           )}
         </View>
@@ -145,7 +155,7 @@ export function ModelEffortSheet({
           const blocked = hideBlock(m.key);
           return (
             <View key={m.key} style={styles.arrangedRow} onLayout={list.onRow(m.key)}>
-              <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]}>{label}</Text>
+              <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]} maxFontSizeMultiplier={MODEL_FONT_CAP}>{label}</Text>
               <View style={styles.tools}>
                 <Tool name="star" on={!!prefs.pref?.starred?.includes(m.key)} label="Star" onPress={() => prefs.star(m.key, !prefs.pref?.starred?.includes(m.key))} />
                 <Tool name="eye-off" label={blocked ?? 'Hide'} disabled={!!blocked} onPress={() => { if (!blocked) prefs.hide(m.key, true); }} />
@@ -165,8 +175,8 @@ export function ModelEffortSheet({
             onPress={() => { if (!active) pick({ model: m.key }); else onClose(); }}
           >
             <View style={{ flex: 1 }}>
-              <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]}>{label}</Text>
-              {!!hint && <Text style={styles.modelHint}>{hint}</Text>}
+              <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]} maxFontSizeMultiplier={MODEL_FONT_CAP}>{label}</Text>
+              {!!hint && <Text style={styles.modelHint} maxFontSizeMultiplier={MODEL_FONT_CAP}>{hint}</Text>}
             </View>
             {m.key !== 'default' && prefs.pref?.starred?.includes(m.key) && <FontAwesome name="star" size={11} color={Theme.yellow} />}
             {m.key !== 'default' && m.key === defaultKey && <Feather name="bookmark" size={12} color={Theme.textDim} />}
@@ -178,14 +188,14 @@ export function ModelEffortSheet({
         <>
           <TouchableOpacity style={styles.hiddenToggle} onLayout={list.onRow(HIDDEN_ROW)} onPress={pressHidden} accessibilityState={{ expanded: hiddenOpen }}>
             <Feather name="eye-off" size={13} color={Theme.textMuted} />
-            <Text style={styles.hiddenCount}>{hidden.length} hidden</Text>
+            <Text style={styles.hiddenCount} maxFontSizeMultiplier={CHROME_FONT_CAP}>{hidden.length} hidden</Text>
           </TouchableOpacity>
           {hiddenOpen && hidden.map((m) => {
             const active = m.key === modelKey;
             const body = (
               <>
-                <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]}>{m.label}</Text>
-                {!!m.hint && !manage && <Text style={styles.modelHint}>{m.hint}</Text>}
+                <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]} maxFontSizeMultiplier={MODEL_FONT_CAP}>{m.label}</Text>
+                {!!m.hint && !manage && <Text style={styles.modelHint} maxFontSizeMultiplier={MODEL_FONT_CAP}>{m.hint}</Text>}
               </>
             );
             // The row is a View with its name and Show side by side, so Show is its own element for a screen reader.
@@ -205,12 +215,14 @@ export function ModelEffortSheet({
       )}
       </DragArea>
       </ScrollView>
+      {/* Rows under the lower edge: the list fades into the sheet there. It takes no room (its margin cancels its height) and no touch, so Effort stays where it was and a drag still reaches the rows. */}
+      {list.moreBelow && <FadeGradient colors={[Theme.cardBg + '00', Theme.cardBg]} style={styles.listFade} pointerEvents="none" />}
       {/* A rail whose only stop is "default" is no choice at all — opencode
           has no effort flag, so its launch rail is exactly that. */}
       {efforts.some((e) => e !== 'default') && (
         <>
           <View style={styles.divider} />
-          <Text style={styles.sectionLabel}>Effort</Text>
+          <Text style={styles.sectionLabel} maxFontSizeMultiplier={CHROME_FONT_CAP}>Effort</Text>
           <View style={styles.effortRow}>
             {efforts.map((level) => {
               const active = level === 'default' ? !effortKey : level === effortKey;
@@ -221,7 +233,7 @@ export function ModelEffortSheet({
                   activeOpacity={0.6}
                   onPress={() => { if (!active) pick({ effort: level }); else onClose(); }}
                 >
-                  <Text style={[styles.effortPillText, active && styles.effortPillTextActive]}>{level}</Text>
+                  <Text style={[styles.effortPillText, active && styles.effortPillTextActive]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{level}</Text>
                 </TouchableOpacity>
               );
             })}
@@ -262,6 +274,12 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   rows: {
     flexGrow: 1,
     flexShrink: 1,
+  },
+  // The fade over a list's lower edge: laid after its rows, pulled up over them by its own height.
+  listFade: {
+    height: LIST_FADE_HEIGHT,
+    marginTop: -LIST_FADE_HEIGHT,
+    flexShrink: 0,
   },
   // The profiles above them take their own height up to their share, so a long model list never squeezes them.
   profiles: {

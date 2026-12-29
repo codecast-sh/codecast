@@ -78,6 +78,8 @@ Live DM lines arrive as user events (`message.im`, `message.mpim`, declared in t
 
 Switching DMs off pauses that person's DM links; rooms and lines stay.
 
+A DM is read only with its owner's token, while they are on the team and have their DMs on (`lib/slackPersonalAccess.ts`). When that ends, someone else in the conversation can carry it on: `takeUpDmLink` makes them the link's owner once Slack has shown they are in it, by delivering a line of it for them or by answering for it with their token, and only if their own DMs are on. Leaving the team deletes the person's Slack tokens, revokes them at Slack and pauses their DM links (`endSlackAccess`); each person who stays in the room with their DMs on is then asked to take it up (`takeUpDms`). Disconnecting Slack pauses the links the same way, with a note to turn DMs on again. If nobody takes a DM up, it stays paused and its room and lines stay.
+
 ## Rooms that already existed here
 
 A mirror never makes a second room for a conversation you already have.

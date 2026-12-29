@@ -6,11 +6,12 @@
  */
 import type { Command } from "commander";
 import { fmt, icons } from "../colors.js";
-import { patchHost, reachableRemoteHosts, resolveCloudHost, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, patchHost, reachableRemoteHosts, resolveCloudHost, type CloudHost } from "../browser/cloudHost.js";
 import { execFileAsync } from "../proc.js";
 import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
 import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileSetting } from "../remote/awsProfiles.js";
 import { convexUrlOf } from "../remote/convexClient.js";
+import { copiesToEntry } from "../remote/recordsHost.js";
 import { sshBase, sshDestination } from "../remote/session-move.js";
 
 /** `names`: the profiles. `own`: the files no laptop pushed, which a push keeps (agentAuthReceiver.py.ts). */
@@ -20,6 +21,8 @@ export interface HostLoginsDeps {
   /** What the host's ~/.aws holds, or null when it did not answer (it is never woken for this). */
   hostAws: (h: CloudHost) => Promise<HostAws | null>;
   serverTime: () => Promise<number>;
+  /** The server's device rows, for the host's reservation (default: hostReservations asks it). */
+  reservations?: Parameters<typeof hostReservations>[0];
 }
 
 /** Section headers, which files exist and who pushed them: no key leaves the host. */
@@ -64,9 +67,19 @@ export function awsChangeLines(id: string, profiles: string[] | null, onHost: Ho
   return lines;
 }
 
+/** What stands on a host that only gets renewals (recordsHost.ts): the setting takes nothing away there. */
+export function staysLines(id: string, why: string, onHost: HostAws | null): string[] {
+  return [
+    `${id} loses nothing by this setting: ${why}. A login turned off here stays there and is no longer renewed.`,
+    onHost
+      ? `It still holds ${onHost.names.length ? `the AWS profiles ${onHost.names.join(", ")}` : "no AWS profiles"}. While its own AWS profile setting differs from this one, its ~/.aws stays as it is and is not renewed.`
+      : `It did not answer, so which AWS profiles it still holds is unknown.`,
+  ];
+}
+
 interface LoginsOptions { off?: string; only?: string; on?: string; all?: boolean; awsProfile?: string[] | false; yes?: boolean }
 
-async function awsSetting(h: CloudHost, asked: string[] | false, yes: boolean, deps: HostLoginsDeps): Promise<AwsProfileSetting | null> {
+async function awsSetting(h: CloudHost, asked: string[] | false, yes: boolean, deps: HostLoginsDeps, why?: string): Promise<AwsProfileSetting | null> {
   const profiles = asked === false ? null : [...new Set(asked.map((n) => n.trim()).filter(Boolean))];
   const here = readLocalAwsProfileNames(laptopHome());
   if (profiles) {
@@ -75,7 +88,8 @@ async function awsSetting(h: CloudHost, asked: string[] | false, yes: boolean, d
   } else if (!here.length) {
     throw new Error("this machine has no AWS profiles to give back; run this on the one that has them. Nothing changed");
   }
-  for (const l of awsChangeLines(h.id, profiles, await deps.hostAws(h), here)) console.log(l);
+  const onHost = await deps.hostAws(h);
+  for (const l of why ? staysLines(h.id, why, onHost) : awsChangeLines(h.id, profiles, onHost, here)) console.log(l);
   if (!yes) return null;
   // Never behind this machine's own last change: the header counts whole seconds.
   return { profiles, set_at: Math.max(await deps.serverTime(), (h.logins?.aws?.set_at ?? 0) + 1) };
@@ -96,14 +110,25 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
     .action(async (id: string, o: LoginsOptions) => {
       try {
         const h = resolveCloudHost(id);
+        const [read] = await hostReservations(deps.reservations, Date.now(), [h]);
+        const { why } = copiesToEntry(read?.host ?? h);
         let next = hostLoginSetting(h.logins, o);
         if (o.awsProfile !== undefined) {
-          const aws = await awsSetting(h, o.awsProfile, !!o.yes, deps);
+          const aws = await awsSetting(h, o.awsProfile, !!o.yes, deps, why);
           if (!aws) { console.log("Nothing changed. Add --yes to do it."); process.exitCode = 1; return; }
           next = { ...(next ?? { off: [] }), aws };
         }
-        if (next === h.logins) { console.log(`logins to ${h.id}: ${describeHostLogins(h.logins)}`); return; }
+        if (next === h.logins) {
+          console.log(`logins to ${h.id}: ${describeHostLogins(h.logins)}`);
+          if (why) for (const l of staysLines(h.id, why, await deps.hostAws(h))) console.log(l);
+          return;
+        }
         patchHost(h.id, { logins: next });
+        if (why) {
+          console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)}`);
+          if (o.awsProfile === undefined) for (const l of staysLines(h.id, why, await deps.hostAws(h))) console.log(l);
+          return;
+        }
         console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)} (the daemon pushes the new set within a minute while the host is awake)`);
         if (next?.aws?.profiles && !hostLoginTravels(next, "aws")) console.log(`aws is off for ${h.id}, so nothing is sent yet: cast hosts logins ${h.id} --on aws sends those profiles alone`);
       } catch (err) {

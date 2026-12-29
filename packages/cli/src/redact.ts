@@ -1,7 +1,7 @@
 // Secret redaction lives in secretRedaction.ts (conservative, typed markers).
 // Re-exported here so existing import sites (syncService, daemon) keep working
 // through the single shared chokepoint.
-export { redactSecrets, containsSecrets } from "./secretRedaction.js";
+export { redactSecrets, redactSecretsDeep, containsSecrets } from "./secretRedaction.js";
 
 /** Mask a config token for safe display in CLI output (not for transcripts). */
 export function maskToken(token: string | undefined): string {

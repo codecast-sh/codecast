@@ -283,12 +283,12 @@ describe("conversation inverses", () => {
 
   describe("Move to workspace", () => {
     const OTHER = "o".repeat(32);
-    beforeEach(() => useInboxStore.setState({ teams: [{ _id: TEAM, name: "Society Library" }, { _id: OTHER, name: "Union" }] } as any));
+    beforeEach(() => useInboxStore.setState({ teams: [{ _id: TEAM, name: "Harbor Library" }, { _id: OTHER, name: "Union" }] } as any));
 
     it("a Personal session moved into a team is shared with it at once; blind undo takes it back to Personal", async () => {
       seed({ is_private: true, team_visibility: "private" });
       s().moveSessionToWorkspace(CONV, TEAM);
-      expect(label()).toBe("Moved “Auth fix” to Society Library");
+      expect(label()).toBe("Moved “Auth fix” to Harbor Library");
       expect(s().conversations[CONV]).toMatchObject({ is_private: false, team_id: TEAM });
       expect(s().conversations[CONV].team_visibility).toBeUndefined();
       expect(getUndoHistory().items[0]?.confirm).toBeUndefined();

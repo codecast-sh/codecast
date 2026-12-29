@@ -26,6 +26,8 @@ mock.module('@react-navigation/native', () => ({ useIsFocused: () => true }));
 mock.module('@codecast/web/hooks/useSyncSecrets', () => ({ useHeldSecrets: () => [row], useSecretsLoaded: () => true }));
 const askSecretAccess = async () => { throw new Error('Uncaught Error: Managers unavailable'); };
 mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: (select: (store: unknown) => unknown) => select({ askSecretAccess }) }));
+const callerTells = mock((_error: unknown) => {});
+mock.module('@/lib/dispatchFailureNotice', () => ({ callerTells }));
 mock.module('@/constants/Theme', () => ({ useTheme: () => ({}) }));
 mock.module('@/lib/convex', () => ({ convex: { action } }));
 mock.module('@/lib/presence', () => ({ confirmPresence: confirm }));
@@ -82,6 +84,8 @@ test('a failed passkey or access request shows the specific refusal', async () =
     act(() => tree.root.findByType('Input' as never).props.onChangeText('Testing'));
     await act(async () => { await tree.root.findByType('Button' as never).props.onPress(); });
     expect(JSON.stringify(tree.toJSON())).toContain('Managers unavailable');
+    // Said under the field, so the root line leaves it out.
+    expect(callerTells).toHaveBeenCalledTimes(1);
   } finally {
     row.status = 'ready';
     act(() => tree.unmount());

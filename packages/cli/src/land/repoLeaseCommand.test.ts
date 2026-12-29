@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -127,8 +127,9 @@ describe("cast repo lease", () => {
     };
     const loose = lostServer();
     const said: string[] = [];
+    // At 5ms a tick 10ms late counts as a frozen machine, which a busy CI host makes; repoLease.test.ts holds that clause on a fake clock.
     expect(await runUnderLease({ post: loose.post, repository: "o/r", holder: "x", log: (l) => said.push(l), renewMs: 5, cmd: ["sh", "-c", "sleep 0.3; exit 4"] })).toBe(4);
-    expect(said.filter((l) => l.includes("was LOST")).map((l) => l.replace(/\d+s ago/, "0s ago"))).toEqual(["!! the lease on o/r was LOST while `sh -c sleep 0.3; exit 4` runs (the merge of PR #9 on host-2 holds it; the server last answered a renewal 0s ago, and a lease not renewed for ten minutes goes to the next in line): another merge or deploy may now run beside it"]);
+    expect(said.filter((l) => l.includes("was LOST")).map((l) => l.replace(/\d+s ago, at [\d:]+ UTC/, "0s ago").replace(/, and this machine ran none of its renewals for \d+s \(asleep or frozen\)/, ""))).toEqual(["!! the lease on o/r was LOST while `sh -c sleep 0.3; exit 4` runs (the merge of PR #9 on host-2 holds it; the server last answered a renewal 0s ago, and a lease not renewed for ten minutes goes to the next in line): another merge or deploy may now run beside it"]);
     const strict = lostServer();
     const started = Date.now();
     expect(await runUnderLease({ post: strict.post, repository: "o/r", holder: "x", log: () => {}, renewMs: 5, strict: true, cmd: ["sleep", "30"] })).toBe(143);
@@ -246,6 +247,57 @@ describe("cast repo lease", () => {
       expect(await running).toBe(130);
       expect(s.ops.filter((op) => op !== "take")).toEqual([]);
       expect(readFileSync(file, "utf-8")).not.toBe("");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // Union's Merge stops the wait of a landing that a batch ahead already landed, and deletes its token first: that place
+  // held up the line until the server took it for gone (ct-118691).
+  test("--token-file: a stop, or a wait that runs out, once the file was deleted gives the place up, and a turn granted as the stop came goes to the line", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    try {
+      for (const kept of [undefined, "kept-by-the-last-run"]) {
+        if (kept) writeFileSync(file, kept);
+        const s = server(Infinity);
+        const signals = new EventEmitter();
+        const said: string[] = [];
+        const running = runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: (l) => said.push(l), signals, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] });
+        await pollUntil(() => s.ops.length >= 2, "a wait in line");
+        rmSync(file);
+        signals.emit("SIGTERM");
+        expect(await running).toBe(143);
+        expect(s.ops.filter((op) => op !== "take")).toEqual(["release"]);
+        expect(said.filter((l) => l.startsWith("still in line"))).toEqual([]);
+        expect(existsSync(file)).toBe(false);
+      }
+
+      // The wait runs out between the caller deleting the file and its stop: no run is coming back for that place either.
+      const s = server(Infinity);
+      const said: string[] = [];
+      const waited = runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: (l) => said.push(l), waitMs: 300, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] }).then(() => null, (e: Error) => e);
+      await pollUntil(() => s.ops.length >= 1, "a wait in line");
+      rmSync(file);
+      expect((await waited)?.message).toStartWith("still waiting for the lease after");
+      expect(s.ops.filter((op) => op !== "take")).toEqual(["release"]);
+      expect(said.filter((l) => l.startsWith("still in line"))).toEqual([]);
+
+      // The stop comes while the server grants the lease: with the file there the place is parked, without it released.
+      for (const deleted of [false, true]) {
+        const ops: string[] = [];
+        const signals = new EventEmitter();
+        const post = async (_p: string, body: Record<string, unknown>) => {
+          ops.push(String(body.op));
+          if (body.op === "park") return { parked: true, until: 0 };
+          if (body.op === "release") return { released: true };
+          if (deleted) rmSync(file);
+          signals.emit("SIGTERM");
+          return { held: true, expires_at: 0 };
+        };
+        expect(await runUnderLease({ post, repository: "o/r", holder: "x", log: () => {}, signals, tokenFile: file, cmd: ["sh", "-c", "exit 0"] })).toBe(143);
+        expect(ops).toEqual(["take", deleted ? "release" : "park"]);
+        expect(existsSync(file)).toBe(!deleted);
+        rmSync(file, { force: true });
+      }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -428,4 +480,41 @@ test("cast repo leases says who holds and waits now, then each grant with its wa
   expect(parked).toContain("o/r: free, 0 waiting, 1 parked");
   expect(parked).toContain('parked  1.0h  landing E, its place kept until 11:30 UTC\n           {"sha":"eee"}');
   expect(leaseHistoryText({ repository: "o/r", holder: null, waiting: [], grants: [] }, now)).toStartWith("o/r: free, 0 waiting\n");
+});
+
+test("cast repo leases reads the checkout's own repository when none is named, and says what to do outside one", async () => {
+  const { Command } = await import("commander");
+  const { registerRepoCommand } = await import("./repoLeaseCommand");
+  const dir = mkdtempSync(join(tmpdir(), "repo-leases-"));
+  const asked: unknown[] = [];
+  const route = Bun.serve({ port: 0, async fetch(req) {
+    const body = await req.json() as { repository: string };
+    asked.push([new URL(req.url).pathname, body.repository]);
+    return Response.json({ repository: body.repository, holder: null, waiting: [], grants: [] });
+  } });
+  const run = async (...args: string[]) => {
+    const program = new Command();
+    registerRepoCommand(program, { getCliEndpoint: () => ({ siteUrl: `http://127.0.0.1:${route.port}`, apiToken: "tok" }), detectCurrentSessionId: () => null });
+    await program.parseAsync(["repo", "leases", ...args], { from: "user" });
+  };
+  const cwd = process.cwd();
+  const said = spyOn(console, "error").mockImplementation(() => {});
+  const printed = spyOn(console, "log").mockImplementation(() => {});
+  const exit = spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit ${code}`); });
+  try {
+    process.chdir(dir);
+    await expect(run()).rejects.toThrow("exit 2");
+    expect(String(said.mock.calls[0]?.[0])).toContain("cast repo leases owner/name");
+    Bun.spawnSync(["git", "init", "-q", dir]);
+    Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "git@github.com:acme/app.git"]);
+    await run();
+    await run("other/repo");
+    expect(asked).toEqual([["/cli/repo-lease/history", "acme/app"], ["/cli/repo-lease/history", "other/repo"]]);
+    expect(String(printed.mock.calls[0]?.[0])).toStartWith("acme/app: free");
+  } finally {
+    process.chdir(cwd);
+    for (const spy of [said, printed, exit]) spy.mockRestore();
+    route.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

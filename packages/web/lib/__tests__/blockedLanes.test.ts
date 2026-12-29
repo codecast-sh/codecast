@@ -4,7 +4,9 @@
 // accounts (the line pool) are all spent, while the laptop holds accounts with
 // room that the pool keeps off those hosts on purpose.
 import { expect, test } from "bun:test";
-import { blockedLanes, restartBatches, openedDeviceIds, type LaneDevice, type LanePoolRow } from "../blockedLanes";
+import { blockedLanes, restartBatches, openedDeviceIds, loginMachine, type LaneDevice, type LanePoolRow } from "../blockedLanes";
+import { laneExecutor } from "../needsPerson";
+import { deadLoginWithRoom } from "@codecast/shared/contracts";
 
 const NOW = Date.UTC(2026, 10, 17, 12);
 const H = 3_600_000;
@@ -41,16 +43,15 @@ const laptop: LaneDevice = {
 const pool: LanePoolRow[] = [
   { mine: true, team_id: null, email: "claude@x.com", device_ids: ["mac"], usage: room(7) },
   { mine: true, team_id: null, email: "claude4@x.com", device_ids: ["mac"], usage: room(52) },
-  { mine: true, team_id: null, email: "r.cameron.musgrave@gmail.com", device_ids: ["mac"], usage: room(5) },
+  { mine: true, team_id: null, email: "refused@example.com", line_refused: true, device_ids: ["mac"], usage: room(5) },
   { mine: true, team_id: null, email: "petro@x.com", device_ids: null, usage: spent(150) },
 ];
 const devices = [host(1), host(2), laptop];
-const byId = new Map(devices.map((d) => [d.device_id, d]));
 
 function lanesFor(sessions: Array<{ _id: string; owner: string }>, poolRows = pool) {
   return blockedLanes({
-    sessions: sessions.map((s) => ({ _id: s._id, pending_api_error_kind: "limit" })),
-    executorFor: (s) => byId.get(sessions.find((x) => x._id === s._id)!.owner),
+    sessions: sessions.map((s) => ({ _id: s._id, owner_device_id: s.owner, pending_api_error_kind: "limit" })),
+    executorFor: laneExecutor(devices), loginMachineFor: loginMachine(devices, NOW),
     pool: poolRows,
     now: NOW,
   });
@@ -61,7 +62,7 @@ test("line hosts with only spent pool accounts wait, say when, and name the kept
   expect(lane.state).toBe("wait");
   expect(lane.label).toBe("2 line hosts");
   expect(lane.sessionIds).toEqual(["a", "b"]);
-  expect(lane.heldAccounts).toBe(3);
+  expect(lane.heldAccounts).toHaveLength(3);
   expect(lane.resumesOn).toBe("claude6@x.com");
   expect(lane.resumesAt).toBe(NOW + 72 * H);
   // Freshest first; the account the line hosts refuse is never offered there.
@@ -86,13 +87,13 @@ test("an account opened to the hosts but not landed yet reads as arriving, not a
 
 test("once the copy lands the hosts can switch onto it", () => {
   const landed: LaneDevice = { ...host(1), profiles: [...LINE_POOL, { name: "pool-claude", email: "claude@x.com", usage: room(7), setup_token: { expires_at: NOW + 1e10 } }] };
-  const lanes = blockedLanes({ sessions: [{ _id: "a", pending_api_error_kind: "limit" }], executorFor: () => landed, pool, now: NOW });
+  const lanes = blockedLanes({ sessions: [{ _id: "a", pending_api_error_kind: "limit" }], executorFor: () => landed, loginMachineFor: () => ({ device: landed, restarts: true }), pool, now: NOW });
   expect(lanes[0].state).toBe("switch");
   expect(lanes[0].accounts.map((a) => a.email)).toEqual(["claude@x.com"]);
 });
 
 test("sessions with no machine online form an offline lane", () => {
-  const lanes = blockedLanes({ sessions: [{ _id: "a" }], executorFor: () => undefined, pool, now: NOW });
+  const lanes = blockedLanes({ sessions: [{ _id: "a" }], executorFor: () => undefined, loginMachineFor: () => undefined, pool, now: NOW });
   expect(lanes[0].state).toBe("offline");
 });
 
@@ -108,4 +109,167 @@ test("one Continue groups the same account across machines and respects the sele
     { target: mac.accounts[0], sessions: sessions.slice(0, 2) },
     { target: undefined, sessions: [sessions[2]] },
   ]);
+});
+
+const live = { expires_at: NOW + 300 * 24 * H };
+const authLane = (device: LaneDevice) =>
+  blockedLanes({ sessions: [{ _id: "a", owner_device_id: device.device_id, pending_api_error_kind: "auth" }], executorFor: laneExecutor([device]), loginMachineFor: loginMachine([device], NOW), pool: [], now: NOW })[0];
+const rented: LaneDevice = {
+  device_id: "rented", label: "Rented Mac", is_remote: false, online: true,
+  profiles: [
+    { name: "pool-spent", email: "spent@x.com", usage: spent(20), setup_token: live },
+    { name: "pool-room", email: "room@x.com", usage: room(33), setup_token: live },
+  ],
+};
+
+test("a machine on no account moves its sessions to an account it holds, and asks for no sign-in", () => {
+  const lane = authLane(rented);
+  expect(lane.state).toBe("switch");
+  expect(lane.accounts.map((a) => a.email)).toEqual(["room@x.com"]);
+  expect(lane.signIn).toBeUndefined();
+});
+
+test("a machine on no account whose accounts are all spent waits for the first reset", () => {
+  const lane = authLane({ ...rented, profiles: rented.profiles.slice(0, 1) });
+  expect([lane.state, lane.resumesOn, lane.signIn]).toEqual(["wait", "spent@x.com", undefined]);
+});
+
+test("a dead login moves to another account, and asks for a sign-in only when there is none", () => {
+  const dead = { name: "me", email: "me@x.com", login_expired_at: NOW - H };
+  const mac: LaneDevice = { ...rented, active_email: "me@x.com", profiles: [dead, ...rented.profiles] };
+  expect([authLane(mac).state, authLane(mac).signIn]).toEqual(["switch", undefined]);
+  expect(authLane({ ...mac, profiles: [dead] }).signIn?.device.device_id).toBe("rented");
+  expect(authLane({ ...rented, profiles: [] }).signIn?.device.device_id).toBe("rented");
+});
+
+test("an account with a live token is continued, never signed in again", () => {
+  const mac: LaneDevice = { ...rented, active_email: "room@x.com" };
+  expect([authLane(mac).state, authLane(mac).signIn]).toEqual(["continue", undefined]);
+});
+
+test("a dead login beside the pool's live copy of the same account continues on that copy", () => {
+  const dead = { name: "me", email: "me@x.com", login_expired_at: NOW - H };
+  const copy = { name: "pool-me", email: "me@x.com", usage: room(33), setup_token: live };
+  for (const profiles of [[dead, copy], [copy, dead]]) {
+    const lane = authLane({ ...rented, active_email: "me@x.com", profiles });
+    expect([lane.state, lane.accounts.map((a) => a.email), lane.signIn]).toEqual(["switch", ["me@x.com"], undefined]);
+  }
+  const waiting = authLane({ ...rented, active_email: "me@x.com", profiles: [dead, { ...copy, usage: spent(20) }] });
+  expect([waiting.state, waiting.resumesOn, waiting.resumesAt]).toEqual(["wait", "me@x.com", NOW + 20 * H]);
+});
+
+test("a sign-in is offered only on the machine whose login stopped the session", () => {
+  const mac: LaneDevice = { ...rented, device_id: "mac", label: "Laptop", active_email: "me@x.com", profiles: [{ name: "me", email: "me@x.com" }] };
+  const remote: LaneDevice = { ...rented, device_id: "remote", is_remote: true, profiles: [] };
+  const signInFor = (owner: string | undefined, others: LaneDevice[]) =>
+    blockedLanes({ sessions: [{ _id: "a", owner_device_id: owner, pending_api_error_kind: "auth" }], executorFor: laneExecutor([mac, ...others]), loginMachineFor: loginMachine([mac, ...others], NOW), pool: [], now: NOW })[0].signIn?.device.device_id;
+  expect(signInFor("mac", [])).toBe("mac");
+  // Its own Mac is offline or gone: the laptop's login never stopped it.
+  expect(signInFor("rented", [{ ...rented, online: false }])).toBeUndefined();
+  expect(signInFor("rented", [])).toBeUndefined();
+  // A remote runs the laptop's pushed login, unless it is on a fleet store of its own.
+  expect(signInFor("remote", [remote])).toBe("mac");
+  expect(signInFor("remote", [{ ...remote, online: false, fleet_store: true }])).toBeUndefined();
+});
+
+test("a wait on spent accounts still offers the sign-in when the dead login's own account has room", () => {
+  const spentCopy = rented.profiles[0];
+  const withLogin = (me: object) =>
+    authLane({ ...rented, active_email: "me@x.com", profiles: [{ name: "me", email: "me@x.com", login_expired_at: NOW - H, ...me }, spentCopy] });
+  for (const lane of [withLogin({ usage: room(10) }), withLogin({})]) {
+    expect([lane.state, lane.heldAccounts, lane.resumesOn, lane.signIn?.sessionIds]).toEqual(["wait", ["spent@x.com"], "spent@x.com", ["a"]]);
+  }
+  expect(withLogin({ usage: spent(50) }).signIn).toBeUndefined();
+  expect(withLogin({ usage: room(10), access_refused_at: NOW - H }).signIn).toBeUndefined();
+});
+
+test("a logged-out machine, which names no account, is offered the sign-in when a login saved on it has room", () => {
+  const me = { name: "me", email: "me@x.com", login_expired_at: NOW - H, usage: room(10) };
+  const spentCopy = { ...rented.profiles[0], pool_share_id: "s1" };
+  const loggedOut = (...profiles: LaneDevice["profiles"]) => authLane({ ...rented, profiles: [...profiles, spentCopy] });
+  const lane = loggedOut(me);
+  expect([lane.state, lane.resumesOn, lane.signIn?.device.device_id, lane.signIn?.sessionIds]).toEqual(["wait", "spent@x.com", "rented", ["a"]]);
+  expect(loggedOut({ ...me, usage: undefined }).signIn).toBeDefined();
+  // Nothing to gain: the account is spent, on its own reading or its pool copy's, or refused, or kept for one job.
+  expect(loggedOut({ ...me, usage: spent(50) }).signIn).toBeUndefined();
+  expect(loggedOut({ ...me, usage: undefined }, { name: "pool-me", email: "me@x.com", usage: spent(50), setup_token: live, pool_share_id: "s2" }).signIn).toBeUndefined();
+  expect(loggedOut({ ...me, access_refused_at: NOW - H }).signIn).toBeUndefined();
+  expect(loggedOut({ ...me, reserved_for: "reviews" }).signIn).toBeUndefined();
+  // A colleague's dead copy is not a login of this machine.
+  expect(loggedOut({ ...me, name: "pool-me", pool_share_id: "s2" }).signIn).toBeUndefined();
+});
+
+test("the sign-in names the login it helps: the one the machine names when that has room, else another saved one", () => {
+  const login = (name: string, usage: ReturnType<typeof room>) => ({ name, email: `${name}@x.com`, login_expired_at: NOW - H, usage });
+  const spentCopy = { ...rented.profiles[0], pool_share_id: "s1" };
+  const named = (active: string | undefined, ...profiles: LaneDevice["profiles"]) => authLane({ ...rented, active_email: active, profiles }).signIn?.email;
+  expect(named("x@x.com", login("me", room(10)), login("x", spent(50)), spentCopy)).toBe("me@x.com");
+  expect(named("x@x.com", login("me", room(10)), login("x", room(20)), spentCopy)).toBe("x@x.com");
+  expect(named(undefined, login("me", room(10)), spentCopy)).toBe("me@x.com");
+  // With no other account to wait for, too.
+  expect(named("x@x.com", login("me", room(10)), login("x", spent(50)))).toBe("me@x.com");
+  // A login that is not known to be dead is the one its session stopped on.
+  expect(named("x@x.com", login("me", room(10)), { name: "x", email: "x@x.com" })).toBeUndefined();
+});
+
+test("a Codex session stopped on its ChatGPT login is offered no Claude sign-in", () => {
+  const mac: LaneDevice = { ...rented, active_email: "me@x.com", profiles: [{ name: "me", email: "me@x.com" }] };
+  const lane = (agent_type: string) =>
+    blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", agent_type, pending_api_error_kind: "auth" }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac], NOW), pool: [], now: NOW })[0];
+  expect([lane("claude_code").signIn?.device.device_id, lane("codex").signIn]).toEqual(["rented", undefined]);
+});
+
+test("a waiting signed-out machine carries the sign-in whatever stopped its sessions, and they continue once it is done", () => {
+  const me = { name: "me", email: "me@x.com", login_expired_at: NOW - H, usage: room(10) };
+  const spentCopy = { ...rented.profiles[0], pool_share_id: "s1" };
+  const mac: LaneDevice = { ...rented, profiles: [me, spentCopy] };
+  const lane = (device: LaneDevice, ...kinds: string[]) =>
+    blockedLanes({ sessions: kinds.map((kind, i) => ({ _id: `${kind}${i}`, owner_device_id: "rented", pending_api_error_kind: kind })), executorFor: laneExecutor([device]), loginMachineFor: loginMachine([device], NOW), pool: [], now: NOW })[0];
+  // Only the sessions stopped on login are the ones the sign-in restarts by itself.
+  for (const [kinds, restarted] of [[["limit"], []], [["connection"], []], [["limit", "auth"], ["auth1"]]] as const) {
+    const waiting = lane(mac, ...kinds);
+    expect([waiting.state, waiting.signIn?.email, waiting.signIn?.sessionIds]).toEqual(["wait", "me@x.com", [...restarted]]);
+  }
+  const signedIn = lane({ ...mac, active_email: "me@x.com", profiles: [{ ...me, login_expired_at: undefined }, spentCopy] }, "limit");
+  expect([signedIn.state, signedIn.fleetEmails, signedIn.signIn]).toEqual(["continue", ["me@x.com"], undefined]);
+  // A machine that is signed in and spent has nothing to sign in to.
+  expect(lane({ ...mac, active_email: "spent@x.com" }, "limit").signIn).toBeUndefined();
+});
+
+test("a signed-out Mac that takes over an offline machine's sessions is offered its own sign-in", () => {
+  const me = { name: "me", email: "me@x.com", login_expired_at: NOW - H, usage: room(10) };
+  const spentCopy = { ...rented.profiles[0], pool_share_id: "s1" };
+  const laptop: LaneDevice = { ...rented, device_id: "laptop", label: "Laptop", profiles: [me, spentCopy] };
+  const old: LaneDevice = { ...rented, device_id: "old", label: "Old", online: false };
+  const host: LaneDevice = { ...old, device_id: "host", is_remote: true, fleet_store: true };
+  const lane = (mac: LaneDevice, kind: string, owner: string) =>
+    blockedLanes({ sessions: [{ _id: "a", owner_device_id: owner, pending_api_error_kind: kind }], executorFor: laneExecutor([mac, old, host]), loginMachineFor: loginMachine([mac, old, host], NOW), pool: [], now: NOW })[0];
+  const offered = (l: ReturnType<typeof lane>) => [l.state, l.signIn?.device.device_id, l.signIn?.email, l.signIn?.sessionIds];
+  expect(offered(lane(laptop, "auth", "old"))).toEqual(["wait", "laptop", "me@x.com", ["a"]]);
+  expect(offered(lane(laptop, "limit", "old"))).toEqual(["wait", "laptop", "me@x.com", []]);
+  expect(offered(lane({ ...laptop, profiles: [me] }, "auth", "old"))).toEqual(["continue", "laptop", "me@x.com", ["a"]]);
+  // The sign-in restarts no session of a cloud host, so none is promised.
+  expect(offered(lane(laptop, "auth", "host"))).toEqual(["wait", "laptop", "me@x.com", []]);
+});
+
+test("a signed-out machine with a login that has room always leaves something that helps to press", () => {
+  const offline: LaneDevice[] = [{ ...rented, device_id: "old", online: false }, { ...rented, device_id: "host", online: false, is_remote: true, fleet_store: true }];
+  const pushed: LaneDevice = { ...rented, device_id: "pushed", is_remote: true, profiles: [] };
+  const logins = [room(10), spent(50), undefined].map((usage) => ({ name: "me", email: "me@x.com", login_expired_at: NOW - H, usage }));
+  const others = [[], [{ ...logins[0], name: "x", email: "x@x.com" }], [{ ...logins[1], name: "x", email: "x@x.com" }]];
+  const copies = [[], [{ ...rented.profiles[0], pool_share_id: "s1" }], [{ ...rented.profiles[1], pool_share_id: "s2" }]];
+  let waits = 0;
+  for (const me of logins) for (const other of others) for (const copy of copies) for (const active_email of [undefined, "me@x.com", "x@x.com"]) {
+    const mac: LaneDevice = { ...rented, device_id: "mac", active_email, profiles: [me, ...other, ...copy] };
+    const devices = [mac, ...offline, pushed];
+    for (const owner_device_id of ["mac", "old", "host", "pushed", "gone", undefined]) for (const kinds of [["auth"], ["limit"], ["connection"], ["auth", "limit"]]) {
+      const lanes = blockedLanes({ sessions: kinds.map((kind) => ({ _id: kind, owner_device_id, pending_api_error_kind: kind })), executorFor: laneExecutor(devices), loginMachineFor: loginMachine(devices, NOW), pool: [], now: NOW });
+      const hasRoom = !!deadLoginWithRoom(mac.profiles, NOW);
+      for (const lane of lanes.filter((l) => l.state === "wait" && l.devices.includes(mac))) {
+        waits++;
+        expect([owner_device_id, kinds, mac.active_email, !!lane.signIn]).toEqual([owner_device_id, kinds, mac.active_email, hasRoom]);
+      }
+    }
+  }
+  expect(waits).toBeGreaterThan(100);
 });

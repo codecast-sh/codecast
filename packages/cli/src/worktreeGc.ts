@@ -228,17 +228,25 @@ export async function probeWorktree(
 
 /**
  * Has the host made anything since the seed? A commit past the seed base is
- * work; otherwise the worktree's tree is written the same way the laptop's
- * snapshot was (temp index, same exclusions) and compared with the seed ref's.
- * null when the ref is gone or git fails: the caller falls through to the
+ * work; otherwise the worktree is read whole (cloud/syncSide.ts, gitignored and
+ * credential files included) and compared with the seed ref's tree. A setup file
+ * the start copied beside the seed is no work while it is as it came. null when the ref is gone or git fails: the caller falls through to the
  * dirty/ahead rules, which keep the worktree.
  */
 async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedBase: string): Promise<boolean | null> {
   try {
     if ((await git(worktreePath, ["rev-parse", "HEAD"])) !== seedBase) return true;
     const seedTree = await git(worktreePath, ["rev-parse", `${startPoint}^{tree}`]);
-    // Read the way the seed was taken (cloud/syncSide.ts), gitignored files included.
-    return (await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath })).tree !== seedTree;
+    const { tree } = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath });
+    if (tree === seedTree) return false;
+    const owner = worktreeOwner(worktreePath);
+    const inputs = owner && path.join(owner.repoRoot, ".codecast", "workspaces", owner.name, "inputs");
+    const asCopied = (f: string) => {
+      const [came, here] = [inputs && path.join(inputs, f), path.join(worktreePath, f)];
+      return !!came && [came, here].every((p) => fs.lstatSync(p, { throwIfNoEntry: false })?.isFile()) && fs.readFileSync(came).equals(fs.readFileSync(here));
+    };
+    const differ = (await git(worktreePath, ["diff", "--name-only", "--no-renames", "-z", seedTree, tree])).split("\0").filter(Boolean);
+    return !differ.every(asCopied);
   } catch {
     return null;
   }
@@ -392,7 +400,8 @@ export async function releaseTree(repoRoot: string, worktreePath: string, hooks?
     await ws.releaseWorkspace(wt.repoRoot, wt.name, hooks);
     return;
   }
-  deleteInBackground(await trashWhile(worktreePath, () => git(repoRoot, ["worktree", "prune"]), hooks), repoRoot);
+  const { pruneWorktrees } = await import("./workspace/acquireLeftovers.js");
+  deleteInBackground(await trashWhile(worktreePath, () => pruneWorktrees(repoRoot, 30_000), hooks), repoRoot);
 }
 
 /** The reason a worktree is locked with ("" when it gives none), or null when it is not locked. */

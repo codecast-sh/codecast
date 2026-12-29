@@ -66,6 +66,13 @@ describe("cast send --cancel", () => {
     await expect(cancel(w.ctx, { from: "jxbobpv" })).rejects.toThrow(/not found/);
   });
 
+  test("a ref two sends share cancels neither, and says so", async () => {
+    const { ctx, tables, id } = await sent();
+    tables.pending_messages.push({ ...tables.pending_messages[0], _id: `other${String(id).slice(-6)}` });
+    await expect(cancel(ctx, { ref: String(id).slice(-6) })).rejects.toThrow(/2 sends .* have ref/);
+    expect(tables.pending_messages.map((r) => r.status)).toEqual(["pending", "pending"]);
+  });
+
   test("a ref cancels that one send; an unknown ref is refused", async () => {
     const { ctx, tables } = await sent("first");
     const second = await performSessionSend(ctx as any, "uAlice" as any, { ...SENDER, body: "second" });

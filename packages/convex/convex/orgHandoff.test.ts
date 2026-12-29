@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { performCreateRole, performProvisionRole, performRetireRole, performSetReports, performUpdateRole } from "./orgRoles";
-import { HANDOFF_DEADLINE_MS, performHandoffWrite, sweepCore } from "./orgHandoff";
+import { HANDOFF_DEADLINE_MS, closeOverdueCore, performHandoffWrite, sweepCore } from "./orgHandoff";
 import { partitionScopes, performSplitRole } from "./orgSplit";
 import { findRoleAgenda } from "./orgAgenda";
 import { ROLE_AGENDA_PROMPT, ROLE_AGENDA_TITLE, ROLE_HANDOFF_TITLE_PREFIX, nextMorningAt } from "./lib/orgRoutine";
@@ -145,8 +145,10 @@ describe("a retire waits for the handoff (S32)", () => {
     expect(roleRow(tables, a).status).toBe("active");
     const deadline = roleRow(tables, a).handing_over.deadline;
     expect(deadline - Date.now()).toBeGreaterThan(HANDOFF_DEADLINE_MS - 60_000);
-    expect((await sweepCore(ctx, deadline - 1)).closed).toEqual([]);
-    expect((await sweepCore(ctx, deadline + 1)).closed).toEqual([a.short_id]);
+    expect((await sweepCore(ctx, deadline - 1)).due).toEqual([]);
+    expect(await closeOverdueCore(ctx, a._id, deadline - 1)).toBeNull();
+    expect((await sweepCore(ctx, deadline + 1)).due).toEqual([a.short_id]);
+    expect(await closeOverdueCore(ctx, a._id, deadline + 1)).toEqual({ how: "deadline", retired: true });
     expect(roleRow(tables, a).status).toBe("retired");
     expect(tables.agent_tasks.find((t) => t.title.startsWith(ROLE_HANDOFF_TITLE_PREFIX)).status).toBe("cancelled");
   });

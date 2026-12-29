@@ -14,6 +14,10 @@
 import { execFile, type ChildProcess } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { within } from "./repoLease.js";
+
+/** How long one look at the processes may take: past ps's own limit, and short beside the renewal that waits on it. */
+const LOOK_LIMIT_MS = 15_000;
 
 export type Idle = { idleMs: number; doing: string };
 
@@ -21,7 +25,8 @@ export type StepProgress = {
   /** Watch a running step: its output and its process group (or, once a relay creates it, its progress file) are its
    *  progress until it closes. */
   watch: (child: ChildProcess, doing: string, progressFile?: string) => void;
-  /** Read the watched groups' processes once, counting any change as progress. */
+  /** Read the watched groups' processes once, counting any change as progress, and a look that could not be read too:
+   *  it says nothing either way. Never takes longer than its limit; throws when the look hung or failed. */
   sample: () => Promise<void>;
   /** How long the running step has shown no progress; zero when no step runs (the holder is between steps). */
   idle: () => Idle;
@@ -58,8 +63,9 @@ function procSignature(want: Set<string>): string {
   return out.sort().join(" ");
 }
 
-export function stepProgress(o: { now?: () => number; signature?: (pgids: number[]) => Promise<string> } = {}): StepProgress {
+export function stepProgress(o: { now?: () => number; signature?: (pgids: number[]) => Promise<string>; lookLimitMs?: number } = {}): StepProgress {
   const now = o.now ?? Date.now;
+  const lookLimitMs = o.lookLimitMs ?? LOOK_LIMIT_MS;
   const signature = o.signature ?? groupSignature;
   const steps = new Map<ChildProcess, string>();
   const files = new Map<ChildProcess, { path: string; seen: number | null }>();
@@ -90,10 +96,14 @@ export function stepProgress(o: { now?: () => number; signature?: (pgids: number
       // A step spawned detached leads a group of its own, whose id is its pid.
       const pgids = [...steps.keys()].filter((c) => !relayed.has(c)).map((c) => c.pid).filter((p): p is number => !!p);
       if (!pgids.length) return;
-      const sig = await signature(pgids);
-      // Unreadable (ps failed) says nothing either way: the step keeps the benefit of the doubt.
-      if (!sig || sig !== seen) mark();
+      const askedAt = now();
+      let fault: unknown;
+      const sig = await within(lookLimitMs, signature(pgids)).catch((err) => { fault = err ?? new Error("the look failed"); return ""; });
+      // Unreadable (ps failed or hung) says nothing either way: the step keeps the benefit of the doubt. So does a look
+      // this process stood still in, whose span is the machine's and not the step's.
+      if (!sig || sig !== seen || now() - askedAt > lookLimitMs) mark();
       seen = sig;
+      if (fault) throw fault;
     },
     idle() {
       const live = [...steps.entries()].filter(([c]) => c.exitCode === null && c.signalCode === null);

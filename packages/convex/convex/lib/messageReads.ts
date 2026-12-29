@@ -6,6 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../functions";
 import type { FileChange } from "../fileChanges/extractor";
 import { readFoldChanges } from "../fileChangeBodies";
+import { storageUrl, type StorageUrlCtx } from "./storageUrl";
 
 /**
  * The changes a fold of the whole conversation reads, with their text, under
@@ -21,7 +22,7 @@ export async function listConversationFileChanges(
 
 // Newest displayable image in a message batch → the conversation's inbox
 // thumbnail (conversations.image_preview_url). Storage-backed images (pasted
-// attachments, tool screenshots) resolve via ctx.storage.getUrl; markdown
+// attachments, tool screenshots) resolve via storageUrl; markdown
 // images embedded in prose (`cast image` output) count only when they point at
 // our own storage origin — mirroring the web's trusted-origin gate, so a
 // third-party URL an agent emits can never become a team-visible thumbnail.
@@ -34,7 +35,7 @@ export function trustedImageOrigin(): string | null {
 }
 
 export async function latestImagePreviewUrl(
-  ctx: { storage: { getUrl: (id: any) => Promise<string | null> } },
+  ctx: StorageUrlCtx,
   msgs: Array<{ content?: string; images?: Array<{ storage_id?: string }> }>,
 ): Promise<string | undefined> {
   for (let i = msgs.length - 1; i >= 0; i--) {
@@ -43,7 +44,7 @@ export async function latestImagePreviewUrl(
       for (let j = m.images.length - 1; j >= 0; j--) {
         const sid = m.images[j].storage_id;
         if (!sid) continue;
-        const url = await ctx.storage.getUrl(sid as any);
+        const url = await storageUrl(ctx, sid);
         if (url) return url;
       }
     }

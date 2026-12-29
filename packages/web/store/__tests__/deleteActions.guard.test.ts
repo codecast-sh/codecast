@@ -72,6 +72,7 @@ const INCIDENTAL_DELETES: Record<string, string> = {
   "lib/groupWrite.ts#upsertGroup": "event group tallies",
   "lib/groupWrite.ts#appendSamples": "event group samples past the cap",
   "ingest.ts#flushGroupTally": "event group tallies",
+  "sessionNarratives.ts#writeWhenDue": "session_narrative_records, the overview writer's own notes, dropped when messages they came from are gone; no client reads or creates them",
   "searchMirror.ts#dropMirroredMessage": "search mirror copy of a message",
   "hostedReplay.ts#syncRecord": "hosted replay record, rewritten",
   "fileChangeBodies.ts#deleteFileChange": "file change body blobs",

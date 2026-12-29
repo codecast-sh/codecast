@@ -74,6 +74,7 @@ export type ForkConversationLike = {
   forked_from_details?: {
     conversation_id?: { toString(): string } | string;
     title?: string | null;
+    username?: string;
     parent_message_uuid?: string;
   } | null;
   fork_children?: Array<Record<string, any>>;
@@ -263,7 +264,7 @@ export function buildForkFamily(
   });
   const ffd = conversation.forked_from_details;
   if (parentId && ffd?.conversation_id) {
-    put({ id: parentId, title: ffd.title || "Untitled", parent_message_uuid: ffd.parent_message_uuid, message_count: 0, started_at: 0 });
+    put({ id: parentId, title: ffd.title || (ffd.username ? `@${ffd.username}` : "Untitled"), parent_message_uuid: ffd.parent_message_uuid, message_count: 0, started_at: 0 });
   }
   for (const f of conversation.fork_children ?? []) put(recFromDetails(f, currentId));
   for (const f of conversation.fork_siblings ?? []) {

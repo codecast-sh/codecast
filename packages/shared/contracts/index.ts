@@ -42,6 +42,7 @@ export * from "./apiErrorBanner";
 // Cloud placement: the one predicate the web composer and the Convex start
 // chokepoint share for "does this launch need a laptop to prepare the host".
 export * from "./cloudPlacement";
+export * from "./machineCopies";
 export * from "./newSessionDefaults";
 export * from "./cloudPlacementProgress";
 // Cloud workspace mode (isolated worktree vs the host's shared checkout) and

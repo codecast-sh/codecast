@@ -99,8 +99,9 @@ import { collectChatExcerpt } from "./chatExcerpt";
 import { mayHandTo } from "./chatHandoff";
 import { onRoomLine, roomTakesTurns, type RoundResult } from "./chatRounds";
 import { openaiFetch } from "./lib/openai";
-import { upsertRead, touchThreadReads } from "./lib/chatReadState";
+import { recordThreadView, threadLastReadAt, upsertRead, touchThreadReads } from "./lib/chatReadState";
 import { notifyChat, threadParticipants, channelAudience, presentMembers } from "./lib/chatNotify";
+import { storageBlob } from "./lib/storageUrl";
 
 type ReadCtx = Pick<QueryCtx, "db"> | Pick<MutationCtx, "db">;
 
@@ -930,6 +931,7 @@ export const getThread = query({
       has_more: false,
       next_cursor: null as string | null,
       unavailable: false,
+      last_read_at: null as number | null,
     };
     const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
     // Empty, not a throw, so a cached thread degrades instead of unmounting.
@@ -981,6 +983,8 @@ export const getThread = query({
       has_more: !page.isDone,
       next_cursor: page.isDone ? null : page.continueCursor,
       unavailable: false,
+      // The caller's own mark, never anyone else's. Reading here never moves it.
+      last_read_at: userId ? await threadLastReadAt(ctx, userId, root._id) : null,
     };
   },
 });
@@ -1809,6 +1813,30 @@ export const markThreadRead = mutation({
       root_key: String(args.root_id),
     });
     return { root_id: args.root_id, last_read_at: result.last_read_at };
+  },
+});
+
+// A thread's replies were on the caller's screen, down to the named one (the
+// root, for a thread with none). The mark is that row's own stamp, never
+// "now": a reply that lands meanwhile stays unread. It follows nothing, so a
+// reader who never spoke in the thread gets no Threads inbox row from it.
+export const markThreadViewed = mutation({
+  args: {
+    api_token: v.optional(v.string()),
+    root_id: v.id("chat_messages"),
+    last_read_message_id: v.id("chat_messages"),
+  },
+  handler: async (ctx, args): Promise<{ root_id: Id<"chat_messages">; last_read_at: number | null }> => {
+    const userId = await requireCaller(ctx, args.api_token);
+    const root = await ctx.db.get(args.root_id);
+    if (!root || root.thread_root_id) chatFail("NOT_FOUND", "Thread not found");
+    const channel = await loadChannel(ctx, userId, root.channel_id);
+    const marker = await ctx.db.get(args.last_read_message_id);
+    // As markRead: a row that is gone or sits elsewhere moves nothing.
+    if (!marker || String(marker.thread_root_id ?? marker._id) !== String(root._id)) {
+      return { root_id: root._id, last_read_at: await threadLastReadAt(ctx, userId, root._id) };
+    }
+    return { root_id: root._id, last_read_at: await recordThreadView(ctx, userId, root, channel.team_id, marker.created_at) };
   },
 });
 
@@ -3001,7 +3029,7 @@ export const transcribeVoiceNote = internalAction({
     let content = "";
     if (process.env.OPENAI_API_KEY) {
       try {
-        const audio = await ctx.storage.get(args.storage_id);
+        const audio = await storageBlob(ctx, args.storage_id);
         if (audio) {
           const form = new FormData();
           // The extension is what the API reads the container off; the walkie

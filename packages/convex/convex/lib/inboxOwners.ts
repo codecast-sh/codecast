@@ -15,6 +15,7 @@
 import type { Id } from "../_generated/dataModel";
 import { withCtx, type MemoGet } from "./personNaming";
 import { ownersOf, waitAudience, type SessionOwnerFacts, type WaitAudience } from "@codecast/shared/contracts/sessionOwners";
+import { accessStampFor, authorizedFor } from "./accessKeys";
 import { buildLadder, workspaceAdmins } from "./roleLadder";
 import { checkConversationAccess } from "../privacy";
 import { internal } from "../_generated/api";
@@ -28,6 +29,7 @@ type Memo = {
   teams: Map<string, Promise<boolean>>;
   memberships: Map<string, Promise<any[]>>;
   fields: Map<string, Promise<InboxOwnerFields | null>>;
+  items: Map<string, Promise<boolean>>;
 };
 const memos = new WeakMap<object, Memo>();
 
@@ -45,6 +47,7 @@ function memoOf(ctx: { db: any }): Memo {
       teams: new Map(),
       memberships: new Map(),
       fields: new Map(),
+      items: new Map(),
     };
     memos.set(ctx, m);
   }
@@ -58,6 +61,22 @@ export function inboxMemoGet(ctx: { db: any }): MemoGet {
   return withCtx(memoOf(ctx).get, ctx);
 }
 
+// A db.get memoized on the PROMISE for one recompute: rows enrich concurrently,
+// and two rows asking for the same plan, task, workflow run or user must share
+// one read — every duplicate counts against the system-operation budget.
+export function makeMemoGet(ctx: any): MemoGet {
+  const cache = new Map<string, Promise<any>>();
+  return withCtx((id: any) => {
+    const key = id.toString();
+    let hit = cache.get(key);
+    if (!hit) {
+      hit = Promise.resolve(ctx.db.get(id)).catch(() => null);
+      cache.set(key, hit);
+    }
+    return hit;
+  }, ctx);
+}
+
 /** A user's team memberships, read once per call: the scan's team window
  *  (teamOwnerRowsForUser) and the personal owners check share the one read. */
 export function userMembershipsMemo(ctx: { db: any }, userId: Id<"users">): Promise<any[]> {
@@ -68,6 +87,22 @@ export function userMembershipsMemo(ctx: { db: any }, userId: Id<"users">): Prom
     m.memberships.set(String(userId), hit);
   }
   return hit;
+}
+
+/** Drops the plan and the task from an inbox row whose viewer may not open them (canAccessPlan, canAccessTask), whatever
+ *  they are shown of the session. The viewer's teams are the shared read, and each plan or task is judged once per call. */
+export async function stampWorkItems(row: any, session: { active_plan_id?: unknown; active_task_id?: unknown }, viewer: Id<"users">, getDoc: MemoGet): Promise<void> {
+  const ctx = getDoc.ctx;
+  const reads = (table: "plans" | "tasks", id: unknown): Promise<boolean> => {
+    const { items } = memoOf(ctx!);
+    const key = `${viewer}|${id}`;
+    let hit = items.get(key);
+    if (!hit) items.set(key, (hit = Promise.all([getDoc(id).then((item) => accessStampFor(ctx!, table, item)), userMembershipsMemo(ctx!, viewer)])
+      .then(([stamp, teams]) => authorizedFor(stamp, String(viewer), new Set([`user:${viewer}`, ...teams.map((m: any) => `team:${m.team_id}`)])))));
+    return hit;
+  };
+  if (row.active_plan && !(ctx && await reads("plans", session.active_plan_id))) row.active_plan = undefined;
+  if (row.active_task && !(ctx && await reads("tasks", session.active_task_id))) row.active_task = undefined;
 }
 
 /** ownersModelOn for a conversation, read once per team (or per runner, for

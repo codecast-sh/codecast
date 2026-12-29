@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useSessionRecapEnabled } from "./useRecapSettings";
 import { useWatchEffect } from "./useWatchEffect";
 import type { StoppedHere } from "../lib/stoppedHere";
 
@@ -13,8 +14,11 @@ import type { StoppedHere } from "../lib/stoppedHere";
  *  until the new answer lands. `clientId` is this client's id in the view log,
  *  so its own open row is not a visit and another device's open one is.
  *  A missing function (a client ahead of the backend) or a failed read draws
- *  no line. Relative imports only: the phone uses this too. */
-export function useStoppedHere(conversationId: string | undefined, clientId?: string, visitKey = 0): StoppedHere | null {
+ *  no line. The line belongs to the session_recap feature: where the session's
+ *  workspace has it off, nothing is asked and nothing is drawn.
+ *  Relative imports only: the phone uses this too. */
+export function useStoppedHere(sessionId: string | undefined, clientId?: string, visitKey = 0): StoppedHere | null {
+  const conversationId = useSessionRecapEnabled(sessionId) ? sessionId : undefined;
   const [held, setHeld] = useState<{ id: string; key: number; value: StoppedHere | null } | null>(null);
   const done = !!conversationId && held?.id === conversationId && held.key === visitKey;
   const { data, error } = useQueryNoThrow(

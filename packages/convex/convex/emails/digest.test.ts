@@ -362,7 +362,7 @@ describe("digest sweep", () => {
       user_id: ADA,
       status: "pending",
       question: "Which buyer first?",
-      options: [{ label: "Lloyds" }, { label: "Marex" }],
+      options: [{ label: "Northgate" }, { label: "Harbour" }],
       blocking: false,
       conversation_id: "conversations_1",
       created_at: now - 20 * MIN,

@@ -124,11 +124,16 @@ fi
 echo ""
 
 # Wait until most Macs seen in the last 30 minutes run at least $1, for up to
-# $2 minutes. True when they do.
+# $2 minutes. True when they do. A refusal by run.sh (exit 2) ends the wait at once.
 await_fleet() {
-  local version="$1" minutes="$2" out total current
+  local version="$1" minutes="$2" out total current asked
   for _ in $(seq 1 "$minutes"); do
-    out=$(./packages/convex/run.sh devices:fleetAdoption "{\"version\":\"$version\"}" 2>/dev/null | tr -d "\n")
+    out=$(./packages/convex/run.sh devices:fleetAdoption "{\"version\":\"$version\"}" 2>/dev/null) && asked=0 || asked=$?
+    if [[ "$asked" == 2 ]]; then
+      echo "   ! run.sh refuses to read production for now, so nobody can say which CLI the Macs run; not waiting"
+      return 1
+    fi
+    out=$(echo "$out" | tr -d "\n")
     total=$(echo "$out" | sed -n 's/.*"total": *\([0-9]*\).*/\1/p')
     current=$(echo "$out" | sed -n 's/.*"current": *\([0-9]*\).*/\1/p')
     if [[ -n "$total" && "$total" -gt 0 && $((current * 10)) -ge $((total * 9)) ]]; then

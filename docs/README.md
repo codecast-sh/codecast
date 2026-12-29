@@ -23,6 +23,7 @@ here: each one opens with a dated status line that says what shipped and what re
 | [MDM deployment](mdm.md) | Rolling the app and `cast` out to managed Macs |
 | [Prompting](prompting.md) | The standard every shipped prompt follows |
 | [Principles](principles.md) | How work is judged on every project's line |
+| [UI conventions](ui-conventions.md) | What every screen, web and phone, must do |
 
 ## Architecture
 
@@ -48,7 +49,9 @@ here: each one opens with a dated status line that says what shipped and what re
 | [Agent channels](architecture/agent-channels.md) | What a chat line wakes |
 | [Session characters](architecture/session-characters.md) | Optional characters for sessions |
 | [System resources](architecture/system-resources.md) | Machine load and guided offload |
+| [CLI releases](architecture/cli-releases.md) | How a CLI release is cut, gated, finalized and falls back to GitHub |
 | [Release signing](architecture/release-signing.md) | Signed CLI release manifests |
+| [Vendored platform packages](architecture/vendored-platform.md) | How `platform/packages/` mirrors `~/src/platform`, and what CI checks |
 | [Claude SDK backend](architecture/claude-sdk-backend.md) | Running a Claude Code session through the Agent SDK |
 | [Turn claims](architecture/turn-claims.md) | What happens to a turn when the agent process dies mid-turn |
 | [Turn snapshots](architecture/turn-snapshots.md) | A true file history per turn |

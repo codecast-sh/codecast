@@ -354,4 +354,47 @@ describe("a run that resumes a parked session", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("continues the newest of its transcripts, and fails the firing when that cannot be put in place", async () => {
+    const tmux = await import("./tmux.js");
+    const spawner = await import("./delivery/spawnAgentTmux.js");
+    const { localClaudeProjectDirName } = await import("./projectPathResolver.js");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ts-newest-"));
+    const saved = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR };
+    process.env.HOME = process.env.CODECAST_DIR = home;
+    const id = "5b0c7f0e-1d1b-4d0a-9d55-0f6f0b6d7a11", cwd = path.join(home, "app");
+    fs.mkdirSync(cwd);
+    const at = (dir: string) => path.join(home, ".claude", "projects", localClaudeProjectDirName(dir), `${id}.jsonl`);
+    const write = (dir: string, text: string, daysAgo: number) => {
+      fs.mkdirSync(path.dirname(at(dir)), { recursive: true });
+      fs.writeFileSync(at(dir), text);
+      const when = new Date(Date.now() - daysAgo * 86_400_000);
+      fs.utimesSync(at(dir), when, when);
+    };
+    write(cwd, "old copy", 3);
+    write(path.join(home, "moved"), "three days on", 0);
+    const has = spyOn(tmux, "hasTmux").mockReturnValue(true);
+    const opened: string[] = [];
+    const spawn = spyOn(spawner, "spawnAgentTmux").mockImplementation(async () => { opened.push(fs.readFileSync(at(cwd), "utf8")); return { ok: true } as any; });
+    const fire = async (n: number) => {
+      const task = { _id: `task-newest-${n}`, title: "sweep", prompt: "go", mode: "apply", project_path: cwd, parked_run_session_uuid: id };
+      const made = makeScheduler([task], { claimResult: (t) => t, runsFile: path.join(home, `runs-${n}.json`) });
+      await made.scheduler.poll();
+      made.scheduler.stop?.();
+    };
+    const copy = spyOn(fs, "copyFileSync").mockImplementation(() => { throw new Error("ENOSPC"); });
+    try {
+      await fire(1);
+      expect(opened).toEqual([]);
+      copy.mockRestore();
+      await fire(2);
+      expect(opened).toEqual(["three days on"]);
+    } finally {
+      copy.mockRestore();
+      spawn.mockRestore();
+      has.mockRestore();
+      for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

@@ -403,7 +403,7 @@ function FindingRow({ rows }: { rows: LineSignal[] }) {
   );
 }
 
-/** What the judge said happened, whole: a title is its first sentence, which can stop before the miss ("Joseph asked what Union costs."). */
+/** What the judge said happened, whole: a title is its first sentence, which can stop before the miss ("Valdemar asked what Union costs."). */
 function whatHappened(s: LineSignal): string {
   const head = (s.detail_md ?? "").split(/\n\s*\n|\n>/)[0]?.trim();
   return head && head.length >= s.title.length && head.length < 600 ? head : s.title;

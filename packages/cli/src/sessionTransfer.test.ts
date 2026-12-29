@@ -1,3 +1,4 @@
+import { findClaudeTranscript } from "./transcriptCopies.js";
 import { describe, expect, test, beforeEach, afterEach, setDefaultTimeout } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -6,7 +7,6 @@ import {
   exportSession,
   fetchSessionForResume,
   fetchSessionFromPeers,
-  findClaudeTranscript,
   forgetSessionFetchFailures,
   placeSession,
   type ExportSessionResult,

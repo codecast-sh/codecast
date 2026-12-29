@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
+import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
 
 const opts = (o: Partial<{ retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean }> = {}) => ({
   retryEligible: true,
@@ -296,4 +296,23 @@ test("a message to a session waiting in the work queue waits to start, early or 
 test("an unconfirmed row is not in flight for the composer, so it never reads as lost or resumes the session", () => {
   expect(inFlightPending({ status: "failed", hold_reason: "unconfirmed" })).toBeNull();
   expect(inFlightPending({ status: "failed" })).toEqual({ status: "failed" });
+});
+
+test("an unconfirmed row surfaces as stuck immediately on the bubble, even while another turn runs", () => {
+  const unconfirmedRow = { message_id: "m1", client_id: "c_1", created_at: 1000, status: "failed", content: "photos", hold_reason: "unconfirmed" };
+  const pending = { ...unconfirmedRow, inflight: [unconfirmedRow] };
+  expect(pendingMessageUnconfirmed("c_1", pending)).toBe(true);
+  expect(pendingMessageUnconfirmed("serverpending_m1", pending)).toBe(true);
+  expect(pendingMessageUnconfirmed("c_1", { ...unconfirmedRow, status: "pending", inflight: [{ ...unconfirmedRow, status: "pending" }] })).toBe(false);
+  expect(pendingMessageUnconfirmed("c_1", { ...unconfirmedRow, hold_reason: "other", inflight: [{ ...unconfirmedRow, hold_reason: "other" }] })).toBe(false);
+  for (const status of ["thinking", "working", "compacting", "permission_blocked", "idle", undefined] as const) {
+    expect(pendingBannerState(status, {
+      retryEligible: false,
+      restartInFlight: false,
+      idleGraceElapsed: false,
+      bootGraceElapsed: false,
+      messageReachedSession: false,
+      unconfirmed: true,
+    })).toBe("stuck");
+  }
 });

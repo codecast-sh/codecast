@@ -10,6 +10,7 @@ import { useTheme } from '@/constants/Theme';
 import { convex } from '@/lib/convex';
 import { confirmPresence } from '@/lib/presence';
 import { copyToClipboard } from '@/lib/clipboard';
+import { callerTells } from '@/lib/dispatchFailureNotice';
 import { Text, TextInput } from './Themed';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { vaultFailure } from '@codecast/web/components/secrets/vaultModel';
@@ -149,6 +150,8 @@ function AskAccess({ row }: { row: SecretMeta }) {
       if (res?.error) setError(res.error);
       else setSent(true);
     } catch (error) {
+      // Said under the field it is about, so the root line does not say it too.
+      callerTells(error);
       setError(vaultFailure(error).error);
     } finally {
       setBusy(false);

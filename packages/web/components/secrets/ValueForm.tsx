@@ -154,7 +154,14 @@ export function ValueEditor(props: ValueEditorProps) {
   return (
     <div className="flex min-w-0 items-start gap-1.5">
       <div className="min-w-0 flex-1">
-        <SigninRequestFill row={props.row} />
+        <SigninRequestFill
+          row={props.row}
+          onSaving={(saving) => {
+            if (saving) props.onStart?.();
+            props.onFilling?.(saving);
+          }}
+          onSaved={() => props.onDone?.({})}
+        />
       </div>
       {props.onCancel && (
         <button type="button" onClick={props.onCancel} className="h-8 shrink-0 px-1.5 text-[12px] text-sol-text-muted hover:text-sol-text">

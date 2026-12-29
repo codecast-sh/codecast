@@ -434,6 +434,8 @@ export interface SubmitInput {
   maxUploadMb?: number;
   queueWaitS?: number;
   quiet?: boolean;
+  /** Why the run may use a host reserved for one job, kept on its record. */
+  reservedWhy?: string;
   io?: Out;
   id?: string;
   timings?: Record<string, number>;
@@ -492,6 +494,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
     sha: snap.sha,
     base: snap.base,
     dirty: snap.dirty,
+    ...(input.reservedWhy ? { reservedWhy: input.reservedWhy } : {}),
     createdAt: Date.now(),
     timings,
     uploadBytes: est.bytes,
@@ -545,7 +548,8 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
     throw new InfraError(e.message, `the run may have started before the connection failed; cast run wait ${id} finds out`, EXIT_INFRA, e.unreachable);
   }
   if (!answer.accepted) {
-    t.run(`git -C ${shq(prep.repo)} update-ref -d ${shq(ref)}`, { timeoutMs: 15_000 });
+    // A host with a never-touch list decides itself: its runner's gc drops the ref unless the host is held.
+    t.run(`test -e "$HOME/.codecast/host-trees.json" || git -C ${shq(prep.repo)} update-ref -d ${shq(ref)}`, { timeoutMs: 15_000 });
     dropRecord(id);
     throw new InfraError(`the host refused the run: ${answer.error}`);
   }

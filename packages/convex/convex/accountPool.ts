@@ -32,9 +32,10 @@ import { spendCapsOf, withSpendCap } from "./lib/spendCaps";
 import { isTeamMember } from "./privacy";
 import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
+import { lineHostsRefuse } from "./ccSwitchAhead";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
-import { isCiReservation } from "@codecast/shared/contracts";
+import { isCiReservation, POOL_PROFILE_PREFIX } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
 import { poolMasks } from "./lib/poolLogins";
 
@@ -51,7 +52,7 @@ export const SEALER_STALE_MS = 3 * 24 * 60 * 60 * 1000;
  *  suffixes it when the name is already taken there. */
 export function poolProfileName(email: string): string {
   const local = normalizeEmail(email).split("@")[0].replace(/[^a-z0-9._-]/g, "") || "account";
-  return `pool-${local}`.slice(0, 41);
+  return `${POOL_PROFILE_PREFIX}${local}`.slice(0, 41);
 }
 
 /** The pool label that opens a share to the team's line hosts. */
@@ -499,6 +500,7 @@ export const poolForDevice = query({
         // The login stays for the daemon. A person who hides it is named by their name, and the machine shows the copy by `label`.
         email: share.email, hidden: masks?.shareLabel(String(share._id)) !== undefined, label: masks?.profileLabel(String(share._id)),
         name: poolProfileName(await loginFor(namerFor(ctx, userId), share.email, contributor)),
+        own: ownShare, // the daemon starts a signed-out machine on these only
         contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // never an address the device's owner may not read
         tier: holder?.tier,
         subscription: holder?.subscription,
@@ -745,6 +747,8 @@ export const listPool = query({
         contributor_name: await nameOf(share.user_id),
         mine: share.user_id === userId,
         email: login,
+        // No line host is moved onto it (accountSwitch reads the same rule).
+        line_refused: lineHostsRefuse(share.email),
         pools: share.pools ?? [],
         // Personal rows: the machines it is narrowed to, or null for all of them.
         device_ids: share.device_ids ?? null,

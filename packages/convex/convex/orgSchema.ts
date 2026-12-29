@@ -227,6 +227,17 @@ export const orgTables = {
       // the standing session to be treated when it completes.
       retire: v.optional(v.object({ standing_session: v.optional(v.union(v.literal("keep"), v.literal("retire"))) })),
     })),
+    // On a RETIRED role with sessions still filed under it (orgRelease.ts): who
+    // retired it, whether its area falls back to another role, the org log entry
+    // the pages join, and when the last page ran. Absent once all are released.
+    releasing: v.optional(v.object({
+      by: v.id("users"),
+      fall_back: v.optional(v.boolean()),
+      batch: v.optional(v.id("org_change_batches")),
+      // A redo whose own pages move sessions first: the release waits for them.
+      after: v.optional(v.id("org_change_batches")),
+      at: v.number(),
+    })),
     // People who report to the role (org-roles-run-work.md R6): the role keeps
     // their goals in its brief, reads their sessions against those goals at
     // every wake, and tells them once a day at most when a high goal stalls.
@@ -251,6 +262,10 @@ export const orgTables = {
       // The move changed the account it runs and bills under.
       cross_user: v.optional(v.boolean()),
     })),
+    // When the failover sweep last moved this role's standing session. It stays
+    // when `failover` is cleared, so the pause between two moves also holds
+    // after a move back by hand.
+    failover_moved_at: v.optional(v.number()),
     // When the hourly sweep first saw each goal in the brief (orgGoals.goalKey
     // to a time). A role rewrites its brief at every wake, so the brief's own
     // age says nothing about how long a goal has sat with nothing matched.
@@ -348,11 +363,21 @@ export const orgTables = {
     // and the original is stamped with who undid it.
     undoes: v.optional(v.id("org_change_batches")),
     undone_by: v.optional(v.object({ batch: v.id("org_change_batches"), user_id: v.id("users"), at: v.number() })),
+    // On an undo or redo with pages still to take back (orgChanges.undoPages):
+    // who asked, the page rows left, the sessions of a page an older row already
+    // put back, the roles whose release goes on after the pages, and when the
+    // last one ran. Absent once done.
+    undoing: v.optional(v.object({ by: v.id("users"), rows: v.array(v.id("org_changes")), redo: v.boolean(), placed: v.optional(v.array(v.object({ row: v.id("org_changes"), ids: v.array(v.string()) }))), release: v.optional(v.array(v.id("org_roles"))), at: v.number() })),
+    // On an undo of a retire that had not finished, the first time or in a redo:
+    // the roles that still held sessions. Those never left, so they are the next
+    // redo's to release (orgRelease.ts).
+    unreleased: v.optional(v.array(v.object({ role: v.id("org_roles"), fall_back: v.optional(v.boolean()) }))),
     created_at: v.number(),
     updated_at: v.number(),
   })
     .index("by_workspace", ["workspace", "created_at"])
     .index("by_workspace_seq", ["workspace", "seq"])
+    .index("by_undoing", ["undoing.at"])
     .index("by_key", ["workspace", "key"]),
 
   org_changes: defineTable({

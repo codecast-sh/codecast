@@ -40,6 +40,8 @@ import { parseHostMcpOverrides } from "../cloud/hostMcpOverrides.js";
 import { deviceId } from "../remote/device.js";
 import { ssh, sshDestination, sshIdentity, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { describeHostLogins, keptLoginNote } from "../remote/agentAuth.js";
+import { withReservation } from "../remote/recordsHost.js";
+import { syncChoice } from "./syncChoice.js";
 import { ROOT_WORKSPACE_NAME, type AgentLoginsReport } from "../cloud/prepare.js";
 import { DANGLING_SEED_REFS_SCRIPT } from "../cloud/transfer.js";
 import { FIND_CAST_SH } from "../cloud/ghWrapper.js";
@@ -827,8 +829,8 @@ export function toolsStatusLine(tools: HostToolsReport | null | undefined, note?
 export function loginsReportLines(r: AgentLoginsReport | undefined): string[] {
   if (!r) return ["agent logins: not pushed"];
   const lines: string[] = [];
-  lines.push(r.pushed ? `agent logins: pushed ${r.shipped || "nothing"}` : `agent logins: not pushed${r.reason ? ` (${r.reason})` : ""}`);
-  lines.push(`claude credential: ${r.claude.pushed ? "pushed" : `not pushed (${r.claude.reason ?? "unknown"})`}`);
+  lines.push(r.receiver?.said ? `agent logins: ${r.receiver.said}` : r.pushed ? `agent logins: pushed ${r.shipped || "nothing"}` : `agent logins: not pushed${r.reason ? ` (${r.reason})` : ""}`);
+  lines.push(`claude credential: ${r.claude.pushed ? r.claude.said ?? "pushed" : `not pushed (${r.claude.reason ?? "unknown"})`}`);
   for (const k of r.kept) lines.push(keptLoginNote(k));
   for (const sk of r.skipped) lines.push(`skipped ${sk.id}: ${sk.reason}`);
   return lines;
@@ -1264,11 +1266,11 @@ export function buildHostsCommand(parent: Command): Command {
       try {
         const { learnHostDeviceId, pushAgentLoginsNow } = await import("../cloud/prepare.js");
         const up = await ensureUp(h, say);
-        const remote = dialRemoteHost(up);
+        const remote = await withReservation(dialRemoteHost(up));
         await learnHostDeviceId(up, remote);
         const r = pushAgentLoginsNow(remote, { localGitRoot: cwdGitRoot(), onProgress: say });
         if (o.json) { console.log(JSON.stringify({ host: up.id, ...r }, null, 2)); return; }
-        for (const l of loginsReportLines(r)) console.log(`${l.startsWith("agent logins: pushed") ? OK : l.startsWith("agent logins") ? fmt.warning(icons.cross) : " "} ${l}`);
+        for (const l of loginsReportLines(r)) console.log(`${l.startsWith("agent logins: not") ? fmt.warning(icons.cross) : l.startsWith("agent logins:") ? OK : l.startsWith("agent logins") ? fmt.warning(icons.cross) : " "} ${l}`);
       } catch (err) {
         die((err as Error).message);
       }
@@ -1566,7 +1568,9 @@ export function buildHostsCommand(parent: Command): Command {
       if (!isCloudMirrorEnabled(config) && !o.dryRun) {
         die("the home mirror is off", "`cast config cloud_mirror_enabled true` to turn it on");
       }
-      const previewHost = id ? pick(id, "no host registered") : readHosts().find((r) => r.provider === "aws");
+      const choice = await syncChoice(id ? pick(id, "no host registered") : undefined);
+      if ("refused" in choice) die(choice.refused);
+      const previewHost = choice.preview;
       const previewRemote = previewHost ? await connectedRemoteHost(previewHost) : null;
       const previewHome = previewRemote ? remoteHome(previewRemote) : previewHost?.address ? remoteHome(toRemoteHost(previewHost)) : "/home/ubuntu";
       let preview;
@@ -1609,7 +1613,7 @@ export function buildHostsCommand(parent: Command): Command {
         if (isCiReservation({ reserved_for: h.reservedFor })) die(`${h.id} is reserved for CI (${h.reservedFor}) and takes no home mirror`, "sync a host that is not a CI pool machine");
         const up = await ensureUp(h, say);
         const r = await mirrorHomeToHost(dialRemoteHost(up), { onProgress: say, force: true, takeOver: o.takeOver, config }).catch((err) => ({ pushed: false, reason: (err as Error).message, changed: 0, skipped: undefined, result: undefined, hash: undefined }));
-        results.push({ host: up.id, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" });
+        results.push({ host: up.id, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" || r.skipped === "takes no home" });
       } else {
         const reachable = await reachableCredentialHosts(listScalewayHosts());
         if (!reachable.length) {
@@ -1618,7 +1622,7 @@ export function buildHostsCommand(parent: Command): Command {
         }
         for (const h of reachable) {
           const r = await mirrorHomeToHost(h, { onProgress: say, force: true, takeOver: o.takeOver, config }).catch((err) => ({ pushed: false, reason: (err as Error).message, changed: 0, skipped: undefined, result: undefined, hash: undefined }));
-          results.push({ host: `${h.user}@${h.address}`, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" });
+          results.push({ host: `${h.user}@${h.address}`, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" || r.skipped === "takes no home" });
         }
       }
       if (o.json) { console.log(JSON.stringify(results, null, 2)); return; }
@@ -1765,6 +1769,7 @@ function describeOutcome(r: { pushed: boolean; changed?: number; hash?: string; 
     ].filter(Boolean).join(", ");
     return `mirrored ${r.changed ?? 0} changed file(s) (${(r.hash ?? "").slice(0, 8)})${extra ? ` — ${extra}` : ""}`;
   }
+  if (r.skipped === "takes no home") return `nothing sent: ${r.reason}`;
   if (r.skipped === "in step") return `in step (${(r.hash ?? "").slice(0, 8)})`;
   return `incomplete: ${r.reason ?? "mirror did not finish"}`;
 }

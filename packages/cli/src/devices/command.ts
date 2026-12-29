@@ -21,6 +21,8 @@ import {
   MACHINE_SETTINGS,
   machineOutOfService,
   snippetBySlug,
+  syncHoldOf,
+  VAULT_LIST_BLOCK,
   type AgentToolSetupStatus,
 } from "@codecast/shared/contracts";
 import { commandGroup } from "../commandGroupLookup.js";
@@ -235,7 +237,10 @@ export function registerDevicesCommand(program: Command): void {
       ].join(", "));
       if (on.length) row("snippets", on.join(", "));
       row("keys", (d.managed_provider_ids?.length ?? 0) ? d.managed_provider_ids.join(", ") : fmt.muted("none managed"));
+      const hold = syncHoldOf(d);
+      if (hold) row("sync", fmt.warning(hold));
       for (const blk of d.cloud_agent_blocks ?? []) {
+        if (blk.provider === VAULT_LIST_BLOCK) continue;
         const spec = (CLOUD_AGENT_PROVIDERS as Record<string, any>)[blk.provider];
         row("cloud agent", fmt.warning(spec ? cloudAgentSetupSentence(spec, blk, deviceDisplayName(d)) : `${blk.provider}: ${blk.kind.replace(/_/g, " ")}${blk.reason ? ` (${blk.reason})` : ""}`));
       }

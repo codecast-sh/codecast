@@ -89,15 +89,11 @@ describe("mobile result-dependent create callers", () => {
   });
 
   test("label create exposes a retry instead of leaving a rejected promise", () => {
-    const picker = sourceBetween(
-      "const openLabelPicker",
-      "const handleSessionLongPress",
-      inboxSource,
-    );
-
+    expect(sourceBetween("const openLabelPicker", "const handleSessionLongPress", inboxSource)).toContain("promptNewLabel(session._id)");
+    const picker = readFileSync(`${import.meta.dir}/newLabelPrompt.ts`, "utf8");
     expect(picker).toContain("mobileCreateFailureDisposition");
     expect(picker).toContain('kind: "assignBucket"');
-    expect(picker).toContain("conversationIds: [session._id]");
+    expect(picker).toContain("conversationIds: [conversationId]");
     expect(picker).toContain("Couldn't create label");
     expect(picker).toContain("Retry");
     expect(picker).toMatch(/catch\s*\(/);

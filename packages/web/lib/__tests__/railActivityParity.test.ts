@@ -123,6 +123,20 @@ const CASES: Array<[string, Facts, { state: string; words: string }]> = [
   ["a plan waiting for approval that its role answers", {
     row: { owners_model: true, org_role_id: "role_1", role: { _id: "role_1", handle: "release", name: "Release" }, agent_status: "permission_blocked" },
   }, { state: "sleeping", words: "waiting on @release to answer" }],
+  ["a session that armed only a --spawn trigger", {
+    row: { armed_trigger_kind: "none", parked_wake_kind: "spawn" },
+    triggers: [{
+      _id: "t_spawn", title: "Every 6h buyer check", created_by_conversation_id: ROW,
+      status: "scheduled", schedule_type: "recurring", run_at: NOW + 22 * MIN, created_at: NOW - 60 * MIN,
+    }],
+  }, { state: "sleeping", words: "waiting on a trigger it armed" }],
+  ["a dormant run of a recurring --spawn trigger", {
+    row: { agent_task_id: "t_spawn", armed_trigger_kind: "none", parked_wake_kind: "none" },
+    triggers: [{
+      _id: "t_spawn", title: "Every 6h buyer check", created_by_conversation_id: "jx7creator000000000000000000000",
+      status: "scheduled", schedule_type: "recurring", run_at: NOW + 22 * MIN, created_at: NOW - 60 * MIN,
+    }],
+  }, { state: "sleeping", words: "nothing scheduled · back to you in 115m" }],
 ];
 
 describe("cast sessions and the web rail split a row the same way", () => {

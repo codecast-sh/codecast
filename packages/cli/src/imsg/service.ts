@@ -20,6 +20,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { mayDelete, numberLog } from "../workspace/recordHold.js";
 import { connectOurMessages, messagesSocketPath, MESSAGES_SOCKET_ENV, PeerRefused, type OurMessagesOptions } from "./socket.js";
 import { atomicWriteFile } from "../atomicWrite.js";
 import { resolveCastInvocation } from "../castInvocation.js";
@@ -126,9 +127,12 @@ function defaultHelper(version: string): HelperBundle {
   return { appPath, executablePath };
 }
 
-function trimLog(file: string): void {
+/** Start a log past its limit over, or on a held machine keep it as a numbered copy. */
+export function trimLog(file: string): void {
   try {
-    if (fs.statSync(file).size > LOG_LIMIT_BYTES) fs.truncateSync(file, 0);
+    if (fs.statSync(file).size <= LOG_LIMIT_BYTES) return;
+    if (mayDelete(file)) fs.truncateSync(file, 0);
+    else numberLog(file);
   } catch {
     /* no log yet */
   }

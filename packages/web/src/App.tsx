@@ -96,6 +96,7 @@ const ShareDecision = lazy(() => import("@/app/share/decision/[token]/page"));
 const ShareStack = lazy(() => import("@/app/share/stack/[token]/page"));
 const ShareTrigger = lazy(() => import("@/app/share/trigger/[token]/page"));
 const ShareRun = lazy(() => import("@/app/share/run/[token]/page"));
+const ClosedPicturePage = lazy(() => import("@/app/i/[token]/page"));
 const PublicProfile = lazy(() => import("@/app/u/[username]/page"));
 
 const CommitView = lazy(() => import("@/app/commit/[owner]/[repo]/[sha]/page"));
@@ -382,6 +383,7 @@ export function App() {
             <Route path="share/decision/:token" element={<E name="ShareDecision"><ShareDecision /></E>} />
             <Route path="share/stack/:token" element={<E name="ShareStack"><ShareStack /></E>} />
             <Route path="share/trigger/:token" element={<E name="ShareTrigger"><ShareTrigger /></E>} />
+            <Route path="i/:token" element={<E name="ClosedPicturePage"><ClosedPicturePage /></E>} />
             <Route path="share/run/:token" element={<E name="ShareRun"><ShareRun /></E>} />
             {/* A guest's meeting page boots standalone (shareBoot), never inside
                 the app: a full load of /meet/<token> never reaches this router.
