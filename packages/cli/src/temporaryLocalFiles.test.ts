@@ -154,7 +154,7 @@ describe("symlinks are never followed", () => {
 
   test("a file that is a regular file but resolves outside the agent directory is refused (what a swap between the lookup and the unlink would look like)", async () => {
     const file = put(path.join(world.outside, `${ID}.jsonl`), "keep\n");
-    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000 }, sessionId: ID, isHeld: async () => false, isRunning: () => false, deletes: () => true };
+    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000, message: { uuid: HELD_UUID, at: OLD.getTime() } }, sessionId: ID, isHeld: async () => false, isRunning: () => false, deletes: () => true };
     expect(await removeFile(world.claude, file, "claude", ctx)).toEqual(expect.objectContaining({ action: "refused", reason: "resolves outside the agent directory" }));
     expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
   });
@@ -252,7 +252,7 @@ describe.skipIf(asRoot)("a folder that exists and cannot be read is busy, never 
 
   test("a transcript inside a folder that cannot be read is busy when removeFile meets it", async () => {
     const t = transcript();
-    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000 }, sessionId: ID, isHeld: async () => false, isRunning: () => false, deletes: () => true };
+    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000, message: { uuid: HELD_UUID, at: OLD.getTime() } }, sessionId: ID, isHeld: async () => false, isRunning: () => false, deletes: () => true };
     const out = await locked([path.dirname(t)], () => removeFile(world.claude, t, "claude", ctx));
     expect(out).toEqual(expect.objectContaining({ action: "busy", reason: expect.stringContaining("cannot be inspected") }));
     expect(fs.existsSync(t)).toBe(true);
