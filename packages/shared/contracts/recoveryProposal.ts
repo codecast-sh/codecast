@@ -6,6 +6,8 @@ type ProposalDevice = {
   online?: boolean;
   is_remote?: boolean;
   active_email?: string;
+  /** The account its sessions run on (fleetAccount), as the server resolved it. */
+  fleet_email?: string;
   // Either spelling: the server row uses cc_*, the web roster uses the short names.
   cc_recovery_ask?: boolean | null;
   cc_auto_switch?: boolean | null;
@@ -61,7 +63,8 @@ export function pendingProposal(
     if (flags && recoveryModeOf(flags) !== "ask") continue;
     let decision = stored;
     if (now != null && d.profiles) {
-      const best = rankPlaced(fallbackProfiles(d.profiles, d.active_email, now), now)[0];
+      const running = d.fleet_email ?? d.active_email;
+      const best = rankPlaced(fallbackProfiles(d.profiles, running, now), now)[0];
       // Nothing left to recommend: a spent or signed-out target is not an ask.
       if (!best?.email) continue;
       const pct = usageStanding(best.usage, now).percent;
@@ -70,7 +73,7 @@ export function pendingProposal(
         target_name: best.name ?? best.email,
         target_email: best.email,
         target_percent: pct ?? undefined,
-        from_email: stored.from_email ?? d.active_email,
+        from_email: stored.from_email ?? running,
       };
     }
     if (!newest || decision.at > newest.at) newest = decision;
