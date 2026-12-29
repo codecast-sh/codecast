@@ -40,6 +40,11 @@ describe("ci.yml job graph", () => {
     ]);
   });
 
+  test("the token reads the repository and nothing more", () => {
+    expect((workflow as any).permissions).toEqual({ contents: "read" });
+    for (const [name, job] of Object.entries(jobs)) expect(job.permissions, name).toBeUndefined();
+  });
+
   test("every job declares a timeout", () => {
     for (const [name, job] of Object.entries(jobs)) {
       expect(typeof job["timeout-minutes"], `${name} timeout-minutes`).toBe("number");
@@ -56,7 +61,7 @@ describe("ci.yml job graph", () => {
         const uses = String(step.uses ?? "");
         expect(uses.startsWith("oven-sh/setup-bun@"), `${name} uses setup-bun directly`).toBe(false);
         expect(uses.startsWith("actions/cache@"), `${name} caches the bun store itself`).toBe(false);
-        expect(step.run, `${name} runs the root install itself`).not.toBe("bun install");
+        expect(String(step.run ?? ""), `${name} runs the root install itself`).not.toMatch(/^bun install( --frozen-lockfile)?$/);
       }
       if (!steps.some((step) => /\bbun\b/.test(String(step.run ?? "")))) continue;
       const setup = steps.findIndex((step) => step.uses === SETUP_BUN);
@@ -97,7 +102,7 @@ describe("ci.yml job graph", () => {
     expect(setupBun.inputs.deps.default).toBe("install");
     expect(String(setupBun.inputs["bun-version"].default)).toMatch(/^\d+\.\d+\.\d+$/);
     const bun = steps.findIndex((step) => String(step.uses ?? "").startsWith("oven-sh/setup-bun@"));
-    const install = steps.findIndex((step) => step.run === "bun install");
+    const install = steps.findIndex((step) => step.run === "bun install --frozen-lockfile");
     expect(bun).toBe(0);
     expect(steps[bun].with["bun-version"]).toBe("${{ inputs.bun-version }}");
     // Restoring the 950 MB install cache took 24s; a cold install takes 10 to 15s.

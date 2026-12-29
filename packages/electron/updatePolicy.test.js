@@ -5,7 +5,7 @@
 // feed's, and a zip name that walks out of the staging directory are refused.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { parseFeed, parseWinFeed, plistVersion, bundleRefusal } = require("./updatePolicy");
+const { bundleSignatureArgs, parseFeed, parseWinFeed, plistVersion, bundleRefusal } = require("./updatePolicy");
 
 const feed = (version, zip) => `version: ${version}\nfiles:\n  - url: ${zip}\n    sha512: abc==\n    size: 1\n`;
 const plist = (v) => `<?xml version="1.0"?><plist><dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>${v}</string>\n</dict></plist>`;
@@ -55,4 +55,11 @@ test("an installer that is not a plain file name, or not an installer, is droppe
   // The mac reader ignores the Windows feed and the other way round.
   assert.equal(parseFeed(winFeed("1.1.140", "Codecast-1.1.140-x64-setup.exe")).zip, undefined);
   assert.equal(parseWinFeed(feed("1.1.140", "Codecast-1.1.140-arm64-mac.zip")).installer, undefined);
+});
+
+test("a bundle is held to our team's certificate, not to the team name its signature states", () => {
+  const args = bundleSignatureArgs("/tmp/x/Codecast.app");
+  assert.deepEqual(args.slice(0, 3), ["--verify", "--strict", "--deep"]);
+  assert.equal(args[3], '-R=anchor apple generic and certificate leaf[subject.OU] = "WRG9THCK9Q"');
+  assert.equal(args.at(-1), "/tmp/x/Codecast.app");
 });

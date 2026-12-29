@@ -18,6 +18,10 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || (github.run_attempt == 1 && 'main') || format('main-{0}-{1}', github.sha, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job runs a branch's own code: the token reads and nothing more.
+permissions:
+  contents: read
+
 # The gated jobs stand with the long ones first: codecast's pool starts them in
 # this order, sixteen runners at once, and a long job that waits for a runner
 # sets the run's time. test-cli ends the first sixteen with its shards, so its
