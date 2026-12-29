@@ -52,7 +52,7 @@
     "stdout": "* Tasks & Plans — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
     "otherFiles": {
-      ".claude/hooks/task-context.sh": "c867cd205665d424",
+      ".claude/hooks/task-context.sh": "1333111e0c50ca2d",
       ".claude/settings.json": "94ffa3aac59be407"
     }
   },
@@ -95,7 +95,7 @@
   "state": {
     "config": {
       "state_enabled": true,
-      "state_version": "9"
+      "state_version": "11"
     },
     "stdout": "* Thread State — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,

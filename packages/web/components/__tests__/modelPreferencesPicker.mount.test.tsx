@@ -389,3 +389,113 @@ test("Alt+ArrowDown on the last starred row moves it below the one under it, as 
   React.act(() => { row("sonnet").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true })); });
   expect(writes.length).toBe(sent);
 });
+
+test("the hidden row shows an arrow that turns when the list is open", () => {
+  prefer("claude", { hidden: ["fable"] });
+  renderMenu();
+  const arrow = () => hiddenToggle().querySelector("svg")!;
+  expect(arrow().getAttribute("class")).not.toMatch(/rotate-90/);
+  click(hiddenToggle());
+  expect(arrow().getAttribute("class")).toMatch(/rotate-90/);
+  click(hiddenToggle());
+  expect(arrow().getAttribute("class")).not.toMatch(/rotate-90/);
+});
+
+test("a search starts under a rule, so results that repeat a listed model read as a separate block", () => {
+  renderMenu({ agentType: "opencode" });
+  const block = document.querySelector<HTMLElement>("[data-model-search]");
+  expect(block).not.toBeNull();
+  expect(block!.className).toMatch(/border-t/);
+  // The rule sits above the box and the results, and the listed rows are outside it.
+  expect(block!.querySelector("input")).not.toBeNull();
+  expect(block!.querySelector("[data-model-key]")).toBeNull();
+  search("mistral");
+  expect(block!.querySelector("[data-model-key]")).not.toBeNull();
+  expect(items().filter((el) => !block!.contains(el)).length).toBeGreaterThan(0);
+});
+
+test("a row that can be dragged shows a grip and a grab cursor, a row that cannot shows neither", () => {
+  prefer("claude", { hidden: ["fable"] });
+  renderMenu();
+  for (const key of ["opus", "sonnet", "haiku"]) {
+    expect(row(key).querySelector("[data-model-grip]")).not.toBeNull();
+    expect(row(key).className).toMatch(/cursor-grab/);
+    // The grip is in the name's line with the star and the eye, so showing it moves nothing.
+    expect(row(key).querySelector("[data-model-grip]")!.parentElement).toBe(button(row(key), "Star").parentElement);
+  }
+  // The Default row is not a model to place.
+  expect(row("default").querySelector("[data-model-grip]")).toBeNull();
+  expect(row("default").className).not.toMatch(/cursor-grab/);
+  // A hidden row and a search result are not placed either.
+  click(hiddenToggle());
+  expect(row("fable").querySelector("[data-model-grip]")).toBeNull();
+  expect(row("fable").className).not.toMatch(/cursor-grab/);
+});
+
+test("a hovered row keeps its quiet text on a tone that holds 4.5:1 on the highlight, in every style", () => {
+  // The highlight is the cyan tint (the classic mustard left the description at 1.3:1), and the
+  // quiet text of a row, listed or hidden, turns to the secondary tone on it. The rendered
+  // colours were measured in the four themes (light, dark, minimal light, minimal dark).
+  prefer("claude", { hidden: ["fable"] });
+  renderMenu();
+  click(hiddenToggle());
+  for (const key of ["sonnet", "fable"]) {
+    const el = row(key);
+    expect(el.className).toMatch(/data-\[highlighted\]:bg-sol-cyan\/10/);
+    expect(el.className).toMatch(/(^|\s)focus:bg-sol-cyan\/10/);
+    expect(el.querySelector(".text-meta")!.className).toMatch(/group-data-\[highlighted\]:text-sol-text-secondary/);
+  }
+  const makeDefault = [...row("sonnet").querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "make default")!;
+  expect(makeDefault.className).toMatch(/group-data-\[highlighted\]:text-sol-text-secondary/);
+});
+
+// ⌥↑/⌥↓ in the new-session box. The page's own chord router (useNewSessionChords) listens on the
+// window in the capture phase, so it saw the key before the open picker's row did.
+async function mountWithPage(pickerOpen: boolean) {
+  const { ShortcutProvider } = await import("../../shortcuts/ShortcutProvider");
+  const { useNewSessionChords } = await import("../../hooks/useNewSessionChords");
+  const h = React.createElement;
+  const calls: string[] = [];
+  const handle = (name: string) => ({ current: { focus: () => { calls.push(`${name}.focus`); return true; }, isOpen: () => false, move: () => true, commitAndClose: () => { calls.push(`${name}.commit`); } } });
+  const projects = handle("projects");
+  const agents = handle("agents");
+  function Page() {
+    const rootRef = React.useRef<HTMLDivElement | null>(null);
+    useNewSessionChords(rootRef, projects as any, agents as any);
+    return h("div", { ref: rootRef }, h("textarea", { id: "composer" }));
+  }
+  if (!root) root = createRoot(document.getElementById("root")!);
+  React.act(() => root!.render(h(ShortcutProvider, null, h(Page), pickerOpen ? h(menu.DropdownMenu, { open: true }, h(menu.DropdownMenuTrigger, null, "t"), h(mod.ModelEffortMenu, { agentType: "claude_code", modelKey: "default", effort: null, midSession: false, onSelect() {} } as any)) : null)));
+  return calls;
+}
+const altArrow = (key: "ArrowUp" | "ArrowDown") => new KeyboardEvent("keydown", { key, code: key, altKey: true, bubbles: true, cancelable: true });
+
+test("Alt+ArrowDown in the open picker's list reorders the row, and the page's chord stands aside", async () => {
+  const calls = await mountWithPage(true);
+  const down = altArrow("ArrowDown");
+  React.act(() => { row("fable").dispatchEvent(down); });
+  expect(calls).toEqual([]);
+  expect(writes.at(-1)).toEqual(["claude", { op: "move", key: "fable", before: "sonnet", shown: ["fable", "opus", "sonnet", "haiku"], after: "opus" }]);
+  const calls2 = await mountWithPage(true);
+  React.act(() => { row("fable").dispatchEvent(altArrow("ArrowUp")); });
+  expect(calls2).toEqual([]);
+  expect(writes.length).toBe(2);
+});
+
+test("with the picker closed the page's Alt+ArrowUp and Alt+ArrowDown work as before", async () => {
+  const calls = await mountWithPage(false);
+  const composer = document.getElementById("composer")!;
+  const up = altArrow("ArrowUp");
+  React.act(() => { composer.dispatchEvent(up); });
+  expect(up.defaultPrevented).toBe(true);
+  expect(calls).toEqual(["projects.focus"]);
+  const down = altArrow("ArrowDown");
+  React.act(() => { composer.dispatchEvent(down); });
+  expect(down.defaultPrevented).toBe(true);
+  expect(calls).toEqual(["projects.focus", "agents.focus"]);
+  // The picker open, but focus outside its list: the page's chord answers.
+  const withPicker = await mountWithPage(true);
+  React.act(() => { document.getElementById("composer")!.dispatchEvent(altArrow("ArrowDown")); });
+  expect(withPicker).toEqual(["agents.focus"]);
+  expect(writes.length).toBe(0);
+});

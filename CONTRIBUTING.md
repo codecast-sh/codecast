@@ -101,7 +101,7 @@ All data mutations go through `inboxStore` actions (optimistic local-first updat
 ## Checks
 
 ```bash
-cast check                 # typecheck the programs in .codecast/check.toml your changes reach, through shared tsc watchers
+cast check                 # typecheck the programs in .codecast/check.toml your changes reach, with the bun pinned there
 cast check --all           # every program
 bun test path/to/file.test.ts
 ```

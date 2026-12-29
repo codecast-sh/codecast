@@ -10,6 +10,7 @@ import { MAX_CALL_CHAT_TEXT, MAX_CHAT_CONTENT } from '@codecast/convex/convex/ch
 const host = (name: string) => name;
 const none = () => null;
 const pressable = (name: string) => (props: any) => React.createElement(name, props);
+mock.module('@/components/KeyboardAvoidingView', () => ({ KeyboardAvoidingView: host('KeyboardAvoidingView') }));
 mock.module('react-native', () => ({
   View: host('View'), FlatList: host('FlatList'), ScrollView: host('ScrollView'), Image: host('Image'),
   ActivityIndicator: host('ActivityIndicator'), KeyboardAvoidingView: host('KeyboardAvoidingView'),

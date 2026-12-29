@@ -26,6 +26,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
+import { dropRecordFile, mayDelete } from "../workspace/recordHold.js";
 import { tmuxRun } from "../tmux.js";
 import { paneOwnerId } from "../tmuxRoute.js";
 import {
@@ -565,8 +566,12 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
     } catch {
       /* raced */
     }
-    for (const n of names) fs.rmSync(path.join(stateDir, n), { force: true });
-    fs.rmSync(path.join(engineHome(), "sessions", key), { recursive: true, force: true });
+    // What the daemon needed to run goes; the rest is the session's, kept aside on a held machine.
+    for (const n of names) {
+      if (/\.(?:sock|pid|port|lock)$/.test(n)) fs.rmSync(path.join(stateDir, n), { force: true });
+      else dropRecordFile(path.join(stateDir, n), "browser");
+    }
+    dropRecordFile(path.join(engineHome(), "sessions", key), "browser");
     if (gone.has(key)) report.cleaned.push(key);
   }
 
@@ -575,7 +580,7 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
   // here: this reaps tabs and per-session daemons, nothing more.
   try {
     const tmp = os.tmpdir();
-    const copies = fs.readdirSync(tmp).filter((n) => n.startsWith("agent-browser-profile-")).map((n) => path.join(tmp, n));
+    const copies = fs.readdirSync(tmp).filter((n) => n.startsWith("agent-browser-profile-")).map((n) => path.join(tmp, n)).filter(mayDelete);
     if (copies.length) {
       const inUse = new Set(chromePids(new Set(copies)).map((c) => c.dir));
       for (const dir of copies) {

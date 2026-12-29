@@ -21,10 +21,10 @@ import { DecisionList } from "./DecisionList";
 import { AnsweredFeed } from "./AnsweredFeed";
 import { TeamAreaControls } from "./DecisionAreas";
 import { LineDecision } from "../line/widgets/LineDecision";
-import { useDecisionView } from "../../hooks/useDecisionView";
+import { useAddressedDecisionView, useDecisionView } from "../../hooks/useDecisionView";
 import { useDecisionRows } from "../../hooks/useDecisionRows";
 import { useSyncTeamDecisions, useSyncTeamLineDecisions } from "../../hooks/useSyncSessionDecisions";
-import { isFlowDecision, isTerminalAsk, openDecisionId, terminalAskRow } from "../../lib/decisions/decisionRows";
+import { isFlowDecision, isTerminalAsk, openDecisionId, terminalAskRow, withView } from "../../lib/decisions/decisionRows";
 import { useInboxStore } from "../../store/inboxStore";
 import { DECISION_SET_PARAM, decisionSetHref, parseDecisionSet, setPosition } from "../../lib/decisions/decisionSet";
 import type { SessionDecisionItem } from "../../store/inboxStore";
@@ -55,6 +55,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   const params = useSearchParams();
   const router = useRouter();
   const state = useDecisionView();
+  const addressed = useAddressedDecisionView();
   const decisionRows = useDecisionRows();
   useDecisionFeeds(decisionRows.workspaceKey);
   // Mine holds everything the sidebar's Decisions count holds: that count is this same queue, whose sessions parked
@@ -70,7 +71,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   const routeOf = (d: SessionDecisionItem) => {
     if (isTerminalAsk(d)) return `/conversation/${d.conversation_id}`;
     const ref = d.short_id ?? d._id;
-    return setPosition(named, [d.short_id, d._id]) ? decisionSetHref(ref, named) : `/decisions/${ref}`;
+    return withView(setPosition(named, [d.short_id, d._id]) ? decisionSetHref(ref, named) : `/decisions/${ref}`, addressed);
   };
   // Mine reads as a list unless the cards are asked for; Answered reads as a feed unless the list is.
   const mode = params?.get("mode");
@@ -141,8 +142,9 @@ function useLegacyStepRedirect(id: string | undefined) {
 
 export function DecisionsPage({ id }: { id?: string }) {
   useLegacyStepRedirect(id);
+  const addressed = useAddressedDecisionView();
   return (
-    <DetailSplitLayout list={<DecisionsList activeId={id} />} closeHref="/decisions">
+    <DetailSplitLayout list={<DecisionsList activeId={id} />} closeHref={withView("/decisions", addressed)}>
       {id ? (
         <ErrorBoundary name="Decision" level="panel">
           <DecisionDocument id={id} />

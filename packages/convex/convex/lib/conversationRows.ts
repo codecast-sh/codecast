@@ -12,6 +12,7 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["message_thinking", "by_conversation_message"],
   ["message_tool_inputs", "by_conversation_message"],
   ["conversation_images", "by_conversation_id"],
+  ["closed_pictures", "by_conversation"],
   ["conversation_pages", "by_conversation_slug"],
   ["conversation_summaries", "by_conversation_id"],
   // What a silent state correction replaced, kept so it can be undone (idleSummary.correctSettle).
@@ -19,6 +20,9 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["session_insights", "by_conversation_id"],
   ["side_answers", "by_conversation_user"],
   ["session_recaps", "by_conversation_user_start"],
+  ["message_gists", "by_conversation"],
+  ["session_narratives", "by_conversation"],
+  ["session_narrative_records", "by_conversation"],
   ["conversation_context", "by_conversation_id"],
   ["conversation_git_diffs", "by_conversation_id"],
   ["file_changes", "by_conversation_id"],
@@ -68,7 +72,7 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
 
 /** What deleting one of those rows does beyond the row itself. */
 export async function conversationRowEffects(ctx: any, table: string, row: any): Promise<void> {
-  if (table === "conversation_images" && row.storage_id) {
+  if ((table === "conversation_images" || table === "closed_pictures") && row.storage_id) {
     await ctx.storage.delete(row.storage_id).catch(() => {});
   }
   // An open question that will never be answered fails the tasks

@@ -1,5 +1,6 @@
+import { startLogOver } from "../workspace/recordHold.js";
 import { spawn, spawnSync, whichBin, type ChildProcess } from "../proc.js";
-import { existsSync, writeFileSync, unlinkSync, openSync, readFileSync, readdirSync, statSync, mkdirSync, copyFileSync, renameSync, rmSync } from "fs";
+import { existsSync, writeFileSync, unlinkSync, readFileSync, readdirSync, statSync, mkdirSync, copyFileSync, renameSync, rmSync } from "fs";
 import { dirname } from "path";
 import { tmuxRun } from "../tmux.js";
 import { withTmuxSession } from "../tmuxRoute.js";
@@ -291,7 +292,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   spawn(opts: SpawnOpts): AgentHandle {
     const log = logPath(opts.sessionName);
-    const logFd = openSync(log, "w");
+    const logFd = startLogOver(log);
 
     const child = spawn("claude", [
       "-p", opts.prompt,
@@ -353,7 +354,7 @@ export class CodexRuntime implements AgentRuntime {
 
   spawn(opts: SpawnOpts): AgentHandle {
     const log = logPath(opts.sessionName);
-    const logFd = openSync(log, "w");
+    const logFd = startLogOver(log);
 
     const child = spawn("codex", [
       "exec", opts.prompt,

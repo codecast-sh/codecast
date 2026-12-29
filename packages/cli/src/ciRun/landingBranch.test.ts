@@ -72,6 +72,12 @@ describe("a landing run's sha must be on its branch", () => {
     expect(git(mirror, "for-each-ref", "refs/ownci/landing")).toBe("");
   });
 
+  test("a fork's head the server cleared passes on its pull request alone; one replaced since is gone", () => {
+    expect(landingRefusal(mirror, "ana/feature", forkHead, 7)).toBeNull();
+    expect(landingRefusal(mirror, "ana/feature", onBranch, 7)).toEqual({ why: expect.stringContaining("no longer on pull request #7"), gone: true });
+    expect(landingRefusal(mirror, "ana/feature", forkHead, 8)).toEqual({ why: expect.stringContaining("no longer on pull request #8"), gone: true });
+  });
+
   test("a fetch that fails for another reason throws: that run is infra, not refused", () => {
     expect(() => landingRefusal(path.join(dir, "no-such-mirror.git"), "ana/feature", onBranch)).toThrow("fetching branch ana/feature");
   });

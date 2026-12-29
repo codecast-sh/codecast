@@ -31,6 +31,7 @@ import {
 import { recordConsent } from "./capabilityBindings";
 import { ownDevice } from "./lib/startQueue";
 import { identityText, sanitizeReported } from "./capabilityState";
+import { storageUrl } from "./lib/storageUrl";
 import {
   MAX_DESCRIPTION_CHARS,
   MAX_KIT_APPLIED_PER_DEVICE,
@@ -396,7 +397,7 @@ export const getKitVersion = query({
       team_id: item.team_id,
       current_version: item.current_version,
       ...versionView(row, true),
-      download_url: await ctx.storage.getUrl(row.storage_id),
+      download_url: await storageUrl(ctx, row.storage_id),
     };
   },
 });

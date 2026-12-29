@@ -47,18 +47,20 @@ function isRecoveryUrl(url) {
 
 // A renderer that died (crash, OOM, killed) leaves the window on its bare
 // background while every other window keeps running, so nothing says it is
-// gone. A window the person can see gets the recovery page, pointed at the
-// page it was on. One they cannot (hidden, or see-through, where an opaque card
-// would sit over their work) reloads in place instead, at most once per
-// QUIET_RELOAD_MS so a page that kills its renderer on load cannot spin.
+// gone. The window reloads the page it was on by itself: the page is already
+// lost, so there is nothing for a person to decide. A second death within
+// RELOAD_COOLDOWN_MS of that reload means reloading does not help (a page that
+// kills its renderer on load would spin), so the window stops on the recovery
+// page and its button. A see-through window (`quiet`) stays as it is then,
+// since an opaque card would sit over the person's work.
 // A clean exit is a window closing, and a quitting app takes every renderer
 // down with it; neither needs recovering. `onGone` hears every death first and
 // may take it over by returning true.
-const QUIET_RELOAD_MS = 30_000;
+const RELOAD_COOLDOWN_MS = 30_000;
 
 function attachCrashRecovery(win, { isQuitting, fallbackUrl, quiet = false, onGone }) {
   let lastAppUrl = null;
-  let lastQuietReload = 0;
+  let lastReload = 0;
   const remember = (url) => {
     if (!isRecoveryUrl(url)) lastAppUrl = url;
   };
@@ -71,13 +73,12 @@ function attachCrashRecovery(win, { isQuitting, fallbackUrl, quiet = false, onGo
     if (win.isDestroyed()) return;
     if (onGone?.(details, lastAppUrl)) return;
     const url = lastAppUrl ?? fallbackUrl();
-    if (quiet || !win.isVisible()) {
-      if (Date.now() - lastQuietReload < QUIET_RELOAD_MS) return;
-      lastQuietReload = Date.now();
+    if (Date.now() - lastReload >= RELOAD_COOLDOWN_MS) {
+      lastReload = Date.now();
       win.loadURL(url);
       return;
     }
-    win.loadURL(recoveryPageUrl("crashed", url));
+    if (!quiet) win.loadURL(recoveryPageUrl("crashed", url));
   });
 }
 
@@ -98,4 +99,4 @@ function attachGpuRecovery(app, { isQuitting, windows, keep, onGone }) {
   });
 }
 
-module.exports = { recoveryPageUrl, isRecoveryUrl, attachCrashRecovery, attachGpuRecovery, QUIET_RELOAD_MS };
+module.exports = { recoveryPageUrl, isRecoveryUrl, attachCrashRecovery, attachGpuRecovery, RELOAD_COOLDOWN_MS };

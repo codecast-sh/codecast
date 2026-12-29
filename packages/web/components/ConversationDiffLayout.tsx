@@ -341,7 +341,7 @@ export function ConversationDiffLayout({
           </TabsList>
           <TabsContent value="conversation" className="flex-1 overflow-auto m-0">
 
-            <ConversationView {...conversationViewProps} />
+            <ConversationView {...conversationViewProps} hostsOverview={!guest} />
           </TabsContent>
           <TabsContent value="diff" className="flex-1 overflow-auto m-0">
             <DiffPane conversation={conversation} foreign={!isOwner || guest} />
@@ -355,7 +355,8 @@ export function ConversationDiffLayout({
   if (!diffPanelOpen || hideDiff) {
     return (
       <div className={`${heightClass} w-full overflow-y-auto relative`}>
-        <ConversationView {...conversationViewProps} />
+        {/* A host that hides the diff (a role's board) has its own panel on the right. */}
+        <ConversationView {...conversationViewProps} hostsOverview={!hideDiff && !guest} />
       </div>
     );
   }

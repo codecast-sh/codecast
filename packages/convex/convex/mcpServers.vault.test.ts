@@ -4,7 +4,7 @@
 // `mcpServers` key set changes it, and `rm` deletes it.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { ADMIN_TOKEN, KEY, MEMBER_TOKEN, OTHER_KEY, URL_, api, installFakeInternet, seed, useMcpTestEnv } from "./mcpServers.testkit";
-import { read } from "./secrets.testkit";
+import { read, daemonFeed } from "./secrets.testkit";
 
 setDefaultTimeout(60_000);
 useMcpTestEnv();
@@ -96,7 +96,7 @@ test("the entry is not in the Vault list or the redaction feed, for anyone", asy
     expect(JSON.stringify(list).includes("mcp-")).toBe(false);
   }
   for (const token of [ADMIN_TOKEN, MEMBER_TOKEN]) {
-    const feed = await t.action(api.secrets.redactionValues, { api_token: token });
+    const feed = await daemonFeed(t, token);
     expect(JSON.stringify(feed).includes(KEY)).toBe(false);
     expect(JSON.stringify(feed.rows ?? feed)).not.toContain("mcp-");
   }
@@ -105,7 +105,7 @@ test("the entry is not in the Vault list or the redaction feed, for anyone", asy
     const [entry] = await ctx.db.query("secrets").collect();
     await ctx.db.patch(entry._id, { ask_first: false });
   });
-  const feed = await t.action(api.secrets.redactionValues, { api_token: MEMBER_TOKEN });
+  const feed = await daemonFeed(t, MEMBER_TOKEN);
   expect(JSON.stringify(feed).includes(KEY)).toBe(false);
 });
 

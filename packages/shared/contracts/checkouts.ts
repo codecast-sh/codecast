@@ -52,8 +52,8 @@ export const LEVEL_TOLD_PATHS_MAX = 8;
 export type CheckoutLevel =
   /** At origin's default branch: levelled then (null: never moved by the sweep since the daemon started). */
   | { state: "level"; levelled_at: number | null }
-  /** Refused since `since`, on `files` now (the set may change while any file it was held on still conflicts). `told`: who has been asked for help this episode, each about its own files (empty until the grace passes). */
-  | { state: "stuck"; files: string[]; reason: string; since: number; told: CheckoutTold[] }
+  /** Refused since `since`, on `files` now (the set may change while any file it was held on still conflicts). `told`: who has been asked for help this episode, each about its own files (empty until the grace passes). `left`: how many times files left the hold while others kept it, when any did (levelAskClientId). */
+  | { state: "stuck"; files: string[]; reason: string; since: number; told: CheckoutTold[]; left?: number }
   /** Not levelled by the sweep, and why: off for this repo, a worktree, off the default branch, holds commits main lacks, a ship running. */
   | { state: "off"; reason: string };
 
@@ -106,12 +106,14 @@ export const LEVEL_STUCK_FILE_MS = 30 * 60_000;
 export const shellWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
 
 /**
- * The client id of a stuck level's ask to one writer: the device, the checkout, the episode (its files and start) and
- * the writer. The daemon's ask and the pipeline page's use the same one, so the server takes whichever comes first and
- * answers the other with that row: a writer hears of an episode once, whoever asks. A retry lands once too.
+ * The client id of a stuck level's ask to one writer: the device, the checkout, the episode (its files and start), the
+ * writer and which of the files are its own (`mine`), so a held file that changes hands makes a new ask. The daemon's
+ * ask and the pipeline page's use the same one, so the server takes whichever comes first and answers the other with
+ * that row: a writer hears of its files once, whoever asks. A retry lands once too. `left` (the level's) tells apart two
+ * asks over the same files when one of them left the hold in between and conflicted again.
  */
-export function levelAskClientId(a: { device_id: string; path: string; files: string[]; since: number; conversation: string }): string {
-  return `level-told:${a.conversation}:${checkoutHash([a.device_id, a.path, [...a.files].sort(), a.since])}`;
+export function levelAskClientId(a: { device_id: string; path: string; files: string[]; mine: string[]; since: number; left?: number; conversation: string }): string {
+  return `level-told:${a.conversation}:${checkoutHash([a.device_id, a.path, [...a.files].sort(), [...a.mine].sort(), a.since, ...(a.left ? [a.left] : [])])}`;
 }
 
 /** What not to do in a shared checkout, said in every brief about one (the stuck level's ask, the raced level's). */
@@ -146,7 +148,8 @@ function mergeNote(m: LevelMerge | undefined): string | null {
 /**
  * The words a stuck level's ask carries to one reader (the session that last wrote `mine`, or a finding for the files
  * nobody wrote): the checkout, how many of the conflicting files are this reader's and which, that the rest are
- * others' and told apart, and the one way out: bring upstream's change into each file by hand. The daemon adds what
+ * not its own, the one way out (bring upstream's change into each file by hand), and what happens to a session's edit
+ * if it is left: the daemon sets it aside (packages/cli/src/land/setAside.ts). The daemon adds what
  * it wrote on the machine (`local`): the list file, so only LEVEL_TOLD_PATHS_MAX files are named; a merge file per
  * file; the upstream commits. An ask sent from elsewhere (the pipeline page) has none of that, so it names every file
  * and, for each, the `git show` of upstream's version, quoted for the shell. One wording for both, so a writer reads
@@ -182,10 +185,11 @@ export function levelAskWords(
     ...shown,
     ...(local?.list && n > LEVEL_TOLD_PATHS_MAX ? [`  +${n - LEVEL_TOLD_PATHS_MAX} more`] : []),
     ...(local?.list ? [`The full list: ${local.list}`] : []),
-    ...(others > 0 ? [`The other ${others} conflicting file${others === 1 ? "" : "s"} belong${others === 1 ? "s" : ""} to other sessions, which are told separately: leave ${others === 1 ? "it" : "them"} alone.`] : []),
+    ...(others > 0 ? [`The other ${others} conflicting file${others === 1 ? " is" : "s are"} not yours: leave ${others === 1 ? "it" : "them"} alone.`] : []),
     ...(local?.commits?.length ? ["", `Upstream changed ${one ? "it" : "them"} in:`, ...local.commits] : []),
     "",
     ...wayOut,
+    ...(opts.whose === "session" ? [`Left unmerged for an hour, ${one ? "the edit is" : "the edits are"} saved whole under refs/codecast/set-aside/ and ${upstream}'s version takes ${one ? "its" : "their"} place, so leaving ${one ? "it" : "them"} is fine if the work has shipped or is no longer wanted here.`] : []),
     `Edit only the files named here${local?.list ? " and in the list" : ""}. ${LEVEL_FORBID}`,
     `Once ${one ? "it carries" : "they carry"} upstream's change, the next level sweep (within a minute) moves the checkout by itself.`,
   ].join("\n");

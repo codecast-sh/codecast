@@ -38,6 +38,7 @@ import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
+import type { RunLive } from "./liveRuns.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
@@ -184,7 +185,7 @@ export async function previewSessionChange(root: string, session: string, only?:
     .map((p) => ({ path: p, why: `its last commit came after this session's edits, which are still uncommitted, and they cannot be cut apart from another session's lines (${lines.tangled(p)}), so it stays out until those lines are committed` }));
   // A fix the session wrote after the brief to a file another run holds is said, so the brief names where it went.
   const elsewhere = ownPaths.filter((p) => claimed.has(p) && !named(mine, p) && fixedBy(mine, p))
-    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there; name it with --only to move it into this change` }));
+    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there` }));
   const held = [...wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! })), ...tangled, ...elsewhere];
   const kept = wrote.filter((p) => !heldWhy(p)).sort();
   // A file another session also changed goes in with only this session's lines when they can be told apart; one the
@@ -467,11 +468,11 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, branch
  * `since` (the fix's brief) even when the change's list does not name it, unless another live run of the session
  * froze it (claimedByOtherRuns); one whose files upstream now holds as the checkout does comes back as it was, landed.
  */
-async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas: string, since?: number): Promise<FrozenChange> {
+export async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas?: string, since?: number, placedLive?: RunLive): Promise<FrozenChange> {
   try {
     return await freezeSessionChange(root, before.conversation ?? before.session!, {
       branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since,
-      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before), branchWas,
+      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before, placedLive), branchWas,
     });
   } catch (err) {
     const landed = err instanceof NoSessionChange ? await pathsLandedOn(root, before.paths, before.tip) : null;
@@ -710,7 +711,7 @@ async function refuseCommittedCredentials(root: string, last: string, head: stri
  * one still moving after that is left as it is. Returns the new change, whether
  * anything moved, and what the carry held out.
  */
-export async function refreezeSessionChange(root: string, runDir: string, worktreePath: string | null, opts: { roster?: Roster; since?: number; resume?: string | null } = {}): Promise<{ change: FrozenChange; moved: boolean; held: FrozenChange["held"] }> {
+export async function refreezeSessionChange(root: string, runDir: string, worktreePath: string | null, opts: { roster?: Roster; since?: number; resume?: string | null; placedLive?: RunLive } = {}): Promise<{ change: FrozenChange; moved: boolean; held: FrozenChange["held"] }> {
   const { readFrozenChange, writeFrozenChange } = await import("./flowChangeFile.js");
   const before = readFrozenChange(runDir);
   if (!before || (rebuiltFrom(before) && !before.session && before.source !== "checkout")) throw new Error("The run's change did not come from a session, so there is no session's change to freeze again");
@@ -743,7 +744,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       await refuseCommittedCredentials(root, under, head);
       // What the worktree holds over that rebase is the session's own, carried as if made on the change as last frozen.
       const own = under === before.tip ? top : top === under ? before.tip : await replayCarry(root, under, top, before.tip, "the change as last frozen");
-      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since);
+      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since, opts.placedLive);
       // The freeze moved the branch to its tip, or left it (a change that came back landed): anywhere else, something committed.
       left = await branchAt();
       if (left !== change.tip && left !== branchWas) throw committedOn(before.branch, left, change.tip);

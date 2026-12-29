@@ -52,6 +52,8 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   const sentKey = `${conversationId}:${tool.id}`;
   const [remembered, setRemembered] = useState<PlanSent | undefined>(() => _planSent.get(sentKey));
   const [open, setOpen] = useState(false);
+  // Request changes was pressed with no note to send: the card says how to add one.
+  const [howToNote, setHowToNote] = useState(false);
   const exit = isExitPlanTool(tool.name);
   const plan = planOfInput(tool.input);
   const key = planNotesKey(messageId);
@@ -73,8 +75,8 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   // took it out of the queue), so nothing was answered.
   const cancelled = !!remembered && held && !row && !went;
   // The daemon refused the answer (it came too late, or the plan's menu has no line for it): the plan is open
-  // again. A newer answer still in the queue, on its way or not sent, speaks for the card instead.
-  const refused = useRefusedAfterSend(tool.id) && queued !== 'flight' && queued !== 'failed';
+  // again at once, whatever the queue still says of that answer. One made after the refusal speaks for the card.
+  const refused = useRefusedAfterSend(tool.id, row?.timestamp);
   const reopened = refused || cancelled;
   const state = reopened ? 'none' : queued;
   const sent = reopened ? undefined : answered;
@@ -99,7 +101,8 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
       if (fate === 'move') s.moveReviewComments(noteBatchId, key, messageId);
       else if (fate === 'drop') (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).forEach((c) => s.removeReviewComment(noteBatchId, c.id));
     }
-    const drop = stale && state === 'failed' && row;
+    // A refused answer leaves the queue too: read again later, it would speak for the next one.
+    const drop = row && (refused || (stale && state === 'failed'));
     if (drop) s.removeOptimisticMessage(conversationId, row._clientId ?? row._id);
     if (drop || reopened) {
       _planSent.delete(sentKey);
@@ -153,8 +156,8 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
     const content = planAnswerPayload(a, batch, tool.id);
     const store = useInboxStore.getState();
     // Queued before it is remembered: a remembered answer the queue does not hold reads as cancelled.
-    const clientId = store.addOptimisticMessage(conversationId, content);
-    noteCallSent(tool.id);
+    // Both keep the one time, so a relaunch still reads this answer as made after the refusal it follows.
+    const clientId = store.addOptimisticMessage(conversationId, content, undefined, undefined, noteCallSent(tool.id));
     _planSent.set(sentKey, { answer: a, clientId });
     setRemembered({ answer: a, clientId });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -192,16 +195,15 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
             </>
           ) : null}
           <Pressable
-            onPress={() => answer('changes')}
-            disabled={!canChange}
+            onPress={() => (canChange ? answer('changes') : setHowToNote(true))}
             style={[styles.btn, !canChange && styles.off]}
             accessibilityRole="button"
-            accessibilityState={{ disabled: !canChange }}
             accessibilityLabel={notes > 0 ? `Request changes, ${notes} ${notes === 1 ? 'note' : 'notes'}` : 'Request changes'}
             accessibilityHint={canChange ? undefined : 'Press and hold a part of the plan to add a note first'}
           >
             <RNText style={styles.btnText}>{notes > 0 ? `Request changes · ${notes}` : 'Request changes'}</RNText>
           </Pressable>
+          {howToNote && !canChange ? <RNText style={styles.howTo} accessibilityLiveRegion="polite">Hold a line to comment</RNText> : null}
         </RNView>
       </RNView>
     );
@@ -255,6 +257,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   title: { flex: 1, fontSize: 16, lineHeight: 22, fontWeight: '600', color: Theme.text },
   noText: { fontSize: 15, color: Theme.textMuted },
   actions: { gap: 8 },
+  howTo: { fontSize: 14, color: Theme.textMuted },
   btn: {
     minHeight: 44,
     justifyContent: 'center',

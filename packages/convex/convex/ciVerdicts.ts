@@ -17,7 +17,9 @@ import { runnerJob } from "./deploySchema";
 import { requestStatus } from "@codecast/shared/contracts/ciQueue";
 import { recordCiRun, type CiRun } from "./ingest";
 import { poolOf } from "./ciLeases";
-import { isRunOfKind } from "./ciStatus";
+import { isRunOfKind, markRunDue } from "./ciStatus";
+import { noteRunnerMainRun } from "./mainRedRunner";
+import { storageUrl } from "./lib/storageUrl";
 
 /**
  * A finished runner verdict on the pool's branch, as the github-ci source takes it: the same red-main alert and
@@ -108,9 +110,16 @@ export const record = mutation({
     if (outcome !== "written") for (const id of claimed) await ctx.storage.delete(id);
     // GitHub's readers (a deploy workflow, a branch ruleset) see the main run's verdict as the commit's `codecast/<name>`
     // status, and a landing run's beside it as `codecast/<name>-landing` (ciStatus.statusContext).
-    if (outcome === "written") await ctx.scheduler.runAfter(0, internal.ciStatus.post, { team_id: team, user_id: userId, repository, sha: args.sha.toLowerCase(), name: args.name, run_kind: args.run_kind });
+    if (outcome === "written") {
+      const run = { team_id: team, repository, sha: args.sha.toLowerCase(), name: args.name, run_kind: args.run_kind };
+      await markRunDue(ctx, run);
+      await ctx.scheduler.runAfter(0, internal.ciStatus.post, { ...run, user_id: userId });
+    }
     const mainRun = outcome === "written" ? runnerMainCiRun(args, repository, (await poolOf(ctx, team, repository))?.branch ?? "main", Date.now()) : null;
-    if (mainRun) await recordCiRun(ctx, { ...mainRun, team_id: team });
+    if (mainRun) {
+      await recordCiRun(ctx, { ...mainRun, team_id: team });
+      await noteRunnerMainRun(ctx, mainRun, args.jobs, team);
+    }
     const [stored] = (await rowsAt(ctx, team, repository, args.sha, args.name, "runner")).filter((r) => isRunOfKind(r, args.run_kind));
     return { sha: args.sha.toLowerCase(), run_id: stored?.run_id ?? null, status: stored?.status ?? null, conclusion: stored?.conclusion ?? null, written: outcome === "written" };
   },
@@ -169,7 +178,7 @@ export const log = query({
     const run = runs.find((r) => r.jobs?.some((j) => j.name === args.job));
     if (!run) throw new Error(runs.length ? `No job "${args.job}" in the runner's verdict on ${args.sha} (jobs: ${runs.flatMap((r) => (r.jobs ?? []).map((j) => j.name)).join(", ")}).` : `No runner verdict on ${args.sha}.`);
     const job = run.jobs!.find((j) => j.name === args.job)!;
-    const url = job.log_storage_id ? await ctx.storage.getUrl(job.log_storage_id) : null;
+    const url = await storageUrl(ctx, job.log_storage_id);
     return { sha: run.sha, name: run.name, job: job.name, url, encoding: "gzip" as const };
   },
 });

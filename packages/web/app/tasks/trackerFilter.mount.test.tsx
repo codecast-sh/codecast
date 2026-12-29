@@ -267,6 +267,34 @@ test("a saved view keeps the tracker, its container and the grouping, and opens 
   }
 }, 120_000);
 
+test("a switch of workspace keeps the saved tracker and drops its place, a reopen in the same workspace keeps both", async () => {
+  const saved = { tracker: "github", tracker_scope: "acme/api" };
+  seed([ownTask(), hubTask()], [source("src_hub", "github", "github_repo", "acme/api")], saved);
+  const view = () => useInboxStore.getState().clientState.ui?.task_view;
+  let page = await open("/tasks");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+  } finally {
+    await page.unmount();
+  }
+  expect(view()).toMatchObject(saved);
+
+  // The same workspace again, a fresh load: nothing is dropped.
+  page = await open("/tasks");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+    expect(view()).toMatchObject(saved);
+    // The viewer opens Personal: the repository belongs to the team they left.
+    await act(async () => { useInboxStore.getState().updateClientUI({ active_team_id: undefined } as any); });
+    await page.waitFor(() => !view()?.tracker_scope);
+    expect(view()?.tracker_scope).toBeFalsy();
+    expect(view()?.tracker).toBe("github");
+  } finally {
+    await page.unmount();
+    await act(async () => { useInboxStore.getState().updateClientUI({ active_team_id: TEAM_ID } as any); });
+  }
+}, 120_000);
+
 test("a saved view from before trackers opens as it did", async () => {
   seed([ownTask(), hubTask()], [source("src_hub", "github", "github_repo", "acme/api")], { status: "all", group: "status", priority: "medium", view_id: "old" });
   const page = await open("/tasks");

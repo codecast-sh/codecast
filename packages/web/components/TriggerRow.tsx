@@ -45,7 +45,7 @@ import { sessionCardTitle } from "../lib/sessionCard";
 import { getLabelColor } from "../lib/labelColors";
 import { copyToClipboard } from "../lib/utils";
 import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTimes, taskStateLabel } from "./triggerCadence";
-import { triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { TriggerRunList, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
 import { isTriggerEditable } from "../lib/triggerEditable";
 
@@ -164,10 +164,13 @@ const VERB_BTN = "p-1 rounded transition-[color,background-color,transform] dura
 export type TriggerVerbAction = (taskId: string, verb: "pause" | "resume" | "runNow" | "cancel" | "reactivate") => void;
 
 export const TriggerRowItem = memo(function TriggerRowItem({
-  row, variant = "roster", activeSessionId, onOpen, highlighted, isNext, onNavigated, onEdit, onDuplicate, onDelete, actions, history,
+  row, variant = "roster", hostSession, activeSessionId, onOpen, highlighted, isNext, onNavigated, onEdit, onDuplicate, onDelete, actions, history,
 }: {
   row: TriggerRow;
   variant?: TriggerRowVariant;
+  // The session card or home group this row sits under (null under a project
+  // group), so the child arrow says how the trigger relates to that host.
+  hostSession?: Pick<InboxSession, "_id" | "agent_task_id"> | null;
   activeSessionId?: string | null;
   // The row's primary click. Rosters open the conversation behind the
   // schedule; the page opens the trigger's own page.
@@ -337,7 +340,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
           } ${paused ? "opacity-55 hover:opacity-90" : ""}`}
         >
           <div className="flex gap-1.5 min-w-0">
-            {arrow && <SchedChildArrow label={row.kind === "loop" ? "Loop: the agent wakes itself in this session" : "Trigger: fires into this session"} />}
+            {arrow && <SchedChildArrow label={triggerChildArrowLabel([row], hostSession ?? null)} />}
             <div className={`min-w-0 flex-1 ${page ? "space-y-1" : "space-y-0.5"}`}>
               {/* ── Line 1: name · cadence · next fire ── */}
               <div className="flex items-center gap-1.5 min-w-0">

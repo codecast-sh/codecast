@@ -3,6 +3,7 @@ import { childProducingNow, deriveSessionActivity, classifyWorkState, trustedAge
 import { agentAnswersRow, agentOwnerOfRow, openTasksVouchForWaiting, ownerToldThisEpisode } from "@codecast/shared/contracts";
 import { inboxOwnersOf } from "./lib/inboxOwners";
 import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { armedTriggerHomeLoader, isArmedTriggerHome, isArmedLoopHome } from "./dormancy";
 
 // The one work-state classifier for every CLI surface that lists sessions
@@ -86,6 +87,7 @@ export function cliSessionClassifier(ctx: any, now: number) {
       daemonAlive,
       activity: conv.activity,
       agentType: conv.agent_type,
+      runsInParent: runsInParentProcess(conv),
       now,
     });
     let awaitingInput = false;

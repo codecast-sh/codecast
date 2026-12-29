@@ -29,7 +29,7 @@ writes files nobody in the checkout has changed.
 | Replay | The checkout's own unlanded commits, then the new ones, are rebased onto upstream in the object store (`git merge-tree --write-tree --merge-base`). A commit upstream already holds is dropped. | `replay.ts` |
 | Import gap | When groups are held, a shipped file that imports a held file stops the pass: the tree would typecheck and the commit would not. | `importGaps` |
 | Level | The checkout moves to the result. Files equal to the result are only re-indexed; files nobody touched are rewritten; files edited since the freeze are merged three-way from their frozen content, so typing during a ship is kept, never overwritten. | `level.ts` |
-| Check | `[ship] check` runs in the checkout, then the test files the pass changed. `CAST_SHIP_BASE` names the upstream commit the pass replayed onto, so `cast check --changed-since $CAST_SHIP_BASE` checks only the programs holding a changed file. Errors only in files the pass left out are ignored. With more projects than the machine's watcher cap (6 here, 7 projects), a pass touching all of them cold-starts one or two programs, about two minutes. | `runPlan` |
+| Check | `[ship] check` runs in the checkout, then the test files the pass changed. `CAST_SHIP_BASE` names the upstream commit the pass replayed onto, so `cast check --changed-since $CAST_SHIP_BASE` checks only the programs holding a changed file. Errors only in files the pass left out are ignored. | `runPlan` |
 | Deploy, push | `before_push` deploy steps whose paths match, then the push. If upstream moved meanwhile, the commits replay onto it and the checkout levels again. Then `after_push` steps. The repository's lease on the server (`land/repoLease.ts`) is held from the first `before_push` step through the push, so a change flow's Merge station on any machine never deploys or merges in between (flows.md, Merge). | `runPlan` |
 
 On the real checkout (768 files, 43 sessions) a plan takes under a second warm
@@ -180,10 +180,7 @@ only beside hunks where upstream added lines and removed none, or when the
 edit only deletes lines. Beside a hunk where upstream removed lines, an added
 line could be an edited copy of what it removed, which no reading of the lines
 tells from an edit to its neighbour; keeping it would revert upstream's change
-on the next ship with nobody told, so the file holds and reaches a person.
-The writer of a held file is the one who can unblock it: they are told to
-copy upstream's change in and keep their own edit at least one line away
-from it.
+on the next ship with nobody told, so the file holds and is settled as below.
 
 A change the change flow froze from this checkout's edits lands from its own
 worktree and leaves those edits here. So Land levels the checkout right after
@@ -202,21 +199,64 @@ once HEAD holds it, whatever moved HEAD there. Every level of the checkout
 reads the record the same way (`levelWithRecord`): the sweep, Land and
 `cast land level`. When another file holds the level at Land, Land
 logs it and the record waits for the sweep, which uses it once that file is
-settled; the writers of the holding file hear through the asks below. Once the level has
-refused on the same files for 30 minutes (`LEVEL_STUCK_FILE_MS`), the
-checkout report asks for help (`land/checkoutReport.ts`, `tellWriters`). It
-groups the conflicting files by the session that wrote each last, as the
-ship pass attributes its groups, and tells each writer once per episode
-about its own files only. The files no session wrote go to one finding on
-the repository's project. An episode is the set of files. It ends when the
-checkout levels or the sweep stops levelling it for good (the repo turns it
-off, a worktree, off the branch, commits upstream lacks). A ship, a rebase or
-an unreadable HEAD only pauses it: the checkout shows off meanwhile, and the
-episode carries on after. A level whose HEAD moved off its base asks nobody.
+settled; the holding file is settled as below.
+
+A copy of a version upstream shipped between HEAD and the level's target is not
+a conflict: upstream's version replaces it, also when the file was added since
+HEAD. A version older than HEAD's still holds, since it may be a deliberate
+revert.
+
+Once a file has held the level for 30 minutes (`LEVEL_STUCK_FILE_MS`), the
+checkout report settles it (`land/checkoutReport.ts`, `settleBy`) by whether
+the session that wrote it last is around, as the ship pass attributes files.
+Around means in the middle of a turn, or its transcript moved within the last
+30 minutes.
+
+- **Nobody is around** (the writer finished, or no session wrote the file) and
+  the file itself has not been written for 30 minutes: the daemon sets the edit
+  aside (`land/setAside.ts`). It commits the held files, exactly as they are on
+  disk, on top of HEAD under `refs/codecast/set-aside/<time>-<sha>`, then levels,
+  letting upstream's version replace a file only while its disk still holds the
+  blob that was saved. No agent runs and no model is called. The writer is told
+  once, and only if its transcript moves again within 14 days, so a session that
+  never comes back costs nothing. Files no session wrote get one finding on the
+  repository's project, saying where the edit is.
+- **The writer is around**: it is asked once to merge its own files
+  (`tellWriters`) and has an hour from the ask (`LEVEL_IDLE_WRITER_MS`), also
+  when it stops before then. If the file is still unmerged after that, and the
+  writer is not in the middle of a turn, the edit is set aside: a writer still
+  around is told at once, one that stopped when it comes back. A file that leaves the hold and conflicts again
+  later is asked about again, with a new hour: `left` counts the times files
+  left, and is part of the ask's client id here and on the pipeline page. A
+  writer that cannot be asked keeps its edit until it finishes.
+
+Nothing is asked or set aside until every transcript that could name the writer
+has been read; what is read is kept, so each pass gets further. A file that has
+held for 4 hours whatever the reason (`LEVEL_UNSETTLED_MS`: always being
+written, a writer never quiet, a path that is not a file) gets one finding an
+episode. The save is recorded in the daemon's state before the level moves
+anything, so a daemon stopped partway still finds which files were replaced
+(`confirmAside`) and tells their writers.
+
+A level is all or nothing, so edits are set aside only when that frees every
+file it is held on; until then the others wait for the writer being asked. To
+bring an edit back, read it with `git diff <ref>^ <ref>` or `git show
+<ref>:<file>` and redo it on the current version.
+
+This replaced an agent started after an hour to do the same by hand: 38 of them
+ran on one Mac in 11 days, 717 model calls, nearly all to save an edit and take
+main's version.
+
+An episode is the set of files. It ends when the checkout levels or the sweep
+stops levelling it for good (the repo turns it off, a worktree, off the branch,
+commits upstream lacks). A ship, a rebase or an unreadable HEAD only pauses it:
+the checkout shows off meanwhile, and the episode carries on after. A level
+whose HEAD moved off its base asks nobody.
 
 Each writer's brief (`heldBrief` in `land/levelConflicts.ts`) names up to eight
 of its conflicting files and points at a list file holding all of them. It
-says the other conflicting files belong to other sessions, told separately.
+says the other conflicting files are not its own, and that an edit left
+unmerged for an hour is set aside.
 It lists the upstream commits that touched its files, and it points at a
 three-way merge with conflict markers for each file under
 `.git/codecast/level-conflicts/<path>`: upstream's version when the file was
@@ -233,7 +273,8 @@ and the `git show` of upstream's version of each.
 The brief is a machine wake from codecast's level sweep (origin
 `scheduler`), so it leaves the writer's pinned state and a hidden stash
 alone, and it revives a killed writer. Its client id (`levelAskClientId`)
-comes from the device, the checkout, the episode and the writer. A retried
+comes from the device, the checkout, the episode, the writer and which files
+are its own, so a held file that changes hands is a new ask. A retried
 send lands once, and a writer already told from the pipeline page, whose ask
 carries the same id, is answered with that ask rather than a second. A send
 that takes over 10 seconds counts as failed. A failed send is not recorded as
@@ -245,27 +286,6 @@ deliver to are kept in the daemon's `checkout-state.json`, so a
 restart neither forgets nor asks again. Merge files already made against the
 same upstream commit are left as they are, since the writer may be resolving
 one.
-
-Writers are often finished sessions, and a finding can sit unread, so a level
-held for an hour (`LEVEL_OWNER_MS`) starts an agent to clear it, once per
-episode and with no card to a person, since nothing it does loses work
-(`startClearer` in `land/checkoutReport.ts`). It is spawned through
-`/cli/spawn` on this machine, in the checkout, nested under the session that
-last wrote a held file, else the newest session with work in the checkout,
-else the newest session that worked in the checkout at all
-(`newestSessionOnMachine`: its folder, a folder under it or a worktree,
-confirmed by the folder each transcript records, since a project dir's name
-cannot tell `~/code/sit` from its sibling `~/code/sit-data`), so its result
-reaches that session and not an inbox. A checkout whose writers are long gone
-is the one most in need of clearing, so it is never skipped for want of a
-writer, nor for transcripts not yet read through; with no such session the
-daemon logs that once and looks again on the backoff. Its brief (`ownerBrief`):
-take main's version of an edit already on main, ask a writer still working to
-settle its own file, and save any other edit as a patch under
-`<git common dir>/codecast/saved/` before writing main's version over it,
-never moving the checkout (no switch, checkout, stash, reset, commit or add),
-then run `cast land level` until it levels. A start that fails is tried again
-after 1, 2, 4 ... minutes.
 
 Known limit: a teammate's session gets no brief. The server delivers this
 machine's messages only to its own user's conversations, so such a writer

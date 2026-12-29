@@ -140,7 +140,9 @@ function openWhereAccountsRun() {
 
 function WaitLane({ lane, now, recoveryDevice }: { lane: BlockedLane; now: number; recoveryDevice?: RecoveryDevice }) {
   const resumesIn = lane.resumesAt ? formatCountdown(lane.resumesAt - now) : null;
-  const spent = lane.heldAccounts > 1 ? `All ${lane.heldAccounts} accounts used up` : `${lane.fleetEmails.length === 1 ? short(lane.fleetEmails[0]) : "Its account"} used up`;
+  // The one account they can run is the spent one; the login they run now may only be signed out.
+  const only = lane.heldAccounts[0] ?? (lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : undefined);
+  const spent = lane.heldAccounts.length > 1 ? `All ${lane.heldAccounts.length} accounts used up` : `${only ? short(only) : "Its account"} used up`;
   const accounts = [...lane.fleetEmails, ...lane.unavailable.map(([e, why]) => `${e} (${why})`)].join(", ");
   return (
     <>

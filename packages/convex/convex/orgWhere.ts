@@ -18,7 +18,7 @@ import { computeOrgRoles, requireWorkspaceCaller } from "./org";
 import { roleCardOf } from "./lib/roleRouteUp";
 import { sessionWork } from "./lib/orgOwnership";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { activeTeamMembershipFor } from "./lib/access";
+import { accessJudgeFor, activeTeamMembershipFor, canAccessConversation } from "./lib/access";
 import { namerFor } from "./lib/personNaming";
 import { computeProjectContext, sessionProject } from "./projectContext";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
@@ -70,10 +70,14 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   const project_context = await computeProjectContext(ctx, userId, project, conv);
   const byId = new Map(roles.map((r) => [String(r._id), r]));
 
-  const [task, plan]: any[] = await Promise.all([
-    conv?.active_task_id ? ctx.db.get(conv.active_task_id) : null,
-    work.plan_id ? ctx.db.get(work.plan_id as any) : null,
-  ]);
+  // The session may be bound to work its person can no longer open, and started by a session never shared with them:
+  // each is named only when they may open it.
+  const mayRead = await accessJudgeFor(ctx, userId);
+  const readable = async (table: "tasks" | "plans", id: any) => {
+    const row: any = id ? await ctx.db.get(id) : null;
+    return row && (await mayRead(table, row)) ? row : null;
+  };
+  const [task, plan]: any[] = await Promise.all([readable("tasks", conv?.active_task_id), readable("plans", work.plan_id)]);
 
   let how: OrgSeatHow = "none";
   let seatRoles: any[] = [];
@@ -109,7 +113,8 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
     }
   }
 
-  const lead: any = conv?.parent_conversation_id ? await ctx.db.get(conv.parent_conversation_id) : null;
+  const parent: any = conv?.parent_conversation_id ? await ctx.db.get(conv.parent_conversation_id) : null;
+  const lead: any = parent && (await canAccessConversation(ctx, userId, parent)) ? parent : null;
   const person: any = conv ? await ctx.db.get(conv.owner_user_id ?? conv.user_id) : null;
   const ref = (row: any): Ref => (row ? { short_id: row.short_id ?? null, title: row.title ?? "" } : null);
   const seatIds = new Set(seatRoles.map((r) => String(r._id)));

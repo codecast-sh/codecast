@@ -56,6 +56,7 @@ import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
 import { EVICTED_LINE, REPLACED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
 import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
+export * from "./checkBunRuns.js";
 import { projectHeapMb, readCheckConfig, type CheckProject } from "./checkConfig.js";
 
 export * from "./checkConfig.js";
@@ -312,6 +313,8 @@ export const outputPath = (dir: string): string => path.join(dir, "diagnostics.t
 export const logPath = (dir: string): string => path.join(dir, "watch.log");
 /** tsc's incremental state for the program, rewritten by tsc after every pass. */
 export const buildInfoPath = (dir: string): string => path.join(dir, "tsbuildinfo");
+/** The files a bun run's program held (checkBun.ts), as `{ fileNames }`: bun's own build info is a format only bun reads. */
+export const bunProgramPath = (dir: string): string => path.join(dir, "bun-program.json");
 /** Left by --fresh: the next watcher builds cold rather than seed from another checkout's pass. */
 export const noSeedPath = (dir: string): string => path.join(dir, "no-seed");
 

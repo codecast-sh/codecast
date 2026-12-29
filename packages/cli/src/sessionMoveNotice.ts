@@ -50,6 +50,9 @@ export interface CheckoutFacts {
     /** Set when the snapshot was found but its tree couldn't be materialized. */
     applyError?: string;
   };
+  /** Why the previous machine's snapshot, which is there or may be, was not
+   * replayed. The move is then not complete, and the notice says so. */
+  notRestored?: string;
 }
 
 /** Set only when the session changed hands between accounts. */
@@ -132,6 +135,12 @@ export function reorientationNotice(f: ReorientationFacts): string | null {
   } else if (f.checkout) {
     lines.push(
       `The working tree here is a checkout that already existed on this machine, not a copy of the previous machine's. Its branch and its uncommitted state are its own — do not assume they match what you left.`,
+    );
+  }
+
+  if (f.checkout?.notRestored) {
+    lines.push(
+      `This move is not complete: the previous machine's uncommitted work was not restored here, because ${f.checkout.notRestored}. The move deleted nothing on that machine. Tell the user before you redo any of that work, and compare a snapshot with this branch before you take it over.`,
     );
   }
 

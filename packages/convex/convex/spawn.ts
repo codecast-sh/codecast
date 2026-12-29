@@ -30,7 +30,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
 import { ownDevice } from "./lib/startQueue";
-import { accountSpawnProblem } from "./ccAccountsShared";
+import { accountSpawnProblem } from "./lib/spawnAccount";
 import { poolMasks } from "./lib/poolLogins";
 
 async function getAuthenticatedUserId(
@@ -615,7 +615,8 @@ export async function personWords(ctx: { db: any }, userId: Id<"users">): Promis
 
 /** Mark a new session fire and forget: nobody watches it, and it is born out of sight. */
 export async function markFireAndForget(ctx: { db: any }, userId: Id<"users">, conversationId: Id<"conversations">): Promise<void> {
-  const hide = fireAndForgetBirthFields(Date.now());
+  const row = await ctx.db.get(conversationId);
+  const hide = fireAndForgetBirthFields(row.started_at);
   // A team-owned session keeps each person's hide on their own triage row, as Close writes it.
   if (await isTeamOwnedConversation(ctx, conversationId)) {
     await recordViewerTriage(ctx, userId, conversationId, hide);

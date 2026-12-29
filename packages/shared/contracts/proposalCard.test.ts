@@ -7,7 +7,7 @@ const good = {
   today: "A contact gets two near-identical emails minutes apart.",
   after: "The contact gets one email.",
   cause: { line: "The sender does not check whether a replacement is being written.", where: ["backend/src/jobs/dispatchEmails.ts:4837"] },
-  case: { signal: "sg-1954", asked: "Sefi, owed new Zoom slots", quote: "Sorry about that, here are new times.", missing: "Times she already declined" },
+  case: { signal: "sg-1954", asked: "Runa, owed new Zoom slots", quote: "Sorry about that, here are new times.", missing: "Times she already declined" },
   risk: { class: "review", reason: "Every outgoing email briefly waits" },
 };
 
@@ -41,11 +41,11 @@ test("a recommendation names one of the gate's answers and says why in one sente
 });
 
 test("a case shows a line someone received and what it gets wrong: an empty quote or missing is refused (tc-20, tc-43)", () => {
-  const caseOf = (c: Record<string, unknown>) => ({ ...good, case: { signal: "sg-2118", asked: "Forrest, called back for a yes or no", ...c } });
+  const caseOf = (c: Record<string, unknown>) => ({ ...good, case: { signal: "sg-2118", asked: "Halvard, called back for a yes or no", ...c } });
   const fields = (v: ReturnType<typeof validateProposalCard>) => (v.ok ? [] : v.errors.map((e) => e.split(":")[0]));
-  expect(fields(validateProposalCard(caseOf({ quote: "", missing: "Never named Eric" })))).toEqual(["case.quote"]);
-  expect(fields(validateProposalCard(caseOf({ quote: "Hey Forrest, this is Robert with Union." })))).toEqual(["case.missing"]);
-  expect(fields(validateProposalCard(caseOf({ quote: "[About the match with Eric Ko]", missing: "Never named Eric" })))).toEqual(["case.quote"]);
+  expect(fields(validateProposalCard(caseOf({ quote: "", missing: "Never named Nils" })))).toEqual(["case.quote"]);
+  expect(fields(validateProposalCard(caseOf({ quote: "Hey Halvard, this is Robert with Union." })))).toEqual(["case.missing"]);
+  expect(fields(validateProposalCard(caseOf({ quote: "[About the match with Nils Bo]", missing: "Never named Nils" })))).toEqual(["case.quote"]);
   expect(validateProposalCard(caseOf({ quote: "So we're paid a success [fee], only when an introduction turns into something real.", missing: "Pitches a fee on a regulated raise" })).ok).toBe(true);
 });
 

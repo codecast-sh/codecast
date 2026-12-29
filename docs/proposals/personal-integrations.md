@@ -49,9 +49,8 @@ Calendar, contacts and voice follow once these are in place (phase 4).
 **One new line on Union's existing Linq partner account** (decision sd-5120).
 Numbers are assigned by a Linq rep and can't be bought through the API
 (`/v3/phone_numbers` lists and updates; there is no purchase endpoint). Union's
-account held two lines, both used by Union's outreach. Codecast's line is
-+1 650 792 7134 (Linq id 40185a1d-7ca0-4591-bf17-4ea9481cb9cf). Sharing an
-account sets two rules:
+account held two lines, both used by Union's outreach. Codecast has
+a line of its own. Sharing an account sets two rules:
 
 - **Every send pins `from` to codecast's line.** Linq's advice is to leave
   `from` out so it can load-balance. On a shared account that would let

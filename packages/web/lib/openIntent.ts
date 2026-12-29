@@ -31,10 +31,12 @@
 // already consumed and is swallowed, so nothing moves in the current view.
 
 import { useInboxStore } from "../store/inboxStore";
-import { bridge, isDesktop, isDetachedTabWindow } from "./desktop";
+import { borrowsTabShell, bridge, isDesktop, isDetachedTabWindow } from "./desktop";
 import { routeElsewhere } from "./desktopApps";
 import { appPathOf } from "./browserPane";
 import { pathLabel, conversationTabPath, inboxTabSessionId } from "./pathLabel";
+import { settingsSectionForPath } from "./settingsSections";
+import { routerNavigate } from "./tabRoutes";
 import { interceptSettingsNav, isNonTabRoute, shouldUseTabRouting, tabNavigate } from "../src/compat/tabRouting";
 
 // The stage (lib/stage.ts) is web only: it carries the pane UI and, through it,
@@ -226,8 +228,14 @@ export function navigateHere(path: string): void {
  * a stage too narrow to split then did nothing at all.
  */
 function goHere(path: string): void {
-  if (interceptSettingsNav(path)) return;
-  if (shouldUseTabRouting(path)) tabNavigate(path, "push");
+  const settings = interceptSettingsNav(path);
+  if (settings) {
+    // The query a settings link carried, for the panel that reads it (as the Link shim does).
+    if (settings.carryUrl) routerNavigate(settings.carryUrl, "replace", window.history.state);
+    return;
+  }
+  // A detached window has no tab of its own; tabNavigate moves its router instead.
+  if (shouldUseTabRouting(path) || (borrowsTabShell() && !isNonTabRoute(path))) tabNavigate(path, "push");
   else window.location.assign(path);
 }
 
@@ -300,6 +308,36 @@ function onCaptureClick(e: MouseEvent): void {
   divertNavigation(path);
 }
 
+/** Follow a plain click on an in-app link that nobody handled.
+ *
+ *  Left alone, the browser loads the href as a page and reloads the whole app.
+ *  Two kinds of link end up here:
+ *
+ *  - A raw `<a href="/…">` with no handler of its own (a session's name on a
+ *    chat message was one). A page the shell can show opens in the app, in
+ *    whichever window owns it, and a settings section opens its modal; a page
+ *    outside the shell stays the browser's to load.
+ *  - A link redrawn away before its handler ran. React handles a click in two
+ *    listeners on its root, capture then bubble, and a store write in the first
+ *    redraws the page before the second. A click on a link in an unfocused pane
+ *    is one: the pane takes focus on the way down (StageSplitView), and in a
+ *    busy conversation that redraw replaces the link, or only the icon or label
+ *    pressed inside it. React finds no handler from an element it has removed.
+ *
+ *  This runs after React. The link comes from the event's path, which keeps the
+ *  ancestors the click started with; a removed target may no longer have them.
+ *  Inside an editor a click on a link places the caret, so it is left alone. */
+function onUnhandledLinkClick(e: MouseEvent): void {
+  if (e.defaultPrevented || e.button !== 0 || e.altKey || openTargetForClick(e)) return;
+  const a = e.composedPath().find((n) => n instanceof Element && n.matches("a[href]")) as HTMLAnchorElement | undefined;
+  const path = a && !a.isContentEditable ? anchorAppPath(a) : null;
+  if (!path) return; // no link, or the browser's to keep (external, _blank…)
+  const redrawn = (e.target as Node | null)?.isConnected === false;
+  if (!redrawn && isNonTabRoute(path) && !settingsSectionForPath(path)) return;
+  e.preventDefault();
+  navigateHere(path);
+}
+
 /** Install for the window (DashboardLayout mounts it). Reference-counted, so
  *  a second shell mount (HMR, a nested layout) never doubles the listener.
  *  Returns the uninstaller. */
@@ -311,11 +349,14 @@ export function installOpenIntent(): () => void {
   if (installs++ === 0) {
     window.addEventListener("click", onCaptureClick, true);
     window.addEventListener("auxclick", onCaptureClick, true);
+    // Bubble phase, on window: after React's root listener has had the click.
+    window.addEventListener("click", onUnhandledLinkClick);
   }
   return () => {
     if (--installs > 0) return;
     window.removeEventListener("click", onCaptureClick, true);
     window.removeEventListener("auxclick", onCaptureClick, true);
+    window.removeEventListener("click", onUnhandledLinkClick);
     endClickIntent();
   };
 }

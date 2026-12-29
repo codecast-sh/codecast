@@ -21,6 +21,7 @@ describe("the codecast event catalog", () => {
       ["first_session_synced", { agent_type: "claude_code" }],
       ["first_session_synced", { agent_type: "muse" }],
       ["first_session_synced", { agent_type: "antigravity" }],
+      ["session_overview_model_call", { kind: "overview", model: "claude-opus-5-6", ok: true, estimated: false, input_tokens: 9000, output_tokens: 1200 }],
       ["nux_tour_opened", {}],
       ["nux_tour_step", { step: 2 }],
       ["nux_tour_finished", { step: 4 }],
@@ -98,6 +99,7 @@ describe("the codecast event catalog", () => {
       ["call_scribe_repair", { room: "dm", who: "me" }],
       ["call_rejoined", { attempts: 2, ms: 3400 }],
       ["call_rejoin_failed", { attempts: 9, ms: 90000 }],
+      ["scheduled_job_lag", { seconds: 1560, waiting: true }],
     ];
     for (const [name, properties] of calls) {
       const result = validateEvent(CODECAST_EVENTS, name, properties);

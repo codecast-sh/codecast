@@ -71,6 +71,18 @@ export const CODECAST_EVENTS = defineCatalog({
   },
   desktop_dmg_downloaded: { version: { type: "string", max: 32 } },
 
+  // One model call for a session overview (Convex sessionNarrativeWriter), on the
+  // session's owner. Tokens and model rather than dollars, so a price can be
+  // corrected later. `estimated`: the API reported no usage.
+  session_overview_model_call: {
+    kind: { type: "string", values: ["notes", "overview"] },
+    model: { type: "string", max: 48 },
+    ok: { type: "boolean" },
+    estimated: { type: "boolean" },
+    input_tokens: COUNT,
+    output_tokens: COUNT,
+  },
+
   // The weekly card (convex weeklyCards.ts): built (Convex, by the person or the
   // Monday sweep), published and shared (client), and its public page opened
   // by a person (web server, personless). Footer clicks arrive as
@@ -82,6 +94,10 @@ export const CODECAST_EVENTS = defineCatalog({
   weekly_card_published: { show_projects: { type: "boolean" }, show_tokens: { type: "boolean" } },
   weekly_card_share_pressed: { target: { type: "string", values: ["copy", "x", "bluesky", "reddit"] } },
   weekly_card_viewed: {},
+
+  // How late scheduled jobs start (convex jobLag.ts, every two minutes, personless): the last probe's delay, or how
+  // long the one still waiting has waited so far.
+  scheduled_job_lag: { seconds: COUNT, waiting: { type: "boolean" } },
 
   // Install and activation funnel (Convex, identified by users._id).
   setup_token_generated: {},

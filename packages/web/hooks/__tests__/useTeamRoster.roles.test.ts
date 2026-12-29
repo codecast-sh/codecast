@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { withRoleIdentities, type RosterIdentity } from "../useTeamRoster";
 import type { RoleRows } from "../../lib/sessionIdentity";
 
-const BOT = "kd72wjbnhf1exb75acb92rtwzx8gvdva";
+const BOT = "kd700000000000000000000000000b0t";
 const rows: RoleRows = {
   roles: [{ _id: "or1", short_id: "or-59", name: "Cam's Engineering Co-worker", handle: "cam-coworker", avatar: "hare", status: "active", given_name: "Hazel" }],
   anchors: [{ bot_user_id: BOT, org_role_id: "or1" }],

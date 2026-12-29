@@ -43,17 +43,17 @@ describe("a station's line is cut only at a sentence end", () => {
 describe("a finding about something else under a title that rests on nothing", () => {
   const rule = "A change to outbound cold email ships only after an A/B test shows it works as well as what it replaces.";
   const stub = (id: string, attach: string) => ({ _id: id, title: rule, source: "agentwatch", subject: "match", attach, created_at: 1, detail_md: `**${rule}** (severity 5/10, x)\n\nplaceholder\n\n1 finding in this AgentWatch cluster (match judge).` });
-  const gadi = { _id: "g", title: `Not met: ${rule}`, source: "agentwatch", subject: "x", attach: "fingerprint", created_at: 2, detail_md: `**${rule}** (severity 6/10, x)\n\nUnion pitched Gadi to Elana as an Innovation Theater candidate. The only need Gadi told us about is a Series A raise from investors.` };
-  const onTopic = { ...gadi, _id: "e", detail_md: `**${rule}**\n\nThe new cold email went out to every contact without a test against the old one.` };
+  const lasse = { _id: "g", title: `Not met: ${rule}`, source: "agentwatch", subject: "x", attach: "fingerprint", created_at: 2, detail_md: `**${rule}** (severity 6/10, x)\n\nUnion pitched Lasse to Ingrid as a Demo Showroom candidate. The only need Lasse told us about is a Series A raise from investors.` };
+  const onTopic = { ...lasse, _id: "e", detail_md: `**${rule}**\n\nThe new cold email went out to every contact without a test against the old one.` };
 
-  test("ct-57470: the Gadi finding shares no subject word with the A/B rule", () => {
-    expect([...offTopicFindings(rule, [stub("a", "new"), stub("b", "judge"), gadi])].map((r) => r._id)).toEqual(["g"]);
+  test("ct-57470: the Lasse finding shares no subject word with the A/B rule", () => {
+    expect([...offTopicFindings(rule, [stub("a", "new"), stub("b", "judge"), lasse])].map((r) => r._id)).toEqual(["g"]);
   });
   test("a finding that talks about the rule's subject stays on it", () => {
     expect(offTopicFindings(rule, [stub("a", "new"), onTopic]).size).toBe(0);
   });
   test("a supported problem is never judged", () => {
-    expect(offTopicFindings(rule, [{ ...onTopic, attach: "new", created_at: 0 }, gadi]).size).toBe(0);
+    expect(offTopicFindings(rule, [{ ...onTopic, attach: "new", created_at: 0 }, lasse]).size).toBe(0);
   });
 });
 

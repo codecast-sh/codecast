@@ -16,7 +16,7 @@ export function useSyncArtifacts(enabled = true) {
 }
 
 const artifactSig = (a: any) =>
-  `${a.title}|${a.version}|${a.updated_at}|${a.views ?? 0}|${a.comments_open ?? 0}|${a.has_thumb ? 1 : 0}|${a.expires_at ?? ""}|${a.has_password ? 1 : 0}|${a.email_gate ? 1 : 0}|${a.edit_mode ?? ""}|${a.mine ? 1 : 0}|${a.workspace ?? ""}`;
+  `${a.title}|${a.version}|${a.updated_at}|${a.views ?? 0}|${a.comments_open ?? 0}|${a.has_thumb ? 1 : 0}|${a.expires_at ?? ""}|${a.has_password ? 1 : 0}|${a.email_gate ? 1 : 0}|${a.card_only ? 1 : 0}|${a.edit_mode ?? ""}|${a.mine ? 1 : 0}|${a.workspace ?? ""}`;
 const newestFirst = (a: any, b: any) => (b.updated_at ?? 0) - (a.updated_at ?? 0);
 
 /** Reader: the visible artifacts in the active workspace, newest first. Each

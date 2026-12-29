@@ -27,6 +27,19 @@ describe("sign-in flows on a daemon whose beats run late", () => {
     expect(f.device.cc_mint_flow).toMatchObject({ status: "pending", profile: "work" });
   });
 
+  test("the machine signs in as a saved login of its own when asked, never as a pooled copy", async () => {
+    const f = fixture(0);
+    f.device.cc_accounts.profiles.push({ name: "pool-ann", email: "ann@example.com", pool_share_id: "s1" });
+    await (requestLoginFlow as any)._handler(f.ctx, { device_id: "mini", email: "work@example.com" });
+    expect(f.device.cc_login_flow).toMatchObject({ status: "pending", email: "work@example.com" });
+    // No profile: the credential becomes the machine's login, not that profile's own.
+    expect(f.tables.daemon_commands.map((c) => JSON.parse(c.args))).toEqual([{ email: "work@example.com" }]);
+    for (const email of ["ann@example.com", "nobody@example.com"]) {
+      await expect((requestLoginFlow as any)._handler(f.ctx, { device_id: "mini", force: true, email })).rejects.toThrow("not saved");
+    }
+    expect(f.tables.daemon_commands).toHaveLength(1);
+  });
+
   test("a daemon unseen for a whole flow lifetime is still offline", async () => {
     const f = fixture(LOGIN_FLOW_STALE_MS + 1_000);
     await expect((requestLoginFlow as any)._handler(f.ctx, { device_id: "mini" })).rejects.toThrow("offline");

@@ -28,6 +28,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { redactSecrets } from "../redact.js";
 import { AuthExpiredError, PlanDocGoneError } from "../syncRefusals.js";
 import { notePlanId, planAdoption, planIdOwner, planModePlanMap, planModeSynced, planModeVersions, savePlanModeCache, type PlanVersionState } from "./state.js";
 
@@ -38,10 +39,15 @@ export interface PlanSave {
   /** The ExitPlanMode tool call and the time it was made (ms): what lets the server keep each version once and show the newest. */
   toolUseId?: string;
   calledAt?: number;
+  /** The key the doc is found by again: a save under the same key replaces its text and answers without a plan short id. */
   sourceFile: string;
+  /** The doc an earlier save made: when it is gone or archived, nothing is saved and PlanDocGoneError says so. */
   docId?: string;
+  /** Told the id of the doc the save wrote. */
   onDoc: (docId: string) => void;
 }
+/** What SyncService.syncPlanFromPlanMode takes: a save without a key makes a doc of its own. */
+export type PlanSaveRequest = Pick<PlanSave, "sessionId" | "planContent"> & Partial<PlanSave>;
 
 export interface PlanVersionDeps {
   save: (p: PlanSave) => Promise<unknown>;
@@ -66,7 +72,7 @@ export interface PlanBlock {
 export function planCreateArgs(p: { sessionId: string; planContent: string; projectPath?: string; sourceFile?: string; toolUseId?: string; calledAt?: number }): Record<string, unknown> {
   return {
     title: "",
-    content: p.planContent,
+    content: redactSecrets(p.planContent),
     source: "plan_mode",
     conversation_id: p.sessionId,
     project_path: p.projectPath,

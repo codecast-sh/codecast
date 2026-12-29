@@ -11,6 +11,8 @@ import Link from "next/link";
 import { Check, ChevronDown, FileText, MessagesSquare } from "lucide-react";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { useAddressedDecisionView } from "../../hooks/useDecisionView";
+import { withView } from "../../lib/decisions/decisionRows";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
 import { useDecisionParties, type DecisionPartyLabel } from "../../hooks/useDecisionParties";
@@ -93,7 +95,7 @@ export function AnsweredFeed({ rows }: { rows: ReadonlyArray<SessionDecisionItem
 }
 
 function FeedEntry({ d, now, answerer }: { d: SessionDecisionItem; now: number; answerer: DecisionPartyLabel | null }) {
-  const href = `/decisions/${d.short_id ?? d._id}`;
+  const href = withView(`/decisions/${d.short_id ?? d._id}`, useAddressedDecisionView());
   const jump = useJumpToDecisionAsk(d.conversation_id, d._id, d.question);
   const picked = new Set(chosenOptions(d));
   const by = d.answered_by;

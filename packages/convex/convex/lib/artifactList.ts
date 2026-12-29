@@ -56,10 +56,28 @@ function gateOf(a: Doc<"artifacts">): string {
   const gates = [
     isExpired(a) ? "expired" : null,
     a.team_gate ? "team only" : null,
+    a.card_gate ? "card's team only" : null,
     a.password_hash ? "password" : null,
     a.email_gate ? "email" : null,
   ].filter((g) => g !== null);
   return gates.join("+") || "none";
+}
+
+/** A page as it stands before its access changes: whose it is, what shuts it, and when it was last opened. */
+export async function pageStanding(ctx: { db: QueryCtx["db"] }, page: Doc<"artifacts">) {
+  const user = await ctx.db.get(page.user_id);
+  const stats = await pageStats(ctx, page._id);
+  return {
+    slug: page.slug,
+    title: page.title,
+    url: artifactUrl(page.slug),
+    session_short_id: page.session_short_id ?? null,
+    owner: emailFor(user, { userId: page.user_id }) ?? personNameFor(user, { userId: page.user_id }),
+    gate: gateOf(page),
+    updated_at: page.updated_at,
+    views: stats?.view_count ?? 0,
+    last_viewed_at: stats?.last_viewed_at ?? null,
+  };
 }
 
 /** One request's worth of every page the caller owns, oldest first, with the

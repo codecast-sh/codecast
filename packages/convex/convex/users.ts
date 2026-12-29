@@ -1,3 +1,4 @@
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
@@ -840,10 +841,13 @@ export const claimDaemonCommand = mutation({
   },
 });
 
+// What the machine decided as it started a session, for the row that existed before it.
+// `cc_account_left`: the account the spawn named, when the machine started it on
+// the one it runs on now (heldStartArgs), so the row stops naming the old one.
 // An isolated start made its worktree on the machine: the row learns it here,
 // since a spawned row exists before the daemon picks the worktree. The header
 // chip, the worktree GC and a worker's merge back all read these fields.
-async function stampStartedWorktree(ctx: any, commandArgs: string | undefined, result: string | undefined): Promise<void> {
+async function stampStarted(ctx: any, commandArgs: string | undefined, result: string | undefined): Promise<void> {
   let started: any;
   let conversationId: string | undefined;
   try {
@@ -852,10 +856,14 @@ async function stampStartedWorktree(ctx: any, commandArgs: string | undefined, r
   } catch {
     return;
   }
-  if (!started?.worktree_path || !conversationId) return;
+  if (!conversationId || (!started?.worktree_path && !started?.cc_account_left)) return;
   const id = ctx.db.normalizeId("conversations", conversationId);
   const conv = id ? await ctx.db.get(id) : null;
-  if (!conv || conv.worktree_path === started.worktree_path) return;
+  if (!conv) return;
+  if (started.cc_account_left && conv.cc_account === started.cc_account_left) {
+    await ctx.db.patch(conv._id, { cc_account: undefined, cc_account_auto: undefined });
+  }
+  if (!started.worktree_path || conv.worktree_path === started.worktree_path) return;
   await ctx.db.patch(conv._id, {
     worktree_name: started.worktree_name,
     worktree_branch: started.worktree_branch,
@@ -894,7 +902,7 @@ export const reportCommandResult = mutation({
       // applied it; the ciphertext has no further use.
       ...(command.command === "set_provider_key" ? { args: undefined } : {}),
     });
-    if (command.command === "start_session" && !args.error) await stampStartedWorktree(ctx, command.args, args.result);
+    if (command.command === "start_session" && !args.error) await stampStarted(ctx, command.args, args.result);
     if (command.command === "resume_session" && !args.error) await settleLateResume(ctx, command);
     await noteStopDone(ctx, command, args);
     // A `cast decide --run` the machine could not take fails its card and tells the session.
@@ -2907,6 +2915,7 @@ async function deleteConversationsForPathInternal(
   for (const msg of msgs) {
     await ctx.db.delete(msg._id);
   }
+  await forgetNarrative(ctx, conv._id);
 
   if (msgs.length === MSG_BATCH) {
     return { conversationsDeleted: 0, messagesDeleted: msgs.length, hasMore: true };

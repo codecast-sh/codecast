@@ -1,7 +1,8 @@
-import { StyleSheet, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, TouchableOpacity, View, type LayoutChangeEvent } from 'react-native';
 import { Text } from '@/components/Themed';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { themedStyles, useTheme } from '@/constants/Theme';
+import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
+import { MODEL_FONT_CAP } from '@/lib/modelSheetLayout';
 import { ClaudeProfileMark } from '@/components/ClaudeProfileMark';
 import { claudeProfileModelLabel, type ResolvedClaudeProfileLook } from '@codecast/shared/contracts/claudeProfileLook';
 
@@ -16,30 +17,33 @@ export interface ClaudeProfileScope {
   onPick: (pick: { profile: string | null; model: string | null }) => void;
 }
 
-function Row({ active, onPress, children }: { active: boolean; onPress: () => void; children: React.ReactNode }) {
+function Row({ active, onPress, onLayout, children }: { active: boolean; onPress: () => void; onLayout?: (e: LayoutChangeEvent) => void; children: React.ReactNode }) {
   const Theme = useTheme();
   return (
-    <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={onPress}>
+    <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={onPress} onLayout={onLayout}>
       {children}
       {active && <FontAwesome name="check" size={13} color={Theme.cyan} />}
     </TouchableOpacity>
   );
 }
 
-/** Default and each profile. A profile pick keeps the sheet open on its models. */
-export function ClaudeProfileSheetRows({ scope }: { scope: ClaudeProfileScope }) {
+// Every text here takes the cap of the model rows beside it (ModelEffortSheet). That is more than looks: React Native
+// remembers a text's measured size without its cap, so an uncapped "Default" lends its height to the capped one below.
+
+/** Default and each profile. A profile pick keeps the sheet open on its models. `onRow` hears where each row lies, by its place in the list. */
+export function ClaudeProfileSheetRows({ scope, onRow }: { scope: ClaudeProfileScope; onRow?: (index: number, e: LayoutChangeEvent) => void }) {
   return (
     <>
-      <Text style={styles.label}>Profile</Text>
-      <Row active={!scope.profile} onPress={() => { if (scope.profile) scope.onPick({ profile: null, model: null }); }}>
-        <Text style={[styles.name, !scope.profile && styles.nameActive, { flex: 1 }]}>Default</Text>
+      <Text style={styles.label} maxFontSizeMultiplier={CHROME_FONT_CAP}>Profile</Text>
+      <Row active={!scope.profile} onLayout={(e) => onRow?.(0, e)} onPress={() => { if (scope.profile) scope.onPick({ profile: null, model: null }); }}>
+        <Text style={[styles.name, !scope.profile && styles.nameActive, { flex: 1 }]} maxFontSizeMultiplier={MODEL_FONT_CAP}>Default</Text>
       </Row>
-      {scope.profiles.map((p) => (
-        <Row key={p.id} active={scope.profile === p.id} onPress={() => { if (scope.profile !== p.id) scope.onPick({ profile: p.id, model: null }); }}>
+      {scope.profiles.map((p, i) => (
+        <Row key={p.id} active={scope.profile === p.id} onLayout={(e) => onRow?.(i + 1, e)} onPress={() => { if (scope.profile !== p.id) scope.onPick({ profile: p.id, model: null }); }}>
           <ClaudeProfileMark icon={p.icon} color={p.color} />
           <View style={{ flex: 1 }}>
-            <Text style={[styles.name, scope.profile === p.id && styles.nameActive]} numberOfLines={1}>{p.name}</Text>
-            {p.name !== p.id && <Text style={styles.id} numberOfLines={1}>{p.id}</Text>}
+            <Text style={[styles.name, scope.profile === p.id && styles.nameActive]} numberOfLines={1} maxFontSizeMultiplier={MODEL_FONT_CAP}>{p.name}</Text>
+            {p.name !== p.id && <Text style={styles.id} numberOfLines={1} maxFontSizeMultiplier={MODEL_FONT_CAP}>{p.id}</Text>}
           </View>
         </Row>
       ))}
@@ -57,17 +61,17 @@ export function ClaudeProfileModelSheetRows({ scope, onDone }: { scope: ClaudePr
   };
   return (
     <>
-      <Text style={styles.label}>Model</Text>
+      <Text style={styles.label} maxFontSizeMultiplier={CHROME_FONT_CAP}>Model</Text>
       <Row active={!scope.model} onPress={() => choose(null)}>
-        <Text style={[styles.name, !scope.model && styles.nameActive, { flex: 1 }]}>Default</Text>
+        <Text style={[styles.name, !scope.model && styles.nameActive, { flex: 1 }]} maxFontSizeMultiplier={MODEL_FONT_CAP}>Default</Text>
       </Row>
       {profile.models.map((m) => {
         const { id, name } = claudeProfileModelLabel(m);
         return (
           <Row key={id} active={scope.model === id} onPress={() => choose(id)}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.id, styles.modelId, scope.model === id && styles.nameActive]} numberOfLines={1}>{id}</Text>
-              {name && <Text style={styles.id} numberOfLines={1}>{name}</Text>}
+              <Text style={[styles.id, styles.modelId, scope.model === id && styles.nameActive]} numberOfLines={1} maxFontSizeMultiplier={MODEL_FONT_CAP}>{id}</Text>
+              {name && <Text style={styles.id} numberOfLines={1} maxFontSizeMultiplier={MODEL_FONT_CAP}>{name}</Text>}
             </View>
           </Row>
         );

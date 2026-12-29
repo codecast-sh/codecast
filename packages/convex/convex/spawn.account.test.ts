@@ -6,6 +6,7 @@ import schema from "./schema";
 import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+import { enqueueStartSession } from "./lib/startQueue";
 
 setDefaultTimeout(120_000);
 
@@ -31,8 +32,63 @@ async function setup() {
   const spawn = (cc_account: string) => t.mutation((api as any).spawn.createSessionFromCli, { api_token: TOKEN, agent_type: "claude_code", project_path: "/repo", git_root: "/repo", device: BOX, prompt: "go", cc_account });
   const written = () => t.run(async (ctx) => (await ctx.db.query("conversations").collect()).length + (await ctx.db.query("daemon_commands").collect()).length);
   const startArgs = () => t.run(async (ctx) => JSON.parse((await ctx.db.query("daemon_commands").collect()).find((c: any) => c.command === "start_session")!.args!));
-  return { spawn, written, startArgs };
+  // The shared pool: the store runs "pool-mike-2", and the laptop knows that account as "mike".
+  const onPool = (launch_profile: string) => t.run(async (ctx) => {
+    const device = (await ctx.db.query("devices").collect())[0]!;
+    await ctx.db.patch(device._id, { cc_accounts: { fleet_store: true, launch_profile, active_email: "mike@example.com", profiles: [
+      { name: "pool-mike-2", email: "mike@example.com", pool_share_id: "share_1" },
+      { name: "pool-ashley", email: "ashley@example.com", pool_share_id: "share_2" },
+      { name: "work", email: "work@example.com", token: { stored_at: Date.now(), expires_at: Date.now() + 3_600_000 } },
+    ] } } as any);
+    return { user: device.user_id };
+  });
+  return { t, spawn, written, startArgs, onPool };
 }
+
+describe("cast spawn --account on a machine of the shared pool", () => {
+  // It used to be accepted, refused by the daemon and held for good: the inbox read "Queue stuck" and no press ended it.
+  test.each(["mike", "pool-ashley", "pool-gone"])("refuses %s, which it does not run on, and starts nothing", async (account) => {
+    const { spawn, written, onPool } = await setup();
+    await onPool("pool-mike-2");
+    await expect(spawn(account)).rejects.toThrow("Leave out --account");
+    expect(await written()).toBe(0);
+  });
+
+  test.each(["pool-mike-2", "work"])("starts on %s", async (account) => {
+    const { spawn, startArgs, onPool } = await setup();
+    await onPool("pool-mike-2");
+    await spawn(account);
+    expect(await startArgs()).toMatchObject({ cc_account: account, cc_account_required: true });
+  });
+
+  test("a start that goes out after the pool moved on runs on the store, and its row names no account", async () => {
+    const { t, onPool, startArgs } = await setup();
+    const { user } = await onPool("pool-ashley");
+    const id = await t.run(async (ctx) => {
+      const conversationId = await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: "s1", status: "active", started_at: 1, updated_at: 1, message_count: 0, is_private: true, cc_account: "pool-mike-2", project_path: "/repo", owner_device_id: BOX } as any);
+      await enqueueStartSession(ctx, user, { conversationId, agentType: "claude", projectPath: "/repo", targetDeviceId: BOX, ccAccount: "pool-mike-2", ccAccountRequired: true, fromStartQueue: true } as any);
+      return conversationId;
+    });
+    const args = await startArgs();
+    expect(args.cc_account).toBeUndefined();
+    expect(args.cc_account_required).toBeUndefined();
+    expect((await t.run((ctx) => ctx.db.get(id)))!.cc_account).toBeUndefined();
+  });
+
+  test("a start the machine moved off its account takes that name off the session, and no other", async () => {
+    const { t, spawn, onPool } = await setup();
+    await onPool("pool-mike-2");
+    await spawn("pool-mike-2");
+    const command = (await t.run((ctx) => ctx.db.query("daemon_commands").collect())).find((c) => c.command === "start_session")!;
+    const account = () => t.run(async (ctx) => (await ctx.db.query("conversations").first())!.cc_account ?? null);
+    const report = (left: object) => t.mutation(api.users.reportCommandResult, { api_token: TOKEN, command_id: command._id, result: JSON.stringify({ tmux_session: "s", ...left }) });
+    await report({});
+    await report({ cc_account_left: "pool-ashley" });
+    expect(await account()).toBe("pool-mike-2");
+    await report({ cc_account_left: "pool-mike-2" });
+    expect(await account()).toBeNull();
+  });
+});
 
 describe("cast spawn --account", () => {
   test.each([

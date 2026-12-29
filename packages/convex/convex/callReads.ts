@@ -14,6 +14,7 @@ import type { Route } from "./transcripts";
 import { notFound } from "./lib/auth";
 import { isOwnerOnlyRoom } from "./callRoomOwnership";
 import { canReadCall } from "./lib/callReadAccess";
+import { storageUrl } from "./lib/storageUrl";
 
 /** A route as clients read it: whose it is, and whether its agent wears a face. */
 export function routeView(t: Doc<"transcripts">, r: Route) {
@@ -238,9 +239,7 @@ export async function getCallCore(
     can_share_link: await mayPublishCall(ctx, userId, t),
     // Present only for a recording that finished uploading its audio; a
     // detail view offers playback when there is something to play.
-    recording_url: t.recording_storage_id
-      ? await ctx.storage.getUrl(t.recording_storage_id)
-      : null,
+    recording_url: await storageUrl(ctx, t.recording_storage_id),
     routes: t.routes.map((r: Route) => routeView(t, r)),
     sessions: await linkedSessions(ctx, userId, t._id),
     // The call's board (callStage.ensureCallBoard), when this viewer may open it.

@@ -149,8 +149,8 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-async function membership(deps: OrgInitDeps, options: any): Promise<{ ws: any; args: { team_id?: string } }> {
-  const ws = await deps.readWorkspace(options.team);
+async function membership(deps: OrgInitDeps, options: any, write = false): Promise<{ ws: any; args: { team_id?: string } }> {
+  const ws = await (write ? deps.writeWorkspace : deps.readWorkspace)(options.team);
   return { ws, args: deps.workspaceArgs(ws) };
 }
 
@@ -243,7 +243,7 @@ export async function propose(deps: OrgInitDeps, options: any): Promise<void> {
   if (!parsed.spec) fail(`The spec has ${parsed.errors.length} fault${parsed.errors.length === 1 ? "" : "s"}:\n${parsed.errors.map((e) => `  - ${e}`).join("\n")}\nChange kinds: ${ORG_CHANGE_KINDS.join(", ")}.`);
   for (const n of parsed.notes ?? []) console.log(`  ${fmt.muted(`folded ${n}`)}`);
   if (options.supersedes && !/^op-\d+$/.test(options.supersedes)) fail(`--supersedes wants a proposal id like op-12 (got ${options.supersedes})`);
-  const { ws, args } = await membership(deps, options);
+  const { ws, args } = await membership(deps, options, true);
   const result = await deps.cliPost("/cli/org/propose", { ...args, ...parsed.spec, from_session: deps.callingSession(), ...(options.supersedes ? { supersedes: options.supersedes } : {}) });
   if (!result || result.error) fail(result?.error ?? `You are not a member of ${deps.workspaceLabel(ws)}.`);
   if (options.json) { console.log(JSON.stringify({ ...result, url: proposalUrl(deps, result.short_id) }, null, 2)); return; }
@@ -458,7 +458,7 @@ export async function applyStack(deps: OrgInitDeps, stackRef: string, options: a
 // ── staff ────────────────────────────────────────────────────────────────────
 
 export async function staff(deps: OrgInitDeps, options: any): Promise<void> {
-  const { ws, args } = await membership(deps, options);
+  const { ws, args } = await membership(deps, options, true);
   const session = deps.callingSession();
   if (options.adopt && !session) fail("--adopt makes THIS session the head of people's standing session, so it runs inside a session. At a shell, run it without --adopt to provision one.");
   let every_ms: number;
@@ -488,7 +488,7 @@ export async function assistant(deps: OrgInitDeps, options: any): Promise<void> 
   if (options.adopt && !session) fail("--adopt makes THIS session the assistant's standing session, so it runs inside a session. At a shell, run it without --adopt to provision one.");
   let reach: any = { reach: "global" };
   if (options.team) {
-    const { ws, args } = await membership(deps, options);
+    const { ws, args } = await membership(deps, options, true);
     if (!args.team_id) fail(`You are not a member of ${deps.workspaceLabel(ws)}.`);
     reach = { reach: "team", team_id: args.team_id };
   } else if (options.personal) fail("--personal goes with --team: a global Executive Assistant is always yours alone.");

@@ -11,6 +11,7 @@ import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useInboxStore, useTrackedStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import type { PairingStart } from '@codecast/web/store/phoneSettingsSlice';
 import { useMyPhone } from '@codecast/web/hooks/useMyPhone';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
@@ -98,7 +99,7 @@ function usePairPress(onStarted: (p: Started) => void) {
       .startPhonePairing(handle)
       .then((r) => onStarted({ ...r, handle }))
       .catch((e) => {
-        if (!isParkedDispatchError(e)) setError(errorWords(e));
+        if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) setError(errorWords(e));
       })
       .finally(() => setBusy(false));
   };
@@ -157,7 +158,7 @@ function PairingWait({ handle, line, started, pair }: { handle: string; line: st
   const live = started && started.expires_at > now ? started : null;
   const unpair = () =>
     void useInboxStore.getState().unpairPhone().catch((e) => {
-      if (!isParkedDispatchError(e)) showNotice("Couldn't save. Try again");
+      if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) showNotice("Couldn't save. Try again");
     });
   return (
     <>
@@ -209,7 +210,7 @@ function Paired({ optedOut }: { optedOut: boolean }) {
   const conv = phone.agent_id ? (s.conversations[phone.agent_id] ?? s.sessions[phone.agent_id]) : null;
   const block = liveAgentBlock(phone, conv as any);
   const failed = (e: unknown) => {
-    if (!isParkedDispatchError(e)) showNotice("Couldn't save. Try again");
+    if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) showNotice("Couldn't save. Try again");
   };
   // Unpair stops every text both ways, so it asks first.
   const unpair = () =>

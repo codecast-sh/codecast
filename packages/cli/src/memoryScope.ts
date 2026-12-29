@@ -304,9 +304,13 @@ export async function scopePane(target: string, tmux: (args: string[]) => string
   } catch (error) { warn("Starting pane without isolation. " + String(error)); }
 }
 
+export type MemoryKillSync = Pick<SyncService, "setSessionError"> & {
+  addMessage(m: { conversationId: string; messageUuid: string; role: "system"; subtype: string; content: string; timestamp: number }): Promise<unknown>;
+};
+
 /** A killed child is a line in the conversation of an agent that works on. session_error is for an agent that is gone: the apps show it as failed. */
-export async function reportMemoryKill(sync: Pick<SyncService, "addMessage" | "setSessionError">, conversationId: string, message: string, agentAlive: boolean) {
-  if (agentAlive) await sync.addMessage({ conversationId, role: "system", subtype: "informational", content: message + " The agent is still running.", timestamp: Date.now() });
+export async function reportMemoryKill(sync: MemoryKillSync, conversationId: string, message: string, agentAlive: boolean) {
+  if (agentAlive) await sync.addMessage({ conversationId, messageUuid: `memory-kill-${randomUUID()}`, role: "system", subtype: "informational", content: message + " The agent is still running.", timestamp: Date.now() });
   else await sync.setSessionError(conversationId, message, { force: true });
 }
 

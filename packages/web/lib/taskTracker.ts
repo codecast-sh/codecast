@@ -77,6 +77,12 @@ export function keepsTrackerScope(before: string, after: string): boolean {
   return was.length === 1 && now.length === 1 && was[0] === now[0];
 }
 
+/** A place (a repository, a team, a project) belongs to the workspace it was
+ *  picked in. A switch is two resolved workspace keys that differ: a key that
+ *  is not known yet (the viewer has not loaded) is no switch, nor is the first
+ *  key a screen sees. The tracker stays, only the place goes. */
+export const workspaceSwitched = (before: string | null, after: string | null): boolean => before !== null && after !== null && before !== after;
+
 /**
  * Whether the rows of a list name their tracker. True: it mixes trackers, so
  * every row names its own (codecast's too). False: the group header or the one

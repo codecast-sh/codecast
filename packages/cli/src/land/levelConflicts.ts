@@ -27,6 +27,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { formatSessionMessage } from "@codecast/shared/contracts";
 import { LEVEL_FORBID, levelAskWords, shellWord, type LevelMerge } from "@codecast/shared/contracts/checkouts";
+import { mayDelete } from "../workspace/recordHold.js";
 import { execFileAsync } from "../proc.js";
 import { gitTry } from "../wipSnapshot.js";
 import { attributeYielding, type Attribution } from "./attribute.js";
@@ -82,7 +83,7 @@ const STALE_KEEP_MS = 86_400_000;
 /** Remove stale-copy merge files older than a day, and the directories they leave empty. Wall clock: it reads file mtimes. */
 export function pruneStale(gitDir: string): void {
   const dir = staleDir(gitDir);
-  if (!fs.existsSync(dir)) return;
+  if (!fs.existsSync(dir) || !mayDelete(dir)) return;
   const cutoff = Date.now() - STALE_KEEP_MS;
   const walk = (d: string): boolean => {
     let empty = true;

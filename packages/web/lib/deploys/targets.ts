@@ -3,7 +3,7 @@
 // and what derives from them at read time. A target's live deploy, the one
 // going out and its history are read from its deploys, never stored on it.
 // Pure: no store, no React.
-import type { CommitCiState, DeployTargetPolicy, QueueGroup, TargetDevPush } from "@codecast/shared/contracts/deployTargets";
+import type { CommitCiState, DeployLiveReader, DeployTargetPolicy, QueueGroup, TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 import { prNumberOf } from "@codecast/shared/changes";
 import type { DeployPushSummary, DeployView } from "@codecast/shared/contracts/deploys";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
@@ -37,6 +37,8 @@ export type DeployTargetRow = {
   publisher_user_id: string;
   /** No checkout declared it: the page knows it only from its deploy records (no queue, no press). */
   record_only?: boolean;
+  /** How its live version is read: a page naming the commit it runs, a GitHub status, or its deploys' own word. */
+  live_reader?: DeployLiveReader | null;
   last_read?: { sha?: string; version?: string; at: number; error?: string } | null;
   /** The newest dev push (a dev watcher's push from a working tree) after the live deploy went live: prod runs
    *  someone's uncommitted work on top of that deploy. Never a deploy itself. */

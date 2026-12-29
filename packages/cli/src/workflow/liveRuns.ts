@@ -12,6 +12,15 @@ import { liveRunnerPid, runnerPidFile } from "./runResume.js";
 
 export type LiveRunsOnDevice = { runs?: Array<{ run_id: string; status: string; current_node_id: string | null; updated_at: number; restart_at?: number | null; attempt?: number }>; failed?: string[] };
 
+/** Whether a run is pending, running or paused, on whichever machine; null when that cannot be read. */
+export type RunLive = (runId: string) => Promise<boolean | null>;
+
+/** RunLive as the server answers it through `post`. A run it no longer has is over. */
+export const runLiveVia = (post: (route: string, body: Record<string, any>, opts?: { throwOnError?: boolean }) => Promise<any>): RunLive => async (runId) => {
+  const read = await post("/cli/workflow-runs/list", { run_id: runId, limit: 1, slim: true }, { throwOnError: true }).catch(() => null);
+  return Array.isArray(read?.runs) ? ["pending", "running", "paused"].includes(String(read.runs[0]?.status ?? "")) : null;
+};
+
 // The server answers at most this many runs of a status (workflow_runs.liveRunsForDevice).
 export const LIVE_RUNS_PAGE = 100;
 

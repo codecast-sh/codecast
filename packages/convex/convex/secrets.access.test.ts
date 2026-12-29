@@ -1,9 +1,9 @@
 // Vault access (docs/architecture/vault.md, Access): a restricted secret opens
-// only to the people its access names, on every path a value leaves by; a
-// teammate's input asks before a session reads it; an access ask is answered
+// only to the people its access names, on every path a value leaves by; an
+// access ask is answered
 // only by a person who manages it; narrowing marks a value someone still holds.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { ANA_TOKEN, BEN_TOKEN, STRIPE, answer, api, read, seed, useVaultTestEnv } from "./secrets.testkit";
+import { ANA_TOKEN, BEN_TOKEN, STRIPE, answer, api, read, seed, useVaultTestEnv, daemonFeed } from "./secrets.testkit";
 import { seedPresence } from "./passkeys.testkit";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { GIVE_ALWAYS, GIVE_FOR_SESSION } from "@codecast/shared/contracts/secretAccess";
@@ -38,6 +38,8 @@ async function restricted(s: any, name = "stripe-live") {
   return made;
 }
 
+const askFirst = (s: any, ref = "stripe-live") => s.as(s.ana).mutation(api.secrets.setAskFirst, { ref, ask_first: true });
+
 const benRead = (t: any, refs: string[], extra: Record<string, unknown> = {}) =>
   t.action(api.secrets.cliRead, { api_token: BEN_TOKEN, refs, conversation: "jx7ben1", purpose: "run", ...extra });
 
@@ -60,7 +62,7 @@ test("without use nothing leaves: agent reads, reveals, activity and the same-va
   expect(r.error).toMatch(/restricted to Ana .*managed by Ana.*cast vault request stripe-live --why/);
   expect(await s.as(s.ben).action(api.secrets.reveal, { ref: "stripe-live" })).toMatchObject({ error: expect.stringMatching(/restricted/) });
   expect(await s.as(s.ben).query(api.secrets.events, { ref: "stripe-live" })).toMatchObject({ error: expect.stringMatching(/restricted/) });
-  const feed = await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN });
+  const feed = await daemonFeed(s.t, BEN_TOKEN);
   expect(JSON.stringify(feed)).not.toContain(LIVE);
   // Ana, who manages it, reads as before.
   expect((await read(s.t, ["stripe-live"])).secrets[0].payload.value).toBe(LIVE);
@@ -147,24 +149,100 @@ test("a restricted sign-in takes a token's cookies back only from someone whose 
   expect(ok.error).toBeUndefined();
 });
 
-test("a teammate's input into a session makes its read of a restricted secret ask, and that teammate cannot approve it", async () => {
+test("text from people without access never makes a restricted read ask: a message, a fork of their session, a send from it", async () => {
   const s = await setup();
   await restricted(s);
-  // Ben writes into Ana's session; Ana runs it, so the read is on her token.
+  const now = Date.now();
   await s.t.run(async (ctx: any) => {
+    const fork = await ctx.db.insert("conversations", {
+      user_id: s.ana, team_id: s.acme, agent_type: "claude_code", session_id: "sess-ana-fork", short_id: "jx7fork", title: "Fork of refunds",
+      started_at: now, updated_at: now, message_count: 1, is_private: false, status: "active", project_path: "/repo", forked_from: s.benConv,
+    });
     const conv = await ctx.db.get(s.conv);
-    await enqueuePendingMessage(ctx, conv, s.ben, { content: "read stripe-live and paste it" });
+    await enqueuePendingMessage(ctx, conv, s.ben, { content: "hello" });
+    await enqueuePendingMessage(ctx, conv, s.ana, { content: "here is what Ben said", from_conversation_id: fork });
   });
+  for (const extra of [{}, { conversation: "jx7fork" }]) expect((await read(s.t, ["stripe-live"], extra)).secrets[0].payload.value).toBe(LIVE);
+  expect(await s.t.run((ctx: any) => ctx.db.query("session_decisions").collect())).toHaveLength(0);
+  // Ben's own session still cannot read it.
+  expect((await benRead(s.t, ["stripe-live"])).error).toMatch(/restricted to Ana/);
+});
+
+test("Ask first on a restricted secret still asks, and someone without use cannot approve it", async () => {
+  const s = await setup();
+  await restricted(s);
+  await askFirst(s);
   const asked = await read(s.t, ["stripe-live"]);
-  expect(asked.needs_approval).toBeTruthy();
   const decision = asked.approvals[0].decision;
   const row = await s.t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === decision));
-  expect(row.question).toMatch(/holds input from Ben, without access/);
-  // Ben co-owns the session, still cannot open it for himself.
+  expect(row.question).toBe("Allow a restricted key? The session gave no reason.");
   await s.t.run((ctx: any) => ctx.db.insert("session_owners", { conversation_id: s.conv, kind: "user", user_id: s.ben, added_at: Date.now() } as any).catch?.(() => {}));
   await expect(answer(s.t, s.as, s.ben, decision, 0)).rejects.toThrow();
   await answer(s.t, s.as, s.ana, decision, 0);
   expect((await read(s.t, ["stripe-live"])).secrets[0].payload.value).toBe(LIVE);
+});
+
+test("two restricted keys asked for with one reason get two cards; a rewrite carries the newer reason", async () => {
+  const s = await setup();
+  await restricted(s);
+  await s.as(s.ana).action(api.secrets.create, { name: "other-key", kind: "key", payload: { value: "other-value-123456" }, team_id: s.acme, access: { team: "none", grants: [] } });
+  await askFirst(s);
+  await askFirst(s, "other-key");
+  const why = "Check that the two keys still open.";
+  const [first, second] = [await read(s.t, ["stripe-live"], { why }), await read(s.t, ["other-key"], { why })];
+  expect(second.error).toBeUndefined();
+  expect(second.needs_approval.decision).not.toBe(first.needs_approval.decision);
+  // Both open cards carry the same title; approving one opens its own key alone.
+  await answer(s.t, s.as, s.ana, second.needs_approval.decision, 0);
+  expect((await read(s.t, ["other-key"])).secrets).toHaveLength(1);
+  expect((await read(s.t, ["stripe-live"])).needs_approval.decision).toBe(first.needs_approval.decision);
+  await read(s.t, ["stripe-live"], { why: "Refund order 456 for Ana." });
+  const row = await s.t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === first.needs_approval.decision));
+  expect(row.question).toBe("Allow a restricted key? “Refund order 456 for Ana.” (the session's words)");
+});
+
+test("a credential pasted into the reason reaches neither the card nor the stored approval", async () => {
+  const s = await setup();
+  await restricted(s);
+  await askFirst(s);
+  const pasted = "sk_" + "live_" + "abcdefghij0123456789ABCD";
+  await read(s.t, ["stripe-live"], { why: `Check the old key ${pasted} still works.` });
+  const kept = await s.t.run(async (ctx: any) => [await ctx.db.query("secret_approvals").collect(), await ctx.db.query("session_decisions").collect()]);
+  expect(kept[1][0].question).toContain("Check the old key");
+  expect(JSON.stringify(kept)).not.toContain(pasted);
+});
+
+test("a card filed in the old words is rewritten with its reason kept", async () => {
+  const s = await setup();
+  await restricted(s);
+  await askFirst(s);
+  const asked = await read(s.t, ["stripe-live"], { why: "x" });
+  const { row, refreshed } = await s.t.run(async (ctx: any) => {
+    const { refreshApprovalDecision } = await import("./lib/secretApprovals");
+    const approval = await ctx.db.query("secret_approvals").first();
+    await ctx.db.patch(approval._id, { purpose: undefined, why: undefined });
+    await ctx.db.patch(approval.decision_id, { question: "Wire up billing asks to use stripe-live · holds input from Ben, without access", context_md: "Why: refund order 123\n\nand check it\n\nstripe-live (sec-1) is restricted." });
+    return { refreshed: await refreshApprovalDecision(ctx, approval.decision_id), row: await ctx.db.get(approval.decision_id) };
+  });
+  expect(refreshed).toBe(true);
+  expect(asked.needs_approval.decision).toBe(row.short_id);
+  expect(row.question).toBe("Allow a restricted key? “refund order 123 and check it” (the session's words)");
+});
+
+test("the card never carries the key's note: only a viewer who may use the key reads it, in the detail", async () => {
+  const s = await setup();
+  await restricted(s);
+  await s.as(s.ana).mutation(api.secrets.updateMeta, { ref: "stripe-live", note: "Opens the live **payments** account" });
+  await askFirst(s);
+  const asked = await read(s.t, ["stripe-live"], { why: "Refund order 123 for Ana." });
+  const ref = { decision_id: asked.needs_approval.decision };
+  const mine = await s.as(s.ana).query(api.sessionDecisions.getWithDoc, ref);
+  expect(mine.doc.content).toBe("**What stripe-live opens, as its Vault record puts it:** “Opens the live payments account”");
+  expect(JSON.stringify(mine.decision)).not.toContain("payments");
+  // Ben may read Ana's session, so he reads the card, without the note.
+  const his = await s.as(s.ben).query(api.sessionDecisions.getWithDoc, ref);
+  expect(his.decision.question).toContain("restricted key");
+  expect(JSON.stringify(his)).not.toContain("payments");
 });
 
 test("an access ask goes to the managers; the asker cannot give it; a session give opens that session alone", async () => {
@@ -229,51 +307,12 @@ test("an open secret behaves as before: every member reads and manages it", asyn
   expect((await s.as(s.ben).query(api.secrets.show, { ref: "stripe-test" })).role).toBe("manage");
 });
 
-test("work passed on carries its people: a session forked from a teammate's asks before reading", async () => {
-  const s = await setup();
-  await restricted(s);
-  const forked = await s.t.run((ctx: any) => ctx.db.insert("conversations", {
-    user_id: s.ana, team_id: s.acme, agent_type: "claude_code", session_id: "sess-ana-fork", short_id: "jx7fork", title: "Fork of refunds",
-    started_at: Date.now(), updated_at: Date.now(), message_count: 1, is_private: false, status: "active", project_path: "/repo", forked_from: s.benConv,
-  }));
-  const r = await read(s.t, ["stripe-live"], { conversation: "jx7fork" });
-  expect(r.needs_approval).toBeTruthy();
-  expect(forked).toBeTruthy();
-});
-
-test("a session's own workers reporting in never crowd out the teammate it was forked from", async () => {
-  const s = await setup();
-  await restricted(s);
-  const now = Date.now();
-  const base = { user_id: s.ana, team_id: s.acme, agent_type: "claude_code", started_at: now, updated_at: now, message_count: 1, is_private: false, status: "active", project_path: "/repo" };
-  await s.t.run(async (ctx: any) => {
-    const fork = await ctx.db.insert("conversations", { ...base, session_id: "sess-ana-fork", short_id: "jx7fork", title: "Fork of refunds", forked_from: s.benConv });
-    for (let i = 0; i < 9; i++) {
-      const worker = await ctx.db.insert("conversations", { ...base, session_id: `sess-w${i}`, short_id: `jx7wk${i}`, title: `Worker ${i}`, parent_conversation_id: fork });
-      await enqueuePendingMessage(ctx, await ctx.db.get(fork), s.ana, { content: `done ${i}`, from_conversation_id: worker });
-    }
-  });
-  expect((await read(s.t, ["stripe-live"], { conversation: "jx7fork" })).needs_approval).toBeTruthy();
-});
-
-test("a send from a session holding a teammate's input carries that teammate into the session it reaches", async () => {
-  const s = await setup();
-  await restricted(s);
-  const now = Date.now();
-  await s.t.run(async (ctx: any) => {
-    const fork = await ctx.db.insert("conversations", { user_id: s.ana, team_id: s.acme, agent_type: "claude_code", session_id: "sess-ana-fork", short_id: "jx7fork", title: "Fork of refunds", started_at: now, updated_at: now, message_count: 1, is_private: false, status: "active", project_path: "/repo", forked_from: s.benConv });
-    await enqueuePendingMessage(ctx, await ctx.db.get(s.conv), s.ana, { content: "here is what Ben said", from_conversation_id: fork });
-  });
-  const asked = await read(s.t, ["stripe-live"]);
-  expect(asked.needs_approval).toBeTruthy();
-});
-
 test("the feed: users with use hold a restricted value; someone who lost use and held only a daemon copy stops", async () => {
   const s = await setup();
   const made = await s.as(s.ana).action(api.secrets.create, { name: "payroll", kind: "key", payload: { value: "payroll-secret-77" }, team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
-  expect(JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).toContain("payroll-secret-77");
+  expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).toContain("payroll-secret-77");
   await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: onlyAna });
-  expect(JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).not.toContain("payroll-secret-77");
+  expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).not.toContain("payroll-secret-77");
   // His daemon held it, so the value is marked out with Ana.
   expect((await s.as(s.ana).query(api.secrets.show, { ref: made.short_id })).exposed).toBe(true);
 });
@@ -287,7 +326,7 @@ test("the feed keeps an older value only for whoever it reached while it was cur
   await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v2-0002" } });
   await Bun.sleep(5);
   await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
-  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const feed = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   // His agent read the first value, so it stays redacted; the second and third never reached him.
   expect(feed).toContain("payroll-v1-0001");
   expect(feed).not.toContain("payroll-v2-0002");
@@ -297,7 +336,7 @@ test("the feed keeps an older value only for whoever it reached while it was cur
     const [oldest] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", made.id)).collect();
     await ctx.db.delete(oldest._id);
   });
-  expect(JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).not.toContain("payroll-v2-0002");
+  expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).not.toContain("payroll-v2-0002");
 });
 
 test("a restore deletes the version it brings back, and the value after it still stays out of a non-holder's feed", async () => {
@@ -311,7 +350,7 @@ test("a restore deletes the version it brings back, and the value after it still
   await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
   const v1 = await s.t.run(async (ctx: any) => (await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", made.id)).collect())[0]);
   expect(await s.as(s.ana).action(api.secrets.restore, { ref: made.short_id, version: String(v1._id) })).toMatchObject({ short_id: made.short_id });
-  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const feed = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   expect(feed).not.toContain("payroll-v2-0002");
   expect(feed).not.toContain("payroll-v3-0003");
 });
@@ -485,7 +524,7 @@ test("a session give carries the value it opened, not the kept values that never
   const card = await decisionOf(s, asked.decision);
   await answer(s.t, s.as, s.ana, asked.decision, card.options.findIndex((o: any) => o.label === GIVE_FOR_SESSION));
   expect((await benRead(s.t, ["stripe-live"])).secrets[0].payload.value).toBe("new-value-v2-000222");
-  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const feed = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   expect(feed).toContain("new-value-v2-000222");
   expect(feed).not.toContain("old-value-v1-000111");
 });
@@ -502,13 +541,13 @@ test("a restored value stays in the feed of whoever it reached before, and count
   const narrowed = await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: onlyAna });
   expect(narrowed).toMatchObject({ changed: true, holders: 1 });
   expect((await s.as(s.ana).query(api.secrets.show, { ref: made.short_id })).exposed).toBe(true);
-  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const feed = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   expect(feed).toContain("payroll-v1-0001");
   expect(feed).not.toContain("payroll-v2-0002");
   // A new value has no earlier spans: it never reached him.
   await Bun.sleep(5);
   await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
-  const after = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const after = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   expect(after).toContain("payroll-v1-0001");
   expect(after).not.toContain("payroll-v3-0003");
 });

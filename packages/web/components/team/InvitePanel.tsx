@@ -48,7 +48,7 @@ export function InvitePanel({ teamId, variant = "modal" }: InvitePanelProps) {
   const sendInviteEmail = useMutation(api.teams.sendInviteEmail);
   const seats = useSeatState(teamId);
   // Starter with every free seat taken: a new invite needs Pro first.
-  const seatsFull = !!seats && (seats.full || seats.lapsed) && !seats.grandfathered;
+  const seatsFull = !!seats && seats.full && !seats.grandfathered;
 
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);

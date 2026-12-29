@@ -480,7 +480,7 @@ function messagesHolding(record: Pick<MomentRecord, "kind" | "blocks">, needle: 
       const head = hit[0]!;
       const words = matchWords(hit.join("\n"));
       if (/\[CALL\b/.test(head)) { out.push({ id: `call ${head.slice(1, 17)}`, words }); continue; }
-      // A text message's words follow its tags on the head line ("[SENT] [imessage]: Fernando, ...").
+      // A text message's words follow its tags on the head line ("[SENT] [imessage]: Valdemar, ...").
       const inline = head.match(/\]:\s*(.+)$/)?.[1];
       out.push({ id: writtenMessage(inline ? [inline, ...hit.slice(1)] : hit.slice(1)), words });
     }

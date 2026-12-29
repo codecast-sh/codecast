@@ -110,6 +110,7 @@ import {
   type SpeakerAssignment,
   type WireCallSpeaker,
 } from "@codecast/shared/contracts";
+import { storageBlob } from "./lib/storageUrl";
 export { HUDDLE_GRACE_MS };
 
 export { asrTranscriptionSession };
@@ -1834,7 +1835,7 @@ async function whisperTranscribe(ctx: any, transcriptId: Id<"transcripts">): Pro
     if (!row?.storage_id) throw new Error("no audio attached");
     // A regulated team's recording reaches OpenAI only once it has a BAA (lib/vendorGuard).
     const gate = { ctx, scope: { row: { table: "transcripts", id: transcriptId } } };
-    const audio = await ctx.storage.get(row.storage_id);
+    const audio = await storageBlob(ctx, row.storage_id);
     if (!audio) throw new Error("audio missing from storage");
     // The extension is what the API reads the container off. A phone records
     // m4a; the desktop recorder's MediaRecorder gives webm everywhere but

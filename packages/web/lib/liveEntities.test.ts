@@ -141,7 +141,7 @@ describe("findEntityInStore", () => {
   });
 });
 
-// Regression for Littlebird's "Chief 19" (2026-09-23): a role's standing
+// Regression for Meadowlark's "Chief 19" (2026-09-23): a role's standing
 // session is run by a human host (user_id) and rendered as the bot
 // (acting_user_id), and the server stamps author_name with the bot's name for
 // that one row. Keying people by user_id filed the seat under the host and,
@@ -154,14 +154,14 @@ describe("derivePeople", () => {
     { user_id: HOST, acting_user_id: BOT, author_name: "Head of People", author_avatar: null },
     { user_id: HOST, author_name: "Alexander Green", author_avatar: "a.png" },
     { user_id: HOST, author_name: "Alexander Green", author_avatar: "a.png" },
-    { user_id: "users_david", author_name: "David Lu", author_avatar: null },
+    { user_id: "users_dana", author_name: "Dana Cole", author_avatar: null },
   ];
 
   it("gives the bot its own pill and keeps the host's name and count", () => {
     expect(derivePeople(rows)).toEqual([
       { id: HOST, name: "Alexander Green", image: "a.png", sessions: 2, isRole: false },
       { id: BOT, name: "Head of People", image: null, sessions: 1, isRole: true },
-      { id: "users_david", name: "David Lu", image: null, sessions: 1, isRole: false },
+      { id: "users_dana", name: "Dana Cole", image: null, sessions: 1, isRole: false },
     ]);
   });
 

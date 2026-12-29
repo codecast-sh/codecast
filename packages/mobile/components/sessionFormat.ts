@@ -1,9 +1,9 @@
 // Pure helpers for naming and colouring a session row, shared by the inbox,
 // search and the long-press sheet. SessionItem.tsx re-exports them.
 import { Theme } from '@/constants/Theme';
-import { agentStatusAt } from '@codecast/web/lib/liveness';
+import { agentStatusAt, rowUnresponsive } from '@codecast/web/lib/liveness';
 import { keepsPinAt, undeliveredLine } from '@codecast/web/lib/machineWait';
-import { threadStateView } from '@codecast/web/lib/threadState';
+import { sessionNeedWord, threadStateView } from '@codecast/web/lib/threadState';
 import { agentDisplayName, isHostedAgentType, worktreeOfPath } from '@codecast/shared/contracts';
 import { MOBILE_AGENT_TINT } from '@codecast/shared/render/mobileSessionStyle';
 import { conversationTitle } from '@codecast/web/components/simple/lane';
@@ -77,7 +77,7 @@ export const isProducingStatus = (status: string | undefined) => status === "wor
 
 export function statusColor(session: SessionData, now = Date.now()): string {
   if (session.session_error) return Theme.red;
-  if (session.is_unresponsive) return Theme.orange;
+  if (rowUnresponsive(session)) return Theme.orange;
   if (session.has_pending) return Theme.accent;
   const status = agentStatusAt(session, now);
   if (isProducingStatus(status)) return Theme.greenBright;
@@ -94,7 +94,7 @@ export function statusLabel(session: SessionData): string | null {
   if (session.agent_status === "permission_blocked") return "blocked";
   // A row whose pin stands has no fault to name, and an undelivered message is said on its line.
   const now = Date.now();
-  if (session.is_unresponsive && !keepsPinAt(session, now) && !undeliveredLine(session, now)) return "unresponsive";
+  if (rowUnresponsive(session) && !keepsPinAt(session, now) && !undeliveredLine(session, now)) return "unresponsive";
   return null;
 }
 
@@ -107,6 +107,8 @@ export function rowAsk(session: SessionData, needsYou: boolean, pendingSend?: bo
   return {
     stateView: threadStateView(session, session.message_count ?? 0, now, needsYou ? 'blocked' : undefined),
     undelivered: pendingSend ? null : undeliveredLine(session, now),
+    /** What kind of help it needs, said before the line while the row needs the person. */
+    needWord: needsYou && !pendingSend ? sessionNeedWord(session) : null,
   };
 }
 

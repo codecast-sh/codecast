@@ -119,6 +119,19 @@ describe("the shared account pool on two machines", () => {
     expect(await runPoolPass(s.drawer, cfg(drawerHome), NOW)).toEqual([]);
   });
 
+  it("a copy installed before the server said whose it is learns it on the next pass", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].pool_own).toBeUndefined();
+    const state = (await s.drawer.state())!;
+    const told: PoolBackend = { ...s.drawer, state: async () => ({ ...state, copies: state.copies.map((c) => ({ ...c, own: true })) }) };
+    await runPoolPass(told, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].pool_own).toBe(true);
+  });
+
   it("a pool copy carries sessions only through the fleet store, and never reaches this machine's hosts", async () => {
     const s = server();
     use(holderHome);
@@ -167,6 +180,20 @@ describe("the shared account pool on two machines", () => {
     const lines = await runPoolPass(s.drawer, cfg(drawerHome), NOW);
     expect(lines[0]).toContain('moved the fleet store on "jason"');
     expect(readFleetState()?.profile).toBe("jason");
+  });
+
+  it("taking an owner's copy back from a signed-out Mac empties the store rather than using a colleague's", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    const [copy] = (await s.drawer.state())!.copies;
+    const colleague = { ...copy, share_id: "s9", email: "colleague@x.com", name: "pool-colleague", own: false };
+    const pass = (copies: PoolState["copies"]) => runPoolPass({ ...s.drawer, state: async () => ({ seal: [], copies }) }, cfg(drawerHome), NOW);
+    await pass([{ ...copy, own: true }, colleague]);
+    await putFleetOn("pool-claude4", NOW);
+    expect((await pass([colleague]))[0]).toContain("emptied the fleet store");
+    expect(readFleetState()).toBeNull();
   });
 
   it("taking it back does not log sessions out when the machine's own account is only at its limit", async () => {

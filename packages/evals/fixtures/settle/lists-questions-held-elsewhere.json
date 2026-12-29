@@ -1,0 +1,24 @@
+{
+  "asOf": "2026-12-26T12:00:00.000Z",
+  "notes": "the person asked who handles something; the answer mentions questions that wait in the other session",
+  "label": {
+    "verdict": "done"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The Accounts session found the billing fault and is running the fix, so work with that one. Sam approves refunds with you.\n\nI saw two questions waiting for you in the Accounts session: whether to refund the March invoices, and which card to use for the new plan. I didn't check whether you already answered them."
+      }
+    ],
+    "context": {
+      "requests": [
+        "who is dealing with the billing fault? I need one session to work with on it"
+      ],
+      "pin": {
+        "status": "done",
+        "text": "The Accounts session owns the billing fault, work with that one"
+      }
+    }
+  }
+}

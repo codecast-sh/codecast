@@ -51,7 +51,7 @@ const LADDER = [
   },
   {
     cmd: "cast restart",
-    what: "Restarts the daemon and installs a pending update first. Fixes most of what the first three commands find.",
+    what: "Restarts the daemon, and installs a pending update first unless automatic updates are off. Fixes most of what the first three commands find.",
   },
 ];
 

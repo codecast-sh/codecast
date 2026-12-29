@@ -1,6 +1,6 @@
 # packages/web
 
-The root `CLAUDE.md` covers the store, the sync host, guard tests for registered feeds, the typing budget and the render gallery. This file adds what you need to write and debug web tests.
+Read the root `AGENTS.md` first. Before building or changing a screen read `docs/ui-conventions.md`, and before reading or writing server data read `packages/web/store/AGENTS.md`. This file covers web tests, interface languages, the render gallery, the typing budget and React Compiler.
 
 ## Tests
 
@@ -40,3 +40,42 @@ The interface ships in English and Simplified Chinese; a person picks one in Set
 **Time and numbers follow the locale.** `@codecast/shared/time` and `lib/conversationFormat.tsx` read the active locale. Inside `plugins/reactCompiler.ts` files, take `locale` from `useLocale()` and pass it to the locale-explicit helper (`formatRelativeTimeFor`, `relTimeShortFor`, `formatDateFullFor`), so React Compiler invalidates on language switch. Verify with `bun scripts/react-compiler-report.ts`.
 
 **Keep English.** `app/(marketing)` (public site and docs), machine-read strings (CLI commands, palette filter keys, option values), and English search `keywords` in `SettingsModal.tsx`.
+
+## Render gallery (every transcript rendering in one conversation)
+
+`packages/web/lib/renderGallery.ts` is one conversation that holds a row of every kind a transcript draws: each user-row kind the classifier returns, markdown blocks and all four phone table layouts, every fence, references alone on a line, each tool family, every `cast` command card, failure banners, compaction progress, workflow events and system subtypes. Both apps draw it, so a renderer change is checked against everything at once, and web against mobile side by side.
+
+- **Look at it.** Open any conversation, then `bun packages/web/scripts/render-gallery.ts --web` (your cast browser tab) or `--mobile [metro port]` (the app on a simulator). The rows go into the local store only and never reach the server; `--clear` removes them. On a simulator, the store shots build (`packages/mobile/store-shots/relaunch.sh`) gives a fixture conversation to load it into.
+- **Keep it complete.** When a renderer learns something new (a row kind, fence, tool card, `cast` card, banner, system subtype), add its row to the gallery in the same change. `packages/web/lib/__tests__/renderGallery.test.ts` fails when the classifier, `renderFence`, the tool families, the `cast` card categories, the system subtypes either app checks, or the failure-banner kinds name something the gallery lacks; `packages/mobile/lib/markdown.test.ts` fails when its tables stop covering every phone layout. Fix the gallery, never the test.
+- **Build rows with the real producers.** Use a wire format's builder (`formatSessionMessage`, `formatDecisionAnswer`, the banner prefixes, …) when one exists, so the gallery follows the format when it changes.
+
+## Typing budget
+
+Typing in the composer stays as cheap as typing in a bare text field, with the
+cache a busy account holds (thousands of sessions). `packages/web/scripts/typing-guard.sh`
+holds the budget and runs before every ship that touches web, shared or platform
+code (`.codecast/workspace.toml`) and in CI: a keystroke into a box with text
+commits React once, writes nothing to the store, changes nothing in the DOM
+tree and reads no layout. React rewrites a controlled textarea's text node on
+every change, and on a page of `:has()` rules that re-styles the page (60 ms a
+key on a long transcript), so `holdTextareaTextNodes`
+(`lib/holdTextareaTextNode.ts`), installed once at boot in `src/main.tsx`,
+skips that write for every textarea. No store subscription
+compares a long string (a wake signature is a digest: `makeCollectionSig`,
+never the rows spelled out); a write nothing reads
+re-renders nothing; list rows run no infinite animation (one pulsing dot per
+running agent re-layers the page every frame); transcript rows are not
+compositor layers; a typed key that matches no shortcut never queries the DOM.
+Background bulk work (a coalesced inbox apply, a coarse clock tick) waits for a
+pause in typing through `lib/inputQuiet.ts`. When the guard fails, fix the cost
+it names; never loosen the budget to get past it.
+
+## React Compiler (web)
+
+The web build runs React Compiler over an explicit list of files, `REACT_COMPILER_SOURCES` in `packages/web/plugins/reactCompiler.ts`, and over nothing else. `REACT_COMPILER=0` turns it off for a build or a dev server. Mobile's Metro build does not run it, so a listed file must stay correct uncompiled.
+
+A compiled component keeps whatever it computed from the same props, state, context and hook results. A read of anything else while rendering is kept too, and the value on screen stops changing: `formatRelativeTime(ts)` and every helper that calls `Date.now()` itself, a helper that calls `getState()` or reads the `store` proxy, `localStorage`, a module-level table that fills in later. The same read behind a function a hook hands back is kept as well: a hook whose callback never changes and calls `Date.now()` when called froze every compiled row's "just now", so a hook reads the instant in its own body and makes the callback from it (`useRelativeTime` in `lib/conversationFormat.tsx`). In a listed file, take such a value from a hook and pass it in (`relativeSeen(ts, now)` with `now` from `useNowWhen`), or put `"use no memo"; // <the read, and what would freeze>` first in the component. A direct `useInboxStore.getState()` in render makes the compiler skip the whole component, which is safe and silent.
+
+- `bun packages/web/scripts/react-compiler-report.ts` lists what compiled, what the compiler left as written and why, and every such read, followed through helpers and through the functions hooks hand back. It also lists each prop called while rendering, which it cannot follow: read those by hand. It must exit 0 for the list. Run it on a candidate (`bun packages/web/scripts/react-compiler-report.ts components/inbox/`) before adding it.
+- `REACT_COMPILER=1 bun test <file>` and `REACT_COMPILER=1 packages/web/scripts/perf-budgets.sh` run the listed files compiled; plain `bun test` never does.
+- Add a file only with a measured reason: `bun perf/compilerAB.ts --workload <case>` compares on against off (`packages/web/perf/README.md` has the numbers the current list was chosen on). The compiler speeds up re-renders where most of the page is unchanged, such as a message arriving; it does nothing for a conversation switch.

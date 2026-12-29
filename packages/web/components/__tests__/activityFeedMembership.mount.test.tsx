@@ -39,8 +39,8 @@ await hydration;
 hydrationSpy.mockRestore();
 const { ActivityFeed } = await import("../ActivityFeed");
 
-const TEAM = "k97b3xkt3wvhmc3p03dgwxtfr583m6bg";
-const ME = "kd75bs3q5x39xnc7bsjv6wz8wd7z9zy7";
+const TEAM = "k970000000000000000000000000001m";
+const ME = "kd70000000000000000000000000001m";
 const NOW = Date.now();
 const row = (_id: string, user_id: string, author_name: string, extra = {}) => ({
   _id, user_id, author_name, title: `${author_name} session`, updated_at: NOW, started_at: NOW - 60_000,

@@ -20,6 +20,7 @@
  * Ideas from pandora (MIT): pandora/engine/runner.py, pandora/executor/incus.py.
  */
 
+import { runnerHeld } from "./runnerHold.js";
 import { runnerSlots, type SlotMeta, type SlotsCtx } from "./runnerSlots.js";
 
 export type RunPhase = "queued" | "preparing" | "running" | "collecting" | "done";
@@ -91,7 +92,7 @@ export interface HostInfoWire {
   slots: number;
 }
 
-export async function hostRunnerMain(args: string[], parts: { slots: typeof runnerSlots }): Promise<number> {
+export async function hostRunnerMain(args: string[], parts: { slots: typeof runnerSlots; held: typeof runnerHeld }): Promise<number> {
   const gbm = (process as unknown as { getBuiltinModule(name: string): unknown }).getBuiltinModule;
   const fs = gbm("node:fs") as typeof import("node:fs");
   const path = gbm("node:path") as typeof import("node:path");
@@ -110,6 +111,8 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
   const ID_RE = /^r[a-z0-9]{6,24}$/;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const now = () => Date.now();
+  /** The host keeps its records: no run folder, snapshot ref or dependency tree goes, however old. */
+  const held = () => parts.held({ fs, path, home: os.homedir(), file: path.join(STATE_DIR, "host-trees.json") }, ROOT);
 
   const readJson = <T>(file: string): T | undefined => {
     try { return JSON.parse(fs.readFileSync(file, "utf-8")) as T; } catch { return undefined; }
@@ -296,11 +299,12 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
 
   const gc = async (spec: RunSpecWire) => {
     await withLock("gc", () => {
+      const keep = held();
       const ids = listRunIds().map((id) => ({ id, s: readState(id) })).sort((a, b) => (b.s?.createdAt ?? 0) - (a.s?.createdAt ?? 0));
       ids.forEach(({ id, s }, i) => {
         if (!s) {
           const age = now() - (fs.statSync(runDir(id), { throwIfNoEntry: false })?.mtimeMs ?? now());
-          if (age > 24 * 3600_000) fs.rmSync(runDir(id), { recursive: true, force: true });
+          if (!keep && age > 24 * 3600_000) fs.rmSync(runDir(id), { recursive: true, force: true });
           return;
         }
         if (s.phase !== "done") {
@@ -311,8 +315,9 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
           return;
         }
         const age = now() - (s.finishedAt ?? 0);
-        if (age > 24 * 3600_000 || (i >= 500 && age > 3600_000)) fs.rmSync(runDir(id), { recursive: true, force: true });
+        if (!keep && (age > 24 * 3600_000 || (i >= 500 && age > 3600_000))) fs.rmSync(runDir(id), { recursive: true, force: true });
       });
+      if (keep) return;
       // Snapshot refs whose run is over (or never arrived): deleting one only lets git gc reclaim it later.
       const refs = sh("git", ["-C", spec.repo, "for-each-ref", "--format=%(refname)", "refs/codecast/run/"]).out.split("\n").filter(Boolean);
       for (const ref of refs) {
@@ -383,7 +388,7 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     } finally {
       clearInterval(timer);
       fs.rmSync(leaseFile(id), { force: true });
-      if (spec.ref) sh("git", ["-C", spec.repo, "update-ref", "-d", spec.ref]);
+      if (spec.ref && !held()) sh("git", ["-C", spec.repo, "update-ref", "-d", spec.ref]);
     }
   }
 
@@ -600,7 +605,7 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     // The repo to push into, and the commits it already has, so the laptop can size what the push will really send.
     const [want, origin, base] = [rest[0]!, rest[1], rest[2]];
     const bin = path.join(ROOT, "bin");
-    for (const f of fs.existsSync(bin) ? fs.readdirSync(bin) : []) {
+    for (const f of !held() && fs.existsSync(bin) ? fs.readdirSync(bin) : []) {
       const full = path.join(bin, f);
       if (full !== process.argv[1] && now() - (fs.statSync(full, { throwIfNoEntry: false })?.mtimeMs ?? now()) > 7 * 24 * 3600_000) fs.rmSync(full, { force: true });
     }
@@ -670,7 +675,8 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
       const [pidText, start] = (() => { try { return fs.readFileSync(path.join(dir, "submit.pid"), "utf-8").split(" "); } catch { return ["0", ""]; } })();
       if (alive(Number(pidText), start || undefined)) { print({ accepted: false, retry: true, error: "an earlier submit of this run is still in progress" }); return 0; }
       // An earlier submit of this id died before it wrote any state: nothing started, so this one takes its place.
-      rmTree(dir);
+      if (held()) fs.renameSync(dir, `${dir}.kept-${now()}`);
+      else rmTree(dir);
       fs.mkdirSync(dir, { mode: 0o700 });
       claim();
     }
@@ -780,5 +786,5 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
 
 /** The program the host runs: the function's own source, called on argv. */
 export function hostRunnerSource(): string {
-  return `if (typeof process.getBuiltinModule !== "function") { process.stderr.write("cast run host: this host's bun (" + (process.versions.bun || "?") + ") is too old for cast run; upgrade it with: bun upgrade\\n"); process.exit(70); }\n(${hostRunnerMain.toString()})(process.argv.slice(2), { slots: (${runnerSlots.toString()}) }).then((c) => process.exit(c), (e) => { process.stderr.write("cast run host: " + (e && e.stack || e) + "\\n"); process.exit(70); });\n`;
+  return `if (typeof process.getBuiltinModule !== "function") { process.stderr.write("cast run host: this host's bun (" + (process.versions.bun || "?") + ") is too old for cast run; upgrade it with: bun upgrade\\n"); process.exit(70); }\n(${hostRunnerMain.toString()})(process.argv.slice(2), { slots: (${runnerSlots.toString()}), held: (${runnerHeld.toString()}) }).then((c) => process.exit(c), (e) => { process.stderr.write("cast run host: " + (e && e.stack || e) + "\\n"); process.exit(70); });\n`;
 }

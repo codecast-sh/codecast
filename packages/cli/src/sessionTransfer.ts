@@ -24,28 +24,7 @@ import {
 import { claudeProjectDirName } from "./projectPathResolver.js";
 import { cwdFromTranscript, relocateTranscript } from "./remote/session-move.js";
 import { localTailnetAsync, selfTailnet } from "./cloud/tailnet.js";
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isSessionUuid(id: unknown): id is string {
-  return typeof id === "string" && UUID.test(id);
-}
-
-export function findClaudeTranscript(projectsDirs: string[], sessionId: string): string | null {
-  if (!isSessionUuid(sessionId)) return null;
-  let best: { jsonl: string; mtime: number } | null = null;
-  for (const projectsDir of projectsDirs) {
-    let dirs: fs.Dirent[];
-    try { dirs = fs.readdirSync(projectsDir, { withFileTypes: true }); } catch { continue; }
-    for (const d of dirs) {
-      if (!d.isDirectory() || d.name.startsWith(".")) continue;
-      const jsonl = path.join(projectsDir, d.name, `${sessionId}.jsonl`);
-      const st = fs.lstatSync(jsonl, { throwIfNoEntry: false });
-      if (st?.isFile() && (!best || st.mtimeMs > best.mtime)) best = { jsonl, mtime: st.mtimeMs };
-    }
-  }
-  return best?.jsonl ?? null;
-}
+import { findClaudeTranscript, isSessionUuid } from "./transcriptCopies.js";
 
 export interface ExportSessionArgs extends ExportFolderArgs {
   conversation_id?: unknown;
