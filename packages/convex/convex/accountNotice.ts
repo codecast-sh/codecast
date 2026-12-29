@@ -20,6 +20,7 @@ import { BRAND } from "./emails/render";
 import { sha256Hex } from "./lib/hash";
 
 const USERS_PER_PAGE = 25; // each reads a whole conversation row
+const SECRETS_PER_PAGE = 100;
 const MAILS_PER_PASS = 25;
 const PAUSE_MS = 600; // Resend refuses bursts, and sign-in mails share its rate
 const MAX_FAILURES_IN_A_ROW = 3;
@@ -41,6 +42,7 @@ type Listed = { user_ids: Id<"users">[]; address_hash: string; group: Group; use
 type Claimed = { id: Id<"account_notice_mails">; to: string; name?: string };
 type Page = { listed: Listed[]; tests: number; no_address: number; cursor: string; done: boolean };
 type PerGroup = Record<Group, number>;
+type VaultCounted = { outside: number; in_teams_by_others: number };
 type Counted = { everyone: PerGroup; used: PerGroup; tests: number; no_address: number };
 type Status = { queued: number; claimed: number; sent: number; failed: number; stopped: number; changed: number; total: number };
 
@@ -151,13 +153,40 @@ const perGroup = (people: Listed[]): PerGroup => ({
   never_signed_in: people.filter((p) => p.group === "never_signed_in").length,
 });
 
+/** How many Vault entries hold a value outside this person's own workspace and teams, and how many in those teams
+ *  someone else made. Reads no value and returns no name. */
+export const vaultPage = internalQuery({
+  args: { owner: v.id("users"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args): Promise<VaultCounted & { cursor: string; done: boolean }> => {
+    const owner = await ctx.db.get(args.owner);
+    if (!owner) throw new Error("No such owner");
+    const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q) => q.eq("user_id", owner._id)).collect();
+    const own = `user:${owner._id}`;
+    const teams = new Set(memberships.map((m) => `team:${m.team_id}`));
+    const found = await ctx.db.query("secrets").paginate({ cursor: args.cursor, numItems: SECRETS_PER_PAGE });
+    const filled = found.page.filter((s) => s.status === "ready");
+    return {
+      outside: filled.filter((s) => s.workspace !== own && !teams.has(s.workspace)).length,
+      in_teams_by_others: filled.filter((s) => teams.has(s.workspace) && s.created_by !== owner._id).length,
+      cursor: found.continueCursor, done: found.isDone,
+    };
+  },
+});
+
 export const count = internalAction({
-  args: testListArgs,
-  handler: async (ctx, args): Promise<Counted> => {
+  args: { ...testListArgs, vault_owner: v.id("users") },
+  handler: async (ctx, args): Promise<Counted & { vault: VaultCounted }> => {
+    const vault: VaultCounted = { outside: 0, in_teams_by_others: 0 };
+    for (let cursor: string | null = null, done = false; !done; ) {
+      const got: VaultCounted & { cursor: string; done: boolean } = await ctx.runQuery(internal.accountNotice.vaultPage, { owner: args.vault_owner, cursor });
+      vault.outside += got.outside;
+      vault.in_teams_by_others += got.in_teams_by_others;
+      ({ cursor, done } = got);
+    }
     const { people, left_out } = await everyone(ctx, args);
     const counted: Counted = { everyone: perGroup(people), used: perGroup(people.filter((p) => p.used)), ...left_out };
     await ctx.runMutation(internal.accountNotice.keepCount, { test_list_sum: args.test_list_sum, ...counted });
-    return counted;
+    return { ...counted, vault };
   },
 });
 
@@ -181,11 +210,12 @@ async function lastCount(ctx: QueryCtx, test_list_sum: string): Promise<Doc<"acc
 type Outcome = "sent" | "refused" | "unknown";
 
 /** `refused`: Resend answered no, so nothing went out. `unknown`: no answer, so it may have. */
-async function mail(to: string, name: string | undefined, text: { subject: string; body: string }, once: string): Promise<Outcome> {
+async function mail(to: string, name: string | undefined, text: { subject: string; body: string }, once: string, onAnswer?: (res: Response) => void): Promise<Outcome> {
   let status = 0;
   const transport = resendTransportForBrand(BRAND, process.env.RESEND_API_KEY, async (url, init) => {
     const res = await fetch(url, { ...init, headers: { ...(init?.headers as Record<string, string>), "Idempotency-Key": once } });
     status = res.status;
+    onAnswer?.(res);
     return res;
   });
   const body = personalBody(text.body, name);
@@ -223,14 +253,16 @@ export const claimTest = internalMutation({
 
 export const test = internalAction({
   args: { user_id: v.id("users"), ...textArgs, ...testListArgs },
-  handler: async (ctx, args): Promise<{ sent: number }> => {
+  handler: async (ctx, args): Promise<{ sent: number; daily_quota_header: boolean }> => {
     await assertApprovedText(args);
     await testAccounts(args);
     assertCanMail();
     const claimed: Claimed = await ctx.runMutation(internal.accountNotice.claimTest, { user_id: args.user_id, sum: args.sum, test_list_sum: args.test_list_sum });
-    const outcome = await mail(claimed.to, claimed.name, args, claimed.id);
+    // Resend sends this header on its free plan only, which stops at a number of mails a day.
+    let daily_quota_header = false;
+    const outcome = await mail(claimed.to, claimed.name, args, claimed.id, (res) => { daily_quota_header = res.headers.has("x-resend-daily-quota"); });
     if (outcome !== "unknown") await ctx.runMutation(internal.accountNotice.settle, { id: claimed.id, state: outcome === "sent" ? "sent" : "failed" });
-    return { sent: outcome === "sent" ? 1 : 0 };
+    return { sent: outcome === "sent" ? 1 : 0, daily_quota_header };
   },
 });
 
