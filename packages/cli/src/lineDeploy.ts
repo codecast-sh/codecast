@@ -13,7 +13,7 @@ import { pauseLine, type DeployPauseView } from "@codecast/shared/contracts/depl
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
-import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { sendResourceFailure, deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "./gitFetch.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
@@ -192,7 +192,7 @@ function shellExec(command: string, env: NodeJS.ProcessEnv, cwd: string, onData:
     onChild?.(child);
     child.stdout.on("data", (b) => onData(String(b)));
     child.stderr.on("data", (b) => onData(String(b)));
-    child.on("close", (code) => resolve(code ?? 1));
+    child.on("close", (code, signal) => resolve(code ?? (signal === "SIGKILL" ? 137 : 1)));
     child.on("error", (err) => { onData(`${err.message}\n`); resolve(1); });
   });
 }
@@ -338,7 +338,7 @@ export async function runDeployStep(opts: {
     }
   }
   if (code === 0) return { code, note: null };
-  const cause = deployCauseLine(all);
+  const cause = (opts.step === "send" ? sendResourceFailure(all, code) : null) ?? deployCauseLine(all);
   return { code, note: `exited ${code}${cause ? `: ${cause}` : ""}\n${tail.slice(-1500)}` };
 }
 

@@ -58,7 +58,7 @@ describe("pipeline model on the real flows", () => {
     const cc = pipelineModel(codecast).release;
     expect(cc.marks.send.varies).toBe(true);
     expect(cc.marks.gate.passes).toBe(true);
-    expect(pipelineStation(codecast, "release", "send")?.targets?.map((t) => t.name)).toEqual(["backend", "cli", "mobile", "desktop"]);
+    expect(pipelineStation(codecast, "release", "send")?.targets?.map((t) => t.name)).toEqual(["backend", "cli", "cli-finalize", "mobile", "desktop"]);
   });
 
   test("main lists each declared target, waiting and live from the store", () => {
