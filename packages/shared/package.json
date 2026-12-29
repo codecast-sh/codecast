@@ -64,6 +64,7 @@
     "./contracts/plainText": "./contracts/plainText.ts",
     "./contracts/messageGist": "./contracts/messageGist.ts",
     "./contracts/commitDiffs": "./contracts/commitDiffs.ts",
+    "./contracts/closedProposal": "./contracts/closedProposal.ts",
     "./contracts/orgProposal": "./contracts/orgProposal.ts",
     "./contracts/inboxPlacement": "./contracts/inboxPlacement.ts",
     "./contracts/settleAsk": "./contracts/settleAsk.ts",
