@@ -6,7 +6,6 @@ import { getPullRequest } from "./lib/prParts";
 import type { Id } from "./_generated/dataModel";
 import { prCheckValidator, prCommitValidator } from "./lib/prPartValidators";
 import { tokenForPR } from "./lib/prAppAccess";
-import { setAside, type HeldChecks } from "./lib/checkEntries";
 
 export const apply = internalMutation({
   args: {
@@ -17,7 +16,7 @@ export const apply = internalMutation({
     checks: v.optional(v.array(prCheckValidator)),
   },
   handler: async (ctx, args): Promise<boolean> => {
-    const pr = await getPullRequest(ctx, args.pr_id, ["checks", "heads"]);
+    const pr = await getPullRequest(ctx, args.pr_id, ["checks"]);
     if (!pr || pr.head_sha !== args.head_sha) return false;
     const patch: Record<string, unknown> = {};
     if (args.commits) {
@@ -25,9 +24,6 @@ export const apply = internalMutation({
       patch.commits_count = args.commits.length === 250 ? Math.max(pr.commits_count ?? 0, 250) : args.commits.length;
     }
     if (args.checks) {
-      // What was read is the head's. A check of a commit still to come waits for it.
-      const aside = setAside(pr as HeldChecks, pr.checks ?? []);
-      if (aside.length) patch.checks_aside = aside;
       const recent = (pr.checks ?? []).filter((check) => check.updated_at >= args.started_at && (!check.sha || check.sha === args.head_sha));
       patch.checks = [
         ...args.checks.filter((check) => !recent.some((entry) =>

@@ -3764,14 +3764,12 @@ export default defineSchema({
   // "commits". A write rewrites only the part it changes, never the PR row.
   pull_request_parts: defineTable({
     pr_id: v.id("pull_requests"),
-    part: v.union(v.literal("merge"), v.literal("checks"), v.literal("files"), v.literal("commits"), v.literal("heads")),
+    part: v.union(v.literal("merge"), v.literal("checks"), v.literal("files"), v.literal("commits")),
     behind_by: v.optional(v.number()),
     base_sha: v.optional(v.string()),
     checks: v.optional(v.array(prCheckValidator)),
     files: v.optional(v.array(prFileValidator)),
     commits: v.optional(v.array(prCommitValidator)),
-    checks_aside: v.optional(v.array(prCheckValidator)),
-    passed_heads: v.optional(v.array(v.string())),
   }).index("by_pr_part", ["pr_id", "part"]),
 
   // A person's approval of a change to judged paths (ct-100350, changeApprovals.ts): a Ship press in codecast that
@@ -5986,7 +5984,7 @@ export default defineSchema({
     .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
 
-  // The newest thing GitHub told about each pull request, commit status, deployment and review thread, so an older
+  // The newest thing GitHub told about each pull request, commit status, check, deployment and review thread, so an older
   // delivery worked off late does not overwrite it (lib/githubNews.ts). Kept a week after the last news.
   github_news: defineTable({
     about: v.string(),
@@ -5995,7 +5993,7 @@ export default defineSchema({
     arrived: v.number(),
     // A pull request's state as that news had it: "open" or "closed".
     state: v.optional(v.string()),
-    // A commit status, or a check run whose pull request had no row yet, as the check it is on one whose head is that commit.
+    // A commit status, check run or suite, as the check it is on a pull request whose head is that commit.
     check: v.optional(prCheckValidator),
     heard_at: v.number(),
   })

@@ -16,7 +16,7 @@ import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { holdsUnread } from "./lib/prWakeUnread";
 import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wakeRetryDelay } from "./lib/prWakeRetry";
 import { syncPullRequestSessions } from "./lib/prSessions";
-import { settleChecks } from "./lib/checkEntries";
+import { checksOnHead } from "./lib/checkEntries";
 import { checksHeardOf, headNews, knownSince, noteNews, pullNews } from "./lib/githubNews";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
@@ -80,13 +80,9 @@ export async function patchPullRequest(
   const merged: any = { ...before, ...patch };
   // Whatever brings another head (a push, an edit, a read from GitHub), the checks follow it here and nowhere else.
   const head = patch.head_sha ?? before.head_sha;
-  // A commit status finds only an open pull request at its commit, and a check run only a row, so those heard before are read then.
-  const opens = head !== before.head_sha || (patch.state === "open" && before.state !== "open");
-  if (head && (opens || patch.passed_heads)) {
-    const held = await withPrParts(ctx, row, ["checks", "heads"]);
-    const settled = settleChecks(held as any, head, patch.passed_heads ?? [], opens ? await checksHeardOf(ctx, before.repository, head) : []);
-    Object.assign(patch, settled);
-    merged.checks = settled.checks;
+  // Checks are written to a pull request only at their commit, and statuses while it is open: the rest were kept by commit.
+  if (head && (head !== before.head_sha || (patch.state === "open" && before.state !== "open"))) {
+    patch.checks = merged.checks = checksOnHead(before as any, head, await checksHeardOf(ctx, before.repository, head));
   }
   if ("checks" in patch) {
     merged.checks_state = foldChecksState(merged.checks);

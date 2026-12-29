@@ -64,58 +64,24 @@ function outruns(held: CheckEntry, entry: CheckEntry): boolean {
  * Real detail also evicts any synthetic suite entry, which only ever stood in
  * for per-run detail that had not arrived yet.
  */
-function upsertCheck(existing: CheckEntry[], entry: CheckEntry): CheckEntry[] {
+export function upsertCheck(existing: CheckEntry[], entry: CheckEntry): CheckEntry[] {
   if (existing.some((c) => outruns(c, entry))) return existing;
   const incomingIsReal = !isSyntheticSuite(entry);
   const sameCommit = (c: CheckEntry) => !c.sha || !entry.sha || c.sha === entry.sha;
   return [...existing.filter((c) => !sameCheck(c, entry) && !(incomingIsReal && isSyntheticSuite(c) && sameCommit(c))), entry];
 }
 
-// A check ran on one commit. Pushes can be worked off late (lateWebhooks) while CI's own deliveries go on, so a check
-// may come before the push of its commit, and heads are written on the way to a newer one. Only the checks of a head
-// known to be passed over are let go; one of a commit not heard of yet waits in `checks_aside` until that is the head.
-export type HeldChecks = { head_sha?: string; checks?: CheckEntry[]; checks_aside?: CheckEntry[]; passed_heads?: string[] };
-
-const ASIDE_MAX = 200;
-const PASSED_MAX = 50;
-
-/** Keep checks of commits other than the head, the newest `ASIDE_MAX`. */
-export function setAside(held: HeldChecks, entries: CheckEntry[]): CheckEntry[] {
-  let aside = held.checks_aside ?? [];
-  for (const e of entries) {
-    if (!e.sha || e.sha === held.head_sha || held.passed_heads?.includes(e.sha)) continue;
-    aside = [...aside.filter((c) => c.sha !== e.sha), ...upsertCheck(aside.filter((c) => c.sha === e.sha), e)];
-  }
-  return aside.slice(-ASIDE_MAX);
-}
-
 /**
- * Fold a check that came in. One of a commit that is not the head waits aside for its push: among the head's own it could
- * turn a failure there into a pass. `held` itself comes back when the check is no news.
+ * The checks once `head` is the head: what was `heard` of that commit (githubNews.checksHeardOf), over what the row already
+ * lists of it. A check ran on one commit, so those of any other go.
  */
-export function foldCheck<T extends HeldChecks>(held: T, entry: CheckEntry): T {
-  if (entry.sha && held.head_sha && entry.sha !== held.head_sha) return { ...held, checks_aside: setAside(held, [entry]) };
-  const checks = held.checks ?? [];
-  const next = upsertCheck(checks, entry);
-  if (next === checks) return held;
-  // With no head known, what another commit's check takes the place of stays too.
-  const replaced = checks.filter((c) => c.sha !== entry.sha && !next.includes(c));
-  return { ...held, checks: next, checks_aside: setAside(held, replaced) };
-}
-
-/**
- * The checks once `head` is the head and `passed` are known to be passed over. `statuses`: the commit statuses heard of
- * `head`, which name no pull request and so found none while another commit was its head.
- */
-export function settleChecks(held: HeldChecks, head: string, passed: (string | undefined)[], statuses: CheckEntry[] = []): Required<Omit<HeldChecks, "head_sha">> {
-  const passed_heads = [...new Set([...(held.passed_heads ?? []), ...passed, held.head_sha])].filter((s): s is string => !!s && s !== head).slice(-PASSED_MAX);
+export function checksOnHead(row: { head_sha?: string; checks?: CheckEntry[] }, head: string, heard: CheckEntry[]): CheckEntry[] {
   // An entry from before checks named their commit ran on the head they were stored under.
-  const pool = [...(held.checks_aside ?? []), ...(held.checks ?? []), ...statuses]
-    .filter((c) => (c.sha ? !passed_heads.includes(c.sha) : !held.head_sha || held.head_sha === head))
-    .sort((a, b) => Number(isSyntheticSuite(b)) - Number(isSyntheticSuite(a)) || a.updated_at - b.updated_at);
-  return {
-    checks: pool.filter((c) => !c.sha || c.sha === head).reduce(upsertCheck, [] as CheckEntry[]),
-    checks_aside: setAside({ head_sha: head, passed_heads }, pool),
-    passed_heads,
-  };
+  const listed = (row.checks ?? []).filter((c) => (c.sha ? c.sha === head : !row.head_sha || row.head_sha === head));
+  // Folded name by name, as only checks of one name replace each other: a commit can have thousands.
+  const byName = new Map<string, CheckEntry[]>();
+  for (const c of [...listed, ...heard].sort((a, b) => a.updated_at - b.updated_at)) byName.set(c.name, upsertCheck(byName.get(c.name) ?? [], c));
+  const checks = [...byName.values()].flat().sort((a, b) => a.updated_at - b.updated_at);
+  // A suite's own entry only stands in where no run of the commit is known.
+  return checks.some((c) => !isSyntheticSuite(c)) ? checks.filter((c) => !isSyntheticSuite(c)) : checks;
 }

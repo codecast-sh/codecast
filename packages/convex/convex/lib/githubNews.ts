@@ -24,17 +24,20 @@ export const headNews = (github_pr_id: number) => `head:${github_pr_id}`;
 export const statusNews = (repository: string, sha: string, context: string) => `status:${normalizeRepository(repository)}:${sha.toLowerCase()}:${context}`;
 const runNews = (repository: string, sha: string, id: string) => `check:${normalizeRepository(repository)}:${sha.toLowerCase()}:${id}`;
 
-/** Hold a check run or suite whose pull request has no row yet. A run that finished is not put back by its own `created`. */
-export async function holdCheck(ctx: Pick<MutationCtx, "db">, repository: string, sha: string, entry: CheckEntry): Promise<void> {
+/**
+ * Keep a check run or suite by its commit, whatever pull requests show it: one's `opened` or push can still be to come,
+ * and a commit pushed over can be made the head again. A run that finished is not put back by its own `created`.
+ */
+export async function keepCheck(ctx: Pick<MutationCtx, "db">, repository: string, sha: string, entry: CheckEntry): Promise<void> {
   const about = runNews(repository, sha, entry.external_id ?? entry.name);
   if ((await heardOf(ctx, about))?.check?.status === "completed" && entry.status !== "completed") return;
   await noteNews(ctx, { about, said_at: Date.now(), check: { ...entry, sha } });
 }
 
-/** What was heard of a commit's checks apart from any pull request: its last statuses, and the runs held for it. */
+/** All that was heard of a commit's checks: its last statuses, runs and suites. Every one, or a failure left out would read as a pass. */
 export async function checksHeardOf(ctx: Pick<MutationCtx, "db">, repository: string, sha: string): Promise<CheckEntry[]> {
   // ";" is the character after ":", so this is every one of the commit.
-  const under = (about: string) => ctx.db.query("github_news").withIndex("by_about", (q) => q.gte("about", about).lt("about", `${about.slice(0, -1)};`)).take(200);
+  const under = (about: string) => ctx.db.query("github_news").withIndex("by_about", (q) => q.gte("about", about).lt("about", `${about.slice(0, -1)};`)).collect();
   const rows = [...(await under(statusNews(repository, sha, ""))), ...(await under(runNews(repository, sha, "")))];
   return rows.flatMap((r) => (r.check ? [r.check] : []));
 }
@@ -102,8 +105,9 @@ export async function hearNews(ctx: Pick<MutationCtx, "db">, event: Stored, payl
   return await noteNews(ctx, { ...news, check, said_at: news.said_at ?? event.created_at }, event._creationTime ?? event.created_at);
 }
 
-/** Forget what no delivery can be older than any more, `max` at a time. */
-export async function pruneNews(ctx: Pick<MutationCtx, "db">, max: number): Promise<void> {
-  const old = await ctx.db.query("github_news").withIndex("by_heard_at", (q) => q.lt("heard_at", Date.now() - KEPT_MS)).take(max);
+/** Forget what no delivery can be older than any more, `max` at a time, from `after` on. Where the next page starts, or null at the end. */
+export async function pruneNews(ctx: Pick<MutationCtx, "db">, max: number, after = 0): Promise<number | null> {
+  const old = await ctx.db.query("github_news").withIndex("by_heard_at", (q) => q.gte("heard_at", after).lt("heard_at", Date.now() - KEPT_MS)).take(max);
   for (const row of old) await ctx.db.delete(row._id);
+  return old.length === max ? old[old.length - 1].heard_at : null;
 }
