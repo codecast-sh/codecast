@@ -31,7 +31,7 @@ import { moveTaskStatus } from "./tasks";
 import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
-import { gateKeptOn, gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
+import { gateAnswerOf, gateKeptOn, gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
 import { shippedByOutsider } from "./lib/decisionAccess";
 import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
@@ -295,7 +295,10 @@ export async function pauseAtGateCore(
   const station = await stationSession(ctx, args.asker_session_id, run);
   const own = station ? await standingCard(ctx, run, station._id, args.node_id, { node: args.asker, session: args.asker_session_id }) : null;
   if (!own && (station || args.asker || !GATE_COMPOSES_CARDS)) return { error: `${args.asker ?? "the presenting station"} posted no card for this gate`, present_again: true };
-  if (own && shippedByOutsider(own)) {
+  // The session's options in its own order, each keyed to the edge it names (an answer routes by option index).
+  const choices = own ? gateMirror(own.options, args.choices) : [];
+  const answer = own?.status === "answered" ? gateAnswerOf(own, own.options[own.answer_index ?? -1]?.label, choices, args.choices) : undefined;
+  if (own && shippedByOutsider(own, answer)) {
     await ctx.db.patch(own._id, { gate_routed_at: now }); // spent, as when it is answered at the gate (settleGateRun)
     return { error: `someone ${own.short_id ?? "its card"} did not ask answered Ship on it`, present_again: true };
   }
@@ -315,9 +318,7 @@ export async function pauseAtGateCore(
     });
     const adopted: any = await ctx.db.get(own._id);
     if (adopted?.status === "pending") await refreshHolder(ctx, adopted, now);
-    // The session's options in its own order, each keyed to the edge it names (an answer routes by option index).
-    const choices = gateMirror(own.options, args.choices);
-    const answered = own.status === "answered" ? { gate_response: gateResponseOf(choices[own.answer_index ?? -1]?.key, own.answer_text, own.options[own.answer_index ?? -1]?.label, own.answer_index !== undefined), status: "running" as const } : {};
+    const answered = answer ? { gate_response: answer.response, status: "running" as const } : {};
     await ctx.db.patch(args.run_id, { gate_decision_id: own._id, gate_choices: choices, ...answered });
     if (own.status === "checking") await tellAskerRefused(ctx, own._id, now);
     decision = { id: own._id, short_id: own.short_id };
