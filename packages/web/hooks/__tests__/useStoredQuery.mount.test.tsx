@@ -25,7 +25,7 @@ const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window
 
 const { createRoot } = await import("react-dom/client");
 const { useStoredQuery } = await import("../useStoredQuery");
-const { useInboxStore } = await import("../../store/inboxStore");
+const { clearProtectedInboxMemory, useInboxStore } = await import("../../store/inboxStore");
 const { answerKey, flushAnswers, heldAnswer, MAX_ANSWER_CHARS } = await import("../../lib/queryAnswers");
 
 afterAll(() => {
@@ -123,4 +123,21 @@ test("an answer too long, or one whose row has a collection, is not kept", async
   expect(heldAnswer(KEY())).toBeUndefined();
   await drawnOnce({ title: "Elsewhere" }, { keep: false });
   expect(heldAnswer(KEY())).toBeUndefined();
+});
+
+test("an answer still in hand when the workspace or account moves is not filed under the new one", async () => {
+  answer = { title: "Personal" };
+  await mount();
+  await act(async () => flushAnswers());
+  await act(async () => team("team1"));
+  await act(async () => flushAnswers());
+  expect(heldAnswer(KEY("team1"))).toBeUndefined();
+  answer = { title: "Team" };
+  await rerender();
+  expect(heldAnswer(KEY("team1"))).toEqual({ title: "Team" });
+
+  await act(async () => { clearProtectedInboxMemory(); team("team1"); });
+  await act(async () => flushAnswers());
+  expect(heldAnswer(KEY("team1"))).toBeUndefined();
+  await act(async () => root.unmount());
 });
