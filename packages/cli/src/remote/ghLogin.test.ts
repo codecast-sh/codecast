@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { primeGhToken, readGhLogin } from "./agentAuth.js";
+import { primeGhToken, readGhLogin } from "./ghLogin.js";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "gh-login-"));
 const bin = path.join(root, "bin");
