@@ -524,3 +524,60 @@ test("a status read by the deploy backfill does not keep the same status off the
   expect(await w.row()).toMatchObject({ checks_state: "success", checks: [{ name: "app - web", conclusion: "success" }] });
   expect(await w.all("deploys")).toHaveLength(1);
 });
+
+for (const what of ["lint", "Scan checks"]) test(`a ${what === "lint" ? "commit status" : "check suite"} heard before the push of its commit is there once that is worked off, and green is told`, async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => { await ctx.db.insert("agent_tasks", { user_id: w.user, team_id: w.team, title: "Watch", prompt: "Watch", status: "scheduled", schedule_type: "event", event_filter: { event_type: "pr_checks_green", repository: REPO }, created_at: 1, updated_at: 1 }); });
+  await ci(w, 1, 10, "failure", "test");
+  await w.pull("synchronize", 1, head(2), { before: sha(1) });
+  await w.pull("synchronize", 2, head(3), { before: sha(2) });
+  if (what === "lint") await w.job(await w.deliver("status", undefined, { sha: sha(3), context: "lint", state: "success", branches: [], created_at: time(3), updated_at: time(3) }));
+  else await w.deliver("check_suite", "completed", { check_suite: { id: 77, status: "completed", conclusion: "success", head_sha: sha(3), pull_requests: [{ number: 12 }], app: { name: "Scan" } } });
+  setSystemTime(new Date(Date.now() + 2_000));
+  await w.t.mutation(internal.githubWebhooks.drainCiEvents, { repository: REPO });
+  expect(names(await w.row())).toEqual(["test"]);
+  expect(await w.triggers()).not.toContain("pr_checks_green");
+  await w.sweep();
+  const row = await w.row();
+  expect([row.head_sha, names(row), row.checks_state]).toEqual([sha(3), [what], "success"]);
+  expect((await w.triggers()).filter((t) => t === "pr_checks_green")).toHaveLength(1);
+});
+
+test("a ready mark or a review request left over is not told when a read from GitHub since says it no longer holds", async () => {
+  const w = await world();
+  await w.pull("ready_for_review", 1);
+  await w.pull("review_requested", 2, { requested_reviewers: [{ login: "bob" }] }, { requested_reviewer: { login: "bob" } });
+  await w.t.mutation(internal.prShepherd.applyMergeState, { pr_id: w.pr, mergeable: true, head_sha: sha(1), base_sha: sha(9), draft: true, requested_reviewers: [], said_at: Date.parse(time(5)), read_at: Date.now() + 1_000 });
+  expect(await w.sweep()).toBe(2);
+  expect(await w.row()).toMatchObject({ draft: true, requested_reviewers: [] });
+  expect(await w.triggers()).not.toContain("pr_ready");
+  expect(await w.triggers()).not.toContain("pr_review_requested");
+  // A team is not on the row, so nothing there says the request is over.
+  await w.job(await w.pull("review_requested", 3, {}, { requested_team: { name: "core" } }));
+  expect(await w.triggers()).toContain("pr_review_requested");
+});
+
+test("of two reads from GitHub written in the other order, the later one stands, and the push it saw is still told", async () => {
+  const w = await world();
+  await w.job(await w.pull("synchronize", 1, head(2)));
+  await w.pull("synchronize", 5, head(3));
+  const read = (n: number, read_at: number) => w.t.mutation(internal.prShepherd.applyMergeState, {
+    pr_id: w.pr, mergeable: true, head_sha: sha(n), base_sha: sha(9), draft: n === 3, requested_reviewers: [], said_at: Date.parse(time(n === 3 ? 5 : 1)), read_at: Date.now() + read_at,
+  });
+  await read(3, 2_000);
+  await read(2, 1_000);
+  expect(await w.row()).toMatchObject({ head_sha: sha(3), draft: true });
+  await w.sweep();
+  expect((await w.row()).head_sha).toBe(sha(3));
+  expect((await w.triggers()).filter((t) => t === "pr_synchronize")).toHaveLength(2);
+});
+
+test("a sync that GitHub answered before a reopening does not close the pull request, though the reopening changed nothing", async () => {
+  const w = await world();
+  await w.pull("closed", 5, { state: "closed", closed_at: time(5) });
+  await w.job(await w.pull("reopened", 9));
+  await synced(w, 5, { state: "closed", closed_at: Date.parse(time(5)) });
+  expect((await w.row()).state).toBe("open");
+  await w.sweep();
+  expect((await w.row()).state).toBe("open");
+});
