@@ -2,6 +2,7 @@
 // person). A leaf with no imports but types: the evals read it without loading
 // the access code.
 
+import { neutralizeFrameTags } from "@codecast/shared/contracts/frameTags";
 import type { Doc } from "../_generated/dataModel";
 
 /** Prompt 4, verbatim (prompts/in-session.md without its heading line); `{priority_lines}` is filled per person. */
@@ -30,7 +31,7 @@ export const MAX_PRIORITY_LINES = 30;
 /** One line per priority, in the order given: `- <pri-N>: <title>`, the first MAX_PRIORITY_LINES and a count of the rest. */
 export function priorityLines(rows: ReadonlyArray<Pick<Doc<"priorities">, "short_id" | "title">>): string {
   if (!rows.length) return NO_PRIORITY_LINES;
-  const lines = rows.slice(0, MAX_PRIORITY_LINES).map((p) => `- ${p.short_id}: ${p.title.replace(/\s+/g, " ").trim()}`);
+  const lines = rows.slice(0, MAX_PRIORITY_LINES).map((p) => `- ${p.short_id}: ${neutralizeFrameTags(p.title.replace(/\s+/g, " ").trim())}`);
   const more = rows.length - lines.length;
   if (more > 0) lines.push(`… and ${more} more (\`cast priorities ls\`)`);
   return lines.join("\n");
