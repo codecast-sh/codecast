@@ -1,6 +1,7 @@
 // The daemon's half of a session migration that outlived its first send:
 // waiting migrations re-sent on a heartbeat, and a resume that landed late.
 // A leaf, so users.ts (every heartbeat) does not load sessionMigrations.ts.
+import { isUnstartedStage, landedStage } from "@codecast/shared/contracts/moveRehearsal";
 import type { Id } from "../_generated/dataModel";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { isOffReservation } from "../deviceRouting";
@@ -92,6 +93,16 @@ export async function reissueWaitingMigrations(ctx: { db: any }, userId: Id<"use
   return issued;
 }
 
+/** One of the user's batches by its public id; null when it is not theirs. */
+export async function loadBatch(ctx: { db: any }, userId: Id<"users">, batchId: string): Promise<any | null> {
+  const batch = await ctx.db
+    .query("migration_batches")
+    .withIndex("by_batch_id", (q: any) => q.eq("batch_id", batchId))
+    .first();
+  if (!batch || batch.user_id.toString() !== userId.toString()) return null;
+  return batch;
+}
+
 export async function batchRowsOf(ctx: { db: any }, batchId: string): Promise<any[]> {
   return await ctx.db
     .query("session_migrations")
@@ -99,12 +110,35 @@ export async function batchRowsOf(ctx: { db: any }, batchId: string): Promise<an
     .collect();
 }
 
+const refusedThere = (error: string) => `moved, but the resume there failed: ${error}`;
+
+type Landing = { ok: boolean; error?: string; stage?: string };
+
+/**
+ * What a runner's "it landed" is worth when the destination's resume has not
+ * succeeded. A refusal that came after the runner's last look fails any move.
+ * Where the turn is never cut, a move to a cloud host, or one that frees a machine, then failed:
+ * nothing may count it as running there. A Run here has landed all the same,
+ * and its stage says it is not started.
+ */
+export async function confirmedLanding(ctx: { db: any }, batch: any, row: any, said: Landing): Promise<Landing> {
+  if (!said.ok) return said;
+  const resume = row.resume_command_id ? await ctx.db.get(row.resume_command_id) : null;
+  if (resume?.error && resume.error !== "expired_ttl") return { ok: false, error: refusedThere(resume.error) };
+  if (batch?.interrupt_on_timeout !== false || (resume?.executed_at && !resume.error)) return said;
+  if (batch.resource_offload || row.direction === "to_cloud") {
+    return { ok: false, error: "The session moved, but destination continuation was not confirmed. Open it on the destination before retrying." };
+  }
+  return { ok: true, stage: isUnstartedStage(said.stage) ? said.stage : landedStage("the destination", !!resume?.claimed_at) };
+}
+
 /**
  * The destination's resume reported after the runner stopped waiting for it
  * (a loaded machine can take longer than RESUME_CONFIRM_TIMEOUT_MS): the move
- * landed, so its row says done rather than the "not confirmed" failure.
+ * landed, so its row says done rather than the "not confirmed" failure, and a done row
+ * stops saying the session is not started. A late refusal fails such a row.
  */
-export async function settleLateResume(ctx: { db: any }, command: { _id: any; user_id: any; args?: string }, now = Date.now()) {
+export async function settleLateResume(ctx: { db: any }, command: { _id: any; user_id: any; args?: string }, now = Date.now(), error?: string) {
   let conversationId: string | undefined;
   try { conversationId = JSON.parse(command.args ?? "{}").conversation_id; } catch { return; }
   if (!conversationId) return;
@@ -113,8 +147,13 @@ export async function settleLateResume(ctx: { db: any }, command: { _id: any; us
     .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
     .collect();
   for (const row of rows) {
-    if (row.resume_command_id?.toString() !== command._id.toString() || row.status === "done") continue;
+    if (row.resume_command_id?.toString() !== command._id.toString() || (row.status === "done" && !isUnstartedStage(row.stage))) continue;
     if (row.user_id.toString() !== command.user_id.toString()) continue;
+    if (error) {
+      // A row still in flight learns of it as its runner confirms (confirmedLanding).
+      if (row.status === "done") await ctx.db.patch(row._id, { status: "failed" as const, stage: undefined, error: refusedThere(error), finished_at: now, updated_at: now });
+      continue;
+    }
     await ctx.db.patch(row._id, { status: "done" as const, stage: "running on the destination", error: undefined, finished_at: now, updated_at: now });
   }
 }

@@ -1997,6 +1997,8 @@ export default defineSchema({
     // interrupts the turn and moves anyway. 0 = interrupt immediately.
     wait_for_idle_ms: v.number(),
     interrupt_on_timeout: v.optional(v.boolean()),
+    // The attempt a person pressed Move now on: that one waits no longer (lib/moveNow).
+    move_now_attempt: v.optional(v.number()),
     // A move back from a cloud host that brings the conversation and leaves
     // the host checkout's files where they are (other sessions' work there).
     leave_files: v.optional(v.boolean()),
@@ -2059,6 +2061,11 @@ export default defineSchema({
     // Sequence in the batch (the order the executor works through rows).
     position: v.number(),
     attempt: v.number(),
+    // This attempt's runner reads the wait again on every poll, so Move now can
+    // end it. A CLI released before that keeps the wait it started with.
+    rereads_wait: v.optional(v.boolean()),
+    // This attempt gave the session to the destination, so a failure after it is a session to start there, not a move to run again.
+    handed_off: v.optional(v.boolean()),
     created_at: v.number(),
     updated_at: v.number(),
     started_at: v.optional(v.number()),

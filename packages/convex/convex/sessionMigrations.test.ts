@@ -1,3 +1,4 @@
+import { landedStage, RESUME_STILL_QUEUED } from "@codecast/shared/contracts/moveRehearsal";
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import {
@@ -603,7 +604,9 @@ describe("failSession / cancel / retry", () => {
     expect(rowsOf(db).map((r) => r.status)).toEqual(["waiting_idle", "cancelled"]);
     await performFailSession({ db }, ME as any, { migration_id: rows[0].migration_id as any, error: "boom" }, NOW);
     const before = commands(db).length;
+    rowsOf(db)[0].handed_off = true;
     const r = await performRetryFailed({ db }, ME as any, batchId, NOW + 10);
+    expect(rowsOf(db)[0].handed_off).toBeUndefined();
     expect(r.requeued).toBe(2);
     expect(rowsOf(db).map((x) => x.status)).toEqual(["queued", "queued"]);
     expect(rowsOf(db)[0].error).toBeUndefined();
@@ -662,11 +665,22 @@ describe("settleLateResume", () => {
     await performFailSession({ db }, ME as any, { migration_id: id, error: "Moved, but its daemon has not confirmed the resume." });
     expect(rowsOf(db)[0].status).toBe("failed");
     const resume = commands(db).find((c) => c._id === (fin as any).resume_command_id);
+    expect(rowsOf(db)[0].handed_off).toBe(true);
     // Another session's resume leaves the row alone.
     await settleLateResume({ db }, { ...resume, _id: "other-command" }, NOW + 10);
     expect(rowsOf(db)[0].status).toBe("failed");
     await settleLateResume({ db }, resume, NOW + 10);
     expect(rowsOf(db)[0]).toMatchObject({ status: "done", error: undefined, finished_at: NOW + 10 });
+    // Counted as moved while the resume was still queued: its start clears that note.
+    rowsOf(db)[0].stage = `moved to box; ${RESUME_STILL_QUEUED}`;
+    await settleLateResume({ db }, resume, NOW + 20);
+    expect(rowsOf(db)[0]).toMatchObject({ status: "done", stage: "running on the destination" });
+    // Still starting when the runner left, then refused there; a row already running is not touched by it.
+    await settleLateResume({ db }, resume, NOW + 25, "No local checkout");
+    expect(rowsOf(db)[0].status).toBe("done");
+    rowsOf(db)[0].stage = landedStage("box", true);
+    await settleLateResume({ db }, resume, NOW + 30, "No local checkout");
+    expect(rowsOf(db)[0]).toMatchObject({ status: "failed", error: "moved, but the resume there failed: No local checkout" });
   });
 });
 
