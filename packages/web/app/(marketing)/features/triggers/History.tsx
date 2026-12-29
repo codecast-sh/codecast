@@ -7,7 +7,7 @@ import { Shot } from "../kit";
 
 /** The verbs on a trigger's page, in the order its button row shows them. */
 const VERBS: { name: string; does: ReactNode }[] = [
-  { name: "Run now", does: "Queue a run immediately. The regular cadence does not shift, and a precheck does not apply." },
+  { name: "Run now", does: "Start a run within a minute. The regular cadence does not shift, and a precheck does not apply." },
   { name: "Pause", does: <>Skip every fire until you press <b>Resume</b>. Nothing is lost.</> },
   { name: "Cancel", does: "Retire it, after a confirm. The run history stays readable." },
   { name: "Reactivate", does: "On a finished or cancelled trigger: arm it again, one cycle from now." },
