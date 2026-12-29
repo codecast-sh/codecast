@@ -1,10 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pushRefusal } from "./held-list";
 import { FAILED_PUSH_RETRY_MS, Gate, QUIET_MS, STALE_RETRY_MS, bundledSources, shipsToProd, signatureOf, type CheckResult, type PushChanges, treeIsFreshAgainst, watcherMarkArgs } from "./gated-push";
+
+// Cases here start real processes, which a busy machine takes more than bun's five seconds for.
+setDefaultTimeout(30_000);
 
 // The pusher's contract, driven with fakes: a push happens only for a quiet,
 // fresh, green tree, and a tree that moved under the push goes around again.
@@ -226,6 +229,16 @@ describe("a fetch that fails", () => {
       git(join(dir, "other"), "commit", "-q", "--allow-empty", "-m", "landed");
       git(join(dir, "other"), "push", "-q", "origin", "main");
       expect(await fresh()).toBe(false);
+      // A clone that tracks other branches only: its plain fetch succeeds and leaves main as it was.
+      git(work, "merge", "-q", "--ff-only", "origin/main");
+      expect(await fresh()).toBe(true);
+      git(work, "push", "-q", "origin", "main:feature");
+      git(work, "remote", "set-branches", "origin", "feature");
+      git(join(dir, "other"), "commit", "-q", "--allow-empty", "-m", "landed unseen");
+      git(join(dir, "other"), "push", "-q", "origin", "main");
+      expect(await fresh()).toBe(false);
+      git(join(dir, "origin.git"), "update-ref", "-d", "refs/heads/main");
+      expect(await fresh()).toBe("unfetched");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

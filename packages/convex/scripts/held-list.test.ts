@@ -1,5 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { pushRefusal, treeHasHeldList } from "./held-list";
+
+// Loading the whole schema takes a busy machine more than bun's five seconds.
+setDefaultTimeout(30_000);
 
 const never = () => { throw new Error("asked"); };
 
