@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useDocumentVisible } from "@/hooks/useDocumentVisible";
 import { useNearViewport } from "@/hooks/useNearViewport";
 import { useWatchEffect } from "@/hooks/useWatchEffect";
 import { Card, Label, PersonGlyph, Section } from "./kit";
@@ -22,9 +23,10 @@ import "./autonomy.css";
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
-/** True while the element is on screen; clocks run only then. */
+/** True while the element is on screen in a visible tab; clocks run only then. */
 function useOnScreen(ref: React.RefObject<Element | null>) {
-  return useNearViewport(ref, "0px", { latch: false });
+  const near = useNearViewport(ref, "0px", { latch: false });
+  return useDocumentVisible() && near;
 }
 
 /** One play control for every clock in these figures. */
