@@ -156,6 +156,17 @@ const fleetProfilesOf = (d: LaneDevice, now: number) => d.profiles.filter((p) =>
 /** Nothing can continue on a machine that runs on no account, or on one whose login is dead. */
 const signedOutOn = (d: LaneDevice, now: number) => claudeSignedOut(d, now) || fleetProfilesOf(d, now).some((p) => profileNeedsSignIn(p, now));
 
+/** A machine as a switch on it is ranked: its profiles that can take its
+ *  sessions, and the account they would move from, which is none off a dead
+ *  login, since the live copy of that same account is then one to move to. */
+export function switchView<D extends LaneDevice>(d: D, now: number, models?: readonly string[]): D {
+  return {
+    ...d,
+    active_email: signedOutOn(d, now) ? undefined : fleetAccount(d, now).email,
+    profiles: d.profiles.filter((p) => usableOn(d, p, now) && !foundSpent(d, p.usage, now, models) && !isUsageExhausted(p.usage, now, models)),
+  };
+}
+
 /** The machine to sign in on for a session, and whether that sign-in restarts
  *  the session once it stopped on login (completeLoginFlow). */
 export type SignInMachine = { device: LaneDevice; restarts: boolean };
@@ -218,11 +229,11 @@ export function blockedLanes<S extends LaneSession>(input: {
     const fleetEmails = [...new Set(devices.map(fleetEmailOf).filter((e): e is string => !!e))];
     const fleetUsage = devices.map(fleetUsageOf).find((u) => !!u);
 
-    // Switch targets: what auto-switch itself would rank on each machine. Off a
-    // dead login, the live copy of that same account is one of them.
+    // Switch targets: what auto-switch itself would rank on each machine.
     const options: LaneAccount[] = [];
     for (const d of devices) {
-      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now) && !refusedOn(d, p.usage)), signedOutOn(d, now) ? undefined : fleetEmailOf(d), now, models);
+      const { profiles, active_email } = switchView(d, now, modelsOn.get(d));
+      const candidates = fallbackProfiles(profiles, active_email, now, models);
       for (const p of candidates) {
         const k = p.email ? `email:${p.email}` : `name:${p.name}`;
         const existing = options.find((o) => o.key === k);

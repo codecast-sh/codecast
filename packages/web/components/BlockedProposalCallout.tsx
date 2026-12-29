@@ -35,7 +35,7 @@ export function BlockedProposalCallout({
             {proposal.target_email ?? proposal.target_name} is not saved on the machines running these sessions — pick
             another account below, or save it there once.
           </span>
-        ) : usingProposal ? (
+        ) : usingProposal ? !proposedLane.cannotStay && (
           <button
             type="button"
             onClick={() => onPickAccount(proposedLane, "")}

@@ -6,7 +6,7 @@ import { AlertTriangle, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { actedBlockedConversations, blockedHeadlineCause, skippedBlockedWorkers } from "@codecast/convex/convex/ccAccountsShared";
 import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
-import { contextWindowTokens, formatCountdown, pendingProposal, restartShareOfRemaining, type MachineWait } from "@codecast/shared/contracts";
+import { contextWindowTokens, formatCountdown, restartShareOfRemaining, type MachineWait } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useT } from "../hooks/useI18n";
@@ -19,7 +19,7 @@ import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
 import { machineWaitReason, machineWaitStatusLabel, freshMachineWaits } from "../lib/machineWait";
 import { accountProfilesOf } from "../lib/accountProfiles";
-import { laneExecutor } from "../lib/needsPerson";
+import { bannerProposal, laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
 import { compactAge } from "../lib/threadState";
 import { getProjectName, useInboxStore, type InboxSession } from "../store/inboxStore";
@@ -143,7 +143,7 @@ export function BlockedSessionsBanner({
   // session, and a proposal raised after the last account snooze breaks through
   // it. Live ranking, not the stored sentence: a proposal freezes the percent
   // it saw, and that line would still name a spent account after meters moved.
-  const proposal = hasBlocked ? pendingProposal(accountData?.devices, now) : null;
+  const proposal = hasBlocked ? bannerProposal(actedBlockedConversations(blocked, true), accountData?.devices ?? [], now) : null;
   const askPending = !!proposal && proposal.at > accountSnoozedTs;
   if (!clientStateInitialized || (!hasBlocked && !hasWaits)) return null;
   const accountAutoOpen = hasBlocked && (askPending || (blocked.length >= 2 && !accountSnoozed));

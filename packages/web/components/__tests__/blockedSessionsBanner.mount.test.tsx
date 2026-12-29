@@ -66,7 +66,7 @@ test("one Continue reflects selections across machines and changing the account 
   }
 }, 60_000);
 
-async function withBanner(devices: object[], blocked: object[], body: (host: HTMLElement) => Promise<void> | void) {
+async function withBanner(devices: object[], blocked: object[], body: (host: HTMLElement) => Promise<void> | void, forced = true) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -76,7 +76,7 @@ async function withBanner(devices: object[], blocked: object[], body: (host: HTM
   try {
     await act(async () => root.render(
       <ConvexProvider client={client}>
-        <BlockedSessionsBanner blocked={blocked as any} forced />
+        <BlockedSessionsBanner blocked={blocked as any} forced={forced} />
       </ConvexProvider>,
     ));
     await body(host);
@@ -121,6 +121,47 @@ test("pressing Continue sends each machine's sessions to the account chosen for 
     await act(async () => press.click());
     expect(sent.map((a) => [a.email, a.conversation_ids]).sort()).toEqual([["ashley@example.com", ["m1", "m2"]], ["bea@example.com", ["l1"]]]);
   });
+}, 60_000);
+
+test("a recommended switch asks only for an account its machine can still use, and offers no staying on a refused one", async () => {
+  const MIN = 60_000;
+  const now = Date.now();
+  const asking = (spareReadMinutesAgo: number, refused = true) => {
+    const mac = machine("Mac", "spare");
+    const [current, spare] = mac.profiles;
+    return {
+      ...mac, auto_switch: true, ask_first: true,
+      profiles: [current, { ...spare, usage: { ...spare.usage, fetched_at: now - spareReadMinutesAgo * MIN } }],
+      auto_switch_state: {
+        ...(refused ? { exhausted_at: now - 5 * MIN } : {}),
+        last_decision: { at: now - 6 * MIN, kind: "propose", from_email: "current@example.com", target_name: "spare", target_email: "spare@example.com", target_percent: 30, parked_count: 1 },
+      },
+    };
+  };
+  const button = (host: HTMLElement, label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+
+  // Read before recovery was refused by every account: nothing to recommend, so one session opens no banner.
+  await withBanner([asking(20)], [parked("m1", "Mac")], (host) => { expect(host.querySelector("[data-blocked-banner]")).toBeNull(); }, false);
+  await withBanner([asking(20)], [parked("m1", "Mac")], (host) => {
+    expect(host.querySelector("[data-blocked-lane=wait]")).not.toBeNull();
+    expect(host.textContent).not.toContain("Switch accounts?");
+  });
+
+  // Read since, with room: it is asked for, and the account that refused is not one to stay on.
+  await withBanner([asking(0)], [parked("m1", "Mac")], async (host) => {
+    expect(host.textContent).toContain("Switch accounts?");
+    expect(button(host, "stay on")).toBeUndefined();
+    const sent: any[] = [];
+    useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+    await act(async () => button(host, "Continue 1")!.click());
+    expect(sent.map((a) => a.email)).toEqual(["spare@example.com"]);
+  }, false);
+
+  // Without a refusal, staying is still the person's to choose.
+  await withBanner([asking(0, false)], [parked("m1", "Mac")], async (host) => {
+    await act(async () => button(host, "stay on")!.click());
+    expect(button(host, "use spare@example.com")).toBeDefined();
+  }, false);
 }, 60_000);
 
 test("a session signed out on another Mac continues on an account that Mac holds, not by signing in on this one", async () => {
