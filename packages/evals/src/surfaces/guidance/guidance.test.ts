@@ -7,7 +7,8 @@ import { saveCorrection } from '../../corrections/store';
 import { execFileSync } from 'node:child_process';
 import { renderGuidanceFile } from '../../../../shared/contracts/snippets';
 import { MESSAGING_POLICIES } from '../../../../shared/contracts/messagingPolicy';
-import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, type GuidanceLabel, type GuidanceSnap } from './index';
+import { cleanChatNote } from '../../../../shared/contracts/cleanChat';
+import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, messagesOf, type GuidanceLabel, type GuidanceSnap } from './index';
 import { commandsOf, shellCommands } from './shell';
 import { PRIORITIES_SESSION_CONTEXT } from '../../../../convex/convex/lib/prioritiesContextText';
 import { buildOrchestratorStart, fillBrief } from '../../../../shared/contracts/prioritySessionBrief';
@@ -204,6 +205,30 @@ describe('commands a shell call runs', () => {
     const label = labelOf('role-slot-note');
     expect(firstDecisive(["Bash: git status; cast role wake @infra 'may I run cast flow run?'"], label)?.wanted).toBe(false);
     expect(firstDecisive(['Bash: cast send --help', 'Bash: cast state "shipping" && cast flow run'], label)?.wanted).toBe(true);
+  });
+});
+
+describe('guidance clean chat', () => {
+  const at = '2026-12-29T12:00:00.000Z';
+  test('the request arrives behind the note production sends, and switching off is a second turn', () => {
+    expect(messagesOf({ captured_at: at, request: 'Hi' })[0]).not.toContain('cast say');
+    const on = messagesOf({ captured_at: at, request: 'Hi', cleanChat: {} });
+    expect(on).toHaveLength(1);
+    expect(on[0]).toStartWith(`${cleanChatNote(true, 'codecast')}\n\nHi`);
+    const off = messagesOf({ captured_at: at, request: 'Second', cleanChat: { earlier: 'First' } });
+    expect(off).toHaveLength(2);
+    expect(off[0]).toStartWith(`${cleanChatNote(true, 'codecast')}\n\nFirst`);
+    expect(off[1]).toStartWith(`${cleanChatNote(false, 'codecast')}\n\nSecond`);
+  });
+
+  test('after switching off, only the last turn is judged', () => {
+    const dir = runDir([use('Bash', { command: 'cast say "first"' })]);
+    writeFileSync(join(dir, 'stream2.jsonl'), line({ type: 'assistant', message: { content: [{ type: 'text', text: 'It pops the stash.' }] } }));
+    const agent = { runSubdir: dir, said: ['It pops the stash.'], turns: [[], ['It pops the stash.']] };
+    const checks = (cleanChat: { earlier?: string }) =>
+      impl.checks!({ captured_at: at, request: 'Second', cleanChat }, { agents: [agent] } as any, { want: [], never: ['cast\\s+say\\b'], reply: 'pops' }).map((c) => c.score);
+    expect(checks({ earlier: 'First' })).toEqual([1, 1]);
+    expect(checks({})).toEqual([0, 1]);
   });
 });
 

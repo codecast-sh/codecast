@@ -1,6 +1,7 @@
 // The opening turn of a standing agent: a role's (who it is, whom it reports
 // to, how it works) and the workspace agent's (anchors.ts provisions both).
 
+import { SAY_GUIDANCE } from "@codecast/shared/contracts/cleanChat";
 import { publicPersonName } from "./personNaming";
 import { isHeadOfPeopleRole } from "./orgAccess";
 import { assistantOpeningFor } from "./orgAssistant";
@@ -35,12 +36,6 @@ export type RoleBootstrap = {
 // decision falls to when the session that asked is gone.
 export const DECISION_DISCUSSION_GUIDANCE =
   "A person may ask you about a decision you present. Answer from its record, not memory (`cast decide show <sd>`, then the task and the run behind it), in plain words. A change they want goes through the decision itself (`cast decide edit`, or their answer at their word with `cast decide answer --for-human`), never around it.";
-
-// How a standing agent talks to the person reading its thread. The thread
-// reads as a chat of the person's messages and what the agent said with
-// `cast say`; everything else it writes stays out of view.
-export const SAY_GUIDANCE =
-  "Talk to people here with `cast say`, in markdown (`cast say -` for more than a line); nothing else you write reaches them. When someone asks you for something, answer before you go to work on it: what you will do and who will do it. When done, say what came of it, once and whole: what you found, what you did, what you need, and any page to see. If nothing is for them, stay quiet.";
 
 // How a role talks when its thread shows the whole transcript: the person
 // reads the last message of each turn.

@@ -473,6 +473,29 @@ describe("stable-context at session start", () => {
     expect(built!.text).not.toContain("<project-context");
   });
 
+  test("a resumed or compacted session reads how it talks now, not what its start kept", async () => {
+    const session = "jx7eeeeeeeeeeeeeeee";
+    const say = "<clean-chat>\nsay it\n</clean-chat>";
+    const answering = (talk: string | undefined, down = false) => (async (input: unknown, init?: RequestInit) =>
+      !String(input).endsWith("/cli/org/where") ? serve()(input as any, init)
+        : down ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ ...where, talk_context: talk }), { status: 200 })) as typeof fetch;
+    const opts = { mode: "team" as const, global: false, cwd: "/repo", session };
+    for (const source of ["compact", "resume"]) {
+      for (const [before, after] of [[say, undefined], [undefined, say]]) {
+        const cacheDir = scratch();
+        globalThis.fetch = answering(before);
+        await refreshStableCache(config, { ...opts, cacheDir });
+        const build = async () => (await buildStableContext(config, { ...opts, cacheDir, start: { budgetMs: 1500, source } }))!.text.includes("<clean-chat>");
+        // Unreachable, the read kept from its start still answers.
+        globalThis.fetch = answering(after, true);
+        expect(await build()).toBe(!!before);
+        globalThis.fetch = answering(after);
+        expect(await build()).toBe(!!after);
+        fs.rmSync(cacheDir, { recursive: true, force: true });
+      }
+    }
+  });
+
   test("long instructions beside a big org still fit the hook budget", async () => {
     const cacheDir = scratch();
     const big = { ...where, roles: Array.from({ length: 20 }, (_, i) => ({ ...where.roles[0], handle: `role${i}`, name: `A long role name number ${i}`, scope: ["Area one", "Area two", "Area three"] })),
