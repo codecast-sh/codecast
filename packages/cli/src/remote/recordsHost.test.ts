@@ -436,7 +436,7 @@ describe("the daemon's login rounds", () => {
     expect(agents.match(/\w*Hosts\(/g)).toEqual(["pushAgentAuthToRemoteHosts(", "reachableTransferHosts("]);
     expect(agents).toContain("of agentAuthPushGroups(reachable, remoteHome)");
     expect(agents).toContain("const hosts = planAgentAuthPush(members, hash, lastPushedAgentAuthHashByHost, opts);\n");
-    expect(agents).toMatch(/for \(const host of hosts\) \{\s+const key = agentAuthHostKey\(host\);\s+loginRounds\.renewalsOnly\(host\);\s+const res = await copyAgentAuthToRemoteAsync\(host, await bundleToSend\(host, bundle\)\);/);
+    expect(agents).toMatch(/for \(const host of hosts\) \{\s+const key = agentAuthHostKey\(host\);\s+loginRounds\.renewalsOnly\(host\);\s+const sent = await bundleToSend\(host, bundle\);\s+const res = await copyAgentAuthToRemoteAsync\(host, sent\);/);
     // No host is skipped before its copy: the one `continue` follows a failed one.
     expect(agents.match(/\bcontinue\b/g)).toHaveLength(1);
     expect(agents.indexOf("continue")).toBeGreaterThan(agents.indexOf("if (!res.pushed)"));
@@ -493,6 +493,28 @@ describe("a wake or a start", () => {
       fs.rmSync(path.join(dir, "calls"), { recursive: true });
       fs.mkdirSync(path.join(dir, "calls"));
     }
+  });
+
+  test("opened to a team, or turned off, while it is set up: the Antigravity login is not sent, and the rest is", async () => {
+    const put = (rel: string, text: string) => { const f = path.join(dir, "home", rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+    put(".gemini/antigravity-cli/antigravity-oauth-token-unified", JSON.stringify({ token: { access_token: "a", refresh_token: "made-up" } }));
+    put(".netrc", "machine x login a password b\n");
+    const cloud = entry("i-1", { logins: { off: [], also: ["antigravity"] } });
+    const antigravity = ["~/.gemini/antigravity-cli/antigravity-oauth-token-unified", "~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session", "~/.gemini/antigravity-unified-session"];
+    const start = async (during: (teams: string[]) => void) => {
+      writeHosts([cloud]);
+      const teams: string[] = [];
+      let sent: string[] = [];
+      await steps(cloud, {
+        reservations: async () => [{ ...row("i-1"), shared_team_ids: [...teams] }],
+        hostSetup: () => { during(teams); return { report: { ok: true, applied: true }, spec: { packages: [], services: [], run: [] } }; },
+        loginsDeps: { pushClaude: () => ({ pushed: true }), push: (_h, b) => { sent = b.files.map((f) => f.path).sort(); return { pushed: true, kept: [] }; }, sources: () => ({ home: path.join(dir, "home"), env: {}, now: 0, deviceId: "D" }) },
+      });
+      return sent;
+    };
+    expect(await start(() => {})).toEqual([...antigravity, "~/.netrc"].sort());
+    expect(await start((teams) => { teams.push("team"); })).toEqual(["~/.netrc"]);
+    expect(await start(() => { patchHost("i-1", { logins: undefined }); })).toEqual(["~/.netrc"]);
   });
 
   test("a label set since the last read holds for this very start", async () => {

@@ -4603,9 +4603,11 @@ async function pushAgentAuthToRemoteHosts(reason: string, opts: { onlyIfChanged?
     for (const host of hosts) {
       const key = agentAuthHostKey(host);
       loginRounds.renewalsOnly(host);
-      const res = await copyAgentAuthToRemoteAsync(host, await bundleToSend(host, bundle));
-      const changed = lastPushedAgentAuthHashByHost.get(key) !== hash;
-      lastPushedAgentAuthHashByHost.set(key, hash);
+      const sent = await bundleToSend(host, bundle);
+      const res = await copyAgentAuthToRemoteAsync(host, sent);
+      const sentHash = bundleHash(sent);
+      const changed = lastPushedAgentAuthHashByHost.get(key) !== sentHash;
+      lastPushedAgentAuthHashByHost.set(key, sentHash);
       if (!res.pushed) {
         if (res.reason?.includes("another user")) {
           if (!agentAuthRefusalLogged.has(key)) { agentAuthRefusalLogged.add(key); log(`[REMOTE-AUTH] ${key} refused the agent logins: ${res.reason}`, "warn"); }
@@ -4619,7 +4621,7 @@ async function pushAgentAuthToRemoteHosts(reason: string, opts: { onlyIfChanged?
       }
       if (!res.kept.length) for (const kk of [...agentAuthKeptLogged]) if (kk.startsWith(`${key}:`)) agentAuthKeptLogged.delete(kk);
       for (const e of res.errors ?? []) log(`[REMOTE-AUTH] ${key}: ${e}`, "warn");
-      if (changed) log(`[REMOTE-AUTH] ${res.said ? `${key}: ${res.said}` : `pushed agent logins (${describeBundle(bundle)}) to ${key}`} (${reason})`);
+      if (changed) log(`[REMOTE-AUTH] ${res.said ? `${key}: ${res.said}` : `pushed agent logins (${describeBundle(sent)}) to ${key}`} (${reason})`);
     }
     }
   } catch (err) {

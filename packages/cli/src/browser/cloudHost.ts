@@ -702,7 +702,7 @@ export const takesOptInLogins = (host: CloudHost): boolean =>
   !!host.ownerOnly && !host.shared && machineCopies({ reserved_for: host.reservedFor }).signIns === "all";
 
 /** The host's login setting as a push may use it now. */
-export const loginsTo = (host: CloudHost): HostLogins | undefined => (takesOptInLogins(host) ? host.logins : withoutOptInLogins(host.logins));
+const loginsTo = (host: CloudHost): HostLogins | undefined => (takesOptInLogins(host) ? host.logins : withoutOptInLogins(host.logins));
 
 export function toRemoteHost(host: CloudHost): RemoteHost {
   if (!host.address) throw new Error(`host ${host.id} has no address — start it first`);

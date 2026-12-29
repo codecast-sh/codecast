@@ -123,7 +123,7 @@ describe("agent logins step (readyHostHome step 1)", () => {
     expect(agentLoginsBundleFor(host, undefined, { ...sources(), userId: "u1" }).bundle.codexTrustPaths).toEqual([]);
   });
 
-  test("agentLoginsBundleFor and pushAgentLoginsNow honour the host's login setting (#99)", () => {
+  test("agentLoginsBundleFor and pushAgentLoginsNow honour the host's login setting (#99)", async () => {
     fs.mkdirSync(path.join(home, ".aws"));
     fs.writeFileSync(path.join(home, ".aws", "credentials"), "[default]\naws_access_key_id = AKIA\n");
     fs.writeFileSync(path.join(home, ".netrc"), "machine x login a password b\n");
@@ -131,17 +131,17 @@ describe("agent logins step (readyHostHome step 1)", () => {
     const narrow = { ...host, logins: { off: ["aws", "netrc"] } };
     expect(agentLoginsBundleFor(narrow, undefined, { ...sources(), userId: "u1" }).bundle.files).toEqual([]);
     const pushed: Array<{ files: Array<{ path: string }> }> = [];
-    pushAgentLoginsNow(narrow, { config, deps: { pushClaude: () => ({ pushed: true }), push: (_h, b) => { pushed.push(b); return { pushed: true, kept: [], files: 0, deleted: 0, env: [], trust: 0 }; }, sources } });
+    await pushAgentLoginsNow(narrow, { config, deps: { pushClaude: () => ({ pushed: true }), push: (_h, b) => { pushed.push(b); return { pushed: true, kept: [], files: 0, deleted: 0, env: [], trust: 0 }; }, sources } });
     expect(pushed).toHaveLength(1);
     expect(pushed[0].files).toEqual([]);
   });
 
-  test("pushAgentLoginsNow: every source skipped still pushes a files=[] bundle, non-fatally, and reports the Claude push beside it", () => {
+  test("pushAgentLoginsNow: every source skipped still pushes a files=[] bundle, non-fatally, and reports the Claude push beside it", async () => {
     fs.mkdirSync(path.join(home, ".codex"));
     fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ OPENAI_API_KEY: null, tokens: {} }));
     const pushed: unknown[] = [];
     const lines: string[] = [];
-    const r = pushAgentLoginsNow(host, {
+    const r = await pushAgentLoginsNow(host, {
       localGitRoot: "/Users/a/src/codecast", config, onProgress: (m) => lines.push(m),
       deps: { pushClaude: () => ({ pushed: false, reason: "no credential" }), push: (_h, b) => { pushed.push(b); return { pushed: true, kept: [], files: 0, deleted: 5, env: [], trust: 1 }; }, sources },
     });
@@ -155,21 +155,21 @@ describe("agent logins step (readyHostHome step 1)", () => {
     expect(lines.some((l) => l.startsWith("agent logins pushed: no logins, trust 1"))).toBe(true);
   });
 
-  test("pushAgentLoginsNow: a refusal, a throwing push and a logged-out laptop are outcomes, not throws", () => {
-    const refused = pushAgentLoginsNow(host, { config, deps: { pushClaude: () => ({ pushed: true }), push: () => ({ pushed: false, kept: [], reason: "host holds another user's logins" }), sources } });
+  test("pushAgentLoginsNow: a refusal, a throwing push and a logged-out laptop are outcomes, not throws", async () => {
+    const refused = await pushAgentLoginsNow(host, { config, deps: { pushClaude: () => ({ pushed: true }), push: () => ({ pushed: false, kept: [], reason: "host holds another user's logins" }), sources } });
     expect(refused).toMatchObject({ pushed: false, reason: "host holds another user's logins" });
-    const threw = pushAgentLoginsNow(host, { config, deps: { pushClaude: () => { throw new Error("ssh down"); }, push: () => { throw new Error("boom"); }, sources } });
+    const threw = await pushAgentLoginsNow(host, { config, deps: { pushClaude: () => { throw new Error("ssh down"); }, push: () => { throw new Error("boom"); }, sources } });
     expect(threw.pushed).toBe(false);
     expect(threw.reason).toBe("boom");
     expect(threw.claude.reason).toMatch(/ssh down/);
-    const loggedOut = pushAgentLoginsNow(host, { config: null, deps: { pushClaude: () => ({ pushed: true }), push: () => { throw new Error("must not be called"); }, sources } });
+    const loggedOut = await pushAgentLoginsNow(host, { config: null, deps: { pushClaude: () => ({ pushed: true }), push: () => { throw new Error("must not be called"); }, sources } });
     expect(loggedOut.pushed).toBe(false);
     expect(loggedOut.reason).toMatch(/not logged in/);
   });
 
-  test("pushAgentLoginsNow: a kept codex blob is logged with the re-login hint", () => {
+  test("pushAgentLoginsNow: a kept codex blob is logged with the re-login hint", async () => {
     const lines: string[] = [];
-    const r = pushAgentLoginsNow(host, { config, onProgress: (m) => lines.push(m), deps: { pushClaude: () => ({ pushed: true }), push: () => ({ pushed: true, kept: ["codex host-fresher"], files: 0, deleted: 0, env: [], trust: 0 }), sources } });
+    const r = await pushAgentLoginsNow(host, { config, onProgress: (m) => lines.push(m), deps: { pushClaude: () => ({ pushed: true }), push: () => ({ pushed: true, kept: ["codex host-fresher"], files: 0, deleted: 0, env: [], trust: 0 }), sources } });
     expect(r.kept).toEqual(["codex host-fresher"]);
     expect(lines.some((l) => l.startsWith("codex host-fresher — the host's copy is newer; run codex login"))).toBe(true);
   });

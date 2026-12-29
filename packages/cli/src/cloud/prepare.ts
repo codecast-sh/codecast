@@ -64,7 +64,7 @@ import {
   type CredentialPushOutcome,
   type RemoteHost,
 } from "../remote/session-move.js";
-import { copiesTo, withReservation } from "../remote/recordsHost.js";
+import { bundleToSend, copiesTo, withReservation } from "../remote/recordsHost.js";
 import { ensureHostGitReady, repoOrigin, grantAccountKey, noPushReason, parseOrigin, type HostGitState } from "./hostGit.js";
 import { isGitHubHost, originHost } from "./gitOrigin.js";
 
@@ -321,6 +321,8 @@ export interface AgentLoginsReport {
 }
 
 export interface PushAgentLoginsOptions {
+  /** Injection for tests: the server's device rows (default: hostReservations asks it). */
+  reservations?: Parameters<typeof withReservation>[1];
   localGitRoot?: string;
   onProgress?: Progress;
   config?: Config | null;
@@ -333,12 +335,11 @@ export interface PushAgentLoginsOptions {
 }
 
 /**
- * Push the Claude credential and the agent auth bundle to a host, now and
- * synchronously (the prepare path, the wake commands, provisioning,
+ * Push the Claude credential and the agent auth bundle to a host now (the prepare path, the wake commands, provisioning,
  * `cast hosts sync-auth`). Never throws: a host with the Claude login alone
  * is still useful. Every skip, kept file and refusal is logged.
  */
-export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOptions = {}): AgentLoginsReport {
+export async function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOptions = {}): Promise<AgentLoginsReport> {
   const log = opts.onProgress ?? (() => {});
   const config = opts.config === undefined ? readLocalConfig() : opts.config;
   const pushClaude = opts.deps?.pushClaude ?? copyCredentialToRemote;
@@ -366,10 +367,12 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
     log(`agent logins not pushed: ${reason}`);
     return { ...base, skipped, envSkipped, pushed: false, reason, shipped: describeBundle(bundle) };
   }
-  const shipped = describeBundle(bundle);
+  let shipped = describeBundle(bundle);
   let receiver: AgentAuthPushOutcome;
   try {
-    receiver = (opts.deps?.push ?? copyAgentAuthToRemote)(host, bundle);
+    const sent = await bundleToSend(host, bundle, opts.reservations);
+    shipped = describeBundle(sent);
+    receiver = (opts.deps?.push ?? copyAgentAuthToRemote)(host, sent);
   } catch (err) {
     receiver = { pushed: false, kept: [], reason: err instanceof Error ? err.message : String(err) };
   }
@@ -588,9 +591,9 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
     throw new Error(`the host's disk is full (${(free / 1024 ** 2).toFixed(0)} MiB free): remove old worktrees there with cast ws ls and cast ws destroy`);
   }
   let logins: AgentLoginsReport | undefined;
-  const pushLogins = () => {
+  const pushLogins = async () => {
     try {
-      logins = pushAgentLoginsNow(host, { localGitRoot: opts.localGitRoot, onProgress: log, deps: opts.loginsDeps });
+      logins = await pushAgentLoginsNow(host, { localGitRoot: opts.localGitRoot, onProgress: log, deps: opts.loginsDeps, reservations: opts.reservations });
     } catch (err) {
       log(`agent logins step failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -598,7 +601,7 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
   const { home, why } = copiesTo(host);
   if (!home) {
     log(`no codecast update, setup, tools, git or config files: ${why}`);
-    if (!opts.skipLogins && opts.pushLogins !== false) pushLogins();
+    if (!opts.skipLogins && opts.pushLogins !== false) await pushLogins();
     return { mirror: "not mirrored", signInsOnly: why, ...(logins ? { logins } : {}) };
   }
   let tools: HostToolsReport | undefined;
@@ -625,7 +628,7 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
     }
   }
   if (!opts.skipLogins && opts.pushLogins !== false) {
-    pushLogins();
+    await pushLogins();
     tools = toolsForPrepare(host, log, { localGitRoot: opts.localGitRoot, extraTools: opts.extraTools, install: opts.toolsInstall, deps: opts.toolsDeps });
   }
   const git = opts.skipGit ? undefined : gitForPrepare(host, cloudId, log, { localGitRoot: opts.localGitRoot, repoPath: opts.repoPath, gitIdentity: opts.gitIdentity });

@@ -239,10 +239,33 @@ describe("an opt-in login and a machine other people can use", () => {
     const rest = { ...whole, files: [whole.files[0]!] };
     for (const rows of [row(["team"]), async () => { throw new Error("offline"); }, async () => []]) expect(await bundleToSend(inHand, whole, rows)).toEqual(rest);
     expect(await bundleToSend({ ...inHand, address: "9.9.9.9" }, whole, row([]))).toEqual(rest);
+    // Signed out here: the copy there is taken away only while the server confirms the host.
+    const gone = { ...rest, absent: ["~/.codex/auth.json", "~/.gemini/antigravity-cli/antigravity-oauth-token-unified", "~/.gemini/antigravity-unified-session"] };
+    expect(await bundleToSend(inHand, gone, row([]))).toEqual(gone);
+    for (const rows of [row(["team"]), async () => { throw new Error("offline"); }, async () => []]) expect(await bundleToSend(inHand, gone, rows)).toEqual({ ...gone, absent: ["~/.codex/auth.json"] });
     // One with no opt-in login in it is not asked about.
     let asked = 0;
     expect(await bundleToSend(inHand, rest, async () => { asked++; return []; })).toEqual(rest);
     expect(asked).toBe(0);
+  });
+
+  test("the setting as it stands now decides, and at two entries for one address each must have it on", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    const at = (id: string, logins?: CloudHost["logins"]) => ({ id, provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1", deviceId: `d-${id}`, ...(logins ? { logins } : {}) }) as CloudHost;
+    const rows = async () => ["i-1", "i-2"].map((id) => ({ device_id: `d-${id}`, cloud_host: { instance_id: id }, shared_team_ids: [] }));
+    const inHand = { ...toRemoteHost(at("i-1")), logins: on };
+    writeHosts([at("i-1", on)]);
+    expect((await withReservation(inHand, rows)).logins).toEqual(on);
+    writeHosts([at("i-1")]);
+    expect(await withReservation(inHand, rows)).not.toHaveProperty("logins");
+    writeHosts([at("i-1", { off: ["aws"] })]);
+    expect((await withReservation(inHand, rows)).logins).toEqual({ off: ["aws"] });
+    writeHosts([at("i-1", on), at("i-2", on)]);
+    expect((await withReservation(inHand, rows)).logins).toEqual(on);
+    for (const other of [undefined, { off: [] }]) {
+      writeHosts([at("i-1", on), at("i-2", other)]);
+      expect((await withReservation(inHand, rows)).logins).toEqual({ off: ["aws"] });
+    }
   });
 
   test("a push that reads the reservation again decides the login again", async () => {
