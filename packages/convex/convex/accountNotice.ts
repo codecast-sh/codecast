@@ -2,7 +2,8 @@
 //   count  how many people each group holds; sends nothing
 //   test   one copy to one named account
 //   send   one mail per address, once ever
-//   status how far the send is; resume carries on with the mails that were certainly not taken
+//   status how far the send is
+//   stop   takes every mail still waiting off the queue; resume puts those and the refused ones back and carries on
 // The text is an argument, never in this file, and must match the sum of the approved text. So is the list of test
 // accounts: the content of one file with its sum, the same for count, test and send. Every function returns
 // numbers only. An address is read at the moment its mail goes out, and is neither logged nor stored: the log
@@ -18,11 +19,12 @@ import { internalAction, internalMutation } from "./functions";
 import { BRAND } from "./emails/render";
 import { sha256Hex } from "./lib/hash";
 
-const USERS_PER_PAGE = 50;
+const USERS_PER_PAGE = 25; // each reads a whole conversation row
 const MAILS_PER_PASS = 25;
 const PAUSE_MS = 600; // Resend refuses bursts, and sign-in mails share its rate
 const MAX_FAILURES_IN_A_ROW = 3;
 const MAX_MAILS = 2000; // one mutation writes the whole list
+const DAY_MS = 24 * 60 * 60 * 1000;
 export const FIRST_NAME = "[first name]";
 
 // `deleted`: signed in once, no sign-in left. `never_signed_in`: no sign-in and no trace of one.
@@ -36,6 +38,7 @@ const testListArgs = { test_list: v.string(), test_list_sum: v.string() };
 type Group = Infer<typeof groupValidator>;
 type Scope = Infer<typeof scopeValidator>;
 type Listed = { user_id: Id<"users">; address_hash: string; group: Group; synced: boolean };
+type Claimed = { id: Id<"account_notice_mails">; to: string; name?: string };
 type Page = { listed: Listed[]; tests: number; no_address: number; cursor: string; done: boolean };
 type PerGroup = Record<Group, number>;
 type Counted = { everyone: PerGroup; synced: PerGroup; tests: number; no_address: number };
@@ -180,6 +183,10 @@ async function mail(to: string, name: string | undefined, text: { subject: strin
   }
 }
 
+const assertPerDay = (per_day: number | undefined) => {
+  if (per_day !== undefined && !(Number.isInteger(per_day) && per_day > 0)) throw new Error("per_day is a whole number above 0");
+};
+
 const assertCanMail = () => {
   // Without the key the transport skips the mail and warns with the address.
   if (!process.env.RESEND_API_KEY) throw new Error("RESEND_API_KEY is not set");
@@ -187,7 +194,7 @@ const assertCanMail = () => {
 
 export const claimTest = internalMutation({
   args: { user_id: v.id("users"), sum: v.string(), test_list_sum: v.string() },
-  handler: async (ctx, args): Promise<{ id: Id<"account_notice_mails">; to: string; name?: string }> => {
+  handler: async (ctx, args): Promise<Claimed> => {
     await lastCount(ctx, args.test_list_sum);
     const user = await ctx.db.get(args.user_id);
     if (!user?.email) throw new Error("That account has no address");
@@ -204,7 +211,7 @@ export const test = internalAction({
     await assertApprovedText(args);
     await testAccounts(args);
     assertCanMail();
-    const claimed: { id: Id<"account_notice_mails">; to: string; name?: string } = await ctx.runMutation(internal.accountNotice.claimTest, { user_id: args.user_id, sum: args.sum, test_list_sum: args.test_list_sum });
+    const claimed: Claimed = await ctx.runMutation(internal.accountNotice.claimTest, { user_id: args.user_id, sum: args.sum, test_list_sum: args.test_list_sum });
     const outcome = await mail(claimed.to, claimed.name, args, claimed.id);
     if (outcome !== "unknown") await ctx.runMutation(internal.accountNotice.settle, { id: claimed.id, state: outcome === "sent" ? "sent" : "failed" });
     return { sent: outcome === "sent" ? 1 : 0 };
@@ -219,6 +226,8 @@ export const send = internalAction({
     groups: v.array(groupValidator),
     // The number of recipients in the final yes. More people than this: nothing is sent.
     approved_number: v.number(),
+    // At most this many mails in any 24 hours; the rest follow by themselves. Left out: no limit.
+    per_day: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ queued: number }> => {
     await assertApprovedText(args);
@@ -229,7 +238,7 @@ export const send = internalAction({
     if (chosen.length > args.approved_number) throw new Error(`${chosen.length} recipients, above the approved ${args.approved_number}`);
     return await ctx.runMutation(internal.accountNotice.start, {
       subject: args.subject, body: args.body, sum: args.sum,
-      test_list_sum: args.test_list_sum, scope: args.scope, groups: args.groups, approved_number: args.approved_number,
+      test_list_sum: args.test_list_sum, scope: args.scope, groups: args.groups, approved_number: args.approved_number, per_day: args.per_day,
       mails: chosen.map(({ user_id, address_hash }) => ({ user_id, address_hash })),
     });
   },
@@ -238,9 +247,11 @@ export const send = internalAction({
 export const start = internalMutation({
   args: {
     ...textArgs, test_list_sum: v.string(), scope: scopeValidator, groups: v.array(groupValidator), approved_number: v.number(),
+    per_day: v.optional(v.number()),
     mails: v.array(v.object({ user_id: v.id("users"), address_hash: v.string() })),
   },
   handler: async (ctx, args): Promise<{ queued: number }> => {
+    assertPerDay(args.per_day);
     if (args.mails.length > MAX_MAILS) throw new Error(`More than ${MAX_MAILS} mails`);
     const earlier = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send")).first();
     if (earlier) throw new Error("The send was started before; see status");
@@ -250,7 +261,7 @@ export const start = internalMutation({
     const tests = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "test").eq("state", "sent")).collect();
     if (!tests.some((t) => t.sum === args.sum)) throw new Error("No test copy of this text went out");
     for (const m of args.mails) {
-      await ctx.db.insert("account_notice_mails", { kind: "send", ...m, sum: args.sum, state: "queued", updated_at: Date.now() });
+      await ctx.db.insert("account_notice_mails", { kind: "send", ...m, sum: args.sum, state: "queued", per_day: args.per_day, updated_at: Date.now() });
     }
     await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum });
     return { queued: args.mails.length };
@@ -260,9 +271,20 @@ export const start = internalMutation({
 /** Takes the next mail off the queue before it is sent, so a pass that dies never sends it again. */
 export const claimNext = internalMutation({
   args: {},
-  handler: async (ctx): Promise<{ id: Id<"account_notice_mails">; to: string; name?: string } | "skipped" | null> => {
+  handler: async (ctx): Promise<Claimed | { wait_ms: number } | "skipped" | null> => {
     const next = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", "queued")).first();
     if (!next) return null;
+    // The limit sits on the mail, so a pass still running from before a resume keeps to the new one.
+    if (next.per_day !== undefined) {
+      const since = Date.now() - DAY_MS;
+      const taken: number[] = [];
+      for (const state of ["sent", "claimed"] as const) {
+        const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", state)).collect();
+        for (const row of rows) if (row.updated_at > since) taken.push(row.updated_at);
+      }
+      // Enough of the day's mails must be a day old before the next one goes.
+      if (taken.length >= next.per_day) return { wait_ms: taken.sort((a, b) => a - b)[taken.length - next.per_day] - since + 1000 };
+    }
     const user = await ctx.db.get(next.user_id);
     // Gone or moved to another address since the list was made: counted, not mailed.
     if (!user?.email || (await sha256Hex(normal(user.email))) !== next.address_hash) {
@@ -288,9 +310,13 @@ export const pass = internalAction({
     assertCanMail();
     let failures = 0;
     for (let i = 0; i < MAILS_PER_PASS; i++) {
-      const next: { id: Id<"account_notice_mails">; to: string; name?: string } | "skipped" | null = await ctx.runMutation(internal.accountNotice.claimNext, {});
+      const next: Claimed | { wait_ms: number } | "skipped" | null = await ctx.runMutation(internal.accountNotice.claimNext, {});
       if (!next) return;
       if (next === "skipped") continue;
+      if ("wait_ms" in next) {
+        await ctx.scheduler.runAfter(next.wait_ms, internal.accountNotice.pass, args);
+        return;
+      }
       const outcome = await mail(next.to, next.name, args, next.id);
       // An unknown outcome stays "claimed" and is never sent again by itself.
       if (outcome !== "unknown") await ctx.runMutation(internal.accountNotice.settle, { id: next.id, state: outcome === "sent" ? "sent" : "failed" });
@@ -315,15 +341,27 @@ export const status = internalQuery({
   },
 });
 
-/** After a stop: queues the refused mails again and carries on. Run it only when no pass is running. */
+/** Halts the send: every waiting mail becomes "failed", so a running pass finds nothing more. One already handed over still goes. */
+export const stop = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<{ stopped: number }> => {
+    const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", "queued")).collect();
+    for (const row of rows) await ctx.db.patch(row._id, { state: "failed", updated_at: Date.now() });
+    return { stopped: rows.length };
+  },
+});
+
+/** Queues the stopped and the refused mails again and carries on, with this daily limit or none. */
 export const resume = internalMutation({
-  args: textArgs,
+  args: { ...textArgs, per_day: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ queued: number }> => {
     const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send")).collect();
     if (!rows.length) throw new Error("Nothing was started");
     if (rows.some((r) => r.sum !== args.sum)) throw new Error("The text is not the one the send started with");
-    for (const row of rows) if (row.state === "failed") await ctx.db.patch(row._id, { state: "queued", updated_at: Date.now() });
-    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, args);
-    return { queued: rows.filter((r) => r.state === "queued" || r.state === "failed").length };
+    assertPerDay(args.per_day);
+    const waiting = rows.filter((r) => r.state === "queued" || r.state === "failed");
+    for (const row of waiting) await ctx.db.patch(row._id, { state: "queued", per_day: args.per_day, updated_at: Date.now() });
+    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum });
+    return { queued: waiting.length };
   },
 });

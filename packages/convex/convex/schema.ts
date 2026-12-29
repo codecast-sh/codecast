@@ -9931,6 +9931,7 @@ export default defineSchema({
     address_hash: v.string(),
     sum: v.string(), // which text
     state: v.union(v.literal("queued"), v.literal("claimed"), v.literal("sent"), v.literal("failed"), v.literal("changed")),
+    per_day: v.optional(v.number()), // the send's daily limit
     updated_at: v.number(),
   }).index("by_kind_state", ["kind", "state"]),
 
