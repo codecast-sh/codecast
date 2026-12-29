@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { parseDeployTargets } from "@codecast/shared/contracts/deployTargets";
 import { publish, request } from "./deployTargets";
 import { report } from "./deploys";
 import { machineStoppedSend, sweepUnclaimedSends, UNCLAIMED_MS } from "./deploySenders";
@@ -245,4 +247,33 @@ test("Codecast shares mobile's list only across its pinned Linux targets, each w
   await publishAll(STANDBY, "/second");
   expect(t.deploy_targets[1].standby).toEqual([{ machine: "bbbb2222", device_id: STANDBY, root: "/second" }]);
   expect(t.deploy_targets[2].standby).toBeUndefined();
+});
+
+test("the checked-in empty list keeps mobile and desktop on their publisher until a standby joins", async () => {
+  const file = Bun.TOML.parse(readFileSync(new URL("../../../.codecast/deploy.toml", import.meta.url), "utf8")) as any;
+  const workspace = Bun.TOML.parse(readFileSync(new URL("../../../.codecast/workspace.toml", import.meta.url), "utf8")) as any;
+  const targets = parseDeployTargets(file, workspace.ship.deploy).filter(r => ["mobile", "desktop", "cli-finalize"].includes(r.name));
+  const mobile = targets.find(r => r.name === "mobile")!;
+  const primary = targets.find(r => r.name === "cli-finalize")!.machine!;
+  const t = await seed();
+  const ctx = ctxFor(t);
+  const send = (device_id: string) => (publish as any)._handler(ctx, {
+    api_token: TOKEN, team_id: TEAM, repository: "codecast-sh/codecast", device_id, root: "/" + device_id, targets,
+  });
+  // The same fixture covers the next one-line change without depending on the new machine's id.
+  expect(mobile.standby).toBeDefined();
+  if (mobile.standby?.length) mobile.standby = [];
+  await send(primary);
+  await send(STANDBY);
+  for (const row of t.deploy_targets) {
+    expect(row.standby).toBeUndefined();
+    expect(row.device_id).toBe(row.name === "cli-finalize" ? primary : STANDBY);
+  }
+  mobile.standby = [STANDBY];
+  await send(primary);
+  await send(STANDBY);
+  for (const row of t.deploy_targets) {
+    expect(row.device_id).toBe(primary);
+    expect(row.standby).toEqual([{ machine: STANDBY, device_id: STANDBY, root: "/" + STANDBY }]);
+  }
 });

@@ -118,6 +118,7 @@ export const publish = mutation({
     // deploy.toml has no shared tables. Keep Codecast's release machines in one place, even for
     // publishers on older CLIs. Only targets published together with the same pin share the list.
     const mobile = repository === "codecast-sh/codecast" ? args.targets.find(t => t.name === "mobile") : undefined;
+    const primary = mobile && (mobile.machine ?? args.targets.find(t => t.name === "cli-finalize")?.machine);
     const declared = new Set<string>();
     const out: Array<{ name: string; changed: boolean }> = [];
     for (const t of args.targets) {
@@ -132,8 +133,10 @@ export const publish = mutation({
       if (t.deadline !== undefined && !(t.deadline > 0 && t.deadline <= MAX_DEPLOY_DEADLINE_MS)) throw new Error(`target ${name}: deadline ${t.deadline} ms is not between 0 and 24h`);
       const row = existing.find((r) => r.name === name);
       const from = { device_id: args.device_id, root: args.root };
-      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, row, from) : from;
-      const linux = (name === "desktop" || name === "cli-finalize") && mobile?.machine && mobile.machine === t.machine;
+      // Until a standby joins, mobile and desktop follow the publishing checkout as before.
+      const linux = primary && ["mobile", "desktop", "cli-finalize"].includes(name) && (!t.machine || t.machine === primary);
+      const machine = t.machine ?? (linux && mobile?.standby?.length ? primary : undefined);
+      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(machine, row, from) : from;
       const standby = t.standby ?? (linux ? mobile?.standby : undefined);
       const fields = {
         command: t.command,

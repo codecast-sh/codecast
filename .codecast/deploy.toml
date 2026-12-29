@@ -119,8 +119,8 @@ policy = "press"
 # bundles shared and web code too, so those paths ship it.
 [[target]]
 name = "mobile"
-machine = "39fb0c61"
-# Codecast's Linux targets share this list on the server. Each machine publishes its own checkout.
+# Put the second release machine's device ID here after it signs in. Until then mobile and
+# desktop stay on their publisher. A nonempty list shares cli-finalize's primary across all three.
 standby = []
 ci_workflow = "runner:codecast-ci"
 when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform/**"]
@@ -138,7 +138,6 @@ after = ["backend"]
 # the laptop fallback for a machine holding the Developer ID identity.
 [[target]]
 name = "desktop"
-machine = "39fb0c61"
 ci_workflow = "runner:codecast-ci"
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
 when = ["packages/electron/**"]
