@@ -12,6 +12,7 @@ import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
 import { mayBeJudged } from "./judgedDiff";
 import { runWorkflowOf } from "./runGraph";
+import { approvalOutsideOwners } from "./decisionAccess";
 
 export type ApprovalGate = {
   installation_id: number;
@@ -223,7 +224,7 @@ export async function approvalStampFor(ctx: { db: any }, runId: Id<"workflow_run
  */
 export async function settleCardApproval(
   ctx: { db: any; scheduler: any },
-  row: { _id: Id<"session_decisions">; workflow_run_id?: Id<"workflow_runs">; options: Array<{ label: string }>; task_id?: Id<"tasks">; conversation_id: Id<"conversations">; approval?: ApprovalStamp; approval_card?: boolean; trial?: boolean },
+  row: { _id: Id<"session_decisions">; user_id: Id<"users">; asked_user_ids?: Id<"users">[]; passed_to?: Doc<"session_decisions">["passed_to"]; workflow_run_id?: Id<"workflow_runs">; options: Array<{ label: string }>; task_id?: Id<"tasks">; conversation_id: Id<"conversations">; approval?: ApprovalStamp; approval_card?: boolean; trial?: boolean },
   verdict: { status: string; answer_index?: number },
   by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> },
   now: number,
@@ -236,6 +237,8 @@ export async function settleCardApproval(
   const offered = row.options.some((o) => shipOption(o));
   if (!offered) return;
   const ship = verdict.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
+  // A yes from someone the card did not ask is no answer to it: its gate asks the right people again (settleGateRun).
+  if (approvalOutsideOwners(row, verdict, by)) return;
   if (ship) {
     // Only a card that showed a judged diff ({pr, judged_key, files}) approves, and only that diff: an unstamped card's
     // Ship approves nothing, and the status asks again. The run's card read the change whole, so its Ship also binds to

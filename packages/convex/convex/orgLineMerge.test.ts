@@ -544,6 +544,19 @@ describe("a merge no role is behind", () => {
     await expect(check(ctx)).rejects.toThrow("answered Revise on sd-2");
   });
 
+  test("a Ship from someone the card did not ask authorizes nothing, on the run's own card or an earlier run's", async () => {
+    const outsider = { answered_by: { kind: "user", id: "u_out" }, asked_user_ids: [HOST] };
+    const own = solo();
+    own.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_1", ...outsider }));
+    await expect(check(own.ctx)).rejects.toThrow("someone its card sd-1 did not ask answered Ship on it, so nothing authorizes the merge");
+    const earlier = solo();
+    earlier.tables.session_decisions.push(card("sd_2", { workflow_run_id: "workflow_runs_0", ...outsider, resolved_at: NOW - 1000 }));
+    await expect(check(earlier.ctx)).rejects.toThrow("no person answered Ship on a card");
+    // It does not outrank the Ship that was asked for either.
+    earlier.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_0" }));
+    expect(await check(earlier.ctx)).toMatchObject({ allowed: true, authorized: { user_id: HOST, why: "ship on earlier run's card sd-1" } });
+  });
+
   test("a person's dismissal is a verdict that is not Ship, on the run's own card or an earlier one", async () => {
     // Probe B: the own card dismissed by a person, with an earlier Ship on the task.
     const own = solo();
