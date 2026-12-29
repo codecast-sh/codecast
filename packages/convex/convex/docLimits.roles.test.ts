@@ -46,6 +46,37 @@ describe("a limited brief and charter on the role's surfaces", () => {
     expect(await table("member")).toEqual(open);
   });
 
+  test("a member reads neither the charter nor the plans and projects of the role that are not theirs, each by its own access", async () => {
+    const w = await world();
+    const kept = { user_id: w.ids.owner, team_id: w.ids.team, status: "active", source: "human", created_at: 1, updated_at: 1 };
+    const scope = await w.t.run(async (ctx) => {
+      const db = ctx.db as any;
+      const plan = (title: string, short_id: string, workspace: string) => db.insert("plans", { ...kept, title, short_id, workspace });
+      const { source: _s, ...project } = kept;
+      return {
+        plan_ids: [await plan("Shared plan", "pl-1", `team:${w.ids.team}`), await plan("Kept plan", "pl-2", `user:${w.ids.owner}`)],
+        project_ids: [w.ids.project, await db.insert("projects", { ...project, title: "Kept project", workspace: `user:${w.ids.owner}` })],
+      };
+    });
+    await w.patch(w.ids.role, { scope });
+    const reads = async (who: Who) => {
+      const { card, tree, roles, orgWhereCard } = orgOf(w, who);
+      return Object.entries({ card, tree, roles, orgWhereCard }).map(async ([name, run]) => {
+        const text = JSON.stringify(await run());
+        return [name, { charter: text.includes(SECRET), kept: /Kept plan/.test(text) && /Kept project/.test(text), leak: /Kept/.test(text), shared: /Shared plan/.test(text) && /Pier/.test(text) }] as const;
+      });
+    };
+    const table = async (who: Who) => Object.fromEntries(await Promise.all(await reads(who)));
+    const all = (row: object) => ({ card: row, tree: row, roles: row, orgWhereCard: row });
+    await limitBoth(w);
+    for (const who of OTHERS) expect(await table(who)).toEqual(all({ charter: false, kept: false, leak: false, shared: true }));
+    expect(await table("owner")).toEqual(all({ charter: true, kept: true, leak: true, shared: true }));
+    // The charter's limit alone opens again; the plans stay their owner's.
+    await w.limit("owner", w.ids.brief, { off: true });
+    await w.limit("owner", w.ids.charter, { off: true });
+    expect(await table("member")).toEqual(all({ charter: true, kept: false, leak: false, shared: true }));
+  });
+
   test("someone else is told there is one they can't open: no text, length or revision, and never empty", async () => {
     const w = await world();
     await limitBoth(w);
