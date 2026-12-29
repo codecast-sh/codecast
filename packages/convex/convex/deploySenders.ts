@@ -164,6 +164,12 @@ async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now
   return true;
 }
 
+// A finalize cannot publish without the inputs returned at preparing. Older
+// unguarded sends with no phase have made no such promise.
+function publicationUnclaimed(d: Doc<"deploys">): boolean {
+  return d.send_phase === "checkout" || d.send_phase === "preparing" || (!d.send_phase && !!d.finalize_inputs);
+}
+
 /** Only a failure before the command started can fall back to GitHub. */
 export async function moveStoppedSend(ctx: any, d: Doc<"deploys">, note?: string, now = Date.now()): Promise<string | null> {
   if (!note || !/^Stopped at Send(?:: |\.\n)/.test(note) || d.send_phase === "publishing") return null;
@@ -171,9 +177,8 @@ export async function moveStoppedSend(ctx: any, d: Doc<"deploys">, note?: string
   const why = machineStoppedSend(note);
   if (why) return (await moveSend(ctx, d, why, now)) ?? ((await stoppedSendToGithub(ctx, d, why, now)) ? "GitHub" : null);
 
-  // sent_at records a command attempt. Only our stored phase proves it stopped
-  // before publication. Keep the attempt (and its commit hold) unless a standby takes it.
-  if (d.status !== "running" || d.entered !== "send" || (d.send_phase !== "checkout" && d.send_phase !== "preparing")) return null;
+  // Keep the attempt (and its commit hold) unless a standby takes it.
+  if (d.status !== "running" || d.entered !== "send" || !publicationUnclaimed(d)) return null;
   const resource = sendResourceFailure(note);
   return resource ? moveSend(ctx, d, resource, now, true) : null;
 }
@@ -256,8 +261,7 @@ export const sweepUnclaimedSends = internalMutation({
           continue;
         }
         if (await expireFinalize(ctx, d, t, now)) continue;
-        const preparing = d.status === "running" && (d.send_phase === "checkout" || d.send_phase === "preparing" ||
-          (!!d.finalize_inputs && !d.send_phase));
+        const preparing = d.status === "running" && publicationUnclaimed(d);
         if ((d.status !== "requested" && !preparing) || !d.send_command || d.dispatch || d.sent_at) continue;
         const command = await ctx.db.get(d.send_command);
         const asked = d.moves?.at(-1)?.at ?? d.created_at;
