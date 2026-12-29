@@ -1,7 +1,7 @@
 import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
-import { sessionRunning } from "./lib/sessionRunning";
+import { sessionRunning } from "./lib/sessionSettle";
 import { hasDeliverableMessage, outlivesStation } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";

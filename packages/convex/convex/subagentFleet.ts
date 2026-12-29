@@ -26,7 +26,7 @@ import { enqueuePendingMessage, formatSessionMessage } from "./pendingMessages";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "./inboxFilters";
 import { titleWaitingSession } from "./lib/provisionalTitle";
 import { runningSlotOf } from "./lib/fleetSlots";
-import { refusedStartPending } from "./lib/refusedStart";
+import { refusedStartPending } from "./lib/workerSettleTrigger";
 export { fleetSlotOf, runningSlotOf } from "./lib/fleetSlots";
 import {
   ACTIVE_AGENT_STATUSES,

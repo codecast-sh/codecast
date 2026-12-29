@@ -44,6 +44,15 @@ export function isSpawnedWorker(c: WorkerRow): boolean {
     !c.standing_role_id && !c.agent_team_name;
 }
 
+/** How hand_wake_notified_key begins for a worker whose machine refused its start (lib/refusedStart.ts). Once the parent
+ *  has been told, "0:" stands before it. */
+export const REFUSED_START_KEY = "start-refused:";
+
+/** Whether a worker's refused start may still run: its machine, or a person, can start it for as long as its brief is queued. */
+export function refusedStartPending(w: WorkerRow): boolean {
+  return !w.message_count && !!w.has_pending_messages && (w.hand_wake_notified_key ?? "").replace(/^0:/, "").startsWith(REFUSED_START_KEY);
+}
+
 export async function scheduleWorkerSettle(ctx: any, conversationId: Id<"conversations">, statusTs: number): Promise<void> {
   const conv = await ctx.db.get(conversationId);
   if (!conv || !isSpawnedWorker(conv)) return;
