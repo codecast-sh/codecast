@@ -1,5 +1,5 @@
 // A login that is gone on this laptop, from the laptop's look to the file on the machine it was sent to. All logins are invented.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -9,6 +9,9 @@ import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
 import { readKeyStore } from "./loginRounds";
 import { answerGoneLogins, GONE_FOR_GOOD_MS, KEY_STORE, loginsGoneForGood, LoginWatch, readSeenLogins } from "./loginsGone";
 import { parseAgentAuthReceiverOutput } from "./session-move";
+
+// Each round starts python: on a busy machine a test of several rounds takes longer than the default 5 s.
+setDefaultTimeout(30_000);
 
 const T = Date.parse("2026-12-29T12:00:00Z"), MIN = 60_000, HOUR = 60 * MIN;
 const PI = "~/.pi/agent/auth.json", KEY = "env:XAI_API_KEY";

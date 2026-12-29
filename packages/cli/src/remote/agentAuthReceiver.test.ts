@@ -157,7 +157,8 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(run({ origin: { user_id: "U", device_id: "E", pushed_at: "2026-09-07T11:00:00Z" }, files: [file("~/.kube/config", "from-E")] }).outcome.files).toBe(1);
     const r = run({ files: [file("~/.aws/credentials", "laptop-key"), file("~/.kube/config", "from-D"), file("~/.netrc", "new")] });
     expect(r.status).toBe(0);
-    expect(r.outcome.kept).toEqual(["~/.aws/credentials host-owned", "~/.kube/config host-owned"]);
+    expect(r.outcome.kept).toEqual(["~/.aws/credentials host-owned", "~/.kube/config other-mac"]);
+    expect(r.outcome.onRecord).toEqual({ "~/.kube/config": "E" });
     expect(r.outcome.files).toBe(1);
     expect(read(".aws/credentials")).toBe("host-readonly");
     expect(read(".kube/config")).toBe("from-E");
