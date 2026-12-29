@@ -83,8 +83,8 @@ async function promptFactsOf(ctx: { db: any }, viewer: Id<"users">, canReadPrior
 // The Prompts page: every message the team's people typed into sessions on
 // one calendar day (in the viewer's zone), each with the session it went to.
 // Rows come from the per-send log, so "typed" means what the Typed chart
-// counts. A teammate's send shows only when its session is team-visible here
-// (the profile feed's rule); the viewer always sees their own. Null when the
+// counts. A teammate's send shows only when its session's content is shared
+// here (the profile feed's rule); the viewer always sees their own. Null when the
 // viewer is not a member of the team.
 export const teamDay = query({
   args: { team_id: v.id("teams"), date: v.string(), timezone: v.optional(v.string()) },
@@ -115,7 +115,7 @@ export const teamDay = query({
       const c = conversations.get(key);
       if (!c) continue;
       const mine = String(send.user_id) === String(viewer) || String(c.user_id) === String(viewer);
-      if (!mine && !(String(c.team_id) === String(args.team_id) && filter.isVisible(c))) continue;
+      if (!mine && !(String(c.team_id) === String(args.team_id) && filter.contentVisible(c))) continue;
       if (!facts.has(key)) facts.set(key, await promptFactsOf(ctx, viewer, canReadPriority, c));
       rows.push({
         ...facts.get(key),
