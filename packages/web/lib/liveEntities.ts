@@ -28,6 +28,7 @@ import { docRelatesToTask } from "@codecast/shared/tasks";
 import { roleAssigneeInfo, sameAssigneeInfo, type AssigneeInfo as ResolvedAssignee, type AssigneeRole } from "@codecast/shared/contracts/orgAssignee";
 import type { AvatarKey } from "@codecast/shared/contracts/orgAvatars";
 import { roleAuthorOf, type IdentityPrefs } from "./sessionIdentity";
+import { isConvexId } from "./entityLinks";
 import { deployMatchesRef } from "./deploys/deployPill";
 import { teamMembersOf } from "./activeTeam";
 import { priorityInStore } from "./priorityDetail";
@@ -523,6 +524,46 @@ export function lookup(collection: Record<string, any> | undefined | null, rawId
   return collection[rawId] ?? byShortId(collection)?.get(rawId.toLowerCase());
 }
 
+// first seven characters of a session's id → the rows that start with them,
+// memoized like the index above.
+const sessionPrefixIndexes = new WeakMap<object, Map<string, string[]>>();
+
+function sessionIdsByPrefix(collection: Record<string, any>): Map<string, string[]> {
+  const cached = sessionPrefixIndexes.get(collection);
+  if (cached) return cached;
+  const index = new Map<string, string[]>();
+  for (const id of Object.keys(collection)) {
+    if (!isConvexId(id)) continue;
+    const prefix = id.slice(0, 7);
+    const ids = index.get(prefix);
+    if (ids) ids.push(id);
+    else index.set(prefix, [id]);
+  }
+  sessionPrefixIndexes.set(collection, index);
+  return index;
+}
+
+/**
+ * The full id of the one session a short id names in the local store. A
+ * session's short id is the start of its id, and most synced rows carry no
+ * `short_id` field, so this reads the ids. Undefined when the store holds none,
+ * or several: the server ranks sessions that share a short id.
+ */
+export function sessionIdFromShortId(state: any, ref: string): string | undefined {
+  const short = ref.toLowerCase();
+  if (!/^jx[a-z0-9]{5,}$/.test(short)) return undefined;
+  let found: string | undefined;
+  for (const collection of [state?.sessions, state?.conversations]) {
+    if (!collection) continue;
+    for (const id of sessionIdsByPrefix(collection).get(short.slice(0, 7)) ?? []) {
+      if (!id.startsWith(short) || id === found) continue;
+      if (found) return undefined;
+      found = id;
+    }
+  }
+  return found;
+}
+
 // Which collection holds a bare Convex id, when the client already has the
 // row: a reference to it can name its type (and its title) on the first frame
 // instead of waiting on entities.resolveIdType.
@@ -579,8 +620,8 @@ export function personInStore(state: any, ref: string): any {
 
 /**
  * The object a reference names, as the local store already knows it — or
- * undefined when the client has never seen it. Sessions resolve by their 7-char
- * short id as well as their Convex id.
+ * undefined when the client has never seen it. Sessions resolve by their short
+ * id as well as their Convex id.
  */
 export function findEntityInStore(
   state: any,
@@ -658,13 +699,13 @@ export function findEntityInStore(
       );
     }
     case "session": {
-      const short = rawId.slice(0, 7).toLowerCase();
-      return (
-        state.conversations?.[rawId]
-        ?? state.sessions?.[rawId]
-        ?? lookup(state.conversations, short)
-        ?? lookup(state.sessions, short)
-      );
+      const held = !!state.conversations?.[rawId] || !!state.sessions?.[rawId];
+      const id = held ? rawId : sessionIdFromShortId(state, rawId);
+      if (!id) return undefined;
+      const meta = state.conversations?.[id];
+      const row = state.sessions?.[id];
+      // A deep link seeds `conversations` with a row that has no title yet.
+      return meta?.title ? meta : row ?? meta;
     }
     default:
       return undefined;

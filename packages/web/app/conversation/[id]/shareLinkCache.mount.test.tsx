@@ -83,6 +83,25 @@ describe("a cached session opened from a link", () => {
     expect(replaced).toEqual([`/inbox?s=${SESSION}`]);
   });
 
+  test("named by its short id it goes straight to the inbox too, on its full id", async () => {
+    SESSION = LINKED.slice(0, 7);
+    search = "";
+    await render();
+    expect(replaced).toEqual([`/inbox?s=${LINKED}`]);
+  });
+
+  test("a short id two cached sessions share waits for the server, which ranks them", async () => {
+    const twin = LINKED.slice(0, 7) + "0".repeat(25);
+    useInboxStore.setState({ sessions: { ...useInboxStore.getState().sessions, [twin]: { _id: twin, user_id: ME, title: "Twin" } } } as any);
+    SESSION = LINKED.slice(0, 7);
+    search = "";
+    await render();
+    expect(replaced).toEqual([]);
+    expect(document.querySelector("[data-testid=skeleton]")).not.toBeNull();
+    const { [twin]: _gone, ...rest } = useInboxStore.getState().sessions as any;
+    useInboxStore.setState({ sessions: rest } as any);
+  });
+
   test("with a share token it still goes straight to the inbox from the cache (ct-112274)", async () => {
     search = "?share=tok_abc";
     await render();

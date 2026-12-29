@@ -15,7 +15,7 @@ import { LogoMark } from "../../../components/Logo";
 import { useConversationMessages } from "../../../hooks/useConversationMessages";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { useInboxStore, isConvexId } from "../../../store/inboxStore";
-import { isForeignSession } from "../../../lib/liveEntities";
+import { isForeignSession, sessionIdFromShortId } from "../../../lib/liveEntities";
 import { PREFILL_PARAM, type ComposerSeed } from "../../../lib/composerPrefill";
 import { conversationLinkDraft } from "../../../lib/composeLink";
 import { getShareTokenScope, setShareTokenScope } from "../../../lib/shareTokenScope";
@@ -272,32 +272,34 @@ export default function ConversationPage() {
   // session already synced under this identity was readable without it, so
   // the server only has to see the token (presented, then redeemed) when the
   // cache misses.
+  // A link that names the session by its short id finds the cached row too.
+  const localId = useInboxStore((s) => (s.sessions[id] ? id : sessionIdFromShortId(s, id) ?? id));
   // The selector returns a primitive on purpose: useSyncExternalStore compares
   // snapshots with Object.is, and a fresh object per read never matches, which
   // re-renders on every commit until React throws "Maximum update depth".
   const cached = useInboxStore((s): "own" | "foreign" | null => {
     if (!treatAsAuthed) return null;
-    const sess = s.sessions[id];
+    const sess = s.sessions[localId];
     if (!sess) return null;
     const me = s.currentUser?._id as string | undefined;
-    return isForeignSession(sess, s.conversations[id], me) ? "foreign" : "own";
+    return isForeignSession(sess, s.conversations[localId], me) ? "foreign" : "own";
   });
 
   if (!id) return <UnavailableView />;
   // A local stub (a new session not yet created on the server) is only this
   // store's to answer: the server resolves it to not_found, so its cached row
   // wins whatever the server said.
-  const localStub = cached !== null && !isConvexId(id);
+  const localStub = cached !== null && !isConvexId(localId);
   if (effective === undefined || localStub) {
     if (cached) {
       // The presented token rides along all the same: a viewer whose access
       // came through this link passes it on (Copy link, session links), and
       // someone else's session redeems it in the background, so a rotated
       // link still renews their access the way RedeemThenRedirect does.
-      if (shareToken) setShareTokenScope(id, shareToken);
+      if (shareToken) setShareTokenScope(localId, shareToken);
       return (
         <RedirectToInbox
-          id={id}
+          id={localId}
           isOwn={cached === "own"}
           redeemShareToken={cached === "foreign" ? shareToken : undefined}
           targetMessageId={targetMessageId}

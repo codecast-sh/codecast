@@ -56,14 +56,14 @@ describe("openForwardToChat", () => {
   });
 
   it("previews a cached session title before choosing a recipient", () => {
-    const id = serverId("session");
+    const id = serverId("jx7test");
     useInboxStore.setState({ sessions: { [id]: { _id: id, title: "Polish the chat send dialog", short_id: "jx7test" } } } as any);
     openForwardToChat({ url: `https://codecast.sh/conversation/${id}`, label: "session" });
     expect(currentPick().preview?.title).toBe("Polish the chat send dialog");
   });
 
   it("previews the exact linked message instead of another message in the session", () => {
-    const id = serverId("session");
+    const id = serverId("jx7test");
     const messageId = serverId("message");
     useInboxStore.setState({
       sessions: { [id]: { _id: id, title: "Chat polish", short_id: "jx7test" } },

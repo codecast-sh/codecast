@@ -119,6 +119,23 @@ describe("findEntityInStore", () => {
     expect(findEntityInStore(state, "session", CONV._id)?.title).toBe("Fork flicker");
   });
 
+  // Synced session rows carry no short_id field: all 3,652 in one real store.
+  it("finds a session by its short id when the row has no short_id field", () => {
+    const { short_id: _none, ...row } = CONV;
+    expect(findEntityInStore({ sessions: { [CONV._id]: row } }, "session", "JX7C6ZK")?.title).toBe("Fork flicker");
+    // A deep link seeds a titleless conversation row beside the session row.
+    const seeded = { sessions: { [CONV._id]: row }, conversations: { [CONV._id]: { _id: CONV._id, is_own: true } } };
+    expect(findEntityInStore(seeded, "session", "jx7c6zk")?.title).toBe("Fork flicker");
+  });
+
+  it("leaves a short id that two sessions share to the server, and a longer one names its session", () => {
+    const twin = "jx7c6zk" + "0".repeat(25);
+    const shared = { sessions: { [CONV._id]: CONV }, conversations: { [twin]: { _id: twin, title: "Twin" } } };
+    expect(findEntityInStore(shared, "session", "jx7c6zk")).toBeUndefined();
+    expect(findEntityInStore(shared, "session", "jx7c6zkf")?.title).toBe("Fork flicker");
+    expect(findEntityInStore(shared, "session", "jx7c6zk0")?.title).toBe("Twin");
+  });
+
   it("returns undefined for an object the client has never seen", () => {
     expect(findEntityInStore(state, "task", "ct-99999")).toBeUndefined();
     // Triggers are not a store collection — they always wait for the server.
