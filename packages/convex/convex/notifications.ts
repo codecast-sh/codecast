@@ -1055,11 +1055,12 @@ async function liveProcess(ctx: { db: any }, child: any, now: number): Promise<a
 // What the daemon reports for a child in a turn, coming up, or parked on something that will wake it.
 const AT_WORK_STATUSES: ReadonlySet<string> = new Set([...ACTIVE_AGENT_STATUSES, ...MID_TURN_AGENT_STATUSES, "waiting", "dormant"]);
 
-// A live child whose turn is over by its own word: done, not at work, and
-// finished as the inbox reads it (shared finishedChild) or done before a
-// machine's turn that has ended since.
+// A live child whose turn is over by its own word: done, not at work, with no
+// message queued for it (the turn that opens comes after the pin), and finished
+// as the inbox reads it (shared finishedChild) or done before a machine's turn
+// that has ended since.
 function declaredOver(child: any, live: any, releasedAt: number): boolean {
-  if (child.thread_state_status !== "done" || AT_WORK_STATUSES.has(live.agent_status ?? "")) return false;
+  if (child.thread_state_status !== "done" || child.has_pending_messages || AT_WORK_STATUSES.has(live.agent_status ?? "")) return false;
   return child.last_turn_origin === "machine" || finishedChild({ ...child, parent_released_at: child.parent_released_at ?? releasedAt });
 }
 
