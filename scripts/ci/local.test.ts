@@ -133,7 +133,6 @@ describe("planJobs", () => {
       expect(p[job].skip).toBe("nothing it gates on changed");
     }
     expect(p.verify).toBeUndefined();
-    expect(p["computer-macos"]).toBeUndefined();
   });
 
   test("a mobile screen change runs the mobile tests that scan the screens, with --isolate from packages/mobile", () => {
@@ -179,7 +178,7 @@ describe("planJobs", () => {
     expect(web.map((s) => s.name)).toEqual([1, 2, 3, 4].map((n) => `Unit tests (web package) [${n}/4]`).concat("Perf budgets (web) [1/4]"));
     expect(web.map((s) => !!s.shard)).toEqual([true, true, true, true, false]);
     expect(web[1].argv.at(-1)).toContain("test-shards.ts packages/web 2/4");
-    expect(web[1].argv.at(-1)).toContain("bun test --parallel=4 --timings=\"$RUNNER_TEMP/timings.json\" --reporter=junit --reporter-outfile=/tmp/x/test-web.2/junit.xml");
+    expect(web[1].argv.at(-1)).toContain("bun test --parallel=4 --timeout=20000 --timings=\"$RUNNER_TEMP/timings.json\" --reporter=junit --reporter-outfile=/tmp/x/test-web.2/junit.xml");
     expect(web[1].cwd).toBe(join(ROOT, "packages/web"));
     expect(web[1].env).toMatchObject({ SIM_OUT: "/tmp/x/test-web.2/sim", RUNNER_TEMP: "/tmp/x/test-web.2" });
     const cli = p["test-cli"].steps.map((s) => s.name);
@@ -209,7 +208,7 @@ describe("planJobs", () => {
   });
 
   test("every ci.yml job reads locally: no step condition or expression without a local value", () => {
-    const jobs = Object.keys(CI_YML.jobs).filter((job) => !["code_paths", "verify", "computer-macos"].includes(job));
+    const jobs = Object.keys(CI_YML.jobs).filter((job) => !["code_paths", "verify"].includes(job));
     expect(localJobs()).toEqual(jobs);
     const p = plan(["scripts/new-thing.ts"], true);
     // A host missing a job's runner setup (GitHub's Ubuntu runner restricts the user namespaces Electron's sandbox

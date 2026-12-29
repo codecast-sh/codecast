@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { AREAS, ADVISORY_JOBS, GATED_JOBS, jobFlag } from "./changed-path-scope";
+import { AREAS, GATED_JOBS, jobFlag } from "./changed-path-scope";
 
 const WORKFLOW_PATH = new URL("../../.github/workflows/ci.yml", import.meta.url);
 // Bun's YAML parser: no dependency, and the same runtime CI pins.
@@ -30,13 +30,12 @@ const verifyJob = jobs.verify;
 const assertRun: string = verifyJob.steps[0].run;
 
 describe("ci.yml job graph", () => {
-  test("holds exactly the classifier, the contract, the always-run tests, the gated jobs, the advisory jobs and verify", () => {
+  test("holds exactly the classifier, the contract, the always-run tests, the gated jobs and verify", () => {
     expect(Object.keys(jobs)).toEqual([
       "code_paths",
       "ci-contract",
       "test-always",
       ...GATED_JOBS,
-      ...ADVISORY_JOBS,
       "verify",
     ]);
   });
@@ -127,7 +126,7 @@ describe("code_paths", () => {
     });
     expect(diffStep.run).toContain("--no-renames");
     expect(diffStep.run).not.toContain("set -e");
-    for (const id of ["scope", "computer_scope", "injection_scope"]) {
+    for (const id of ["scope", "injection_scope"]) {
       const classify = jobs.code_paths.steps.find((step: any) => step.id === id);
       expect(classify.run, id).toContain('bun scripts/ci/changed-path-scope.ts');
       expect(classify.run, id).toContain('< "${{ steps.diff.outputs.list }}"');
@@ -200,7 +199,7 @@ describe("code_paths", () => {
 
   test("publishes every area and every job gate the classifier emits", () => {
     const expected = [...AREAS, ...GATED_JOBS.map(jobFlag)];
-    const STEP_FLAGS = ["run_test_computer", "run_test_injection"];
+    const STEP_FLAGS = ["run_test_injection"];
     expect(Object.keys(jobs.code_paths.outputs).filter((name) => !STEP_FLAGS.includes(name))).toEqual(expected);
     for (const name of expected) {
       expect(jobs.code_paths.outputs[name]).toBe(`\${{ steps.scope.outputs.${name} }}`);
@@ -295,41 +294,6 @@ describe("gates", () => {
 });
 
 
-// An advisory job reports; it never gates. Two properties make that true, and
-// losing either one turns a lane nobody trusts yet into a merge blocker or,
-// worse, into a green that means nothing (ct-49523).
-describe("advisory jobs", () => {
-  test("carry continue-on-error, so a red one cannot fail the run", () => {
-    for (const job of ADVISORY_JOBS) {
-      expect(jobs[job]["continue-on-error"], `${job} continue-on-error`).toBe(true);
-    }
-  });
-
-  test("are absent from verify, so they can never gate a merge", () => {
-    for (const job of ADVISORY_JOBS) {
-      expect(verifyJob.needs, `${job} in verify.needs`).not.toContain(job);
-      expect(assertRun, `${job} asserted in verify`).not.toContain(job);
-    }
-  });
-
-  test("wait for the classifier and read a flag it publishes", () => {
-    for (const job of ADVISORY_JOBS) {
-      expect(jobs[job].needs, `${job} needs`).toEqual(["code_paths"]);
-      const gate = String(jobs[job].if ?? "");
-      expect(gate, `${job} if`).toMatch(/^(github\.event_name == 'push' && )?needs\.code_paths\.outputs\.(\w+) == 'true'$/);
-      expect(Object.keys(jobs.code_paths.outputs)).toContain(gate.match(/outputs\.(\w+)/)![1]);
-    }
-  });
-
-  test("run somewhere the ubuntu lanes cannot", () => {
-    // The only reason to add an advisory lane at all is work the required jobs
-    // cannot do. A second ubuntu-latest job would just be an untrusted copy.
-    for (const job of ADVISORY_JOBS) {
-      expect(jobs[job]["runs-on"], `${job} runs-on`).not.toBe("ubuntu-latest");
-    }
-  });
-});
-
 describe("verify", () => {
   const verify = verifyJob;
   const assertStep = verify.steps[0];
@@ -342,9 +306,8 @@ describe("verify", () => {
       "test-always",
       ...GATED_JOBS,
     ]);
-    // Every job is either required by verify or declared advisory. A new job
-    // that is neither would run without anything checking its result.
-    expect(Object.keys(jobs)).toEqual([...verify.needs, ...ADVISORY_JOBS, "verify"]);
+    // A job verify does not need would run without anything checking its result.
+    expect(Object.keys(jobs)).toEqual([...verify.needs, "verify"]);
   });
 
   test("fails when the ungated jobs did not succeed", () => {
@@ -424,7 +387,7 @@ describe("verify", () => {
 
 // A cli case that skips anywhere but darwin passes on every ubuntu lane without
 // asserting anything, so it runs only where the macOS lane names its file. The
-// list is written by hand in ci.yml; this finds the files by their skip so a
+// list is written by hand in cli-macos.yml; this finds the files by their skip so a
 // new one cannot be left off it.
 describe("darwin-only cli tests", () => {
   const CLI_SRC = new URL("../../packages/cli/src/", import.meta.url);
@@ -435,7 +398,8 @@ describe("darwin-only cli tests", () => {
     new RegExp(String.raw`\.(if|runIf)\(\s*${IS_DARWIN}\s*\)`),
     new RegExp(String.raw`\bif\s*\(\s*${NOT_DARWIN}\s*\)\s*return\b`),
   ];
-  const step = (jobs["computer-macos"].steps as any[]).find((s) =>
+  const macos = Bun.YAML.parse(readFileSync(new URL("../../.github/workflows/cli-macos.yml", import.meta.url), "utf8")) as any;
+  const step = (macos.jobs["computer-macos"].steps as any[]).find((s) =>
     String(s.name ?? "").startsWith("Unit and e2e tests (cli files that only run on darwin)"),
   );
   const listed: string[] = String(step?.run ?? "").split(/\s+/).filter((t) => t.startsWith("src/"));
@@ -492,18 +456,5 @@ describe("computer tests are opt-in", () => {
     const pkg = JSON.parse(readFileSync(new URL("../../packages/cli/package.json", import.meta.url), "utf8"));
     expect(config.test.pathIgnorePatterns).toContain("**/src/computer/**");
     expect(pkg.scripts["test:computer"]).toBe("bun test ./src/computer/ --isolate --path-ignore-patterns=''");
-  });
-
-  test("only computer changes build and exercise the helper in CI", () => {
-    expect(jobs.code_paths.outputs.run_test_computer).toBe("${{ steps.computer_scope.outputs.run_test_computer }}");
-    // Reads the same changed-path list as the scope step (see "diff step"
-    // above), where a missing base yields an empty list the classifier runs on.
-    const classify = jobs.code_paths.steps.find((step: any) => step.id === "computer_scope");
-    expect(classify.run).toContain("--computer-only");
-    expect(classify.run).toContain('< "${{ steps.diff.outputs.list }}"');
-    for (const name of ["Swift unit tests (helper core)", "Build and sign the computer helper", "Unit and e2e tests (cast computer, ungranted half)"]) {
-      const step = jobs["computer-macos"].steps.find((step: any) => step.name === name);
-      expect(step.if).toBe("needs.code_paths.outputs.run_test_computer == 'true'");
-    }
   });
 });
