@@ -21,7 +21,7 @@ import { ConsentSheet } from "../../../components/installedApps/ConsentSheet";
 import { DESKTOP_DOWNLOADS } from "../../../lib/nativeApps";
 import { openExternalUrl } from "../../../lib/desktop";
 import { useDesktopApps, useInstalledApps } from "../../../hooks/useInstalledApps";
-import { useStoredQuery } from "../../../hooks/useStoredQuery";
+import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { useInboxStore } from "../../../store/inboxStore";
 import {
@@ -77,7 +77,8 @@ export default function InstalledAppsPage() {
 }
 
 function AppRow({ app: a, bridge, lit }: { app: InstalledApp; bridge: DesktopAppsBridge; lit: boolean }) {
-  const q = useStoredQuery(api.artifacts.appInfo, factsArgs(a.slug, a.gate));
+  // Live only: the answer and its arguments hold the page's keys, and its permissions drive the grants below.
+  const q = useQueryNoThrow(api.artifacts.appInfo, factsArgs(a.slug, a.gate));
   const res = q.data;
   const info = res && !("error" in res) ? (res as AppInfo) : null;
   // The page refused (deleted, locked) or the query failed: the facts will not come.

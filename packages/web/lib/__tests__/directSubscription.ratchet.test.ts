@@ -23,14 +23,16 @@ import { join } from "node:path";
 const ROOT = join(import.meta.dir, "..", "..", "..");
 const ALLOWLIST = join(import.meta.dir, "directSubscription.allowlist.txt");
 
-const SUBSCRIBE = /(?<![\w$.])(?:useQuery|useQueryNoThrow|usePaginatedQuery|useQueries)\s*(?:<[^()\n]*>)?\(/;
-const FEEDS_STORE = /\b(?:useConvexSync|syncTable|syncRecord|applyCollectionFeed)\b/;
+const SUBSCRIBE = /(?<![\w$])(?:useQuery|useQueryNoThrow|usePaginatedQuery|useQueries)\s*(?:<[^()\n]*>)?\(/;
+const FEEDS_STORE = /\b(?:useConvexSync|syncTable|syncRecord|applyCollectionFeed)\s*(?:<[^()\n]*>)?\(/;
 
 // The subscription primitives themselves.
 const PRIMITIVES = new Set(["web/hooks/useQueryNoThrow.ts", "web/hooks/useStoredQuery.ts", "web/hooks/useSyncCollection.ts"]);
 
+// In a hook or library file each call that feeds the store accounts for one
+// subscription, so a file that feeds one query may not read another directly.
 const count = (src: string, rel: string) =>
-  /^(?:web|mobile)\/(?:hooks|lib)\//.test(rel) && FEEDS_STORE.test(src) ? 0 : countMatches(src, SUBSCRIBE);
+  Math.max(0, countMatches(src, SUBSCRIBE) - (/^(?:web|mobile)\/(?:hooks|lib)\//.test(rel) ? countMatches(src, FEEDS_STORE) : 0));
 
 const result = checkRatchet({
   name: "Convex answers rendered without the store",
@@ -64,5 +66,8 @@ describe("direct subscription ratchet", () => {
     const feeder = "const { data } = useQueryNoThrow(q, {});\nuseConvexSync(data, apply);";
     expect(count(feeder, "web/hooks/useSyncX.ts")).toBe(0);
     expect(count(feeder, "web/components/X.tsx")).toBe(1);
+    expect(count(`${feeder}\nconst other = useQueryNoThrow(r, {}).data;`, "web/hooks/useSyncX.ts")).toBe(1);
+    expect(count("// feeds syncTable\nconst x = useQuery(q);", "web/hooks/useX.ts")).toBe(1);
+    expect(count("const x = convexReact.useQuery(q);", "web/hooks/useX.ts")).toBe(1);
   });
 });
