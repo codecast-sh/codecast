@@ -18,6 +18,7 @@ import { createAuthConfig } from "@platform/auth/convex";
 import { GITHUB_SIGN_IN_SCOPES, parseGithubScopes } from "@codecast/shared/contracts/githubScopes";
 import { internal } from "./_generated/api";
 import { advanceCurrentUserViewRevision } from "./principalViewRevisions";
+import { endUnprovenAccess } from "./lib/accountAccess";
 import { settleName } from "./lib/personNaming";
 import { deliver } from "./emails/send";
 import { passwordReset, verifyEmail } from "./emails/templates";
@@ -85,6 +86,9 @@ export function codecastAuthConfig() {
       }
     },
     async onUserUpdated(ctx, { userId, patch }) {
+      // An address proven for the first time: what the account handed out before that ends (lib/accountAccess.ts).
+      // The sign-in that proves it makes its session after this.
+      if ("emailVerificationTime" in patch) await endUnprovenAccess(ctx, userId as any);
       // A sign-in only fills fields that are empty. A person who holds a token
       // from before scopes were recorded keeps it (and its wide grant), so the
       // basic scopes of this sign-in must not be written beside it.
