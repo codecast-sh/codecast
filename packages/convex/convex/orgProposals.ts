@@ -62,6 +62,7 @@ import { orgAppliedDiff } from "@codecast/shared/contracts/orgChange";
 import { humanizeConvexError } from "@codecast/shared/contracts/convexErrors";
 import { charterToEdit } from "./lib/roleCharter";
 import { roleDocLimited } from "./lib/roleDocs";
+import { changeLineFor, proposalAsReadBy, refuseClosedAccept } from "./lib/closedProposals";
 
 // Staffing proposals (docs/architecture/org-staffing.md S4): a set of changes
 // to the chart with a rationale each, authored by an agent or a person and
@@ -364,9 +365,9 @@ function changeRowsForClient(rows: ChangeRow[]) {
 export async function readProposal(ctx: Ctx, userId: Id<"users">, ref: string): Promise<any | null> {
   const proposal = await findProposal(ctx, ref);
   if (!proposal || !(await userCanAccessRole(ctx, userId, hostShape(proposal)))) return null;
-  const rows = await changesOf(ctx, proposal._id);
+  const { proposal: shown, rows, closed } = await proposalAsReadBy(ctx, userId, proposal, await changesOf(ctx, proposal._id));
   const changes = changeRowsForClient(rows);
-  return { ...proposal, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal, userId)), author: await enrichAuthor(ctx, proposal.author, userId), changes, asks: resolveOrgAsks(proposal.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
+  return { ...shown, closed, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal, userId)), author: await enrichAuthor(ctx, proposal.author, userId), changes, asks: resolveOrgAsks(shown.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
 }
 
 /** The conversation bound to a proposal (S18): the stored pointer, else,
@@ -421,8 +422,8 @@ export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_
   const kept = rows.filter((p) => !p.archived_at && (!args.status || p.status === args.status)).sort((a, b) => rank(a.status) - rank(b.status) || b.created_at - a.created_at).slice(0, PROPOSAL_LIST_CAP);
   const out = [];
   for (const p of kept) {
-    const rows = await changesOf(ctx, p._id);
-    out.push({ ...p, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p, userId)), author: await enrichAuthor(ctx, p.author, userId), asks: resolveOrgAsks(p.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows), ...(args.open_changes && p.status === "open" ? { changes: changeRowsForClient(rows) } : {}) });
+    const { proposal: shown, rows, closed } = await proposalAsReadBy(ctx, userId, p, await changesOf(ctx, p._id));
+    out.push({ ...shown, closed, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p, userId)), author: await enrichAuthor(ctx, p.author, userId), asks: resolveOrgAsks(shown.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows), ...(args.open_changes && p.status === "open" ? { changes: changeRowsForClient(rows) } : {}) });
   }
   return out;
 }
@@ -530,7 +531,7 @@ async function skipOne(ctx: Ctx, userId: Id<"users">, proposal: ProposalRow, cha
       await ctx.db.patch(rider._id, { status: "skipped", decided_by: userId, decided_at: now, applied_note: `skipped with @${handle}, which it acts on`, applied_at: now });
     }
   }
-  return { change_id: change._id, seq: change.seq, status: "skipped", note, line: describeOrgChange(change.change) };
+  return { change_id: change._id, seq: change.seq, status: "skipped", note, line: await changeLineFor(ctx, userId, proposal, change) };
 }
 
 /** Whether a live role in the proposal's workspace holds the handle. */
@@ -567,6 +568,7 @@ export async function performDecideChange(
   await requireAdmin(ctx, userId, proposal, [change]);
   if (proposal.status !== "open") throw new Error(`${proposal.short_id} is ${proposal.status}`);
   if (!decidable(change)) throw new Error(`${proposal.short_id}#${change.seq} is already ${change.status}`);
+  if (args.verdict === "accept") refuseClosedAccept(proposal.short_id, (await proposalAsReadBy(ctx, userId, proposal, [change])).closed);
   // A failed change applies once it changes: the person's edits here, or its author's revise.
   if (args.verdict === "accept" && !approvable(change) && args.edits == null) throw new Error(`${proposal.short_id}#${change.seq} failed: ${change.applied_note ?? "the apply was refused"}. It applies once it changes (accept it with edits, or its author revises it); skip it to close it.`);
   // An amend keeps the row's id and replaces what it says (S18), so the id
@@ -636,7 +638,10 @@ export async function performAcceptAll(ctx: Ctx & { runMutation?: (ref: any, arg
   // The person's own call says what it read; a continuation and an ask's
   // accept were checked by the call that started them.
   if (!args.continuation) refuseIfRevised(proposal, rows, args.seen);
-  const batch = rows.filter(approvable).filter((c) => !kinds || kinds.has(c.change.kind)).filter((c) => !seqs || seqs.has(c.seq)).filter((c) => !triedSet.has(String(c._id)));
+  // What this person can't read waits, undecided; asked for by number, it is refused.
+  const { closed } = args.lead ? { closed: [] } : await proposalAsReadBy(ctx, userId, proposal, rows);
+  if (seqs && !args.tried) refuseClosedAccept(proposal.short_id, rows.filter((c) => approvable(c) && seqs.has(c.seq) && closed.includes(c.seq)).map((c) => c.seq));
+  const batch = rows.filter(approvable).filter((c) => !closed.includes(c.seq)).filter((c) => !kinds || kinds.has(c.change.kind)).filter((c) => !seqs || seqs.has(c.seq)).filter((c) => !triedSet.has(String(c._id)));
   // A change on a role this proposal creates goes only with that role (it
   // applies first, by rank) or after it; otherwise it waits, undecided.
   const live = new Set((await rolesInBoundary(ctx, boundaryOf(proposal))).map((r: any) => r.handle));
@@ -1083,12 +1088,12 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
   for (const w of writes) await w();
   await ctx.db.patch(proposal._id, { revisions: [...(proposal.revisions ?? []), ...journal], updated_at: now });
   await resolveIfDone(ctx, proposal, now);
-  const after = await changesOf(ctx, proposal._id);
+  const { proposal: shown, rows: after } = await proposalAsReadBy(ctx, userId, (await ctx.db.get(proposal._id))!, await changesOf(ctx, proposal._id));
   const depends = orgChangeDependencies(after.filter((c) => c.status !== "removed").map((c) => ({ seq: c.seq, change: c.change })));
   return {
     proposal: proposal.short_id,
-    status: (await ctx.db.get(proposal._id))!.status,
-    revisions: journal,
+    status: shown.status,
+    revisions: (shown.revisions ?? []).slice(-journal.length),
     ...(answered.length ? { answered } : {}),
     changes: after.map((c) => ({ id: c._id, seq: c.seq, change: c.change, status: c.status, revision: c.revision, line: describeOrgChange(c.change), depends: depends[c.seq] })),
     counts: countsOf(after),
@@ -1132,9 +1137,11 @@ export async function performSayInThread(ctx: Ctx, userId: Id<"users">, args: { 
   if (!body) throw new Error("Message body is empty");
   const thread = await threadOf(ctx, proposal);
   if (!thread) throw new Error(`${proposal.short_id} was posted by a person, so there is no agent to talk to about it`);
+  // The words land in a session others may read, so they carry what anybody in the workspace may read.
+  const { proposal: shown, rows } = await proposalAsReadBy(ctx, null, proposal, await changesOf(ctx, proposal._id));
   let change: { seq: number; line: string } | null = null;
   if (args.change !== undefined) {
-    const row = (await changesOf(ctx, proposal._id)).find((c) => c.seq === args.change);
+    const row = rows.find((c) => c.seq === args.change);
     if (!row) throw new Error(`${proposal.short_id}#${args.change} does not exist`);
     change = { seq: row.seq, line: describeOrgChange(row.change) };
   }
@@ -1142,11 +1149,11 @@ export async function performSayInThread(ctx: Ctx, userId: Id<"users">, args: { 
   // takes, resolved the way the reads resolve it.
   let ask: { index: number; title: string } | null = null;
   if (args.ask !== undefined) {
-    const found = resolveOrgAsks(proposal.asks, await changesOf(ctx, proposal._id))[args.ask];
+    const found = resolveOrgAsks(shown.asks, rows)[args.ask];
     if (!found) throw new Error(`${proposal.short_id} has no ask ${args.ask}`);
     ask = { index: args.ask, title: found.title };
   }
-  const sent = await sendIntoThread(ctx, userId, proposal, thread, { change, ask, body, client_id: args.client_id });
+  const sent = await sendIntoThread(ctx, userId, shown, thread, { change, ask, body, client_id: args.client_id });
   return { ...sent, proposal: proposal.short_id, change: change?.seq, ask: ask?.index };
 }
 
@@ -1307,14 +1314,15 @@ export async function performReply(
     told = false;
     const thread = await threadOf(ctx, proposal);
     const body = (args.say.body ?? "").trim();
-    const items: OrgReplyItem[] = (args.items ?? []).map((item) => ({ verdict: item.verdict, seqs: item.seqs, ...(item.text?.trim() ? { text: item.text.trim() } : {}), line: andList(item.seqs.map((seq) => changeSentence(bySeq.get(seq).change, { brief: true }))) }));
+    const { proposal: shown, rows: said } = await proposalAsReadBy(ctx, null, proposal, rows);
+    const items: OrgReplyItem[] = (args.items ?? []).map((item) => ({ verdict: item.verdict, seqs: item.seqs, ...(item.text?.trim() ? { text: item.text.trim() } : {}), line: andList(item.seqs.map((seq) => changeSentence(said.find((c) => c.seq === seq)!.change, { brief: true }))) }));
     if (body) items.push({ verdict: "note", seqs: [], text: body, line: "" });
     // "and applied" only when every approval landed in this call: a chunked
     // reply's continuation and a failed row are read on the rows.
-    const reply: OrgProposalReply = { proposal: proposal.short_id, title: proposal.title, items, applied: remaining === 0 && failed === 0 };
+    const reply: OrgProposalReply = { proposal: proposal.short_id, title: shown.title, items, applied: remaining === 0 && failed === 0 };
     const text = proposalReplyText(reply);
     if (thread && text && (await canSendProductMessage(ctx, userId, thread)) && !(await refusedAsDone(ctx, userId, thread))) {
-      message_id = (await sendIntoThread(ctx, userId, proposal, thread, { change: null, ask: null, body: text, client_id: args.say.client_id })).message_id;
+      message_id = (await sendIntoThread(ctx, userId, shown, thread, { change: null, ask: null, body: text, client_id: args.say.client_id })).message_id;
       told = true;
     }
   }

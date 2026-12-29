@@ -10,6 +10,7 @@ import { performReparentSession } from "./sessionOwnership";
 import { namerFor } from "./lib/personNaming";
 import { performReparentRole, performSetCaps, performSetTrust, performUpdateRole } from "./orgRoles";
 import { ownerSetOf, removeSessionOwnerRow, setSessionOwnerRows, syncPrimaryOwnerCache } from "./sessionOwners";
+import { proposalNamesFor } from "./lib/closedProposals";
 import { patchTask } from "./lib/agentTaskRows";
 import { recalcPlanProgress } from "./tasks";
 import { setTaskStatus } from "./orgInit";
@@ -84,10 +85,11 @@ async function entryOf(ctx: Ctx, userId: Id<"users">, batch: any): Promise<OrgLo
   const undone = batch.undone_by;
   const target = batch.gesture === "undo" && batch.undoes ? await ctx.db.get(batch.undoes) : null;
   const targetLead = target?.workspace === batch.workspace && target.lead_row_id ? await ctx.db.get(target.lead_row_id) : null;
+  const named = await proposalNamesFor(ctx, userId, batch);
   return {
     _id: String(batch._id), batch: String(batch._id), workspace: batch.workspace, ...(batch.team_id ? { team_id: String(batch.team_id) } : {}),
     seq: batch.seq, at: batch.created_at, door: batch.door, gesture: batch.gesture,
-    actor: { user_id: String(batch.user_id), name: await namerFor(ctx, userId).name(actor), ...(batch.proposal ? { proposal: batch.proposal } : {}), ...(batch.ask ? { ask: batch.ask } : {}) },
+    actor: { user_id: String(batch.user_id), name: await namerFor(ctx, userId).name(actor), ...(named.proposal ? { proposal: named.proposal } : {}), ...(named.ask ? { ask: named.ask } : {}) },
     row_count: batch.row_count, kinds: batch.kinds, lead: lead ? (await asReadBy(ctx, userId, [publicRow(lead)]))[0] : null, role_ids: batch.role_ids,
     ...(batch.undoes ? { undoes: String(batch.undoes) } : {}),
     ...(batch.gesture === "undo" ? { undoes_lead: targetLead?.workspace === batch.workspace ? (await asReadBy(ctx, userId, [publicRow(targetLead)]))[0] : null } : {}),
@@ -668,7 +670,8 @@ export async function recordOrigin(ctx: Ctx, userId: Id<"users">, subjectId: str
   if (!made || !(await workspaceGrantsAccess(ctx, userId, made.workspace))) return null;
   const batch = await ctx.db.get(made.batch);
   if (!batch || batch.door !== "proposal") return null;
-  return { at: made.created_at, batch: String(batch._id), ...(batch.proposal ? { proposal: { short_id: batch.proposal.short_id, ...(batch.proposal.title ? { title: batch.proposal.title } : {}) } } : {}), undone: !!made.undone_by };
+  const { proposal } = await proposalNamesFor(ctx, userId, batch);
+  return { at: made.created_at, batch: String(batch._id), ...(proposal ? { proposal: { short_id: proposal.short_id, ...(proposal.title ? { title: proposal.title } : {}) } } : {}), undone: !!made.undone_by };
 }
 
 /**
