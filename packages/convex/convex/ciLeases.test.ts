@@ -398,7 +398,7 @@ describe("a lease's GitHub status", () => {
   });
 });
 
-describe("landings before main runs, and the landing gate", () => {
+describe("the order of what waits, and the landing gate", () => {
   const shaN = (n: number) => n.toString(16).padStart(40, "0");
   /** Flow runs in the team, as a Merge station's lease names its run. */
   const runs = (t: any, host: Id<"users">, team: Id<"teams">, n: number): Promise<string[]> => t.run(async (ctx: any) => {
@@ -407,13 +407,29 @@ describe("landings before main runs, and the landing gate", () => {
     return ids;
   });
 
-  test("a landing is offered first even behind more queued main commits than one read takes", async () => {
+  test("a landing is offered even behind more queued main commits than one read takes, which need one run", async () => {
     const { as, host } = await setup();
-    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: Array.from({ length: 30 }, (_, i) => ({ sha: shaN(i + 1) })) });
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: Array.from({ length: 30 }, (_, i) => ({ sha: shaN(i + 1), before: shaN(i) })) });
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "land/run-1" });
     const pending = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux", limit: 5 });
-    expect(pending.leases.map((l: any) => l.sha)).toEqual([SHA, shaN(1), shaN(2), shaN(3), shaN(4)]);
-    expect(pending.leases[0]).toMatchObject({ event: "pull_request", landing: "land/run-1" });
+    expect(pending.leases.map((l: any) => l.event)).toEqual(["push", "pull_request"]);
+    expect(pending.leases[1]).toMatchObject({ sha: SHA, landing: "land/run-1" });
+  });
+
+  // 2026-12-29: 200 waiting landings hid Union's main commit from every host for ten minutes.
+  test("more waiting landings than the longest list holds hide neither the holder's landing nor main's commit", async () => {
+    const { t, as, host, team } = await setup();
+    const [holderRun] = await runs(t, host, team, 1);
+    await t.run(async (ctx) => {
+      for (let i = 1; i <= 201; i++) await ctx.db.insert("ci_leases", { workspace: `team:${team}`, repository: REPO, sha: shaN(i), lane: "linux", event: "pull_request", landing: `codecast/w${i}`, status: "queued", attempts: 0, queued_at: i, updated_at: i } as any);
+    });
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA2 }] });
+    const shas = async (limit: number) => (await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux", limit })).leases.map((l: any) => l.sha);
+    // 200 is the most one answer holds, 20 is what codecast's own hosts ask for.
+    for (const limit of [200, 20]) expect(await shas(limit)).toEqual([SHA2, ...Array.from({ length: limit - 1 }, (_, i) => shaN(i + 1))]);
+    await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "codecast/held", run_id: holderRun });
+    await as(host).mutation(api.repoLeases.lease, { repository: REPO, op: "take", token: "tok", holder: "h", run_id: holderRun });
+    for (const limit of [200, 20]) expect(await shas(limit)).toEqual([SHA, SHA2, ...Array.from({ length: limit - 2 }, (_, i) => shaN(i + 1))]);
   });
 
   test("the repository lease holder's landing and probes are offered before older landings of runs still waiting for the lease", async () => {
@@ -433,13 +449,13 @@ describe("landings before main runs, and the landing gate", () => {
       }
     });
     const order = async () => (await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => l.sha);
-    // No lease held: landings oldest first, then main.
-    expect(await order()).toEqual([WAITER, HOLDER, PROBE, SHA2]);
+    // No lease held: main, then landings oldest first.
+    expect(await order()).toEqual([SHA2, WAITER, HOLDER, PROBE]);
     await as(host).mutation(api.repoLeases.lease, { repository: REPO, op: "take", token: "tok-holder", holder: "the holder", run_id: holderRun });
-    expect(await order()).toEqual([HOLDER, PROBE, WAITER, SHA2]);
-    // Once it lets go, nobody is first by right.
+    expect(await order()).toEqual([HOLDER, PROBE, SHA2, WAITER]);
+    // Once it lets go, no landing is first by right.
     await as(host).mutation(api.repoLeases.lease, { repository: REPO, op: "release", token: "tok-holder", run_id: holderRun });
-    expect(await order()).toEqual([WAITER, HOLDER, PROBE, SHA2]);
+    expect(await order()).toEqual([SHA2, WAITER, HOLDER, PROBE]);
   });
 
   test("the holder's landing is offered first behind more older landings than one read takes", async () => {
@@ -464,7 +480,7 @@ describe("landings before main runs, and the landing gate", () => {
     expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => [l.sha, l.asked_run_id])).toEqual([[SHA, runB], [SHA2, runB]]);
   });
 
-  test("a landing whose holder died is offered before a queued main commit", async () => {
+  test("a landing whose host died is offered again, after a queued main commit", async () => {
     const { t, as, host } = await setup();
     await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA2 }] });
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "land/run-1" });
@@ -474,7 +490,7 @@ describe("landings before main runs, and the landing gate", () => {
       await ctx.db.patch(row._id, { heartbeat_at: Date.now() - LEASE_TTL_MS - 1000 });
     });
     const pending = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" });
-    expect(pending.leases.map((l: any) => [l.sha, l.expired])).toEqual([[SHA, true], [SHA2, false]]);
+    expect(pending.leases.map((l: any) => [l.sha, l.expired])).toEqual([[SHA2, false], [SHA, true]]);
   });
 
   test("the gate reads off until a member switches it on, and off again; a repository with no pool or team reads off", async () => {
