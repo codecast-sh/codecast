@@ -72,6 +72,21 @@ describe("Ship it", () => {
     expect(reopened).toEqual([["fix the typo", { projectPath: "/Users/riley/src/app", gitRoot: "/Users/riley/src/app", agentType: "claude_code" }]]);
   });
 
+  test("a machine that lacks the agent starts nothing and reopens the composer on it", async () => {
+    stub({ agent_type: "antigravity", target_device_id: "mini" });
+    const calls: any[] = [];
+    const reopened: any[] = [];
+    useInboxStore.setState({
+      machineRoster: [{ device_id: "mini", label: "Mac Mini", platform: "darwin", agent_clis: ["claude"] }],
+      createSession: async (opts: any) => { calls.push(opts); return "conv_1"; },
+      openCompose: (q: string, ctx: any) => { reopened.push([q, ctx]); },
+    } as any);
+    expect(await startFireAndForgetFrom(STUB, "fix the typo")).toBeNull();
+    expect(calls).toEqual([]);
+    expect(reopened).toEqual([["fix the typo", { projectPath: "/Users/riley/src/app", gitRoot: "/Users/riley/src/app", agentType: "antigravity", deviceId: "mini" }]]);
+    useInboxStore.setState({ machineRoster: [] } as any);
+  });
+
   test("from the desktop's popup window, a refused start opens the main window's composer on the same words", async () => {
     stub();
     const navigated: string[] = [];

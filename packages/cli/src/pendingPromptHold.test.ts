@@ -62,3 +62,14 @@ describe("prompt hold expiry", () => {
     }
   });
 });
+
+describe("a park's cause", () => {
+  test("the plain cause of a failed resume replaces the general one, for messages queued behind the park", async () => {
+    const { explainParkedRow, knownResumeFailure, noteResumeFailure } = await import("./pendingPromptHold.js");
+    noteResumeFailure("c9", "resuming this session keeps failing", () => {});
+    knownResumeFailure("c9", "antigravity is not installed on this machine; start the conversation again to send it");
+    const said: string[] = [];
+    explainParkedRow({ conversation_id: "c9" }, false, (reason) => said.push(reason));
+    expect(said).toEqual(["antigravity is not installed on this machine; start the conversation again to send it"]);
+  });
+});

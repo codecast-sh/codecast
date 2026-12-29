@@ -31,7 +31,7 @@
 //   - Process liveness (/sessions' "active / idle 2h+ / dead / hibernated") is
 //     a different axis; it stays on that page as process facts, not a status.
 
-import { DEAD_AGENT_STATUSES, deriveLiveAt, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
+import { DEAD_AGENT_STATUSES, deriveLiveAt, describeHold, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
 import { rowPinStale, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
@@ -167,6 +167,7 @@ export type StatusRow = {
   pending_since?: number | null;
   person_waiting_since?: number | null;
   send_held?: string | null;
+  pending_hold_reason?: string | null;
   // What the server holds a queued message back for (shared queueWaitSince).
   start_queue_key?: number | null;
   cloud_placement?: string | null;
@@ -277,6 +278,9 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
     return badge ? { label: capitalize(badge.label), title: badge.title } : { label: "API error" };
   }
   if (row.session_error && row.pending_api_error_kind !== "safety") return { label: firstLine(row.session_error), title: row.session_error };
+  if (row.pending_hold_reason && !row.awaiting_input && row.agent_status !== "permission_blocked") {
+    return { label: describeHold(row.pending_hold_reason).label, title: row.pending_hold_reason };
+  }
   // The rail re-derives unresponsiveness from the row's facts (deriveLiveAt);
   // the shipped flag says the same once the server has settled it. A row only
   // machines wait on did not fail: its machine has the one line for all of them.

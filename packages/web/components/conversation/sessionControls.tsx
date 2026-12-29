@@ -24,6 +24,9 @@ import { useShallow } from "zustand/react/shallow";
 import { createPortal } from "react-dom";
 import { AGENT_PICKER_OPTIONS, agentTypeChangeRefusal, fromConvexAgentType, isHostedAgentType, cloudAgentLaunch, cloudAgentLaunchKey, cloudAgentProviderForLaunch, cloudAgentProvidersFor, compareMachineChips, modelOptionKey, type CloudAgentLaunch, type CloudAgentProviderSpec, type ConvexAgentType } from "@codecast/shared/contracts";
 import { useLiveSessionMeta } from "../../hooks/useLiveSessionMeta";
+import { launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
+import { lacksAgent } from "../../lib/installedAgents";
+import { useRosterDevice } from "../DeviceBadge";
 import { commitModelChange } from "../../lib/modelSwitchWeb";
 import { useCloudAgentStatus } from "../cloudAgents/machine";
 import { useCloudAgentConnectedTo } from "../cloudAgents/credentials";
@@ -965,11 +968,14 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
   const pinned = usePinnedPickerOptions(fromConvexAgentType(currentAgent));
   const onlyHosted = useOnlyHostedAgent();
   const created = isConvexId(storeSession?._id || conversation._id);
+  const launchDevice = useRosterDevice(launchDeviceId(useLiveSessionMeta(storeSession?._id || conversation._id)));
   const AGENT_OPTIONS = useMemo(
     () => (onlyHosted ? AGENT_PICKER_OPTIONS.filter((a) => isHostedAgentType(a.convexType)) : pinned)
       .filter((a) => !created || agentTypeChangeRefusal(currentAgent, a.convexType) === null)
+      // An agent the machine lacks cannot start there; the one already chosen stays in view.
+      .filter((a) => a.convexType === currentAgent || !lacksAgent(launchDevice, a.convexType))
       .map((a) => ({ type: a.convexType, label: a.label })),
-    [onlyHosted, pinned, created, currentAgent],
+    [onlyHosted, pinned, created, currentAgent, launchDevice],
   );
 
   const handleAgentSwitch = useCallback(async (agentType: ConvexAgentType) => {
