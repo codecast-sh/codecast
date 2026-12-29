@@ -43,9 +43,10 @@ afterAll(() => prodServer?.kill());
  *  checkout stands, `args` what the script is called with, and `env` what is added to its environment. With `upstream`
  *  (a string is how its address ends)
  *  the checkout fetches codecast-sh/codecast, whose line `cast repo lease` grants or, with `lease: "refused"`, refuses, or
- *  with `"lost"` takes back during the push, stopping the script as the real one does and then waiting long enough for a
- *  push left behind to finish; `leased` is how it was asked for. `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost"; env?: Record<string, string> } = {}) {
+ *  with `"lost"` takes back during the push, stopping the script as the real one does (`"killed"`: with a SIGKILL, which
+ *  no trap sees; `"orphaned"`: by a SIGKILL of the lease's own process) and then waiting long enough for a push left behind to finish. That push is a child of npx's child, and
+ *  every process lookup fails; `leased` is how it was asked for. `said` is the call it made to the Convex CLI. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -92,12 +93,16 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   if (o.dirty) { mkdirSync(join(work, "packages/convex/convex"), { recursive: true }); writeFileSync(join(work, "packages/convex/convex/x.ts"), "export {}\n"); }
   shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
   const pushing = join(dir, "pushing");
-  shim("npx", `${o.lease === "lost" ? `touch '${pushing}'; sleep 2; ` : ""}echo "$@" > '${pushed}'`);
+  const deep = o.lease === "lost" || o.lease === "killed" || o.lease === "orphaned";
+  shim("npx", deep ? "push-1; :" : `echo "$@" > '${pushed}'`);
+  shim("push-1", "push-2; :");
+  shim("push-2", `trap '' TERM; touch '${pushing}'; sleep 2; touch '${pushed}'`);
+  for (const lookup of ["pgrep", "ps"]) shim(lookup, "exit 1");
   const leased = join(dir, "leased");
-  const lose = `while [ "$1" != -- ]; do shift; done; shift; "$@" & while [ ! -e '${pushing}' ] && kill -0 $!; do sleep 0.05; done; kill -TERM $!; wait $!; code=$?; sleep 3; exit $code`;
+  const lose = `while [ "$1" != -- ]; do shift; done; shift; "$@" & while [ ! -e '${pushing}' ] && kill -0 $!; do sleep 0.05; done; ${o.lease === "orphaned" ? "kill -KILL $$" : `kill -${o.lease === "killed" ? "KILL" : "TERM"} $!`}; wait $!; code=$?; sleep 3; exit $code`;
   if (o.signInHangs) delete env.CONVEX_SELF_HOSTED_ADMIN_KEY;
   shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac`
-    : `[ "$1 $2" = "repo lease" ] || exit 0\necho "$@" >> '${leased}'\n${o.lease === "refused" ? "exit 75" : o.lease === "lost" ? lose : 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'}`);
+    : `[ "$1 $2" = "repo lease" ] || exit 0\necho "$@" >> '${leased}'\n${o.lease === "refused" ? "exit 75" : deep ? lose : 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'}`);
   const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh"), ...(o.args ?? [])], { cwd: work, env, encoding: "utf-8", timeout: 25_000 });
   return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, checked: existsSync(checked), leased: existsSync(leased) ? readFileSync(leased, "utf-8").trim().split("\n") : null, recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
 }
@@ -139,7 +144,7 @@ describe("deploy.sh and the deploys of other machines", () => {
     expect(deploy("true", { upstream: true, lease: "refused" })).toMatchObject({ code: 75, pushed: false, checked: false });
   });
 
-  test.each(["/codecast.git/", "/codecast.git//", "/codecast"])("an address of the repository that ends in %s waits in its line too", (upstream) => {
+  test.each(["/codecast.git/", "//codecast.git//", "/codecast"])("an address of the repository that ends in %s waits in its line too", (upstream) => {
     expect(deploy("true", { upstream, lease: "refused" })).toMatchObject({ code: 75, pushed: false });
   });
 
@@ -147,6 +152,15 @@ describe("deploy.sh and the deploys of other machines", () => {
     const r = deploy("true", { upstream: true, lease: "lost" });
     expect(r).toMatchObject({ code: 143, pushed: false });
     expect(r.stderr).toContain("the push was ended with it");
+  });
+
+  test("a turn whose own process was killed ends the push too, and only 1 says the turn is held", () => {
+    expect(deploy("true", { upstream: true, lease: "orphaned" })).toMatchObject({ code: null, pushed: false });
+    expect(deploy("true", { upstream: true, lease: "refused", env: { CAST_DEPLOY_LEASED: "0" } })).toMatchObject({ code: 75, pushed: false });
+  });
+
+  test("a deploy killed outright takes its push along too", () => {
+    expect(deploy("true", { upstream: true, lease: "killed" })).toMatchObject({ code: 137, pushed: false });
   });
 
   test("a build command that holds the words --dry-run is no dry run", () => {
@@ -201,6 +215,10 @@ describe("which remote a deploy is judged against (scripts/convex-base-remote.sh
   ])("codecast's address %s is found beside a fork at origin, in a partial clone too", (_name, url) => {
     expect(asked({ origin: FORK, upstream: url })).toEqual(["upstream", "codecast-sh/codecast"]);
     expect(asked({ origin: FORK, upstream: url }, ["origin", "upstream"])).toEqual(["upstream", "codecast-sh/codecast"]);
+  });
+
+  test("a remote whose address cannot be read is an error, never a repository without a line", () => {
+    expect(() => asked({ upstream: FORK })).toThrow();
   });
 
   test("a repository of its own is judged against origin and has no line", () => {
