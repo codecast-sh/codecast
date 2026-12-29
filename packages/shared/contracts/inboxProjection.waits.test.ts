@@ -38,6 +38,11 @@ test("a usage limit preserves an automatic wait but never hides access or a ques
     pending_api_error_kind: "limit", armed_trigger_kind: "once" as const,
   };
   expect(placeProjectableRow(row, false, 7).work_state).toBe("dormant");
+  const later = { ...row, last_turn_at: 5, settle_verdict: "needs_input", settle_verdict_at: 6,
+    settle_ask: { text: "Resume the work" }, last_turn_origin: "machine" as const };
+  expect(placeProjectableRow(later, false, 7).work_state).toBe("dormant");
+  expect(placeProjectableRow({ ...later, last_turn_origin: "person" }, false, 7).work_state).toBe("needs_input");
+  expect(placeProjectableRow({ ...later, settle_ask: { need: "access", text: "Sign in" } }, false, 7).work_state).toBe("needs_input");
   expect(placeProjectableRow({ ...row, armed_trigger_kind: "none" }, false, 7).work_state).toBe("needs_input");
   expect(placeProjectableRow({ ...row, pending_api_error_kind: "auth" }, false, 7).work_state).toBe("needs_input");
   expect(placeProjectableRow({ ...row, thread_state: "Paused\nYou: approve access" }, false, 7).work_state).toBe("needs_input");

@@ -60,7 +60,14 @@
       "thread_state_status": "dormant",
       "thread_state_at": "E-3m",
       "pending_api_error": true,
-      "pending_api_error_kind": "limit"
+      "pending_api_error_kind": "limit",
+      "last_turn_at": "E-2m",
+      "last_turn_origin": "machine",
+      "settle_verdict": "needs_input",
+      "settle_verdict_at": "E-1m",
+      "settle_ask": {
+        "text": "Resume the work"
+      }
     },
     {
       "_id": "queued",

@@ -216,7 +216,7 @@ export type WakeInputs = Pick<WorkStateInput, "machineQueued" | "limitWait" | "p
 // with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "pending_api_error_kind" | "settle_ask" | "thread_state" | "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
+    & Partial<Pick<ProjectableInboxRow, "pin_predates_user_message" | "pending_api_error_kind" | "settle_ask" | "thread_state" | "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
@@ -234,7 +234,11 @@ export function rowWakeInputs(
   return {
     verifiedWake,
     machineQueued,
-    limitWait: row.pending_api_error_kind === "limit" && verifiedWake && !pinPredatesTurn &&
+    // An automatic tick can itself hit the limit. Its untyped resume hint
+    // doesn't cancel the wake. A person's turn or a real question still wins.
+    limitWait: row.pending_api_error_kind === "limit" && verifiedWake &&
+      (!pinPredatesTurn || (row.last_turn_origin === "machine" && !row.pin_predates_user_message &&
+        current && !!row.settle_ask && !row.settle_ask.need)) &&
       row.thread_state_status === "dormant" && !pinAsks(),
     // A stalled verdict may also file as needs_input but has no human need.
     personAsk: (current && row.settle_verdict === "needs_input" && !!row.settle_ask?.need) ||
