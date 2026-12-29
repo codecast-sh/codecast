@@ -6,7 +6,7 @@ import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import { parseDecisionAnswer } from "@codecast/shared/contracts";
 import { AGENT_TAB_REFUSED, agentTabOf, answeredByStamp, carriedByAgent, HOSTED_ANSWER_IN_PERSON } from "./lib/answerRoute";
-import { answerCore } from "./sessionDecisions";
+import { answerCore, finalizeAnswer } from "./sessionDecisions";
 
 setDefaultTimeout(60_000);
 
@@ -117,6 +117,43 @@ test("confirming an answer marked unconfirmed is delivered once", async () => {
   const sent = (await messages()).slice(before).map((m: any) => parseDecisionAnswer(m.content)?.detail);
   expect(sent).toHaveLength(1);
   expect(sent[0]).toContain("confirms my earlier answer");
+});
+
+test("a card asked again delivers its new answer, once", async () => {
+  const { t, ada, card, send, row, messages, mark } = await world();
+  const id = await card();
+  await t.run(async (ctx) => {
+    const grant = await ctx.db.insert("decision_grants", { workspace: `user:${ada}`, role: "lead", granted_by: ada, created_at: NOW } as any);
+    await finalizeAnswer(ctx as any, (await ctx.db.get(id)) as any, { status: "answered", answer_index: 0 } as any, { kind: "role", id: "lead", grant_id: grant } as any, { deliver: true, now: NOW });
+  });
+  await t.withIdentity({ subject: `${ada}|session` }).mutation(api.dispatch.dispatch, { action: "reopenDecision", args: [String(id)] });
+  expect((await row(id)).status).toBe("pending");
+  const again = { status: "answered", answer_index: 1, answered_by: mark };
+  await send(id, again);
+  await send(id, again);
+  expect((await messages()).map((m: any) => parseDecisionAnswer(m.content)?.answer)).toEqual(["Tulips", "Roses"]);
+});
+
+test("an answer the server sends says once which fields to confirm", async () => {
+  const { card, send, row, messages, mark } = await world();
+  const id = await card({ kind: "form", options: [], form: { fields: [{ key: "bed", label: "Bed", type: "select", options: ["North", "South"] }] } });
+  const notes = async () => (await messages()).map((m: any) => m.content.split("Confirm before you act on this: ").slice(1).map((s: string) => s.split(".")[0]));
+  const north = { status: "answered", answer_json: { bed: "North" }, answered_by: mark };
+  await send(id, north);
+  await send(id, north);
+  expect((await row(id)).answer_unconfirmed).toEqual(["bed"]);
+  expect(await notes()).toEqual([["Bed (North)"]]);
+  // A change the person chose has nothing to confirm; one that may be untouched names its own value.
+  await send(id, { ...north, answer_json: { bed: "South" } }, true);
+  expect(await notes()).toEqual([["Bed (North)"], []]);
+  await send(id, north);
+  await send(id, north);
+  expect(await notes()).toEqual([["Bed (North)"], [], ["Bed (North)"]]);
+  // Chosen, then the same answer again without the choice: no new answer, so the note comes alone.
+  await send(id, north, true);
+  await send(id, north);
+  await send(id, north);
+  expect((await notes()).slice(3)).toEqual([[], ["Bed (North)"]]);
 });
 
 test("a dismissal keeps its route and delivers nothing; a silent card delivers nothing either", async () => {

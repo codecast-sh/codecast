@@ -85,6 +85,8 @@ describe("pickAnsweredDecision", () => {
 describe("decision answer client ids", () => {
   it("round trip, and nothing else reads as one", () => {
     expect(decisionIdFromClientId(decisionAnswerClientId("k97abc"))).toBe("k97abc");
+    expect(decisionAnswerClientId("k97abc", 5)).not.toBe(decisionAnswerClientId("k97abc"));
+    expect(decisionIdFromClientId(decisionAnswerClientId("k97abc", 5))).toBe("k97abc");
     expect(decisionIdFromClientId("decision-answer:")).toBeNull();
     expect(decisionIdFromClientId("web-123")).toBeNull();
     expect(decisionIdFromClientId(undefined)).toBeNull();

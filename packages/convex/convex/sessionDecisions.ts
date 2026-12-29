@@ -63,7 +63,7 @@ import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
 import { readerView } from "./lib/cardPages";
 import { takeCardPages } from "./lib/cardPageClose";
-import { closedPagesNote } from "./sendAttribution";
+import { answerNotes } from "./sendAttribution";
 import { gateTrialPages, runOfStation, settleTrialCard, trialDeciderOf, trialProjectOf, trialStackOf, trialStationOf } from "./lib/trialDecision";
 import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./lib/expectationsApply";
 import { settlePriorityCard } from "./lib/priorityCardApply";
@@ -846,14 +846,14 @@ export async function finalizeAnswer(
 
 // The "Decision: …" user message into the asking session, the one delivery
 // for every server path (finalizeAnswer, settleClientResolution).
-async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: Pick<AnsweredBy, "kind" | "user_id">, detail?: string, clientId = decisionAnswerClientId(String(row._id))) {
+async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict & { answer_unconfirmed?: string[] }, by: Pick<AnsweredBy, "kind" | "user_id">, detail?: string, clientId = decisionAnswerClientId(String(row._id), row.reopened_from?.at)) {
   const label = answerLabel(row, verdict);
   if (verdict.status !== "answered" || !label) return;
   const conversation = await ctx.db.get(row.conversation_id);
   if (!conversation) return;
   const answer = formatDecisionAnswer({ id: String(row._id), question: row.question, answer: label, detail });
   await enqueuePendingMessage(ctx, conversation, by.user_id ?? conversation.user_id, {
-    content: [answer, await closedPagesNote(ctx, row)].filter(Boolean).join("\n\n"),
+    content: [answer, ...(await answerNotes(ctx, { ...row, answer_json: verdict.answer_json, answer_unconfirmed: verdict.answer_unconfirmed }))].join("\n\n"),
     client_id: clientId,
     human: by.kind === "user",
     // Only the owner answers a hosted conversation's question
@@ -1022,19 +1022,22 @@ export async function settleClientResolution(
   opts: { presence?: string; agentTab?: boolean } = {},
 ) {
   if (patch.status !== "answered" && patch.status !== "dismissed") return;
+  const open = takesAnswerFrom(row, userId);
+  const detail = opts.agentTab && !open ? newAnswerDetail(row, patch, answerLabel(row, patch as Verdict), answerLabel(row, { ...row, status: "answered" } as Verdict)) : null;
   // The app sends the answer itself: one that got here before this row could mark it gets its note as a message of its own.
-  const late = patch.answer_unconfirmed ? await lateUnconfirmedNote(ctx, { ...row, ...patch } as DecisionRow) : null;
+  // An answer the server sends carries the note (answerNotes), and one that came before had it already.
+  const noted = opts.agentTab && (open || !!detail || !!row.answer_unconfirmed?.length);
+  const late = patch.answer_unconfirmed && !noted ? await lateUnconfirmedNote(ctx, { ...row, ...patch } as DecisionRow) : null;
   const asker = late ? await ctx.db.get(row.conversation_id) : null;
   if (late && asker) await enqueuePendingMessage(ctx, asker, userId, { content: late, client_id: `decision-note:${row._id}:${now}` });
   const by: AnsweredBy = { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts.presence, ...(opts.agentTab ? { agent_tab: true } : {}) };
   // A person changing an answer on record (answerOpenToChange): the client sent the new answer into the session, and the
   // side effects already ran when the row first settled, so the row only learns who answered last, and the waits it met
   // carry the new answer (taskWaits.restateAnswer).
-  if (!takesAnswerFrom(row, userId)) {
+  if (!open) {
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: answeredByStamp(by), resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
-      const detail = opts.agentTab ? newAnswerDetail(row, patch, answerLabel(row, patch as Verdict), answerLabel(row, { ...row, status: "answered" } as Verdict)) : null;
       if (detail) await deliverAnswer(ctx, row, patch as Verdict, by, detail, `decision-change:${row._id}:${now}`);
       await putInAnswerersInbox(ctx, row, patch, userId);
     }
@@ -1048,7 +1051,7 @@ export async function settleClientResolution(
   };
   await ctx.db.patch(row._id, { answered_by: answeredByStamp(by), resolved_by: userId, resolved_at: now });
   const consumed = await settleResolution(ctx, row, verdict, by, now);
-  if ((row.workflow_run_id || (opts.agentTab && !row.silent)) && !consumed) await deliverAnswer(ctx, row, verdict, by);
+  if ((row.workflow_run_id || (opts.agentTab && !row.silent)) && !consumed) await deliverAnswer(ctx, row, { ...verdict, answer_unconfirmed: patch.answer_unconfirmed }, by);
   await putInAnswerersInbox(ctx, row, patch, userId);
 }
 
