@@ -9,6 +9,7 @@ import { ownCheckout } from "../worktreeLegacy.js";
 import { WORKSPACES_STATE_DIR, type PersistedWorkspaceState } from "./contract.js";
 import { withPortReservations } from "./portReservations.js";
 import { moveToTrash } from "./trash.js";
+import { heldReason } from "./treePolicy.js";
 
 export function branchExists(repoRoot: string, branch: string): boolean {
   try { gitArgv(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]); return true; } catch { return false; }
@@ -56,8 +57,11 @@ export function leftoverOf(state: PersistedWorkspaceState, startPoint: string, b
 /**
  * Remove what an unfinished acquire left (its tree, its branch, its record) so the same request can make them again.
  * A branch that moved past where it was cut holds someone's commits: then nothing is removed and the caller hears why.
+ * Nor is anything where the never-touch list covers something in the repository: the retry takes another name.
  */
 export async function clearLeftover(repoRoot: string, state: PersistedWorkspaceState): Promise<void> {
+  const held = heldReason(repoRoot);
+  if (held) throw new Error(`workspace ${state.name} was left unfinished, and what it made stays (${[...whatStays(repoRoot, state.path, [state.branch]), "its record"].join(", ")}): ${held}. Take another name`);
   const tip = branchTip(repoRoot, state.branch);
   let snapshot: string | null = null;
   try { snapshot = state.startPoint ? resolveCommit(repoRoot, state.startPoint) : null; } catch {}
@@ -76,9 +80,27 @@ export async function clearLeftover(repoRoot: string, state: PersistedWorkspaceS
   await dropRecord(repoRoot, state.name);
 }
 
-/** Move a worktree this process made to the trash and delete the branches it made. Best effort: a failure here must
- *  never hide the error that brought it here. */
-export async function removeMade(repoRoot: string, made: { worktree?: string; branches: string[] }): Promise<void> {
+/** What of a failed acquire is there, for the line that says it stays. */
+function whatStays(repoRoot: string, worktree: string | undefined, branches: string[]): string[] {
+  return [
+    ...(worktree && fs.existsSync(worktree) ? [`its folder ${worktree}`] : []),
+    ...branches.filter((b) => branchExists(repoRoot, b)).map((b) => `its branch ${b}`),
+  ];
+}
+
+/**
+ * Move a worktree this process made to the trash and delete the branches it made. Best effort: a failure here must
+ * never hide the error that brought it here. Where the never-touch list covers the repository or something in it,
+ * nothing is moved, pruned or deleted: a prune drops the entry of every worktree whose folder is missing at that
+ * moment, not only this one's. What stays is said in one line, and the answer is true.
+ */
+export async function removeMade(repoRoot: string, made: { worktree?: string; branches: string[] }, say: (line: string) => void = (line) => console.error(line)): Promise<boolean> {
+  const held = heldReason(repoRoot);
+  if (held) {
+    const stays = whatStays(repoRoot, made.worktree, made.branches);
+    if (stays.length) try { say(`What the failed attempt made stays (${stays.join(", ")}): ${held}`); } catch {}
+    return true;
+  }
   if (made.worktree && fs.existsSync(made.worktree)) {
     try { moveToTrash(made.worktree); } catch {}
   }
@@ -86,6 +108,7 @@ export async function removeMade(repoRoot: string, made: { worktree?: string; br
   for (const branch of made.branches) {
     if (branchExists(repoRoot, branch)) await execFileAsync("git", ["branch", "-D", branch], { cwd: repoRoot }).catch(() => {});
   }
+  return false;
 }
 
 /** What git says when another prune removed `.git/worktrees`, or an entry in it, while this one was reading it. */

@@ -51,7 +51,7 @@ import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { ROOT_WORKSPACE_NAME, currentBranchOf, isRootState, refreshRootBranch } from "./rootRecord.js";
 import { runSetup } from "./setup.js";
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR, type TrashHooks } from "./trash.js";
-import { refuseHeld } from "./treePolicy.js";
+import { heldReason, refuseHeld } from "./treePolicy.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
 import { branchExists, branchTip, clearLeftover, dropRecord, dropSeed, firstStderrLine, gitArgv, gitFailure, leftoverOf, pruneWorktrees, removeMade, resolveCommit } from "./acquireLeftovers.js";
 import type {
@@ -160,6 +160,15 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       }
       return { workspace: ws, created: false };
     }
+  }
+
+  // The half-made folder a retry takes over below would be moved away and its entry pruned, and so would the entry of
+  // every other worktree whose folder is missing: refused where the never-touch list covers something here, before the
+  // record or anything else changes.
+  const halfMade = path.join(repoRoot, WORKTREES_DIR, name);
+  if (existingBefore && existingBefore.state !== "ready" && !opts.startPoint && fs.existsSync(halfMade) && !ownCheckout(halfMade)) {
+    const held = heldReason(repoRoot);
+    if (held) throw new Error(`${halfMade} is half made (git does not see it as a checkout of its own) and stays: ${held}. Take another name`);
   }
 
   // Anything past here makes a tree, and a disk short of room takes none (diskFull.ts diskRoomShort): refused before
@@ -318,12 +327,13 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
   } catch (err) {
     // A failed setup removes the worktree and branch it made, so a retry starts clean instead of tripping over them
     // (ct-111636: each failed change run left both behind and blocked the next). What was there before stays.
-    await removeMade(repoRoot, {
+    const kept = await removeMade(repoRoot, {
       worktree: freshWorktree ? worktreePath : undefined,
       branches: [branch, opts.altBranch].filter((b): b is string => !!b && !branchesBefore.has(b)),
     });
-    // A record this attempt made goes with them, and its ports with it; one it found is kept, broken, for heal.
-    if (!existing) await dropRecord(repoRoot, name);
+    // A record this attempt made goes with them, and its ports with it; one it found is kept, broken, for heal, and so
+    // is one whose tree stays on a held machine.
+    if (!existing && !(kept && freshWorktree && fs.existsSync(worktreePath))) await dropRecord(repoRoot, name);
     else setState(repoRoot, name, "broken");
     throw err;
   }
