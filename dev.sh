@@ -139,8 +139,8 @@ check_rapid_restarts() {
 # scripts/convex-base-remote.sh).
 CONVEX_BASE_REMOTE="$("$ROOT_DIR/scripts/convex-base-remote.sh")"
 convex_tree_is_fresh() {
-    git -C "$ROOT_DIR" fetch "$CONVEX_BASE_REMOTE" --quiet 2>/dev/null || true
-    git -C "$ROOT_DIR" merge-base --is-ancestor "$CONVEX_BASE_REMOTE/main" HEAD 2>/dev/null
+    git -C "$ROOT_DIR" fetch --quiet "$CONVEX_BASE_REMOTE" "+refs/heads/main:refs/remotes/$CONVEX_BASE_REMOTE/main" 2>/dev/null || true
+    git -C "$ROOT_DIR" merge-base --is-ancestor "refs/remotes/$CONVEX_BASE_REMOTE/main" HEAD 2>/dev/null
 }
 
 start_convex() {

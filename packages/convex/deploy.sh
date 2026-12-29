@@ -92,14 +92,16 @@ trap release_lock EXIT
 # origin (see scripts/convex-base-remote.sh).
 BASE_REMOTE="$("$ROOT/scripts/convex-base-remote.sh")"
 require_fresh() {
-    if ! git fetch "$BASE_REMOTE" --quiet; then
-        echo "REFUSING to deploy: 'git fetch $BASE_REMOTE' failed, so freshness against $BASE_REMOTE/main cannot be verified." >&2
+    # By name: a plain fetch succeeds without main in a clone that tracks other
+    # branches only, and leaves the old one to be compared with.
+    if ! git fetch --quiet "$BASE_REMOTE" "+refs/heads/main:refs/remotes/$BASE_REMOTE/main"; then
+        echo "REFUSING to deploy: 'git fetch $BASE_REMOTE main' failed, so freshness against $BASE_REMOTE/main cannot be verified." >&2
         exit 1
     fi
-    if ! git merge-base --is-ancestor "$BASE_REMOTE/main" HEAD; then
+    if ! git merge-base --is-ancestor "refs/remotes/$BASE_REMOTE/main" HEAD; then
         echo "REFUSING to deploy: this tree is BEHIND $BASE_REMOTE/main." >&2
         echo "Commits it is missing:" >&2
-        git log --oneline "HEAD..$BASE_REMOTE/main" >&2
+        git log --oneline "HEAD..refs/remotes/$BASE_REMOTE/main" >&2
         echo "Pull or rebase onto $BASE_REMOTE/main, then retry." >&2
         exit 1
     fi
