@@ -2759,10 +2759,8 @@ export default defineSchema({
     // Set on a row folded into another by mergeQueued (status "cancelled"):
     // its words go out as a part of that row's joint turn.
     merged_into: v.optional(v.id("pending_messages")),
-    // Queued for the end of the agent's turn (the composer's "Queue for
-    // later"): parked as "held", shown to everyone in the session's shared
-    // queue where it can be moved or merged, and released (releaseQueued)
-    // when the turn ends. Ordinary sends never release these.
+    // Stop and send: parked as "held" until the turn it stopped has ended,
+    // then released (releaseQueuedRows). Ordinary sends never release these.
     queued: v.optional(v.boolean()),
     // Work a session handed another out of sight (enqueuePendingMessage.quiet): a hidden
     // stash survives it, and survives its risk resend too (executionBindings), which reads it here.
@@ -5968,8 +5966,8 @@ export default defineSchema({
     decision: v.optional(v.union(v.literal("approved"), v.literal("denied"))),
     // The proposing client's key for its optimistic copy (store altKey).
     client_key: v.optional(v.string()),
-    // A teammate's "Queue for later" that waited as a suggestion: sent, it
-    // still waits for the end of the agent's turn.
+    // Written by composers from before every send went in at once; nothing
+    // reads it.
     queued: v.optional(v.boolean()),
     owner_user_id: v.id("users"),
     body: v.string(),

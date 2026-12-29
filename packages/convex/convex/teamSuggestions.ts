@@ -175,7 +175,6 @@ export async function suggestFromTeammate(
   author: Doc<"users">,
   ownerId: Id<"users">,
   body: string,
-  queued = false,
 ): Promise<Id<"guest_suggestions">> {
   const text = body.trim();
   if (!text) throw new Error("Write a message first");
@@ -195,7 +194,6 @@ export async function suggestFromTeammate(
     body: text,
     status: "pending",
     created_at: Date.now(),
-    ...(queued ? { queued: true } : {}),
   });
 }
 
@@ -473,6 +471,6 @@ export async function sendMineNowFor(ctx: Ctx, userId: Id<"users">, suggestionId
   if (!row || String(row.author_user_id) !== String(userId) || row.kind) return { status: "gone", suggested: false };
   if (row.status !== "pending") return { status: row.status, suggested: false };
   await ctx.db.patch(row._id, { status: "withdrawn", decided_at: Date.now() });
-  const res = await performSessionSend(ctx, userId, { to: String(row.conversation_id), body: row.body, direct: true, ...(row.queued ? { queue: true } : {}) });
+  const res = await performSessionSend(ctx, userId, { to: String(row.conversation_id), body: row.body, direct: true });
   return { status: "withdrawn", suggested: !!res.suggestion_id };
 }
