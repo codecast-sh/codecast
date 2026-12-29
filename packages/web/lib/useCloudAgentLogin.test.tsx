@@ -62,6 +62,18 @@ test("check again after a failed sign-in start shows the machine's login, and th
   await render();
   assert.equal(hook.view.state, "signed_out");
 
+  // A login is there (its token ran out, or this machine did not say): no sign-in leaves without the person's confirm.
+  for (const login of ["expired", "signed_in", "unreachable"]) {
+    await act(async () => { await hook.recheck(); });
+    outcomes.set(`cmd${sent.length}`, { state: "done", login });
+    await render();
+    const before = sent.length;
+    await act(async () => { await hook.signIn(); await hook.signIn({ deviceCode: true }); });
+    assert.equal(sent.length, before, `${login}: nothing sent`);
+  }
+  await act(async () => { await hook.signIn({ confirmed: true }); });
+  assert.equal(sent.at(-1), "start");
+
   await act(async () => { root.unmount(); });
 
   // A header action runs on the same watched command: its result (and the pull request it opened) is heard once, then it lets go.
