@@ -130,6 +130,10 @@ export type WorkbenchSnapshot = {
   /** The surface this arrangement belongs on ("/inbox", "/tasks"…). Applying a
    *  workbench navigates there — the activity includes where you are. */
   path?: string;
+  /** The workspace this layout opens in: a team's id, or null for the person's
+   *  own. Absent = a save from before layouts recorded one, whose row's team_id
+   *  says instead. Read it through workbenchWorkspace (lib/workbenchSwitch). */
+  workspace?: string | null;
   /** Zen hides the whole chrome; it is part of the arrangement like any rail. */
   zen?: boolean;
   /** Absent = no filter was live. A workbench is the WHOLE view, so applying
@@ -179,7 +183,7 @@ function occupantOf(pane: Pane | null): WorkbenchOccupant {
 /** The current chrome, in full — every slot, zen, the surface and the chip. */
 export function captureWorkbench(
   ws: WorkspaceState,
-  opts?: { zen?: boolean; path?: string; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; views?: Record<string, unknown>; stage?: StageNode | null },
+  opts?: { zen?: boolean; path?: string; workspace?: string | null; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; views?: Record<string, unknown>; stage?: StageNode | null },
 ): WorkbenchSnapshot {
   const slots: Partial<Record<SlotId, WorkbenchSlot>> = {};
   for (const id of SLOT_IDS) {
@@ -189,6 +193,7 @@ export function captureWorkbench(
   const navSections = opts?.navSections;
   return {
     path: opts?.path,
+    ...(opts?.workspace !== undefined ? { workspace: opts.workspace } : {}),
     zen: opts?.zen ?? false,
     filter: opts?.filter,
     // An empty pin bag is the same as none — don't grow every snapshot a {}.

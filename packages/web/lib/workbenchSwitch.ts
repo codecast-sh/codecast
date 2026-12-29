@@ -1,3 +1,6 @@
+import { toast } from "sonner";
+import { tActive } from "@codecast/shared/i18n";
+import { switchWorkspace } from "../hooks/useSwitchWorkspace";
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { surfaceForPath, type SurfaceKind } from "../store/workspace";
 import { ADDRESS_VIEW_PAGES, pathOnly, captureStage, snapshotViews, type WorkbenchSnapshot } from "../store/workbench";
@@ -34,6 +37,44 @@ function reopenedAddress(address: string, snap: WorkbenchSnapshot): string | nul
   return isDecisionsPath(page) ? restoredViewPath(address.split("#")[0], snap) : null;
 }
 
+/** The workspace a layout opens in: a team's id, or null for the viewer's own.
+ *  One saved before layouts recorded it opens where it was made, its row's
+ *  team, or personal without one. A teammate's personal workspace is not the
+ *  viewer's, so their shared layout opens in the team it is shared with. */
+export function workbenchWorkspace(v: SavedViewRow): string | null {
+  const saved = (v.prefs as WorkbenchSnapshot | undefined)?.workspace;
+  if (saved === undefined || (saved === null && v.is_mine === false)) return v.team_id ?? null;
+  return saved;
+}
+
+type WorkspaceState = {
+  teams?: ReadonlyArray<{ _id?: string; name?: string }> | null;
+  clientState: { ui?: { active_team_id?: string } };
+};
+
+/** Where opening a layout leaves the viewer: its workspace, or the one they are
+ *  in when that team is gone or they are not in it (`reachable: false`). */
+export function workbenchLanding(s: WorkspaceState, v: SavedViewRow): { workspace: string | null; reachable: boolean } {
+  const want = workbenchWorkspace(v);
+  const here = s.clientState.ui?.active_team_id ?? null;
+  const reachable = want === null || want === here || (s.teams ?? []).some((t) => t._id === want);
+  return { workspace: reachable ? want : here, reachable };
+}
+
+export function workspaceLabel(s: WorkspaceState, workspace: string | null): string {
+  if (workspace === null) return tActive("Personal");
+  return (s.teams ?? []).find((t) => t._id === workspace)?.name ?? tActive("another team");
+}
+
+/** Save the current arrangement as a layout, and say where it opens. */
+export function saveCurrentWorkbench(name: string, path?: string) {
+  const s = useInboxStore.getState();
+  s.saveWorkbench(name, path);
+  toast.success(tActive("Saved the layout \"{name}\"", { name }), {
+    description: tActive("Opens in {workspace}", { workspace: workspaceLabel(s, s.clientState.ui?.active_team_id ?? null) }),
+  });
+}
+
 /** A layout's place in the viewer's order. The client key outlives the swap
  *  from the optimistic stub to the server row, so a layout dragged before its
  *  save comes back keeps its place. */
@@ -41,10 +82,11 @@ export function workbenchOrderKey(v: SavedViewRow): string {
   return v.client_key ?? v._id;
 }
 
-/** Every saved workbench this viewer can see, across all their teams, in their
- *  order: the order they dragged (ui.layout_order), then any layout not in it
- *  (a new one, or one a teammate just shared) by when it was made, so a new
- *  layout lands at the end. */
+/** Every saved workbench this viewer can see, across all their teams: their own
+ *  first, so ⌥1–⌥9 reach the same ones in every workspace whatever teammates
+ *  share there, then teammates'. Each group is in the order they dragged
+ *  (ui.layout_order), then any layout not in it (a new one, or one a teammate
+ *  just shared) by when it was made, so a new layout lands at the end. */
 function orderedWorkbenches(
   savedViews: Record<string, SavedViewRow>,
   order: string[] | undefined,
@@ -53,13 +95,13 @@ function orderedWorkbenches(
   const rank = (v: SavedViewRow) => place.get(workbenchOrderKey(v)) ?? Infinity;
   return (Object.values(savedViews ?? {}) as SavedViewRow[])
     .filter((v) => v.page === "workspace")
-    .sort((a, b) => rank(a) - rank(b) || (a.created_at ?? 0) - (b.created_at ?? 0));
+    .sort((a, b) => Number(a.is_mine === false) - Number(b.is_mine === false) || rank(a) - rank(b) || (a.created_at ?? 0) - (b.created_at ?? 0));
 }
 
 /**
- * The saved workbenches, in rail order: the viewer's own order (see
- * orderedWorkbenches), limited to the active team's and personal ones, less
- * the teammates' shared layouts this viewer removed from their rail
+ * The saved workbenches, in rail order (see orderedWorkbenches): every one of
+ * the viewer's own, whichever workspace it opens in, then the ones teammates
+ * share with the active team, less those this viewer removed from their rail
  * (ui.hidden_layouts). ⌥1–⌥9 index into this same order, so the key you learn
  * from the rail's hint is the key that works.
  */
@@ -70,13 +112,14 @@ export function sortedWorkbenches(s: {
   const teamId = s.clientState.ui?.active_team_id;
   const hidden = new Set(s.clientState.ui?.hidden_layouts ?? []);
   return orderedWorkbenches(s.savedViews, s.clientState.ui?.layout_order)
-    .filter((v) => (!v.team_id || v.team_id === teamId) && !hidden.has(v._id));
+    .filter((v) => (v.is_mine !== false || !v.team_id || v.team_id === teamId) && !hidden.has(v._id));
 }
 
 /** The viewer's order after dropping one layout just before or after another.
  *  Built over every workbench they can see, so moving one in this team's rail
  *  keeps another team's layouts where they were, and a deleted layout drops
- *  out of the stored order. Null when the drop changes nothing. */
+ *  out of the stored order. Null when the drop changes nothing, as one between
+ *  the viewer's own layouts and teammates' does. */
 export function reorderedWorkbenchKeys(
   savedViews: Record<string, SavedViewRow>,
   order: string[] | undefined,
@@ -88,6 +131,7 @@ export function reorderedWorkbenchKeys(
   const dragged = savedViews[draggedId];
   const target = savedViews[targetId];
   if (!dragged || !target || draggedId === targetId) return null;
+  if ((dragged.is_mine === false) !== (target.is_mine === false)) return null;
   const rest = keys.filter((k) => k !== workbenchOrderKey(dragged));
   const at = rest.indexOf(workbenchOrderKey(target)) + (after ? 1 : 0);
   const next = [...rest.slice(0, at), workbenchOrderKey(dragged), ...rest.slice(at)];
@@ -95,9 +139,10 @@ export function reorderedWorkbenchKeys(
 }
 
 /**
- * Switch to a workbench: restore the chrome atomically (store action), and go
- * to the arrangement's surface — unless you are already on it, in which case
- * the page (and whatever conversation or detail it shows) stays put.
+ * Switch to a workbench: go to its workspace, restore the chrome atomically
+ * (store action), and go to the arrangement's surface — unless you are already
+ * on it, in which case the page (and whatever conversation or detail it shows)
+ * stays put.
  */
 export function switchToWorkbench(
   snap: WorkbenchSnapshot,
@@ -105,6 +150,20 @@ export function switchToWorkbench(
   pathname?: string | null,
   id?: string,
 ) {
+  // The workspace first, so the filter is applied and focus evicted against
+  // the lists of the workspace it lands in.
+  const start = useInboxStore.getState();
+  const saved = id ? start.savedViews[id] : undefined;
+  if (saved) {
+    const landing = workbenchLanding(start, saved);
+    if (!landing.reachable) {
+      toast.error(tActive("\"{name}\" opened in this workspace", { name: saved.name }), {
+        description: tActive("You don't have access to the workspace it was saved in."),
+      });
+    } else if (landing.workspace !== (start.clientState.ui?.active_team_id ?? null)) {
+      void switchWorkspace(landing.workspace);
+    }
+  }
   // A layout that recorded its panes lays them out first (each pane's page,
   // place, width and pin), so what follows works on the stage it restores.
   if (snap.stage !== undefined) {

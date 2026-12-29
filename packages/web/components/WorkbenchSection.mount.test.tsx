@@ -137,14 +137,14 @@ test("double-click renames, a duplicate opens named and lands below its original
     assert.deepEqual(names(), ["All", "All, focused", "Union work", "Theirs"], "the copy sits right after its original");
     const views = Object.values(useInboxStore.getState().savedViews as Record<string, any>);
     const copy = views.find((v) => v.name === "All, focused")!;
-    assert.deepEqual(copy.prefs, prefs, "the copy carries the original's arrangement");
+    assert.deepEqual(copy.prefs, { ...(prefs as object), workspace: null }, "the copy carries the original's arrangement, and says where it opens");
     assert.ok(copy.prefs !== (useInboxStore.getState().savedViews as any).a.prefs, "not the same object");
     assert.equal(copy.shared, false);
 
     // Escape on a copy keeps it under the suggested name; a teammate's layout copies too, as yours.
     await click(rowEl("c").querySelector<HTMLElement>('button[aria-label="Duplicate"]')!);
     await key(input()!, "Escape");
-    assert.deepEqual(names(), ["All", "All, focused", "Union work", "Theirs", "Theirs copy"]);
+    assert.deepEqual(names(), ["All", "All, focused", "Union work", "Theirs copy", "Theirs"]);
     const theirsCopy = Object.values(useInboxStore.getState().savedViews as Record<string, any>).find((v) => v.name === "Theirs copy")!;
     assert.equal(theirsCopy.is_mine, true);
     assert.equal(theirsCopy.shared, false);
@@ -185,5 +185,46 @@ test("a teammate's shared layout comes off your rail with remove, and stays thei
   } finally {
     await React.act(async () => root.unmount());
     useInboxStore.getState().updateClientUI({ hidden_layouts: [] });
+  }
+}, 120_000);
+
+test("sharing goes to the team the layout opens in, and neither sharing nor copying changes where it opens", async () => {
+  const T1 = "a".repeat(32), T2 = "b".repeat(32);
+  const before = useInboxStore.getState();
+  const legacy = () => ({ ...(prefs as object) });
+  useInboxStore.setState((s: any) => ({
+    teams: [{ _id: T1, name: "Union" }, { _id: T2, name: "Codecast" }],
+    savedViews: {
+      mine: row("mine", "Mine", 1, { prefs: legacy() }),
+      union: row("union", "Union", 2, { prefs: legacy(), team_id: T1 }),
+      gone: row("gone", "Gone", 3, { prefs: legacy(), team_id: "c".repeat(32) }),
+    },
+    clientState: { ...s.clientState, ui: { ...s.clientState.ui, active_team_id: T2, layout_order: undefined } },
+  }) as any);
+  const view = (id: string) => (useInboxStore.getState().savedViews as any)[id];
+  const share = (id: string) => click(rowEl(id).querySelector<HTMLElement>('button[title="Share with your team"]')!);
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await React.act(async () => root.render(<WorkbenchSection isNarrow={false} />));
+    assert.deepEqual(names(), ["Mine", "Union", "Gone"]);
+
+    // Copied from inside Codecast: each copy opens where its original does.
+    for (const id of ["mine", "union"]) {
+      await click(rowEl(id).querySelector<HTMLElement>('button[aria-label="Duplicate"]')!);
+      await key(input()!, "Enter");
+    }
+    const byName = (n: string) => Object.values(useInboxStore.getState().savedViews as Record<string, any>).find((v) => v.name === n)!;
+    assert.deepEqual([byName("Mine copy").prefs.workspace, byName("Mine copy").team_id], [null, undefined]);
+    assert.deepEqual([byName("Union copy").prefs.workspace, byName("Union copy").team_id], [T1, T1]);
+
+    await share("union");
+    assert.deepEqual([view("union").shared, view("union").team_id, view("union").prefs.workspace], [true, T1, T1]);
+    await share("mine");
+    assert.deepEqual([view("mine").shared, view("mine").team_id, view("mine").prefs.workspace], [true, T2, null], "shared with the team on screen, still opens in Personal");
+    await share("gone");
+    assert.ok(!view("gone").shared, "a team you are not in cannot be shared with");
+  } finally {
+    await React.act(async () => root.unmount());
+    useInboxStore.setState({ teams: before.teams, savedViews: before.savedViews, clientState: before.clientState } as any);
   }
 }, 120_000);

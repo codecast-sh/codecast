@@ -4,7 +4,7 @@ import { LayoutDashboard, Users, UserMinus, RefreshCw, Copy } from "lucide-react
 import { toast } from "sonner";
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { chipFilterOf, matchesWorkbench, type WorkbenchSnapshot } from "../store/workbench";
-import { switchToWorkbench, sortedWorkbenches, reorderedWorkbenchKeys } from "../lib/workbenchSwitch";
+import { reorderedWorkbenchKeys, saveCurrentWorkbench, sortedWorkbenches, switchToWorkbench, workbenchLanding, workbenchWorkspace, workspaceLabel } from "../lib/workbenchSwitch";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { getShortcutsForAction, formatShortcutParts, useKeyBindingsVersion, type ShortcutAction } from "../shortcuts";
 import { useT } from "../hooks/useI18n";
@@ -82,11 +82,11 @@ export function WorkbenchSection({
   const zen = useInboxStore((s) => s.clientState.ui?.zen_mode ?? false);
   const savedViewRows = useInboxStore((s) => s.savedViews);
   const activeWorkbenchId = useInboxStore((s) => s.activeWorkbenchId);
-  const saveWorkbench = useInboxStore((s) => s.saveWorkbench);
   const updateWorkbench = useInboxStore((s) => s.updateWorkbench);
   const deleteSavedView = useInboxStore((s) => s.deleteSavedView);
   const updateSavedView = useInboxStore((s) => s.updateSavedView);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const teams = useInboxStore((s) => s.teams);
   const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
   const hiddenLayouts = useInboxStore((s) => s.clientState.ui?.hidden_layouts);
   // The chip filter is part of the layout, so matching reads it too. Selected
@@ -117,20 +117,27 @@ export function WorkbenchSection({
     return sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }).filter((v) => hidden.has(v._id));
   }, [savedViewRows, activeTeamId, hiddenLayouts]);
 
+  // On screen as saved: the arrangement, in the workspace the layout opens in.
+  const matches = useCallback(
+    (v: SavedViewRow) => workbenchWorkspace(v) === (activeTeamId ?? null)
+      && matchesWorkbench(workspace, v.prefs as WorkbenchSnapshot, { zen, filter: liveFilter, buckets }),
+    [activeTeamId, workspace, zen, liveFilter, buckets],
+  );
+
   // The row you are "in". The stamped id (last switch) wins, so the highlight
   // survives while you adjust panels away from the saved shape — exactly the
   // moment the update affordance matters. Matching is the fallback for an
   // arrangement that happens to equal a workbench you never clicked.
   const activeId = useMemo(() => {
     if (activeWorkbenchId && saved.some((v) => v._id === activeWorkbenchId)) return activeWorkbenchId;
-    return saved.find((v) => matchesWorkbench(workspace, v.prefs as WorkbenchSnapshot, { zen, filter: liveFilter, buckets }))?._id;
-  }, [workspace, zen, saved, activeWorkbenchId, liveFilter, buckets]);
+    return saved.find(matches)?._id;
+  }, [saved, activeWorkbenchId, matches]);
 
   // Drifted from the saved shape → the active row offers update without hover.
   const activeIsDirty = useMemo(() => {
     const v = saved.find((r) => r._id === activeId);
-    return !!v && !matchesWorkbench(workspace, v.prefs as WorkbenchSnapshot, { zen, filter: liveFilter, buckets });
-  }, [saved, activeId, workspace, zen, liveFilter, buckets]);
+    return !!v && !matches(v);
+  }, [saved, activeId, matches]);
 
   const [naming, setNaming] = useState(false);
   // The row whose name is being edited, and the row a copy is being named
@@ -163,22 +170,23 @@ export function WorkbenchSection({
   const commitSave = useCallback((trimmed: string | null) => {
     setNaming(false);
     if (!trimmed) return;
-    saveWorkbench(trimmed, pathname ?? undefined);
-    toast.success(`Saved the current layout as "${trimmed}"`);
-  }, [pathname, saveWorkbench]);
+    saveCurrentWorkbench(trimmed, pathname ?? undefined);
+  }, [pathname]);
 
   const commitRename = useCallback((v: SavedViewRow, trimmed: string | null) => {
     setRenamingId(null);
     if (trimmed && trimmed !== v.name) updateSavedView(v._id, { name: trimmed });
   }, [updateSavedView]);
 
-  // The copy lands just below its original and is yours alone, even when the
-  // original is a teammate's shared layout. Escape keeps the suggested name,
-  // the way a duplicate in Finder does: the duplicate was the ask.
+  // The copy is yours alone and opens where its original does. It lands just
+  // below one of your own, and last among yours when copied from a teammate's.
+  // Escape keeps the suggested name, the way a duplicate in Finder does: the
+  // duplicate was the ask.
   const commitCopy = useCallback((v: SavedViewRow, typed: string | null, suggested: string) => {
     setCopyingId(null);
     const st = useInboxStore.getState();
-    const { client_key } = st.createSavedView({ name: typed || suggested, page: "workspace", prefs: structuredClone(v.prefs ?? {}) });
+    const { workspace: opensIn } = workbenchLanding(st, v);
+    const { client_key } = st.createSavedView({ name: typed || suggested, page: "workspace", prefs: { ...structuredClone(v.prefs ?? {}), workspace: opensIn }, team_id: opensIn ?? undefined });
     const now = useInboxStore.getState();
     const next = reorderedWorkbenchKeys(now.savedViews ?? {}, now.clientState.ui?.layout_order, `temp_view_${client_key}`, v._id, true);
     if (next) now.updateClientUI({ layout_order: next });
@@ -198,6 +206,30 @@ export function WorkbenchSection({
       action: { label: tActive("Undo"), onClick: () => unhide([v._id]) },
     });
   }, [unhide]);
+
+  // A layout is shared with the team it opens in; a personal one with the team
+  // on screen. The share stamps that team on the row, so a layout from before
+  // workspaces were recorded has its own written down first.
+  const toggleShare = useCallback((v: SavedViewRow) => {
+    if (v.shared) {
+      updateSavedView(v._id, { shared: false });
+      toast.success(tActive("\"{name}\" is private again", { name: v.name }));
+      return;
+    }
+    const st = useInboxStore.getState();
+    const opensIn = workbenchWorkspace(v);
+    const team = opensIn ?? st.clientState.ui?.active_team_id;
+    if (!team) {
+      toast.error(tActive("Pick a team first"), { description: tActive("A shared layout needs a team to share with.") });
+      return;
+    }
+    if (!workbenchLanding(st, v).reachable) {
+      toast.error(tActive("\"{name}\" can't be shared", { name: v.name }), { description: tActive("You don't have access to the workspace it was saved in.") });
+      return;
+    }
+    updateSavedView(v._id, { shared: true, team_id: team, prefs: { ...v.prefs, workspace: opensIn } });
+    toast.success(tActive("\"{name}\" shared with {team}", { name: v.name, team: workspaceLabel(st, team) }));
+  }, [updateSavedView]);
 
   const update = useCallback(
     (v: SavedViewRow) => {
@@ -244,6 +276,10 @@ export function WorkbenchSection({
           const showUpdateAlways = active && activeIsDirty && mine;
           const renaming = renamingId === v._id;
           const copyName = `${v.name} copy`;
+          const landing = workbenchLanding({ teams, clientState: { ui: { active_team_id: activeTeamId } } }, v);
+          const opensIn = landing.reachable
+            ? t("Opens in {workspace}", { workspace: workspaceLabel({ teams, clientState: {} }, landing.workspace) })
+            : t("Saved in a workspace you don't have access to");
           return (
             <Fragment key={v._id}>
             <div
@@ -257,6 +293,9 @@ export function WorkbenchSection({
               onDragEnd={clearDrag}
               onDragOver={(e) => {
                 if (!e.dataTransfer.types.includes("codecast/layout-id")) return;
+                // Yours and teammates' keep their own groups, so neither takes the other's drop.
+                const dragged = draggingId ? savedViewRows[draggingId] : undefined;
+                if (dragged && (dragged.is_mine !== false) !== mine) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = "move";
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -289,7 +328,7 @@ export function WorkbenchSection({
                 onClick={() => apply(v)}
                 onDoubleClick={mine ? () => setRenamingId(v._id) : undefined}
                 className="flex-1 flex items-center gap-2.5 px-4 py-1.5 min-w-0 text-left"
-                title={mine ? t("Switch to \"{name}\" (double-click to rename, drag to reorder)", { name: v.name }) : t("Switch to \"{name}\" (drag to reorder)", { name: v.name })}
+                title={`${mine ? t("Switch to \"{name}\" (double-click to rename, drag to reorder)", { name: v.name }) : t("Switch to \"{name}\" (drag to reorder)", { name: v.name })}\n${opensIn}`}
                 aria-current={active ? "true" : undefined}
               >
                 <LayoutDashboard className="w-3.5 h-3.5 flex-shrink-0" />
@@ -334,14 +373,7 @@ export function WorkbenchSection({
                   {mine && (
                     <>
                       <button
-                        onClick={() => {
-                          if (!activeTeamId && !v.shared) {
-                            toast.error("Pick a team first", { description: "A shared layout needs a team to share with." });
-                            return;
-                          }
-                          updateSavedView(v._id, { shared: !v.shared, team_id: v.team_id ?? activeTeamId });
-                          toast.success(v.shared ? `"${v.name}" is private again` : `"${v.name}" shared with your team`);
-                        }}
+                        onClick={() => toggleShare(v)}
                         className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
                         title={v.shared ? "Stop sharing with your team" : "Share with your team"}
                       >

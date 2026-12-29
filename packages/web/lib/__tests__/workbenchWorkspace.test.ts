@@ -1,0 +1,81 @@
+// A layout holds the workspace it was saved in and goes back to it when opened,
+// through the switch that moves both the server's pointer and the web's mirror.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { useInboxStore } from "../../store/inboxStore";
+import { createWorkspace } from "../../store/workspace";
+import { switchToWorkbench, workbenchLanding, workbenchWorkspace } from "../workbenchSwitch";
+
+const UNION = "a".repeat(32), CODECAST = "b".repeat(32), GONE = "c".repeat(32);
+const get = () => useInboxStore.getState();
+const view = (id: string) => (get().savedViews as any)[id];
+const named = (name: string) => Object.values(get().savedViews as Record<string, any>).find((v) => v.name === name)!;
+/** The web's mirror and the canonical pointer. */
+const active = () => [get().clientState.ui?.active_team_id, (get().currentUser as any)?.active_team_id];
+const row = (_id: string, extra: object = {}) => ({ _id, name: _id, page: "workspace", prefs: { path: "/inbox", zen: true, slots: {} }, is_mine: true, created_at: 1, updated_at: 1, ...extra });
+const go = (team: string | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ui: { ...s.clientState.ui, active_team_id: team } }, currentUser: { _id: "u1", active_team_id: team } }) as any);
+const open = (id: string) => switchToWorkbench(view(id).prefs, { push: () => {} }, "/inbox", id);
+
+beforeEach(() => {
+  useInboxStore.setState({
+    tabs: [{ id: "t", title: "", path: "/inbox", createdAt: 0 }], activeTabId: "t", workspace: createWorkspace(),
+    teams: [{ _id: UNION, name: "Union" }, { _id: CODECAST, name: "Codecast" }], savedViews: {}, clientState: { ui: {} }, currentUser: { _id: "u1" },
+  } as any);
+});
+afterEach(() => {
+  const real = useInboxStore.getInitialState();
+  useInboxStore.setState({ tabs: [], activeTabId: null, workspace: real.workspace, teams: [], savedViews: {}, clientState: real.clientState, currentUser: real.currentUser, activeWorkbenchId: null } as any);
+});
+
+test("a saved layout records its workspace, and opening it from another goes back there", () => {
+  go(UNION);
+  get().saveWorkbench("U", "/inbox");
+  go(undefined);
+  get().saveWorkbench("P", "/inbox");
+  expect(named("U").prefs.workspace).toBe(UNION);
+  expect(named("P").prefs.workspace).toBeNull();
+  expect(named("P").team_id).toBeUndefined();
+
+  go(CODECAST);
+  open(named("U")._id);
+  expect(active()).toEqual([UNION, UNION]);
+  open(named("P")._id);
+  expect(active()).toEqual([undefined, undefined]);
+});
+
+test("updating a layout moves it to the workspace on screen", () => {
+  useInboxStore.setState({ savedViews: { v: row("v", { team_id: UNION }) } } as any);
+  go(undefined);
+  get().updateWorkbench("v", "/inbox");
+  expect(workbenchWorkspace(view("v"))).toBeNull();
+  go(CODECAST);
+  open("v");
+  expect(active()).toEqual([undefined, undefined]);
+});
+
+test("a layout from before workspaces were recorded opens in its row's team, or Personal, and restores its arrangement", () => {
+  useInboxStore.setState({ savedViews: { team: row("team", { team_id: UNION }), personal: row("personal") } } as any);
+  go(CODECAST);
+  open("team");
+  expect(active()).toEqual([UNION, UNION]);
+  expect(get().clientState.ui?.zen_mode).toBe(true);
+  open("personal");
+  expect(active()).toEqual([undefined, undefined]);
+});
+
+test("a layout whose team is gone opens where you are, and moves no pointer", () => {
+  useInboxStore.setState({ savedViews: { v: row("v", { team_id: GONE }) } } as any);
+  go(CODECAST);
+  expect(workbenchLanding(get(), view("v"))).toEqual({ workspace: CODECAST, reachable: false });
+  open("v");
+  expect(active()).toEqual([CODECAST, CODECAST]);
+  expect(get().clientState.ui?.zen_mode).toBe(true);
+  expect(get().activeWorkbenchId).toBe("v");
+});
+
+test("a teammate's shared layout never opens in a Personal that is not yours, or a team you are not in", () => {
+  const theirs = (workspace: string | null) => row("v", { is_mine: false, shared: true, team_id: UNION, prefs: { slots: {}, workspace } }) as any;
+  go(UNION);
+  expect(workbenchLanding(get(), theirs(null))).toEqual({ workspace: UNION, reachable: true });
+  expect(workbenchLanding(get(), theirs(CODECAST))).toEqual({ workspace: CODECAST, reachable: true });
+  expect(workbenchLanding(get(), theirs(GONE))).toEqual({ workspace: UNION, reachable: false });
+});

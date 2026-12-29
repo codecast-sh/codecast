@@ -13115,7 +13115,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
       opts.client_key = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     }
     const teamId = this.clientState.ui?.active_team_id;
-    if (teamId && opts.team_id === undefined) opts.team_id = teamId;
+    // A layout that opens in the personal workspace belongs to no team,
+    // wherever it was made (a copy made from inside a team).
+    const personalLayout = opts.page === "workspace" && opts.prefs?.workspace === null;
+    if (teamId && opts.team_id === undefined && !personalLayout) opts.team_id = teamId;
     // Sharing needs a team to share with; without one the row stays personal.
     opts.shared = !!opts.shared && !!opts.team_id;
     const key = opts.client_key;
@@ -16125,6 +16128,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const snap = captureWorkbench(st.workspace as WorkspaceState, {
       zen: st.clientState.ui?.zen_mode ?? false,
       path,
+      workspace: st.clientState.ui?.active_team_id ?? null,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
       views: viewsOnScreen(st.clientState.ui, st.tabs.find((t: AppTab) => t.id === st.activeTabId)),
@@ -16141,6 +16145,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       // Keep the workbench's surface unless the caller states a new one — an
       // update from a different page shouldn't silently retarget the switch.
       path: path ?? prev?.path,
+      workspace: st.clientState.ui?.active_team_id ?? null,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
       views: viewsOnScreen(st.clientState.ui, st.tabs.find((t: AppTab) => t.id === st.activeTabId)),

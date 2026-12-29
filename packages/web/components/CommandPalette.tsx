@@ -128,7 +128,7 @@ import { useMemberHuddle } from "./presence/useMemberHuddle";
 import { useWorkspaceCollection } from "../hooks/useWorkspaceCollection";
 import { captureException } from "@sentry/react";
 import { isInboxRoute } from "../lib/inboxRouting";
-import { sortedWorkbenches, switchToWorkbench } from "../lib/workbenchSwitch";
+import { saveCurrentWorkbench, sortedWorkbenches, switchToWorkbench } from "../lib/workbenchSwitch";
 import type { WorkbenchSnapshot } from "../store/workbench";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { getLabelColor, DEFAULT_LABELS } from "../lib/labelColors";
@@ -938,8 +938,7 @@ export function ActionSubmenu({
       const trimmed = search.trim();
       if (mode === "layout_save") {
         if (!trimmed) return;
-        store.saveWorkbench(trimmed, pathname ?? undefined);
-        toast.success(`Saved the current layout as "${trimmed}"`);
+        saveCurrentWorkbench(trimmed, pathname ?? undefined);
       } else if (mode === "layout_update") {
         store.updateWorkbench(item.key, pathname ?? undefined);
         toast.success(`"${item.label}" now matches the current layout`);
