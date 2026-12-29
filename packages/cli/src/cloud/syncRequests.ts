@@ -30,6 +30,7 @@ import { CREDENTIAL_FILE_NAMES, homeLoginReason } from "./mirror/discovery.js";
 import { groupSyncSkipped, syncFetchable } from "@codecast/shared/contracts";
 import { GIT_PUSH } from "../gitPush.js";
 import { leftBehindInPath, refuseCommitsHolding } from "../remote/leaveBehind.js";
+import { moveUnpacked, unsafeSyncPath } from "./syncPaths.js";
 import { describeSkipped, runRemoteSide, runSide, type LandResult, type LsEntry, type Skipped, type SnapshotResult, type SyncScope } from "./syncSide.js";
 
 /** Nothing a single pull carries may be bigger than this; past it the answer names the size. */
@@ -343,14 +344,25 @@ async function pullRef(args: SyncRequestArgs, host: RemoteHost): Promise<SyncAns
   return { lines: [`brought ${ref} (${sha.slice(0, 10)}) from the laptop as laptop/${name}: git log laptop/${name}, git checkout laptop/${name} -- <paths>, or git merge laptop/${name}`] };
 }
 
+/** Unpack the tar that `stream` (a shell command) writes into `dir`, once all of it arrived. Beside `dir`, so each file moves in whole. */
+export async function receivePushed(stream: string, dir: string): Promise<void> {
+  const tmp = fs.mkdtempSync(path.join(path.dirname(dir), ".codecast-push-"));
+  try {
+    await pipeline(`${stream} | tar -C ${shq(tmp)} -xf -`);
+    await moveUnpacked(tmp, dir);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
 async function pushPaths(args: SyncRequestArgs, deps: SyncRequestDeps, host: RemoteHost): Promise<SyncAnswer> {
   const job = deps.jobs.describe(args.conversation_id) ?? (await deps.jobs.start({ conversation_id: args.conversation_id, host_device_id: args.host_device_id, remote_cwd: args.remote_cwd, local_root: args.local_root, mode: "two_way" }), deps.jobs.describe(args.conversation_id)!);
   const rels = args.paths!.map((p) => {
     const r = path.posix.normalize(p.trim().replace(/\/+$/, ""));
     if (!r || r === "." || r.startsWith("..") || path.posix.isAbsolute(r) || r.startsWith("~")) throw new Error(`${p}: push sends paths inside this folder to the laptop copy`);
+    if (unsafeSyncPath(r)) throw new Error(`${p} is git's own; commit there and the sync brings the commit`);
     return r;
   });
-  await pipeline(`${sshLine(host, `cd ${shq(args.remote_cwd)} && tar -cf - -- ${rels.map(shq).join(" ")}`)} | bash -c ${shq(unpackInto(job.dir))}`);
+  const stream = sshLine(host, `cd ${shq(args.remote_cwd)} && tar --exclude=.git -cf - -- ${rels.map(shq).join(" ")}`);
+  await receivePushed(stream, job.dir);
   return { lines: [`sent ${rels.length} path${rels.length === 1 ? "" : "s"} to the laptop copy at ${job.dir}`, ...listed(rels.map((r) => `  → ${r}`))] };
 }
 
