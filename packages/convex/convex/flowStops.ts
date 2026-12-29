@@ -32,6 +32,7 @@ import { addDepCore, handTask, insertTaskComment } from "./tasks";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { runMachine } from "./lib/runMachine";
 import { resumeFailedRunCore } from "./failedRunResume";
+import { scheduleFailedTell } from "./runStopTell";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { FLOW_STOP_SOURCE, flowStopFingerprint, holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
 import { deviceDisplayName, extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
@@ -64,6 +65,7 @@ export type WithScheduler = { scheduler: { runAfter: (delayMs: number, fn: any, 
 /** What a run's failure sets going, each in its own transaction: a stop exit files the stop, which may make an
  *  incident of it (recordStop), and a run its machine killed resumes itself where it died (machineDeaths.ts). */
 export async function followUpFailure(ctx: WithScheduler, runId: Id<"workflow_runs">, reason: string | undefined): Promise<void> {
+  await scheduleFailedTell(ctx, runId, Date.now());
   if (isFlowStop(reason)) await ctx.scheduler.runAfter(0, internal.flowStops.recordStop, { run_id: runId });
   if (machineDeathOf(reason)) await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: runId });
 }

@@ -92,9 +92,11 @@ export const forTeam = query({
     const seen = new Set<string>();
     const picked: any[] = [];
     for (const r of runs) {
-      if (!r.spawner_conversation_id || r.run_kind === "workflow" || seen.has(String(r.spawner_conversation_id))) continue;
+      // A run no session started (a person's restart) stands for the session whose change it carries.
+      const session = r.spawner_conversation_id ?? r.subject_conversation_id;
+      if (!session || r.run_kind === "workflow" || seen.has(String(session))) continue;
       if (!(await countsAsChangeRun(ctx, r, reads))) continue;
-      seen.add(String(r.spawner_conversation_id));
+      seen.add(String(session));
       if (await canReadRun(ctx, userId, r)) picked.push(r);
     }
     // The same rows every run feed writes (one home: workflowRuns), so an inbox card and a run card read one run.

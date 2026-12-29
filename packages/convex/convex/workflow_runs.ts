@@ -55,7 +55,7 @@ import { withAgentSessions } from "./lib/runAgentSessions";
 import { changeSessionOf } from "./lib/taskOwner";
 import { closeRunningStations, endRunFields } from "./lib/runEnd";
 import { closeDeployOfStoppedRun } from "./lib/deployRows";
-import { tellSpawnerRunStopped } from "./runStopTell";
+import { scheduleFailedTell, tellSpawnerRunStopped } from "./runStopTell";
 import { graphOfVersion, pinnedVersionOf, repinToReported, rowAtVersion, runWorkflowOf, versionToPin } from "./lib/runGraph";
 import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
@@ -1809,6 +1809,7 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
     if (!(await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at)).length) continue;
     await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - run.updated_at) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
     await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
+    await scheduleFailedTell(ctx, run._id, now);
     failed.push(String(run._id));
   }
   return failed;

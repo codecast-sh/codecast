@@ -90,14 +90,14 @@ const CASES: Array<[string, Facts, { state: string; words: string }]> = [
   }, { state: "shipping", words: "CI running · #263" }],
   ["a live ship run beats a newer run that ships nothing", {
     runs: [run("r_change", "wf_change", "change", { created_at: NOW - 60 * MIN, current_node_id: "merge" }), run("r_eval", "wf_eval", "eval")],
-  }, { state: "shipping", words: "Merging" }],
+  }, { state: "shipping", words: "Landing" }],
   ["a paused change run at a gate the viewer answers", {
     runs: [run("r_gate", "wf_change", "change", { status: "paused", current_node_id: "decide", gate_decision_id: "dec_1", gate_decision_status: "pending" })],
     decisions: [{ _id: "dec_1", user_id: VIEWER, status: "pending" }],
   }, { state: "shipping", words: "Your call" }],
   ["a flow that takes the change though it is not named change", {
     runs: [run("r_own", "wf_own", "land_built_change", { current_node_id: "land" })],
-  }, { state: "shipping", words: "Merging" }],
+  }, { state: "shipping", words: "Landing" }],
   ["a project flow that only extends change, on another machine, not parked on it", {
     runs: [run("r_ext", "wf_ext", "change", { current_node_id: "verdicts", runner_device: "other-mac" })],
   }, { state: "shipping", words: "In review" }],
@@ -137,6 +137,12 @@ const CASES: Array<[string, Facts, { state: string; words: string }]> = [
       status: "scheduled", schedule_type: "recurring", run_at: NOW + 22 * MIN, created_at: NOW - 60 * MIN,
     }],
   }, { state: "sleeping", words: "nothing scheduled · back to you in 115m" }],
+  ["a change whose run stopped, with nothing after it", {
+    runs: [run("r_stop", "wf_change", "change", { status: "failed", current_node_id: "direct_rejected", fail_reason: "Stopped: the reviewer rejected it. Start over.", updated_at: NOW - MIN })],
+  }, { state: "shipping", words: "Stopped at Review · the reviewer rejected it" }],
+  ["a change someone else started a run for", {
+    runs: [run("r_subject", "wf_change", "change", { spawner_conversation_id: undefined, subject_conversation_id: ROW, current_node_id: "direct_ci" })],
+  }, { state: "shipping", words: "CI running" }],
 ];
 
 describe("cast sessions and the web rail split a row the same way", () => {
