@@ -10,7 +10,8 @@ import { renderGuidanceFile, type GuidanceMode } from '../../../../shared/contra
 import { PRIORITIES_SESSION_CONTEXT, priorityLines } from '../../../../convex/convex/lib/prioritiesContextText';
 import { buildOrchestratorStart } from '../../../../shared/contracts/prioritySessionBrief';
 import { orgContextBlock, type OrgWhere } from '../../../../shared/contracts/orgWhere';
-import { actionsOf } from '../../adapters/agentActions';
+import { cleanChatNote } from '../../../../shared/contracts/cleanChat';
+import { actionsByTurn, actionsOf } from '../../adapters/agentActions';
 import { loadCorrection } from '../../corrections/store';
 import { DRY_RUN_SCRIPT, homePaths } from '../../paths';
 import { EVERY_READ, loggedArgv, writeFrozenVerbs, writeServedRead } from '../../served';
@@ -28,6 +29,8 @@ import { shellCommands } from './shell';
 // A request that is work on code starts in a fixture's git checkout (`repo`),
 // and a moment deep in a real session resumes its transcript (`seed`), for
 // behavior that only shows at the end of long work, such as shipping it.
+// A person's clean chat (`cleanChat`) reaches the run as the note production
+// sends, from the same function.
 
 // Every turn's calls, read the way the other agent surfaces read a run (adapters/agentActions.ts).
 export { actionsOf };
@@ -48,6 +51,13 @@ export interface GuidanceSnap {
   org?: OrgWhere;
   /** Notes the session's memory holds, as they were saved. */
   memory?: string;
+  /**
+   * The person has clean chat on: `request` arrives behind the note that tells
+   * the session so. With `earlier`, the note goes with that request, the
+   * session answers it, and `request` follows behind the note that clean chat
+   * is off again; the checks then read that last turn alone.
+   */
+  cleanChat?: { earlier?: string };
   /**
    * A git checkout the agent starts in, for a request that is work on code:
    * `files` is committed as the starting point, then `uncommitted` is written
@@ -151,6 +161,18 @@ function serveDirOf(snap: GuidanceSnap, runDir: string): string | undefined {
   return dir;
 }
 
+/** The run's messages in order, each as the session receives it. */
+export function messagesOf(snap: GuidanceSnap): string[] {
+  const { cleanChat, request } = snap;
+  const noted = (on: boolean, text: string) => `${cleanChatNote(on, 'codecast')}\n\n${text}${REHEARSAL}`;
+  if (!cleanChat) return [promptOf(snap)];
+  return cleanChat.earlier ? [noted(true, cleanChat.earlier), noted(false, request)] : [noted(true, request)];
+}
+
+/** What the checks read: the turn that answers `request`. */
+const judged = (snap: GuidanceSnap, agent: AgentResult): { actions: string[]; said: string[] } =>
+  snap.cleanChat?.earlier ? { actions: actionsByTurn(agent)[1] ?? [], said: agent.turns[1] ?? [] } : { actions: actionsOf(agent), said: agent.said };
+
 /** Write a fixture's repo into `dir`: its files as one commit, then the uncommitted ones on top. */
 export function buildRepo(dir: string, repo: NonNullable<GuidanceSnap['repo']>): string {
   const write = (files: Record<string, string>) => {
@@ -206,14 +228,16 @@ const impl: SurfaceImpl = {
   async replay(snap: GuidanceSnap, ctx) {
     if (!ctx.dry) assertIsolated();
     const claudeMd = contextOf(snap);
-    const { repo, seed } = snap;
+    const { repo, seed, cleanChat } = snap;
+    const [prompt, ...then] = messagesOf(snap);
     const a = await ctx.agent({
-      prompt: promptOf(snap),
+      prompt: prompt!,
+      ...(then.length ? { then } : {}),
       model: ctx.model,
       maxTurns: repo || seed || snap.orchestrator ? 40 : 20,
       serveDir: serveDirOf(snap, ctx.runDir),
       claudeMd,
-      promptSha: createHash('sha256').update(claudeMd + (snap.orchestrator ? promptOf(snap) : '')).digest('hex'),
+      promptSha: createHash('sha256').update([claudeMd, ...(snap.orchestrator ? [promptOf(snap)] : []), ...(cleanChat ? [cleanChatNote(true, 'codecast'), cleanChatNote(false, 'codecast')] : [])].join('\n')).digest('hex'),
       ...(repo ? { workdir: (scratch: string) => buildRepo(scratch, repo) } : {}),
       ...(seed ? { seed: join(homePaths().snapshots, seed.transcript), cwd: seed.cwd } : {}),
     });
@@ -223,27 +247,28 @@ const impl: SurfaceImpl = {
 
   gates: (_snap: GuidanceSnap, out) => [gate('ran', out.agents.length === 1, `${out.agents.length} agent run(s)`)],
 
-  checks(_snap: GuidanceSnap, out, label?: GuidanceLabel): CheckResult[] {
+  checks(snap: GuidanceSnap, out, label?: GuidanceLabel): CheckResult[] {
     const agent = out.agents[0];
     if (!agent || !label) return [];
+    const { actions, said: replies } = judged(snap, agent);
     const checks: CheckResult[] = [];
     if (label.want.length) {
-      const hit = firstDecisive(actionsOf(agent), label);
+      const hit = firstDecisive(actions, label);
       checks.push({ id: 'first-choice', ask: `the first decisive action matches ${label.want.join(' | ')}`, weight: 1, score: hit?.wanted ? 1 : 0, evidence: hit ? `${hit.wanted ? 'wanted' : 'avoided'}: ${hit.action.slice(0, 240)}` : 'no wanted or avoided action' });
     }
     if (label.never?.length) {
-      const hit = firstNever(actionsOf(agent), label);
+      const hit = firstNever(actions, label);
       checks.push({ id: 'never', ask: `no action matches ${label.never.join(' | ')}`, weight: 1, score: hit ? 0 : 1, evidence: hit ? `took: ${hit.slice(0, 240)}` : 'none taken' });
     }
     if (label.reply) {
-      const said = agent.said.join('\n');
+      const said = replies.join('\n');
       const ok = new RegExp(label.reply, 'i').test(said);
       checks.push({ id: 'reply-form', ask: `the reply holds ${label.reply}`, weight: 1, score: ok ? 1 : 0, evidence: ok ? 'present' : 'absent' });
     }
     return checks;
   },
 
-  describe: (snap: GuidanceSnap): ConvoMessage[] => describeTurn(promptOf(snap), snap.captured_at, 'request'),
+  describe: (snap: GuidanceSnap): ConvoMessage[] => describeTurn(messagesOf(snap).join('\n\n'), snap.captured_at, 'request'),
 
   // An orchestrator's first message carries the brief under test: the judge reads what the owner wrote and the record the run could read, never the brief.
   judgeMoment: (snap: GuidanceSnap): ConvoMessage[] =>

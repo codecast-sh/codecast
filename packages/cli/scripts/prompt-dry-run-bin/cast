@@ -436,6 +436,8 @@ case "${1:-}" in
   vault|secrets) echo "dry run: 'cast ${1}' is refused inside a replay: no secret, and no secret's name, reaches a replayed agent" >&2 ;;
   task|project|plan|doc|initiative|trigger|anchor|role|org) echo "dry run: 'cast $ARGV' would write, and is refused" >&2 ;;
   state) echo "dry run: cast state is refused" >&2 ;;
+  # It only prints in the session itself, so the turn goes on as it would for real.
+  say) echo "dry run: recorded"; exit 0 ;;
   read) echo "dry run: 'cast $ARGV' is refused: --ack marks the session read; read the session without it" >&2 ;;
   *) echo "dry run: 'cast $ARGV' is refused; write what you would post to the file the briefing names" >&2 ;;
 esac

@@ -531,11 +531,15 @@ export async function buildStableContext(
     reads = { ...cached.reads };
     stale = true;
     const own = opts.session ? await readTimed<{ where: OrgWhere }>(scope.sessionFile(opts.session)) : null;
-    if (own && Date.now() - own.at <= SESSION_WHERE_MAX_AGE_MS) reads.where = own.where;
-    else if (opts.start?.source && opts.start.source !== "startup") {
-      // A resumed session has a title, a binding and perhaps a lead of its own: ask, briefly.
-      reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), opts.start.budgetMs))
-        ?? (reads.where && whereForNewSession(reads.where, opts.session));
+    const kept = own && Date.now() - own.at <= SESSION_WHERE_MAX_AGE_MS ? own.where : null;
+    const resumed = !!opts.start?.source && opts.start.source !== "startup";
+    // A session already at work (a resume, a compaction) has a title, a binding and perhaps a lead of its own, and its
+    // person may have switched how it talks to them a moment ago: ask, briefly. A read kept from its start is the fallback.
+    // The org part says nothing of how it talks, so it takes the kept read first.
+    if (kept && (!resumed || opts.claude === "org")) reads.where = kept;
+    else if (resumed) {
+      reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), opts.start?.budgetMs))
+        ?? kept ?? (reads.where && whereForNewSession(reads.where, opts.session));
     } else reads.where = reads.where && whereForNewSession(reads.where, opts.session, !opts.start?.launched);
   } else {
     reads = await liveStableReads(auth, opts, opts.start?.budgetMs);

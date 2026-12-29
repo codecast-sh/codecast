@@ -3,19 +3,11 @@
 // `cast say`, and the agent is told to talk that way. A standing agent's
 // thread has the same switch on its seat (anchors.setCleanChat), where the
 // instruction is part of its opening.
-import { agentRunsCast } from "@codecast/shared/contracts/cleanChat";
-import { formatSessionMessage } from "@codecast/shared/contracts";
+import { agentRunsCast, cleanChatNote, SAY_GUIDANCE, SESSION_SAY_GUIDANCE } from "@codecast/shared/contracts/cleanChat";
 import type { Id } from "../_generated/dataModel";
 import { insertEnqueuedPendingMessage } from "../pendingMessageWrites";
 import { SYSTEM_SENDER } from "../sendAttribution";
-import { SAY_GUIDANCE } from "./anchorBootstrap";
 import { isSessionOwner } from "../sessionOwners";
-
-export const SESSION_SAY_GUIDANCE =
-  "Your person reads this session as a chat: their own messages, and what you tell them with `cast say`, in markdown (`cast say -` with a heredoc for more than a line). Your ordinary replies, your last message of a turn included, are working notes they do not see. When they ask for something that takes work, say first what you will do. While you work, speak up only for what changes what they know or have to decide. When you finish, say the outcome once and whole: what you found, what you did, what you need from them, and any page or image to see. A question you ask with `cast decide` reaches them as its own card.";
-
-export const SESSION_REPLY_GUIDANCE =
-  "Your person now reads this session's whole transcript. Talk to them in your ordinary replies, without `cast say`.";
 
 const NOTE_PREFIX = "clean-chat:";
 
@@ -46,7 +38,7 @@ export async function performSetSessionCleanChat(ctx: any, userId: Id<"users">, 
     conversationId: conv._id,
     fromUserId: conv.user_id,
     ownerUserId: conv.user_id,
-    content: formatSessionMessage("unknown", on ? SESSION_SAY_GUIDANCE : SESSION_REPLY_GUIDANCE, { name: SYSTEM_SENDER, intent: "inform" }),
+    content: cleanChatNote(on, SYSTEM_SENDER),
     clientId: `${NOTE_PREFIX}${on ? "on" : "off"}:${now}`,
     createdAt: now,
     held: true,
