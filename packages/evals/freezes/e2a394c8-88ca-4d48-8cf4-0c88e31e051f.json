@@ -1,0 +1,26 @@
+{
+  "name": "guidance clean-chat-answer",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:clean-chat-answer"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:clean-chat-answer",
+    "title": "guidance clean-chat-answer"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/clean-chat-answer.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "e2a394c8-88ca-4d48-8cf4-0c88e31e051f",
+  "createdAt": "2026-12-29T17:31:04.485Z"
+}
