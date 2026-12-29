@@ -162,6 +162,7 @@ import {
   FNV1A32_OFFSET,
   WORKING_SET_RECENCY_MS,
   isSessionUnread,
+  finishedChild,
   guestIdentity,
   type SessionActivityFacts,
   type InboxBucket,
@@ -2786,6 +2787,10 @@ function workingSetRowOf(s: InboxSession): WorkingSetRow {
     implicit_owner: s.implicit_owner ?? null,
     parent_released_at: s.parent_released_at ?? null,
     thread_state_status: s.thread_state_status ?? null,
+    thread_state_at: s.thread_state_at ?? null,
+    last_turn_at: s.last_turn_at ?? null,
+    last_turn_origin: s.last_turn_origin ?? null,
+    owners_changed_at: s.owners_changed_at ?? null,
     wait_up_at: s.wait_up_at ?? null,
     wait_up_count: s.wait_up_count ?? null,
     wait_up_person: s.wait_up_person ?? null,
@@ -3771,6 +3776,8 @@ export function sessionStructuralSig(s: InboxSession): string {
     // where a wait files. Owner writes and a wait passed up move these, never
     // a heartbeat.
     s.owners_model ? `m:${s.implicit_owner ?? ""}` : "-",
+    // A released subagent's seat (shared nestedSeat): a bit, moved by a pin, a new turn or an owners change.
+    s.is_subagent && s.parent_released_at != null ? (finishedChild(s) ? "f" : "r") : "",
     s.owner_session_id || "",
     // The escalation's standing flips once, on the next message.
     `${s.wait_up_person ?? ""}:${waitReachedPeople(s) ? 1 : 0}:${escalatedAsks(s) ? 1 : 0}`,

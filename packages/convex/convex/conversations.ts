@@ -9584,10 +9584,16 @@ export async function scanInboxConversations(
             q.eq(q.field("org_role_id"), undefined),
             q.neq(q.field("role_started"), true),
             q.or(q.eq(q.field("author_user_id"), undefined), q.eq(q.field("author_user_id"), userId)),
-            // A `done` pin is history (shared nestedSeat). Leaving it in the
-            // take filled the cap with finished reviewers and crowded out a
-            // child that is still parked or working.
-            q.neq(q.field("thread_state_status"), "done"),
+            // Not finished (shared finishedChild, whose facts these are):
+            // finished reviewers in the take would fill the cap and crowd out
+            // a child still at work. An absent field sorts below every value.
+            q.or(
+              q.neq(q.field("thread_state_status"), "done"),
+              q.gt(q.field("last_turn_at"), q.field("thread_state_at")),
+              q.eq(q.field("last_turn_origin"), "person"),
+              q.gte(q.field("owners_changed_at"), q.field("parent_released_at")),
+              q.and(q.neq(q.field("wait_up_count"), undefined), q.lte(q.field("message_count"), q.field("wait_up_count"))),
+            ),
           ))
           .take(INBOX_WINDOW_CAPS.nested + 1),
         ctx.db

@@ -176,8 +176,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   47: "16c9b783fb967967",
   48: "f919474685a3026e",
   49: "f919474685a3026e",
-  // v50 (ct-120153): a released subagent that declared done holds no nested seat
-  // (nestedSeat). No fixture row is released from a parent, so none moved.
+  // v50 (ct-120153): a subagent its parent's end released holds no nested seat
+  // once finished (finishedChild). No fixture row is released from a parent, so none moved.
   50: "f919474685a3026e",
 };
 
