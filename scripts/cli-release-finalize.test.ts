@@ -15,6 +15,8 @@ test("the workflow must win the publication claim before its first write", async
   const steps = workflow.jobs.finalize.steps;
   const gate = steps.findIndex((s: any) => s.run?.includes("PUBLISH_SOCKET"));
   expect(gate).toBeGreaterThan(0);
+  // GitHub also passes deploy=dp-N, but has no local socket.
+  expect(steps[gate].if).toBe("${{ vars.CLI_RELEASE_RUNNER == 'codecast' }}");
   expect(steps[gate + 1].name).toBe("Stage immutable release objects");
   const script = steps[gate].run.slice(steps[gate].run.indexOf('if [[ -n "$DEPLOY"'));
   for (const allowed of [false, true]) {
@@ -78,4 +80,26 @@ esac
   expect(await Bun.spawn([process.execPath, "-e", queue], { cwd: import.meta.dir, env }).exited).toBe(0);
   const phase = 'source ./deploy-phase.sh && deploy_phase preparing && [[ "$CODECAST_NO_AUTO_UPDATE" == 0 ]]';
   expect(await Bun.spawn(["bash", "-ec", phase], { cwd: import.meta.dir, env }).exited).toBe(0);
+});
+
+test("a moved send stops before checking Expo or starting a desktop cut", async () => {
+  const { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "send-phase-"));
+  for (const dir of ["scripts", "packages/mobile/scripts"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const file of ["scripts/deploy-phase.sh", "scripts/cut-desktop-release.sh", "packages/mobile/scripts/ota.sh"]) {
+    copyFileSync(join(import.meta.dir, "..", file), join(root, file));
+  }
+  writeFileSync(join(root, "git"), '#!/bin/bash\n[[ "$*" == "rev-parse --show-toplevel" ]] && pwd\n', { mode: 0o755 });
+  writeFileSync(join(root, "bun"), `#!/bin/bash
+[[ "$CODECAST_NO_AUTO_UPDATE" == 1 && "$*" == *"line deploy send-phase dp-2 preparing" ]] && exit 77
+exit 4
+`, { mode: 0o755 });
+  for (const name of ["mobile", "desktop"]) {
+    const child = Bun.spawn(["bash", "scripts/deploy-phase.sh", name, "a".repeat(40)], {
+      cwd: root, env: { HOME: root, PATH: root + ":/usr/bin:/bin", CAST_DEPLOY_ID: "dp-2", EAS: "false" },
+    });
+    expect(await child.exited).toBe(77);
+  }
 });

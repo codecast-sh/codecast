@@ -407,7 +407,10 @@ machine's unclaimed send immediately, or a claimed send after ten minutes
 offline before its run starts. A standby gets the first chance at a send
 that would otherwise go to GitHub. Codecast's mobile and desktop scripts
 report preparation and claim publication before the first external write.
-After ten minutes offline during preparation the standby can take over.
+The runner identifies the guarded command when it starts and again at Send.
+After ten minutes offline the standby can take over during checkout or
+preparation. Older runners have to reach the script's preparation report
+first. A script that never claims publication cannot move once running.
 The server refuses the old machine's claim if it returns, and never moves
 a send after publication starts. A machine has to publish each target
 itself, even when the targets share mobile's standby list.

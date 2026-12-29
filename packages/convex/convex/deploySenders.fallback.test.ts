@@ -421,7 +421,7 @@ describe("the Mac hands a signed cut to Linux once", () => {
     });
   }
 
-  for (const lost of ["offline", "full", "during build", "publishing", "unpublished", "no primary"]) {
+  for (const lost of ["offline", "full", "during checkout", "during build", "publishing", "unpublished", "no primary"]) {
     test(lost, async () => {
       const repository = "codecast-sh/codecast";
       const { t, user, team, dp, sweep, patchDeploy, deploys } = await world({ repository });
@@ -450,6 +450,7 @@ describe("the Mac hands a signed cut to Linux once", () => {
       if (lost === "full") {
         await t.mutation(api.deploys.report, { api_token: TOKEN, deploy: job, device_id: first, status: "failed", note: "Stopped at Send: device busy: all slots taken" });
       } else {
+        if (lost === "during checkout") await running(job, first, { entering: "send" });
         if (lost === "during build" || lost === "publishing") await prepare(first);
         if (lost === "publishing") await running(job, first, { send_phase: "publishing" });
         await patchDeploy({ updated_at: 1 }, job);

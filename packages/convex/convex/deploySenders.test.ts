@@ -224,6 +224,38 @@ describe("standby before publication", () => {
     }
   });
 
+  for (const stage of ["first report", "checkout", "legacy", "legacy after upgrade", "legacy after downgrade"]) {
+    test(`offline before the script starts at ${stage} only moves a send that must claim publication`, async () => {
+      const { t, ctx } = await world();
+      await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+      const d = t.deploys[0];
+      const running = (extra: Record<string, unknown>) => (report as any)._handler(ctx, {
+        api_token: TOKEN, deploy: "dp-1", device_id: PRIMARY, status: "running", ...extra,
+      });
+      const aware = { claims_publication: true };
+      await running(stage === "legacy" || stage === "legacy after upgrade" ? {} : aware);
+      if (stage !== "first report") await running({ entering: "send", ...(stage === "checkout" ? aware : {}) });
+      // Publishing a new command cannot make a running older script safe to move.
+      if (stage === "legacy after upgrade") prod(t).command = "bash scripts/deploy-phase.sh mobile $sha";
+      t.devices.find(dev => dev.device_id === PRIMARY)!.last_seen = 1;
+      expect(await sweep(ctx)).toEqual({ moved: [] });
+      d.updated_at = 1;
+      await sweep(ctx);
+      if (stage.startsWith("legacy")) {
+        expect(d.device_id).toBe(PRIMARY);
+        return;
+      }
+      expect(d).toMatchObject({ status: "requested", device_id: STANDBY, send_phase: undefined });
+      await expect(running({ entering: "send", ...aware })).rejects.toThrow("moved");
+      await expect(phase(ctx, PRIMARY, "preparing")).rejects.toThrow("moved");
+      await (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", status: "running", device_id: STANDBY, entering: "send", ...aware });
+      await phase(ctx, STANDBY, "preparing");
+      await phase(ctx, STANDBY, "publishing");
+      await expect(phase(ctx, PRIMARY, "publishing")).rejects.toThrow("moved");
+      expect(await sweep(ctx)).toEqual({ moved: [] });
+    });
+  }
+
   test("a machine lost during preparation cannot publish on return, and publishing never moves", async () => {
     for (const publishing of [false, true]) {
       const { t, ctx } = await world();

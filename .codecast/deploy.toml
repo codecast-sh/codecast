@@ -127,7 +127,7 @@ when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform
 # Not web's or shared's __tests__/ and __fixtures__/: web code imports some (evals views, previews), and those
 # reach shared's exported fixtures.
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "packages/mobile/**/__tests__/**", "packages/mobile/**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
-run = "packages/mobile/scripts/ota.sh $sha"
+run = "bash scripts/deploy-phase.sh mobile $sha"
 policy = "auto"
 after = ["backend"]
 
@@ -143,7 +143,7 @@ unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/
 when = ["packages/electron/**"]
 # It cuts the commit it is sent ($sha), the one CI passed, so the server can send the newest green main commit
 # rather than wait for main's newest electron commit to pass (ct-112399).
-run = "scripts/cut-desktop-release.sh $sha"
+run = "bash scripts/deploy-phase.sh desktop $sha"
 live = "json:https://dl.codecast.sh/desktop/release.json#sourceCommit,version"
 policy = "auto"
 # A send can wait up to 80 min for a cut in flight (scripts/cut-desktop-release.sh), then

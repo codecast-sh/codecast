@@ -241,10 +241,14 @@ export async function runDeployStep(opts: {
   let sha: string | null = d.sha ?? null;
   if (!sha) sha = (await (opts.head ?? originHead)(opts.root)).sha;
   if (!sha) return { code: 1, note: "Could not read the default branch's head on origin" };
+  // A target may have changed since the request. Only this runner knows which
+  // command it will start. Repeat the promise at Send in case CI used a different checkout.
+  const guarded = /^bash scripts\/deploy-phase\.sh (mobile|desktop) \$sha$/.test(opts.profile?.command ?? "")
+    ? { claims_publication: true } : {};
   // Running, with the sha and the run, said once; a report never moves a deploy backwards.
   if (d.status === "requested" || !d.sha || (opts.runId && !d.run_id)) {
     // waits_honored: this CLI waits for a rollback's waits_for (below), so the server lets its rollback start.
-    await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sha, waits_honored: true, ...(opts.runId ? { run_id: opts.runId } : {}) });
+    await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sha, waits_honored: true, ...guarded, ...(opts.runId ? { run_id: opts.runId } : {}) });
   }
   const command = deployStepCommand(opts.profile, opts.step);
   // Live passed, so the target runs the deploy: say so before Finish, which a failure then only notes.
@@ -298,7 +302,7 @@ export async function runDeployStep(opts: {
   }
   // Said before the command runs: a deploy entering a step under a standing pause comes back cancelled and stops here.
   if (opts.step === "send" || opts.step === "gate" || opts.step === "rollout") {
-    const entered = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", entering: opts.step });
+    const entered = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", entering: opts.step, ...(opts.step === "send" ? guarded : {}) });
     if (entered?.status === "cancelled") {
       log(`${opts.deploy} was cancelled by the pause; ${LINE_DEPLOY_STEP_LABELS[opts.step]} does not run\n`);
       return { code: 0, note: null };

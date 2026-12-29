@@ -614,6 +614,7 @@ export const report = mutation({
     device_id: v.optional(v.string()),
     // The reporting CLI waits for a rollback's waits_for before its command runs (lineDeployWait.ts).
     waits_honored: v.optional(v.boolean()),
+    claims_publication: v.optional(v.boolean()),
     send_phase: v.optional(v.union(v.literal("preparing"), v.literal("publishing"))),
     // A machine's CLI is about to run this step's command. Under a standing pause a deploy (not a rollback) entering a
     // step is cancelled here instead, so one that was sending when the pause landed never goes on to roll out.
@@ -668,6 +669,12 @@ export const report = mutation({
     // A marker may have finished it already; a report never moves a deploy backwards (reportSettles).
     Object.assign(patch, reportSettles(d, args.status, now));
     if (args.no_runner && (patch.status ?? d.status) === "failed") patch.no_runner = true;
+    // Record the actual runner's promise atomically with the first running report.
+    // A subsequent legacy Send supersedes CI's promise before it can run its command.
+    if (args.status === "running" && (d.status === "requested" || args.entering === "send") &&
+        (!d.send_phase || d.send_phase === "checkout") && !d.sent_at) {
+      patch.send_phase = args.claims_publication && d.device_id && reportingDevice(args) === d.device_id ? "checkout" : undefined;
+    }
     if (args.entering) {
       patch.entered = args.entering;
       const pause = (patch.status ?? d.status) === "running" && d.action !== "rollback" ? await pauseOfMachineTarget(ctx, d) : null;

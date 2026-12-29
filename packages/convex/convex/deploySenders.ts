@@ -201,8 +201,9 @@ export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args:
 }) {
   const device = reportingDevice(args);
   if (!args.send_phase) return null;
+  const next = d.send_phase === "preparing" ? "publishing" : d.send_phase === "publishing" ? null : "preparing";
   if (d.status !== "running" || d.entered !== "send" || d.sent_at || args.status !== "running" ||
-      (d.device_id && device !== d.device_id) || d.send_phase !== (args.send_phase === "publishing" ? "preparing" : undefined)) {
+      (d.device_id && device !== d.device_id) || args.send_phase !== next) {
     throw new Error(`${d.short_id} cannot enter ${args.send_phase} on this machine`);
   }
   await ctx.db.patch(d._id, { send_phase: args.send_phase, updated_at: Date.now() });
@@ -224,8 +225,8 @@ export async function expireFinalize(ctx: any, d: Doc<"deploys">, target: Doc<"d
 }
 
 /**
- * Give a standby the first chance at an offline or unclaimed send. Only an explicit preparation
- * phase lets us move a running send, since its script must claim publication before making writes.
+ * Give a standby the first chance at an offline or unclaimed send. A running send needs proof
+ * that its command must claim publication. A Linux finalize always needs the server's manifest.
  */
 export const sweepUnclaimedSends = internalMutation({
   args: {},
@@ -241,7 +242,8 @@ export const sweepUnclaimedSends = internalMutation({
         .take(5);
       for (const d of recent) {
         if (d.repository !== t.repository || await expireFinalize(ctx, d, t, now)) continue;
-        const preparing = d.status === "running" && d.send_phase === "preparing";
+        const preparing = d.status === "running" && (d.send_phase === "checkout" || d.send_phase === "preparing" ||
+          (!!d.finalize_inputs && !d.send_phase));
         if ((d.status !== "requested" && !preparing) || !d.send_command || d.dispatch || d.sent_at) continue;
         const command = await ctx.db.get(d.send_command);
         const asked = d.moves?.at(-1)?.at ?? d.created_at;
