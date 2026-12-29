@@ -1,7 +1,9 @@
-import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { presentToken } from "@platform/auth/convex";
 import { CLOSED_PICTURE_REMOVE_PATH, CLOSED_PICTURE_ROUTE, CLOSED_PICTURE_UPLOAD_PATH, closedPictureToken } from "@codecast/shared/contracts/closedPictures";
+import { fetchClosedPicture, PICTURE_PASS_HEADER, PICTURE_PASS_MS, PICTURE_READER_HEADER } from "@codecast/shared/contracts/picturePass";
+import worker from "../../../infra/picture-edge/worker";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { purgeAccountPass } from "./accountDelete";
@@ -268,4 +270,113 @@ test("only the uploader removes it, and deleting the account removes the rest", 
   await t.run(async (ctx) => { while (await purgeAccountPass(ctx, ada.user_id)); });
   expect(await t.run((ctx) => ctx.db.system.get(kept))).toBeNull();
   expect(await t.run((ctx) => ctx.db.query("closed_pictures").collect())).toEqual([]);
+});
+
+// The picture worker (infra/picture-edge) as it runs beside this backend: the
+// pass comes from the query, the bytes from the stored file.
+// convex-test names a stored file by its checksum in base64. Convex uses a uuid; these bytes have a checksum without a "/".
+const SHOT = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+const SECRET = "a made up secret";
+const EDGE = "https://pictures.test/";
+const realNow = Date.now, realFetch = globalThis.fetch;
+const withWorker = () => {
+  process.env.PICTURE_PASS_SECRET = SECRET;
+  process.env.PICTURE_EDGE_URL = EDGE;
+  globalThis.fetch = (async (url: string) => {
+    const blob = await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("closed_pictures").collect()) if ((await ctx.storage.getUrl(row.storage_id)) === url) return await (await ctx.storage.get(row.storage_id))!.arrayBuffer();
+      return null;
+    });
+    return blob ? new Response(blob) : new Response("no such file", { status: 404 });
+  }) as any;
+};
+afterEach(() => {
+  delete process.env.PICTURE_PASS_SECRET;
+  delete process.env.PICTURE_EDGE_URL;
+  Date.now = realNow;
+  globalThis.fetch = realFetch;
+});
+const passFor = (token: string, as?: Person) => t.query(api.closedPictures.pass, { token, api_token: as?.token });
+const good = async (token: string, as: Person) => {
+  const answer = await passFor(token, as);
+  if (!answer || typeof answer === "string") throw new Error(`no pass: ${answer}`);
+  return answer;
+};
+const STORAGE_ORIGIN = "https://some-deployment.convex.cloud";
+const atWorker = (p: { pass: string; reader: string }) =>
+  worker.fetch(new Request(EDGE, { headers: { [PICTURE_PASS_HEADER]: p.pass, [PICTURE_READER_HEADER]: p.reader } }), { STORAGE_ORIGIN, PICTURE_PASS_SECRET: SECRET });
+
+test("a pass opens the picture at the worker, for whoever may open it and nobody else", async () => {
+  const token = await picture(SHOT);
+  expect(await passFor(token, mate)).toBe("unset");
+  withWorker();
+  const mine = await good(token, mate);
+  expect(mine.url).toBe(EDGE);
+  const answer = await atWorker(mine);
+  expect(answer.status).toBe(200);
+  expect(new Uint8Array(await answer.arrayBuffer())).toEqual(SHOT);
+  expect(answer.headers.get("content-type")).toBe("image/png");
+  expect(answer.headers.get("cache-control")).toBe("private, no-store");
+  expect(await t.withIdentity({ subject: `${mate.user_id}|session` }).query(api.closedPictures.pass, { token })).toMatchObject({ url: EDGE });
+
+  expect(await passFor(token)).toBe("signed-out");
+  expect(await passFor(token, { ...mate, token: "made up" })).toBe("signed-out");
+  expect(await passFor(token, stranger)).toBeNull();
+  expect(await passFor("f".repeat(32), mate)).toBeNull();
+  expect(await passFor("no token", mate)).toBeNull();
+  // One reader's pass with another's proof.
+  expect((await atWorker({ pass: mine.pass, reader: (await good(token, ada)).reader })).status).toBe(404);
+});
+
+test("a withdrawn right ends with the pass: no new one at once, and the last one within its minute", async () => {
+  withWorker();
+  const token = await picture(SHOT);
+  const held = await good(token, mate);
+  await share({ is_private: true, auto_shared: false, team_visibility: "private" });
+  expect(await passFor(token, mate)).toBeNull();
+  expect((await atWorker(held)).status).toBe(200);
+  Date.now = () => realNow() + PICTURE_PASS_MS;
+  expect((await atWorker(held)).status).toBe(404);
+});
+
+test("a deleted picture is gone at the worker at once, also for a pass already out", async () => {
+  withWorker();
+  const token = await picture(SHOT);
+  const held = await good(token, mate);
+  expect((await atWorker(held)).status).toBe(200);
+  await t.mutation(internal.closedPictures.remove, { api_token: ada.token, token });
+  expect((await atWorker(held)).status).toBe(404);
+  expect(await passFor(token, mate)).toBeNull();
+  expect(await status(token, mate)).toBe(404);
+});
+
+test("the storage uuid shows in no pass", async () => {
+  withWorker();
+  const token = await picture(SHOT);
+  const uuid = await t.run(async (ctx) => (await ctx.storage.getUrl((await ctx.db.query("closed_pictures").first())!.storage_id))!.split("/").pop()!);
+  const said = await good(token, mate);
+  for (const part of [said.pass, said.reader].flatMap((s) => s.split("."))) expect(atob(part.replace(/-/g, "+").replace(/_/g, "/"))).not.toContain(uuid.slice(0, 13));
+  expect(JSON.stringify(said)).not.toContain((await rowOf(token))!.storage_id);
+});
+
+test("a reader goes by pass, and by the checked route where the worker is missing or fails", async () => {
+  const token = await picture(SHOT);
+  let asked: string[] = [], edgeDown = false;
+  const ask = async (url: string, init: RequestInit): Promise<Response> => {
+    const route = new URL(url).pathname;
+    asked.push(route);
+    if (url === EDGE) return edgeDown ? new Response("Try again", { status: 502 }) : worker.fetch(new Request(url, init), { STORAGE_ORIGIN, PICTURE_PASS_SECRET: SECRET });
+    if (route !== "/api/query") return t.fetch(route, init as any);
+    return Response.json({ status: "success", value: await t.query(api.closedPictures.pass, JSON.parse(String(init.body)).args) });
+  };
+  const read = async (as: Person) => { asked = []; const res = await fetchClosedPicture(ask, { api: "https://api.test", site: "https://site.test", token, signIn: { apiToken: as.token } }); return res.status; };
+  const route = CLOSED_PICTURE_ROUTE + token;
+
+  expect([await read(mate), asked]).toEqual([200, ["/api/query", route]]);
+  withWorker();
+  expect([await read(mate), asked]).toEqual([200, ["/api/query", "/"]]);
+  expect([await read(stranger), asked]).toEqual([404, ["/api/query"]]);
+  expect([await read({ ...mate, token: "made up" }), asked]).toEqual([401, ["/api/query"]]);
+  edgeDown = true;
+  expect([await read(mate), asked]).toEqual([200, ["/api/query", "/", route]]);
 });

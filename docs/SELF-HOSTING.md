@@ -947,6 +947,7 @@ The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 | `VITE_POSTHOG_HOST` | No | PostHog ingest host |
 | `VITE_CODECAST_INGEST_KEY` | No | Ingest key for the web error sink, or `off` (see Telemetry) |
 | `VITE_GOOGLE_ADS_SEND_TO` | No | Google Ads conversion tag, empty by default (see Telemetry) |
+| `PICTURE_EDGE_URL`, `PICTURE_PASS_SECRET` | No | A Cloudflare Worker (`infra/picture-edge`) that sends the bytes of closed pictures, and the secret it shares with the backend. Unset, the backend sends them itself, which is slower for everyone when many are opened at once |
 | `ARTIFACT_EDGE_URL` | No | Where `/a/<slug>` sends viewers. Default: `a.codecast.sh` on a codecast.sh backend, your backend's own `/cli/a/<slug>` otherwise (see Telemetry) |
 | `SENTRY_AUTH_TOKEN` | No | Source map upload (build-time) |
 | `SENTRY_ORG` | No | Sentry org (build-time) |

@@ -2,7 +2,8 @@
 // opens nothing by itself: the bytes come from a route that checks the reader's
 // sign-in, so they are fetched here with it and kept in memory only, never on
 // disk, and never for another account. Web and phone share this file.
-import { CLOSED_PICTURE_ROUTE, closedPictureToken } from "@codecast/shared/contracts/closedPictures";
+import { closedPictureToken } from "@codecast/shared/contracts/closedPictures";
+import { fetchClosedPicture } from "@codecast/shared/contracts/picturePass";
 
 export type ClosedPicture =
   | { state: "loading" }
@@ -67,7 +68,7 @@ async function toUrl(blob: Blob): Promise<string> {
 
 async function fetchPicture(server: string, token: string, jwt: string): Promise<{ picture: ClosedPicture; size: number }> {
   try {
-    const res = await fetch(`${server}${CLOSED_PICTURE_ROUTE}${token}`, { headers: { Authorization: `Bearer ${jwt}` }, cache: "no-store" });
+    const res = await fetchClosedPicture((url, init) => fetch(url, init), { api: server, site: server, token, signIn: { jwt } });
     if (res.status === 401) return { picture: SIGNED_OUT, size: 0 };
     if (res.status === 404) return { picture: { state: "refused" }, size: 0 };
     if (!res.ok) return { picture: { state: "failed" }, size: 0 };
