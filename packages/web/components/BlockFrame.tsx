@@ -1,5 +1,6 @@
 // The frame every rich block in a message wears: a cast-canvas and a mod's
-// fence alike. A header with the block's name and its controls (show the
+// fence alike. A canvas wears it `bare`: drawn whole on the thread's own
+// surface, its controls in a bar that comes with the pointer. Otherwise a header with the block's name and its controls (show the
 // source, copy it, open it fullscreen), a body that folds behind a fade past a
 // fixed height with a control to show all of it, and a fullscreen view. The
 // block draws only its content; the frame is what makes it read as codecast.
@@ -26,6 +27,7 @@ export function BlockFrame({
   copyText,
   copyLabel = "Copy",
   wide = false,
+  bare = false,
   measureKey,
   children,
   fullscreen: renderFullscreen,
@@ -41,6 +43,8 @@ export function BlockFrame({
   copyLabel?: string;
   /** Lets the fullscreen view run the width of the screen. */
   wide?: boolean;
+  /** No border, header row or fold: the block is part of the message, at its full height. */
+  bare?: boolean;
   /** Changes when the content does, so the fold is measured again. */
   measureKey?: unknown;
   /** The block, as it reads inline. A function draws a block that cannot be drawn twice: told the way out of
@@ -62,11 +66,11 @@ export function BlockFrame({
   // container, because the container's own box is capped and never grows.
   useWatchEffect(() => {
     const content = clipRef.current?.firstElementChild;
-    if (!content || showSource) return;
+    if (!content || showSource || bare) return;
     const ro = new ResizeObserver(() => setOverflowing(((content as HTMLElement).offsetHeight ?? 0) > COLLAPSE_PX));
     ro.observe(content);
     return () => ro.disconnect();
-  }, [showSource, measureKey]);
+  }, [showSource, measureKey, bare]);
 
   const handleCopy = useCallback(async () => {
     if (copyText === undefined) return;
@@ -93,8 +97,8 @@ export function BlockFrame({
   // `overflowing` only decides the fade and the control.
   const lifts = typeof children === "function";
   const inline = lifts ? children(fullscreen ? () => setFullscreen(false) : null) : children;
-  const capped = !expanded;
-  const collapsed = overflowing && !expanded;
+  const capped = !bare && !expanded;
+  const collapsed = capped && overflowing;
   const copyButton = (size: number) => copyText !== undefined && (
     <button onClick={handleCopy} className={headerBtn} title={copyLabel}>
       {copied ? <Check size={size} className="text-sol-cyan" /> : <Copy size={size} />}
@@ -102,8 +106,12 @@ export function BlockFrame({
   );
 
   return (
-    <div className="not-prose my-3 overflow-hidden rounded border border-sol-border/40 bg-sol-bg-alt">
-      <div className="flex items-center justify-between gap-2 border-b border-sol-border/40 px-3 py-1.5">
+    <div data-block-frame={bare ? "bare" : "framed"} className={bare ? "group/block not-prose relative my-4" : "not-prose my-3 overflow-hidden rounded border border-sol-border/40 bg-sol-bg-alt"}>
+      <div
+        className={bare
+          ? "absolute -top-3 right-2 z-10 flex max-w-[80%] items-center gap-2 rounded-full border border-sol-border/40 bg-sol-bg-alt px-2.5 py-0.5 opacity-0 shadow-sm transition-opacity group-hover/block:opacity-100 group-focus-within/block:opacity-100 [@media(hover:none)]:opacity-100"
+          : "flex items-center justify-between gap-2 border-b border-sol-border/40 px-3 py-1.5"}
+      >
         {title ? (
           <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-sol-text-muted">
             {icon}
@@ -128,7 +136,7 @@ export function BlockFrame({
         <div className="px-1">{source}</div>
       ) : (
         <>
-          <div ref={clipRef} className="relative overflow-hidden" style={capped ? { maxHeight: COLLAPSE_PX } : undefined}>
+          <div ref={clipRef} className={bare ? "relative" : "relative overflow-hidden"} style={capped ? { maxHeight: COLLAPSE_PX } : undefined}>
             {inline}
             {collapsed && (
               <div
@@ -137,7 +145,7 @@ export function BlockFrame({
               />
             )}
           </div>
-          {overflowing && (
+          {overflowing && !bare && (
             <button
               onClick={() => setExpanded((v) => !v)}
               className="flex w-full items-center justify-center gap-1 border-t border-sol-border/40 py-1 text-meta text-sol-text-dim hover:bg-sol-bg-highlight/40 hover:text-sol-text-secondary transition-colors"

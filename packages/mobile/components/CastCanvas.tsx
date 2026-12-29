@@ -121,7 +121,7 @@ export function CastCanvas({ code, live = false }: { code: string; live?: boolea
     if (!fullscreen) return null;
     if (!runs) return buildCanvasShell(drawn, solTokensCss(), CONVEX_ORIGIN);
     const tokens = Object.fromEntries(Object.entries(solTokens(Theme)).map(([k, v]) => [k.replace(/^--/, ''), v])) as PageThemeTokens;
-    return buildLiveCanvas(coverClosedPictures(code, { surface: Theme.bgAlt, text: Theme.textMuted }), { tokens, theme: getActiveScheme(), imageOrigins: [CONVEX_ORIGIN, MEDIA_ORIGIN] });
+    return buildLiveCanvas(coverClosedPictures(code, { surface: Theme.bgAlt, text: Theme.textMuted }), { tokens, theme: getActiveScheme(), imageOrigins: [CONVEX_ORIGIN, MEDIA_ORIGIN], inset: '16px 20px' });
   }, [fullscreen, runs, code, drawn, appearance]);
 
   if (!code.trim() || !WebViewComp) return null;

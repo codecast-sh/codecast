@@ -20,6 +20,7 @@
 // Pure strings, used by web (srcdoc) and the phone (the WebView's document).
 
 import { canvasBaseCss } from "./canvasBase";
+import { isPageCanvas } from "./isLiveCanvas";
 import { CANVAS_CHARTS_SOURCE, CANVAS_RUNTIME_SOURCE } from "./liveCanvasRuntimeSource";
 import { injectPageTheme, PAGE_ESCAPE_MESSAGE, PAGE_HEIGHT_MESSAGE, type PageThemeTokens } from "./pageTheme";
 
@@ -41,7 +42,7 @@ const FONT_FACE =
 
 // Controls sit on the canvas's palette until it styles them itself (:where has no weight).
 const LIVE_CSS =
-  "body{margin:0;padding:16px 20px;overflow-wrap:break-word}img,svg,video,canvas{max-width:100%}" +
+  "body{overflow-wrap:break-word}img,svg,video,canvas{max-width:100%}" +
   ":where(button,select,input,textarea){font:inherit;font-size:12px;color:inherit;accent-color:var(--sol-blue)}" +
   ":where(button,select,textarea,input:not([type=range],[type=checkbox],[type=radio],[type=color])){background:var(--sol-card);border:1px solid color-mix(in srgb,var(--sol-border) 45%,transparent);border-radius:6px;padding:4px 10px}" +
   ":where(button){cursor:pointer}:where(button:hover){background:var(--sol-bg-highlight)}" +
@@ -96,16 +97,18 @@ export interface LiveCanvasOptions {
   theme: "light" | "dark";
   /** Our own origins a picture may come from. */
   imageOrigins: readonly string[];
+  /** Room around a canvas whose frame reaches the edges of the screen. A whole page brings its own. */
+  inset?: string;
 }
 
 /** The document that runs `code`: ours outside, the canvas in the frame it holds. */
-export function buildLiveCanvas(code: string, { tokens, theme, imageOrigins }: LiveCanvasOptions): string {
+export function buildLiveCanvas(code: string, { tokens, theme, imageOrigins, inset = "0" }: LiveCanvasOptions): string {
   const policy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${attr(liveCanvasPolicy(imageOrigins))}"><meta name="viewport" content="width=device-width, initial-scale=1">`;
   const charts = code.includes("cast-chart") ? `<script>${CANVAS_CHARTS_SOURCE}</script>` : "";
   // A declarative shadow root is the one place the runtime could not see a frame being added.
   const body = code.replace(/shadowroot(?=[a-z]*\s*=)/gi, "data-shadowroot");
   const inner = injectPageTheme(
-    `<!doctype html><html data-codecast-theme="${theme}"><head>${policy}<script>${CANVAS_RUNTIME_SOURCE}</script>${charts}<style>${FONT_FACE}${canvasBaseCss("html")}${LIVE_CSS}</style></head><body>${body}</body></html>`,
+    `<!doctype html><html data-codecast-theme="${theme}"><head>${policy}<script>${CANVAS_RUNTIME_SOURCE}</script>${charts}<style>${FONT_FACE}${canvasBaseCss("html")}${LIVE_CSS}${isPageCanvas(code) ? "" : `body{margin:0;padding:${inset}}`}</style></head><body>${body}</body></html>`,
     tokens,
   );
   return `<!doctype html><html><head>${policy}<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style></head><body><script>${RELAY}</script><iframe sandbox="allow-scripts" title="Canvas" srcdoc="${attr(inner)}"></iframe></body></html>`;

@@ -31,9 +31,9 @@ Real canvases, drawn by the same component the app uses. Pick an example or a th
 - **You can try things in it.** Turn a model, drag a slider, step through an algorithm, run a simulation. Tabs, sortable tables and charts with hover labels are built in.
 - **Pictures show in the message.** When an agent wants to show you a screenshot or a chart it rendered, it uploads the image, so you see the picture rather than a path on its machine that your browser can't open.
 
-## The canvas header
+## The canvas controls
 
-The header shows the canvas's title and three buttons: **Show source** to see the HTML behind it, **Copy HTML**, and **Fullscreen**. Press **Esc** to leave fullscreen. A tall canvas folds behind a **Show all** button so it never swallows the conversation.
+A canvas is drawn as part of the message, at its full height. Point at it to see its title and three buttons: **Show source** to see the HTML behind it, **Copy HTML**, and **Fullscreen**. Press **Esc** to leave fullscreen.
 
 ## Where canvases show up
 
