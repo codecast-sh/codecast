@@ -660,12 +660,12 @@ export function generateClaudeCodeJsonl(
 }
 
 /** `projectsDir` is another config dir's projects tree (a provider profile's). */
-export function writeClaudeCodeSession(jsonl: string, sessionId: string, projectPath?: string, projectsDir?: string): { sessionId: string; filePath: string } {
+export function writeClaudeCodeSession(jsonl: string, sessionId: string, projectPath?: string, projectsDir?: string, write: (file: string, text: string) => void = fs.writeFileSync): { sessionId: string; filePath: string } {
   const projectSlug = localClaudeProjectDirName(projectPath || process.cwd());
   const projectDir = path.join(projectsDir ?? inheritedClaudeProjectsDir(), projectSlug);
   fs.mkdirSync(projectDir, { recursive: true });
   const filePath = path.join(projectDir, `${sessionId}.jsonl`);
-  fs.writeFileSync(filePath, jsonl);
+  write(filePath, jsonl);
   return { sessionId, filePath };
 }
 
@@ -1030,7 +1030,7 @@ export function writePiSession(jsonl: string, sessionId: string, cwd: string, pi
  * `codex resume <id>` only finds files named `rollout-*`: any other name answers
  * "No saved session found". Only an import the app-server opens by path may differ.
  */
-export function writeCodexSession(jsonl: string, sessionId: string, name = "rollout", codexHome?: string): { sessionId: string; filePath: string } {
+export function writeCodexSession(jsonl: string, sessionId: string, name = "rollout", codexHome?: string, write: (file: string, text: string) => void = fs.writeFileSync): { sessionId: string; filePath: string } {
   const now = new Date();
   const dateDir = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}`;
   const ts = now.toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -1038,6 +1038,6 @@ export function writeCodexSession(jsonl: string, sessionId: string, name = "roll
   const sessionsDir = path.join(codexHome || process.env.CODEX_HOME || path.join(process.env.HOME!, ".codex"), "sessions", dateDir);
   fs.mkdirSync(sessionsDir, { recursive: true });
   const filePath = path.join(sessionsDir, fileName);
-  fs.writeFileSync(filePath, jsonl);
+  write(filePath, jsonl);
   return { sessionId, filePath };
 }
