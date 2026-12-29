@@ -2381,11 +2381,6 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // Whether stopping a turn that has subagents running asks first, listing
   // them (StopConfirm). Absent means ask; stamped LWW, about the person.
   confirm_stop_subagents?: boolean;
-  // Fold the pinned thread-state panel above the composer down to its headline
-  // row. Expanded by default — the panel exists to be read on arrival — and
-  // left unstamped, so it stays a per-device reading preference like the other
-  // layout toggles.
-  thread_state_collapsed?: boolean;
   // The ask whose card docked above the composer (Modern) is folded to one
   // row: the Needs you mark, the question and its place. Keyed by the ask, so
   // a new one arrives open with its question, reasoning and options. Per-device
@@ -8393,7 +8388,7 @@ export const PER_DEVICE_UI_KEYS = new Set([
   "visual_style", "modern_style", "mobile_modern_style", "mobile_text_size",
   "sidebar_collapsed", "zen_mode", "nav_sections", "workspace",
   "sticky_headers_disabled", "diff_panel_open",
-  "trigger_prompt_height", "thread_state_collapsed", "decision_dock_folded", "calls_list_open", "people_view", "float_face_size",
+  "trigger_prompt_height", "decision_dock_folded", "calls_list_open", "people_view", "float_face_size",
   "call_mic_device_id", "call_camera_device_id",
   "call_speaker_device_id",
 ]);

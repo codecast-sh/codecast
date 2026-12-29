@@ -71,6 +71,10 @@ describe("appendToDraft", () => {
   test("trailing whitespace in draft is collapsed before the gap", () => {
     expect(appendToDraft("existing\n\n", "added")).toBe("existing\n\nadded");
   });
+  test("a quote leaves the caret under it, so the answer is not part of the quote", () => {
+    expect(appendToDraft("", "> pick a day")).toBe("> pick a day\n\n");
+    expect(appendToDraft("> pick a day\n\nThursday", "> OK the waiver")).toBe("> pick a day\n\nThursday\n\n> OK the waiver\n\n");
+  });
 });
 
 describe("sortPendingComments", () => {

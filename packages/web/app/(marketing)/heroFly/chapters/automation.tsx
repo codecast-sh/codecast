@@ -9,7 +9,7 @@
  */
 
 import { useMemo, useState } from "react";
-import { ThreadStatePanelView } from "@/components/ThreadStatePanel";
+import { ThreadStateCard } from "@/components/ThreadStatePanel";
 import { TriggerRowItem, type TriggerVerbAction } from "@/components/TriggerRow";
 import { WorkflowGraphView } from "@/components/WorkflowGraphView";
 import { WorkflowRunPanel } from "@/components/WorkflowContextPanel";
@@ -115,19 +115,16 @@ export function AutomationSurface({ now }: PartProps) {
     const pinned = pinnedState(p);
     const gate = p === "gate" || p === "rearmed";
     return (
-      <ThreadStatePanelView
-        key={gate ? "gate" : "run"}
-        conversationId={SESSIONS.lead.id}
-        threadState={pinned.text}
-        threadStateAt={wall - 4_000}
-        threadStateMsgCount={pinned.messages}
-        threadStateStatus={pinned.status}
-        messageCount={pinned.messages}
-        now={wall}
-        collapsed={false}
-        prStatus={null}
-        onToggle={noop}
-      />
+      <div key={gate ? "gate" : "run"} className="mx-5 my-1.5 overflow-hidden rounded-xl border border-sol-border bg-sol-card">
+        <ThreadStateCard
+          threadState={pinned.text}
+          threadStateAt={wall - 4_000}
+          threadStateMsgCount={pinned.messages}
+          threadStateStatus={pinned.status}
+          messageCount={pinned.messages}
+          now={wall}
+        />
+      </div>
     );
   };
 

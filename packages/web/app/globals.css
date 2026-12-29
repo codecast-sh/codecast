@@ -6044,7 +6044,7 @@ html[lang="zh-CN"] {
   text-decoration-color: currentColor;
 }
 
-/* The pinned state above the composer: the status is a word. */
+/* The goal above the composer: its status is a word. */
 .minimal-style [data-cc-thread-state] span[class*="rounded-full"][class*="border"] {
   padding: 0;
   border: 0;
@@ -8073,6 +8073,15 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   color: var(--sol-text-muted);
 }
 
+/* The pinned state on the composer's status line (ThreadStatePanel). Resting
+   words give it the line; while the session works, the live words lead and it
+   keeps only a pin and how much it asks. */
+[data-cc-composer-meta] > [data-cc-state-line] { margin-right: auto; }
+[data-cc-composer-meta]:not([data-cc-status-live]) > [data-cc-state-line] ~ p,
+[data-cc-status-live] [data-cc-state-rest] { display: none; }
+[data-cc-status-live] [data-cc-state-tucked] { display: flex; }
+[data-cc-status-live] > [data-cc-state-line] { order: 1; flex: none; }
+
 /* ---- MODERN · COMPOSER -----------------------------------------------------
    One rounded field (14px) on the conversation's column, with a hairline and
    a soft shadow; the controls (model and effort, the permission mode, and on
@@ -8114,6 +8123,17 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The send buttons lie over the row's end, so the words stop short of them. */
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > [data-cc-state-line] {
+  flex: 0 1 auto;
+  height: 30px;
+  margin: 0 150px 0 8px;
+}
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-status-live] > p { flex: 0 1 auto; }
+@media (max-width: 639px) {
+  .modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > [data-cc-state-line] { margin-right: 84px; }
+  [data-cc-state-line] [data-cc-state-age] { display: none; }
 }
 .modern-style [data-cc-composer-stack="dock"] [data-cc-composer-controls] {
   order: -1;

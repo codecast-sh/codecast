@@ -3,27 +3,10 @@
 // line and reached nothing: the row only unfolded the dock, and the line was
 // plain text. Each press here must open the sheet; only the chevron folds.
 // Run: bun test components/conversation/__tests__/decisionOpenPaths.mount.test.tsx
-import { afterAll, describe, expect, test } from "bun:test";
-import { JSDOM } from "jsdom";
-import { replaceGlobals } from "../../../test-helpers/globals";
-import { closeDomWindow } from "../../../test-helpers/domGlobals";
+import { describe, expect, test } from "bun:test";
+import { installModernDom } from "../../../test-helpers/modernDom";
 
-const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/" });
-const restoreGlobals = replaceGlobals({
-  window: dom.window,
-  document: dom.window.document,
-  navigator: dom.window.navigator,
-  HTMLElement: dom.window.HTMLElement,
-  Element: dom.window.Element,
-  Node: dom.window.Node,
-  MutationObserver: dom.window.MutationObserver,
-  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-});
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-afterAll(() => {
-  closeDomWindow(dom);
-  restoreGlobals();
-});
+const dom = installModernDom();
 
 const React = await import("react");
 const { act } = React;
@@ -71,25 +54,28 @@ describe("the docked decision opens from its question", () => {
 describe("the pinned state's You line opens the docked decision", () => {
   const state = "Waiting on Alex: widen the line?\nYou: answer the card on widening the line\nDone: copy fix live";
   const panel = (onOpenDecision?: () => void) => (
-    <ThreadStatePanelView conversationId="c1" threadState={state} threadStateAt={Date.now()} threadStateMsgCount={10} threadStateStatus="blocked" messageCount={10} now={Date.now()} collapsed={false} prStatus={null} onToggle={() => {}} onOpenDecision={onOpenDecision} />
+    <ThreadStatePanelView conversationId="c1" threadState={state} threadStateAt={Date.now()} threadStateMsgCount={10} threadStateStatus="blocked" messageCount={10} now={Date.now()} prStatus={null} onOpenDecision={onOpenDecision} />
   );
 
-  test("with a decision docked, the line and its Open button open it, once per press", () => {
+  test("with a decision docked, the ask and its Open button open it, once per press", () => {
     let opened = 0;
     const { host, unmount } = mount(panel(() => { opened++; }));
-    const open = host.querySelector("[data-state-open-decision]");
-    expect(open).not.toBeNull();
-    click(open);
+    // The card stands in a portal; opening the decision puts it away.
+    const card = () => { click(host.querySelector("[data-cc-state-line] button")); return document.querySelector("[data-cc-state-card]")!; };
+    click(card().querySelector("[data-state-open-decision]"));
     expect(opened).toBe(1);
-    click(open!.parentElement!.querySelector("span"));
+    expect(document.querySelector("[data-cc-state-card]")).toBeNull();
+    click(card().querySelector("li span"));
     expect(opened).toBe(2);
     unmount();
   });
 
-  test("with none docked, the line stays plain text", () => {
+  test("with none docked, the ask stays plain text", () => {
     const { host, unmount } = mount(panel(undefined));
-    expect(host.querySelector("[data-state-open-decision]")).toBeNull();
-    expect(host.textContent).toContain("answer the card on widening the line");
+    click(host.querySelector("[data-cc-state-line] button"));
+    const card = document.querySelector("[data-cc-state-card]")!;
+    expect(card.querySelector("[data-state-open-decision]")).toBeNull();
+    expect(card.textContent).toContain("answer the card on widening the line");
     unmount();
   });
 

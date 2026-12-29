@@ -1,4 +1,4 @@
-import { forwardRef, type FormEventHandler, type ReactElement, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
+import { forwardRef, isValidElement, type FormEventHandler, type ReactElement, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
 import { ListEnd } from "lucide-react";
 import { ComposerFade } from "./ComposerFade";
 import { composerColumn, FIELD_SIZING_STYLE } from "./composerLayout";
@@ -21,6 +21,7 @@ export function ComposerShell({
   onSubmit,
   before,
   meta,
+  state,
   metaEnd,
   between,
   tab,
@@ -50,9 +51,12 @@ export function ComposerShell({
   before?: ReactNode;
   /** The status line's left side: what the session is doing now. */
   meta?: ReactNode;
+  /** The pinned state, on the status line: it takes the line while `meta` has
+   *  nothing live to say, and shrinks to a pin while it does. */
+  state?: ReactNode;
   /** The status line's right side (the permission mode dot). */
   metaEnd?: ReactNode;
-  /** Between the status line and the field (thread state, menus). */
+  /** Between the status line and the field (the session's goal, menus). */
   between?: ReactNode;
   /** First of the status row's controls: the branch map's button. */
   tab?: ReactNode;
@@ -70,6 +74,8 @@ export function ComposerShell({
   // Which composer this is, for the Modern style's layout (app/globals.css
   // "MODERN · COMPOSER"): only the conversation's docked one changes shape.
   const variant = bare ? "bare" : inline ? "inline" : hero ? "hero" : "dock";
+  // Resting words ("Ready", "Session idle") are marked data-quiet where they are written.
+  const live = !!meta && typeof meta !== "string" && !(isValidElement<{ "data-quiet"?: boolean }>(meta) && meta.props["data-quiet"]);
   return (
     // The z-index lifts the composer over an opened picture's backdrop only on
     // a positioned box: the docked composer is sticky, and the hero and inline
@@ -84,11 +90,12 @@ export function ComposerShell({
               left side carries the live status (or nothing); the right side
               is the send-options "?" and the permission mode dot. */}
           {!bare && (
-            <div data-cc-composer-meta className={`mx-auto mb-1 min-h-[18px] flex justify-between items-center ${colClass} ${lightboxOpen ? "hidden" : ""}`}>
+            <div data-cc-composer-meta data-cc-status-live={live ? "" : undefined} className={`mx-auto mb-1 min-h-[18px] flex justify-between items-center ${colClass} ${lightboxOpen ? "hidden" : ""}`}>
+              {state}
               <p className="text-meta text-sol-text-muted pl-1">
                 {meta}
               </p>
-              <div data-cc-composer-controls className="flex items-center gap-2">
+              <div data-cc-composer-controls className="order-2 flex items-center gap-2">
                 {tab}
                 {metaEnd}
               </div>

@@ -6,6 +6,7 @@ import {
   threadStateHeadline,
   threadStateCardLine,
   threadStateRows,
+  threadStateAskItems,
   threadStateAskParts,
   threadStateFreshness,
   parseThreadStateStatus,
@@ -270,6 +271,18 @@ describe("threadStateRows", () => {
     expect(threadStateRows('Proven\nNote: see below\n```json\n{"outcome": "red", "evidence": "lo…')).toEqual([
       { label: "Note", text: "see below" },
     ]);
+  });
+});
+
+describe("threadStateAskItems", () => {
+  const asks = (text: string) => threadStateAskItems(threadStateRows(`Head\n${text}`));
+  test("each You line is an ask, and so is each part of a list run together with semicolons", () => {
+    expect(asks("You: OK the waiver\nDone: booked\nYou: pick a time")).toEqual(["OK the waiver", "pick a time"]);
+    expect(asks("You: call the clinic; OK the waiver; pick a time.")).toEqual(["Call the clinic", "OK the waiver", "Pick a time"]);
+  });
+  test("one semicolon is punctuation, and a command is never cut", () => {
+    expect(asks("You: allow it? Checks go on; fixes wait")).toEqual(["allow it? Checks go on; fixes wait"]);
+    expect(asks("You: run `a; b; c`")).toEqual(["run `a; b; c`"]);
   });
 });
 

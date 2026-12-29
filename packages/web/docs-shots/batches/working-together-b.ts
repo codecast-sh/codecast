@@ -113,9 +113,9 @@ export const WORKING_TOGETHER_B: Shot[] = [
   {
     name: "thread-state/pinned-panel",
     route: BACKOFF,
-    viewport: { width: 1000, height: 800 },
-    steps: [closeSheet, { wait: "[data-cc-thread-state]", text: "STAGING_API_KEY" }, { sleep: 600 }],
-    crop: { selector: "[data-cc-thread-state]", include: "[data-cc-composer-box=dock]", pad: 12 },
+    viewport: { width: 1000, height: 1040 },
+    steps: [closeSheet, { wait: "[data-cc-state-line]", text: "STAGING_API_KEY" }, { click: "[data-cc-state-line] button" }, { wait: "[data-cc-state-card]" }, { sleep: 600 }],
+    crop: { selector: "[data-cc-state-card]", include: "[data-cc-composer-box=dock]", pad: 12 },
     frame: "element",
     out: "public/documentation/thread-state/pinned-panel.webp",
   },

@@ -1,11 +1,10 @@
 "use client";
 
 import React, { memo, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useLayoutFlag } from "../hooks/useOverflows";
-import { Check, ChevronDown, Copy, Maximize2, X } from "lucide-react";
+import { Check, Copy, Maximize2, Pin, PinOff, Reply } from "lucide-react";
 import { useDecisionOpener } from "../lib/decisionOpenRegistry";
 import { toast } from "sonner";
-import { threadStateAskParts, type ThreadStateRow, type ThreadStateStatus } from "@codecast/shared/contracts";
+import { threadStateAskItems, threadStateAskParts, type ThreadStateRow, type ThreadStateStatus } from "@codecast/shared/contracts";
 import { placedInboxVersion, sidebarStatusOf, subscribePlacedInbox, useInboxStore } from "../store/inboxStore";
 import { withoutUndo } from "../store/undoStack";
 import { useCoarseNow } from "../hooks/useCoarseNow";
@@ -13,30 +12,32 @@ import { PrStack, PrStatusChip } from "./PrStatusChip";
 import { sessionPullRequestsSig, titledSessionPullRequests, type LinkedPr } from "../lib/sessionPullRequests";
 import { TextWithMentions } from "./EntityIdPill";
 import { threadStateView, THREAD_STATE_STATUS_META, type ThreadStateView } from "../lib/threadState";
+import type { SessionStatus } from "../lib/sessionStatus";
 import { copyText } from "../lib/copyText";
 import { PriorityPinLineView } from "./priorities/PriorityPinLine";
 import { usePriorityPinLine } from "../hooks/usePriorityPinLine";
+import { SessionStatusMark } from "./inbox/SessionStatusMark";
+import { useReviewComposer } from "./reviewContext";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./ui/popover";
 import type { PriorityPinLine } from "@codecast/shared/contracts/priorities";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
-// The pinned thread state, rendered directly above the composer: the agent's own
-// standing answer to "where does this thread stand?", so a human opening a long
-// or multi-party session sees the situation before reading any of it.
+// The pinned thread state: the agent's own standing answer to "where does this
+// thread stand?".
 //
-// The header is the answer: the status chip and the headline, on one line
-// whether the panel is open or folded. Below it each later line is a row in an
-// aligned grid, styled by its label: `You` is the ask, `Done` a quiet
-// checklist, `Next` what happens next.
+// At rest it is one line inside the composer, in the status line's place, so it
+// takes no height of its own: the status mark, the words (the first ask while
+// the session waits on the person, the headline otherwise), how many asks there
+// are, and the age. Pressing it opens the whole state as a card standing on the
+// composer. The card stays up while the person types, so the asks can be read
+// and answered one by one: each ask quotes itself into the message.
 //
-// Age stays honest without crying wolf. The header always says how old the
-// state is; once the thread has run well past it, it also counts the messages
-// since and turns yellow. Past that the view is null and the panel disappears
-// (lib/threadState decides the cutoff).
-
-const TONE: Record<ThreadStateView["freshness"], { bar: string; label: string; meta: string }> = {
-  fresh: { bar: "border-l-sol-cyan/70", label: "text-sol-cyan/80", meta: "text-sol-text-dim" },
-  aging: { bar: "border-l-sol-yellow/70", label: "text-sol-yellow/90", meta: "text-sol-yellow/70" },
-};
+// While an agent runs, the status line says so and this shrinks to a pin and
+// its ask count (ComposerShell's data-cc-status-live, app/globals.css).
+//
+// Age stays honest without crying wolf: once the thread has run well past the
+// state it counts the messages since and turns yellow. Past that the view is
+// null and the line is gone (lib/threadState decides the cutoff).
 
 export const ThreadStatePanel = memo(function ThreadStatePanel({
   conversationId,
@@ -46,6 +47,7 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
   threadStateStatus,
   messageCount,
   canClear = true,
+  strip = false,
 }: {
   conversationId: string;
   threadState?: string | null;
@@ -54,14 +56,14 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
   threadStateStatus?: string | null;
   messageCount?: number | null;
   canClear?: boolean;
+  /** No composer to sit in (a reader, a permission prompt): a line of its own. */
+  strip?: boolean;
 }) {
   // The age and the stale cutoff are time-driven, not field-driven — without a
   // coarse ticker the panel would keep claiming "just now" for hours.
   const now = useCoarseNow(30_000);
-  const collapsed = useInboxStore((s) => s.clientState?.ui?.thread_state_collapsed === true);
-  // The pull request this session shepherds. It sits in the same seam above the
-  // composer because it answers the same question the pinned state does: what
-  // is this session waiting on. The field only changes when the shepherd
+  // The pull request this session shepherds. It sits beside the pinned state
+  // because it answers the same question: what is this session waiting on. The field only changes when the shepherd
   // rewrites it, so subscribing to it directly does not follow row churn.
   const prStatus = useInboxStore((s) => s.sessions[conversationId]?.pr_status ?? null);
   // The status the sidebar shows this session under: the chip shows the pin's
@@ -78,13 +80,10 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
   const prSig = useInboxStore((s) => sessionPullRequestsSig(s as any, conversationId));
   const linkedPrs = useMemo(() => titledSessionPullRequests(useInboxStore.getState() as any, conversationId), [prSig, conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The decision docked under this panel, when there is one: the `You` line
-  // usually names it ("answer the card…"), so pressing the line opens it.
+  // The decision docked above the composer, when there is one: the ask usually
+  // names it ("answer the card…"), so pressing the ask opens it.
   const openDecision = useDecisionOpener(conversationId);
   const priorityLine = usePriorityPinLine(conversationId);
-
-  const toggle = () =>
-    useInboxStore.getState().updateClientUI({ thread_state_collapsed: !collapsed });
 
   const clear = (headline: string) => {
     // Nulls, not undefined: the patch rail reads null as an explicit clear and
@@ -123,39 +122,17 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
       placed={placed}
       messageCount={messageCount}
       now={now}
-      collapsed={collapsed}
       onOpenDecision={openDecision ?? undefined}
       prStatus={prStatus}
       linkedPrs={linkedPrs}
       priorityLine={priorityLine}
-      onToggle={toggle}
+      strip={strip}
       onClear={canClear ? clear : undefined}
     />
   );
 });
 
-/** The panel drawn from props: the state, the clock, whether it is folded, and
- *  the pull request beside it. ThreadStatePanel feeds it from the store; a
- *  surface outside the app feeds it fixtures. Without `onClear` it offers no
- *  clear. */
-export function ThreadStatePanelView({
-  conversationId,
-  threadState,
-  threadStateAt,
-  threadStateMsgCount,
-  threadStateStatus,
-  placed,
-  messageCount,
-  now,
-  collapsed,
-  prStatus,
-  linkedPrs = [],
-  priorityLine = null,
-  onToggle,
-  onClear,
-  onOpenDecision,
-}: {
-  conversationId: string;
+type StateFields = {
   threadState?: string | null;
   threadStateAt?: number | null;
   threadStateMsgCount?: number | null;
@@ -164,189 +141,213 @@ export function ThreadStatePanelView({
   placed?: ThreadStateStatus | null;
   messageCount?: number | null;
   now: number;
-  collapsed: boolean;
+};
+
+/** Everything both faces draw, read once from the fields. Null when nothing is pinned, or what is has gone stale. */
+function readState(f: StateFields) {
+  const view = threadStateView(
+    { thread_state: f.threadState, thread_state_at: f.threadStateAt, thread_state_msg_count: f.threadStateMsgCount, thread_state_status: f.threadStateStatus },
+    f.messageCount ?? 0,
+    f.now,
+    f.placed,
+  );
+  if (!view) return null;
+  // Where the inbox files the session elsewhere (a pin a later turn left
+  // behind), the mark says where it files: this line and the sidebar name the
+  // same status, never a pin's claim beside silence.
+  return { view, asks: threadStateAskItems(view.rows), status: view.status ?? f.placed ?? null };
+}
+type ReadState = NonNullable<ReturnType<typeof readState>>;
+
+const MARK: Record<ThreadStateStatus, SessionStatus> = { blocked: "needs_you", working: "working", done: "done", dormant: "dormant" };
+
+const stampTone = (view: ThreadStateView) => (view.freshness === "aging" ? "text-sol-yellow/80" : "text-sol-text-dim");
+
+/** The line and its card, drawn from props. ThreadStatePanel feeds it from the
+ *  store; a test or a surface outside the app feeds it fixtures. Without
+ *  `onClear` it offers no clear. */
+export function ThreadStatePanelView({
+  conversationId,
+  prStatus,
+  linkedPrs = [],
+  priorityLine = null,
+  onClear,
+  onOpenDecision,
+  strip = false,
+  ...fields
+}: StateFields & {
+  conversationId: string;
   prStatus: React.ComponentProps<typeof PrStatusChip>["status"];
   linkedPrs?: readonly LinkedPr[];
-  /** The priority this session serves: Codecast's line under the header, shown folded or open. */
+  /** The priority this session serves: Codecast's line at the foot of the card. */
   priorityLine?: PriorityPinLine | null;
-  onToggle: () => void;
   onClear?: (headline: string) => void;
-  /** Opens the decision docked below, when the thread has one open. */
+  /** Opens the decision docked above the composer, when the thread has one open. */
+  onOpenDecision?: () => void;
+  strip?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  useWatchEffect(() => setOpen(false), [conversationId]);
+  const lineRef = useRef<HTMLDivElement>(null);
+  // The card stands on the composer's box, whole, so the box stays in view to
+  // type in; the strip has no box and the card stands on the line.
+  const anchor = useMemo(() => ({
+    get current() {
+      const line = lineRef.current;
+      const box = line?.closest("[data-cc-composer-stack]")?.querySelector<HTMLElement>("[data-cc-composer-box]");
+      const row = line?.closest<HTMLElement>("[data-cc-composer-meta]");
+      if (!box || !row) return line!;
+      // Classic keeps the status row above the box, Modern inside it: the higher one, so the card never covers its own line.
+      return row.getBoundingClientRect().top < box.getBoundingClientRect().top ? row : box;
+    },
+  }), []);
+
+  const state = readState(fields);
+  const otherPrs = prStatus ? linkedPrs.filter((p) => p.id !== String(prStatus.pr_id)) : linkedPrs;
+  // Alone (no pinned state, no shepherd), the pull requests earn their place
+  // only when one still moves or carries this session's own commits.
+  if (!state && !prStatus && !otherPrs.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return null;
+
+  const line = (
+    <div ref={lineRef} data-cc-state-line className="flex min-w-0 items-center gap-2 text-meta">
+      {state && (
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger asChild>
+            <StateTrigger state={state} />
+          </PopoverTrigger>
+          {/* After the trigger: on mount Radix makes the trigger the anchor too, and the last one set wins. */}
+          <PopoverAnchor virtualRef={anchor} />
+          <PopoverContent
+            side="top"
+            align="start"
+            sideOffset={8}
+            aria-label="Pinned state"
+            data-cc-state-card
+            className="w-[min(36rem,var(--radix-popover-trigger-width))] min-w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-xl p-0"
+            // Opening it leaves the caret where it was, and typing in the
+            // composer leaves it open.
+            onOpenAutoFocus={(e) => e.preventDefault()}
+            onCloseAutoFocus={(e) => e.preventDefault()}
+            onInteractOutside={(e) => {
+              if ((e.detail.originalEvent.target as Element | null)?.closest?.("[data-cc-composer-stack]")) e.preventDefault();
+            }}
+            // Escape in the composer stops the agent's turn: this one only closes the card.
+            onEscapeKeyDown={(e) => e.stopPropagation()}
+          >
+            <StateCard
+              state={state}
+              priorityLine={priorityLine}
+              onClear={onClear && (() => { setOpen(false); onClear(state.view.headline); })}
+              onOpenDecision={onOpenDecision && (() => { setOpen(false); onOpenDecision(); })}
+            />
+          </PopoverContent>
+        </Popover>
+      )}
+      <PrStack shepherd={prStatus} prs={otherPrs} />
+    </div>
+  );
+  return strip ? <div className="relative z-20 mx-auto conv-col w-full bg-sol-bg px-2 py-1 sm:px-4">{line}</div> : line;
+}
+
+/** The whole state as it stands open, for a surface that draws it in place. */
+export function ThreadStateCard(fields: StateFields) {
+  const state = readState(fields);
+  return state && <StateCard state={state} />;
+}
+
+const StateTrigger = React.forwardRef<HTMLButtonElement, { state: ReadState } & React.ButtonHTMLAttributes<HTMLButtonElement>>(
+  function StateTrigger({ state: { view, asks, status }, ...props }, ref) {
+    // Waiting on the person, the words are the ask itself, so only the asks
+    // past the first are counted; otherwise the headline, and every ask is.
+    const asking = asks.length > 0 && status === "blocked";
+    const words = asking ? plain(asks[0]) : view.headline;
+    const more = asks.length - (asking ? 1 : 0);
+    return (
+      <button
+        ref={ref}
+        type="button"
+        {...props}
+        title={words}
+        className="flex h-6 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left transition-colors hover:bg-sol-text/[0.06] data-[state=open]:bg-sol-text/[0.08]"
+      >
+        <span className="sr-only">{status ? THREAD_STATE_STATUS_META[status].label : "Pinned"}</span>
+        <span data-cc-state-rest className="flex min-w-0 items-center gap-1.5">
+          {status ? <SessionStatusMark status={MARK[status]} /> : <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sol-text-dim" />}
+          <span data-cc-state-words className={`min-w-0 truncate ${asking ? "text-sol-text" : "text-sol-text-muted"}`}>{words}</span>
+          {more > 0 && (asking ? <span className={COUNT}>+{more}</span> : <AskCount count={more} />)}
+          {view.stamp && <span data-cc-state-age className={`shrink-0 tabular-nums ${stampTone(view)}`}>{view.stamp}</span>}
+        </span>
+        <span data-cc-state-tucked className="hidden shrink-0 items-center gap-1.5">
+          <Pin className="h-3 w-3 text-sol-text-dim" strokeWidth={2} />
+          {asks.length > 0 && <AskCount count={asks.length} />}
+        </span>
+      </button>
+    );
+  },
+);
+
+const COUNT = "shrink-0 font-semibold tabular-nums text-sol-yellow";
+
+/** How many things the state asks of the person. */
+function AskCount({ count }: { count: number }) {
+  return <span data-cc-state-asks={count} title={`${count} for you`} className={`flex items-center gap-1 ${COUNT}`}><SessionStatusMark status="needs_you" quiet />{count}</span>;
+}
+
+const RULE = "border-t border-sol-border/50";
+
+function StateCard({ state: { view, asks }, priorityLine = null, onClear, onOpenDecision }: {
+  state: ReadState;
+  priorityLine?: PriorityPinLine | null;
+  onClear?: () => void;
   onOpenDecision?: () => void;
 }) {
-  // Long states expand in place instead of scrolling inside the panel: the body
-  // clamps at a readable height, and when the text runs past it a "Show all"
-  // control removes the clamp. `overflows` is measured only while clamped —
-  // measuring the unclamped body would always read "fits" and eat the control
-  // that collapses it back.
-  const [expanded, setExpanded] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useWatchEffect(() => setExpanded(false), [conversationId]);
-  const overflows = useLayoutFlag(bodyRef, (el) => el.scrollHeight > el.clientHeight + 1, [threadState, collapsed], !expanded);
-
-  const view = threadStateView(
-    {
-      thread_state: threadState,
-      thread_state_at: threadStateAt,
-      thread_state_msg_count: threadStateMsgCount,
-      thread_state_status: threadStateStatus,
-    },
-    messageCount ?? 0,
-    now,
-    placed,
-  );
-  const asks = view?.rows.filter(row => row.label && ASK_LABELS.has(row.label)) ?? [];
-  const otherPrs = prStatus ? linkedPrs.filter((p) => p.id !== String(prStatus.pr_id)) : linkedPrs;
-  if (!view) {
-    // Alone (no pinned state, no shepherd), the strip earns its place only
-    // when a pull request still moves or carries this session's own commits.
-    if (!prStatus && !otherPrs.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return null;
-    return (
-      <div className="relative z-20 bg-sol-bg pt-1.5">
-        <div className="mx-auto conv-col px-2 sm:px-4 pb-1.5 flex items-center gap-1 flex-wrap">
-          <PrStack shepherd={prStatus} prs={otherPrs} />
-        </div>
-      </div>
-    );
-  }
-
-  const tone = TONE[view.freshness];
-  // The declared status owns the bar when present — it is the semantic signal;
-  // freshness keeps the age and takes the bar over only on rows written before
-  // the status existed. Where the inbox files the session elsewhere (a pin a
-  // later turn left behind), the chip says where it files: the panel and the
-  // sidebar name the same status, never a pin's claim beside silence.
-  const shownStatus = view.status ?? placed ?? null;
-  const statusMeta = shownStatus ? THREAD_STATE_STATUS_META[shownStatus] : null;
-  const barClass = statusMeta ? statusMeta.bar : tone.bar;
-  const canClear = !!onClear;
-  const clear = () => onClear?.(view.headline);
-
+  const rest = view.rows.filter((row) => !isAskRow(row));
   return (
-    // z-20 clears the composer's own sticky layer: MessageInput pulls a 64px
-    // gradient fade UP over whatever sits above it (to fade scrolled messages
-    // behind the input), and without this the panel's last lines wash out under
-    // it. The panel is not scrolled content, so it belongs above that fade.
-    <div className="relative z-20 bg-sol-bg pt-1.5">
-      <div className="mx-auto conv-col px-2 sm:px-4 pb-1.5">
-        <div
-          className={`group rounded-xl border border-sol-border/40 border-l-2 ${barClass} bg-sol-bg-alt/60 overflow-hidden animate-in fade-in slide-in-from-bottom-1 duration-200`}
-        >
-          <div className="flex items-start gap-2 pl-3 pr-1.5 pt-[7px] pb-1.5">
-            <button
-              type="button"
-              onClick={onToggle}
-              title={collapsed ? "Show the full pinned state" : "Collapse the pinned state"}
-              aria-expanded={!collapsed}
-              className="flex flex-wrap items-start gap-x-2.5 gap-y-1 min-w-0 flex-1 text-left"
-            >
-              {statusMeta ? (
-                <span
-                  className={`mt-[3px] shrink-0 inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full border text-mark font-semibold uppercase tracking-wide ${statusMeta.chip}`}
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                  {statusMeta.label}
-                </span>
-              ) : (
-                <span className={`mt-[3px] shrink-0 text-mark uppercase tracking-wider font-semibold ${tone.label}`}>
-                  Pinned
-                </span>
-              )}
-              {/* Open on a narrow screen, the headline takes its own full line
-                  under the chip and the age instead of a sliver beside them. */}
-              <span
-                className={`min-w-0 text-[13.5px] leading-[1.45] font-semibold text-sol-text ${collapsed ? "flex-1 truncate" : "order-last basis-full break-words sm:order-none sm:basis-0 sm:flex-1"}`}
-              >
-                {view.headline}
-              </span>
-              {view.stamp && (
-                <span data-cc-tech className={`ml-auto mt-[3px] shrink-0 text-meta ${tone.meta}`}>{view.stamp}</span>
-              )}
-            </button>
-            <PrStack shepherd={prStatus} prs={otherPrs} />
-            <div className="flex items-center shrink-0">
-              {canClear && (
-                <button
-                  type="button"
-                  onClick={clear}
-                  title="Clear the pinned state"
-                  aria-label="Clear the pinned state"
-                  className="p-1 rounded text-sol-text-dim hover:text-sol-red hover:bg-sol-red/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all"
-                >
-                  <X className="w-3 h-3" strokeWidth={2.5} />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onToggle}
-                aria-label={collapsed ? "Expand" : "Collapse"}
-                className="p-1 rounded text-sol-text-dim hover:text-sol-text-muted hover:bg-sol-bg-highlight transition-colors"
-              >
-                <ChevronDown
-                  className={`w-3 h-3 transition-transform duration-200 ${collapsed ? "-rotate-90" : ""}`}
-                  strokeWidth={2.5}
-                />
-              </button>
-            </div>
-          </div>
-          {collapsed && asks.length > 0 && (
-            <div className="px-3 pb-2.5"><StateRows rows={asks} onOpenDecision={onOpenDecision} /></div>
-          )}
-          <PriorityPinLineView line={priorityLine} />
-          {!collapsed && view.rows.length > 0 && (
-            <div className="px-3 pb-2.5">
-              <div
-                ref={bodyRef}
-                className={`relative overflow-hidden transition-[max-height] duration-300 ${expanded ? "max-h-none" : "max-h-80"}`}
-              >
-                <StateRows rows={view.rows} onOpenDecision={onOpenDecision} />
-                {overflows && !expanded && (
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-sol-bg-alt to-transparent" />
-                )}
-              </div>
-              {(overflows || expanded) && (
-                <button
-                  type="button"
-                  onClick={() => setExpanded((e) => !e)}
-                  className="mt-1 flex items-center gap-1 text-meta font-medium text-sol-text-dim hover:text-sol-text-muted transition-colors"
-                >
-                  <ChevronDown
-                    className={`w-3 h-3 transition-transform duration-200 ${expanded ? "rotate-180" : ""}`}
-                    strokeWidth={2.5}
-                  />
-                  {expanded ? "Show less" : "Show all"}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+    <div className="flex max-h-[min(28rem,60vh)] flex-col">
+      <div className="flex shrink-0 items-start gap-3 py-2.5 pl-4 pr-3">
+        <span className="min-w-0 flex-1 break-words text-[13.5px] font-semibold leading-[1.45] text-sol-text">{view.headline}</span>
+        {view.stamp && <span className={`mt-0.5 shrink-0 text-meta tabular-nums ${stampTone(view)}`}>{view.stamp}</span>}
+        {onClear && (
+          <button
+            type="button"
+            onClick={onClear}
+            title="Clear the pinned state"
+            aria-label="Clear the pinned state"
+            className="-my-0.5 shrink-0 rounded p-1 text-sol-text-dim transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text"
+          >
+            <PinOff className="h-3.5 w-3.5" strokeWidth={2} />
+          </button>
+        )}
       </div>
+      <div className="min-h-0 overflow-y-auto">
+        {asks.length > 0 && (
+          <ul className={`p-1.5 ${RULE}`}>
+            {asks.map((ask, i) => <AskItem key={i} text={ask} onOpenDecision={onOpenDecision} />)}
+          </ul>
+        )}
+        {rest.length > 0 && <div className={`px-4 py-2.5 ${RULE}`}><StateRows rows={rest} /></div>}
+      </div>
+      <PriorityPinLineView line={priorityLine} />
     </div>
   );
 }
 
-/** Labels that mark the ask: `You`, and `Blocked` on notes written before it. */
-const ASK_LABELS = new Set(["You", "Blocked"]);
+const isAskRow = (row: ThreadStateRow) => threadStateAskItems([row]).length > 0;
+const plain = (ask: string) => { const { prose, command } = threadStateAskParts(ask); return (prose || command || "").replace(/`/g, ""); };
 
 /** A leading day and time on a `Next` item ("5:45 AM", "Fri 6:20 AM PT"). */
 const LEADING_TIME = /^((?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?\d{1,2}(?::\d{2})?\s?(?:AM|PM|am|pm)(?:\s+[A-Z]{1,3}T)?)[\s:,]+(?=\S)/;
 
 const items = (text: string) => text.split(/\s+·\s+/).map((s) => s.trim()).filter(Boolean);
 
-/** The lines under the headline: a narrow label column and the line beside it. */
-function StateRows({ rows, onOpenDecision }: { rows: ThreadStateRow[]; onOpenDecision?: () => void }) {
+/** What is not an ask: a narrow label column and the line beside it. */
+function StateRows({ rows }: { rows: ThreadStateRow[] }) {
   return (
     <div className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12.5px] leading-normal break-words">
-      {rows.map((row, i) => {
-        const ask = !!row.label && ASK_LABELS.has(row.label);
-        return (
+      {rows.map((row, i) => (
           <React.Fragment key={i}>
-            <span className={`text-meta ${ask ? "pt-[5px] font-semibold text-sol-yellow" : "pt-px text-sol-text-dim"}`}>
-              {row.label}
-            </span>
-            {ask ? (
-              <AskLine text={row.text} onOpenDecision={onOpenDecision} />
-            ) : row.label === "Done" ? (
+            {row.label && <span className="pt-px text-meta text-sol-text-dim">{row.label}</span>}
+            {row.label === "Done" ? (
               <span className="min-w-0 text-sol-text-muted">
                 {items(row.text).map((item, j) => (
                   <span key={j} className="mr-3.5 inline-block">
@@ -368,61 +369,63 @@ function StateRows({ rows, onOpenDecision }: { rows: ThreadStateRow[]; onOpenDec
                 })}
               </span>
             ) : (
-              <span className="min-w-0 text-sol-text-muted">
+              <span className={`min-w-0 text-sol-text-muted ${row.label ? "" : "col-span-2"}`}>
                 <RowText text={row.text} />
               </span>
             )}
           </React.Fragment>
-        );
-      })}
+      ))}
     </div>
   );
 }
 
-/** The ask, at full contrast on an amber wash. A command that ends it gets a
- *  line of its own and a copy button. With a decision open below, the prose
- *  opens it: the line says "answer the card", so it is the way to the card. */
-function AskLine({ text, onOpenDecision }: { text: string; onOpenDecision?: () => void }) {
+/** One ask. Pressing it answers it: the decision it names opens, else it quotes
+ *  itself into the composer. A command that ends it gets a line and a copy button. */
+function AskItem({ text, onOpenDecision }: { text: string; onOpenDecision?: () => void }) {
+  const composer = useReviewComposer();
   const { prose, command } = threadStateAskParts(text);
+  const act = onOpenDecision ?? (composer?.canSend ? () => composer.quote(text) : undefined);
+  const Icon = onOpenDecision ? Maximize2 : Reply;
+  const label = onOpenDecision ? "Open the decision" : "Answer in the message";
   return (
-    <div className="min-w-0 -ml-2 rounded-md border border-sol-yellow/20 bg-sol-yellow/[0.08] px-2 py-1 text-sol-text">
-      {prose && (onOpenDecision ? (
-        // The prose may hold live pills (links), which cannot sit inside a
-        // button: the row takes the click unless a pill inside took it, and
-        // Open is the real control for the keyboard.
-        <div
-          onClick={(e) => { if (!(e.target as HTMLElement).closest("a, button")) onOpenDecision(); }}
-          title="Open the decision"
-          className="group/ask flex min-w-0 cursor-pointer items-start gap-2"
-        >
-          <span className="min-w-0 flex-1 group-hover/ask:underline"><RowText text={prose} /></span>
+    // The words may hold live pills (links), which cannot sit inside a button:
+    // the row takes the press unless a control inside took it, and the icon is
+    // the real control for the keyboard.
+    <li
+      onClick={act && ((e) => { if (!(e.target as HTMLElement).closest("a, button") && !window.getSelection()?.toString()) act(); })}
+      className={`group/ask rounded-lg px-2.5 py-1.5 text-[13px] leading-normal text-sol-text ${act ? "cursor-pointer hover:bg-sol-text/[0.05]" : ""}`}
+    >
+      <div className="flex items-start gap-2.5">
+        <SessionStatusMark status="needs_you" quiet className="mt-[5px]" />
+        <span className="min-w-0 flex-1 break-words"><RowText text={prose || text} /></span>
+        {act && (
           <button
             type="button"
-            onClick={onOpenDecision}
-            data-state-open-decision
-            className="mt-px inline-flex shrink-0 items-center gap-1 rounded px-1 text-meta font-semibold text-sol-yellow hover:bg-sol-yellow/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring/60"
+            onClick={act}
+            title={label}
+            aria-label={label}
+            {...(onOpenDecision ? { "data-state-open-decision": "" } : { "data-state-answer": "" })}
+            className="mt-px shrink-0 rounded p-0.5 text-sol-text-dim transition-colors hover:text-sol-text group-hover/ask:text-sol-text-muted"
           >
-            <Maximize2 className="h-3 w-3" strokeWidth={2.2} />
-            Open
+            <Icon className="h-3.5 w-3.5" strokeWidth={2} />
           </button>
-        </div>
-      ) : <RowText text={prose} />)}
-      {command && (
-        <div className={`flex min-w-0 overflow-hidden rounded border border-sol-border/40 bg-sol-bg/70 ${prose ? "mt-1" : ""}`}>
-          <code className="min-w-0 flex-1 whitespace-pre-wrap break-all px-2 py-0.5 text-meta leading-relaxed text-sol-text-secondary">
-            {command}
-          </code>
+        )}
+      </div>
+      {prose && command && (
+        <div className="ml-5 mt-1 flex min-w-0 overflow-hidden rounded border border-sol-border/40 bg-sol-bg/70">
+          <code className="min-w-0 flex-1 whitespace-pre-wrap break-all px-2 py-0.5 text-meta leading-relaxed text-sol-text-secondary">{command}</code>
           <button
             type="button"
             onClick={() => void copyText(command, "Command copied")}
-            className="flex shrink-0 items-center gap-1 border-l border-sol-border/40 px-2 text-meta font-semibold text-sol-yellow hover:bg-sol-yellow/10 transition-colors"
+            title="Copy"
+            aria-label="Copy the command"
+            className="flex shrink-0 items-center border-l border-sol-border/40 px-2 text-sol-text-dim transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text"
           >
             <Copy className="h-3 w-3" strokeWidth={2.2} />
-            Copy
           </button>
         </div>
       )}
-    </div>
+    </li>
   );
 }
 
