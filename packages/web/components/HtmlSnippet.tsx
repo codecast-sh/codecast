@@ -210,12 +210,10 @@ export function HtmlSnippet({ code, live = false }: { code: string; live?: boole
       copyLabel="Copy HTML"
       wide={wide}
       measureKey={debounced}
-      fullscreen={(close) => runs
-        ? <Suspense fallback={null}><LiveCanvas key={debounced} code={debounced} title={title} onEscape={close} fill /></Suspense>
-        : <ShadowCanvas html={clean} className="w-full" />}
+      fullscreen={() => <ShadowCanvas html={clean} className="w-full" />}
     >
       {runs
-        ? <div><Suspense fallback={<div className="h-[320px]" />}><LiveCanvas key={debounced} code={debounced} title={title} /></Suspense></div>
+        ? (closeFullscreen) => <div><Suspense fallback={<div className="h-[320px]" />}><LiveCanvas key={debounced} code={debounced} title={title} wide={wide} closeFullscreen={closeFullscreen} /></Suspense></div>
         : <ShadowCanvas html={clean} className="px-5 py-4" />}
     </BlockFrame>
   );
