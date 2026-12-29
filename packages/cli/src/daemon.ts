@@ -476,7 +476,7 @@ import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDelive
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { darwinExecStrings } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
-import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxSessionEnvUpdates, tmuxSessionKeyOf, withoutSessionIds } from "./processEnv.js";
+import { followsCredentialStore, onDefaultTmuxSocket, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxSessionEnvUpdates, tmuxSessionKeyOf, withoutSessionIds } from "./processEnv.js";
 import { lastPermissionMode, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
 import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
@@ -29711,14 +29711,14 @@ async function sweepOrphanDaemons(): Promise<void> {
  *
  * Every guard lives in staleTmuxServerKillPlan so it can be tested without a
  * process table: no kills when tmux cannot name the live server, no kills of
- * another account's server, and no kill of a server whose tree holds this
- * daemon.
+ * another account's server or of one not shown to have sat on the default
+ * socket, and no kill of a server whose tree holds this daemon.
  */
 async function sweepStaleTmuxServers(restored = false): Promise<void> {
   try {
     const procs = await snapshotProcessTableAsync({ timeout: 15_000 });
     const livePid = await liveTmuxServerPid();
-    const { kill: stale, restore, selfHosted, refused } = staleTmuxServerKillPlan(procs, livePid, process.getuid?.());
+    const { kill: stale, restore, selfHosted, refused } = staleTmuxServerKillPlan(procs, livePid, process.getuid?.(), onDefaultTmuxSocket);
     if (refused) {
       log(`[TMUX-SWEEP] WARNING: ${refused} — skipping the sweep`);
       return;
