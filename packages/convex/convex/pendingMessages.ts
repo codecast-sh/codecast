@@ -722,6 +722,19 @@ export const sendMessageToSession = mutation({
       if (!autoRecoveryEnabled(primary)) return null;
     }
 
+    // A stop can invalidate the firing while its daemon is preparing this
+    // frame. Read the claim in the enqueue transaction so a late send cannot
+    // revive the cancelled firing after the trigger has been rearmed.
+    const triggerId = args.origin === "scheduler"
+      ? args.content.match(/^<scheduled-task\b[^>]*\btask-id="([^"]+)"/)?.[1] : undefined;
+    if (triggerId) {
+      const id = ctx.db.normalizeId("agent_tasks", triggerId);
+      const task = id ? await ctx.db.get(id) : null;
+      if (!task || task.originating_conversation_id !== conversation._id
+        || task.status !== "running" || !task.lease_holder
+        || task.firing_claimed_at === undefined || (task.lease_expires_at ?? 0) <= Date.now()) return null;
+    }
+
     return await enqueuePendingMessage(ctx, conversation, authUserId, {
       content: args.content,
       image_storage_id: args.image_storage_id,
