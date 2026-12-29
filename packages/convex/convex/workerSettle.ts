@@ -3,7 +3,7 @@ import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { WORKER_SETTLE_WORDS, formatScheduledTask, isToolResultCarrier, parseUserMessage, threadStateHeadline } from "@codecast/shared/contracts";
-import { workerSettleWhy } from "./lib/sessionSettle";
+import { hasUnreadWork, workerSettleWhy } from "./lib/sessionSettle";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
@@ -117,7 +117,16 @@ export async function performTellParent(
     if (!c.message_count || !isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c) || isClosedSession(c)) continue;
     const status = c === worker ? session : await statusOf(ctx, c._id);
     const why = workerSettleWhy(c, status?.agent_status, now);
-    if (why && !reportedItself(c, why, status?.agent_status_updated_at ?? now)) told.push({ worker: c, why });
+    if (!why) continue;
+    // A worker can go idle without declaring completion. Give its parent one
+    // chance to intervene, then wait for completion or an explicit escalation.
+    if (why === "ended" || why === "done") {
+      if (hasUnreadWork(c, status?.agent_status_updated_at)) continue;
+      if (c.worker_return === "done" || c.worker_return === why) continue;
+      await ctx.db.patch(c._id, { worker_return: why });
+      if (reportedItself(c, why, status?.agent_status_updated_at ?? now)) continue;
+    }
+    told.push({ worker: c, why });
   }
   // A settled worker gives its slot back, and the queue behind it starts.
   if ((await fleetSlotOf(ctx, worker)) === "running") await drainFleet(ctx, worker.user_id);

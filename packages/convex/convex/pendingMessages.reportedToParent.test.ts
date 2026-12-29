@@ -1,3 +1,4 @@
+import { performTellParent } from "./workerSettle";
 import { describe, expect, test } from "bun:test";
 import { enqueuePendingMessage, performSessionSend } from "./pendingMessages";
 import { makeFakeDb } from "./testDb";
@@ -36,4 +37,24 @@ describe("a worker's report to its parent", () => {
     await enqueuePendingMessage(ctx as any, row("worker"), USER as any, { content: "one more thing" });
     expect(row("worker").reported_to_parent_at).toBeUndefined();
   });
+});
+
+test("only a new parent request renews delivery after an explicit result", async () => {
+  const { ctx, row, tables } = world();
+  const worker = row("worker");
+  const session = { conversation_id: worker._id, agent_status: "done", agent_status_updated_at: Date.now() };
+  tables.managed_sessions = [session];
+  worker.message_count = 10;
+  const settle = () => performTellParent(ctx, { conversation_id: worker._id });
+  await performSessionSend(ctx as any, USER as any, { from: "jxworkr", to: "jxparnt", body: "ready", intent: "done" });
+  for (const [from, intent] of [["jxother", "request"], ["jxparnt", "inform"], ["jxparnt", "request"]] as const) {
+    await performSessionSend(ctx as any, USER as any, { from, to: "jxworkr", body: "update", intent });
+    // Another worker settling while this input is queued sees the previous status.
+    expect((await settle()).told).toBe(0);
+    worker.has_pending_messages = false;
+    worker.message_count++;
+    session.agent_status_updated_at = Date.now() + 1000;
+    expect((await settle()).told).toBe(intent === "request" && from === "jxparnt" ? 1 : 0);
+  }
+  expect(tables.pending_messages.filter(m => m.conversation_id === row("parent")._id)).toHaveLength(2);
 });

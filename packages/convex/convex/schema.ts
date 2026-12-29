@@ -1233,6 +1233,8 @@ export default defineSchema({
     // input to the worker. A worker that reported its own result does not also
     // get a settle wake sent on its behalf (workerSettle.ts).
     reported_to_parent_at: v.optional(v.number()),
+    // Most advanced routine report delivered for the parent's current request.
+    worker_return: v.optional(v.union(v.literal("ended"), v.literal("done"))),
     // Absolute flag: a truthy value means dismissed until a user action clears
     // it. Never compare against `updated_at` — dozens of mutations bump that
     // field and a relative check re-opens the session. Set by:
