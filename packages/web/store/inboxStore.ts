@@ -3517,7 +3517,7 @@ export function isSessionEffectivelyIdle(session: InboxSession): boolean {
 // attention. No pinned exemption: placement of pinned rows is the caller's
 // concern (they never leave the Pinned group).
 export function isSessionHardBlocked(
-  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "thread_state" | "settle_ask" | "settle_verdict_at" | "settle_verdict" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park"> & Partial<Pick<InboxSession, "has_pending" | "pending_since" | "person_waiting_since">>,
+  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "pending_api_error_kind" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "thread_state" | "settle_ask" | "settle_verdict_at" | "settle_verdict" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park"> & Partial<Pick<InboxSession, "has_pending" | "pending_since" | "person_waiting_since">>,
   sessionsWithQueuedMessages?: Set<string>,
   now = Date.now(),
 ): boolean {
@@ -3774,7 +3774,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     // row as DORMANT in the shared placement (placeInboxRows). Both change on
     // rare data writes (arm/cancel, a new turn), never on heartbeats.
     s.armed_trigger_kind || "",
-    s.settle_verdict_at ?? 0, s.settle_ask?.need ?? "", s.thread_state_at ?? 0,
+    s.pending_api_error_kind ?? "", s.settle_verdict_at ?? 0, s.settle_ask?.need ?? "", s.thread_state_at ?? 0,
     // A server-seen wake (a run, blocker or wait) keeps a pinned dormant
     // parked unless a turn opened after the pin, and a fresh pin speaks over a
     // settled idle. Bits, not the stamps: each flips at most once per turn,
@@ -4067,6 +4067,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     thread_state_status: s.thread_state_status ?? null,
     owner_told: s.owner_told ?? null,
     pending_api_error: s.pending_api_error === true,
+    pending_api_error_kind: s.pending_api_error_kind,
     session_error: s.session_error ?? null,
     last_user_message: s.last_user_message ?? null,
     agent_status: live.agent_status,

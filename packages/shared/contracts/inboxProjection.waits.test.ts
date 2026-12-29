@@ -30,3 +30,17 @@ describe("who acts next when a session has a wake", () => {
     expect(placeProjectableRow({ ...row, settle_ask: { text: "Continue the work" } }, false, 7).work_state).toBe("dormant");
   });
 });
+
+test("a usage limit preserves an automatic wait but never hides access or a question", () => {
+  const row = {
+    _id: "limited", updated_at: 5, message_count: 4, is_idle: true, agent_status: "idle",
+    thread_state_status: "dormant", thread_state_at: 4, pending_api_error: true,
+    pending_api_error_kind: "limit", armed_trigger_kind: "once" as const,
+  };
+  expect(placeProjectableRow(row, false, 7).work_state).toBe("dormant");
+  expect(placeProjectableRow({ ...row, armed_trigger_kind: "none" }, false, 7).work_state).toBe("needs_input");
+  expect(placeProjectableRow({ ...row, pending_api_error_kind: "auth" }, false, 7).work_state).toBe("needs_input");
+  expect(placeProjectableRow({ ...row, thread_state: "Paused\nYou: approve access" }, false, 7).work_state).toBe("needs_input");
+  expect(placeProjectableRow({ ...row, settle_verdict: "needs_input", settle_verdict_at: 6,
+    settle_ask: { need: "decision", text: "Which date?" } }, false, 7).work_state).toBe("needs_input");
+});
