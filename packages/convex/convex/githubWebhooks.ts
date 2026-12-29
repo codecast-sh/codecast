@@ -73,8 +73,8 @@ import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
 import { githubProcessorOf } from "./lib/githubProcessors";
-import { hearNews, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
-import { isSyntheticSuite, upsertCheck } from "./lib/checkEntries";
+import { headReadSince, hearNews, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
+import { checksOn, isSyntheticSuite, upsertCheck } from "./lib/checkEntries";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -473,8 +473,8 @@ export const processPRSynchronizeEvent = internalAction({
       return { success: false, reason: "PR not found in database" };
     }
 
-    // A new head commit invalidates every check that ran on the old one, so the
-    // check list resets here rather than lingering green over new code.
+    // A new head commit invalidates every check that ran on the old one, so only
+    // the new head's own stay rather than the old ones lingering green over new code.
     const applied = await ctx.runMutation(internal.githubWebhooks.applyPRSynchronize, {
       event_id: args.event_id,
       pr_id: prData._id,
@@ -527,7 +527,7 @@ export const processPRSynchronizeEvent = internalAction({
 
 export const applyPRSynchronize = internalMutation({
   args: {
-    // The delivery it applies, marked processed in the same write: applied twice, it would clear the new head's checks.
+    // The delivery it applies, marked processed in the same write: applied twice, it would be told twice.
     // Optional: an action started before this deploy sends none.
     event_id: v.optional(v.id("github_webhook_events")),
     pr_id: v.id("pull_requests"),
@@ -544,9 +544,11 @@ export const applyPRSynchronize = internalMutation({
   handler: async (ctx, args): Promise<{ ok: boolean; taken?: boolean; old?: boolean }> => {
     const event = args.event_id ? await ctx.db.get(args.event_id) : null;
     if (event?.processed) return { ok: false, taken: true };
-    const { old } = event ? await hearNews(ctx, event, parsePayload(event)) : { old: false };
+    const payload = event && parsePayload(event);
+    const { old } = event ? await hearNews(ctx, event, payload) : { old: false };
     if (event) await ctx.db.patch(event._id, { processed: true });
-    if (old && (await ctx.db.get(args.pr_id))?.head_sha !== args.head_sha) {
+    const held = await withPrParts(ctx, await ctx.db.get(args.pr_id), ["checks"]);
+    if (held?.head_sha !== args.head_sha && (old || (event && (await headReadSince(ctx, event, payload))))) {
       // Pushed over since. GitHub is asked for the head all the same, should its times ever mislead.
       await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, { pr_id: args.pr_id, attempt: 0 });
       return { ok: false, old: true };
@@ -557,7 +559,8 @@ export const applyPRSynchronize = internalMutation({
       base_sha: args.base_sha,
       draft: args.draft,
       ...(args.author_github_username && args.author_github_id ? { author_github_username: args.author_github_username, author_github_id: args.author_github_id } : {}),
-      checks: [],
+      // CI's deliveries come by a way of their own, so checks of this head may be here before its push.
+      checks: checksOn(held?.checks, args.head_sha),
     });
     if (!result) return { ok: false };
     const pr = result.pr;
@@ -688,20 +691,17 @@ export const processPRMetaEvent = internalMutation({
     const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, prPayload.user?.id ?? existing.author_github_id);
     const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, said.title, said.body, said.head_ref);
 
+    // Its head may be older than one read from GitHub since (applyMergeState), which brought no title.
+    const headIsOld = !news.old && prPayload.head?.sha !== existing.head_sha && (await headReadSince(ctx, event, payload));
     const patch: Record<string, any> = news.old ? {} : {
       title: prPayload.title,
       body: prPayload.body ?? "",
-      draft: !!prPayload.draft,
-      head_sha: prPayload.head?.sha,
-      base_sha: prPayload.base?.sha,
       base_ref: prPayload.base?.ref,
-      requested_reviewers: requested,
+      ...(headIsOld ? {} : { draft: !!prPayload.draft, head_sha: prPayload.head?.sha, base_sha: prPayload.base?.sha, requested_reviewers: requested }),
       ...authorFromPayloadUser(prPayload.user),
       ...prMetadataFrom(prPayload),
       auto_merge: autoMergeFrom(prPayload),
       task_ids: links.task_ids.length ? links.task_ids : existing.task_ids,
-      // Worked off before the push that brought this head: the old head's checks do not stand for it.
-      ...(existing.head_sha && prPayload.head?.sha && prPayload.head.sha !== existing.head_sha ? { checks: [] } : {}),
     };
     if (action === "reopened") {
       patch.state = "open";
@@ -1116,7 +1116,7 @@ async function applyChecksToPR(
 ): Promise<void> {
   const before = pr.checks_state;
   let checks = pr.checks;
-  for (const { entry } of items) checks = upsertCheck(checks, entry);
+  for (const { entry, sha } of items) checks = upsertCheck(checks, sha ? { ...entry, sha } : entry);
   const result = await patchPullRequest(ctx, pr._id, { checks });
   if (!result) return;
   const updated = result.pr;
@@ -1293,7 +1293,7 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
       updated_at: Date.now(),
       external_id: `suite:${suite.id}`,
     };
-    await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload) }], settled);
+    await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload), sha: suite.head_sha ?? undefined }], settled);
     applied++;
   }
   return { success: true, prs: applied };
@@ -1483,7 +1483,7 @@ export const processStatusEvent = internalMutation({
 
     const prs = await prsForSha(ctx, repository, undefined, sha);
     for (const pr of prs) {
-      await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload) }]);
+      await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload), sha }]);
     }
     // A status on main's commit can be a deploy (Railway posts one per deploy): the targets that read it record it.
     const deploy = statusEventOf(payload);
@@ -1974,6 +1974,10 @@ export const matchPRToConversation = internalMutation({
       updated_at: args.updated_at,
     };
 
+    // This write brings another head than the row had: only that head's checks stay.
+    const moved = existing && !newer && existing.head_sha && args.head_sha && existing.head_sha !== args.head_sha
+      ? { checks: checksOn((await withPrParts(ctx, existing, ["checks"])).checks, args.head_sha) } : {};
+
     let prId: Id<"pull_requests">;
     if (existing) {
       prId = existing._id;
@@ -1997,7 +2001,7 @@ export const matchPRToConversation = internalMutation({
     }
 
     const offMain = (newer ? existing.state : fields.state) === "merged" && !!args.default_branch && said.base_ref !== args.default_branch;
-    const result = await patchPullRequest(ctx, prId, { ...(newer ? {} : { base_sha: args.base_sha }), ...(offMain ? { merged_off_main: true } : {}) });
+    const result = await patchPullRequest(ctx, prId, { ...moved, ...(newer ? {} : { base_sha: args.base_sha }), ...(offMain ? { merged_off_main: true } : {}) });
     const pr = result!.pr;
     const open = pr.state === "open";
 

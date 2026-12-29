@@ -613,7 +613,9 @@ export const backfillStatuses = internalMutation({
   handler: async (ctx, args) => {
     const out: string[] = [];
     for (const r of args.rows) {
-      if ((await noteNews(ctx, { about: statusNews(r.repository, r.sha, r.context), said_at: r.at })).old) continue;
+      // Skipped only for a status GitHub sent after this read. The one it read may have been heard before a target
+      // named its context, and recorded no deploy then: read back, it counts as the later word (DP14).
+      if ((await noteNews(ctx, { about: statusNews(r.repository, r.sha, r.context), said_at: r.at }, Date.now())).old) continue;
       out.push(...(await recordGithubDeployStatus(ctx, { ...r, on_default_branch: true })));
     }
     return out;

@@ -16,6 +16,8 @@ const timeOf = (...times: unknown[]): number | undefined =>
   times.map((t) => (typeof t === "string" ? Date.parse(t) : NaN)).find(Number.isFinite);
 
 export const pullNews = (github_pr_id: number) => `pull:${github_pr_id}`;
+/** The head as read from GitHub (applyMergeState): that read brings no title or state, so it is no news of those. */
+export const headNews = (github_pr_id: number) => `head:${github_pr_id}`;
 export const statusNews = (repository: string, sha: string, context: string) => `status:${normalizeRepository(repository)}:${sha.toLowerCase()}:${context}`;
 
 /** The kinds whose order is kept here. */
@@ -45,11 +47,27 @@ export function newsOf(eventType: string, p: any): News | null {
   }
 }
 
+type Heard = Doc<"github_news"> | null;
+const heardOf = (ctx: Pick<MutationCtx, "db">, about: string): Promise<Heard> =>
+  ctx.db.query("github_news").withIndex("by_about", (q) => q.eq("about", about)).first();
+// GitHub's times are whole seconds: within one, the order of arrival decides.
+const isOld = (heard: Heard, said_at: number, arrived: number): boolean =>
+  !!heard && (heard.said_at > said_at || (heard.said_at === said_at && heard.arrived > arrived));
+
+/** Whether newer news of `about` was heard than what GitHub said at `said_at`. Writes nothing. */
+export const knownSince = async (ctx: Pick<MutationCtx, "db">, about: string, said_at: number, arrived: number): Promise<boolean> =>
+  isOld(await heardOf(ctx, about), said_at, arrived);
+
+/** Whether the pull request's head was read from GitHub after this delivery was sent. */
+export async function headReadSince(ctx: Pick<MutationCtx, "db">, event: Stored, payload: any): Promise<boolean> {
+  const pull = payload?.pull_request;
+  return pull?.id != null && (await knownSince(ctx, headNews(pull.id), timeOf(pull.updated_at) ?? event.created_at, event._creationTime ?? event.created_at));
+}
+
 /** Write down what GitHub said at `said_at`. `old`: newer news was heard already, and `state` is what that one said. */
 export async function noteNews(ctx: Pick<MutationCtx, "db">, { about, said_at, state }: News & { said_at: number }, arrived = 0): Promise<{ old: boolean; state?: string }> {
-  const heard = await ctx.db.query("github_news").withIndex("by_about", (q) => q.eq("about", about)).first();
-  // GitHub's times are whole seconds: within one, the order of arrival decides.
-  if (heard && (heard.said_at > said_at || (heard.said_at === said_at && heard.arrived > arrived))) return { old: true, state: heard.state };
+  const heard = await heardOf(ctx, about);
+  if (heard && isOld(heard, said_at, arrived)) return { old: true, state: heard.state };
   const row = { about, said_at, arrived, heard_at: Date.now(), state };
   if (heard) await ctx.db.patch(heard._id, row);
   else await ctx.db.insert("github_news", row);

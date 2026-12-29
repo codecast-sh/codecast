@@ -46,12 +46,26 @@ function sameCheck(a: CheckEntry, b: CheckEntry): boolean {
   return true;
 }
 
+/** The checks that stand for `head`: a check ran on one commit and says nothing about the next one pushed. */
+export function checksOn(checks: CheckEntry[] | undefined, head: string | undefined): CheckEntry[] {
+  return (checks ?? []).filter((c) => !!c.sha && c.sha === head);
+}
+
+/**
+ * Whether `entry` is the same check's run on an earlier commit than `held`, heard late. GitHub numbers check runs in the
+ * order it starts them; a commit status has no number, and the last one heard stands.
+ */
+function ranBefore(entry: CheckEntry, held: CheckEntry): boolean {
+  return !!entry.sha && !!held.sha && entry.sha !== held.sha && Number(entry.external_id) < Number(held.external_id);
+}
+
 /**
  * Fold one check into the list, replacing the entry it re-runs (sameCheck).
  * Real detail also evicts any synthetic suite entry, which only ever stood in
  * for per-run detail that had not arrived yet.
  */
 export function upsertCheck(existing: CheckEntry[] | undefined, entry: CheckEntry): CheckEntry[] {
+  if (existing?.some((c) => sameCheck(c, entry) && ranBefore(entry, c))) return existing;
   const incomingIsReal = !isSyntheticSuite(entry);
   const rest = (existing ?? []).filter(
     (c) => !sameCheck(c, entry) && !(incomingIsReal && isSyntheticSuite(c)),
