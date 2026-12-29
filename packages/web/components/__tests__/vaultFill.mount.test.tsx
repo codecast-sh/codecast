@@ -664,6 +664,47 @@ test("admins only: a sign-in request the switch has not reached is reviewed with
   }
 });
 
+test("admins only: an edited proposal names whoever asked once the audience shown leaves them out", async () => {
+  const { ValueEditor } = await import("../secrets/ValueForm");
+  adminsOnlyVault();
+  // Other, an admin, asked: the proposal holds them through the admins, with no grant of their own.
+  const access = { team: "none", grants: [{ to: { admins: true }, role: "manage", name: "Team admins" }, { to: { user: "user_third" }, role: "use", name: "Third" }] };
+  const fake = fakeConvex();
+  const t = await mount(<ValueEditor row={row({ workspace: `team:${TEAM}`, team_id: TEAM, requested_by: "user_other", requested_by_name: "Other", access } as any)} mode="fulfill" />, fake.client);
+  try {
+    expect(t.q("[data-vault-fill-proposal]")).toBeNull();
+    await act(async () => (t.q('[data-vault-only] button[aria-label="Remove Team admins"]') as HTMLButtonElement).click());
+    expect(t.q("[data-vault-fill-proposal]")!.textContent).toBe("Other asked for it · Can use");
+    await fillAndSave(t);
+    expect(fake.calls[0]!.args.access).toEqual({ team: "none", grants: [{ to: { user: "user_third" }, role: "use" }] });
+  } finally {
+    await t.unmount();
+  }
+});
+
+test("a sign-in request in a team other than the open workspace is reviewed without a count, never with the open one's", async () => {
+  adminsOnlyVault();
+  const team = "team_elsewhere";
+  useInboxStore.setState((s: any) => ({ teams: [...s.teams, { _id: team, name: "Elsewhere", vault_admins_only: true }] }));
+  const over = { workspace: `team:${team}`, team_id: team, requested_by: "user_far", requested_by_name: "Far" } as any;
+  for (const access of [undefined, { team: "none", grants: [{ to: { admins: true }, role: "manage", name: "Team admins" }] }, { team: "use", grants: [] }] as any[]) {
+    const fake = fakeConvex();
+    const t = await mount(<SigninRequestFill row={signinRow({ ...over, access })} />, fake.client);
+    try {
+      await pressChrome(t);
+      await act(async () => fake.calls[0]!.answer({ command_id: "cmd-far", label: "mbp" }));
+      await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-far" }, { claimed_at: 1, result: JSON.stringify({ host: "vercel.com", cookies: 2 }) }));
+      await settle();
+      const review = t.q("[data-switch-review]")!;
+      expect(review.querySelector(`[data-switch-figure="people's agents sign in as you"]`)!.textContent).toBe("?");
+      expect(review.querySelector('[data-switch-row="How many people"]')!.textContent).toContain("Elsewhere");
+      if (access?.team !== "use") expect(review.textContent).toContain("Only Team admins, Far");
+    } finally {
+      await t.unmount();
+    }
+  }
+});
+
 test("admins only: saving a sign-in that names nobody is reviewed as shared with the admins", async () => {
   const { SaveSigninDialog } = await import("../secrets/SaveSignin");
   adminsOnlyVault();

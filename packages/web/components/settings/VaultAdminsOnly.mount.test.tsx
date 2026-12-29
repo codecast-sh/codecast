@@ -52,7 +52,7 @@ afterAll(() => {
 });
 
 const TEAM = "t".repeat(32);
-const PREVIEW = { on: false, closing: null, shared: [], open: 5, restricted: 2, everyone: 1, loses: ["Ben", "Cat"], stored: true };
+const PREVIEW = { on: false, closing: null, shared: [], open: 5, asked: 1, restricted: 2, everyone: 1, loses: ["Ben", "Cat"], stored: true };
 
 async function mount({ on = false, edits = true, fail = false } = {}) {
   const calls: [string, boolean][] = [];
@@ -86,7 +86,10 @@ test("turning it on shows what closes and who loses use, and only the review's b
   await m.press(m.sw());
   expect(m.calls).toEqual([]);
   const review = document.querySelector("[data-switch-review]")!;
-  expect(review.querySelector('[data-switch-figure="secrets become admins only"]')!.textContent).toBe("5");
+  expect(review.querySelector('[data-switch-figure="secrets become admins only"]')!.textContent).toBe("4");
+  // The fifth is a request a member made: it closes and keeps them, and so does one asked for later.
+  expect(review.querySelector('[data-switch-row="Open requests"]')!.textContent).toContain("1 close to admins and whoever asked");
+  expect(review.querySelector('[data-switch-row="New secrets"]')!.textContent).toContain("whoever asked for it");
   expect(review.querySelector('[data-switch-row="Lose use"]')!.textContent).toContain("Ben, Cat");
   expect(review.querySelector('[data-switch-row="Already restricted"]')!.textContent).toContain("2 stay as they are");
   expect(review.querySelector('[data-switch-row="Everyone can use"]')!.textContent).toContain("1 stay readable by the whole team");
@@ -98,12 +101,13 @@ test("turning it on shows what closes and who loses use, and only the review's b
 });
 
 test("with nothing stored in what closes, the review asks nobody to rotate", async () => {
-  preview = { on: false, closing: null, shared: [], open: 0, restricted: 0, everyone: 0, loses: [], stored: false };
+  preview = { on: false, closing: null, shared: [], open: 0, asked: 0, restricted: 0, everyone: 0, loses: [], stored: false };
   const m = await mount();
   await m.press(m.sw());
   const review = document.querySelector("[data-switch-review]")!;
   expect(review.querySelector('[data-switch-row="Lose use"]')).toBeNull();
   expect(review.querySelector('[data-switch-row="Their copies"]')).toBeNull();
+  expect(review.querySelector('[data-switch-row="Open requests"]')).toBeNull();
   expect(review.querySelector('[data-switch-row="Read by agents"]')!.textContent).toContain("The agents of whoever can use it");
   await m.unmount();
 });
