@@ -5740,6 +5740,7 @@ export default defineSchema({
     .index("by_task", ["task_id", "status"])
     .index("by_holder_status", ["holder_key", "status"])
     .index("by_short_id", ["short_id"])
+    .index("by_doc", ["doc_id"]) // the decisions a document is attached to (docLimits.ts)
     .index("by_report_slug", ["report_slug"]) // a card's page routes its comments to the asker (lib/cardPageComments)
     // Agreement history and grant scope moves: one range read per category.
     .index("by_category_status_created", ["category", "status", "created_at"])

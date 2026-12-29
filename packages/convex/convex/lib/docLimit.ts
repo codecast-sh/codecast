@@ -1,7 +1,8 @@
 // A document limited to its owner (docLimits.ts). Access stays the one
 // equality on `docs.workspace`: while limited it holds `user:<owner>`, and
-// `docs.owner_limit` keeps what opening writes back. Only writers read that
-// field; no reader and no access check may look at it.
+// `docs.owner_limit` keeps what opening writes back. Writers read that field,
+// and no access check may look at it. One reader does, lib/limitedDoc.ts, for
+// what shows a document to people who may not be able to open it.
 import type { Id } from "../_generated/dataModel";
 
 export type OwnerLimit = { workspace: string; readers?: Id<"users">[] };
