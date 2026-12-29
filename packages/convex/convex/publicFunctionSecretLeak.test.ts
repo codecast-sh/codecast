@@ -141,9 +141,19 @@ describe("public functions never return the raw users row", () => {
   });
 
   test("getUserByGithubId withholds every secret", async () => {
-    const r = await (getUserByGithubId as any)._handler(ctx(null, tables()), { github_id: "12345" });
+    const r = await (getUserByGithubId as any)._handler(ctx(VICTIM, tables()), { github_id: "12345" });
     assertNoSecrets(r, "getUserByGithubId");
     expect(r.github_username).toBe("victim-gh");
+  });
+
+  test("getUserByGithubId answers a teammate, not a stranger", async () => {
+    const team = "teams:shared";
+    const rows = tables();
+    rows.team_memberships = [VICTIM, "users:mate"].map((user_id, i) => ({ _id: `tm${i}`, user_id, team_id: team, role: "member" }));
+    const ask = (who: string | null) => (getUserByGithubId as any)._handler(ctx(who, rows), { github_id: "12345" });
+    expect(await ask(null)).toBeNull();
+    expect(await ask("users:stranger")).toBeNull();
+    expect((await ask("users:mate")).github_username).toBe("victim-gh");
   });
 });
 
