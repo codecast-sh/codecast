@@ -206,9 +206,10 @@ describe("store", () => {
     fs.writeFileSync(path.join(home, "unlisted.txt"), "password = neverReadMe-445566\n");
     fs.writeFileSync(path.join(configDir, "provider-keys.json"), JSON.stringify({ anthropic: "provKey-55443322" }));
     // Built at runtime so no credential-looking literal sits in the source.
-    const proxyValue = `proxy-${crypto.randomUUID().slice(0, 8)}`;
+    // The fixed digit keeps them clear of the longer floor for letters only, which eight hex characters can fall under.
+    const proxyValue = `proxy-1${crypto.randomUUID().slice(0, 8)}`;
     fs.writeFileSync(path.join(configDir, "access-headers.json"), JSON.stringify({ version: 1, servers: { "https://convex.example.com": [{ name: "X-Proxy-Token", value: proxyValue }] } }));
-    const certPassphrase = `cert-${crypto.randomUUID().slice(0, 8)}`;
+    const certPassphrase = `cert-1${crypto.randomUUID().slice(0, 8)}`;
     fs.writeFileSync(path.join(configDir, "client-certs.json"), JSON.stringify({ version: 1, servers: { "https://convex.example.com": { p12: "/keys/me.p12", passphrase: certPassphrase } } }));
     fs.writeFileSync(path.join(repo, ".env"), "SERVICE_PASSWORD=repoEnvPw-776655\n");
 
