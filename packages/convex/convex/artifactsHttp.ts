@@ -595,11 +595,19 @@ export const publish = httpAction(async (ctx, request) => {
       plan_id: binding.plan_id,
       data_workspace: dataSet?.workspace,
     });
+    // Live data goes on a closed page or an open one: how a page there is stands after this publish, or how a new one starts.
+    const newPageClosed: boolean = !!dataSet && !gate && !existing && (await ctx.runQuery(internal.pageData.newPageClosed, {
+      user_id: who.user_id,
+      source_path: source_path || undefined,
+      session: sessionConversationId as never,
+      force_new: !!force_new,
+      card_only: accessSet?.card_only as boolean | undefined,
+    }));
     if (gate) {
       const refusal = teamGateRefusal(gate.team_name, (accessSet ?? {}) as { edit_mode?: string });
       if (refusal) return json({ error: refusal }, 403);
       accessSet = { ...(accessSet ?? {}), team_gate: gate.team_id };
-    } else if (dataSet && !(existing ? existing.card_gate && access?.card_only !== false : access?.card_only)) {
+    } else if (dataSet && !(existing ? existing.card_gate && access?.card_only !== false : newPageClosed)) {
       // Live data from a team that turned public sharing off never goes on an
       // open page, whatever device publishes it (a member-gated page is not open).
       const refusal = await ctx.runQuery(internal.managedDevices.publishRefusal, { api_token, workspace: dataSet.workspace });
@@ -664,6 +672,7 @@ export const publish = httpAction(async (ctx, request) => {
       slug,
       owner_key: ownerKey,
       access: accessSet as never,
+      closed: newPageClosed || undefined,
       assets: assets as never,
       thumb_storage_id: thumbStorageId,
       task_id: binding.task_id,

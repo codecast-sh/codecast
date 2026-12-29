@@ -47,7 +47,7 @@ import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
 import { CARD_GATE_MESSAGE, editLinkOpens, gateFailure, isExpired, isGated, isMemberGated, isReaderKey, mTokenHolder, READER_KEY_READS, teamGateMessage } from "./lib/artifactGates";
-import { closedAtPath, type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, audienceChange } from "./lib/cardPages";
+import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, startsClosed, audienceChange } from "./lib/cardPages";
 import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow, pageStanding } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { isRegulatedTeam } from "./lib/accessLog";
@@ -733,6 +733,8 @@ export const upsertFromPublish = internalMutation({
     slug: v.optional(v.string()),
     owner_key: v.optional(v.string()),
     access: v.optional(accessPatchValidator),
+    // The action let live data through because the new page starts closed, so it does, whatever changed in between.
+    closed: v.optional(v.boolean()),
     assets: v.optional(assetInputValidator),
     thumb_storage_id: v.optional(v.id("_storage")),
     // The parsed "app" block of the page's declaration (shared/contracts/pageApp).
@@ -824,7 +826,7 @@ export const upsertFromPublish = internalMutation({
       slug = newSlug();
     }
     const ownerKey = args.owner_key ?? newSecret();
-    const closed = args.access?.card_only ?? (!args.force_new && !!args.session_conversation_id && !!args.source_path && (await closedAtPath(ctx, args.user_id, args.source_path)));
+    const closed = args.closed || (await startsClosed(ctx, { user_id: args.user_id, source_path: args.source_path, session: args.session_conversation_id, force_new: args.force_new, card_only: args.access?.card_only }));
     const accessPatch = { ...(args.access ? buildAccessPatch(args.access) : {}), ...gatePatch(null, args.access?.team_gate), ...(closed ? { card_gate: [] } : {}) };
 
     const id = await ctx.db.insert("artifacts", {

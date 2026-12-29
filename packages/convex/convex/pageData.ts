@@ -6,7 +6,7 @@
 // gates), and the runtime the page loads is lib/castData.ts.
 
 import { v } from "convex/values";
-import { pageToUpdate } from "./lib/cardPages";
+import { pageToUpdate, startsClosed } from "./lib/cardPages";
 import { action, internalAction, internalMutation, internalQuery } from "./functions";
 import type { ActionCtx } from "./functions";
 import { internal } from "./_generated/api";
@@ -108,6 +108,12 @@ export const validateDeclaration = internalQuery({
     }
     return { ok: true, workspace, queries, ...(parsed.state ? { state: parsed.state } : {}) };
   },
+});
+
+/** What artifacts.upsertFromPublish will say of a new page (startsClosed), for the publish action's own checks before it. */
+export const newPageClosed = internalQuery({
+  args: { user_id: v.id("users"), source_path: v.optional(v.string()), session: v.optional(v.id("conversations")), force_new: v.boolean(), card_only: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<boolean> => await startsClosed(ctx, args),
 });
 
 /**

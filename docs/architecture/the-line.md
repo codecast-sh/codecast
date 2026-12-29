@@ -159,15 +159,22 @@ the open decisions by `by_task`.
   session is private, and whoever may read the card. A personal card, or one
   whose team is in doubt, opens it for no team. Asked of the card on every load
   (`artifacts.card_gate`, `convex/lib/cardPages.ts`). `cast decide --public`
-  or the page's own sharing panel opens it to anyone with the link. A page
-  that existed before the card keeps the access it had, until
-  `cast publish set <page> --team` closes it to the same people
+  or the page's own sharing panel opens it to anyone with the link, and marks
+  it as opened on purpose (`artifacts.opened_on_purpose`). An open page that
+  existed before the card closes to the same people when the card is posted
+  (`takeCardPages`, `convex/lib/cardPageClose.ts`), unless it was opened on
+  purpose, has a password or an email wall, or belongs to another account. An
+  edit, or the same question asked again, closes only the pages it adds. The
+  asking session is told once which pages closed or could not be closed.
+  `cast publish set <page> --team` closes a page by hand
   (`audienceChange`; `set -` takes a list, `--dry-run` changes nothing).
   A file published again updates its closed page only from the session that
-  filed it; another session's card gets a page of its own
-  (`pageToUpdate`). Lists, the Threads inbox and tools name a closed page only
+  filed it; another session's card gets a page of its own (`pageToUpdate`),
+  and another session's plain publish a new page that starts closed
+  (`startsClosed`). Lists, the Threads inbox and tools name a closed page only
   to the people it opens for (`mayNamePage`), and a card's reader sessions open
-  it with a key of the card's that ends with the reading (`readerKeyAdmits`).
+  it with a key of the card's that ends with the last reader's verdict, and
+  after two hours at the latest (`readerKeyAdmits`).
 - `tasks.evidence({ task_id })` returns one object the task page and `cast
   task show` render: pages by station (with thumbnail urls), docs with the
   task in `task_ids`, images from bound sessions (`conversation_images`),
