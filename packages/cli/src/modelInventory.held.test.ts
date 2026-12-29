@@ -46,17 +46,15 @@ const profileRuns = async () => {
 test("a held host starts no client for its model lists, and starts them again once the hold is over", async () => {
   for (const held of ['{"hold":{"host":"records"}}', '{"hold":{"host":true}}', "{"]) {
     policy(held);
-    ensureModelInventoryFresh(process.env.HOME);
+    expect(ensureModelInventoryFresh(process.env.HOME)).toBeUndefined();
     expect(await profileRuns()).toBe(0);
   }
-  await Bun.sleep(300);
   expect(started()).toEqual([]);
 
   // One held folder is no held host.
   policy('{"hold":{"paths":["/srv/kept"]}}');
   expect(await profileRuns()).toBe(1);
-  ensureModelInventoryFresh(process.env.HOME);
-  for (let i = 0; i < 200 && !currentModelInventory(); i++) await Bun.sleep(25);
+  await ensureModelInventoryFresh(process.env.HOME);
   expect(started()).toEqual(["agy", "opencode"]);
   expect(currentModelInventory()?.clients.opencode).toEqual(["go/one"]);
 });
