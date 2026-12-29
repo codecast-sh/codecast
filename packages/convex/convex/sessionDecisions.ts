@@ -61,6 +61,7 @@ export { buildLadder, workspaceAdmins };
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
+import { cardRecipients } from "./lib/cardRecipients";
 import { readerView } from "./lib/cardPages";
 import { takeCardPages } from "./lib/cardPageClose";
 import { closedPagesNote } from "./sendAttribution";
@@ -2163,7 +2164,8 @@ export const showForCli = query({
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
     const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
-    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours ? await readerView(ctx, row, shaped, args.at) : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    const recipients = yours && row.status === "checking" ? await cardRecipients(ctx, row) : undefined;
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, recipients, yours, ...readDetail(row, yours), ...(yours ? await readerView(ctx, row, shaped, args.at) : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 

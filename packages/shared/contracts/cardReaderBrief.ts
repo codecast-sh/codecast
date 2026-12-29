@@ -247,6 +247,7 @@ export interface CardToRead {
   pages?: { report_url?: string; options: Array<{ label: string; url: string }> };
   task?: string;
   asked_in?: string;
+  recipients?: string;
   prior_checks?: Array<{ angle: string; verdict: string; findings: string; version: number }>;
   check_reply?: string;
 }
@@ -266,7 +267,11 @@ export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: stri
     ...(card.pages ? [`The address above of a closed page opens it for you, whatever address the card shows. Everything after its "?" is a key: never write that part into your findings or send it to anyone.`] : []),
     ...(fields.length ? [`The person answers it by filling in this form. Nothing is filled in for them, and it can be sent only once every field has an answer:`, ...fields] : []),
     // The cold reader sees only what the person will; where the card came from is the record reader's to open.
-    ...(angle === "record" ? [card.task ? `Its task: ${card.task}` : "", card.asked_in ? `Asked from session ${card.asked_in}.` : ""].filter(Boolean) : []),
+    ...(angle === "record" ? [
+      `It goes to: ${card.recipients ?? "could not be read"}`,
+      card.task ? `Its task: ${card.task}` : "",
+      card.asked_in ? `Asked from session ${card.asked_in}.` : "",
+    ].filter(Boolean) : []),
   ];
   const mine = (card.prior_checks ?? []).filter((c) => c.angle === angle);
   const before = mine.length || card.check_reply
