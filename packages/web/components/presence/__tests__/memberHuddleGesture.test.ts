@@ -8,6 +8,7 @@ const base = {
   elsewhere: false,
   callHere: null as string | null,
   callKnown: false,
+  ownCall: false,
   ownRoom: null as string | null,
   ownRoomLive: false,
   myCall: null as string | null,
@@ -25,7 +26,8 @@ describe("memberHuddleGesture", () => {
   test("a teammate in another room is joined, not my own call window raised", () => {
     const g = memberHuddleGesture({ ...base, elsewhere: true, callHere: DM, callKnown: true, inRoomKey: HUDDLE });
     expect(g.label).toBe("Join huddle");
-    expect(g.act).toEqual({ kind: "join", roomKey: HUDDLE });
+    // The host holds a plain Join to the call I am on; this press leaves it.
+    expect(g.act).toEqual({ kind: "join", roomKey: HUDDLE, switchRoom: true });
   });
 
   test("a voice host holding no call still joins their room", () => {
@@ -60,5 +62,20 @@ describe("memberHuddleGesture", () => {
   test("in a call in this window, a teammate in no room is rung into it", () => {
     const g = memberHuddleGesture({ ...base, myCall: DM, addTo: DM, callHere: DM, callKnown: true });
     expect(g.act).toEqual({ kind: "ring-into", roomKey: DM });
+  });
+
+  test("in a call in this window, a teammate in another room is still joined", () => {
+    const g = memberHuddleGesture({ ...base, myCall: DM, ownCall: true, callHere: DM, callKnown: true, inRoomKey: HUDDLE });
+    expect(g.act).toEqual({ kind: "join", roomKey: HUDDLE, switchRoom: true });
+  });
+
+  test("already in their room in this window: In huddle, nothing to press", () => {
+    const g = memberHuddleGesture({ ...base, myCall: HUDDLE, ownCall: true, callHere: HUDDLE, callKnown: true, inRoomKey: HUDDLE });
+    expect(g).toMatchObject({ label: "In huddle", waiting: true, act: { kind: "none" } });
+  });
+
+  test("hearing their burst, or after a failed join, their room is still one to join", () => {
+    const g = memberHuddleGesture({ ...base, ownCall: false, callHere: HUDDLE, callKnown: true, inRoomKey: HUDDLE });
+    expect(g).toMatchObject({ label: "Join huddle", waiting: false, act: { kind: "join", roomKey: HUDDLE } });
   });
 });
