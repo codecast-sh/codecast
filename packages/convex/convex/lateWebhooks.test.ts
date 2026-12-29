@@ -162,3 +162,16 @@ test("the repository whose CI deliveries wait longest goes first", async () => {
   expect(waiting).toHaveLength(6);
   expect(waiting).not.toContain("acme/last");
 });
+
+test("deliveries the sweep leaves alone do not hide the one behind them", async () => {
+  const w = await world();
+  // Stored before the order was kept, more of them than one query reads.
+  await w.t.run(async (ctx: any) => {
+    for (let i = 0; i < 70; i++) await ctx.db.insert("github_webhook_events", { delivery_id: `old-${i}`, event_type: "pull_request", action: "edited", processed: false, created_at: Date.now(), payload: "x".repeat(60_000) });
+  });
+  await w.push(1);
+  at(3);
+  expect(await w.sweep()).toEqual({ events: 1, ci: 0 });
+  expect(await w.commits()).toEqual(["push 1"]);
+  expect(await w.left()).toBe(70);
+});

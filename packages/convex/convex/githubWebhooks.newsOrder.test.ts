@@ -279,6 +279,27 @@ test("a check of the old head heard after the new head's does not replace it", a
   expect((await w.row()).checks).toMatchObject([{ external_id: "25", conclusion: "failure" }]);
 });
 
+test("a run's own created delivery heard after it finished changes nothing, nor does an earlier run after its re-run", async () => {
+  const w = await world();
+  await watch(w, "pr_check_failed", "pr_checks_green");
+  const created = (id: number) => w.deliver("check_run", "created", { check_run: {
+    id, name: "test", status: "queued", conclusion: null, head_sha: sha(1), html_url: `https://ci/${id}`, pull_requests: [{ number: 12 }], app: { slug: "other-ci" }, check_suite: { id: 901 },
+  } });
+  const drain = async () => { setSystemTime(new Date(Date.now() + 2_000)); await w.t.mutation(internal.githubWebhooks.drainCiEvents, { repository: REPO }); };
+  await ci(w, 1, 77, "failure", "test");
+  await created(77);
+  await drain();
+  expect(await w.row()).toMatchObject({ checks_state: "failure", checks: [{ external_id: "77", status: "completed", conclusion: "failure" }] });
+  // A re-run has a new number, and counts from its start.
+  await created(78);
+  await drain();
+  expect(await w.row()).toMatchObject({ checks_state: "pending", checks: [{ external_id: "78", status: "queued" }] });
+  await ci(w, 1, 78, "success", "test");
+  await ci(w, 1, 77, "failure", "test");
+  expect(await w.row()).toMatchObject({ checks_state: "success", checks: [{ external_id: "78", conclusion: "success" }] });
+  expect(await told(w)).toEqual(["pr_check_failed", "pr_checks_green"]);
+});
+
 test("the deploy backfill records a status heard before a target read it, and not one that is older", async () => {
   const w = await world();
   const row = (state: string, second: number) => ({ repository: REPO, sha: sha(1), context: "app - web", state, at: Date.parse(time(second)) });

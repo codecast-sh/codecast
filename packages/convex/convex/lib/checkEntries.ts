@@ -46,12 +46,26 @@ function sameCheck(a: CheckEntry, b: CheckEntry): boolean {
   return true;
 }
 
+const isRun = (c: CheckEntry) => /^\d+$/.test(c.external_id ?? "");
+
 /**
- * Fold one check into the list, replacing the entry it re-runs (sameCheck).
+ * Whether `held` already says more than `entry` does of the same check on the same commit. A run's deliveries come in
+ * any order: once it has finished, its own `created` is no news, and neither is an earlier run once a re-run was heard.
+ * GitHub numbers check runs in the order it starts them. Commit statuses have an order of their own (githubNews.ts).
+ */
+function outruns(held: CheckEntry, entry: CheckEntry): boolean {
+  if (!isRun(held) || !isRun(entry) || !sameCheck(held, entry) || (held.sha && entry.sha && held.sha !== entry.sha)) return false;
+  if (held.external_id !== entry.external_id) return Number(held.external_id) > Number(entry.external_id);
+  return held.status === "completed" && entry.status !== "completed";
+}
+
+/**
+ * Fold one check into the list, replacing the entry it re-runs (sameCheck); the same list when it is no news (outruns).
  * Real detail also evicts any synthetic suite entry, which only ever stood in
  * for per-run detail that had not arrived yet.
  */
 function upsertCheck(existing: CheckEntry[], entry: CheckEntry): CheckEntry[] {
+  if (existing.some((c) => outruns(c, entry))) return existing;
   const incomingIsReal = !isSyntheticSuite(entry);
   const sameCommit = (c: CheckEntry) => !c.sha || !entry.sha || c.sha === entry.sha;
   return [...existing.filter((c) => !sameCheck(c, entry) && !(incomingIsReal && isSyntheticSuite(c) && sameCommit(c))), entry];
@@ -77,12 +91,13 @@ export function setAside(held: HeldChecks, entries: CheckEntry[]): CheckEntry[] 
 
 /**
  * Fold a check that came in. One of a commit that is not the head waits aside for its push: among the head's own it could
- * turn a failure there into a pass.
+ * turn a failure there into a pass. `held` itself comes back when the check is no news.
  */
 export function foldCheck<T extends HeldChecks>(held: T, entry: CheckEntry): T {
   if (entry.sha && held.head_sha && entry.sha !== held.head_sha) return { ...held, checks_aside: setAside(held, [entry]) };
   const checks = held.checks ?? [];
   const next = upsertCheck(checks, entry);
+  if (next === checks) return held;
   // With no head known, what another commit's check takes the place of stays too.
   const replaced = checks.filter((c) => c.sha !== entry.sha && !next.includes(c));
   return { ...held, checks: next, checks_aside: setAside(held, replaced) };
