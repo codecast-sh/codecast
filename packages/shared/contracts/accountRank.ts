@@ -14,23 +14,34 @@ export type AccountChoice = {
   kept?: ReadonlySet<string>;
 };
 
+/** What an account's row says about the machine choosing: how many other
+ *  machines are on it, and whether it is kept for this one. The server puts it
+ *  on the profiles it sends, so a card orders them as the server does. */
+export type Placement = { on_machines?: number; kept?: boolean };
+
 /**
  * Orders the accounts a machine may move to (fallbackProfiles, roomiest
  * first): its kept accounts while they have room, then accounts with room by
  * how few machines are on them, then the nearly spent, then the unmeasured.
  * Ties keep the order they came in.
  */
-export function rankForMachine<P extends { email?: string; usage?: CcUsage | null }>(profiles: readonly P[], choice: AccountChoice | undefined, now: number): P[] {
-  if (!choice) return [...profiles];
-  const emailOf = (p: P) => (p.email ?? "").trim().toLowerCase();
+export function rankPlaced<P extends Placement & { usage?: CcUsage | null }>(profiles: readonly P[], now: number): P[] {
   const tier = (p: P) => {
     const used = headroomScore(p.usage, now);
-    if (used < ROOMY_PERCENT) return choice.kept?.has(emailOf(p)) ? 0 : 1;
+    if (used < ROOMY_PERCENT) return p.kept ? 0 : 1;
     return used <= 100 ? 2 : 3;
   };
-  const load = (p: P) => choice.machines?.get(emailOf(p)) ?? 0;
   return profiles
-    .map((p) => ({ p, tier: tier(p), load: load(p) }))
+    .map((p) => ({ p, tier: tier(p), load: p.on_machines ?? 0 }))
     .sort((a, b) => a.tier - b.tier || a.load - b.load)
     .map((x) => x.p);
+}
+
+/** rankPlaced for profiles whose placement is still in the machine's choice. */
+export function rankForMachine<P extends { email?: string; usage?: CcUsage | null }>(profiles: readonly P[], choice: AccountChoice | undefined, now: number): P[] {
+  if (!choice) return [...profiles];
+  return rankPlaced(profiles.map((p) => {
+    const email = (p.email ?? "").trim().toLowerCase();
+    return { p, usage: p.usage, on_machines: choice.machines?.get(email), kept: choice.kept?.has(email) };
+  }), now).map((x) => x.p);
 }

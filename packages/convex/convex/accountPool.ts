@@ -33,7 +33,7 @@ import { isTeamMember } from "./privacy";
 import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 import { lineHostsRefuse } from "./ccSwitchAhead";
-import { newestMark, withLimitMark } from "./lib/limitMarks";
+import { applyLimitMarks, noteMarks, withLimitMark, type LimitMarks } from "./lib/limitMarks";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation, POOL_PROFILE_PREFIX } from "@codecast/shared/contracts";
@@ -662,16 +662,18 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
 ): Promise<P[]> {
   const now = Date.now();
   const out: P[] = [];
+  // A limit message counts for every copy of the login on this machine: its
+  // own sign-in, and copies drawn through anyone's share.
+  const marks: LimitMarks = new Map();
   for (const p of profiles) {
     if (!p.pool_share_id) {
-      // The person's own login of an account they pool: a limit message any
-      // machine printed counts here too.
-      const usage = withLimitMark(p.usage, p.email ? newestMark(await reads.rows(userId, normalizeEmail(p.email))) : undefined, now);
-      out.push(usage === p.usage ? p : { ...p, usage });
+      if (p.email) noteMarks(marks, await reads.rows(userId, normalizeEmail(p.email)));
+      out.push(p);
       continue;
     }
     const share = await reads.share(p.pool_share_id);
     if (!share || !(await reads.mayDraw(share, userId))) continue;
+    noteMarks(marks, [share]);
     const holder = holderProfile(await reads.holder(share), share.email);
     // The holder's verdict on the account travels with its meter. A drawer
     // never probes a copy it is not running, so without this a copy whose
@@ -686,9 +688,9 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
     // that refuses subscription access, which the heartbeat reports the same
     // way) means every copy it sealed is dead with it.
     const dead = p.access_refused_at ?? (profileNeedsSignIn(holder, Date.now()) ? holder?.login_expired_at : undefined);
-    out.push({ ...p, usage: withLimitMark(accountUsage(holder?.usage, p.usage), share, now), ...(dead ? { access_refused_at: dead } : {}) });
+    out.push({ ...p, usage: accountUsage(holder?.usage, p.usage), ...(dead ? { access_refused_at: dead } : {}) });
   }
-  const filled = await fillUnmeasuredSharedUsage(reads, userId, out);
+  const filled = applyLimitMarks(await fillUnmeasuredSharedUsage(reads, userId, out), marks, now);
   return withSpendCap(filled, caps ?? await spendCapsOf(ctx, userId, Date.now()));
 }
 

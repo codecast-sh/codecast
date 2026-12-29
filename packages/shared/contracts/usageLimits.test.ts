@@ -14,13 +14,13 @@ import {
   describeDecision,
   recoveryModeOf,
   RESUME_BURST_SPACING_MS,
-  pendingProposal,
   peggedWindow,
   peggedWindowLabel,
   planTypeLabel,
   exhaustedLabel,
   type CcUsage,
 } from "./usageLimits";
+import { pendingProposal } from "./recoveryProposal";
 
 const now = 1_000_000_000_000;
 
@@ -358,6 +358,17 @@ describe("pendingProposal — the ask the banner and the card surface", () => {
     expect(decision?.target_percent).toBe(20);
     // The timestamp stays, so a snooze of the original ask is not reset.
     expect(decision?.at).toBe(5);
+  });
+  test("the server's count of machines on each account orders the card too", () => {
+    const profile = (name: string, percent: number, extra = {}) => ({ name, email: `${name}@x.com`, usage: usage({ weekly: { percent, resets_at: now + 1000 } }), ...extra });
+    const target = (profiles: any[]) => pendingProposal([{
+      online: true, ask_first: true, active_email: "spent@x.com", profiles,
+      auto_switch_state: { last_decision: { kind: "propose", at: 5, target_email: "idle@x.com" } },
+    }], now)?.target_email;
+    expect(target([profile("busy", 10, { on_machines: 6 }), profile("idle", 20, { on_machines: 0 })])).toBe("idle@x.com");
+    // The recommended account filled up since: the next one, not the stored one.
+    expect(target([profile("busy", 10, { on_machines: 6 }), profile("idle", 100, { on_machines: 0 })])).toBe("busy@x.com");
+    expect(target([profile("open", 10, { on_machines: 0 }), profile("mine", 60, { on_machines: 3, kept: true })])).toBe("mine@x.com");
   });
   test("a stored ask is dropped when every other account is spent", () => {
     expect(

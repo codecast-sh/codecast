@@ -4,7 +4,7 @@
 // and spent its 5 hour window in half an hour. Here a machine counts who is
 // already on each account, moves still on their way included, and
 // rankForMachine (shared accountRank.ts) orders the accounts by that.
-import type { AccountChoice } from "@codecast/shared/contracts";
+import type { AccountChoice, Placement } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
 import { fleetAccount } from "../ccAccountsShared";
 
@@ -52,12 +52,26 @@ export function keptAccounts(
 }
 
 /** What this machine weighs beside the meters when it picks its next account. */
-export async function accountChoice(ctx: { db: any }, machine: Doc<"devices">, online: Doc<"devices">[], now: number): Promise<AccountChoice> {
+export async function accountChoice(
+  ctx: { db: any },
+  machine: Doc<"devices">,
+  online: Doc<"devices">[],
+  now: number,
+  // The person's devices, when the caller already read them.
+  known?: readonly Doc<"devices">[],
+): Promise<AccountChoice> {
   const machines = machinesByAccount(online, machine.device_id, now);
   if (machine.is_remote) return { machines };
   const [shares, devices] = await Promise.all([
     ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", machine.user_id)).collect(),
-    ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", machine.user_id)).collect(),
+    known ?? ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", machine.user_id)).collect(),
   ]);
   return { machines, kept: keptAccounts(shares, devices, machine.device_id) };
+}
+
+/** A choice as it stands for one account, sent with the profile. */
+export function placementOf(profile: { email?: string }, choice: AccountChoice | undefined): Placement {
+  if (!choice) return {};
+  const email = key(profile.email);
+  return { on_machines: choice.machines?.get(email) ?? 0, ...(choice.kept?.has(email) ? { kept: true } : {}) };
 }

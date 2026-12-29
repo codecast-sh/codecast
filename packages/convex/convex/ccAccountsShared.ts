@@ -9,10 +9,8 @@ export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
-  rankForMachine,
-  type AccountChoice,
-  isReservedDevice,
-  isUnattendedConversation,
+  rankForMachine, type AccountChoice,
+  isReservedDevice, isUnattendedConversation,
   isCiReservation,
   isRecordsReservation,
   blockedKindsForAgent,
@@ -1040,8 +1038,7 @@ export function decideAutoSwitch(input: {
   // The models the parked sessions run. An account's model-scoped week
   // ("Fable") is spent only for sessions on that model (limitWindows).
   models?: readonly string[];
-  // Who is on each account and which are kept for this machine (rankForMachine).
-  choice?: AccountChoice;
+  choice?: AccountChoice; // who is on each account, and which are kept for this machine
 }): AutoSwitchDecision {
   const { now, parkedAt, activeEmail, activeSince, profiles, attempts, models } = input;
   const allowSwitch = input.allowSwitch !== false;
@@ -1312,7 +1309,7 @@ export function isRemoteAuthBlocked(
 // dismiss button (acknowledgeBlocked), by leaving workers out of a revive
 // (dismissSkippedWorkers), or the daemon made it by refusing a worker's
 // continue (cancelPendingMessage). Only a NEW banner re-flags a cleared row.
-export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
+export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined, session_limit: undefined } as const;
 
 // A worker that runs inside its parent's process (a Task subagent, a workflow
 // agent) and is parked on a limit takes no message of its own once its parent

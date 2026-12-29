@@ -608,6 +608,7 @@ export const applyContextRecovery = internalMutation({
       pending_api_error_kind: undefined,
       pending_api_error_at: undefined,
       limit_resets: undefined,
+      session_limit: undefined,
       ...withoutKeptNote(conv),
       updated_at: now,
     });

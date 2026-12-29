@@ -72,7 +72,7 @@ import {
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, MANUAL_SWITCH_FLIGHT_MS, dropLineHostRefused, holdsManualTarget, hostsLineWork, lineHostsRefuse } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
-import { accountChoice } from "./lib/accountSpread";
+import { accountChoice, placementOf } from "./lib/accountSpread";
 import { applyLimitMarks } from "./lib/limitMarks";
 import { recordLimits } from "./lib/limitEvidence";
 import { isLiveStation, parentsOf } from "./lib/liveStations";
@@ -2403,6 +2403,7 @@ export const sweepStaleApiErrorFlags = internalMutation({
         pending_api_error_kind: undefined,
         pending_api_error_at: undefined,
         limit_resets: undefined,
+        session_limit: undefined,
       });
       swept++;
     }
@@ -2632,10 +2633,17 @@ export const listAccountProfiles = query({
     const reads = new PoolReads(ctx);
     reads.knowDevices(userId, ownDevices);
     const masks = await poolMasks(ctx, userId);
-    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => ({
-      ...masks.profile(p, d.device_id),
-      ...(lineHostsRefuse(p.email) ? { line_refused: true } : {}),
-    })));
+    const online = shown.filter((d) => isDeviceOnline(d, now));
+    for (const d of shown) {
+      // A machine that asks first shows its recommendation on a card, which
+      // ranks the accounts again as their meters move (pendingProposal).
+      const choice = !d.is_remote && d.cc_recovery_ask === true ? await accountChoice(ctx, d, online, now, ownDevices) : undefined;
+      profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => ({
+        ...masks.profile(p, d.device_id),
+        ...placementOf(p, choice),
+        ...(lineHostsRefuse(p.email) ? { line_refused: true } : {}),
+      })));
+    }
     return {
       devices: shown
         .map((d) => ({

@@ -3,7 +3,8 @@ import { isUsageExhausted } from "@codecast/shared/contracts";
 import { poolUsageOverlay } from "../accountPool";
 import { autoSwitchCheck } from "../accountSwitch";
 import { makeFakeDb } from "../testDb";
-import { accountAtLimit, applyLimitMarks, markLimits, sessionLimitUntil, withLimitMark } from "./limitMarks";
+import { accountAtLimit, applyLimitMarks, markLimits, withLimitMark } from "./limitMarks";
+import { limitResetsPatch, sessionLimitUntil } from "./spendCaps";
 
 const HOUR = 3600_000;
 const at = Date.UTC(2026, 11, 28, 15, 47);
@@ -100,18 +101,19 @@ describe("one machine's banner takes the account out everywhere", () => {
     };
     const db = makeFakeDb(tables);
     /** A session on `device` refused at `ts`, with the reset its banner prints. */
-    const refuse = (device: string, ts: number, reset: Date) => {
+    const refuse = (device: string, ts: number, reset: Date, content = banner(reset)) => {
       const n = tables.conversations.length + 1;
       const park = { _id: `conversations_${n}`, user_id: "users_1", session_id: `s${n}`, agent_type: "claude_code", owner_device_id: device, pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: ts, updated_at: ts } as any;
+      Object.assign(park, limitResetsPatch({}, [{ role: "assistant", content, timestamp: ts }], { pending: true, liftedAt: 0, now }));
       tables.conversations.push(park);
-      tables.messages.push({ _id: `messages_${n}`, conversation_id: park._id, role: "assistant", content: banner(reset), timestamp: ts });
       return park;
     };
     const mark = (machine: any, park: any) => markLimits({ db }, machine, [park], () => poolUsageOverlay({ db } as any, "users_1" as any, machine.cc_accounts.profiles), now);
-    const meter = async (profile: any) => (await poolUsageOverlay({ db } as any, "users_1" as any, [profile]))[0].usage?.session;
+    const meters = (profiles: any[]) => poolUsageOverlay({ db } as any, "users_1" as any, profiles);
+    const meter = async (profile: any) => (await meters([profile]))[0].usage?.session;
     const pass = (device_id?: string) => (autoSwitchCheck as any)._handler(
       { db, scheduler: { async runAt() {}, async runAfter() {} } }, { user_id: "users_1", ...(device_id ? { device_id } : {}) });
-    return { now, resetIn, own, copy, host, mac, share, tables, refuse, mark, meter, pass };
+    return { now, resetIn, own, copy, host, mac, share, tables, refuse, mark, meter, meters, pass };
   }
 
   test("for other machines that draw it, and for the machine that signed in to it", async () => {
@@ -167,9 +169,34 @@ describe("one machine's banner takes the account out everywhere", () => {
     expect(w.tables.pending_messages).toEqual([]);
   });
 
-  test("a stop older than the window is not read again", async () => {
+  test("a burst of weekly stops does not hide the one 5 hour refusal behind them", async () => {
     const w = world();
-    const marks = await markLimits({ db: { query: () => { throw new Error("read"); } } }, w.host, [w.refuse("one", w.now - 6 * HOUR, w.resetIn(2))], async () => [], w.now);
-    expect(marks.size).toBe(0);
+    const reset = w.resetIn(2);
+    w.refuse("one", w.now - 60_000, reset);
+    for (let i = 1; i <= 8; i++) w.refuse("one", w.now - 1000 * i, reset, "You've hit your weekly limit · resets Dec 31, 5am (UTC)");
+    await w.pass();
+    expect(w.share).toMatchObject({ limit_until: reset.getTime(), limit_seen_at: w.now - 60_000 });
+  });
+
+  test("a machine that holds the login twice reads both copies as spent, unless one was read later", async () => {
+    const w = world();
+    const reset = w.resetIn(2);
+    // The share is a teammate's, so this person's own copy has no row of its own.
+    w.share.user_id = "users_2";
+    w.share.team_id = "teams_1";
+    w.tables.users.push({ _id: "users_2" });
+    w.mac.user_id = "users_2";
+    w.tables.team_memberships.push(...["users_1", "users_2"].map((user_id) => ({ _id: `team_memberships_${user_id}`, team_id: "teams_1", user_id })));
+    const local = (fetched_at: number) => ({ name: "j", email: "j@x.com", usage: { fetched_at, session: { percent: 10, resets_at: reset.getTime() } } });
+    // Its own copy comes first: the mark still lands on the teammate's row.
+    w.host.cc_accounts.profiles = [local(w.now - 60_000), w.copy];
+    await w.mark(w.host, w.refuse("one", w.now - 1000, reset));
+    expect(w.share.limit_until).toBe(reset.getTime());
+    const read = async (own: any) => (await w.meters([own, w.copy])).map((p: any) => p.usage?.session?.percent);
+    expect(await read(local(w.now - 60_000))).toEqual([100, 100]);
+    expect(await read(local(w.now))).toEqual([10, 100]);
+    // A share this person may not draw says nothing to them.
+    w.tables.team_memberships.length = 0;
+    expect(await read(local(w.now - 60_000))).toEqual([10]);
   });
 });
