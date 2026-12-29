@@ -5,6 +5,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { stopOutdatedPids, type RestartDeps } from "./daemonRestart.js";
+import { updatesOffReason, type AutomaticUpdates } from "./config/automaticUpdates.js";
 import { howToUpdate } from "./update.js";
 import { versionStampPredates } from "./daemonPid.js";
 import { buildWatchdogShellScript, WATCHDOG_HEARTBEAT_STALE_MS } from "./supervision.js";
@@ -179,7 +180,7 @@ describe("a macOS restart ends on the new code", () => {
   type Daemon = { pid: number; code: string; startedAt: number };
 
   function machine(opts: { running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
-    automaticUpdates?: "on" | "off" | "unreadable"; installs?: string[]; managed?: boolean;
+    automaticUpdates?: AutomaticUpdates; installs?: string[]; managed?: boolean;
     /** The old daemon stops responding during the download: SIGTERM does nothing and it saves no more state. */
     freezes?: boolean;
     /** A daemon started from now on boots but never reaches Convex, or never gets as far as saving state. */
@@ -251,6 +252,7 @@ describe("a macOS restart ends on the new code", () => {
       },
       CONFIG_FILE: "/fixture/config.json",
       automaticUpdates: () => opts.automaticUpdates ?? "on",
+      updatesOffReason,
       howToUpdate: () => howToUpdate(false, !!opts.managed),
       performUpdate: async (cause: string) => {
         opts.installs?.push(cause);
@@ -336,7 +338,7 @@ describe("a macOS restart ends on the new code", () => {
   });
 
   test("cast restart with automatic updates off, or settings it cannot read, restarts the installed version and names the newer one", async () => {
-    for (const automaticUpdates of ["off", "unreadable"] as const) {
+    for (const automaticUpdates of ["off", "unreadable", "other-home"] as const) {
       const installs: string[] = [];
       const m = machine({ automaticUpdates, installs });
       await m.restart();
@@ -345,7 +347,7 @@ describe("a macOS restart ends on the new code", () => {
       const said = m.out.join("\n");
       expect(said).toContain("v9.9.9 is available; install it with: cast update");
       expect(said).toContain("restarting v9.9.8");
-      expect(said).toContain(automaticUpdates === "off" ? "Automatic updates are off" : "/fixture/config.json could not be read");
+      expect(said).toContain({ off: "Automatic updates are off", unreadable: "/fixture/config.json could not be read", "other-home": "is not your home folder" }[automaticUpdates]);
       const current = machine({ automaticUpdates, noUpdate: true });
       await current.restart();
       expect(current.out.join("\n")).not.toContain("available");

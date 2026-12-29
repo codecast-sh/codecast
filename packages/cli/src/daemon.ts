@@ -30093,7 +30093,7 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
       const auto = automaticUpdates(CONFIG_FILE);
       if (auto !== "on" || isManagedInstall()) {
         if (forcedUpdateDeclinedFor !== minVersion) {
-          log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}; ${isManagedInstall() ? "installed by the organization's MDM, so waiting for a newer Codecast.pkg" : `automatic update is off${auto === "unreadable" ? " (the settings file could not be read)" : ""}, so waiting for a manual update`}`);
+          log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}; ${isManagedInstall() ? "installed by the organization's MDM, so waiting for a newer Codecast.pkg" : `automatic update is off${auto === "unreadable" ? " (the settings file could not be read)" : auto === "other-home" ? " (HOME is not the user's home folder)" : ""}, so waiting for a manual update`}`);
           forcedUpdateDeclinedFor = minVersion;
         }
         return false;

@@ -15,6 +15,8 @@ import {
   cleanTmuxGlobalEnv,
   nameUser,
   osUserName,
+  osUserHome,
+  passwdHome,
   passwdName,
 } from "./agentEnv.js";
 import { buildWatchdogShellScript } from "./supervision.js";
@@ -134,11 +136,21 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
     expect(under("someone-else", print)).toBe(me);
   });
 
+  test("the user's home is the machine's answer, whatever HOME says", () => {
+    const home = osUserHome();
+    expect(home).toStartWith("/");
+    const made = execFileSync(process.execPath, ["-e", `console.log(require("./agentEnv.ts").osUserHome())`], { cwd: import.meta.dir, encoding: "utf-8", env: { ...process.env, HOME: "/tmp/made-up" } });
+    expect(made.trim()).toBe(home!);
+  });
+
   test("a passwd line is matched on its uid alone, the first one winning", () => {
     const passwd = "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/home/ann:/bin/sh\nann2:x:1000:1000::/:/bin/sh\nbob:x:10:1000::/:/bin/sh\n";
     expect(passwdName(passwd, 1000)).toBe("ann");
     expect(passwdName(passwd, 10)).toBe("bob");
     expect(passwdName(passwd, 7)).toBeNull();
+    expect(passwdHome("ann:x:1000:1000:Ann:/home/ann:/bin/bash\n", 1000)).toBe("/home/ann");
+    expect(passwdHome("ann:********:501:20::0:0:Ann:/Users/ann:/bin/zsh\n", 501)).toBe("/Users/ann");
+    expect(passwdHome("", 501)).toBeNull();
   });
 
   // A cast run from cron missed the unit and started a second daemon beside it, outside systemd and its memory limits (ct-116562).

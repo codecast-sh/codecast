@@ -184,14 +184,19 @@ export function ensureClaudeSettingsPersistence(home: string = process.env.HOME 
   return parsed.env?.[FORCE_PERSISTENCE_VAR] === "1" ? "already-pinned" : "left-alone";
 }
 
-/** The name /etc/passwd gives a uid: `name:x:uid:…`, the first line that carries it, as getpwuid reads it. */
-export function passwdName(passwd: string, uid: number): string | null {
+/** The line /etc/passwd holds for a uid, split: `name:x:uid:…:home:shell`, the first that carries it, as getpwuid reads it. */
+function passwdFields(passwd: string, uid: number): string[] | null {
   for (const line of passwd.split("\n")) {
-    const [name, , id] = line.split(":");
-    if (name && id === String(uid)) return name;
+    const fields = line.trim().split(":");
+    if (fields[0] && fields[2] === String(uid)) return fields;
   }
   return null;
 }
+
+export const passwdName = (passwd: string, uid: number): string | null => passwdFields(passwd, uid)?.[0] ?? null;
+
+/** The home folder: the field before the shell, also in the longer line macOS's `id -P` prints. */
+export const passwdHome = (passwd: string, uid: number): string | null => passwdFields(passwd, uid)?.at(-2) || null;
 
 let known: string | undefined;
 
@@ -210,6 +215,26 @@ export function osUserName(): string {
     name = id.status === 0 ? String(id.stdout).trim() : null;
   }
   return (known = name || os.userInfo().username);
+}
+
+let knownHome: string | null | undefined;
+
+/**
+ * The home folder the machine gives the user this process runs as, whatever $HOME says; null when it knows none (a
+ * container's bare uid, Windows). Bun's os.homedir() and os.userInfo().homedir both answer $HOME.
+ */
+export function osUserHome(): string | null {
+  if (knownHome !== undefined) return knownHome;
+  const uid = process.getuid?.();
+  if (uid === undefined) return (knownHome = null);
+  let home: string | null = null;
+  try { home = passwdHome(fs.readFileSync("/etc/passwd", "utf-8"), uid); } catch { /* ask the directory */ }
+  if (!home) {
+    const [command, args] = process.platform === "darwin" ? ["/usr/bin/id", ["-P"]] as const : ["getent", ["passwd", String(uid)]] as const;
+    const entry = spawnSync(command, args, { encoding: "utf-8", timeout: 5_000 });
+    home = entry.status === 0 ? passwdHome(String(entry.stdout), uid) : null;
+  }
+  return (knownHome = home);
 }
 
 /** Give an environment without USER its user's name: cron starts a process with none, and what it starts inherits the gap. */
