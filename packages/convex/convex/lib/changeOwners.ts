@@ -24,7 +24,7 @@ export async function ownerOfRun(ctx: any, run: Doc<"workflow_runs">, workspace:
 
 /**
  * Who a commit on main belongs to: the session its trailer names, when that session may be told (sessionToTell), else
- * whoever's change run merged it, else its author or pusher by GitHub login. Null when none is in the workspace.
+ * whoever's change run merged it, else its pusher or author by GitHub login. Null when none is in the workspace.
  */
 export async function ownerOfCommit(ctx: any, commit: Doc<"commits">, scope: { workspace: string; team_id?: Id<"teams"> }): Promise<ChangeOwner | null> {
   const session = await sessionToTell(ctx, commit, scope);
@@ -32,7 +32,7 @@ export async function ownerOfCommit(ctx: any, commit: Doc<"commits">, scope: { w
   const run = await runThatMerged(ctx, scope.workspace, commit.sha.toLowerCase(), commit.main_at ?? commit.timestamp);
   const ran = run ? await ownerOfRun(ctx, run, scope.workspace) : null;
   if (ran) return ran;
-  const user = (await memberByLogin(ctx, commit.author_login, scope.workspace)) ?? (await memberByLogin(ctx, commit.pushed_by, scope.workspace));
+  const user = (await memberByLogin(ctx, commit.pushed_by, scope.workspace)) ?? (await memberByLogin(ctx, commit.author_login, scope.workspace));
   return user ? { user_id: user, session: null } : null;
 }
 
