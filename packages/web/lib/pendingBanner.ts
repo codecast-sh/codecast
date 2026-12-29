@@ -97,7 +97,7 @@ export function heldSendsOf(s: { pendingMessageStatus?: Record<string, unknown> 
   return conversationId ? heldSends(s.pendingMessageStatus?.[conversationId] as ServerPendingStatus | undefined) : [];
 }
 
-type PendingRowRef = { message_id: string; client_id?: string; status?: string; hold_reason?: string; hold_screen?: string };
+type PendingRowRef = { message_id: string; client_id?: string; status?: string; queued?: boolean; hold_reason?: string; hold_screen?: string };
 type PendingLookup = PendingRowRef & { inflight?: PendingRowRef[] };
 
 // The server row behind a bubble: `serverpending_<id>` or the sender's client id.
@@ -228,6 +228,12 @@ export function pendingMessageReachedSession(messageId: string, pending?: Pendin
   return !!row && (row.status === "injected" || row.status === "delivered");
 }
 
+/** Stop and send: the server holds this message until the turn it stops has ended. No machine has it to deliver before then. */
+export function pendingMessageHeldForStop(messageId: string, pending?: PendingLookup | null): boolean {
+  const row = serverPendingRowFor(messageId, pending);
+  return row?.status === "held" && !!row.queued;
+}
+
 /** Whether the server marked this submitted message unconfirmed (no echo arrived, or a later send bypassed it). */
 export function pendingMessageUnconfirmed(messageId: string, pending?: PendingLookup | null): boolean {
   const row = serverPendingRowFor(messageId, pending);
@@ -236,7 +242,7 @@ export function pendingMessageUnconfirmed(messageId: string, pending?: PendingLo
 
 // - "queued":  the session is booting/resuming/connecting, parked, or idle and simply
 //              hasn't taken the message yet → calm reassurance.
-// - "in_turn": the agent is mid-turn, so the message waits for its next step (Claude
+// - "in_turn": the agent is mid-turn (or a Stop and send is still stopping it), so the message waits for its next step (Claude
 //              Code takes a typed-ahead message with the next tool result, or when the
 //              turn ends). The bubble draws no line for it; the state exists so an
 //              offline or struggling daemon can still say so (withDaemonHealth).
@@ -247,7 +253,7 @@ export function pendingMessageUnconfirmed(messageId: string, pending?: PendingLo
 //              delivery proof), or is still within a grace window → show nothing.
 export function pendingBannerState(
   agentStatus: LiveAgentStatus | undefined,
-  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; unconfirmed?: boolean; cloudPlacing?: boolean; queuedToStart?: boolean },
+  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; unconfirmed?: boolean; cloudPlacing?: boolean; queuedToStart?: boolean; heldForStop?: boolean },
 ): PendingBannerState {
   // Durable, server-persisted proof the message physically landed in the session's pane
   // (pending_messages → "injected"/"delivered"; the daemon resets it to "pending" if the
@@ -263,6 +269,9 @@ export function pendingBannerState(
   // waits, the message goes in when the queue starts the session.
   if (opts.queuedToStart) return "waiting_to_start";
   if (opts.restartInFlight) return "stuck";
+  // Stop and send, before the stop has landed: held on purpose, so never late
+  // and never a restart, whatever the agent's status reads.
+  if (opts.heldForStop) return "in_turn";
   // The server already confirmed this submitted send never echoed (or was
   // bypassed by a later send): surface it loudly with Resend right away, even
   // while another turn is running, instead of mislabeling it as queued.
