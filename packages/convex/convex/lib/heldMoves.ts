@@ -3,7 +3,7 @@
 // heartbeat loads.
 import type { Id } from "../_generated/dataModel";
 import { DEVICE_ONLINE_MS, isOffReservation } from "../deviceRouting";
-import { batchRowsOf, enqueueRunner, recentBatches, runnersOnTheirWay, sourceOf, startedBy } from "./migrationReissue";
+import { batchRowsOf, enqueueRunner, machinesOf, offMachineRefusal, recentBatches, runnersOnTheirWay, sourceOf } from "./migrationReissue";
 import { IN_FLIGHT_STATUSES } from "./sessionMigrationPlan";
 
 /**
@@ -25,7 +25,8 @@ export async function sendMovesHeldFor(ctx: { db: any }, userId: Id<"users">, de
     const executors = new Set<string>();
     for (const row of rows) {
       if (row.status !== "queued" || !online.has(row.executor_device_id) || executors.has(row.executor_device_id)) continue;
-      if (startedBy(row, await sourceOf(ctx, row)) === deviceId) executors.add(row.executor_device_id);
+      const conv = await sourceOf(ctx, row);
+      if (machinesOf(row, conv).includes(deviceId) && !offMachineRefusal(row, conv, devices)) executors.add(row.executor_device_id);
     }
     for (const executor of executors) {
       left = true;

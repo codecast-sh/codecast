@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import schema from "./schema";
+import { performMoveSessionToDevice, performReparentSessionToDevice } from "./devices";
 import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(30_000);
@@ -24,6 +25,9 @@ async function setup(reserved_for: string | undefined, on: "kept" | "mac" | "des
   return {
     reassign: (device_id: string) => authed.mutation(api.devices.reassignToDevice, { conversation_id: conv, device_id }),
     toRemote: (to_device_id: string) => authed.mutation(api.devices.moveToRemote, { conversation_id: conv, to_device_id }),
+    // What a role's move and a transfer's last step call, past the planner and the mutations above.
+    reparent: (device_id: string) => t.run((ctx) => performReparentSessionToDevice(ctx, user, { session_id: conv, device_id })),
+    flip: (owner_device_id: string) => t.run((ctx) => performMoveSessionToDevice(ctx, user, { conversation_id: conv, owner_device_id, project_path: "/x" })),
     after: () => t.run(async (ctx) => ({ owner: (await ctx.db.get(conv))!.owner_device_id, commands: (await ctx.db.query("daemon_commands").collect()).map((c) => c.command) })),
   };
 }
@@ -37,6 +41,10 @@ for (const [reserved_for, why] of HELD) {
     const joining = await setup(reserved_for, "mac");
     await expect(joining.reassign("kept")).rejects.toThrow(why);
     await expect(joining.toRemote("kept")).rejects.toThrow(why);
+    for (const move of ["reparent", "flip"] as const) {
+      await expect(leaving[move]("mac")).rejects.toThrow(why);
+      await expect(joining[move]("kept")).rejects.toThrow(why);
+    }
     expect(await leaving.after()).toEqual({ owner: "kept", commands: [] });
     expect(await joining.after()).toEqual({ owner: "mac", commands: [] });
   });
@@ -57,5 +65,12 @@ test("any other reservation, or none, holds no single move", async () => {
     const joining = await setup(other, "mac");
     await joining.toRemote("kept");
     expect((await joining.after()).commands).toEqual(["move_to_device"]);
+    for (const move of ["reparent", "flip"] as const) {
+      const s = await setup(other, "kept");
+      await s[move]("mac");
+      expect((await s.after()).owner).toBe("mac");
+      await s[move]("kept");
+      expect((await s.after()).owner).toBe("kept");
+    }
   }
 });

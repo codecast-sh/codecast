@@ -63,7 +63,7 @@ import { isClosedSession } from "@codecast/shared/contracts";
 import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
-  leaveRefusal, type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
+  arriveRefusal, leaveRefusal, type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
 import { enqueueRunner, batchRowsOf, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
@@ -572,6 +572,9 @@ export async function performBeginSession(
   // Switched off since the runner loaded its rows: the row stays queued as it is (runnerRowsOf leaves it out too).
   const off = offMachineRefusal(row, conv, devices);
   if (off) return { ok: false, reason: off };
+  // Kept for its records since the row was queued: the row ends here, before either machine is touched.
+  const held = leaveRefusal(owner) ?? arriveRefusal(target);
+  if (held) return fail(held);
 
   const managed = conv.session_id
     ? await ctx.db

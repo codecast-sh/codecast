@@ -9,8 +9,8 @@
 //
 // The owner (the person at the top of the role's reporting chain) gets one
 // line, and the role carries `failover`, which the role page draws with Move
-// back. With no host to move to, the owner gets the line once and nothing
-// moves.
+// back. With no host to move to, or a host its sessions may not leave
+// (leaveRefusal), the owner gets the line once and nothing moves.
 //
 // A machine that is up and only slow ("freezing") keeps its sessions: it still
 // delivers, only later, and its own freeze notice (daemonLogs.ts) tells the
@@ -29,6 +29,7 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { LOOP_FREEZE_ALERT_MS } from "./daemonLogs";
 import { getSystemConfig } from "./systemConfig";
 import { claudeProfileMoveRefusal, listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
+import { leaveRefusal } from "./lib/sessionMigrationPlan";
 import { templateMoveRefusals } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
 import { findPullableConversation } from "./devices";
@@ -50,7 +51,7 @@ const SWEEP_ROLES_CAP = 1000;
 /** A message that has not reached the agent yet. */
 const QUEUED_STATUSES = ["pending", "held"] as const;
 
-type Probe = { device_id: string; last_seen: number; is_remote?: boolean; platform?: string; cloud_host?: any; cli_version?: string; loop_freeze_1h_ms?: number; cloud_wake?: { status: string }; reserved_for?: string };
+type Probe = { device_id: string; last_seen: number; is_remote?: boolean; platform?: string; cloud_host?: any; label?: string; display_name?: string; cli_version?: string; loop_freeze_1h_ms?: number; cloud_wake?: { status: string }; reserved_for?: string };
 
 const online = (d: { last_seen: number }, now: number) => now - d.last_seen < DEVICE_ONLINE_MS;
 const probesOf = (rows: Probe[], now: number) => rows.map((d) => ({ ...d, online: online(d, now) }));
@@ -203,16 +204,18 @@ async function performRoleFailover(ctx: any, role: any, now: number, minCliVersi
 
   const ownerId = await roleOwnerOf(ctx, role);
   const mayMove = (await userCanAdminRole(ctx, ownerId, role)) && !!(await findPullableConversation(ctx, ownerId, String(conv._id)));
-  const host = mayMove ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv), conv.owner_device_id, { now, minCliVersion }) : null;
+  // A host kept for its records, or switched off on purpose, keeps its sessions: the role stays and the line says why.
+  const stays = leaveRefusal(device) ?? undefined;
+  const host = mayMove && !stays ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv), conv.owner_device_id, { now, minCliVersion }) : null;
   const from = device ? hostOf(device) : { device_id: conv.owner_device_id, label: conv.owner_device_id, user_id: conv.user_id };
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
 
   const stuck = !host;
-  // Said once per stuck host; a host appearing later still moves it.
-  if (stuck && last && !last.to && last.from.device_id === from.device_id) return null;
+  // Said once per stuck host and hold; a host appearing later still moves it.
+  if (stuck && last && !last.to && last.from.device_id === from.device_id && last.stays === stays) return null;
   const moved = host ? await performMoveRole(ctx, ownerId, { role_id: String(role._id), device_id: host.device_id }) : null;
   const to = host ? hostOf(host) : undefined;
-  const stored = { at: now, reason, owner_user_id: ownerId, from, ...(to ? { to } : {}), ...(moved?.cross_user ? { cross_user: true } : {}) };
+  const stored = { at: now, reason, owner_user_id: ownerId, from, ...(to ? { to } : {}), ...(moved?.cross_user ? { cross_user: true } : {}), ...(stays ? { stays } : {}) };
   await ctx.db.patch(role._id, { failover: stored, ...(to ? { failover_moved_at: now } : {}) });
   await tellOwner(ctx, role, anchor, ownerId, asFailover(stored));
   return { role_id: role._id, handle: role.handle, reason, moved: !stuck, ...(to ? { to: to.label } : {}) };

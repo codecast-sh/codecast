@@ -17,17 +17,17 @@ export async function enqueueRunner(ctx: { db: any }, userId: Id<"users">, batch
   return id.toString();
 }
 
-/** The machine a row's runner starts: the destination of a move to the cloud, the session's own host for a move back. */
-export const startedBy = (row: any, conv: any): string | undefined =>
-  row.direction === "to_cloud" ? row.to_device_id : conv?.owner_device_id ?? row.from_device_id;
+/** The two machines a row moves between: the one its session is on, and its destination. */
+export const machinesOf = (row: any, conv: any): Array<string | undefined> => [conv?.owner_device_id ?? row.from_device_id, row.to_device_id];
 
-/** Why a row must stay queued for now: the machine its runner would start is switched off. Null when it may run. */
+/** Why a row must stay queued for now: a machine it moves between is switched off. Null when it may run. */
 export function offMachineRefusal(row: any, conv: any, devices: ReadonlyArray<any>): string | null {
-  const machine = devices.find((d) => d.device_id === startedBy(row, conv));
-  return isOffReservation(machine) ? `${machine.label ?? "its machine"} is switched off; the row waits until that is lifted` : null;
+  const between = machinesOf(row, conv);
+  const machine = devices.find((d) => isOffReservation(d) && between.includes(d.device_id));
+  return machine ? `${machine.label ?? "its machine"} is switched off; the row waits until that is lifted` : null;
 }
 
-/** The conversation startedBy reads; a move to the cloud names its machine on the row. */
+/** The conversation machinesOf reads; a move to the cloud names both machines on the row. */
 export const sourceOf = async (ctx: { db: any }, row: any) => row.direction === "to_cloud" ? null : await ctx.db.get(row.conversation_id);
 
 /** The user's queued rows that may not run now, asked row by row (offMachineRefusal). */

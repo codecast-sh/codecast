@@ -68,6 +68,13 @@ test("keep here settles the move in one press, even while the old host is offlin
   await unmount();
 });
 
+test("stuck on a machine that is held says which hold it is", async () => {
+  const { host, unmount } = await mount({ ...base, to: undefined, stays: "Jason's MacBook is kept for its records" });
+  expect(host.textContent).toContain("is kept for its records");
+  expect(host.textContent).not.toContain("no always-on machine");
+  await unmount();
+});
+
 test("stuck names the host, and offers no move", async () => {
   const { host, unmount } = await mount({ ...base, to: undefined }, () => {});
   expect(host.querySelector("[data-head-failover]")?.getAttribute("data-head-failover")).toBe("stuck");

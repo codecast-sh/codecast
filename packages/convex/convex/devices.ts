@@ -254,6 +254,7 @@ export async function performMoveSessionToDevice(
   // own, refuses it. The authoritative check — the CLI's own pre-flight cannot
   // close the race.
   const dest = await ownDevice(ctx, userId, args.owner_device_id);
+  await requireMovable(ctx, conv, dest);
   if (dest?.is_remote) {
     const occupant = await findSharedCheckoutOccupant(ctx, userId, args.owner_device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString(), sharedWith: args.shared_with, merging: true });
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
@@ -393,7 +394,9 @@ export const moveToRemote = mutation({
   },
 });
 
-/** Refuses a single move the planner would refuse for the machine's sake: off or onto one that is held. Asking for the machine it is on already moves nothing. */
+/** Refuses a move the planner would refuse for the machine's sake: off or onto one that is held. Every function that changes a
+ *  session's machine asks it, so a caller of its own (a role's move, a transfer's last step) cannot go round the planner.
+ *  Asking for the machine it is on already moves nothing. */
 async function requireMovable(ctx: { db: any }, conv: any, dest: any): Promise<void> {
   if (conv.owner_device_id && conv.owner_device_id === dest?.device_id) return;
   const from = conv.owner_device_id ? await ownDevice(ctx, conv.user_id, conv.owner_device_id) : null;
@@ -424,7 +427,6 @@ export async function performReassignToDevice(
   const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);
   const device = await ownDevice(ctx, userId, args.device_id);
-  await requireMovable(ctx, conv, device ?? await resolveSessionLaunchDevice(ctx, userId, args.device_id));
   // A session the caller OWNS but a teammate RUNS, or a move onto a team
   // machine, can't be re-homed by a plain device restamp — the destination
   // daemon runs under another account, so the account must follow the device.
@@ -442,6 +444,7 @@ export async function performReassignToDevice(
     });
   }
 
+  await requireMovable(ctx, conv, device);
   requireClaudeProfileOn(conv, device);
   const queued = await startQueuedOn(ctx, args.conversation_id, args.device_id, { requestId: args.request_id });
   if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
@@ -617,6 +620,7 @@ export async function performReparentSessionToDevice(
   assertNotRegisterOnly(conv);
   const device = await resolveSessionLaunchDevice(ctx, userId, args.device_id);
   if (!device) throw new Error("Unknown device: choose one of your machines or one your team shares");
+  await requireMovable(ctx, conv, device);
   requireClaudeProfileOn(conv, device);
   const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);
