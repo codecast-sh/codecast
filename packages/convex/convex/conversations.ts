@@ -12201,11 +12201,11 @@ async function usedByAnotherRun(ctx: { db: any }, id: Id<"conversations">, askin
   return false;
 }
 
-/** What a kill of this conversation would drop: a queued message, or an armed trigger. */
+/** What a kill of this conversation would drop: a message not delivered yet, or an armed trigger. */
 async function queuedOrArmed(ctx: { db: any }, id: Id<"conversations">): Promise<string | null> {
   for (const status of ["pending", "injected", "held"]) {
     const queued = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).first();
-    if (queued) return "a message is queued";
+    if (queued) return "a message delivery is outstanding";
   }
   const armed = (await tasksOriginatedBy(ctx, id)).find((t: any) => t.status === "scheduled" || t.status === "running" || t.status === "paused");
   return armed ? "a trigger is armed" : null;
