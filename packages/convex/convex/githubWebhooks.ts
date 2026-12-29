@@ -74,6 +74,7 @@ import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
 import { githubProcessorOf } from "./lib/githubProcessors";
+import { hearNews, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -302,6 +303,7 @@ export const storeWebhookEvent = internalMutation({
     if (stored !== args.payload) {
       console.warn(`[githubWebhooks] ${args.event_type} ${args.delivery_id}: payload of ${args.payload.length} chars shortened to ${stored.length} to fit a document`);
     }
+    const about = newsOf(args.event_type, payload)?.about;
     const eventId = await ctx.db.insert("github_webhook_events", {
       delivery_id: args.delivery_id,
       event_type: args.event_type,
@@ -310,6 +312,7 @@ export const storeWebhookEvent = internalMutation({
       processed: !handled,
       created_at: Date.now(),
       ...(ciRepository ? { ci_repository: ciRepository } : {}),
+      ...(about ? { about } : {}),
     });
     const prNumber: number | undefined = payload?.pull_request?.number ?? payload?.issue?.number;
 
@@ -541,6 +544,7 @@ export const processPRSynchronizeEvent = internalAction({
       happened_at: Date.parse(pr.updated_at) || undefined,
     });
     if (applied?.taken) return { success: false, reason: "Event not found or already processed" };
+    if (applied?.old) return { success: true, reason: "A newer head is known" };
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
     const token = await installationTokenForPR(ctx, prData);
@@ -594,12 +598,18 @@ export const applyPRSynchronize = internalMutation({
     actor_avatar_url: v.optional(v.string()),
     happened_at: v.optional(v.number()),
   },
-  handler: async (ctx, args): Promise<{ ok: boolean; taken?: boolean }> => {
-    if (args.event_id) {
-      if ((await ctx.db.get(args.event_id))?.processed) return { ok: false, taken: true };
-      await ctx.db.patch(args.event_id, { processed: true });
+  handler: async (ctx, args): Promise<{ ok: boolean; taken?: boolean; old?: boolean }> => {
+    const event = args.event_id ? await ctx.db.get(args.event_id) : null;
+    if (event?.processed) return { ok: false, taken: true };
+    const { old } = event ? await hearNews(ctx, event, parsePayload(event)) : { old: false };
+    if (event) await ctx.db.patch(event._id, { processed: true });
+    if (old && (await ctx.db.get(args.pr_id))?.head_sha !== args.head_sha) {
+      // Pushed over since. GitHub is asked for the head all the same, should its times ever mislead.
+      await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, { pr_id: args.pr_id, attempt: 0 });
+      return { ok: false, old: true };
     }
-    const result = await patchPullRequest(ctx, args.pr_id, {
+    // Newer news may have brought this head already (processPRMetaEvent): the push is still told, and its files read.
+    const result = await patchPullRequest(ctx, args.pr_id, old ? {} : {
       head_sha: args.head_sha,
       base_sha: args.base_sha,
       draft: args.draft,
@@ -663,6 +673,12 @@ export const processPRClosedEvent = internalMutation({
       await ctx.db.patch(args.event_id, { processed: true });
       return { success: false, reason: "PR not found in database" };
     }
+    // A merge is final. A close is not: one from before a reopening, or before the merge, changes nothing.
+    const news = await hearNews(ctx, event, payload);
+    if (!merged && (existing.state === "merged" || (news.old && news.state !== "closed"))) {
+      await ctx.db.patch(args.event_id, { processed: true });
+      return { success: true, reason: "It has moved on" };
+    }
     // A late `opened` found this end on GitHub before its own delivery was handled.
     if (existing.state === (merged ? "merged" : "closed") && (await endWasHeard(ctx, existing))) {
       await ctx.db.patch(args.event_id, { processed: true });
@@ -721,11 +737,15 @@ export const processPRMetaEvent = internalMutation({
     if (!existing) return { success: false, reason: "PR not found in database" };
 
     const action = event.action ?? "";
+    // Older than what we hold: the row stays as it is, and what happened is still told where it holds.
+    const news = await hearNews(ctx, event, payload);
+    if (action === "reopened" && (existing.state === "merged" || (news.old && news.state !== "open"))) return { success: true, reason: "It has ended since" };
+    const said = news.old ? existing : { title: prPayload.title, body: prPayload.body, head_ref: prPayload.head?.ref };
     const requested = (prPayload.requested_reviewers ?? []).map((r: any) => r.login);
     const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, prPayload.user?.id ?? existing.author_github_id);
-    const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, prPayload.title, prPayload.body, prPayload.head?.ref);
+    const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, said.title, said.body, said.head_ref);
 
-    const patch: Record<string, any> = {
+    const patch: Record<string, any> = news.old ? {} : {
       title: prPayload.title,
       body: prPayload.body ?? "",
       draft: !!prPayload.draft,
@@ -737,6 +757,8 @@ export const processPRMetaEvent = internalMutation({
       ...prMetadataFrom(prPayload),
       auto_merge: autoMergeFrom(prPayload),
       task_ids: links.task_ids.length ? links.task_ids : existing.task_ids,
+      // Worked off before the push that brought this head: the old head's checks do not stand for it.
+      ...(existing.head_sha && prPayload.head?.sha && prPayload.head.sha !== existing.head_sha ? { checks: [] } : {}),
     };
     if (action === "reopened") {
       patch.state = "open";
@@ -799,8 +821,8 @@ export const processPRMetaEvent = internalMutation({
     await releaseHeld(ctx, [...(existing.task_ids ?? []), ...(pr.task_ids ?? [])]);
 
     if (action === "reopened") await fireTrigger(ctx, "pr_opened", pr);
-    if (action === "ready_for_review") await fireTrigger(ctx, "pr_ready", pr);
-    if (action === "review_requested") {
+    if (action === "ready_for_review" && !(news.old && pr.draft)) await fireTrigger(ctx, "pr_ready", pr);
+    if (action === "review_requested" && !(news.old && !pr.requested_reviewers?.includes(requestedLogin))) {
       await fireTrigger(ctx, "pr_review_requested", pr);
       await wakeShepherd(ctx, pr._id, "review_requested", requestedLogin ? `requested from ${requestedLogin}` : undefined);
     }
@@ -1097,6 +1119,7 @@ export const processReviewThreadEvent = internalMutation({
     const payload = JSON.parse(event.payload) as any;
     const action: string = event.action ?? payload.action;
     if (action !== "resolved" && action !== "unresolved") return { success: true, skipped: true };
+    if ((await hearNews(ctx, event, payload)).old) return { success: true, skipped: true };
 
     const resolved = action === "resolved";
     const resolvedAt = resolved ? Date.now() : undefined;
@@ -1503,6 +1526,7 @@ export const processStatusEvent = internalMutation({
     const sha: string | undefined = payload.sha;
     const context: string | undefined = payload.context;
     if (!repository || !sha || !context) return { success: false };
+    if ((await hearNews(ctx, event, payload)).old) return { success: true, reason: "A newer status is known" };
 
     const state: string = payload.state;
     const entry: CheckEntry = {
@@ -1533,7 +1557,9 @@ export const processDeploymentStatusEvent = internalMutation({
     if (!event) return { success: false };
     if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
-    const deploy = deploymentStatusEventOf(JSON.parse(event.payload));
+    const payload = JSON.parse(event.payload);
+    if ((await hearNews(ctx, event, payload)).old) return { success: true, reason: "A newer status is known" };
+    const deploy = deploymentStatusEventOf(payload);
     return { success: true, deploys: deploy ? await recordGithubDeployStatus(ctx, deploy) : [] };
   },
 });
@@ -1976,6 +2002,7 @@ export const matchPRToConversation = internalMutation({
 
     // A row written since this `opened` was sent knows better: it may be merged, renamed, or on a later head.
     const newer = !!existing && (existing.state !== "open" || existing.updated_at > args.updated_at);
+    if (!newer) await noteNews(ctx, { about: pullNews(args.github_pr_id), said_at: args.updated_at, state: args.ended ? "closed" : "open" });
     const said = newer ? existing : args;
     const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId }, said.title, said.body, said.head_ref);
     const shepherd = chooseShepherdConversation(conversations, args.repository, args.head_ref, committed);
@@ -2330,6 +2357,7 @@ export const pruneWebhookEvents = internalMutation({
         args.after === undefined ? q.lt("_creationTime", cutoff) : q.gt("_creationTime", args.after).lt("_creationTime", cutoff))
       .take(WEBHOOK_EVENT_PRUNE_PAGE);
     for (const row of old) await ctx.db.delete(row._id);
+    await pruneNews(ctx, WEBHOOK_EVENT_PRUNE_PAGE);
     if (old.length === WEBHOOK_EVENT_PRUNE_PAGE) {
       await ctx.scheduler.runAfter(WEBHOOK_EVENT_PRUNE_PACE_MS, internal.githubWebhooks.pruneWebhookEvents, {
         after: old[old.length - 1]._creationTime,
