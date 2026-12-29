@@ -70,10 +70,10 @@ import { mayWakeShepherd } from "./lib/prWakeAuthor";
 import { newestRows } from "./lib/prWakeContext";
 import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
-import { landedBy, lateMadeAt } from "./lib/lateNews";
+import { arrivedAt, isOlderText, landedBy, lateMadeAt } from "./lib/lateNews";
 import { type Actor, isFailingCheck, tellFailure, tellGreen, tellHeardBefore } from "./lib/checksGreen";
 import { countFailedTry, githubProcessorOf } from "./lib/githubProcessors";
-import { headReadSince, hearNews, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
+import { headReadSince, hearNews, holdCheck, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
 import { foldCheck, type HeldChecks, isSyntheticSuite } from "./lib/checkEntries";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
@@ -194,6 +194,15 @@ async function prsForSha(
     .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
     .collect();
   return await withChecks(atHead.filter((pr) => pr.state === "open"));
+}
+
+/**
+ * The pull requests a check names that have no row yet: their `opened` is still to come, and the check is held for it.
+ * None where no team would get one.
+ */
+async function namedWithoutRow(ctx: any, repository: string, prRefs: Array<{ number: number }> | undefined, prs: Doc<"pull_requests">[]): Promise<number[]> {
+  const unknown = (prRefs ?? []).map((ref) => ref.number).filter((number) => !prs.some((pr) => pr.number === number));
+  return unknown.length && (await resolveTeamForRepository(ctx, repository)) ? unknown : [];
 }
 
 /** The triggering event recorded for a check suite, if its workflow_run reached us. */
@@ -785,7 +794,10 @@ export const processPRMetaEvent = internalMutation({
     // An edit can drop a task it held; the tasks it added are read off the event above.
     await releaseHeld(ctx, [...(existing.task_ids ?? []), ...(pr.task_ids ?? [])]);
 
-    if (action === "reopened") await fireTrigger(ctx, "pr_opened", pr);
+    if (action === "reopened") {
+      await fireTrigger(ctx, "pr_opened", pr);
+      await tellHeardBefore(ctx, pr);
+    }
     // Told only while it holds, when newer news or a read from GitHub since says how things stand. The row holds no teams.
     const known = news.old || news.headKnown;
     if (action === "ready_for_review" && !(known && pr.draft)) await fireTrigger(ctx, "pr_ready", pr);
@@ -830,11 +842,13 @@ export const processReviewEvent = internalMutation({
     // A dismissal is final: any other state is this review's older news.
     if (existing?.state === "dismissed" && state !== "dismissed") return { success: true, reason: "Dismissed since" };
     const updatedAt = Date.parse(review.updated_at) || undefined;
-    const had = existing?.github_updated_at;
-    // Older than the text we hold: an edit that came late, or the first text (GitHub's times are whole seconds).
-    const older = event.action === "submitted" || (!!had && !!updatedAt && updatedAt < had);
-    const body: string | undefined = older && existing?.body !== undefined
-      ? existing.body
+    const arrived = arrivedAt(event);
+    // Older than the text we hold: an edit that came late, or the first text.
+    const older = event.action === "submitted" || isOlderText({ at: existing?.github_updated_at, arrived: existing?.github_arrived }, { at: updatedAt, arrived });
+    const keeps = older && existing?.body !== undefined;
+    const textTime = keeps ? {} : { github_updated_at: updatedAt, github_arrived: arrived };
+    const body: string | undefined = keeps
+      ? existing!.body
       : review.body ?? (event.action === "edited" ? "" : undefined);
     const changed = !existing || existing.state !== state || (existing.body ?? "") !== (body ?? "");
 
@@ -842,7 +856,7 @@ export const processReviewEvent = internalMutation({
       await ctx.db.patch(existing._id, {
         state,
         body,
-        github_updated_at: Math.max(updatedAt ?? 0, had ?? 0) || undefined,
+        ...textTime,
         submitted_at: submittedAt,
         commit_sha: review.commit_id,
         html_url: review.html_url,
@@ -858,7 +872,7 @@ export const processReviewEvent = internalMutation({
         html_url: review.html_url,
         state,
         body,
-        github_updated_at: Math.max(updatedAt ?? 0, had ?? 0) || undefined,
+        ...textTime,
         submitted_at: submittedAt,
       });
     }
@@ -933,7 +947,7 @@ export const processReviewEvent = internalMutation({
  * comment we already hold (including one codecast itself posted, which stores
  * its GitHub id at mirror time) is skipped.
  */
-async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
+async function ingestReviewComment(ctx: any, payload: any, arrived: number): Promise<boolean> {
   const comment = payload.comment;
   const pullRequest = payload.pull_request;
   if (!comment || !pullRequest) return false;
@@ -1001,6 +1015,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
     github_edited_at: new Date(comment.updated_at).getTime(),
+    github_arrived: arrived,
     author_github_username: comment.user?.login,
     author_github_id: githubIdOf(comment.user),
     author_association: comment.author_association ?? undefined,
@@ -1053,8 +1068,8 @@ export const processReviewCommentEvent = internalMutation({
 
     const payload = JSON.parse(event.payload) as any;
     let handled = false;
-    if (event.action === "created") handled = await ingestReviewComment(ctx, payload);
-    else if (event.action === "edited") handled = await handleCommentEdited(ctx, payload);
+    if (event.action === "created") handled = await ingestReviewComment(ctx, payload, arrivedAt(event));
+    else if (event.action === "edited") handled = await handleCommentEdited(ctx, payload, arrivedAt(event));
     else if (event.action === "deleted") handled = await handleCommentDeleted(ctx, payload);
 
     await ctx.db.patch(args.event_id, { processed: true });
@@ -1177,7 +1192,8 @@ async function readCheckRun(
   if (!run || !repository) return null;
 
   const prs = await prsForSha(ctx, repository, run.pull_requests, run.head_sha);
-  if (prs.length === 0) return { prs };
+  const unknown = await namedWithoutRow(ctx, repository, run.pull_requests, prs);
+  if (prs.length === 0 && !unknown.length) return { prs };
 
   const suiteId = run.check_suite?.id != null ? String(run.check_suite.id) : undefined;
   const entry: CheckEntry = {
@@ -1191,6 +1207,8 @@ async function readCheckRun(
     event: await checkSuiteEvent(ctx, repository, suiteId),
     app: run.app?.slug ?? undefined,
   };
+  if (unknown.length && run.head_sha) await holdCheck(ctx, repository, run.head_sha, entry);
+  if (prs.length === 0) return { prs };
   return { prs, item: { entry, actor: actorFrom(payload), sha: run.head_sha ?? undefined } };
 }
 
@@ -1261,6 +1279,16 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
   if (!suite || !repository || suite.status !== "completed") return { success: true, skipped: true };
 
   const prs = await prsForSha(ctx, repository, suite.pull_requests, suite.head_sha);
+  const entryOn = (number: number): CheckEntry => ({
+    name: suite.app?.name ? `${suite.app.name} checks` : "checks",
+    status: "completed",
+    conclusion: suite.conclusion ?? undefined,
+    url: prUrl(repository, number),
+    updated_at: Date.now(),
+    external_id: `suite:${suite.id}`,
+  });
+  const [unknown] = await namedWithoutRow(ctx, repository, suite.pull_requests, prs);
+  if (unknown !== undefined && suite.head_sha) await holdCheck(ctx, repository, suite.head_sha, entryOn(unknown));
   let applied = 0;
   for (const pr of prs) {
     // Webhook order is not guaranteed. Standing aside means standing aside for
@@ -1268,15 +1296,7 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
     // previous synthetic entry of our own is no reason to stay quiet.
     const known = [...(pr.checks ?? []), ...((pr as HeldChecks).checks_aside ?? [])];
     if (known.some((c) => !isSyntheticSuite(c) && (!c.sha || c.sha === (suite.head_sha ?? pr.head_sha)))) continue;
-    const entry: CheckEntry = {
-      name: suite.app?.name ? `${suite.app.name} checks` : "checks",
-      status: "completed",
-      conclusion: suite.conclusion ?? undefined,
-      url: prUrl(repository, pr.number),
-      updated_at: Date.now(),
-      external_id: `suite:${suite.id}`,
-    };
-    await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload), sha: suite.head_sha ?? undefined }], settled);
+    await applyChecksToPR(ctx, pr, [{ entry: entryOn(pr.number), actor: actorFrom(payload), sha: suite.head_sha ?? undefined }], settled);
     applied++;
   }
   return { success: true, prs: applied };
@@ -2027,7 +2047,10 @@ export const matchPRToConversation = internalMutation({
       ...(open ? {} : { created_at: args.created_at }),
     });
 
-    if (open) await fireTrigger(ctx, "pr_opened", pr);
+    if (open) {
+      await fireTrigger(ctx, "pr_opened", pr);
+      await tellHeardBefore(ctx, pr);
+    }
     // Its close told no one, having found no row: what that close would have set off happens here.
     else if (!(await endWasHeard(ctx, pr))) await pullRequestEnded(ctx, pr, { previousState: existing?.state ?? "open", defaultBranch: args.default_branch });
     // Its close was heard before closes linked tasks (ct-120903), on a row a sync had stored.
@@ -2101,7 +2124,7 @@ export const postPRCommentIfNeeded = internalMutation({
   },
 });
 
-const COMMENT_HANDLERS: Record<string, (ctx: any, payload: any) => Promise<boolean>> = {
+const COMMENT_HANDLERS: Record<string, (ctx: any, payload: any, arrived: number) => Promise<boolean>> = {
   "pull_request_review_comment.created": ingestReviewComment,
   "pull_request_review_comment.edited": handleCommentEdited,
   "pull_request_review_comment.deleted": handleCommentDeleted,
@@ -2163,7 +2186,7 @@ export const processCommentWebhooks = internalMutation({
         // retry. Left unprocessed, such
         // rows filled the head of the queue (a bot editing its PR comments,
         // 2026-10-16) and this sweep never reached a comment behind them.
-        const applied = await handler(ctx, payload);
+        const applied = await handler(ctx, payload, arrivedAt(event));
         await ctx.db.patch(event._id, { processed: true });
         results.push({ event_id: event._id, status: applied ? "processed" : "no-op" });
       } catch (error) {
@@ -2179,7 +2202,7 @@ export const processCommentWebhooks = internalMutation({
   },
 });
 
-async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
+async function handleCommentEdited(ctx: any, payload: any, arrived: number): Promise<boolean> {
   const comment = payload.comment;
 
   const existing = await ctx.db
@@ -2188,11 +2211,11 @@ async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
     .first();
 
   // Its `created` was lost or is still to come: this text is the newer one, so the comment is stored with it.
-  if (!existing) return await (payload.pull_request ? ingestReviewComment : handleIssueCommentCreated)(ctx, payload);
+  if (!existing) return await (payload.pull_request ? ingestReviewComment : handleIssueCommentCreated)(ctx, payload, arrived);
 
   const editedAt = new Date(comment.updated_at).getTime();
   // Compared with GitHub's own last edit: `updated_at` moves here too, when a thread is resolved.
-  if (editedAt < (existing.github_edited_at ?? 0)) {
+  if (isOlderText({ at: existing.github_edited_at, arrived: existing.github_arrived }, { at: editedAt, arrived })) {
     return false;
   }
 
@@ -2200,6 +2223,7 @@ async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
     content: comment.body,
     updated_at: editedAt,
     github_edited_at: editedAt,
+    github_arrived: arrived,
     // An edited ask is a new ask: the next wake lists it again, whoever spoke since.
     ...(existing.content !== comment.body ? { shepherd_listed_at: undefined } : {}),
   });
@@ -2225,7 +2249,7 @@ async function handleCommentDeleted(ctx: any, payload: any): Promise<boolean> {
   return true;
 }
 
-async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolean> {
+async function handleIssueCommentCreated(ctx: any, payload: any, arrived: number): Promise<boolean> {
   const comment = payload.comment;
   const issue = payload.issue;
 
@@ -2255,7 +2279,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     return false;
   }
 
-  if (!(await storePageComment(ctx, pr, comment))) return false;
+  if (!(await storePageComment(ctx, pr, comment, arrived))) return false;
 
   // Stored for everyone, woken on only for a person with a role who is not the
   // author or the session itself. A redelivery stops at the existing row above.

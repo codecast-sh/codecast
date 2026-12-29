@@ -3886,6 +3886,8 @@ export default defineSchema({
     body: v.optional(v.string()),
     // GitHub's time for that body: an older edit that comes late does not replace it.
     github_updated_at: v.optional(v.number()),
+    // The place of its delivery in the order of arrival, for two within one of GitHub's seconds and one that names no time.
+    github_arrived: v.optional(v.number()),
     submitted_at: v.number(),
     // Set when the pull request's owning session was handed this review as a
     // message (reviews.deliverSubmittedReview). The webhook's own wake for the
@@ -3975,6 +3977,8 @@ export default defineSchema({
     github_comment_id: v.optional(v.number()),
     // GitHub's time for the text we hold: an older edit that comes late does not replace it.
     github_edited_at: v.optional(v.number()),
+    // As on reviews.
+    github_arrived: v.optional(v.number()),
     // The FIRST comment of the thread this one replies to (GitHub's
     // comment.in_reply_to_id). A review thread is a conversation, and whether it
     // is still outstanding depends on who spoke last in it, not on the comment
@@ -6003,7 +6007,7 @@ export default defineSchema({
     arrived: v.number(),
     // A pull request's state as that news had it: "open" or "closed".
     state: v.optional(v.string()),
-    // A commit status, as the check it is on a pull request whose head is that commit.
+    // A commit status, or a check run whose pull request had no row yet, as the check it is on one whose head is that commit.
     check: v.optional(prCheckValidator),
     heard_at: v.number(),
   })

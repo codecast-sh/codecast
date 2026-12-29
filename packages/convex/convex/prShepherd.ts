@@ -18,7 +18,7 @@ import { holdsUnread } from "./lib/prWakeUnread";
 import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wakeRetryDelay } from "./lib/prWakeRetry";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { settleChecks } from "./lib/checkEntries";
-import { headNews, knownSince, noteNews, pullNews, statusChecksOf } from "./lib/githubNews";
+import { checksHeardOf, headNews, knownSince, noteNews, pullNews } from "./lib/githubNews";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
 import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
@@ -81,11 +81,11 @@ export async function patchPullRequest(
   const merged: any = { ...before, ...patch };
   // Whatever brings another head (a push, an edit, a read from GitHub), the checks follow it here and nowhere else.
   const head = patch.head_sha ?? before.head_sha;
-  // A commit status finds only an open pull request at its commit, so those heard before are read then.
+  // A commit status finds only an open pull request at its commit, and a check run only a row, so those heard before are read then.
   const opens = head !== before.head_sha || (patch.state === "open" && before.state !== "open");
   if (head && (opens || patch.passed_heads)) {
     const held = await withPrParts(ctx, row, ["checks", "heads"]);
-    const settled = settleChecks(held as any, head, patch.passed_heads ?? [], opens ? await statusChecksOf(ctx, before.repository, head) : []);
+    const settled = settleChecks(held as any, head, patch.passed_heads ?? [], opens ? await checksHeardOf(ctx, before.repository, head) : []);
     Object.assign(patch, settled);
     merged.checks = settled.checks;
   }
