@@ -30,7 +30,7 @@ export const DECISION_ANSWER_FIELDS: readonly string[] = ["status", "answer_inde
 export const ACK_SETTLED_LOCK_FIELDS: Readonly<Record<string, readonly string[] | "every">> = {
   sessionOwners: ["people_ids", "role", "parent_session", "released_parent", "released_role"],
   // An adopt's parent link and stamp too: the server's adopted_at is its own clock.
-  sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at"],
+  sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at", "owners_changed_at"],
   priorities: "every",
   currentUser: ["model_preferences"],
   sessionDecisions: DECISION_ANSWER_FIELDS,
