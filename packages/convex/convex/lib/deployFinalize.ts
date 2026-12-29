@@ -1,6 +1,7 @@
 // A cut and its Linux job share the Send station's clock, including time spent
 // signing and moving. The publication claim and closing either row serialize.
-import { CLI_SEND_MS } from "@codecast/shared/contracts/lineDeploy";
+import { internal } from "../_generated/api";
+import { CLI_SEND_MS, deployFailureSignal } from "@codecast/shared/contracts/lineDeploy";
 import type { Doc } from "../_generated/dataModel";
 import { stopRunOfClosed } from "../deploySendHold";
 import { deployByRef, OPEN } from "./deployRows";
@@ -22,6 +23,16 @@ export async function finalizeParentOpen(ctx: any, job: Deploy, now: number) {
   return !!cut && cut.status === "running" && cut.finalize_deploy === job.short_id &&
     !!cut.send_deadline && now < cut.send_deadline - CLAIM_MARGIN &&
     !!job.finalize_deadline && now < job.finalize_deadline;
+}
+
+// The parent changes to failed once, whether the Mac reports or the sweep
+// closes it. Schedule its one issue in that transaction, using the Linux error.
+export async function fileCutFailure(ctx: any, cut: Deploy) {
+  if (!cut.finalize_deploy || !cut.started_by?.user_id) return;
+  const job = await deployByRef(ctx, cut.finalize_deploy);
+  const cause = job?.status === "failed" && job.note ? `${job.short_id}: ${job.note}` : cut.note;
+  const signal = deployFailureSignal(cut, "send", cause ?? null);
+  await ctx.scheduler.runAfter(0, internal.signals.ingestAs, { user_id: cut.started_by.user_id, ...signal });
 }
 
 async function cancelJob(ctx: any, job: Deploy, now: number, note: string) {
@@ -78,7 +89,8 @@ export async function sweepCut(ctx: any, cut: Deploy, now: number): Promise<bool
     if (now < deadline) return false;
     await cancelJob(ctx, job, now, "CLI finalize exceeded its deadline");
   }
-  const note = job.status === "live" ? "Linux finished but latest.json did not confirm the release"
+  const note = job.status === "failed" && job.note ? `Linux finalize ${job.short_id} failed: ${job.note}`
+    : job.status === "live" ? "Linux finished but latest.json did not confirm the release"
     : `Linux finalize ${job.short_id} ${OPEN.has(job.status) ? "timed out" : job.status}`;
   const failed = { status: "failed" as const, finished_at: now, updated_at: now, note };
   await ctx.db.patch(cut._id, failed);

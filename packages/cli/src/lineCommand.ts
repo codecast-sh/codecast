@@ -161,7 +161,9 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const { profile, root: profileRoot } = await loadLineDeployProfile(root);
       const command = profile.deploy?.command;
       if (!command) { console.error("No [line.deploy] command in this checkout's .codecast/line.toml"); process.exit(1); }
-      const asked = await apiPost(deps, "/cli/line/deploy/request", { ...ref, here: true });
+      // A project may use the checkout's declared CLI target through [line.deploy].
+      const repo = profile.deploy?.target === "cli" ? (await import("./prCommand.js")).readLocalGitContext(root).repository : null;
+      const asked = await apiPost(deps, "/cli/line/deploy/request", { ...ref, here: true, ...(repo ? { repository: repo } : {}) });
       console.log(`${asked.short_id}: sending ${asked.carries} fix${asked.carries === 1 ? "" : "es"}`);
       const code = runDeployGraph(asked.short_id, profileRoot ?? root);
       const after = await apiPost(deps, "/cli/deploys/get", { ref: asked.short_id }, { read: true });
