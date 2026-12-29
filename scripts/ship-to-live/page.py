@@ -39,9 +39,9 @@ with open(os.path.join(A.site, "runs.csv"), "w", newline="") as f:
         w.writerow([x["id"], x["repo"], when(x["created_at"]), x["end"], round(x["total_ms"] / 60000, 1) if x["total_ms"] else "",
                     x["multi"], x.get("check_trips")] + [round(st[s] / 60000, 1) if st.get(s) else "" for s in names])
 
-# data.json: everything the page draws. Per run it keeps only what the page's figures are built from: no fail reasons,
-# task, team or runner machine, which the page draws nowhere.
-DROP = {"fail_reason", "task", "team", "runner"}
+# data.json: everything the page draws. Per run it keeps only what the page's figures are built from: not its
+# task, which the page draws nowhere.
+DROP = {"task"}
 with open(os.path.join(A.site, "data.json"), "w") as f:
     json.dump({**o, "runs": [{k: v for k, v in x.items() if k not in DROP} for x in o["runs"]]}, f, default=str)
 BASE = A.files_url.rstrip("/") + "/" if A.files_url else ""
@@ -142,7 +142,7 @@ def ci_queue():
                       f"<td class=n>{v.get('codecast', {}).get('n', '')}</td><td class=n>{m(v.get('codecast', {}).get('p50'))}</td><td class=n>{m(v.get('codecast', {}).get('p90'))}</td></tr>"
                       for d, v in sorted(q.items())) + "</tbody></table>")
 
-stale = "" if o.get("runs_cover_window") else f"<p class=warn>The fetch reached back only to {when(o['runs_read_from'])}, short of the window: raise the workflow_runs limit in fetch.sh.</p>"
+stale = "" if o.get("runs_cover_window") else f"<p class=warn>The fetch reached back only to {when(o['runs_read_from'])}, short of the window: raise WINDOW_DAYS in fetch.ts.</p>"
 lease_from = when(c["lease"]["data_from"]) if c["lease"]["data_from"] else "–"
 ud = u["deploy"]
 
@@ -216,14 +216,14 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 <div><h3>Union: CI again, main moved (Drive runs not recorded)</h3>{dist(u['retests_all'], 'Retests')}</div>
 </div>
 <div class=flex><div><h3>Codecast</h3>{ends(c)}</div><div><h3>Union</h3>{ends(u)}</div></div>
-{src("<code>workflow_runs</code> visit counts (rounds) and status, current station and fail reason (where runs ended)", "runs.csv trips_back, end", "data.json codecast|union: trips_live, local_ci_rounds, retests_all, ends")}
+{src("<code>workflow_runs</code> visit counts (rounds) and status, current station and stop cause (where runs ended)", "runs.csv trips_back, end", "data.json codecast|union: trips_live, local_ci_rounds, retests_all, ends")}
 
 <h2>How this is measured</h2>
 <ul class=sub>
 <li>Start is the run's creation (the Ship press). Each station's time is its <i>last</i> visit: a run keeps one start and end per station. Earlier rounds show as "Before X: earlier rounds + waiting", together with waiting between stations. Runs with no fix round ({c['single_pass']['n']} + {u['single_pass']['n']}) break down exactly.</li>
 <li>Lease waits come from the lease ledger (from {lease_from}). CI queue and run time come from the CI pool's leases, matched by commit. Codecast deploy times come from the deploys the Deploy segment named. Union deploys come from the same deploys table (production target).</li>
 <li>Not split: Codecast Local CI slot wait vs run (kept on each runner Mac), and a fix session's queue vs work. Union's Drive runs keep one start and end for review, CI, fixes and landing together, so their rounds are not recorded. Trip counts are lower bounds for runs resumed with visits reset ({c['visits_reset_runs']} + {u['visits_reset_runs']}).</li>
-<li>Source: <code>scripts/ship-to-live/</code> in codecast-sh/codecast (fetch.sh → measure.py → page.py, refresh.sh runs all three and republishes).</li>
+<li>Source: <code>scripts/ship-to-live/</code> in codecast-sh/codecast (fetch.ts → measure.py → page.py, refresh.sh runs all three and republishes).</li>
 </ul>
 </main></body></html>"""
 open(os.path.join(A.site, "index.html"), "w").write(page)
