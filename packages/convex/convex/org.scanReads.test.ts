@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import { ORG_ROW_CAP, collectOrgSessions, computeScopeFeed, resolveScope } from "./org";
-import { computeAnalysisOrg, computeAnalysisWork } from "./orgInit";
+import { computeAnalysisWork, longRunningSessions } from "./orgInit";
+import { GapLog, pagesInProcess, readRoutines } from "./orgInputPages";
 
 // What the org scan and the analyzer's org slice read, not only what they
 // answer. Union's weekly review died on Convex's 100 MB read limit
@@ -133,7 +134,7 @@ describe("org scan reads", () => {
     expect(count("docs")).toBe(2);
   });
 
-  test("the org slice reads routines per member, never every routine on the server", async () => {
+  test("the long running read takes routines per member, never every routine on the server", async () => {
     const db = fixtures({
       conversations: [conv("conversations_job", { started_at: NOW - 20 * D, updated_at: NOW - 2 * D })],
       agent_tasks: [
@@ -143,8 +144,10 @@ describe("org scan reads", () => {
     });
     const { ctx, reads } = recording(db);
     const work = await computeAnalysisWork(ctx, ME as any, TEAM);
-    const org = await computeAnalysisOrg(ctx, ME as any, TEAM, NOW, JSON.parse(JSON.stringify(work.handoff)));
-    expect(org.sessions.long_running.rows.map((r: any) => r.routines.map((t: any) => t.short_id))).toEqual([["tr-1"]]);
+    const scan = await collectOrgSessions(ctx, ME as any, TEAM, NOW);
+    const routines = await readRoutines(pagesInProcess(ctx, { userId: ME as any, teamId: TEAM }), scan.memberIds, new GapLog());
+    const listed = await longRunningSessions(ctx, ME as any, TEAM, NOW, work.handoff, routines);
+    expect(listed.rows.map((r: any) => r.routines.map((t: any) => t.short_id))).toEqual([["tr-1"]]);
     const routineReads = reads.filter((r) => r.table === "agent_tasks");
     expect(routineReads.length).toBeGreaterThan(0);
     for (const r of routineReads) expect([ME, MATE]).toContain(r.eq.user_id);

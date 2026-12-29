@@ -295,7 +295,7 @@ mission or a metric (`statesGoal`), cuts a long turn around those words
 (`goalExcerpt`) and returns them as `said.goals`, written lines first, each
 with `where` (the channel, or the call's short id that `cast call <id>
 --transcript` opens). `said.calls` rows carry that `id` too.
-`coverage.initiatives` rows carry `description`. `readableCalls` applies the
+`coverage.initiatives` rows carry `description`. The paged read `said_calls` applies the
 cap to calls in which something was said. The prompt names `said.goals` as
 where goals come from, takes a list a person wrote as the tree's first
 draft, says the top of the tree is what the company is for, that the tree

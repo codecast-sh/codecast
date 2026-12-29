@@ -1,10 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { withUnplaced } from "./lib/orgCoverage";
 import { readUnplaced } from "./orgUnplaced";
 import { makeFakeDb } from "./testDb";
-import { ANALYSIS_CAPS, computeAnalysisActivity, computeAnalysisInputs, computeAnalysisOrg, computeAnalysisSignals, computeAnalysisWork, landingRecordsOf, mergeAnalysisInputs, performApplyDecision, readActivityWork, readLanding, sessionUseOf, withLanding } from "./orgInit";
-import { readPeopleEvidence } from "./lib/orgPeopleEvidence";
-import { readGoalCandidates, readStatedGoals } from "./orgSaid";
+import { ANALYSIS_CAPS, computeAnalysisInputs, computeAnalysisOrg, computeAnalysisWork, longRunningSessions, performApplyDecision, searchLanding, sessionUseOf } from "./orgInit";
+import { goalSources, joinGoalReads, readGoalSource, readStatedGoals } from "./orgSaid";
+import { GapLog, pagesInProcess, readRepoCommits, readWorkRows } from "./orgInputPages";
 import type { AskModel } from "./lib/statedGoals";
 import { orgProposalBlock } from "@codecast/shared/contracts/orgProposal";
 import { charterText, giveCharter } from "./roleCharter.testkit";
@@ -224,8 +223,8 @@ describe("org.analysisInputs", () => {
       { short_id: "pr-2", title: "Billing", tasks: 1, commits_30d: 0, messages_7d: 0, bound: true },
     ]);
     // Growth is not on the org slice's list (never filed there, not bound); the session's own read put it there.
-    const org = await computeAnalysisOrg(ctxOf(db), ME as any, TEAM, NOW, (await computeAnalysisWork(ctxOf(db), ME as any, TEAM)).handoff);
-    expect(org.sessions.long_running.rows[0].projects.map((p: any) => p.short_id)).toEqual(["pr-2"]);
+    const listed = await longRunningSessions(ctxOf(db), ME as any, TEAM, NOW, (await computeAnalysisWork(ctxOf(db), ME as any, TEAM)).handoff, []);
+    expect(listed.rows[0].projects.map((p: any) => p.short_id)).toEqual(["pr-2"]);
   });
 
   // A landing usually sits further back than the activity window: on Union a 30
@@ -244,7 +243,10 @@ describe("org.analysisInputs", () => {
     expect(r.activity.stale.tasks).toEqual([expect.objectContaining({ short_id: "ct-1", reason: "open, untouched 45d", landing: [{ sha: "c10000000000", at: NOW - 60 * D, line: "landing hero: copy pass" }] })]);
     expect(r.activity.landing).toEqual({ window_days: 90, commits_searched: 2, truncated: false });
     // At the cap the search says so; the record's landing is what the read reached.
-    const capped = await readLanding(ctxOf(db), ME as any, TEAM, NOW, ["acme/growth"], [{ short_id: "ct-1", title: "Landing page hero copy" }], 1);
+    const gaps = new GapLog();
+    const read = await readRepoCommits(pagesInProcess(ctxOf(db), { userId: ME as any, teamId: TEAM }), ["acme/growth"], NOW, gaps, undefined, 1);
+    expect(gaps.cut).toEqual([{ section: "commits of acme/growth (90 days)", read: 1 }]);
+    const capped = searchLanding(read, [{ short_id: "ct-1", title: "Landing page hero copy" }]);
     expect(capped).toEqual({ window_days: 90, commits_searched: 1, truncated: true, by_record: { "ct-1": [] } });
   });
 
@@ -498,7 +500,8 @@ describe("org.analysisInputs", () => {
         ], decision_log: [{ timestamp: NOW - 3 * D, decision: "Cold calls wait on screening" }] },
       ],
     });
-    const read = await readGoalCandidates(ctxOf(db), ME as any, TEAM, NOW);
+    const plans = (await readWorkRows(pagesInProcess(ctxOf(db), { userId: ME as any, teamId: TEAM }), NOW, new GapLog())).plans!;
+    const read = joinGoalReads(await Promise.all(goalSources(plans, []).map((source) => readGoalSource(ctxOf(db), ME as any, TEAM, NOW, source))));
     expect(read.candidates.filter((c) => c.kind === "decision" || c.kind === "plan")).toEqual([
       { kind: "decision", at: NOW - 2 * D, by: "Me", where: "sd-2", text: "Asked: How should the buy budget split?\nAnswered: Rank by expected fee: breadth gets about 20%" },
       { kind: "plan", at: NOW - D, by: "Me", where: "pl-1", text: "Breadth gets 20% of the budget\nWhy: fee is the objective" },
@@ -507,7 +510,6 @@ describe("org.analysisInputs", () => {
     // A long running session's opening brief joins after them, before chat and calls.
     const goals = await readStatedGoals(read, [{ id: "c", short_id: "jxlong", owner: "Mate", started_at: NOW - 9 * D, first_message: "Own the goal: every listing gets a buyer in a week." }], "Acme", goalAsk);
     expect(goals.lines.map((l) => l.where)).toEqual(["jxlong"]);
-    expect((await readGoalCandidates(ctxOf(db), ME as any, undefined, NOW)).candidates).toEqual([]);
   });
 
   test("unplaced: a plan with no project counts the work agents filed under it (Union pl-1048, 2026-11-18)", async () => {
@@ -527,21 +529,19 @@ describe("org.analysisInputs", () => {
     expect(u.plans.map((p) => [p.short_id, p.open_tasks, p.done_tasks, p.driver?.short_id])).toEqual([["pl-2", 2, 1, "jx1"]]);
   });
 
-  test("the three slices merge to the one process read, and the org slice never reads tasks", async () => {
-    const db = fixtures();
-    const ctx = ctxOf(db);
+  test("the org slice takes the work slice's small handoff and never reads tasks; every list says when it was cut", async () => {
+    const ctx = ctxOf(fixtures());
     const whole = await computeAnalysisInputs(ctx, ME as any, TEAM, NOW, goalAsk);
-    const work = await computeAnalysisWork(ctx, ME as any, TEAM);
-    const signals = await computeAnalysisSignals(ctx, ME as any, TEAM, NOW);
-    const org = await computeAnalysisOrg(ctx, ME as any, TEAM, NOW, JSON.parse(JSON.stringify(work.handoff)));
-    const activity = await computeAnalysisActivity(ctx, ME as any, TEAM, NOW);
-    const landing = await readLanding(ctx, ME as any, TEAM, NOW, activity.repos, landingRecordsOf(activity.activity));
-    expect({ ...mergeAnalysisInputs(ME as any, TEAM, "Acme", work, org, signals, NOW, withLanding(activity.activity, landing), withUnplaced(activity.coverage, await readUnplaced(ctx, ME as any, TEAM, NOW)), await readStatedGoals(await readGoalCandidates(ctx, ME as any, TEAM, NOW), org.sessions.long_running.rows, "Acme", goalAsk)), people: await readPeopleEvidence(ctx, ME as any, TEAM, NOW, await readActivityWork(ctx, ME as any, TEAM, NOW)) }).toEqual(whole);
+    const work = await computeAnalysisWork(ctx, ME as any, TEAM, NOW);
     expect(work.handoff.latest_event).toBe(NOW - H);
+    const org = await computeAnalysisOrg(ctx, ME as any, TEAM, NOW, JSON.parse(JSON.stringify(work.handoff)), null);
+    expect(org.org).toEqual(whole.org);
+    expect(whole.unread).toEqual([]);
+    expect(whole.cut).toEqual([]);
     expect(Object.keys(whole.truncated).sort()).toEqual(["docs", "insights", "plans", "projects", "tasks", "templates"]);
-    // The activity block is its own slice (S9): areas, people and stale lists.
+    // The activity block is its own reading (S9): areas, people and stale lists.
     expect(whole.activity).toBeDefined();
-    expect(Object.keys(whole.activity.stale).sort()).toEqual(["plans", "projects", "tasks"]);
+    expect(Object.keys(whole.activity!.stale).sort()).toEqual(["plans", "projects", "tasks"]);
   });
 
   test("every list at its cap still answers, and each floor is reported", async () => {

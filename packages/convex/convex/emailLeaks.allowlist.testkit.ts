@@ -262,6 +262,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/orgActivity.ts:computePeople", git(1)],
   ["lib/orgActivity.ts:matchAuthors", match(2)],
   ["lib/orgChangeLog.ts:labelsOf", other(1, "tells a user doc from a role by its fields and reads no address")],
+  ["lib/orgPeopleEvidence.ts:readPeopleContext", match(2)], // handed to tallyPeopleEvidence inside the server, which answers with names and handles
   ["lib/orgPeopleEvidence.ts:tallyPeopleEvidence", split(match(2), git(1), handle(2))],
   ["lib/ownersChange.ts:ownerCandidatesFor", named(2)],
   ["lib/ownersChange.ts:resolveOwnerRef", split(match(3), named(1))],
@@ -320,7 +321,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["orgChanges.ts:refuseOrphans", row(2, "rows that reference a role, read by table name")],
   ["orgGoals.ts:computeReportingPeople", match(1)],
   ["orgGoals.ts:stampGoalsSeen", match(1)],
-  ["orgHealth.ts:readActivityCommits", git(1)],
+  ["orgInputPages.ts:slimCommit", git(1)],
   ["orgInit.ts:memberByRef", match(2)],
   ["orgLineMerge.ts:performSetLineMerge", row(1, "an org role row")],
   ["orgLineMerge.ts:setLineMerge", row(1, "an org role row")],
