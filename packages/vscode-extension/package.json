@@ -12,6 +12,12 @@
   "repository": { "type": "git", "url": "https://github.com/codecast-sh/codecast" },
   "homepage": "https://codecast.sh",
   "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Codecast runs git and the cast command in the folder you open, so it starts once you trust the folder."
+    }
+  },
   "main": "./dist/extension.js",
   "capabilities": {
     "untrustedWorkspaces": {
