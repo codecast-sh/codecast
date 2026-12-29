@@ -49,16 +49,21 @@ export function bunRunCap(threads: number, cores = os.availableParallelism?.() ?
 
 /**
  * Whether the machine has room for one more bun run of `project` now, and how many hold the slots when it is those it
- * waits for. The memory the runs in flight have yet to take is not free: several start within seconds of each other,
- * and each holds little until its program is loaded.
+ * waits for; `short` when it is memory. The memory the runs in flight have yet to take is not free: several start within
+ * seconds of each other, and each holds little until its program is loaded. `head`, the bun run first in line before this
+ * one, keeps its slot and its memory: it may take fewer beside it than this one would (bunRunCap).
  */
-export function bunRunRoom(root: string, project: string, cap: number): { fits: boolean; running: number } {
+export function bunRunRoom(root: string, project: string, cap: number, head?: { root: string; project: string; bunRun: number }): { fits: boolean; running: number; short: boolean } {
   const live = listWatchers().filter(isBunRun);
-  if (live.length >= cap) return { fits: false, running: live.length };
+  const runs = live.length + (head ? 1 : 0);
+  const slots = head ? Math.min(cap, bunRunCap(head.bunRun)) : cap;
+  if (runs >= slots) return { fits: false, running: live.length, short: false };
   const needOf = (tree: string, p: string) => machineCapacity(tree, bunPeakKey(p)).needBytes ?? 0;
   const table = live.length ? procTable() : null;
   const unclaimed = live.reduce((a, w) => a + Math.max(0, needOf(w.root, w.project) - (table?.size ? treeRssBytes(w.pid, table) ?? 0 : 0)), 0);
-  return { fits: bunRunFits(live.length, cap, needOf(root, project) + unclaimed, machineMemoryProbe.read(), machineMemoryProbe.totalBytes()), running: 0 };
+  const need = needOf(root, project) + (head ? needOf(head.root, head.project) : 0) + unclaimed;
+  const fits = bunRunFits(runs, slots, need, machineMemoryProbe.read(), machineMemoryProbe.totalBytes());
+  return { fits, running: 0, short: !fits };
 }
 
 /** Whether a program of an ask may run in bun beside the ask's others (checkSideBySide.ts): there is room, and nobody else waits for it. */
