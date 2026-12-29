@@ -2,7 +2,7 @@
 // (lib/stackAuthority). The card is asked of BOSS and its run is paused on it. HOST asked it, runs the role's session and
 // is no admin, so HOST's word is not the card's.
 import { describe, expect, test } from "bun:test";
-import { answerCore, askCore, handUpLapsedCore, recommendCore, refreshHolder } from "./sessionDecisions";
+import { answerCore, askCore, GATE_PRESENT_AGAIN, handUpLapsedCore, recommendCore, refreshHolder } from "./sessionDecisions";
 import { passCore } from "./decisionHandoff";
 import { addToStackCore, applyAutoDefaultsCore, createStackCore, delegateStack } from "./decisionStacks";
 import { HOST, BOSS, NOW, TEAM, seated, askApproach } from "./testDecisions";
@@ -129,5 +129,44 @@ describe("a card held by a role that may only recommend on it", () => {
       else expect(said.error).toContain("answer it");
       expect(w.queued()).toEqual(handsUp ? [BOSS] : []);
     }
+  });
+
+  test("reaches its people when a holder's stack names that role with no live grant for the card", async () => {
+    for (const [change, reaches] of [[() => {}, false], [(w: any) => Object.assign(w.row(), { category: "production" }), true], [(w: any) => w.tables.decision_grants.forEach((g: any) => { g.expires_at = 1; }), true]] as const) {
+      const w = await world();
+      await passCore(w.ctx, HOST, "sd-1", { kind: "role", id: HEAD });
+      await addToStackCore(w.ctx, BOSS, (await w.stackOf(BOSS))().short_id, "sd-1");
+      change(w);
+      await handUpLapsedCore(w.ctx, w.row()._id, NOW);
+      expect(w.queued()).toEqual(reaches ? [BOSS] : []);
+    }
+  });
+});
+
+describe("the account a role runs as, on a card the role holds", () => {
+  const LEAD = "org_roles_lead" as any;
+  const byPass = (w: any) => passCore(w.ctx, BOSS, "sd-1", { kind: "role", id: HEAD });
+  const byStack = async (w: any) => addToStackCore(w.ctx, BOSS, (await w.stackOf(BOSS))().short_id, "sd-1");
+  const shipAs = (w: any, userId: any) => answerCore(w.ctx, { userId }, { decision_id: "sd-1", answer_index: 0 });
+
+  test("may take the card over, and gains no Ship by it; the person it was asked of keeps theirs", async () => {
+    for (const held of [byPass, byStack]) for (const [by, counts] of [[HOST, false], [BOSS, true]] as const) {
+      const w = await world();
+      Object.assign(w.tables.conversations.find((c: any) => c._id === "conversations_plain"), { team_id: TEAM, is_private: false, team_visibility: "full" });
+      await held(w);
+      expect(w.row().holder).toEqual({ kind: "role", id: HEAD });
+      expect(await passCore(w.ctx, HOST, "sd-1", { kind: "user", id: HOST })).toEqual({ passed: true });
+      expect((await shipAs(w, by)).error).toBeUndefined();
+      expect(w.run()).toMatchObject(counts ? { status: "running", gate_response: "S" } : { status: "failed", fail_reason: GATE_PRESENT_AGAIN });
+    }
+  });
+
+  test("passes it to a second role they run, which only hears it", async () => {
+    const w = await world();
+    await byPass(w);
+    expect(await passCore(w.ctx, HOST, "sd-1", { kind: "role", id: LEAD })).toEqual({ passed: true });
+    const said = await answerCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-lead", answer_index: 0 });
+    expect(said.error).toContain("passed this by someone who does not hold it");
+    expect(w.run().status).toBe("paused");
   });
 });

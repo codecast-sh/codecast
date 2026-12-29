@@ -20,9 +20,9 @@ import { nextShortId } from "./counters";
 import type { Doc, Id } from "./_generated/dataModel";
 import { liveRoleByHandle, userCanAccessRole, userCanAdminRole, type ScopedSeat } from "./lib/orgAccess";
 import { OPEN_CATEGORIES } from "./lib/decisionCategory";
-import { findDecision, findStack, finalizeAnswer, answerRefusal, refreshHolder, activeGrantFor, GRANT_TTL_MS } from "./sessionDecisions";
+import { findDecision, findStack, finalizeAnswer, answerRefusal, refreshHolder, GRANT_TTL_MS } from "./sessionDecisions";
+import { activeGrantFor, stackActsOn } from "./lib/stackAuthority";
 import { stackableBy } from "./lib/decisionAccess";
-import { stackActsOn } from "./lib/stackAuthority";
 import { currentDecisions } from "./lib/superseded";
 import { isPriorityCard, priorityCardVisibleTo, PRIORITY_CARD_HANDOFF_REFUSED } from "./lib/priorityCardAccess";
 
