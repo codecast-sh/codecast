@@ -55,6 +55,7 @@ import { askReviewForMechanism, cardPeople, cardStale, postApprovalCard, withdra
 import { automaticOutcome, automaticReviewFor, claimHead, countedWithoutRun, type Claim } from "./lib/automaticReviewHold";
 import { automaticReviewValidator } from "./lib/automaticReviewValidator";
 import { GITHUB, rest } from "./lib/githubRest";
+import { runBehindPullRequest, worksOnRepository } from "./lib/runRepository";
 import { readLanding, readPull, shownStatus, wholeKey } from "./lib/changeApprovalReads";
 import { getInstallationToken } from "./lib/githubAppToken";
 
@@ -269,6 +270,8 @@ export const landingOf = internalQuery({
     const landing = run?.landing;
     if (!landing || normalizeRepository(landing.repository) !== normalizeRepository(args.repository)) return null;
     if (run.status === "completed" || run.status === "failed" || run.merge?.sha === landing.sha) return null;
+    // A run whose account does not work on the repository says nothing about its commits.
+    if (!(await worksOnRepository(ctx, run.user_id, args.repository))) return null;
     return { sha: landing.sha, title: await landingTitle(ctx, run), ...(landing.first_sha !== landing.sha ? { first_sha: landing.first_sha } : {}) };
   },
 });
@@ -422,7 +425,7 @@ export const settle = internalMutation({
     if (landing === (args.pr_number !== undefined)) throw new Error("settle names a pull request or a run's landing, one of them");
     const run: any = landing
       ? await ctx.db.get(args.run_id!)
-      : await ctx.db.query("workflow_runs").withIndex("by_pr", (q) => q.eq("pr.repository", repository).eq("pr.number", args.pr_number!)).order("desc").first();
+      : await runBehindPullRequest(ctx, repository, args.pr_number!);
     const context = approvalContext(gate.mode);
     if (landing && (!run?.landing || normalizeRepository(run.landing.repository) !== repository)) throw new Error(`run ${args.run_id} has no landing in ${repository}`);
     // The run moved on to another landing commit while this one was read: that one's evaluation settles it.

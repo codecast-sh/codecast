@@ -72,6 +72,16 @@ describe("a landing commit, with no pull request", () => {
     expect(posts()).toBe(0);
   });
 
+  test("a run whose account is not in the repository's team moves no status there, by landing or by pull request", async () => {
+    landingGitHub(SQUASH);
+    const stranger = landingRun({ _id: "run_x", user_id: "u_x", team_id: "team_x", pr: { repository: REPO, number: 12, first_head_sha: SQUASH, head_sha: SQUASH, at: 1 } });
+    const w = world({ workflow_runs: [stranger], users: [...users, { _id: "u_x", name: "X" }], team_memberships: [{ _id: "mx", team_id: "team_x", user_id: "u_x" }] });
+    expect(await (evaluateLanding as any)._handler(actionCtx(w.db).ctx, { repository: REPO, run_id: "run_x" })).toEqual({ opted: true, open: false });
+    expect(gh.calls.some((c) => c.method === "POST")).toBe(false);
+    // On a pull request it stands behind nothing: the review it claims is not the change's.
+    expect(await (settle as any)._handler(w.ctx, { repository: REPO, pr_number: 12, head_sha: SQUASH, judged: [], key: "", whole_key: "w1", people })).toMatchObject({ state: "pending", description: "waiting for codecast's automatic review" });
+  });
+
   test("a Ship press ties to the first landing commit's judged diff, and still does on the commit carried onto a newer main", async () => {
     const press = { _id: "p1", repository: REPO, workflow_run_id: "run1", source: "ship_press", files: [JUDGED], user_id: "u_jason", created_at: 1 };
     const carried = landingRun({ pressed_approval_id: "p1", landing: { repository: REPO, first_sha: SQUASH, sha: CARRIED, at: 2 }, station_rebases: [{ from: SQUASH, to: CARRIED, at: 2, attempt: 1 }] });

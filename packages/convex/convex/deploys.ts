@@ -28,6 +28,7 @@ import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
 import { closeCut, fileCutFailure, sendDeadline, sweepCut } from "./lib/deployFinalize";
 import { watchFromLive } from "./lib/deployWatch";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
+import { mayReportDeploy } from "./lib/deployReporter";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, projectsSharingRoot, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
@@ -635,6 +636,7 @@ export const report = mutation({
     const userId = await requireUserOrToken(ctx, args.api_token);
     const d = await deployByRef(ctx, args.deploy);
     if (!d || !(await workspaceGrantsAccess(ctx, userId, d.workspace))) throw new Error(`No deploy ${args.deploy} you can read`);
+    if (!(await mayReportDeploy(ctx, userId, d))) throw new Error(`${d.short_id} is sent by someone else: only its sender, its machine's owner or a team admin reports on it`);
     // A CLI that does not wait for waits_for would run the rollback's command at once, and the deploy before it could
     // then go live after the rollback: its first report is refused while that deploy can still push.
     if (args.status === "running" && d.status === "requested" && d.action === "rollback" && d.waits_for && !args.waits_honored) {

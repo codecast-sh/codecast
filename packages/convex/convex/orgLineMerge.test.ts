@@ -417,7 +417,7 @@ describe("a merge no role is behind", () => {
 
   test("a recorded rebase re-posts the run's pull request status, which the push may have worked out before the link was stored", async () => {
     const s = solo();
-    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
+    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", scope_user_id: HOST, approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
     s.run().pr = { repository: "union-ai/union-mobile", number: 12, first_head_sha: HEAD, head_sha: HEAD, at: NOW };
     const posts: any[] = [];
     s.ctx.scheduler.runAfter = async (_ms: number, _fn: unknown, args: unknown) => { posts.push(args); };
@@ -427,7 +427,7 @@ describe("a merge no role is behind", () => {
 
   test("a landing with no pull request: the first sha stays, each push and a rebase from it move the sha, and every one re-posts the status on that commit", async () => {
     const s = solo();
-    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
+    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", scope_user_id: HOST, approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
     const posts: any[] = [];
     s.ctx.scheduler.runAfter = async (_ms: number, _fn: unknown, args: unknown) => { posts.push(args); };
     const SQUASH = "a1".repeat(20), CARRIED = "c3".repeat(20);
@@ -447,6 +447,13 @@ describe("a merge no role is behind", () => {
     // Only the run's own runner, from its running script station, with a real sha.
     await expect(land(SQUASH, "users_someone")).rejects.toThrow("Only the run's own runner");
     await expect(land("main")).rejects.toThrow("is not a commit sha");
+    // Nor on an opted-in repository the runner's account does not work on: the status there is not theirs to move.
+    const { scope_user_id: _, ...row } = s.tables.github_app_installations[0];
+    s.tables.github_app_installations = [{ ...row, team_id: "teams_other" }];
+    const sent = posts.length;
+    await expect(land(SQUASH)).rejects.toThrow("not in the team that works on");
+    await expect(recordRunPrCore(s.ctx, HOST as any, { run_id: "workflow_runs_1", repository: "Union-AI/Union-Mobile", number: 12, head_sha: SQUASH }, NOW + 6)).rejects.toThrow("not in the team that works on");
+    expect(posts).toHaveLength(sent);
     Object.assign(s.run(), { current_node_id: "review__review", node_statuses: [{ node_id: "review__review", status: "running", started_at: NOW + 1, session_id: "jx7revw" }] });
     await expect(land(SQUASH)).rejects.toThrow("is not a running script station");
   });

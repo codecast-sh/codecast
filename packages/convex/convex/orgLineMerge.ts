@@ -33,7 +33,8 @@ import { runWorkflowOf } from "./lib/runGraph";
 import { byPerson, cardRef, isShipAnswer, newestFirst, offersShip, verdictLabel } from "./lib/taskVerdicts";
 import { shippedByOutsider } from "./lib/decisionAccess";
 import { heldCiApproval, type CiApproval } from "./lib/ciApproval";
-import { scheduleApprovalPost, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
+import { gateOf, scheduleApprovalPost, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
+import { worksOnRepository } from "./lib/runRepository";
 import { parseOwnerRepo } from "@codecast/shared/contracts";
 
 /** The pull request a handoff named in its evidence ("PR: <url>", taskClaim
@@ -390,6 +391,11 @@ async function runningScriptStation(ctx: any, userId: Id<"users">, runId: string
   return run;
 }
 
+/** Codecast posts its approval status on what a run reports, so a run reports only on a repository its account works on. */
+async function requireWorksOn(ctx: any, userId: Id<"users">, repository: string): Promise<void> {
+  if ((await gateOf(ctx, repository)) && !(await worksOnRepository(ctx, userId, repository))) throw new Error(`Your account is not in the team that works on ${repository}`);
+}
+
 /**
  * `cast flow record-landing`: a station of the run pushed the change as one landing commit (to a branch, for CI), and
  * main is fast-forwarded to exactly that commit, with no pull request. The first sha it reports is what a Ship press is
@@ -401,6 +407,7 @@ export async function recordRunLandingCore(ctx: any, userId: Id<"users">, args: 
   if (!SHA.test(args.sha)) throw new Error(`${args.sha} is not a commit sha`);
   const repository = parseOwnerRepo(args.repository);
   if (!repository) throw new Error("A landing's repository is owner/name");
+  await requireWorksOn(ctx, userId, repository);
   const same = run.landing?.repository === repository;
   const landing = { ...(same ? run.landing : {}), repository, first_sha: same ? run.landing.first_sha : args.sha, sha: args.sha, at: now };
   await ctx.db.patch(run._id, { landing, updated_at: now });
@@ -423,6 +430,7 @@ export async function recordRunPrCore(ctx: any, userId: Id<"users">, args: { run
   if (!SHA.test(args.head_sha)) throw new Error(`${args.head_sha} is not a commit sha`);
   const repository = parseOwnerRepo(args.repository);
   if (!repository || !Number.isInteger(args.number) || args.number < 1) throw new Error("A pull request is owner/name and a number");
+  await requireWorksOn(ctx, userId, repository);
   const same = run.pr && run.pr.repository === repository && run.pr.number === args.number;
   const first_head_sha = same ? run.pr.first_head_sha : args.head_sha;
   await ctx.db.patch(run._id, { pr: { repository, number: args.number, first_head_sha, head_sha: args.head_sha, at: now }, updated_at: now });

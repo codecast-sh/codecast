@@ -58,6 +58,29 @@ describe("the runner's exit report", () => {
   });
 });
 
+describe("who reports on a deploy", () => {
+  test("its sender, its machine's owner and an admin; another member's report changes nothing", async () => {
+    const s = await setup();
+    const id = await lineDeploy(s, "dp-905", { status: "running", action: "rollback", started_by: { kind: "person", name: "Ana", user_id: s.ids.ana }, device_id: "cy-box" });
+    await s.t.run(async (ctx) => {
+      await ctx.db.insert("devices", { user_id: s.ids.cy, device_id: "cy-box", label: "cy-box", last_seen: 1, created_at: 1 } as any);
+    });
+    const report = (who: "ana" | "ben" | "cy", over: Record<string, any>) => s.t.mutation(api.deploys.report, { api_token: s.tokens[who], deploy: "dp-905", ...over } as any);
+    const before = await row(s, id);
+    for (const over of [{ status: "cancelled" }, { status: "live", sha: "f".repeat(40) }, { exited: 1, output: "x" }]) {
+      await expect(report("ben", over)).rejects.toThrow("sent by someone else");
+    }
+    expect(await row(s, id)).toEqual(before);
+    await report("ana", { status: "running", note: "sending" });
+    await report("cy", { status: "running", note: "still sending" });
+    await s.t.run(async (ctx) => {
+      const m = (await ctx.db.query("team_memberships").collect()).find((x) => x.user_id === s.ids.ben)!;
+      await ctx.db.patch(m._id, { role: "admin" });
+    });
+    expect((await report("ben", { status: "failed", note: "ended by hand" })).status).toBe("failed");
+  });
+});
+
 describe("the output tail", () => {
   test("keeps the last DEPLOY_OUTPUT_TAIL_MAX characters; deploys.get hands it out and a list row does not", async () => {
     const s = await setup();
