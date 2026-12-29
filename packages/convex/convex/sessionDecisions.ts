@@ -36,7 +36,7 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, passGivesAnswer, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, markedHops, markedPass, ownedDecision, passGivesAnswer, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
 import { actingDelegate, activeGrantFor, answeringGrant, grantScopes, heldToAnswer, leadAnswersChangeCard, onlyHears } from "./lib/stackAuthority";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateAnswerOf, gateMirror, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
@@ -682,7 +682,7 @@ const wroteOnHop = (h: Hop) => h.recommendation !== undefined || !!h.note || !!h
 export async function rehearSilentCore(ctx: Ctx, decisionId: Id<"session_decisions">, roleId: Id<"org_roles">, now: number): Promise<Id<"org_roles"> | null> {
   const row: DecisionRow | null = await ctx.db.get(decisionId);
   if (!row || row.status !== "pending") return null;
-  const hops: Hop[] = row.hops ?? [];
+  const hops: Hop[] = markedHops(row);
   const at = hops.findIndex((h) => String(h.role_id) === String(roleId));
   if (at === -1 || hops.some(wroteOnHop)) return null;
   const candidates: Doc<"org_roles">[] = [];
@@ -1327,7 +1327,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       category,
       category_proposed: args.category,
       form: args.form,
-      ...askedAgain(existing, given ?? people),
+      ...askedAgain({ ...existing, ...followed }, given ?? people),
       covering_for: given ? existing.covering_for : covering_for,
       ...(docId ? { doc_id: docId } : {}),
       ...(task ? { task_id: task._id, station: args.station ?? task.status_id ?? task.status } : {}),
@@ -1995,10 +1995,10 @@ export async function recommendCore(
     return { error: `${found.role.name} holds this decision under a grant: answer it (cast decide answer), or recommend an option` };
   }
   const now = Date.now();
-  const hops = [...(row.hops ?? [])];
+  const hops = markedHops(row);
   const { by_reader } = hops[found.hopIndex]; // recommending never turns a hearing role into an answering one (roleOnlyHears)
   hops[found.hopIndex] = { role_id: found.role._id, note: args.note, at: now, ...(passes ? { passed_at: now } : { recommendation: args.recommendation }), ...(by_reader ? { by_reader } : {}) };
-  await ctx.db.patch(row._id, { hops, updated_at: now });
+  await ctx.db.patch(row._id, { hops, ...markedPass(row), updated_at: now });
   await handUp(ctx, row, now);
   return {
     id: row._id,

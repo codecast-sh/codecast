@@ -35,7 +35,7 @@ import { escalationTargetIds } from "@codecast/shared/contracts/decisionEscalati
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { userCanAccessRole } from "./lib/orgAccess";
-import { answerOwners, canShip, findDecision, mayHandOn, userMayRead } from "./lib/decisionAccess";
+import { answerOwners, canShip, findDecision, markedHops, mayHandOn, userMayRead } from "./lib/decisionAccess";
 import { heldToAnswer } from "./lib/stackAuthority";
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { recordHandoffEntry } from "./decisionThread";
@@ -128,7 +128,7 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
     if (String(target._id) !== String(userId) && !(teamId && (await isTeamMember(ctx, target._id, teamId)))) {
       return { error: `${target.name ?? "They"} is not on this decision's team` };
     }
-    await ctx.db.patch(row._id, { passed_to, escalated: undefined, covering_for: undefined, holder: { kind: "user", id: to.id }, holder_key: `user:${to.id}`, asked_user_ids: [target._id], updated_at: now });
+    await ctx.db.patch(row._id, { passed_to, escalated: undefined, covering_for: undefined, holder: { kind: "user", id: to.id }, holder_key: `user:${to.id}`, asked_user_ids: [target._id], ...(row.hops ? { hops: markedHops(row) } : {}), updated_at: now });
     await syncDecisionInbox(ctx, row._id, [target._id], now, true, { announce: false });
     await noticeHandoff(ctx, row, "decision_passed", userId, [target._id], note);
     await recordHandoffEntry(ctx, row, { event: "passed", by: userId, to: { kind: "user", ids: [String(target._id)] }, note, at: now });
@@ -141,9 +141,10 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
   const woken = await tellHearingRole(ctx, role, row, now);
   if (woken.length === 0) return { error: `${role.name} has no running session to hear it` };
   // A role such a pass alone brought here is marked, until someone who holds the card hands it over.
-  const hops = (row.hops ?? []).some((h) => String(h.role_id) === String(role._id))
-    ? row.hops!.map((h) => (by_holder && h.by_reader && String(h.role_id) === String(role._id) ? { ...h, by_reader: undefined } : h))
-    : [...(row.hops ?? []), { role_id: role._id, at: now, ...(by_holder ? {} : { by_reader: true }) }];
+  const before = markedHops(row);
+  const hops = before.some((h) => String(h.role_id) === String(role._id))
+    ? before.map((h) => (by_holder && h.by_reader && String(h.role_id) === String(role._id) ? { ...h, by_reader: undefined } : h))
+    : [...before, { role_id: role._id, at: now, ...(by_holder ? {} : { by_reader: true }) }];
   await ctx.db.patch(row._id, { passed_to, escalated: undefined, covering_for: undefined, holder: { kind: "role", id: to.id }, holder_key: `role:${to.id}`, hops, updated_at: now });
   await recordHandoffEntry(ctx, row, { event: "passed", by: userId, to: { kind: "role", ids: [String(role._id)] }, note, at: now });
   return { passed: true };
@@ -244,6 +245,7 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
     holder: { kind: "user", id: String(to[0]) },
     holder_key: `user:${to[0]}`,
     asked_user_ids: to,
+    ...(row.hops ? { hops: markedHops(row) } : {}),
     updated_at: now,
   });
   await syncDecisionInbox(ctx, row._id, to, now, true, { announce: false });
@@ -272,7 +274,7 @@ export async function unassignCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   if (!row.passed_to) return { unassigned: true };
   const now = Date.now();
   const from = row.passed_to.from;
-  await ctx.db.patch(row._id, { passed_to: undefined, escalated: undefined, updated_at: now });
+  await ctx.db.patch(row._id, { passed_to: undefined, escalated: undefined, ...(row.hops ? { hops: markedHops(row) } : {}), updated_at: now });
   if (from) {
     // Back to the people it was asked of; a trial owner's question (no ladder) goes back to nobody's queue.
     await ctx.db.patch(row._id, { asked_user_ids: from });

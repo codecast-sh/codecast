@@ -71,14 +71,14 @@ export async function answeringGrant(ctx: Ctx, row: DecisionRow, role: Doc<"org_
   return roleStartsOnItsOwn(role) ? activeGrantFor(ctx, [role._id], row.category ?? "unknown", await grantScopes(ctx, row), now) : null;
 }
 
-/** Whether the card is with a role that may answer it, so no person needs it in their queue: handed over by someone who
- *  held it, or put there by its ladder or a holder's stack while the role can answer it as sessionDecisions answererFor
- *  reads that. A reader's pass makes a role the holder by name alone (refreshHolder), so its people still get the card. */
+/** Whether the card is with a role that may answer it, so no person needs it in their queue. It reads what sessionDecisions
+ *  answererFor reads, in the same order: a role a reader's pass alone brought here only hears it, so its people still get
+ *  the card; one its ladder or a holder's stack put here answers as it could without that pass. */
 export async function heldToAnswer(ctx: Ctx, row: DecisionRow): Promise<boolean> {
   if (row.holder?.kind !== "role") return false;
   const roleId = row.holder.id as Id<"org_roles">;
   if (passGivesAnswer(row, roleId)) return true;
-  if (row.passed_to && String(await actingDelegate(ctx, row)) !== String(roleId)) return false;
+  if (await onlyHears(ctx, row, roleId)) return false;
   const role = await ctx.db.get(roleId);
   return !!role && (leadAnswersChangeCard(row, role) || !!(await answeringGrant(ctx, row, role, Date.now())));
 }

@@ -122,6 +122,23 @@ type Handed = Pick<DecisionRow, "user_id" | "asked_user_ids" | "passed_to">;
 const handedByHolder = (row: Handed): boolean =>
   !!row.passed_to && (row.passed_to.by_holder ?? (row.passed_to.from ?? [row.user_id]).some((id) => String(id) === String(row.passed_to!.by)));
 
+type Hop = NonNullable<DecisionRow["hops"]>[number];
+
+/**
+ * A card's ladder with each role a reader's pass brought there marked (`by_reader`). A pass from before the mark left
+ * its role unmarked: on or after that pass, the role's line is the pass's own or was written since, so it counts as the
+ * pass's; an earlier line is the ladder's. This reads `passed_to` and the lines' times, so whatever replaces either
+ * writes these back, and one that keeps the pass writes markedPass with them.
+ */
+export function markedHops(row: Handed & Pick<DecisionRow, "hops">): Hop[] {
+  const pass = row.passed_to;
+  const unmarked = pass?.kind === "role" && pass.by_holder === undefined && !handedByHolder(row) ? pass : undefined;
+  return (row.hops ?? []).map((h) => (unmarked && !h.by_reader && String(h.role_id) === unmarked.id && h.at >= (unmarked.at ?? 0) ? { ...h, by_reader: true } : h));
+}
+
+/** The card's pass with who made it settled, so its ladder's lines may be written again without being read as the pass's. */
+export const markedPass = (row: Handed): Pick<DecisionRow, "passed_to"> => (row.passed_to ? { passed_to: { ...row.passed_to, by_holder: handedByHolder(row) } } : {});
+
 /**
  * The people whose Ship a card takes: those it was asked of, and whoever one of them handed it to. Anyone who can read
  * a card may take it over to answer it, which moves it to their queue (passCore) and gives their Ship no weight.
@@ -137,9 +154,9 @@ export function answerOwners(row: Handed): Id<"users">[] {
  * What a card asked again writes about its people. One a role holds is taken back to, and takes the Ship of, the people
  * it asks now; whether its pass came from someone who held it was settled when they passed it.
  */
-export function askedAgain(row: Handed, people: Id<"users">[]): Partial<Pick<DecisionRow, "asked_user_ids" | "passed_to">> {
+export function askedAgain(row: Handed & Pick<DecisionRow, "hops">, people: Id<"users">[]): Partial<Pick<DecisionRow, "asked_user_ids" | "passed_to" | "hops">> {
   if (row.passed_to?.kind !== "role") return { asked_user_ids: people };
-  return { asked_user_ids: people, passed_to: { ...row.passed_to, from: people, owners: undefined, by_holder: handedByHolder(row) } };
+  return { asked_user_ids: people, passed_to: { ...row.passed_to, from: people, owners: undefined, by_holder: handedByHolder(row) }, ...(row.hops ? { hops: markedHops(row) } : {}) };
 }
 
 // Whether an option or a gate's edge ships, by its route or its words, a leading key ("[S] Ship") left out: the stricter
@@ -163,7 +180,7 @@ export const passGivesAnswer = (row: Handed & Shippable, roleId: Id<"org_roles">
  */
 export function roleOnlyHears(row: Handed & Shippable & Pick<DecisionRow, "hops">, roleId: Id<"org_roles">): boolean {
   if (!canShip(row)) return false;
-  const hop = (row.hops ?? []).find((h) => String(h.role_id) === String(roleId));
+  const hop = markedHops(row).find((h) => String(h.role_id) === String(roleId));
   if (hop) return !!hop.by_reader;
   return row.passed_to?.kind === "role" && row.passed_to.id === String(roleId) && !handedByHolder(row);
 }
