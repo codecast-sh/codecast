@@ -1,9 +1,10 @@
 /**
  * The disk a release half takes on its host, measured while it runs: shell for scripts/cli-release-codecast.ts's host
  * run. `hostWork` makes the run's folder, gone when the script ends however it ends, and reads it and the disk every few
- * seconds beside the run; `diskSaid` stops the reading and prints one line, which the driver repeats at the end of the release's log. The folder counts a hard-linked file in
- * full, so the fall in free space is printed beside it: what the run really added, with whatever else the machine
- * wrote meanwhile. A reading that fails is left out, and none of this can end the run.
+ * seconds beside the run; `diskSaid` stops the reading and prints one line, which the driver repeats at the end of the
+ * release's log. The folder counts a hard-linked file in full, so the fall in free space is printed beside it: what the
+ * run really added, with whatever else the machine wrote meanwhile. A reading that fails is left out, and none of this
+ * can end the run.
  */
 export const hostWork = (parent = "/tmp") => [
   `work=$(mktemp -d ${parent}/cli-release.XXXXXX)`,
