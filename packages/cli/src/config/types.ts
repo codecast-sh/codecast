@@ -139,6 +139,14 @@ export interface Config extends CloudSessionSyncSettings {
   auto_update?: boolean;
   desktop_auto_update?: boolean;
 
+  // --- Files of deleted temporary sessions ---
+  // May the daemon delete what a deleted temporary session left on this machine
+  // (temporaryCleanup.ts)? Default OFF, and only `true` itself turns it on: what
+  // it deletes cannot be brought back. Off, the clean-up does all its checks and
+  // writes what it would delete to temporary-cleanup.log. The daemon reads it
+  // each time it is about to delete, so a change needs no restart.
+  temporary_files_delete?: boolean;
+
   // --- Harness ---
   // Codecast's Claude Code hooks (HARNESS_HOOKS in @codecast/shared/contracts).
   // Unset means on. False removes them and keeps every refresh from putting

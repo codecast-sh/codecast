@@ -20,6 +20,8 @@
 // file open (`isHeld`, which also answers "held" when it cannot tell), or while the file was
 // written a moment ago. All three answers are "try again later", not "left for good". So is a file on
 // this machine's never-touch list (workspace/recordHold.ts): the hold can end, and the file goes then.
+// Deleting is off until a person turns it on for this machine (`deletes`). Off, every check runs and the outcome is
+// "would delete": the file stays, and the session is asked about again, so its files go once deleting is on.
 // A file with a message written after the session expired is left for good: the server revives an
 // expired session on a write newer than its expiry, so a file that holds one holds work the server
 // never took. The newest message timestamp in the end of the file decides (temporaryMessageTime.ts):
@@ -34,7 +36,7 @@ import { lastWorkTime } from "./temporaryMessageTime.js";
 import { buildCodexIndex, claudeCandidates, code, codexProfileHomes, isGone, within, type CodexIndex } from "./temporaryLookup.js";
 import { mayDelete } from "./workspace/recordHold.js";
 
-export type Action = "deleted" | "left" | "refused" | "busy" | "none";
+export type Action = "deleted" | "would delete" | "left" | "refused" | "busy" | "none";
 export type Agent = "claude" | "codex" | "opencode";
 /** What the server says wrote the session (its agent_type) and when the session expired. */
 export interface SessionInfo {
@@ -75,6 +77,8 @@ export interface FileDeps {
   codexHome: () => string;
   /** The folder of saved Codex profiles, each profile's home a folder in it. Its homes are searched like the machine's. Absent: none. */
   codexProfilesDir?: () => string;
+  /** Deleting is switched on for this machine. Asked right before each file goes. Absent, throwing or anything but `true`: off, and nothing goes. */
+  deletes?: () => boolean;
   /** An agent for this session runs on this machine. */
   isRunning: (sessionId: string) => boolean | Promise<boolean>;
   /** A process holds this file open. Also true when that cannot be told (`lsof` missing or failing): fail closed. */
@@ -94,6 +98,12 @@ export interface FileDeps {
 export const RECENT_WRITE_MS = 10 * 60 * 1000;
 /** Why a file or store the never-touch list covers waits. A list that cannot be read covers everything. */
 export const HELD_REASON = "is on this machine's never-touch list, or the list cannot be read, so it is tried again";
+/** Why a file or session that passed every check stays: deleting is off here. */
+export const SWITCHED_OFF_REASON = "deleting is switched off on this machine, so nothing was removed and it is asked about again";
+/** Whether deleting is on. A switch that is missing or cannot be read is off. */
+export function deletingOn(deps: Pick<FileDeps, "deletes">): boolean {
+  try { return deps.deletes?.() === true; } catch { return false; }
+}
 /** Clocks of this machine and the server may differ: a file this close to the bound is left. */
 export const CLOCK_SKEW_MS = 5 * 60 * 1000;
 /** An agent writes a few rows after its last message (token counts, the end of the turn), within seconds. A file whose newest row is no more than this
@@ -148,6 +158,7 @@ interface FileContext {
   sessionId: string;
   isHeld: FileDeps["isHeld"];
   isRunning: FileDeps["isRunning"];
+  deletes?: FileDeps["deletes"];
   /** The proof asked again, as the last step before the file goes (the first ask comes before the slow checks, and the record can change during them). */
   recheck?: () => { action: "left" | "busy"; reason: string } | null;
 }
@@ -206,11 +217,13 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   // The slow checks are done: the proof is read once more, so a link that changed during them is seen before the file goes.
   const lost = ctx.recheck?.();
   if (lost) return { agent, target: file, ...lost };
-  // The list can have gained the file during the slow checks. It is read before the final lstat, so nothing stands between that and the unlink.
+  // The list can have gained the file during the slow checks. It and the switch are read before the final lstat, so nothing stands between that and the unlink.
   if (!mayDelete(file)) return held;
+  const on = deletingOn(ctx);
   let again: fs.BigIntStats;
   try { again = fs.lstatSync(file, { bigint: true }); } catch (err) { return isGone(err) ? null : { agent, action: "busy", target: file, reason: `cannot inspect it again (${code(err) ?? "error"})` }; }
   if (fingerprint(again) !== fingerprint(stat)) return { agent, action: "busy", target: file, reason: "changed while it was checked" };
+  if (!on) return { agent, action: "would delete", target: file, reason: SWITCHED_OFF_REASON };
   // What is left is the time from lsof's answer to the unlink: a process can open the file or write into it there. A write that has landed
   // by the final lstat changes the size or the modified time and is seen. One that lands between that lstat and the unlink, microseconds, goes
   // with the file. A swap of the file by a process of the user's own is seen the same way (a new inode), and unlink removes whatever is at the
@@ -267,7 +280,7 @@ export function createRemover(deps: FileDeps): Remover {
         if (unproven) return [...other, { agent: "unknown", ...unproven }];
       }
       if (await deps.isRunning(sessionId)) return [...other, { agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
-      const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), sessionId, isHeld: deps.isHeld, isRunning: deps.isRunning, recheck: () => unprovenOwner(sessionId, info, deps) };
+      const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), sessionId, isHeld: deps.isHeld, isRunning: deps.isRunning, deletes: deps.deletes, recheck: () => unprovenOwner(sessionId, info, deps) };
       const outcomes: Outcome[] = [];
       for (const c of claude) {
         const outcome = "outcome" in c ? c.outcome : await removeFile(c.root, c.file, "claude", ctx);

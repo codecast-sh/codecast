@@ -1,6 +1,7 @@
-// The clean-up of deleted temporary sessions on a machine with a never-touch list (workspace/treePolicy.ts): what the
-// list covers stays, the session waits, and its files go once the hold is lifted.
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+// The clean-up of deleted temporary sessions on a machine that must not delete: one with a never-touch list
+// (workspace/treePolicy.ts), and one where deleting is switched off, as it is until a person turns it on. What must stay
+// stays, the session waits, and its files go once the hold is lifted or the switch is on.
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,7 +9,7 @@ import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDirEachTest } from "./test-helpers/codecastDir.js";
 import { appendCleanupLog, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
-import { HELD_REASON, RECENT_WRITE_MS, type FileDeps } from "./temporaryLocalFiles.js";
+import { HELD_REASON, RECENT_WRITE_MS, SWITCHED_OFF_REASON, type FileDeps } from "./temporaryLocalFiles.js";
 import { BUSY_RETRY_MS, forgetTombstoneCache, unhandledDeleted } from "./temporaryTombstones.js";
 import { treePolicyFile } from "./workspace/treePolicy.js";
 
@@ -63,11 +64,13 @@ const AGENTS = [
 ] as const;
 
 /** A machine with the one deleted session. `slow` runs inside the slow check; `ran` names the slow checks and commands that ran. */
-function machine(id: string, slow: () => void = () => {}) {
+function machine(id: string, slow: () => void = () => {}, deletes: FileDeps["deletes"] = () => true) {
   const ran: string[] = [];
   const lines: string[] = [];
   const check = (name: string) => async () => { ran.push(name); slow(); return false; };
   const files: FileDeps = {
+    deletes,
+    forgetProven: () => ran.push("forget"),
     localConversation: () => ({ conversation: CONV }),
     provenLink: () => "proven",
     claudeConfigDirs: () => [path.join(root, ".claude")],
@@ -131,6 +134,54 @@ describe.each([...AGENTS])("$agent", ({ id, put: create, there, slow }) => {
     setList({ hold: { paths: [path.join(root, "elsewhere")] } });
     expect(await machine(id).run()).toMatchObject({ deleted: 1, waiting: 0 });
     expect(there(file)).toBe(false);
+  });
+});
+
+const OFF: Array<[string, FileDeps["deletes"]]> = [
+  ["off", () => false],
+  ["without an answer", undefined],
+  ["one that cannot be read", () => { throw new Error("EACCES"); }],
+];
+
+describe.each([...AGENTS])("$agent with deleting switched off", ({ id, put: create, there, slow }) => {
+  test.each(OFF)("(%s) every check runs, the log says what would go, and nothing goes", async (_name, off) => {
+    const file = create();
+    let deletes = off;
+    const m = machine(id, () => {}, () => deletes?.() as boolean);
+    const unlink = spyOn(fs, "unlinkSync");
+    try {
+      expect(await m.run()).toEqual({ refreshed: true, deleted: 0, left: 0, waiting: 1 });
+      expect(unlink.mock.calls.filter(([target]) => String(target).startsWith(root))).toEqual([]);
+    } finally { unlink.mockRestore(); }
+    expect(m.ran).toEqual([slow]); // no delete command, and the proof is kept
+    expect(m.lines).toEqual([expect.stringMatching(/^would delete /)]);
+    expect(m.lines[0]).toContain(SWITCHED_OFF_REASON);
+    expect(there(file)).toBe(true);
+    expect(unhandledDeleted(clock + BUSY_RETRY_MS)).toEqual([id]);
+
+    // Switched on: the next run that asks removes it.
+    deletes = () => true;
+    clock += BUSY_RETRY_MS;
+    expect(await m.run()).toMatchObject({ deleted: 1, left: 0, waiting: 0 });
+    expect(there(file)).toBe(false);
+  });
+
+  test("a switch turned off while the slow checks run is seen before anything goes", async () => {
+    const file = create();
+    let on = true;
+    const m = machine(id, () => { on = false; }, () => on);
+    expect(await m.run()).toMatchObject({ deleted: 0, left: 0, waiting: 1 });
+    expect(m.ran).toEqual([slow]);
+    expect(there(file)).toBe(true);
+  });
+
+  test("what the never-touch list covers is held, not named as something that would go", async () => {
+    const file = create();
+    setList({ hold: { paths: [file] } });
+    const m = machine(id, () => {}, () => false);
+    expect(await m.run()).toMatchObject({ deleted: 0, left: 0, waiting: 1 });
+    expect(m.lines).toEqual([expect.stringContaining(HELD_REASON)]);
+    expect(there(file)).toBe(true);
   });
 });
 

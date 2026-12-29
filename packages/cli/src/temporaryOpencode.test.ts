@@ -56,6 +56,7 @@ function run(extra: Partial<FileDeps> = {}, info: SessionInfo = EXPIRED) {
   const calls: string[][] = [];
   const stores = (): OpencodeStore[] => [{ path: machine, profile: null }, { path: profile, profile: "work" }];
   const deps: FileDeps = {
+    deletes: () => true,
     localConversation: () => ({ conversation: "conv-purged" }),
     provenLink: () => "proven",
     claudeConfigDirs: () => [],

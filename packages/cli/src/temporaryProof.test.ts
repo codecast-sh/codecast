@@ -30,7 +30,7 @@ function put(file: string): string {
 }
 const transcript = (id = ID) => put(path.join(world.claude, "projects", "proj", `${id}.jsonl`));
 const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
-const deps = (extra: Partial<FileDeps> = {}): FileDeps => ({ localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra });
+const deps = (extra: Partial<FileDeps> = {}): FileDeps => ({ deletes: () => true, localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra });
 /** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
 /** What the tests mean by a tombstone with an expiry: the server holds a last message exactly where the old expiry-less-skew bound sat, unless the test names `last_message_at` itself (undefined included). */
 const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : info);
