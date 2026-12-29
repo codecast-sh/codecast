@@ -105,6 +105,28 @@ test("a publish stops at a closed picture, names it, and sends nothing", async (
   expect(calls).toEqual([]);
 });
 
+test("a picture comes from the picture worker where the server has one, which never gets the account's token", async () => {
+  const seen: Array<{ route: string; body?: any; headers: Headers }> = [];
+  const site = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const route = new URL(req.url).pathname;
+      seen.push({ route, headers: req.headers, body: req.method === "POST" ? await req.json() : undefined });
+      if (route === "/api/query") return Response.json({ status: "success", value: { url: `${site.url.origin}/worker`, pass: "p", reader: "r" } });
+      return new Response(png, { headers: { "Content-Type": "image/png" } });
+    },
+  });
+  try {
+    const got = await fetchClosed({ ...deps(), getCliEndpoint: () => ({ siteUrl: site.url.origin, apiToken: "test" }) }, ADDRESS);
+    expect(got).toEqual({ bytes: png, mediaType: "image/png" });
+    expect(seen.map((s) => s.route)).toEqual(["/api/query", "/worker"]);
+    expect(seen[0].body).toEqual({ path: "closedPictures:pass", format: "json", args: { token: TOKEN, api_token: "test" } });
+    expect([seen[1].headers.get("x-picture-pass"), seen[1].headers.get("x-picture-reader"), seen[1].headers.get("x-api-token"), seen[1].headers.get("authorization")]).toEqual(["p", "r", null, null]);
+  } finally {
+    site.stop(true);
+  }
+});
+
 test("only this app's own picture addresses are recognised", () => {
   expect(closedPictureToken(ADDRESS)).toBe(TOKEN);
   expect(closedPictureToken(`/i/${TOKEN}`)).toBe(TOKEN);
