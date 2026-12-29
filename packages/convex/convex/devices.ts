@@ -48,6 +48,7 @@ import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
 import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
+import { arriveRefusal, leaveRefusal } from "./lib/sessionMigrationPlan";
 import { ownDevice } from "./lib/startQueue";
 
 export { sanitizeSshHost };
@@ -359,6 +360,7 @@ export const moveToRemote = mutation({
       : online.find((d: any) => d.is_remote && !isReservedDevice(d)) ??
         [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedDevice(d));
     if (!dest) throw new Error("No destination device (provision one: cast browser hosts provision)");
+    await requireMovable(ctx, conv, dest);
     requireClaudeProfileOn(conv, dest);
     // Early refusal, before a command is queued: the move would land in the
     // destination's main checkout of this repo, which a shared session may hold.
@@ -391,6 +393,14 @@ export const moveToRemote = mutation({
   },
 });
 
+/** Refuses a single move the planner would refuse for the machine's sake: off or onto one that is held. Asking for the machine it is on already moves nothing. */
+async function requireMovable(ctx: { db: any }, conv: any, dest: any): Promise<void> {
+  if (conv.owner_device_id && conv.owner_device_id === dest?.device_id) return;
+  const from = conv.owner_device_id ? await ownDevice(ctx, conv.user_id, conv.owner_device_id) : null;
+  const refusal = leaveRefusal(from) ?? arriveRefusal(dest);
+  if (refusal) throw new Error(`This session can't move: ${refusal}`);
+}
+
 /**
  * Explicitly (re)assign which device runs a conversation, then resume it there.
  * Powers the web/mobile "Run on this device" / "Bring back here" controls — the
@@ -414,6 +424,7 @@ export async function performReassignToDevice(
   const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);
   const device = await ownDevice(ctx, userId, args.device_id);
+  await requireMovable(ctx, conv, device ?? await resolveSessionLaunchDevice(ctx, userId, args.device_id));
   // A session the caller OWNS but a teammate RUNS, or a move onto a team
   // machine, can't be re-homed by a plain device restamp — the destination
   // daemon runs under another account, so the account must follow the device.

@@ -62,7 +62,7 @@ export { collectMigrationCandidates };
 import { isClosedSession } from "@codecast/shared/contracts";
 import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
-  type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
+  leaveRefusal, type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
 import { enqueueRunner, batchRowsOf, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
@@ -101,8 +101,9 @@ function newBatchId(): string {
  * live runs (parked at a queue for weeks), too many to scan. Each lookup is a
  * call against Convex's 4,096 a query, so the lookups stop at a budget and a
  * session past it is `unread`: it stays where it is and says why.
+ * `stays`: the machines no session may leave now, and why (leaveRefusal).
  */
-export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string>; unread?: Set<string> };
+export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string>; stays: ReadonlyMap<string, string>; unread?: Set<string> };
 export const MOVABILITY_CALLS = 2_000;
 
 export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean; workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
@@ -135,12 +136,20 @@ export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, con
     if (run.primary_conversation_id) runParents.add(String(run.primary_conversation_id));
     for (const n of run.node_statuses ?? []) if (n.status === "running" && n.session_id) stepRefs.add(n.session_id);
   }
-  return { live, stepRefs, runParents, unread };
+  const stays = new Map<string, string>();
+  for (const d of await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect()) {
+    const why = leaveRefusal(d);
+    if (why) stays.set(d.device_id, why);
+  }
+  return { live, stepRefs, runParents, stays, unread };
 }
 
 /** Why a conversation cannot move on its own, or null when it can. */
-export function heldReason(c: { _id: string; session_id?: string; is_subagent?: boolean; parent_conversation_id?: string }, facts: MovabilityFacts): string | null {
+export function heldReason(c: { _id: string; session_id?: string; owner_device_id?: string; is_subagent?: boolean; parent_conversation_id?: string }, facts: MovabilityFacts): string | null {
   const id = String(c._id);
+  // First, live or not: the hold stands whatever runs there.
+  const stays = c.owner_device_id ? facts.stays.get(c.owner_device_id) : undefined;
+  if (stays) return stays;
   // A step's session is named by its conversation short id, its session id, or (tmux runtime) only by its parent run.
   const isStep = (c.session_id && facts.stepRefs.has(c.session_id))
     || [...facts.stepRefs].some((ref) => ref.length >= 7 && id.startsWith(ref))

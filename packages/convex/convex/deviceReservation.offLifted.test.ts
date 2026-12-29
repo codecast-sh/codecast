@@ -166,9 +166,12 @@ describe("a queued move never starts a machine that is switched off", () => {
   const local = (id: string) => onBox(id, { owner_device_id: "laptop" });
   const beat = (s: ReturnType<typeof setup>, device_id = "laptop") => (catchUpCameOnline as any)._handler(s.ctx, { user_id: ME, device_id });
   const settle = (s: ReturnType<typeof setup>) => { for (const c of s.db._tables.daemon_commands) c.executed_at = Date.now(); };
-  /** Moves queued a moment ago whose first runner command is spent. */
+  /** Moves queued a moment ago, before the machine was reserved, whose first runner command is spent. */
   const queued = async (s: ReturnType<typeof setup>, conversation_ids: string[], to: string, at = Date.now() - 1000) => {
+    const { reserved_for } = await s.box();
+    await s.db.patch("d2", { reserved_for: undefined });
     const { batch_id } = await performCreateBatch(s.ctx, ME as any, { conversation_ids, to_device_id: to }, at);
+    await s.db.patch("d2", { reserved_for });
     s.db._tables.daemon_commands.length = 0;
     return batch_id!;
   };

@@ -2,7 +2,7 @@
 // statuses, the one rule for which direction a session moves and which daemon
 // does the work, a batch's roll-up, and the staleness and batch limits.
 
-import { fromConvexAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { fromConvexAgentType, isClosedSession, isRecordsReservation } from "@codecast/shared/contracts";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
 
 export type MigrationDirection = "to_cloud" | "to_local";
@@ -39,7 +39,24 @@ type PlanDevice = {
   last_seen: number;
   label?: string;
   hostname?: string;
+  display_name?: string;
+  reserved_for?: string;
 };
+
+type HeldMachine = Pick<PlanDevice, "label" | "display_name" | "reserved_for">;
+const machineName = (d: HeldMachine): string => d.display_name ?? d.label ?? "this machine";
+
+/** Why no session may leave this machine now, or null: one kept for its records holds what it has. */
+export function leaveRefusal(d: HeldMachine | null | undefined): string | null {
+  if (d && isRecordsReservation(d)) return `${machineName(d)} is kept for its records, so its sessions stay there until that ends`;
+  return null;
+}
+
+/** Why no session may move onto this machine now, or null. */
+export function arriveRefusal(d: HeldMachine | null | undefined): string | null {
+  if (d && isRecordsReservation(d)) return `${machineName(d)} is kept for its records, so nothing moves there until that ends`;
+  return null;
+}
 
 /** Where a template role's instance lives (org_template_instances.host). */
 export type TemplateHost = { device_id?: string; machine: string; dir: string };
@@ -123,6 +140,8 @@ export function planMigration(opts: {
     if (seen.has(c._id)) continue;
     seen.add(c._id);
     if (!target) { skip("the destination device is not registered"); continue; }
+    const closed = arriveRefusal(target);
+    if (closed) { skip(closed); continue; }
     if (c.register_only) { skip("a registered session can't move devices"); continue; }
     // An ended session can still come home: its files and transcript are on the host.
     if (c.status === "completed" && target.is_remote) { skip("the session has ended"); continue; }

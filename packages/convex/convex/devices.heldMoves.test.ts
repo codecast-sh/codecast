@@ -1,0 +1,61 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { api } from "./_generated/api";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
+
+setDefaultTimeout(30_000);
+
+// The single moves ("Run on this device", "Move to a cloud host") skip the
+// batch planner, so they ask the same question of the machines themselves.
+async function setup(reserved_for: string | undefined, on: "kept" | "mac" | "desk") {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const { user, conv } = await t.run(async (ctx) => {
+    const user = await ctx.db.insert("users", {});
+    const machine = (device_id: string, more: object = {}) => ctx.db.insert("devices", { user_id: user, device_id, label: device_id, platform: "darwin", last_seen: now, ...more });
+    await machine("mac");
+    await machine("desk");
+    await machine("kept", { is_remote: true, platform: "linux", reserved_for });
+    const conv = await ctx.db.insert("conversations", { user_id: user, session_id: "s1", owner_device_id: on, agent_type: "claude_code", status: "active", is_private: true, message_count: 1, started_at: now, updated_at: now });
+    return { user, conv };
+  });
+  const authed = t.withIdentity({ subject: user });
+  return {
+    reassign: (device_id: string) => authed.mutation(api.devices.reassignToDevice, { conversation_id: conv, device_id }),
+    toRemote: (to_device_id: string) => authed.mutation(api.devices.moveToRemote, { conversation_id: conv, to_device_id }),
+    after: () => t.run(async (ctx) => ({ owner: (await ctx.db.get(conv))!.owner_device_id, commands: (await ctx.db.query("daemon_commands").collect()).map((c) => c.command) })),
+  };
+}
+
+const HELD: Array<[string, string]> = [["records, until lifted", "kept for its records"]];
+
+for (const [reserved_for, why] of HELD) {
+  test(`a machine reserved as "${reserved_for}" gives up no session and takes none by a single move`, async () => {
+    const leaving = await setup(reserved_for, "kept");
+    await expect(leaving.reassign("mac")).rejects.toThrow(why);
+    const joining = await setup(reserved_for, "mac");
+    await expect(joining.reassign("kept")).rejects.toThrow(why);
+    await expect(joining.toRemote("kept")).rejects.toThrow(why);
+    expect(await leaving.after()).toEqual({ owner: "kept", commands: [] });
+    expect(await joining.after()).toEqual({ owner: "mac", commands: [] });
+  });
+
+  test(`a machine reserved as "${reserved_for}": moving off it by the other route is refused, resuming on it is no move`, async () => {
+    const s = await setup(reserved_for, "kept");
+    await expect(s.toRemote("desk")).rejects.toThrow(why);
+    await s.reassign("kept");
+    expect(await s.after()).toEqual({ owner: "kept", commands: ["resume_session"] });
+  });
+}
+
+test("any other reservation, or none, holds no single move", async () => {
+  for (const other of ["Union CI", undefined]) {
+    const leaving = await setup(other, "kept");
+    await leaving.reassign("mac");
+    expect((await leaving.after()).owner).toBe("mac");
+    const joining = await setup(other, "mac");
+    await joining.toRemote("kept");
+    expect((await joining.after()).commands).toEqual(["move_to_device"]);
+  }
+});

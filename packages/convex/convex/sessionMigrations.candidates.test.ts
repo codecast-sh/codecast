@@ -59,6 +59,43 @@ describe("collectMigrationCandidates", () => {
     expect(held.conversations_task).toContain("moves with its parent");
   });
 
+  // What a machine kept for its records holds stays there, and nothing new lands on it.
+  test("no session leaves or joins a machine kept for its records, live or not, by name or by selector", async () => {
+    const now = Date.now();
+    const HOST = "kept-host", FREE = "free-host";
+    const row = (id: string, owner_device_id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, session_id: `s-${id}`, user_id: USER, owner_device_id, agent_type: "claude_code", status: "active", ...more });
+    const worker = { is_subagent: true, runs_in_parent: false, parent_conversation_id: "conversations_lead" };
+    const conversations = [row("lead", HOST), row("live", HOST, worker), row("asleep", HOST, worker), row("free", FREE), row("here", LAPTOP)];
+    const world = (reserved_for: string | undefined, last_seen = now) => ({ db: makeFakeDb({
+      conversations,
+      devices: [
+        { _id: "devices_1", user_id: USER, device_id: LAPTOP, label: "Mac", last_seen: now },
+        { _id: "devices_2", user_id: USER, device_id: HOST, label: "Kept", is_remote: true, last_seen, reserved_for },
+        { _id: "devices_3", user_id: USER, device_id: FREE, label: "Free", is_remote: true, last_seen: now },
+      ],
+      managed_sessions: ["live", "free"].map((id) => ({ _id: `managed_sessions_${id}`, user_id: USER, conversation_id: `conversations_${id}`, last_heartbeat: now - 1000 })),
+      workflow_runs: [], org_template_instances: [], daemon_commands: [], migration_batches: [], session_migrations: [], pending_messages: [],
+    }) }) as any;
+    const byName = { conversation_ids: conversations.map((c) => c._id) };
+    const move = (ctx: any, to_device_id: string, what: object = byName) => performCreateBatch(ctx, USER, { to_device_id, dry_run: true, ...what }, now);
+    const moved = (r: Awaited<ReturnType<typeof move>>) => r.rows.map((x) => x.conversation_id).sort();
+    for (const last_seen of [now, now - 3_600_000]) {
+      const kept = world("records, until lifted", last_seen);
+      const out = await move(kept, LAPTOP);
+      expect(moved(out)).toEqual(["conversations_free"]);
+      for (const id of ["lead", "live", "asleep"]) expect(out.skipped.find((s) => s.conversation_id === `conversations_${id}`)?.reason).toContain("Kept is kept for its records");
+      expect(moved(await move(kept, LAPTOP, { selector: { all: true } }))).toEqual(["conversations_free"]);
+      const onto = await move(kept, HOST);
+      expect(onto.rows).toEqual([]);
+      expect(onto.skipped.find((s) => s.conversation_id === "conversations_here")?.reason).toContain("nothing moves there");
+    }
+    // Any other reservation, or none, holds nobody.
+    for (const other of ["Union CI", undefined]) {
+      expect(moved(await move(world(other), LAPTOP))).toEqual(["conversations_free", "conversations_lead", "conversations_live"]);
+      expect(moved(await move(world(other), HOST))).toEqual(["conversations_here"]);
+    }
+  });
+
   // The runner watches a step through a local handle; a moved step reads as a dead station.
   // The runs are read by key from the steps' own conversations, never by scanning the account's live runs.
   test("a running workflow step stays, named by short id, by session id or by its run's conversation", async () => {
