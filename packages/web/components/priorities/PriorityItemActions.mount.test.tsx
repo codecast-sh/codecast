@@ -15,9 +15,12 @@ await installMissingBackend({ answers });
 await seedViewer();
 
 const { act } = (await import("react")) as any;
-const { useInboxStore } = await import("../../store/inboxStore");
+const { useInboxStore, placeInboxRows } = await import("../../store/inboxStore");
 const { plan } = await import("../../test-helpers/prioritiesList");
-const { Live, MATE, NOW, block, calls, dispatched, item, key, mount, press, row, sess, task, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
+const { Live, MATE, NOW, TEAM_ID, VIEWER_ID, block, calls, dispatched, item, key, mount, press, row, sess, task, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
+
+const { makeFakeDb } = await import("@codecast/convex/convex/testDb");
+const { collectInboxSessionsByIds } = await import("@codecast/convex/convex/conversations");
 
 const IDLE = sess("idle01", "Polished and idle", "idle", 3);
 const WORKING = sess("work01", "Still running", "working", 1);
@@ -25,6 +28,16 @@ const WORKING = sess("work01", "Still running", "working", 1);
 const OLD = sess("old001", "Old and idle", "idle", 48);
 /** A session standing for a task off the critical path: a quiet line, never folded. */
 const SIDE = sess("side01", "Working the side task", "working", 2, { task: "ct-103", task_status: "open", task_priority: "low" });
+
+/** What the server hands over for OLD: the real query's body over a database holding it, so a fixture can never carry a field the server does not send. */
+async function serve(conv: Record<string, unknown> = {}, tables: Record<string, any[]> = {}) {
+  const db = makeFakeDb({
+    users: [{ _id: VIEWER_ID, name: "Dana Viewer" }, { _id: MATE, name: "Sam Teammate" }],
+    conversations: [{ _id: OLD.id, _creationTime: 1, session_id: "s-old", agent_type: "claude_code", status: "active", title: OLD.title, user_id: VIEWER_ID, started_at: 1, updated_at: NOW - 48 * 3_600_000, message_count: 3, ...conv }],
+    ...tables,
+  } as any);
+  answers["conversations:getInboxSessionsByIds"] = await collectInboxSessionsByIds({ db }, VIEWER_ID as any, [OLD.id]);
+}
 
 function seed() {
   resetPriorities();
@@ -46,7 +59,7 @@ beforeEach(async () => {
     const { [OLD.id]: _c, ...conversations } = st.conversations;
     return { sessions, conversations };
   });
-  answers["conversations:getConversation"] = { _id: OLD.id, title: OLD.title, user_id: (useInboxStore.getState() as any).currentUser?._id, updated_at: NOW - 48 * 3_600_000, message_count: 3, is_idle: true };
+  await serve();
   await seedCachedSession(IDLE.id, IDLE.title, []);
   await seedCachedSession(WORKING.id, WORKING.title, []);
 });
@@ -161,6 +174,77 @@ test("Close on a session the store does not hold fetches its row first, then clo
     expect(await dispatched("closeSession")).toEqual([[OLD.id]]);
     // The write patched a real row (the close's stamp is on it), so it reaches the server.
     expect((useInboxStore.getState() as any).sessions[OLD.id]?.inbox_closed_at).toBeGreaterThan(0);
+    expect(openIds("pri-1")).not.toContain(OLD.short_id);
+  } finally { await page.unmount(); }
+});
+
+/** Presses Close on OLD, unheld, and hands back its inbox row. */
+async function closeOld() {
+  const page = await mount(<Live />);
+  try {
+    await hover("pri-1", OLD.short_id);
+    await press(act_("pri-1", OLD.short_id, "close"));
+    expect(await dispatched("closeSession")).toEqual([[OLD.id]]);
+    expect(openIds("pri-1")).not.toContain(OLD.short_id);
+    return (useInboxStore.getState() as any).sessions[OLD.id];
+  } finally { await page.unmount(); }
+}
+
+test("Close on a session held only as a conversation (a viewed one, or a bare placeholder) closes its inbox row", async () => {
+  for (const meta of [{ _id: OLD.id, title: OLD.title, message_count: 3 }, { _id: OLD.id }]) {
+    calls.length = 0;
+    useInboxStore.setState((st: any) => { const { [OLD.id]: _, ...sessions } = st.sessions; return { sessions, conversations: { ...st.conversations, [OLD.id]: meta } }; });
+    const closed = await closeOld();
+    expect(closed).toMatchObject({ title: OLD.title, message_count: 3 });
+    expect(closed.inbox_closed_at).toBeGreaterThan(0);
+    expect(placeInboxRows(useInboxStore.getState() as any, { focusedId: null, now: Date.now() }).dismissed.map((r: any) => r._id)).toContain(OLD.id);
+  }
+});
+
+test("Close on an unheld session with an armed loop sets it aside, as the server does", async () => {
+  await serve({ loop_state: { status: "armed", wakeup_at: NOW + 600_000, armed_at: NOW, event_at: NOW } });
+  const closed = await closeOld();
+  expect(closed.inbox_stashed_at).toBe(closed.inbox_closed_at);
+  expect(closed.inbox_dismissed_at ?? null).toBeNull();
+});
+
+test("Close on an unheld session a teammate started keeps its row, closed, for a co-owner and for a member of the team that owns it", async () => {
+  const seat = { conversation_id: OLD.id, added_by: MATE, added_at: 1 };
+  for (const tables of [
+    { session_owners: [{ _id: "so1", user_id: VIEWER_ID, ...seat }] },
+    { session_team_owners: [{ _id: "sto1", team_id: TEAM_ID, ...seat }], team_memberships: [{ _id: "tm1", user_id: VIEWER_ID, team_id: TEAM_ID, role: "member" }] },
+  ]) {
+    calls.length = 0;
+    useInboxStore.setState((st: any) => { const { [OLD.id]: _, ...sessions } = st.sessions; return { sessions }; });
+    await serve({ user_id: MATE, ...("session_team_owners" in tables ? { team_owner_team_id: TEAM_ID, team_id: TEAM_ID } : {}) }, tables);
+    expect((await closeOld())?.inbox_closed_at).toBeGreaterThan(0);
+  }
+});
+
+test("while the fetch is unanswered Close writes nothing, and closes once it lands", async () => {
+  const answer = answers["conversations:getInboxSessionsByIds"];
+  let land!: (v: unknown) => void;
+  answers["conversations:getInboxSessionsByIds"] = new Promise((r) => { land = r; });
+  const page = await mount(<Live />);
+  try {
+    await hover("pri-1", OLD.short_id);
+    await press(act_("pri-1", OLD.short_id, "close"));
+    await tick();
+    expect(calls).toEqual([]);
+    await act(async () => { land(answer); });
+    expect(openIds("pri-1")).not.toContain(OLD.short_id);
+    expect(await dispatched("closeSession")).toEqual([[OLD.id]]);
+  } finally { await page.unmount(); }
+});
+
+test("Close on a held session paints with its write never answered", async () => {
+  (useInboxStore.getState() as any)._setDispatch((action: string, args: unknown[]) => { calls.push([action, args]); return new Promise(() => {}); });
+  const page = await mount(<Live />);
+  try {
+    await hover("pri-1", IDLE.short_id);
+    await press(act_("pri-1", IDLE.short_id, "close"));
+    expect(openIds("pri-1")).not.toContain(IDLE.short_id);
+    expect((useInboxStore.getState() as any).sessions[IDLE.id].inbox_closed_at).toBeGreaterThan(0);
   } finally { await page.unmount(); }
 });
 

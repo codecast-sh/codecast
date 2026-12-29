@@ -117,7 +117,7 @@ import { rideLeadStashInDraft } from "./stashRide";
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
 import { adoptedByClose, cascadeTakesDownRow, closeAdoptionWindow, closeLeavesStanding } from "@codecast/shared/contracts/closeCascade";
-import { type AgentStatus, fireAndForgetBirthFields, type FireAndForgetRow, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
+import { type AgentStatus, fireAndForgetBirthFields, type FireAndForgetRow, ACTIVE_AGENT_STATUSES, isClosedHidden, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
 import {
   rowLiveDeadlines,
   projectInbox,
@@ -3747,6 +3747,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     isSessionHidden(s) ? 1 : 0,
     isSessionDismissed(s) ? 1 : 0,
     s.inbox_stashed_at ? 1 : 0, isDimmed(s) ? 1 : 0, // a Dim repaints the row in place (phone list)
+    isClosedHidden(s) ? 1 : 0, // a Close over a stash moves no bucket, only the row's Closed mark
     isSessionKilled(s) ? 1 : 0,
     s.temporary_expired_at ? 1 : 0, // an expired temporary session leaves every list (isRunLog)
     s.inbox_snoozed_until ?? 0,
