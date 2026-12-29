@@ -31,13 +31,14 @@ test("the workflow must win the publication claim before its first write", async
   }
 });
 
-test.skipIf(process.platform !== "linux")("the Linux entry point runs the local workflow and stops when its send moved", async () => {
+test.skipIf(process.platform !== "linux")("Linux runs the newer workflow on the older source and stops when its send moved", async () => {
   const { mkdtempSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const root = mkdtempSync(join(tmpdir(), "finalize-test-"));
   const sha = "a".repeat(40);
-  const inputs = { version: "1.2.3", source_commit: sha, artifact_manifest: "{}", uploaded_after: "today", ci_verdict: "{}", dry_run: false };
+  const workflow = "b".repeat(40);
+  const inputs = { workflow_ref: workflow, version: "1.2.3", source_commit: sha, artifact_manifest: "{}", uploaded_after: "today", ci_verdict: "{}", dry_run: false };
   writeFileSync(join(root, "bun"), `#!/bin/bash
 [[ "$CODECAST_NO_AUTO_UPDATE" == 1 ]] || exit 4
 [[ "$*" == *"line deploy send-phase dp-2 preparing" ]] && { echo "$INPUTS"; exit 0; }
@@ -45,7 +46,7 @@ test.skipIf(process.platform !== "linux")("the Linux entry point runs the local 
 `, { mode: 0o755 });
   writeFileSync(join(root, "cast"), `#!/bin/bash
 set -eu
-[[ "$1 $2 $3" == "ci run ${sha}" && "$*" == *"--input deploy=dp-2"* ]] || exit 3
+[[ "$1 $2 $3" == "ci run ${workflow}" && "$*" == *"--input source_commit=${sha}"* && "$*" == *"--input deploy=dp-2"* ]] || exit 3
 for arg in "$@"; do
   if [[ "$arg" == publish_socket=* ]]; then socket="\${arg#*=}"; fi
 done
@@ -53,7 +54,7 @@ curl -fs --unix-socket "$socket" -X POST http://localhost/publish
 echo published
 `, { mode: 0o755 });
   for (const MOVED of ["no", "yes"]) {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "cli-release-finalize.ts"), sha], {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "cli-release-finalize.ts"), workflow], {
       cwd: root, env: { HOME: root, PATH: root + ":/usr/bin:/bin", CAST_DEPLOY_ID: "dp-2", MOVED, INPUTS: JSON.stringify(inputs) },
       stdout: "pipe", stderr: "inherit",
     });

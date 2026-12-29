@@ -176,7 +176,7 @@ export const queueFinalize = mutation({
   args: {
     api_token: v.string(), device_id: v.string(), deploy: v.string(),
     inputs: v.object({
-      version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
+      workflow_ref: v.string(), version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
       uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),
     }),
   },
@@ -193,9 +193,9 @@ export const queueFinalize = mutation({
     const inputs = args.inputs;
     if (JSON.stringify(inputs).length > 64_000) throw new Error("Release inputs are too large");
     const manifest = JSON.parse(inputs.artifact_manifest);
-    if (manifest.source_commit !== cut.sha || manifest.version !== inputs.version) throw new Error("Manifest does not match the cut");
+    if (!/^[a-f0-9]{40}$/.test(inputs.workflow_ref) || manifest.workflow_ref !== inputs.workflow_ref || manifest.source_commit !== cut.sha || manifest.version !== inputs.version) throw new Error("Manifest does not match the cut");
     const job = await requestTargetDeployCore(ctx, user, {
-      team_id: cut.team_id, repository: cut.repository, target: "cli-finalize", sha: cut.sha, auto: true, finalize: inputs,
+      team_id: cut.team_id, repository: cut.repository, target: "cli-finalize", sha: inputs.workflow_ref, auto: true, finalize: inputs,
     });
     await ctx.db.patch(cut._id, { finalize_deploy: job.short_id });
     return job.short_id;

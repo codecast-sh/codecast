@@ -4311,7 +4311,7 @@ export default defineSchema({
     // A cut hands one manifest to one Linux deploy. Moves keep the inputs on that row.
     finalize_deploy: v.optional(v.string()),
     finalize_inputs: v.optional(v.object({
-      version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
+      workflow_ref: v.string(), version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
       uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),
     })),
     // Only a script that checks back before publishing can move while it runs.
