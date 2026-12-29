@@ -568,7 +568,9 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
       cwd: o.cwd,
       env: { ...runnerEnv(), ...envAcc, ...o.env, GITHUB_OUTPUT: outFile, GITHUB_ENV: envFile, GITHUB_PATH: pathFile, GITHUB_STEP_SUMMARY: path.join(files, `summary-${n}`) },
       deadline: o.timeoutMin ? Math.min(deadline, Date.now() + o.timeoutMin * 60_000) : deadline,
-      cpus: runnerCpus(runner, input.config.parallel_jobs, physicalCores()),
+      // Two runs on one host start their jobs in the same order, so a second one takes its cores from the other end's half:
+      // the first jobs, which are the long ones, would else share theirs.
+      cpus: runnerCpus((runner + ex.slot * Math.ceil(input.config.parallel_jobs / input.config.runs_per_host)) % input.config.parallel_jobs, input.config.parallel_jobs, physicalCores()),
       onLine: (l) => log.line(l),
     });
     if (step.timedOut) log.line("##[error]The job running on this runner has exceeded the maximum execution time.");

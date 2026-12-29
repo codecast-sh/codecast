@@ -113,7 +113,7 @@ export const MAX_ATTEMPTS = 3;
 /** How many runs one host of a pool holds at once, by repository: its .codecast/ci.toml's runs_per_host, which a test
  *  holds this to. The server refuses more whatever the host counts, and takes back a job its host shows no run for
  *  (NO_RUN_MS). Only a pool named here is held to either: another's hosts may not record their runs as `cast ci run` does. */
-export const POOL_RUNS_PER_HOST: Record<string, number> = { "codecast-sh/codecast": 1 };
+export const POOL_RUNS_PER_HOST: Record<string, number> = { "codecast-sh/codecast": 2 };
 /** How long a host may hold a job with no run to show for it: a healthy one shows its run 5 to 8 seconds after it
  *  claims, and codecast-ci-od-1 held three landings for up to 14 minutes on 2026-12-29, alive all along. */
 export const NO_RUN_MS = 90_000;

@@ -535,9 +535,15 @@ describe("a host of a pool that holds its hosts to their runs", () => {
     };
   };
 
-  test("gets no second job while it holds one, whatever it counts; another pool's host does", async () => {
+  test("gets no job past its share, whatever it counts; another pool's host does", async () => {
     const w = await world();
     for (const repo of [OURS, REPO]) for (const sha of [SHA, SHA2]) await w.ask(repo, sha);
+    // All of its share but one is taken.
+    for (let i = 1; i < POOL_RUNS_PER_HOST[OURS]!; i++) {
+      const other = String(i).repeat(40);
+      await w.ask(OURS, other);
+      expect(await w.claim(other, "h1")).toMatchObject({ claimed: true });
+    }
     expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: true });
     expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: true });
     expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_full" });

@@ -24,7 +24,7 @@
 // a minute, asleep hosts or not. How each look went is kept on the pool (recordLook); none working for a while alerts
 // (ciUnclaimed.ts checkLooks).
 import { v } from "convex/values";
-import { pushQueue } from "@codecast/shared/contracts/ciQueue";
+import { POOL_RUNS_PER_HOST, pushQueue } from "@codecast/shared/contracts/ciQueue";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
@@ -75,6 +75,8 @@ export type PoolDemand = {
   queued: number;
   /** Host names with a run in progress. */
   busy: string[];
+  /** How many runs each busy host has (a host in `busy` and not here has one). */
+  runs?: Record<string, number>;
   /** Host names that get no job now (ciLeases.benchedHosts). */
   benched?: string[];
   /** Each host's last runner activity (ms). */
@@ -85,6 +87,8 @@ export type PoolSettings = {
   idleMs: number;
   /** Whether an on-demand host may run (the month's on-demand hours are not spent). */
   onDemand: boolean;
+  /** How many runs a host takes at once (shared POOL_RUNS_PER_HOST); 1 when absent. */
+  runsPerHost?: number;
 };
 
 /** The pool's settings for `month` (usageMonth) out of the deployment's environment. Pure, for tests. */
@@ -122,13 +126,17 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
   const benched = (h: PoolHost) => !!demand.benched?.includes(h.name);
   const stuck = free.filter((h) => benched(h) && !spent.includes(h) && h.state === "running");
   const usable = free.filter((h) => !spent.includes(h) && !benched(h));
-  const stop = [...[...spent, ...stuck].map((h) => h.id), ...(demand.queued > usable.length ? [] : usable
-    // Keep as many free hosts as there is queued work; stop on-demand first, then the longest idle.
+  // Queued work goes first into the room busy hosts have left; the rest needs a free host for every runsPerHost of it.
+  const each = settings.runsPerHost ?? 1;
+  const room = up.filter((h) => busy.has(h.name) && !benched(h)).reduce((n, h) => n + Math.max(0, each - (demand.runs?.[h.name] ?? 1)), 0);
+  const needed = Math.ceil(Math.max(0, demand.queued - room) / each);
+  const stop = [...[...spent, ...stuck].map((h) => h.id), ...(needed > usable.length ? [] : usable
+    // Keep as many free hosts as the queued work needs; stop on-demand first, then the longest idle.
     .filter((h) => h.state === "running" && now - idleSince(h) >= window(h))
     .sort((a, b) => (a.market === "on-demand" ? 0 : 1) - (b.market === "on-demand" ? 0 : 1) || idleSince(a) - idleSince(b))
-    .slice(0, usable.length - demand.queued)
+    .slice(0, usable.length - needed)
     .map((h) => h.id))];
-  const want = Math.max(0, Math.min(demand.queued - usable.length, MAX_AWAKE - up.length));
+  const want = Math.max(0, Math.min(needed - usable.length, MAX_AWAKE - up.length));
   // Spot before on-demand (cost); within each, the fastest type first (FAST_TYPES), whatever the hosts are named.
   const rank = (h: PoolHost) => (h.market === "spot" ? 0 : 1);
   const speed = (h: PoolHost) => (h.type && FAST_TYPES.includes(h.type) ? 0 : 1);
@@ -246,13 +254,13 @@ export function passText(lines: string[], hosts: PoolHost[], busy: string[]): st
 }
 
 /** One pool lane's queue, as ciLeases.demand returns it. */
-export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[]; benched_hosts?: string[] };
+export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[]; host_runs?: Record<string, number>; benched_hosts?: string[] };
 
 /** The lease queue replaces commit_ci's stand-in for the pool's linux lane; busy hosts from both count. Pure, for tests. */
 export function withLeaseDemand(base: PoolDemand, lanes: LeaseDemand[] | null): PoolDemand {
   const lane = lanes?.find((l) => l.repository === CI_POOL_REPOSITORY && l.lane === "linux");
   if (!lane) return base;
-  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])], ...(lane.benched_hosts?.length ? { benched: lane.benched_hosts } : {}) };
+  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])], ...(lane.host_runs ? { runs: lane.host_runs } : {}), ...(lane.benched_hosts?.length ? { benched: lane.benched_hosts } : {}) };
 }
 
 /**
@@ -406,7 +414,7 @@ export const tick = internalAction({
     if (onDemandAwake) await ctx.runMutation(internal.ciPool.recordOnDemand, { month, awake: onDemandAwake });
     const used = await ctx.runQuery(internal.ciPool.onDemandUsage, { month });
     const settings = poolSettings(process.env, used, month);
-    const plan = planCiPool(hosts, want, Date.now(), settings);
+    const plan = planCiPool(hosts, want, Date.now(), { ...settings, runsPerHost: POOL_RUNS_PER_HOST[CI_POOL_REPOSITORY] });
     const on_demand_hours = Math.round(used / 36) / 100;
     const lines: string[] = [];
     // Every pass with work waiting is kept, one that wanted no host too: a host up and claiming nothing shows only here.

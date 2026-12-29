@@ -86,6 +86,18 @@ describe("planCiPool", () => {
     expect(planCiPool([stuck, asleep], { ...none, queued: 1, busy: ["codecast-ci-od-1"], benched }, now)).toMatchObject({ candidates: [asleep.id], stop: [] });
   });
 
+  test("two runs a host: work goes into busy hosts' room first, then a host wakes for every two", () => {
+    const two = { idleMs: IDLE_MS, onDemand: true, runsPerHost: 2 };
+    const up = host("codecast-ci-1", { state: "running", startedAt: now }), full = host("codecast-ci-2", { state: "running", startedAt: now });
+    const asleep = [host("codecast-ci-3"), host("codecast-ci-4")];
+    const demand = { ...none, busy: [up.name, full.name], runs: { [up.name]: 1, [full.name]: 2 } };
+    expect([1, 2, 3, 4, 9].map((queued) => planCiPool([up, full, ...asleep], { ...demand, queued }, now, two).want)).toEqual([0, 1, 1, 2, 2]);
+    // Two free hosts long idle, two runs queued: one is enough for them.
+    const idle = [1, 2].map((i) => host(`codecast-ci-${i}`, { state: "running", startedAt: now - 2 * IDLE_MS }));
+    expect(planCiPool(idle, { ...none, queued: 2 }, now, two).stop).toHaveLength(1);
+    expect(planCiPool(idle, { ...none, queued: 3 }, now, two).stop).toEqual([]);
+  });
+
   test("a busy host does not count as free", () => {
     const up = host("codecast-ci-1", { state: "running" });
     expect(planCiPool([up, host("codecast-ci-2")], { queued: 1, busy: ["codecast-ci-1"], lastActivity: {} }, now).want).toBe(1);

@@ -17,9 +17,9 @@ const EXAMPLE = path.join(import.meta.dir, "fixtures/example.ci.toml");
 const EXAMPLE_YML = path.join(import.meta.dir, "fixtures/example.ci.yml");
 
 describe("ci.toml", () => {
-  test("codecast's own parses: one run per host, sixteen job runners at once, no secrets", () => {
+  test("codecast's own parses: two runs per host, sixteen job runners at once, no secrets", () => {
     const c = parse(path.join(import.meta.dir, "../../../../.codecast/ci.toml"));
-    expect(c).toMatchObject({ repository: "codecast-sh/codecast", name: "codecast-ci", runs_per_host: 1, parallel_jobs: 16, secrets: {} });
+    expect(c).toMatchObject({ repository: "codecast-sh/codecast", name: "codecast-ci", runs_per_host: 2, parallel_jobs: 16, secrets: {} });
     expect(c.host.mirror).toBe("/srv/ownci/mirror.git");
   });
 

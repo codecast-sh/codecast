@@ -4,10 +4,12 @@
 
 repository = "codecast-sh/codecast"
 name = "codecast-ci"
-# A CI pool host (c8id.16xlarge, 64 vCPU / 128 GB) takes one run at a time; within it, job runners go sixteen at
+# A CI pool host (64 vCPU, 128 GB or more) takes two runs at a time: one alone used 33 to 46% of its CPU and 23 GB of
+# memory over its four minutes (2026-12-29), with changes waiting a quarter of an hour for a host. The server and the
+# pool controller hold hosts to the same number (shared ciQueue.ts POOL_RUNS_PER_HOST). Within a run, job runners go sixteen at
 # once, four cores each, each in a checkout of its own, as GitHub gives each job a runner of its own.
 # A seventeenth would leave each three cores (the host's 64 are split evenly).
-runs_per_host = 1
+runs_per_host = 2
 parallel_jobs = 16
 
 # The pool has no job cap, so ci.yml's matrices run their wide set on a push too (ci.yml, typecheck's note).

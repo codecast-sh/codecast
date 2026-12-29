@@ -663,6 +663,8 @@ export const demand = internalQuery({
         const queued = queueHeads((await at("queued").take(500)).filter((r) => r.workspace === pool.workspace), running.filter((r) => !leaseExpired(r, now)));
         const dead = running.filter((r) => leaseExpired(r, now));
         const waiting = [...queued, ...dead];
+        const hostRuns: Record<string, number> = {};
+        for (const r of running) if (r.host && !leaseExpired(r, now)) hostRuns[r.host] = (hostRuns[r.host] ?? 0) + 1;
         const benched = new Set(benchedHosts(pool, now));
         if (POOL_RUNS_PER_HOST[pool.repository] !== undefined) for (const r of running) if (r.host && (await anyStuck(ctx, [r], now))) benched.add(r.host);
         out.push({
@@ -670,6 +672,7 @@ export const demand = internalQuery({
           oldest_queued_at: waiting.length ? Math.min(...waiting.map((r) => r.queued_at)) : null,
           ...(benched.size ? { benched_hosts: [...benched] } : {}),
           busy_hosts: [...new Set(running.filter((r) => !leaseExpired(r, now)).map((r) => r.host).filter(Boolean))],
+          ...((POOL_RUNS_PER_HOST[pool.repository] ?? 1) > 1 ? { host_runs: hostRuns } : {}),
         });
       }
     }
