@@ -189,7 +189,7 @@ import { type IdentityRow } from "../lib/sessionIdentity";
 import { useConversationIdentityRow } from "../hooks/useLiveIdentityRow";
 import { SessionIdentityLine } from "./identity/SessionIdentityLine";
 import { buildMentionItems } from "../hooks/useMentionQuery";
-import { ECHO_SKEW_MS, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
+import { ECHO_SKEW_MS, echoesByWords, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
 import { firstMessageOnItsWay, provisionalLastUserRow } from "../lib/provisionalTranscript";
 import { untitledSessionName } from "../lib/sessionCard";
 import { sessionStartupState, SESSION_STARTING_GRACE_MS } from "../lib/sessionLifecycle";
@@ -1172,7 +1172,7 @@ const ConversationViewInner = (
         const m = item.data as any;
         seen.add(m._id);
         if (m.client_id) seen.add(m.client_id);
-        if (m.role === 'user' && m.content) said(m.content, m.timestamp);
+        if (echoesByWords(m)) said(m.content, m.timestamp);
         if (!m._isOptimistic && !m._isQueued && !m._isFailed && m.timestamp > newestServerTs) newestServerTs = m.timestamp;
       }
     }
