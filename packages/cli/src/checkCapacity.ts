@@ -743,14 +743,15 @@ export async function startWhenSlotFrees(
           // Name what actually blocks it: every slot taken, or memory.
           const room = cap.budgetBytes === undefined || live.length >= cap.maxWatchers ? `the ${cap.maxWatchers} typecheck slot${cap.maxWatchers === 1 ? "" : "s"}` : `typecheck memory (needs ${fmtGb(cap.needBytes ?? 0)} of ${fmtGb(cap.budgetBytes)})`;
           const cold = `waiting for ${coldRunning} ${slots}${coldRunning === 1 ? "" : "s"} to finish (${coldCap} ${opts.bunRun ? "" : `first pass${coldCap === 1 ? "" : "es"} `}at a time on this machine)`;
+          // flow-check.sh reads these, and the one on starting, for the line on the run's page: an ask that is not first
+          // says how many stand ahead of it.
           opts.note(lockedOut
             ? `queued: other asks are starting watchers, one at a time (${lockedOut}); trying again`
             : short && ahead === 0 && !coldRunning
             ? `queued for memory: ${floorWords(project, short)}; starting when memory frees, or after ${waitWords(queueDeadline - queuedSince)} exiting 2, this machine could not check (cast queue lists them)`
             : bunShort
-            ? `queued: the machine has less memory free than the ${project} bun check needs beside the runs in flight; starting when it does (cast queue lists them)`
+            ? `queued: ${ahead > 0 ? `${ahead} ask${ahead === 1 ? "" : "s"} ahead, ` : ""}the machine has less memory free than the ${project} bun check needs beside the runs in flight; starting when it does (cast queue lists them)`
             : coldRunning && ahead === 0
-            // flow-check.sh reads this one, and the one on starting, for the line on the run's page.
             ? `queued: ${cold}; starting when one does (cast queue lists them)`
             : coldRunning
             ? `queued: ${ahead} ask${ahead === 1 ? "" : "s"} ahead, ${cold} (cast queue lists them)`
