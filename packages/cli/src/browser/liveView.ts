@@ -19,7 +19,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
 import { HLS_PORT, NOVNC_PORT, RTSP_PORT, SCREEN_DISPLAY } from "./hostScreen.js";
 import { SHOT_TEMP_KIND } from "./shotFile.js";
-import { freePort } from "./instance.js";
+import { freePort, ownPortBlock } from "../portBlock.js";
 import { sshSocketOption, sshSocketPath } from "../remote/sshSocket.js";
 import { agentTempPath } from "../tempFiles.js";
 import { hostScreenUrl } from "@codecast/shared/contracts";
@@ -64,7 +64,8 @@ export async function ensureHostTunnel(
     spawnSync("ssh", ["-S", socket, "-O", "exit", target], { stdio: "ignore", timeout: 5_000 });
   }
   const localPorts: number[] = [];
-  for (const p of remotePorts) localPorts.push((await portAnswers(p)) ? await freePort() : p);
+  // On a shared machine the forward goes on a port only this user can reach, so never on the host's own number.
+  for (const p of remotePorts) localPorts.push(ownPortBlock() || (await portAnswers(p)) ? await freePort() : p);
   const r = spawnSync(
     "ssh",
     [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
