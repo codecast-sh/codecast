@@ -964,8 +964,9 @@ fingerprint, `flowstop:<repository>:<breakage>`, and files a held `flowstop`
 signal (convex `flowStops.ts`). The key holds no flow, so every flow composing
 one segment, and every exit naming one breakage (the change flow's `mainred`
 and `mainred_again`), meets in one cause. Once the same breakage holds runs of two different tasks,
-it opens one cause: the workspace's @release holds it, Ground and the line
-leave it alone, and each stopped run's task waits on it. When it closes, each
+it opens one cause: it goes to the session or person whose change broke the
+pipeline (the judged culprit of a red main, else the change that hit the stop
+first), Ground and the line leave it alone, and each stopped run's task waits on it. When it closes, each
 run it still stops resumes at the station its exit names in `resume=` (the
 change flow's pipeline stops name PR: a resume is a new attempt, and Merge
 clears only on that attempt's CI and review), else at the station that failed
@@ -1210,7 +1211,7 @@ files touch (`cast line deploy targets --json`, deploys.md DP10 to DP13) Deploy
 sends the `release` ones (`send` defaults to release, the library's default),
 waits on the `push` and `auto` ones, and only waits, a day by default, never
 sending, on `press` targets and the line profile's own deploy target, which a
-person or a role sends (deploys.md DP15 has the rules): the run ends Live only
+person sends (deploys.md DP15 has the rules): the run ends Live only
 when every touched target carries the change. A flow whose
 deploys a person sends composes it `deploy [send=""]`: it sends nothing and
 only waits. A target is live once a deploy recorded live has a sha the merged

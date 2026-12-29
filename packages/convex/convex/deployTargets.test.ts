@@ -404,7 +404,7 @@ describe("production paused (DP17)", () => {
 
   test("a pause is held by admins and members an admin granted it, never by a deploy grant alone", async () => {
     const { t, ctx } = await published();
-    await expect((pausePause as any)._handler(ctx, { ...as(TOKEN), reason: "errors spiking" })).rejects.toThrow(/held by founders, engineers and the Release Captain/);
+    await expect((pausePause as any)._handler(ctx, { ...as(TOKEN), reason: "errors spiking" })).rejects.toThrow(/held by team admins and members granted the production pause permission/);
     t.team_memberships[0].role = "admin";
     await expect((grantPause as any)._handler(ctx, { ...as(BO_TOKEN), person: "Ana" })).rejects.toThrow(/Only a team admin/);
     expect(await (grantPause as any)._handler(ctx, { ...as(TOKEN), person: "bo@acme.dev" })).toEqual({ person: "Bo", holds: true });
@@ -413,18 +413,54 @@ describe("production paused (DP17)", () => {
     expect((await (pauseStatus as any)._handler(ctx, as(BO_TOKEN))).can_pause).toBe(false);
   });
 
+  /** A role session of `user`: the role once held the pause grant. */
+  const roleSession = (t: Record<string, any[]>, user: string) => {
+    t.org_roles.push({ _id: "role_rc", short_id: "or-1", scope_type: "team", team_id: TEAM, host_user_id: user, name: "Release Captain", handle: "release", scope: { project_ids: [], plan_ids: [] }, reports_to: { kind: "user", user_id: user }, status: "active", authority: [{ id: "production-pause", kind: "write", label: "Pause", granted_by: user, granted_at: 1 }] });
+    t.conversations.push({ _id: "conv_role", session_id: "sess-role", title: "Release", user_id: user, team_id: TEAM, standing_role_id: "role_rc", org_role_id: "role_rc" });
+    return { from_session: "sess-role" };
+  };
+
+  test("a role's production-pause grant gives its session nothing: a member is refused, an admin acts as themselves", async () => {
+    const { t, ctx } = await published();
+    const from = roleSession(t, ME);
+    await expect((pausePause as any)._handler(ctx, { ...as(TOKEN), ...from, reason: "errors spiking" })).rejects.toThrow(/held by/);
+    await expect((rollback as any)._handler(ctx, { ...as(TOKEN), ...from, reason: "errors spiking" })).rejects.toThrow(/held by/);
+    t.team_memberships[0].role = "admin";
+    expect(await (pausePause as any)._handler(ctx, { ...as(TOKEN), ...from, reason: "errors spiking" })).toMatchObject({ by: "Ana" });
+    expect(t.deploy_pauses[0].by).toEqual({ kind: "person", name: "Ana", user_id: ME });
+  });
+
+  test("a pause a role recorded before is its person's: they alone lift it, named as themselves, and they are reminded", async () => {
+    const { t, ctx } = await published();
+    t.team_memberships[0].role = "admin";
+    t.team_memberships[1].production_pause = true;
+    const from = roleSession(t, BO);
+    t.pending_messages = [];
+    t.notifications = [];
+    const wednesday = Date.parse("2026-11-25T18:00:00Z");
+    t.teams[0].timezone = "America/Los_Angeles";
+    t.deploy_pauses.push({ _id: "pause_old", workspace: WS, team_id: TEAM, repository: REPO, by: { kind: "role", name: "Release Captain", user_id: ME, role_id: "role_rc" }, reason: "work goes out in batches", created_at: wednesday - 5 * 3_600_000 });
+    expect((await (pauseStatus as any)._handler(ctx, as(TOKEN))).paused).toMatchObject({ by: "Ana", lifts: "Ana lifts it." });
+    expect(await remindCore(ctx, wednesday)).toBe(1);
+    expect(t.notifications.map((n) => [n.type, n.recipient_user_id])).toEqual([["production_paused", ME]]);
+    expect(t.pending_messages).toEqual([]);
+    // Bo holds the pause permission, and speaks from the role's own session: still not his to lift.
+    await expect((liftPause as any)._handler(ctx, { ...as(BO_TOKEN), ...from })).rejects.toThrow(/only they can lift it/);
+    expect(await (liftPause as any)._handler(ctx, as(TOKEN))).toEqual({ lifted: true, repository: REPO });
+  });
+
   test("while paused nothing is sent to the repository's targets; whoever paused lifts it, and sends go again", async () => {
     const { t, ctx } = await published();
     t.team_memberships[0].role = "admin";
     t.team_memberships[1].production_pause = true;
     await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 10_000);
     const p = await (pausePause as any)._handler(ctx, { ...as(TOKEN), reason: "errors spiking" });
-    expect(p).toMatchObject({ repository: REPO, by: "Ana", reason: "errors spiking", lifts: "Ana or the Release Captain lifts it.", until: null });
+    expect(p).toMatchObject({ repository: REPO, by: "Ana", reason: "errors spiking", lifts: "Ana lifts it.", until: null });
     await expect((pausePause as any)._handler(ctx, { ...as(BO_TOKEN), reason: "again" })).rejects.toThrow(/already paused by Ana/);
     await expect((request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "backend" })).rejects.toThrow(/Production is paused by Ana: errors spiking/);
     expect(await productionOf(ctx)).toMatchObject({ pause: { by: "Ana", reason: "errors spiking" }, can_pause: true });
     expect((await viewOf(ctx)).every((t: any) => !("pause" in t))).toBe(true);
-    await expect((liftPause as any)._handler(ctx, as(BO_TOKEN))).rejects.toThrow(/Ana paused production; they or the Release Captain lift it/);
+    await expect((liftPause as any)._handler(ctx, as(BO_TOKEN))).rejects.toThrow(/Ana paused production; only they can lift it/);
     expect(await (liftPause as any)._handler(ctx, as(TOKEN))).toEqual({ lifted: true, repository: REPO });
     expect(t.deploy_pauses[0]).toMatchObject({ lifted_by: "Ana" });
     expect(await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "backend" })).toMatchObject({ action: "deploy" });
@@ -632,15 +668,28 @@ describe("codecast's deploy queue through its GitHub app (DP18)", () => {
 
 describe("rolling production back (DP19)", () => {
   const PROD = { name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "press", paths: [], workflow: "deploy.yml", rollback_inputs: { components: "backend-web" }, ci_workflow: "ci.yml" };
+  // Shaped like a server id, which a commit's trailer names.
+  const CONV_BO = "convbo".padEnd(32, "0");
+  const CONV_ANA = "convana".padEnd(32, "0");
   const CAPTAIN = { _id: "role_rc", short_id: "or-1", scope_type: "team", team_id: TEAM, host_user_id: ME, name: "Release Captain", handle: "release", scope: { project_ids: [], plan_ids: [] }, reports_to: { kind: "user", user_id: ME }, status: "active", authority: [{ id: "production-pause", kind: "write", label: "Pause", granted_by: ME, granted_at: 1 }] };
 
-  async function rolledBack(files2: string[]) {
+  /** Commit 2, by `conv`'s session (its owner pushed it) or Bo's login, is what the rollback takes off. */
+  async function rolledBack(files2: string[], by: { conv?: string; login?: string; role?: string } = {}) {
     const t = await seed();
+    t.users[0].github_username = "ana";
+    t.users[1].github_username = "bo";
+    t.conversations.push({ _id: CONV_BO, title: "Checkout totals", user_id: BO, team_id: TEAM, session_id: "sess-bo", team_visibility: "full", is_private: false },
+      { _id: CONV_ANA, title: "Totals", user_id: ME, team_id: TEAM, session_id: "sess-ana", team_visibility: "full", is_private: false });
+    t.pending_messages = [];
+    t.notifications = [];
+    if (by.role) t.team_memberships[1].role = by.role;
     t.team_memberships[0].role = "admin";
     t.org_roles.push(CAPTAIN);
     const ctx = ctxFor(t);
+    ctx.runMutation = async () => null;
     await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [PROD] });
-    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }, { n: 2, files: files2 }], NOW - 60_000);
+    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }, { n: 2, files: files2, ...(by.conv ? { conv: by.conv } : {}) }], NOW - 60_000);
+    if (by.login) Object.assign(t.commits.find((c) => c.sha === sha(2)), { pushed_by: by.login, author_login: by.login });
     await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 50_000 });
     await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(2), repository: REPO, source: "m", at: NOW - 40_000 });
     const r = await (rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "checkout broken" });
@@ -649,15 +698,48 @@ describe("rolling production back (DP19)", () => {
   const ci = (t: Record<string, any[]>, n: number, status: string, conclusion?: string) =>
     t.commit_ci.push({ _id: `ci_${n}_${t.commit_ci.length}`, workspace: WS, team_id: TEAM, repository: REPO, sha: sha(n), name: "CI", kind: "workflow", path: ".github/workflows/ci.yml", run_id: `r${t.commit_ci.length}`, status, ...(conclusion ? { conclusion } : {}), started_at: NOW + t.commit_ci.length, updated_at: NOW });
 
-  test("a rollback pauses production first and files the revert of what it took off to the Release Captain", async () => {
+  test("a rollback pauses production first and files the revert of what it took off to whoever rolled back when nobody owns the change, never to a role", async () => {
     const { t, ctx, r } = await rolledBack(["api/b.ts"]);
     expect(r).toMatchObject({ ending: "revert", commits: 1, migrations: [] });
     const task = t.tasks.find((x) => x.short_id === r.task);
     expect(task.title).toBe("Revert what the production rollback took off");
     expect(task.description).toContain(`${sha(2).slice(0, 10)} change 2`);
-    expect(String(task.assignee)).toBe("role_rc");
+    expect(String(task.assignee)).toBe(ME);
     expect(t.deploy_pauses[0]).toMatchObject({ rollback: r.deploy, until: { kind: "revert", shas: [sha(2)] }, by: { kind: "person", name: "Ana" } });
     await expect((request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" })).rejects.toThrow(/Production is paused by Ana: Rollback/);
+  });
+
+  test("the task goes to the person behind the change it took off, and their session is told", async () => {
+    const { t, r } = await rolledBack(["api/b.ts"], { conv: CONV_BO, login: "bo" });
+    expect(t.tasks.find((x) => x.short_id === r.task).assignee).toBe(BO);
+    expect(t.pending_messages.map((m) => m.conversation_id)).toEqual([CONV_BO]);
+    expect(t.pending_messages[0].content).toContain(`took your change ${sha(2).slice(0, 10)} off production`);
+    expect(t.pending_messages[0].content).toContain(`${r.task} ends it and is yours`);
+  });
+
+  test("a trailer naming a session whose owner did not push the commit starts no turn there: its author gets the task", async () => {
+    const { t, r } = await rolledBack(["api/b.ts"], { conv: CONV_ANA, login: "bo" });
+    expect(t.tasks.find((x) => x.short_id === r.task).assignee).toBe(BO);
+    expect(t.pending_messages).toEqual([]);
+  });
+
+  test("a rollback's reminder goes to the change's session, and to the task's new person once it is reassigned", async () => {
+    const { t, ctx, r } = await rolledBack(["api/b.ts"], { conv: CONV_BO, login: "bo" });
+    t.teams[0].timezone = "America/Los_Angeles";
+    const morning = Date.parse("2026-11-25T18:00:00Z");
+    t.deploy_pauses[0].created_at = morning - 5 * 3_600_000;
+    t.pending_messages.length = 0;
+    t.notifications.length = 0;
+    expect(await remindCore(ctx, morning)).toBe(1);
+    expect(t.pending_messages.map((m) => m.conversation_id)).toEqual([CONV_BO]);
+    expect(t.pending_messages[0].content).toContain("Production is still paused");
+    expect(t.notifications).toEqual([]);
+    t.tasks.find((x) => x.short_id === r.task).assignee = ME;
+    t.deploy_pauses[0].reminded_at = morning - 5 * 3_600_000;
+    t.pending_messages.length = 0;
+    expect(await remindCore(ctx, morning)).toBe(1);
+    expect(t.pending_messages).toEqual([]);
+    expect(t.notifications.map((n) => [n.type, n.recipient_user_id])).toEqual([["production_paused", ME]]);
   });
 
   test("a range holding a migration is ended by a fix forward, never a revert", async () => {

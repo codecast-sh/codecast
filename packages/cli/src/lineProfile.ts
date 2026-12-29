@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { SIGNAL_KINDS, type SignalKind } from "@codecast/shared/contracts/signalFingerprint";
-import { LINE_DEPLOY_KEYS, LINE_DEPLOY_STEPS, LINE_DEPLOY_TRIGGERS, normalizeDeployTarget, normalizeRoleHandle, type LineDeployTrigger } from "@codecast/shared/contracts/lineDeploy";
+import { LINE_DEPLOY_KEYS, LINE_DEPLOY_STEPS, LINE_DEPLOY_TRIGGERS, normalizeDeployTarget, type LineDeployTrigger } from "@codecast/shared/contracts/lineDeploy";
 import {
   CAPS_KEYS,
   CODECAST_PRINCIPLES,
@@ -199,16 +199,16 @@ export function parseLineProfileText(textIn: string, file?: string): { values: L
       values.deploy = {};
       if (line.deploy.command !== undefined) values.deploy.command = text(line.deploy.command, "[line.deploy] command");
       if (line.deploy.target !== undefined) values.deploy.target = normalizeDeployTarget(text(line.deploy.target, "[line.deploy] target"));
-      if (line.deploy.trigger !== undefined) {
+      // A retired trigger in a committed profile never stops a line run: it is ignored, and a person starts the deploys.
+      if (line.deploy.trigger === "role" || line.deploy.role !== undefined) warnings.push(`[line.deploy] trigger = "role" and role are retired, ignored: only a person starts this line's deploys`);
+      if (line.deploy.trigger !== undefined && line.deploy.trigger !== "role") {
         const trigger = text(line.deploy.trigger, "[line.deploy] trigger");
         if (!(LINE_DEPLOY_TRIGGERS as readonly string[]).includes(trigger)) throw new LineProfileError(`[line.deploy] trigger must be one of ${LINE_DEPLOY_TRIGGERS.join(", ")}`);
         values.deploy.trigger = trigger as LineDeployTrigger;
       }
-      if (line.deploy.role !== undefined) values.deploy.role = normalizeRoleHandle(text(line.deploy.role, "[line.deploy] role"));
       for (const step of LINE_DEPLOY_STEPS) {
         if (step !== "send" && line.deploy[step] !== undefined) values.deploy[step] = text(line.deploy[step], `[line.deploy] ${step}`);
       }
-      if (values.deploy.trigger === "role" && !values.deploy.role) throw new LineProfileError('[line.deploy] trigger = "role" needs role: the handle of the role that deploys');
       if (values.deploy.trigger === "schedule" || values.deploy.trigger === "count") warnings.push(`[line.deploy] trigger = "${values.deploy.trigger}" is not built yet: only a person starts this line's deploys`);
     }
     if (line.ci_paths !== undefined) {
@@ -301,10 +301,10 @@ export function resolveLineProfile(values: LineProfileValues, opts: { root?: str
   return { root: opts.root ?? null, file: opts.file ?? null, profile, sources, notes, warnings: opts.warnings ?? [], ...(values.ci_paths ? { ci_paths: values.ci_paths } : {}) };
 }
 
-/** `[line.deploy]` role and step commands the file sets (deploys.md DP4, DP8), each with its source. */
+/** `[line.deploy]` step commands the file sets (deploys.md DP8), each with its source. */
 function optionalDeployFields(deploy: LineProfileValues["deploy"], sources: Record<string, ValueSource>): Partial<NonNullable<LineProfile["deploy"]>> {
   const out: Partial<NonNullable<LineProfile["deploy"]>> = {};
-  for (const k of ["role", ...LINE_DEPLOY_STEPS.filter((s) => s !== "send")] as const) {
+  for (const k of LINE_DEPLOY_STEPS.filter((s) => s !== "send")) {
     const value = deploy?.[k];
     if (value) { out[k] = value; sources[`deploy.${k}`] = "file"; }
   }
@@ -450,8 +450,7 @@ export function starterLineProfile(opts: { project: string; team?: string | null
     `# [line.deploy]                    # the deploy stage: sends the shipped fixes waiting to go out, together`,
     `# command = "..."                  # the team's deploy path, run from the repository root; $sha, $deploy, $actor expand`,
     `# target = "production"           # the surface or environment its deploy markers name`,
-    `# trigger = "person"              # who starts it: person (the Deploy button), or role (the role below, within its deploy grant's daily limit)`,
-    `# role = "release"                 # with trigger = "role": the role that deploys`,
+    `# trigger = "person"              # who starts it: a person (the Deploy button, or cast line deploy --go)`,
     `# ci = "..."                       # each step a command, run in order around the send (CI, Send, Gate, Roll out, Live); one left out passes`,
     `# gate = "..."`,
     `# rollout = "..."`,

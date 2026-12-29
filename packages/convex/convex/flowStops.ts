@@ -7,8 +7,7 @@
 // stopped that way. Once held or attached stops come from runs of two
 // different open changes (two tasks, for runs with no change), each its
 // change's newest run and stopped within a day, their cause is an incident: it
-// goes to the workspace's @release, or where it has none to the role
-// lib/orgAccess machineryRole names, every run it holds is marked with it, and
+// goes to the owner of the change that caused it, every run it holds is marked with it, and
 // each run's task, when it has one, waits on it. Ground and the line
 // leave it alone (holdsFlowStop). When it closes, each of those runs still
 // stopped by it, and not replaced by a newer run of its task, resumes at its
@@ -24,13 +23,18 @@ import { verifyApiToken } from "./apiTokens";
 import { createDataContext, createWorkContext } from "./data";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { isSameWorkspace } from "./lib/access";
-import { machineryRole } from "./lib/orgAccess";
+import { ownerOfCommit, ownerOfRun, tellOwnerSession, type ChangeOwner } from "./lib/changeOwners";
+import { MAX_BRIEFED_CANDIDATES } from "./lib/mainRedBrief";
+import { bySystem, recordTaskChange } from "./lib/taskHistory";
+import { patchTask } from "./lib/taskWrite";
+import { commitBySha } from "./deployTargetsState";
+import { emitNotification } from "./notificationRouter";
 import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
 import { siteUrl } from "./lib/siteUrl";
 import { runWorkflowOf } from "./lib/runGraph";
 import { openUpstream, taskByRef } from "./lib/taskGraph";
 import { commitSignal, heldSignals, moveProblemSignals, normalizeSignal, openCauseOfHeld } from "./signals";
-import { addDepCore, handTask } from "./tasks";
+import { addDepCore, insertTaskComment, subscribeUser } from "./tasks";
 import { worksOf } from "./lib/changeKey";
 import { standsForChange } from "./lib/changeGate";
 import { noteOnRun, runRefOf } from "./lib/runNotes";
@@ -44,6 +48,10 @@ import { deviceDisplayName, extractRepoFromRemoteUrl, normalizeRepository } from
 import { machineDeathOf } from "@codecast/shared/contracts/lineWords";
 
 const STOP_PREFIX = "Stopped: ";
+/** The breakage name a flow's red-main exit gives (`shared="main_red"`): the one whose culprit codecast judges (mainRed.ts). */
+const MAIN_RED = "main_red";
+/** Open culprits of a red main read for one an incident can go to. */
+const OPEN_REDS_READ = 5;
 /** The newest signals of one cause read to find the runs it holds. */
 const CAUSE_SIGNALS_READ = 200;
 /** The newest flowstop signals of a workspace read to find its open incidents. */
@@ -186,7 +194,7 @@ export async function recordRunStop(ctx: any, runId: Id<"workflow_runs">, now: n
   if (!(await workspaceKeyHasFeature(ctx, run.workspace, "run_incidents"))) return null;
   // Held: the live stops held under its key open their cause once they come from two changes; an older held stop
   // never joins, so neither the count nor the open reads a run per stop of any age. The cause's title is computed
-  // from the breakage's name alone: it reaches @release's session (tasks.announceAssignment), where neither stop
+  // from the breakage's name alone: it reaches its owner's session (handIncident), where neither stop
   // text (station output) nor the flow file's labels may.
   const heldSince = now - LIVE_STOP_MS;
   const changes = filed.task_id ? 0 : (await stopsOfWorks(ctx, await heldSignals(ctx, db.workspaceKey, fingerprint, heldSince), now)).works;
@@ -245,11 +253,57 @@ async function stopsOfWorks(ctx: any, rows: Doc<"signals">[], now: number, cause
 }
 
 /**
- * A cause holding stops of runs of two or more changes is an incident:
- * assigned to the workspace's @release when it has one and nobody holds it
- * yet, and each run it holds marked with it and its task, when it has one,
- * blocked by it. One run stopping twice, or two runs of one change, is not an
- * incident.
+ * Whose change an incident goes to. A red main: the owner of the commit codecast judged the culprit, else of the newest
+ * candidate with one. Anything else, or a red main with no culprit known: the change that hit it first, since a
+ * breakage a change made (a failed deploy) stops that change before the ones behind it.
+ */
+async function ownerOfIncident(ctx: any, cause: Doc<"tasks">, runs: Doc<"workflow_runs">[]): Promise<ChangeOwner | null> {
+  const workspace = cause.workspace;
+  if (!workspace) return null;
+  const firstStopped = [...runs].sort((a, b) => a.updated_at - b.updated_at);
+  const repository = normalizeRepository(await repositoryOfRun(ctx, firstStopped[0]));
+  if (repository && firstStopped[0].stop_fingerprint === flowStopFingerprint(repository, MAIN_RED)) {
+    const reds: Doc<"main_reds">[] = await ctx.db.query("main_reds").withIndex("by_scope_status_created", (q: any) => q.eq("workspace", workspace).eq("repository", repository).eq("status", "red")).order("desc").take(OPEN_REDS_READ);
+    for (const { payload } of reds) {
+      const shas = payload.culprit_exact ? [payload.culprit_sha] : payload.candidates.slice(-MAX_BRIEFED_CANDIDATES).reverse();
+      for (const sha of shas) {
+        const commit = await commitBySha(ctx, repository, sha);
+        const owner = commit ? await ownerOfCommit(ctx, commit, { workspace, team_id: cause.team_id }) : null;
+        if (owner) return owner;
+      }
+    }
+  }
+  for (const run of firstStopped) {
+    const owner = await ownerOfRun(ctx, run, workspace);
+    if (owner) return owner;
+  }
+  return null;
+}
+
+/** Whether an incident is still with the retired @release role, which it was handed to before incidents went to their
+ *  owners: it is handed on. Anyone else's assignment stands. */
+async function heldByRelease(ctx: any, assignee: string): Promise<boolean> {
+  const id = ctx.db.normalizeId("org_roles", assignee);
+  const role: Doc<"org_roles"> | null = id ? await ctx.db.get(id) : null;
+  return role?.handle === "release";
+}
+
+/** Assign an incident to its owner, codecast's own act, and tell their session, or them when none can be told. */
+async function handIncident(ctx: any, cause: Doc<"tasks">, owner: ChangeOwner, changes: number, now: number): Promise<void> {
+  const to = String(owner.user_id);
+  await recordTaskChange(ctx, cause._id, bySystem, [["assignee", cause.assignee, to]], now);
+  await patchTask(ctx, cause, { assignee: to, updated_at: now });
+  await subscribeUser(ctx, owner.user_id, cause._id, "assignee", "agent");
+  const said = `${cause.short_id} "${cause.title}": the same stop holds ${changes} changes, and it is yours to clear.`;
+  if (owner.session) await tellOwnerSession(ctx, owner.session, `${said} Each of them resumes when it closes. Read it with cast task show ${cause.short_id}.`, `incident:${cause._id}`);
+  else await emitNotification(ctx, { event_type: "task_assigned", actor_name: "codecast", entity_type: "task", entity_id: String(cause._id), message: said, direct_recipient_id: owner.user_id });
+}
+
+/**
+ * A cause holding stops of two or more runs on different tasks is an
+ * incident: handed to whoever's change caused it (ownerOfIncident) when nobody
+ * holds it yet, or the retired @release does, and each run it holds marked with it and its task blocked by
+ * it. One run stopping twice, or two runs of one task, is not an incident.
  * Every write is skipped when already made, so a repeat changes nothing.
  */
 export async function openIncidentIfShared(ctx: any, causeId: Id<"tasks">, now: number): Promise<boolean> {
@@ -258,14 +312,12 @@ export async function openIncidentIfShared(ctx: any, causeId: Id<"tasks">, now: 
   const rows: Doc<"signals">[] = await ctx.db.query("signals").withIndex("by_task", (q: any) => q.eq("task_id", cause._id)).order("desc").take(CAUSE_SIGNALS_READ);
   const { runs, works } = await stopsOfWorks(ctx, rows, now, causeId);
   if (works < 2) return false;
-  if (!cause.assignee) {
-    // Routing, so the team the cause flows to (team_id), never its access key.
-    const release = await machineryRole(ctx, cause.team_id ? { team_id: cause.team_id } : { scope_user_id: cause.user_id });
-    // Handed by the cause's owner, the system's own act, not by whichever run happened to read first.
-    if (release) await handTask(ctx, cause, String(release._id), cause.user_id, `The same stop on ${works} changes`, now);
+  if (!cause.assignee || (await heldByRelease(ctx, cause.assignee))) {
+    const owner = await ownerOfIncident(ctx, cause, runs);
+    if (owner) await handIncident(ctx, cause, owner, works, now);
   }
   // One run's edge never fails the stop (or the close) that got here. A task the cause already waits on (the fix
-  // @release set it blocked by, stopping at the same exit) is the incident's own work, like the cause itself: never
+  // its owner set it blocked by, stopping at the same exit) is the incident's own work, like the cause itself: never
   // marked, since its edge would close a loop. A graph too large to check marks the runs but adds no edge.
   const ws = parseWorkspaceKey(cause.workspace);
   const upstream = ws ? await openUpstream(ctx, cause, ws).catch(() => null) : null;

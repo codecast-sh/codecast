@@ -29,7 +29,6 @@ const GATE = /\b(canAccess\w+|requireAccessible\w+|scopedFetch|createDataContext
 // `file::function` reads that are not a listing for a viewer, or are judged by
 // their table's own rule. One line each on why.
 const ALLOWED: Record<string, string> = {
-  "deploys.ts::autoDeployCore": "cron with no viewer; it asks each project's owning role, returns nothing to a person",
   "changesQueries.ts::inTheWorks": "sourceless external_events are team GitHub PR events; access is team membership (changesReader), as for pull requests",
   "externalEvents.ts::listForContainer": "every row goes through filterReadable -> canReadEvent, the events table's own key check",
   "chat.ts::createChannel": "name-uniqueness lookup inside the caller's team; returns no other channel",

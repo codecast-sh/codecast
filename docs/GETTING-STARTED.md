@@ -374,7 +374,7 @@ release whose commit the source holds). Its version is one past the highest v* t
 A new release reaches machines as their daemons update on their own schedule. To make every machine in a team move to it now, raise the team's minimum version:
 
 ```bash
-cast force-update <version> --team <team>              # team admins and the Release Captain
+cast force-update <version> --team <team>              # team admins only
 cast force-update <version> --deploy dp-N               # the release's deploy: raises its team's floor only when the daemon changed, waits, records who took it
 ```
 

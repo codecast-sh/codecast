@@ -1,5 +1,5 @@
-// The release sweep (pl-1146 piece 7): the exceptions a workspace's Release
-// Captain acts on, in one read, so its hourly check is gated on there being
+// The release sweep (pl-1146 piece 7): what needs acting on across a
+// workspace's releases, in one read, so an hourly check is gated on there being
 // a new one (`cast release sweep --new` as the routine's `state` precheck)
 // and spends nothing on a quiet hour or on exceptions it already saw. Six kinds, each read the way the surface that owns
 // it reads it:
@@ -67,7 +67,7 @@ const DORMANT_MS = 7 * DAY;
 /** A live CLI release the floor has not reached after this long is listed to be forced by hand. */
 export const SOAK_MS = 8 * 3600_000;
 
-// What the sweep answers is an agent's input (`--new` puts it in the message that wakes @release), so it carries only
+// What the sweep answers is an agent's input (`--new` puts it in the message that wakes the session checking), so it carries only
 // what the server made or checked: ids, counts, shas, versions, times, enum states, and names that pass `safeName`.
 // Never free text other people write (titles, stop reasons, device labels, people's names, update errors): the ids
 // lead to them (cast task show, cast line deploy show, cast devices).
@@ -178,7 +178,7 @@ async function failedRuns(ctx: any, workspace: string, now: number): Promise<{ r
     if (run.resume_queued || !(run.task_id || run.change_id) || isCancelled(run.fail_reason)) continue;
     // An open incident's runs are listed under it, while it still stops them; a stale mark hides nothing.
     if (await heldByIncident(ctx, run)) continue;
-    // A stop is @release's only at a shared exit (its fingerprint), held while no second change shares it.
+    // A stop is the sweep's only at a shared exit (its fingerprint), held while no second change shares it.
     if (isFlowStop(run.fail_reason) && !run.stop_fingerprint) continue;
     // A later run of the same change (or task) is the re-run, and a closed one needs none: this one is history.
     if (!(await standsForRun(ctx, run))) continue;
@@ -200,11 +200,11 @@ async function failedRuns(ctx: any, workspace: string, now: number): Promise<{ r
 
 /** The team's machines below a floor: its fleet, so only for whoever may read it (teamCliFloor.mayForceTeamFleet, as
  *  the fleet query asks); anyone else is shown none. */
-async function laggards(ctx: any, workspace: string, viewer: Id<"users">, now: number, fromSession?: string): Promise<Laggard[]> {
+async function laggards(ctx: any, workspace: string, viewer: Id<"users">, now: number): Promise<Laggard[]> {
   const ws = parseWorkspaceKey(workspace);
   if (ws?.type !== "team") return [];
   const team: Doc<"teams"> | null = await ctx.db.get(ws.teamId);
-  if (!team || !(await mayForceTeamFleet(ctx, viewer, team._id, fromSession, now))) return [];
+  if (!team || !(await mayForceTeamFleet(ctx, viewer, team._id))) return [];
   const global = await ctx.db.query("system_config").withIndex("by_key", (q: any) => q.eq("key", "min_cli_version")).unique();
   // A floor with no time (set before it was kept) counts as raised long ago.
   const floors = [
@@ -298,9 +298,9 @@ async function unretired(ctx: ActionCtx, scope: SweepScope, now: number): Promis
   return { rows: rows.slice(0, RETIRE_SESSIONS_MAX), skipped, more: rows.length > RETIRE_SESSIONS_MAX || next < sessions.length };
 }
 
-/** Who sweeps which workspace (and from which session, which may speak for its role: mayForceTeamFleet), the
- *  repositories its targets name, and whether it retires sessions on live at all. */
-type SweepScope = { workspace: string; viewer: Id<"users">; from_session?: string; repositories: string[]; retires: boolean };
+/** Who sweeps which workspace, the repositories its targets name, and whether it retires sessions on live at all. */
+type SweepScope = { workspace: string; viewer: Id<"users">; repositories: string[]; retires: boolean };
+// `from_session` is accepted from running CLIs and ignored: a session's role grants nothing here.
 const scopeArgs = { api_token: v.string(), workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))), team_id: v.optional(v.id("teams")), from_session: v.optional(v.string()) };
 
 export const scope = internalQuery({
@@ -312,7 +312,6 @@ export const scope = internalQuery({
     return {
       workspace: db.workspaceKey,
       viewer: auth.userId,
-      ...(args.from_session ? { from_session: args.from_session } : {}),
       repositories: [...new Set((await targetRows(ctx, db.workspaceKey)).map((t) => t.repository))],
       retires: await workspaceKeyHasFeature(ctx, db.workspaceKey, "retire_on_live"),
     };
@@ -335,8 +334,8 @@ export const failedRunsOf = internalQuery({
 });
 
 export const laggardsOf = internalQuery({
-  args: { workspace: v.string(), viewer: v.id("users"), now: v.number(), from_session: v.optional(v.string()) },
-  handler: async (ctx, { workspace, viewer, now, from_session }): Promise<Laggard[]> => await laggards(ctx, workspace, viewer, now, from_session),
+  args: { workspace: v.string(), viewer: v.id("users"), now: v.number() },
+  handler: async (ctx, { workspace, viewer, now }): Promise<Laggard[]> => await laggards(ctx, workspace, viewer, now),
 });
 
 /** The live release of codecast's own CLI, at most one, once it has been live SOAK_MS and the workspace's floor is
@@ -385,7 +384,7 @@ export const sweep = action({
         failedRunsMore = more;
         return rows;
       }),
-      kind("laggards", (): Promise<Laggard[]> => ctx.runQuery(internal.releaseSweep.laggardsOf, { workspace: s.workspace, viewer: s.viewer, now, from_session: s.from_session })),
+      kind("laggards", (): Promise<Laggard[]> => ctx.runQuery(internal.releaseSweep.laggardsOf, { workspace: s.workspace, viewer: s.viewer, now })),
       kind("unretired", async () => {
         // With retire on live off, a live, finished session in the inbox is the expected state, not an exception.
         if (!s.retires) return [];

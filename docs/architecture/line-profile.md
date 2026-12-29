@@ -69,8 +69,7 @@ method = "squash"                    # squash | merge | rebase
 [line.deploy]                        # the deploy stage (deploys.md DP2); run from the repository root
 command = "outreach/deploy.sh --sha $sha --actor $actor --no-watch"   # the send step
 target = "production"                # what the team's deploy markers name
-trigger = "role"                     # person (default) | role (DP4)
-role = "release"                     # with trigger = "role": the role that deploys
+trigger = "person"                   # a person starts the deploys (default, DP4)
 ci = "cast line deploy ci --workflow ci.yml"          # each step a command (DP8); one left out passes
 gate = "cast line deploy follow --jobs gate,evals"
 rollout = "cast line deploy follow --jobs deploy"
@@ -178,8 +177,7 @@ a declaration.
   means it is still in line for the repository's lease and kept its place: the
   run asks again, for a day at most, then stops at Still in line. Any other
   refusal fails the run at Not merged. Both stops keep the approved task in
-  review, file a task for the flow's machine owner (`@release`), tell the run's
-  owner, and resume with `cast workflow resume <task> --at ship`. The Ship
+  review, tell the run's owner, and resume with `cast workflow resume <task> --at ship`. The Ship
   answer covers those rounds: a fix that review approves goes straight to
   rebase and ship, with no second card. The station parks, so a command that
   waits on CI holds no machine slot. Without one the ship

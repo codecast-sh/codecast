@@ -1,11 +1,7 @@
-/**
- * The triggers a line profile may name (deploys.md DP4): `person` (the Deploy
- * button, `cast line deploy --go`) and `role` (the profile's role asks for a
- * deploy whenever fixes wait, within its deploy grant's daily limit) start a
- * deploy; `schedule` and `count` are reserved.
- */
-export const LINE_DEPLOY_TRIGGERS = ["person", "role", "schedule", "count"] as const;
-export type LineDeployTrigger = (typeof LINE_DEPLOY_TRIGGERS)[number];
+/** Triggers accepted by new profiles; schedule and count remain reserved. */
+export const LINE_DEPLOY_TRIGGERS = ["person", "schedule", "count"] as const;
+/** Stored profiles may still contain the retired trigger; it no longer starts work. */
+export type LineDeployTrigger = (typeof LINE_DEPLOY_TRIGGERS)[number] | "role";
 
 /**
  * A deploy's steps, in order (deploys.md DP8): each a station of the shipped
@@ -39,7 +35,7 @@ export type LineDeployProfile = {
   /** The surface or environment its markers report ("backend", "production"): how the marker finds the deploy it finishes. */
   target: string | null;
   trigger: LineDeployTrigger;
-  /** The role (its handle, no @) that asks for deploys under `trigger = "role"`. */
+  /** Legacy stored profile field; grants no deploy authority. */
   role?: string | null;
   /** Before the send: the deploy sha's CI verdict. */
   ci?: string | null;

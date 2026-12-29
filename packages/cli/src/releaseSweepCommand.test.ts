@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { judgeTriggerPrecheck, TRIGGER_PRECHECK_STATE_CHARS } from "@codecast/shared/contracts";
 import { formatSweep, runSweep, sweepKeys, sweepRequest, type Sweep } from "./releaseSweepCommand";
 
-// `cast release sweep` gates the Release Captain's hourly check: exit 0 only
+// `cast release sweep` can gate a scheduled check: exit 0 only
 // when something needs action, 1 when quiet, 2 when the sweep failed, and
 // every exception names the id and the command that acts on it.
 
@@ -121,7 +121,7 @@ describe("cast release sweep", () => {
       at = await firing(shrunk, NOW + 3 * HOUR, at.kept);
       expect(at.wake).toBe(false);
       at = await firing(QUIET, NOW + 4 * HOUR, at.kept);
-      expect([at.wake, at.reason]).toEqual([false, "precheck: nothing needs the Release Captain"]);
+      expect([at.wake, at.reason]).toEqual([false, "precheck: nothing needs action"]);
       const woke = await firing(withNew, NOW + 5 * HOUR, at.kept);
       expect(woke.wake).toBe(true);
       expect(woke.message).toStartWith("New: incident ct-700\n");
@@ -219,7 +219,7 @@ describe("cast release sweep", () => {
     expect([...quiet.out, ...quiet.err]).toEqual([]);
   });
 
-  test("the request names the calling session when there is one, so the Release Captain's session reads its team's laggards", () => {
+  test("the request names the calling session when there is one", () => {
     expect(sweepRequest({ team_id: "t1" }, "jx7capt")).toEqual({ team_id: "t1", from_session: "jx7capt" });
     expect(sweepRequest({ team_id: "t1" }, undefined)).toEqual({ team_id: "t1" });
   });

@@ -33,7 +33,6 @@ import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import { withdrawCore } from "../sessionDecisions";
 import { emitNotification } from "../notificationRouter";
 import { escalateIfWaitedOn } from "./cardWaiters";
-import { releaseCaptainOf } from "./releaseCaptain";
 
 export type CardReason = "judged" | "mechanism" | "review" | "unreadable" | "held";
 /** `also`: others asked the same card beside the holder (a workspace's admins, when no one person owns the area). */
@@ -154,19 +153,17 @@ async function reviewWords(ctx: { db: any }, run: any | null): Promise<string | 
 const OWN_SESSION_SCAN = 50;
 
 /**
- * The team's standing session that answers for its merges: the seat of the role holding the release authority (the
- * Release Captain), else the workspace's own anchor (no role). Never another role's seat, which does not review changes.
+ * The workspace's own anchor, a standing session with no role. Never a role's seat: no role answers for merges.
  */
 async function mergeAnchorOf(ctx: { db: any }, teamId: Id<"teams">): Promise<any | null> {
   const anchors: any[] = (await ctx.db.query("anchors").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect())
     .filter((a: any) => a.status === "active" && a.conversation_id);
-  const captain = await releaseCaptainOf(ctx, teamId);
-  return (captain && anchors.find((a) => String(a.org_role_id ?? "") === String(captain._id))) ?? anchors.find((a) => !a.org_role_id) ?? null;
+  return anchors.find((a) => !a.org_role_id) ?? null;
 }
 
 /**
- * Where the card is asked from: the run's own log, else the pull request's session, else the session answering for the
- * team's merges;
+ * Where the card is asked from: the run's own log, else the pull request's session, else the workspace's own
+ * anchor;
  * else its person's own agent, else their newest session. A card the author must not answer (`own`: a pull request no
  * run is behind, or its hold) is asked only from its person's own, never a session the author can read.
  */

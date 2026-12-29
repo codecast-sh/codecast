@@ -592,7 +592,7 @@ export function Paused({ p, canLift, now, onLift }: { p: DeployPauseView; canLif
         {p.rollback ? <><dt>Rollback</dt><dd><EntityIdPill shortId={p.rollback} compact /></dd></> : null}
         <dt>Lifts</dt>
         <dd data-deploy-pause-lifts>
-          {u ? <>{u.task ? <EntityIdPill shortId={u.task} compact /> : <span className="dpp-dim">its task</span>} {u.kind === "revert" ? "revert" : "fix forward"} green on main</> : `${p.by} or the Release Captain`}
+          {u ? <>{u.task ? <EntityIdPill shortId={u.task} compact /> : <span className="dpp-dim">its task</span>} {u.kind === "revert" ? "revert" : "fix forward"} green on main</> : p.by}
         </dd>
         {u?.migrations.length ? (
           <>

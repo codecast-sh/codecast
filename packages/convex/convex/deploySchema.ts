@@ -291,8 +291,8 @@ export const deployTables = {
 
   // A repository's production paused (deploys.md DP17): nothing is sent to its targets while one stands, except
   // the rollback that paused it. Who paused and why, and what ends it: a commit green on main (a rollback's
-  // revert or fix forward, filed to the Release Captain as `task_id`), or nothing, when a person or the Release
-  // Captain lifts it. At most one stands per repository; a lifted row is kept as the record.
+  // revert or fix forward, filed to the responsible person as `task_id`), or nothing, when the person who paused
+  // lifts it. At most one stands per repository; a lifted row is kept as the record.
   deploy_pauses: defineTable({
     workspace: v.string(),
     team_id: v.optional(v.id("teams")),

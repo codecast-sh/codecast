@@ -2,7 +2,7 @@
 // judges every CI run on a repository's default branch (convex/mainRed.ts):
 // a red run is rerun once, failed jobs only; one still red names the culprit
 // and raises `main_red`, and the first green run after it raises `main_green`.
-// The payload is a contract: the Release Captain acts on it as it stands.
+// The payload names the responsible change and session so they can repair main.
 import type { CiFailure } from "./ciFailures";
 
 export interface MainRedPayload {

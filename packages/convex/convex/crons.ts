@@ -517,10 +517,6 @@ crons.interval("end runs whose machine is gone", { hours: 1 }, (internal as any)
 // Runs no runner claimed that waited over a day to resume (orgLineResumes.ts): one an hour.
 crons.interval("resume old unclaimed runs", { hours: 1 }, (internal as any).orgLineResumes.resumeOld, {});
 
-// The deploy stage's role trigger (deploys.md DP4): a role holding a deploy
-// grant asks for a deploy of its project's waiting fixes, within the grant's
-// daily limit. Reads only roles with a live deploy grant.
-crons.interval("deploy waiting fixes as the line's role", { minutes: 10 }, (internal as any).deploys.autoDeploy, {});
 // Deploy targets (deploys.md DP11, DP13): read each json live reader (a release's latest.json), and send the targets that go out by themselves when CI on main is green.
 crons.interval("read deploy targets' live readers", { minutes: 5 }, (internal as any).deployTargets.pollLiveReaders, {});
 crons.interval("deploy targets that go out on green CI", { minutes: 10 }, (internal as any).deployTargets.autoDeployTargets, {});
