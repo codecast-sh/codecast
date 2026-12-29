@@ -134,3 +134,9 @@ describe('settle snapshot', () => {
     await expect(settle.capture('sess123', { readConversation: async () => ({}) })).rejects.toThrow('settle@ takes a fixture or a session line');
   });
 });
+
+test('the unfinished work fixture presents the Done pin to the classifier', async () => {
+  const { fixture } = fixtures.find(({ kase }) => kase === 'done-pin-over-unfinished-work')!;
+  const { sent } = await replayWith(fixture.snapshot, 'stalled');
+  expect(sent[0]!.prompt).toContain('The status the agent pinned (done)\nLogin redirect loop: cause found');
+});

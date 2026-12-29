@@ -18,6 +18,7 @@
     "context": {
       "requests": [],
       "pin": {
+        "status": "done",
         "text": "Login redirect loop: cause found"
       }
     }
