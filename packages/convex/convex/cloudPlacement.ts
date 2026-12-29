@@ -23,8 +23,7 @@ import { DEVICE_ONLINE_MS, isOffReservation, pathUnderRoot } from "./deviceRouti
 import { releasePreviousOwner } from "./sessionRelease";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly } from "./lib/registerOnly";
-import { requireTakeable } from "./lib/machineChange";
-import { leaveRefusal } from "./lib/sessionMigrationPlan";
+import { leaveRefusal, requireTakeable } from "./lib/machineChange";
 import {
   CLOUD_START_RUN_MS,
   cloudHostManaged,

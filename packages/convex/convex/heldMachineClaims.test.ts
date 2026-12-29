@@ -2,9 +2,11 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
-import { enqueueStartSession } from "./lib/startQueue";
+import { pickOwnerDevice } from "./deviceRouting";
+import { enqueueStartSession, machinesOf } from "./lib/startQueue";
 import { performRegisterManagedSession } from "./managedSessions";
 import { performResumeWithoutSource } from "./sessionMigrationResume";
+import { canRun } from "@codecast/shared/contracts";
 import { performBeginSession, performCreateBatch } from "./sessionMigrations";
 import { claimPendingMessageForDaemon } from "./pendingMessages";
 import schema from "./schema";
@@ -432,5 +434,33 @@ test("a hold on one device id of a cloud machine holds it under its other id, in
       expect((await s.t.run((ctx) => ctx.db.get(row.migration_id)) as any).status).toBe(reserved_for.startsWith("off") ? "queued" : "failed");
       expect((await s.after()).conv.owner_device_id).toBe(from);
     }
+  }
+});
+
+test("a start that names no machine never goes to a cloud machine held under its other id", async () => {
+  const cloud_host = { managed_by: "laptop", instance_id: "i-1", provider: "aws" as const, state: "running" as const, images: [], logins_held: [], at: 1 };
+  for (const reserved_for of ["records, until lifted", "off: account blocked", undefined]) {
+    const t = convexTest(schema, allModules);
+    const now = Date.now(), hourAgo = now - 60 * 60_000;
+    const { user, conv } = await t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "me" });
+      await ctx.db.insert("devices", { user_id: user, device_id: "laptop", label: "Laptop", platform: "linux", last_seen: hourAgo });
+      await ctx.db.insert("devices", { user_id: user, device_id: "kept", label: "Kept", platform: "linux", is_remote: true, last_seen: hourAgo, reserved_for, cloud_host });
+      await ctx.db.insert("devices", { user_id: user, device_id: "again", label: "Again", platform: "linux", is_remote: true, last_seen: now, local_project_roots: [ROOT], cloud_host });
+      const conv = await ctx.db.insert("conversations", {
+        user_id: user, session_id: "s1", owner_device_id: "laptop", agent_type: "claude_code", project_path: ROOT,
+        status: "active", is_private: true, message_count: 1, started_at: now, updated_at: now,
+      });
+      return { user, conv };
+    });
+    await t.run((ctx) => enqueueStartSession(ctx, user, { conversationId: conv, agentType: "claude", projectPath: ROOT }));
+    const after = await t.run(async (ctx) => ({
+      owner: (await ctx.db.get(conv))!.owner_device_id,
+      starts: (await ctx.db.query("daemon_commands").collect()).filter((c) => c.command === "start_session").map((c) => c.target_device_id),
+      queue: (await machinesOf(ctx, user, now)).filter((m) => canRun({ paths: [ROOT], pinned: null }, m.device)).map((m) => m.device.device_id),
+      // With no other machine at all, still not that one.
+      alone: pickOwnerDevice((await ctx.db.query("devices").collect()).filter((d) => d.device_id !== "laptop"), { projectPath: ROOT }, now),
+    }));
+    expect(after).toEqual(reserved_for ? { owner: "laptop", starts: ["laptop"], queue: [], alone: null } : { owner: "again", starts: ["again"], queue: ["again"], alone: "again" });
   }
 });

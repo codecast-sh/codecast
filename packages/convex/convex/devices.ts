@@ -6,7 +6,7 @@ import { mutation, query, internalQuery } from "./functions";
 import { requestedRelease, selfUpdateBlocked } from "./lib/deviceUpdate";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
+import { isClosedSession, isReservedDevice, isReservedMachine, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
 import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -48,8 +48,7 @@ import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
 import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
-import { arriveRefusal, leaveRefusal } from "./lib/sessionMigrationPlan";
-import { copyRefusalBetween, holdRowOf, machineHold, moveRefusalTo, takeRefusal } from "./lib/machineChange";
+import { arriveRefusal, copyRefusalBetween, holdRowOf, leaveRefusal, machineHold, moveRefusalTo, takeRefusal } from "./lib/machineChange";
 import { ownDevice } from "./lib/startQueue";
 
 export { sanitizeSshHost };
@@ -414,8 +413,8 @@ export const moveToRemote = mutation({
     const mostRecent = (a: any, b: any) => b.last_seen - a.last_seen;
     const dest = args.to_device_id
       ? devices.find((d: any) => d.device_id === args.to_device_id)
-      : online.find((d: any) => d.is_remote && !isReservedDevice(d)) ??
-        [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedDevice(d));
+      : online.find((d: any) => d.is_remote && !isReservedMachine(d, devices)) ??
+        [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedMachine(d, devices));
     if (!dest) throw new Error("No destination device (provision one: cast browser hosts provision)");
     await requireMovable(ctx, conv, dest);
     requireClaudeProfileOn(conv, dest);

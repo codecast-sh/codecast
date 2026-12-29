@@ -203,6 +203,11 @@ export function machineHoldRow<T extends MachineRow>(d: T, devices: ReadonlyArra
   return devices.find((r) => r.cloud_host?.instance_id === instance && held(r)) ?? d;
 }
 
+/** Whether automatic placement skips this machine: reserved itself, or held under another of its ids. */
+export function isReservedMachine<T extends MachineRow>(d: T, devices: ReadonlyArray<T>): boolean {
+  return isReservedDevice(machineHoldRow(d, devices));
+}
+
 /** The cleaned purpose a person typed for a reservation, or null to clear it. */
 export function cleanReservationPurpose(raw: string | null | undefined): string | null {
   const purpose = (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 60);

@@ -5,7 +5,8 @@ import type { Id } from "../_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
 import { busiestRows, listLiveManagedSessions } from "./liveSessions";
 import { settledDone } from "./prioritySessionState";
-import { closedByPerson, leaveRefusal } from "./sessionMigrationPlan";
+import { leaveRefusal } from "./machineChange";
+import { closedByPerson } from "./sessionMigrationPlan";
 
 // Convex fails a function past 4,096 calls, and each live session outside the
 // per-device windows costs one here and up to five more when its move is judged
@@ -35,7 +36,8 @@ const UNREAD_REASON = "it has too many sessions to look through at once; move an
  * An offline machine reports nothing live, so its workers count by their own
  * rows: those active in the day before it went down, however many newer
  * sessions it holds. One that finished before that, or whose last word was done, is left out, since a bulk move starts all
- * it takes; by name it still moves.
+ * it takes; by name it still moves. Past the newest 300 of such a machine that
+ * holds for every session, not only workers: old settled ones are history.
  * Bounded per device so a long history stays one small pass. Shared by the web
  * roster and the CLI selectors. A live session past `cap` is returned unread,
  * as its `_id` with the reason in `unchecked`, and a machine whose list was cut
@@ -90,6 +92,8 @@ export async function collectMigrationCandidates(
     reads -= Math.min(limit, rows.length);
     for (const c of rows.slice(0, limit)) {
       if (seen.has(String(c._id)) || (opts.only && !opts.only.has(String(c._id)))) continue;
+      // Left unseen, so one that still has a heartbeat is found by it below.
+      if ((c.updated_at ?? c._creationTime) < device.last_seen! - RECENT_MS || settledDone(c)) continue;
       if (!judge(c, device.last_seen)) continue;
       out.push(room > 0 ? c : { _id: c._id, updated_at: c.updated_at, owner_device_id: device.device_id, unchecked: UNCHECKED_REASON });
       if (room > 0) room--;

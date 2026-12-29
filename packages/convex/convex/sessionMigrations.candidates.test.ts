@@ -149,6 +149,25 @@ describe("collectMigrationCandidates", () => {
   });
 
   // A machine that went down within the day still has their last heartbeats, which count as live.
+  // Sessions of its own are listed whatever their age among the newest 300; past those, only what was at work is.
+  test("settled and long quiet sessions past the newest 300 of a machine that went down are not moved, nor counted", async () => {
+    const now = Date.now(), HOUR = 3_600_000, wentDown = now - 6 * HOUR;
+    const row = (id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, user_id: USER, owner_device_id: "down", status: "active", updated_at: wentDown - HOUR, ...more });
+    const newest = Array.from({ length: 300 }, (_, i) => row(`n${i}`, { _creationTime: 1000 + i, status: "completed" }));
+    const done = (at: number) => ({ updated_at: at, thread_state_status: "done", thread_state_at: at, last_turn_at: at - HOUR });
+    const devices = [{ _id: "devices_1", user_id: USER, device_id: "down", label: "Down", last_seen: wentDown }, { _id: "devices_2", user_id: USER, device_id: "up", label: "Up", is_remote: true, last_seen: now }];
+    const at = (rows: object[], managed_sessions: object[] = []) => ({ db: makeFakeDb({ conversations: [row("worker", { is_subagent: true, runs_in_parent: false, session_id: "s-worker", agent_type: "claude_code", project_path: "/src/app" }), ...rows, ...newest], managed_sessions, devices, workflow_runs: [], session_migrations: [] }, { indexes: schemaIndexes(schema as any) }) }) as any;
+    const plan = async (ctx: any) => { const r: any = await performCreateBatch(ctx, USER, { selector: { from_device_id: "down" }, to_device_id: "up", dry_run: true }); expect(r.skipped).toEqual([]); return r.rows.map((x: any) => String(x.conversation_id)); };
+    const quiet = [row("done_long_ago", done(wentDown - 100 * 24 * HOUR)), row("done_lately", done(wentDown - HOUR)), row("quiet", { updated_at: wentDown - 48 * HOUR })];
+    expect(await plan(at(quiet))).toEqual(["conversations_worker"]);
+    // 200 of them do not push the batch past its limit.
+    expect(await plan(at(Array.from({ length: 200 }, (_, i) => row(`q${i}`, { _creationTime: 2 + i, ...done(wentDown - 100 * 24 * HOUR) }))))).toEqual(["conversations_worker"]);
+    // One that is quiet but still has a heartbeat is found by it, once.
+    const beat = [{ _id: "managed_sessions_1", user_id: USER, conversation_id: "conversations_quiet", last_heartbeat: now - 30_000 }];
+    const ids = (await collectMigrationCandidates(at(quiet, beat), USER, devices)).map((c) => String(c._id));
+    expect(ids).toEqual(["conversations_worker", "conversations_quiet"]);
+  });
+
   test("a done or closed worker of a machine that went down an hour ago is not taken by its last heartbeat", async () => {
     const now = Date.now(), wentDown = now - 3_600_000;
     const row = (id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, user_id: USER, owner_device_id: "down", status: "active", is_subagent: true, runs_in_parent: false, updated_at: wentDown, ...more });

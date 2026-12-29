@@ -8,7 +8,7 @@
 import { v } from "convex/values";
 import { isBelowMinimum } from "@platform/flags";
 import { effectivePriorityOrder, isOpenPriority, type PriorityNoteOut, type PrioritySessionInfo, type PrioritySpend } from "@codecast/shared/contracts/priorities";
-import { deviceWakesOnUse, formatSessionMessage, isReservedDevice } from "@codecast/shared/contracts";
+import { deviceWakesOnUse, formatSessionMessage, isReservedMachine } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { prioritySessionsOn } from "./lib/prioritySessionGate";
@@ -66,7 +66,7 @@ export async function alwaysOnHost(ctx: Ctx, owner: Id<"users">, now: number): P
   const healthy = pickFailoverHost(devices as any[], "", { now, minCliVersion });
   if (healthy) return healthy.device_id;
   const asleep = devices
-    .filter((d: any) => deviceWakesOnUse(d) && !isReservedDevice(d) && !(d.cli_version && isBelowMinimum(d.cli_version, minCliVersion)))
+    .filter((d: any) => deviceWakesOnUse(d) && !isReservedMachine(d, devices) && !(d.cli_version && isBelowMinimum(d.cli_version, minCliVersion)))
     .sort((a: any, b: any) => b.last_seen - a.last_seen);
   return asleep[0]?.device_id ?? null;
 }
