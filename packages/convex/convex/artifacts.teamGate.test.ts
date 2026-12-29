@@ -185,6 +185,18 @@ describe("team gate on a regulated team's pages", () => {
     expect((await row(t, slug)).edit_mode).toBeUndefined();
   });
 
+  test("a new closed page says it opens for the team, whose gate it carries", async () => {
+    const { t, admin, member, team, as } = await setup();
+    const apiToken = await token(t, admin);
+    const from = async () => String(await conversation(t, admin, team));
+    await publish(t, apiToken, { session_ref: await from(), access: { card_only: true } });
+    const { body } = await publish(t, apiToken, { session_ref: await from() });
+    expect(body.note).toContain("It opens for you and its team's members, signed in.");
+    expect(body.note).not.toContain("alone");
+    const m = (await as(member).query(api.artifacts.ownerUnlock, { slug: body.slug }))!.m;
+    expect((await serve(t, body.slug, `?m=${m}`)).status).toBe(200);
+  });
+
   test("a device enrolled in the team gates even a personal session's page; other pages stay open", async () => {
     const { t, admin, member, team } = await setup();
     const enrolled = await publish(t, await token(t, member, team), { session_ref: String(await conversation(t, member)) });
