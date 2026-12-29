@@ -31,6 +31,7 @@ import { deviceInfo, deviceId } from "./device.js";
 import { ensureUp, hostState, isEc2Host, openCloudHosts, readHosts as readCloudHosts, toRemoteHost } from "../browser/cloudHost.js";
 import { sshTmuxAttachCommand } from "@codecast/shared/contracts";
 import { learnHostDeviceId } from "../cloud/prepare.js";
+import { copiesTo, withReservation, writesRefused } from "./recordsHost.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { defaultConfigDir } from "../config/configDir.js";
 
@@ -42,12 +43,15 @@ import { defaultConfigDir } from "../config/configDir.js";
  * (~/.codecast/browser/hosts.json). The Linux box is the default — it wakes on
  * demand and sleeps when idle, so "move this session to the cloud" should not
  * require naming anything. An explicit --host id is honored from either
- * registry; waking a stopped instance is part of resolving it.
+ * registry; waking a stopped instance is part of resolving it. With `writes`,
+ * a machine kept for its records is refused before it is woken or dialed.
  */
-async function resolveTransferHost(hostId?: string): Promise<{ host: RemoteHost; cloudId?: string; deviceId?: string }> {
+async function resolveTransferHost(hostId?: string, opts: { writes?: boolean } = {}): Promise<{ host: RemoteHost; cloudId?: string; deviceId?: string }> {
   const cloud = readCloudHosts();
   const pick = hostId ? cloud.find((h) => h.id === hostId) : (await openCloudHosts()).find((h) => isEc2Host(h));
+  const refuse = (kept: string | undefined) => { if (kept) { console.error(kept); process.exit(1); } };
   if (pick) {
+    if (opts.writes) refuse(await writesRefused(pick));
     const up = await ensureUp(pick, (m) => console.log(`  ${m}`));
     const host = toRemoteHost(up);
     // Ask the box for ITS codecast device id, so a move targets exactly the
@@ -59,7 +63,12 @@ async function resolveTransferHost(hostId?: string): Promise<{ host: RemoteHost;
     const deviceId = await learnHostDeviceId(up, host);
     return { host, cloudId: up.id, deviceId };
   }
-  return { host: loadRemoteHost(hostId) };
+  const host = loadRemoteHost(hostId);
+  if (opts.writes) {
+    const { home, why } = copiesTo(await withReservation(host));
+    if (!home) refuse(`${hostId ?? "this machine"} is left as it is: ${why}`);
+  }
+  return { host };
 }
 
 /** A Convex client + api_token + generated api, from the local config (move flow).
@@ -240,7 +249,7 @@ export function registerRemoteCommand(program: Command): void {
     .description("Push a session (worktree + transcript + credential) to the remote Mac")
     .option("--host <id>", "Target a specific host id")
     .action(async (sessionId: string, opts: { host?: string }) => {
-      const { host } = await resolveTransferHost(opts.host);
+      const { host } = await resolveTransferHost(opts.host, { writes: true });
       const s = resolveLocalSession(sessionId);
       console.log(`pushing ${sessionId}\n  ${s.cwd}\n  -> ${host.user}@${host.address}`);
       const move = await pushSession(sessionId, host);
@@ -280,7 +289,7 @@ export function registerRemoteCommand(program: Command): void {
     .option("--host <id>", "Target a specific host id")
     .option("--mode <mode>", "permission mode: acceptEdits|bypassPermissions|default", "acceptEdits")
     .action(async (sessionId: string, prompt: string, opts: { host?: string; mode?: string }) => {
-      const { host } = await resolveTransferHost(opts.host);
+      const { host } = await resolveTransferHost(opts.host, { writes: true });
       const moves = readMoves();
       const move = moves[sessionId];
       if (!move) { console.error(`No recorded push for ${sessionId}.`); process.exit(1); }
@@ -297,7 +306,7 @@ export function registerRemoteCommand(program: Command): void {
     .option("--host <id>", "Target a specific host id")
     .option("--destroy", "Also request Scaleway host deletion (if past 24h commitment)")
     .action(async (_opts: { host?: string; destroy?: boolean }) => {
-      const { host } = await resolveTransferHost(_opts.host);
+      const { host } = await resolveTransferHost(_opts.host, { writes: true });
       const SSH = sshCommandTo(host);
       console.log(`tearing down ${host.user}@${host.address}`);
       const { execSync } = await import("../proc.js");
@@ -314,7 +323,7 @@ export function registerRemoteCommand(program: Command): void {
     .option("--host <id>", "Target a specific host id")
     .option("--to-device <id>", "Target a specific codecast device id (default: first online remote)")
     .action(async (sessionId: string, opts: { host?: string; toDevice?: string }) => {
-      const { host, deviceId: hostDeviceId } = await resolveTransferHost(opts.host);
+      const { host, deviceId: hostDeviceId } = await resolveTransferHost(opts.host, { writes: true });
       const targetDevice = opts.toDevice ?? hostDeviceId;
       const { client, token, api } = await convexClient();
       const conv = await client.query(api.devices.resolveConversationBySession, { api_token: token, session_id: sessionId });

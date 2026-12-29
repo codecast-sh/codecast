@@ -425,6 +425,9 @@ export function registerMigrateCommand(program: Command): void {
       const row = plan.rows[0];
       if (!row) { console.error(plan.skipped[0]?.reason ?? `no session ${session}`); process.exit(1); }
       if (row.direction !== "to_local" || !row.from_device_id) { console.error("that session runs on this machine; bring paths with a move (cast migrate start --bring)"); process.exit(1); }
+      const { deviceWritesRefused } = await import("../remote/recordsHost.js");
+      const kept = await deviceWritesRefused(row.from_device_id);
+      if (kept) { console.error(kept); process.exit(1); }
       const { pushPath } = await import("../remote/session-move.js");
       const { host } = await hostResolver((line) => console.error(line))(row.from_device_id);
       const brought: BroughtPath[] = [];
