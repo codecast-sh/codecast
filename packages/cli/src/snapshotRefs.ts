@@ -6,15 +6,17 @@
  *   refs/codecast/wip-head/checkout           the main checkout's present chain
  *   refs/codecast/wip-head/worktrees/<name>   a linked worktree's
  *   refs/codecast/wip-replaced/<sha>          the tip of a chain a new one replaced
+ *   refs/codecast/wip-incoming/<id>           a fetch under way
  *
  * They stay on this machine: codecast sends no ref by these names, and none is
- * set where a remote's settings would (remoteTakesRefs). Nothing deletes one,
- * a removed worktree's included.
+ * set where a remote's settings would (remoteTakesRefs). Nothing deletes one
+ * of the first three, a removed worktree's included.
  *
  * A ref needs all of its history. Over a hole, git's own gc, repack and fetch
  * fail in that repository, so a chain with a piece missing gets none.
  */
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { git, gitTry, wipRef } from "./wipSnapshot.js";
@@ -22,6 +24,8 @@ import { heldReason } from "./workspace/treePolicy.js";
 
 export const HEAD_REF_PREFIX = "refs/codecast/wip-head/";
 export const REPLACED_REF_PREFIX = "refs/codecast/wip-replaced/";
+const INCOMING_REF_PREFIX = "refs/codecast/wip-incoming/";
+const CODECAST_REFS = "refs/codecast/";
 
 export interface ChainHead {
   sha: string;
@@ -63,14 +67,35 @@ const revList = (gitDir: string, args: string[]) => gitTry(gitDir, inDir(gitDir,
 
 const hasCommit = async (gitDir: string, sha: string) => (await revList(gitDir, ["--no-walk", sha])) === sha;
 
+/** Can a refspec's side, exact or with a `*`, name a ref under refs/codecast/? What follows the `*` is not looked at. */
+function namesOurRefs(side: string): boolean {
+  const star = side.indexOf("*");
+  if (star < 0) return /^(?:refs\/)?codecast\//.test(side);
+  const before = side.slice(0, star);
+  return before.startsWith(CODECAST_REFS) || CODECAST_REFS.startsWith(before);
+}
+
 /**
  * Do a remote's settings push refs such as these with a plain `git push`
- * ("push"), or let a fetch write or prune them ("fetch")?
+ * ("push"), or let a fetch write or prune them ("fetch")? Settings git cannot
+ * read as a yes or no count as a yes.
  */
 export async function remoteTakesRefs(cwd: string, gitArgs: string[] = []): Promise<"push" | "fetch" | null> {
-  const rules = ((await gitTry(cwd, [...gitArgs, "config", "--get-regexp", "^remote\\..*\\.(mirror|push|fetch)$"])) ?? "").split("\n");
-  if (rules.some((l) => /\.mirror (?!false|no|off|0$)/.test(l) || /\.push \+?refs\/(?:\*|codecast)/.test(l))) return "push";
-  return rules.some((l) => /\.fetch \+?[^:]*:refs\/(?:\*|codecast)/.test(l)) ? "fetch" : null;
+  // With -z a key without a value, true to git, has no line break after it.
+  const rules = ((await gitTry(cwd, [...gitArgs, "config", "-z", "--get-regexp", "^remote\\..*\\.(mirror|push|fetch)$"])) ?? "").split("\0")
+    .map((rule) => ({ kind: rule.split("\n")[0]!.split(".").pop(), spec: rule.split("\n")[1] ?? "" }));
+  if (rules.some((r) => r.kind === "mirror")) {
+    const mirrors = await gitTry(cwd, [...gitArgs, "config", "--type=bool", "--get-regexp", "^remote\\..*\\.mirror$"]);
+    if (mirrors === null || lastOfEach(mirrors).some((value) => value === "true")) return "push";
+  }
+  const sides = (r: { spec: string }) => r.spec.replace(/^\+/, "").split(":");
+  if (rules.some((r) => r.kind === "push" && namesOurRefs(sides(r)[0]!))) return "push";
+  return rules.some((r) => r.kind === "fetch" && namesOurRefs(sides(r)[1] ?? "")) ? "fetch" : null;
+}
+
+/** The value git goes by for each key of a `--get-regexp` listing: its last. */
+function lastOfEach(listing: string): string[] {
+  return [...new Map(listing.split("\n").map((l) => [l.slice(0, l.lastIndexOf(" ")), l.slice(l.lastIndexOf(" ") + 1)])).values()];
 }
 
 /** Is everything behind `tip` here? What a partial clone has not fetched counts as here. The refs over chains are left out: one set before would vouch for its own. */
@@ -140,14 +165,35 @@ export async function holdHead(gitDir: string, tip: string, parent?: string): Pr
 /**
  * Fetch a session's snapshot from `remote` onto its own ref here; throws as git
  * does. A tip fetched before that the new one does not descend from is kept.
- * No gc of this fetch may run before that.
+ *
+ * The fetch lands on a ref of its own, so the session's stays on the old chain
+ * until one update moves it and keeps the old tip together: when either cannot
+ * be written, or another fetch moved the ref meanwhile, neither is.
  */
 export async function fetchWipRef(cwd: string, remote: string, conversationId: string): Promise<void> {
   const ref = wipRef(conversationId);
-  const before = await gitTry(cwd, ["rev-parse", "--verify", "--quiet", ref]);
-  await git(cwd, ["-c", "gc.auto=0", "fetch", "--quiet", "--force", "--no-tags", remote, `+${ref}:${ref}`]);
-  if (!before || (await gitTry(cwd, ["merge-base", "--is-ancestor", before, ref])) !== null) return;
-  await keepReplacedTip(await git(cwd, ["rev-parse", "--absolute-git-dir"]), before).catch(() => null);
+  const incoming = `${INCOMING_REF_PREFIX}${randomUUID()}`;
+  const gitDir = await git(cwd, ["rev-parse", "--absolute-git-dir"]);
+  try {
+    await git(cwd, ["-c", "gc.auto=0", "fetch", "--quiet", "--force", "--no-tags", remote, `+${ref}:${incoming}`]);
+    const tip = (await readRef(gitDir, incoming))!;
+    for (let tries = 1; ; tries++) {
+      const before = await readRef(gitDir, ref);
+      if (before === tip) return;
+      const grew = !before || (await gitTry(cwd, ["merge-base", "--is-ancestor", before, tip])) !== null;
+      // Where the old tip may have no ref (noRefFor), the session's moves on without it.
+      const keep = !grew && !(await noRefFor(gitDir, before, false));
+      const moves = [...(keep ? [`update ${REPLACED_REF_PREFIX}${before} ${before}`] : []), `update ${ref} ${tip} ${before ?? "0".repeat(tip.length)}`];
+      try {
+        await git(gitDir, inDir(gitDir, ["update-ref", "--no-deref", "--stdin"]), undefined, `${moves.join("\n")}\n`);
+        return;
+      } catch (e) {
+        if (tries === 3 || (await readRef(gitDir, ref)) === before) throw e;
+      }
+    }
+  } finally {
+    await gitTry(gitDir, inDir(gitDir, ["update-ref", "-d", incoming]));
+  }
 }
 
 /** The git dirs of the repository `root` stands in, its own and its linked worktrees', read from files alone. */
