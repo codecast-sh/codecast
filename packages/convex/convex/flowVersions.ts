@@ -34,6 +34,7 @@ import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { recordGraphVersion, type SegmentPins } from "./workflows";
 import { LIBRARY_LINE, graphOfVersion, holdsGraph, libraryVersionOf, newestOfLine, nextSeq, placeLine, versionToPin } from "./lib/runGraph";
 import { extendsFile, isExtendsPath } from "./lib/flowRoute";
+import { flowBySlug, holdsFlow } from "./lib/flowOwner";
 
 type Snapshot = NonNullable<Doc<"workflow_versions">["snapshot"]>;
 
@@ -125,7 +126,7 @@ async function segmentPins(ctx: any, row: Doc<"workflows">, source: string): Pro
 /** The flow a slug names as a row's segment: the owner's library flow, else the workspace's library flow, else the
  *  workspace's newest published flow of that slug (the one its pool lists). */
 async function publishedSegment(ctx: any, row: Doc<"workflows">, slug: string): Promise<Doc<"workflows"> | null> {
-  const own: Doc<"workflows"> | null = await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", row.user_id).eq("slug", slug)).first();
+  const own: Doc<"workflows"> | null = (await holdsFlow(ctx, row.user_id, row)) ? await flowBySlug(ctx, row.user_id, slug) : null;
   if (own && own._id !== row._id && own.runs_from === "library") return own;
   const pool: Doc<"workflows">[] = row.workspace ? await ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).collect() : [];
   const named = pool.filter((w) => w.slug === slug && w._id !== row._id && w.runs_from !== "repo").sort((a, b) => b.updated_at - a.updated_at);
@@ -182,7 +183,7 @@ async function baseOf(ctx: any, row: Doc<"workflows">): Promise<Doc<"workflows">
   if (!ext) return null;
   // A library flow by slug: the owner's, else the one in the flow's workspace.
   if (!isExtendsPath(ext)) {
-    const own = await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", row.user_id).eq("slug", ext)).first();
+    const own = (await holdsFlow(ctx, row.user_id, row)) ? await flowBySlug(ctx, row.user_id, ext) : null;
     if (own && own._id !== row._id) return own;
     const pool: Doc<"workflows">[] = row.workspace ? await ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).collect() : [];
     return pool.find((w) => w.slug === ext && w._id !== row._id) ?? null;
@@ -190,7 +191,9 @@ async function baseOf(ctx: any, row: Doc<"workflows">): Promise<Doc<"workflows">
   const file = extendsFile(row);
   if (!file) return null;
   const rows: Doc<"workflows">[] = await ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", row.user_id)).collect();
-  const hits = rows.filter((w) => w._id !== row._id && w.origin?.file === file);
+  // A flow whose author left its team stays on what the team holds: what they push since is their own.
+  const held = await holdsFlow(ctx, row.user_id, row);
+  const hits = rows.filter((w) => w._id !== row._id && w.origin?.file === file && (held || w.workspace === row.workspace));
   return hits.find((w) => w.origin?.root === row.origin?.root) ?? hits.sort((a, b) => b.updated_at - a.updated_at)[0] ?? null;
 }
 
@@ -396,8 +399,8 @@ export async function libraryOfFlow(ctx: any, workflowId: Id<"workflows">) {
 
 async function flowFor(ctx: any, userId: Id<"users">, ref: string): Promise<Doc<"workflows">> {
   const byId = /^[a-z0-9]{32}$/.test(ref) ? await ctx.db.get(ref as Id<"workflows">).catch(() => null) : null;
-  const row: Doc<"workflows"> | null = byId ?? await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", userId).eq("slug", ref)).first();
-  if (!row || (String(row.user_id) !== String(userId) && !(await workspaceGrantsAccess(ctx, userId, row.workspace)))) throw new ConvexError(`No flow ${ref}`);
+  const row: Doc<"workflows"> | null = byId ?? await flowBySlug(ctx, userId, ref);
+  if (!row || !(await holdsFlow(ctx, userId, row))) throw new ConvexError(`No flow ${ref}`);
   return row;
 }
 

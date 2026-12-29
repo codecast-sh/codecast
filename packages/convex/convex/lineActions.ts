@@ -18,6 +18,7 @@ import { canReadRun, ownsRun } from "./workflow_runs";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { enqueueConfigCommand } from "./users";
 import { ownDevice } from "./lib/startQueue";
+import { flowBySlug, holdsFlow } from "./lib/flowOwner";
 import { canAccessProject, linkReaderFor, resolveWorkspaceKey } from "./lib/access";
 import { BRIEF_MAX_CHARS, causeHistoryForTask, stationBrief } from "./lineWorkspace";
 import { NO_CAUSE_HISTORY, historyBrief } from "@codecast/shared/contracts/causeHistory";
@@ -48,9 +49,9 @@ export function textHash(text: string): string {
 export async function editableGraph(ctx: any, userId: Id<"users">, workflowId: Id<"workflows">): Promise<Doc<"workflows"> & { origin: NonNullable<Doc<"workflows">["origin"]> }> {
   const drawn: Doc<"workflows"> | null = await ctx.db.get(workflowId);
   if (!drawn) throw new ConvexError("This graph is not saved in codecast");
-  const own: Doc<"workflows"> | null = drawn.user_id === userId
+  const own: Doc<"workflows"> | null = drawn.user_id === userId && (await holdsFlow(ctx, userId, drawn))
     ? drawn
-    : await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", userId).eq("slug", drawn.slug)).first();
+    : await flowBySlug(ctx, userId, drawn.slug);
   // A teammate's graph and the viewer's own row share only a slug: they are one graph when both
   // were pushed from the same .cast in their checkouts. Another file is another graph, and its edits
   // would land in a repo the runs never read.
@@ -305,7 +306,7 @@ export const versions = query({
       if (!readable) return [];
     }
     // The viewer's own push of the same graph carries the versions their edits make.
-    const own = row.user_id === userId ? row : await ctx.db.query("workflows").withIndex("by_user_slug", (q) => q.eq("user_id", userId).eq("slug", row.slug)).first();
+    const own = row.user_id === userId ? row : await flowBySlug(ctx, userId, row.slug);
     const ids = [...new Set([String(row._id), ...(own ? [String(own._id)] : [])])] as Id<"workflows">[];
     const out = [];
     for (const id of ids) {
