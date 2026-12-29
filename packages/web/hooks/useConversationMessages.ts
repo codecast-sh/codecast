@@ -16,7 +16,7 @@ import { withClearedInboxStamps } from "../store/syncProtocol";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { useCleanThread } from "./useCleanThread";
 import { cleanThreadOf } from "./cleanThreadSync";
-import { cleanChatOf } from "../lib/cleanThread";
+import { cleanChatOf } from "../lib/cleanThreadCache";
 import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlderPage, readForward, rereadAnchor, WARM_DEEP_ROWS, WARM_TAIL_ROWS } from "./inboxWarm";
 
 const EMPTY_MESSAGES: Message[] = [];

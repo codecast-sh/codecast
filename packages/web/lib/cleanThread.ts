@@ -2,8 +2,9 @@ import { cleanKeepsSystemRow } from "@codecast/shared/contracts/cleanThreadRows"
 import { sayTextOf } from "../components/castCommand";
 import { FOLD_KEPT_USER_KINDS, isCleanVisibleToolCall, isHiddenStubMessage, parseCastCommand, stripSystemTags } from "../components/conversation/classify";
 import type { Message, TimelineItem, ToolCall, UserMessageKind } from "../components/conversation/types";
+import { cleanChatOf } from "./cleanThreadCache";
 
-export { cleanKeepsSystemRow };
+export { cleanChatOf, cleanKeepsSystemRow };
 
 /**
  * One agent row a clean thread draws: what it said, the cards that wait on the
@@ -147,11 +148,4 @@ function personWords(kind: UserMessageKind, msg: Message): string | undefined {
     : kind.kind === "normal" ? stripSystemTags(msg.content ?? "")
     : "";
   return text.trim().split("\n")[0] || undefined;
-}
-
-/** Whether a standing agent's thread reads as a clean chat: its seat's switch (anchors.clean_chat). */
-export function cleanChatOf(anchors: Record<string, { conversation_id?: string | null; clean_chat?: boolean }> | undefined, conversationId: string | undefined): boolean {
-  if (!anchors || !conversationId) return false;
-  for (const a of Object.values(anchors)) if (a?.conversation_id === conversationId) return !!a.clean_chat;
-  return false;
 }
