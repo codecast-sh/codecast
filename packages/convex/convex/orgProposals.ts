@@ -1,6 +1,7 @@
 import { namerFor } from "./lib/personNaming";
 import { openOrgBatch, orgBatchHead, takeOrgRows, type OrgBatchHead } from "./lib/orgChangeLog";
 import { releaseOf, visibleTemplate } from "./orgTemplates";
+import { neutralizeFrameTags, plainFrameLabel } from "@codecast/shared/contracts/frameTags";
 import { missingRequired } from "@codecast/shared/contracts/orgTemplateManifest";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { mutation, query, internalMutation } from "./functions";
@@ -1107,11 +1108,11 @@ export const PROPOSAL_MESSAGE_TAG = "proposal-message";
  * header when a change is named, which the pane parses back.
  */
 export function formatProposalMessage(o: { short_id: string; title: string; change: { seq: number; line: string } | null; ask?: { index: number; title: string } | null; from: string; body: string }): string {
-  const q = (x: string) => x.replace(/"/g, "'");
+  const q = plainFrameLabel;
   const inner = o.change ? withAboutChange(o.body, o.short_id, o.change.seq, o.change.line) : o.ask ? withAboutAsk(o.body, o.short_id, o.ask.index, o.ask.title) : `About ${o.short_id} ("${q(o.title)}"):\n\n${o.body}`;
   const tail = `(Reply here; the org page shows this thread beside ${o.short_id}. To change the proposal run \`cast org revise ${o.short_id} --remove <n>\`, \`--amend <n> --edits '{...}'\` or \`--add change.json\`; to answer a question on a change so its card shows it, \`--answer <n> --text "..."\`. Applying stays the person's.)`;
   const attrs = `proposal="${o.short_id}"${o.change ? ` change="${o.change.seq}"` : ""}${o.ask ? ` ask="${o.ask.index}"` : ""} from="${q(o.from)}"`;
-  return `<${PROPOSAL_MESSAGE_TAG} ${attrs}>\n${inner}\n\n${tail}\n</${PROPOSAL_MESSAGE_TAG}>`;
+  return `<${PROPOSAL_MESSAGE_TAG} ${attrs}>\n${neutralizeFrameTags(inner)}\n\n${tail}\n</${PROPOSAL_MESSAGE_TAG}>`;
 }
 
 /**
