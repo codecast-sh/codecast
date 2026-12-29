@@ -56,12 +56,12 @@ export const sendHeldMoves = internalMutation({
  * already running there stay. Settings → Machines writes it through the
  * setDeviceReservation dispatch, the CLI through `cast devices reserve`.
  * `allow` names the sessions a machine kept for its records still lets go on
- * over a usage limit (devices.records_allow). Absent keeps the list as it is.
+ * over a usage limit (devices.records_allow). Either one left out stays as it is.
  */
-export async function performSetDeviceReservation(ctx: any, userId: Id<"users">, deviceId: string, purpose: string, allow?: Doc<"devices">["records_allow"]) {
+export async function performSetDeviceReservation(ctx: any, userId: Id<"users">, deviceId: string, purpose: string | undefined, allow?: Doc<"devices">["records_allow"]) {
   const device = await ownDevice(ctx, userId, deviceId);
   if (!device) throw new Error("Unknown device");
-  const reserved_for = cleanReservationPurpose(purpose);
+  const reserved_for = purpose === undefined ? device.reserved_for ?? null : cleanReservationPurpose(purpose);
   const records = isRecordsReservation({ reserved_for });
   if (allow?.length && !records) throw new Error("Only a machine kept for its records takes a list of sessions");
   for (const a of allow ?? []) {
@@ -78,7 +78,7 @@ export const setDeviceReservation = mutation({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.string(),
-    purpose: v.string(),
+    purpose: v.optional(v.string()),
     allow: v.optional(v.array(v.object({ conversation_id: v.id("conversations"), move: v.optional(v.boolean()) }))),
   },
   handler: async (ctx, args) => {
