@@ -260,6 +260,8 @@ jobs:
             done
             bun "$GITHUB_WORKSPACE/packages/cli/scripts/verify-no-autoload.ts" "$output_root/codecast-linux-x64"
           )
+          # Only the binaries are read from here on, and the rest of the job needs the disk.
+          git worktree remove --force "$build_root" || echo "::warning::the build's tree could not be removed"
 
           for artifact in \
             codecast-linux-arm64 \
@@ -362,7 +364,8 @@ jobs:
                 rm "$RUNNER_TEMP/cli-release/$artifact.zst"
                 ;;
               *)
-                cp "$RUNNER_TEMP/cli-build-output/$artifact" "$RUNNER_TEMP/cli-release/$artifact"
+                # Moved, not copied: the build recorded its hash, which the check below holds the moved file to.
+                mv "$RUNNER_TEMP/cli-build-output/$artifact" "$RUNNER_TEMP/cli-release/$artifact"
                 ;;
             esac
             expected_sha=$(jq -r \
@@ -647,20 +650,23 @@ jobs:
           mkdir -p $RUNNER_TEMP/cli-public
           # All six at once. A stalled transfer (under 100 kB/s for 30s) is
           # dropped and retried rather than held to the 15 minute cap, which
-          # one release spent waiting on a single download.
+          # one release spent waiting on a single download. Each is hashed as it
+          # arrives and never saved: five binaries are most of a gigabyte. curl
+          # itself does not retry, since a retry would add its bytes to the ones
+          # already hashed; a failed, cut-off or wrong download starts over here.
+          # The hash of the bytes served is kept for the manifest's check.
           verify_one() {
             local artifact="$1" expected actual
             expected=$(sha256sum "$RUNNER_TEMP/cli-release/$artifact" | awk '{print $1}')
             for attempt in $(seq 1 10); do
-              if curl -fsSL \
-                --retry 3 --retry-all-errors \
+              if actual=$(curl -fsSL \
                 --connect-timeout 20 --max-time 900 \
                 --speed-limit 100000 --speed-time 30 \
                 -H 'Cache-Control: no-cache' \
-                "https://dl.codecast.sh/$prefix/$artifact" \
-                -o "$RUNNER_TEMP/cli-public/$artifact"; then
-                actual=$(sha256sum "$RUNNER_TEMP/cli-public/$artifact" | awk '{print $1}')
-                [[ "$actual" == "$expected" ]] && return 0
+                "https://dl.codecast.sh/$prefix/$artifact" | sha256sum | awk '{print $1}') &&
+                [[ "$actual" == "$expected" ]]; then
+                echo "$actual" > "$RUNNER_TEMP/cli-public/$artifact.sha256"
+                return 0
               fi
               sleep 15
             done
@@ -772,12 +778,7 @@ jobs:
             expected_digest="sha256:$expected_sha"
             digest=$(jq -r --arg name "$artifact" '.assets[] | select(.name == $name) | .digest // empty' <<<"$release_state")
             if [[ -z "$digest" ]]; then
-              verify_dir="$RUNNER_TEMP/cli-github/$artifact"
-              mkdir -p "$verify_dir"
-              gh release download "$tag" \
-                --pattern "$artifact" \
-                --dir "$verify_dir"
-              downloaded_sha=$(sha256sum "$verify_dir/$artifact" | awk '{print $1}')
+              downloaded_sha=$(gh release download "$tag" --pattern "$artifact" --output - | sha256sum | awk '{print $1}')
               if [[ "$downloaded_sha" != "$expected_sha" ]]; then
                 echo "::error::$tag asset $artifact has unexpected downloaded bytes"
                 exit 1
@@ -1107,8 +1108,8 @@ jobs:
             expected=$(jq -r --arg platform "$platform" '.binaries[$platform].sha256' \
               $RUNNER_TEMP/cli-public/latest.json)
             filename=$(basename "$url")
-            actual=$(sha256sum "$RUNNER_TEMP/cli-public/$filename" | awk '{print $1}')
-            if [[ "$actual" != "$expected" ]]; then
+            actual=$(cat "$RUNNER_TEMP/cli-public/$filename.sha256" 2>/dev/null || true)
+            if [[ -z "$actual" || "$actual" != "$expected" ]]; then
               echo "::error::$platform referenced checksum does not match verified public bytes"
               exit 1
             fi

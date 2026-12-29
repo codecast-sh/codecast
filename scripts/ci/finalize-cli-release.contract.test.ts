@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -232,6 +232,8 @@ describe("step order", () => {
 
 type PublicRelease = {
   corruptImmutable?: boolean;
+  /** The CDN ends its first answer for a binary part way, as a dropped connection does. */
+  cutOffOnce?: boolean;
   failAliasCopy?: boolean;
   publicVersion?: string;
   /** Whose commit the public latest.json names: the source's parent (default), a newer main commit, or one main lacks. */
@@ -363,6 +365,7 @@ fi
       }
       if (pathname.startsWith(`/${prefix}/`)) {
         const name = pathname.slice(prefix.length + 2);
+        if (options.cutOffOnce && name === "codecast-linux-x64" && requests.filter((r) => r === pathname).length === 1) return new Response("veri");
         if (options.corruptImmutable && name === "codecast-windows-x64.exe") {
           return new Response("corrupted immutable bytes");
         }
@@ -443,6 +446,7 @@ fi
       manifest: JSON.parse(readFileSync(join(r2, "latest.json"), "utf8")),
       signature: existsSync(sig) ? readFileSync(sig, "utf8") : null,
       firstSignature,
+      publicFiles: Object.fromEntries(readdirSync(join(root, "cli-public")).map((f) => [f, readFileSync(join(root, "cli-public", f), "utf8")])),
       gh: existsSync(gh) ? readFileSync(gh, "utf8") : "",
       out: (name: string) => results.filter((r) => r.name === name).map((r) => r.stdout + r.stderr).join("\n"),
     };
@@ -605,8 +609,9 @@ case "$2" in
   *) echo "PE32+ executable (console) x86-64" ;;
 esac
 `, { mode: 0o755 });
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_WORKSPACE: join(import.meta.dir, "../.."), RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" };
       const child = Bun.spawn(["bash", "-c", step("Download and validate the builder artifacts").run], {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_WORKSPACE: join(import.meta.dir, "../.."), RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" },
+        env,
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -616,6 +621,10 @@ esac
       expect(readFileSync(join(root, "cli-release/codecast-windows-x64.exe"), "utf8")).toBe("new codecast-windows-x64.exe");
       expect(readFileSync(join(root, "cli-release/codecast-darwin-arm64"), "utf8")).toBe("new codecast-darwin-arm64");
       expect(existsSync(join(root, "cli-release/codecast-darwin-arm64.zst"))).toBe(false);
+      // Moved out of the build's folder: run again over what is left, the step stops rather than publish a part of the set.
+      expect(existsSync(join(root, "cli-build-output/codecast-linux-x64"))).toBe(false);
+      const again = Bun.spawnSync(["bash", "-c", step("Download and validate the builder artifacts").run], { env });
+      expect(again.exitCode).not.toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -642,6 +651,15 @@ describe("public release publication", () => {
     expect(result.failed).toBe(true);
     expect(result.manifest.version).toBe("1.2.3");
     expect(result.results.at(-1)?.stdout).toContain("immutable public checksum did not converge");
+  }, 30_000);
+
+  test("a download cut off part way is taken again from its start, and no binary is saved", async () => {
+    const result = await runPublicRelease({ cutOffOnce: true });
+    expect(result.failed, JSON.stringify(result.results)).toBe(false);
+    expect(result.requests.filter((r) => r.endsWith("/codecast-linux-x64"))).toHaveLength(2);
+    const sums = Object.fromEntries((Object.values(result.manifest.binaries) as { url: string; sha256: string }[]).map((b) => [`${b.url.split("/").at(-1)}.sha256`, `${b.sha256}\n`]));
+    expect(result.publicFiles).toMatchObject(sums);
+    expect(Object.keys(result.publicFiles).filter((f) => f.startsWith("codecast-") && !f.endsWith(".sha256"))).toEqual([]);
   }, 30_000);
 
   test("publishes over any older public version, gaps included, with the signature over its exact bytes", async () => {
