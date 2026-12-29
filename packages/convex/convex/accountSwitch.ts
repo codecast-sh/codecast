@@ -76,7 +76,7 @@ import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { notifySwitchAsk } from "./lib/switchAsk";
 import { poolMasks, requestedLogin } from "./lib/poolLogins";
 import { canOwnerOrTeamAccess } from "./privacy";
-import { recoveryFleet } from "./lib/hostRecovery";
+import { recoveryFleet, pauseReleases, releasingLaptop } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { jobLagMs } from "./lib/optionalWork";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
@@ -1187,7 +1187,8 @@ export const throttleContinueCheck = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
     const { online, primary: laptop } = await listOnlineDevices(ctx, args.user_id, now);
-    const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop);
+    const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, releasingLaptop(online, laptop));
+    if (!primary?.cc_auto_switch_state?.limit_probe) await pauseReleases(ctx, args.user_id, args.device_id, now);
     // A retry is a "continue" typed into the person's session: it runs only
     // under a recovery mode they chose, like every other automatic continue.
     if (!autoRecoveryEnabled(primary)) return { acted: "off" };
