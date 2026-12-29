@@ -133,7 +133,7 @@ import { fullConversationId } from "./fullConversationId.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
-import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
+import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, queuedWords } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
 const ORCHESTRATE_DEFAULT_MAX = 3;
 import type { CumulativeChange } from "@codecast/shared/diff";
@@ -3266,7 +3266,7 @@ program
     // Queued messages die with the session (they would otherwise land later and
     // revive it), so say so — that's the user's content being dropped.
     const dropped = result.canceled_messages
-      ? `, canceled ${result.canceled_messages} queued message${result.canceled_messages === 1 ? "" : "s"} (their text: cast read ${result.short_id} --queued)`
+      ? `, canceled ${result.canceled_messages} unsent message${result.canceled_messages === 1 ? "" : "s"} (their text: cast read ${result.short_id} --queued)`
       : "";
     // Kill is a desired state, not an event: an already-killed session gets its
     // teardown re-enqueued (the server forces past the hide-flag transition), so
@@ -4759,7 +4759,7 @@ accountsCmd
     const restartNote = (result.restarted ?? 0) > 0
       ? ` (${result.restarted} restarted first so they run on the current account)`
       : "";
-    console.log(`${c.green}✓${c.reset} queued 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}`);
+    console.log(`${c.green}✓${c.reset} sent 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}`);
   });
 
 // The active account's usage windows, from the daemon's cache (no provider
@@ -7637,7 +7637,7 @@ program
         console.error("Error: --until waits on named sessions: pass their ids, or --label <name>");
         process.exit(1);
       }
-      const { parseUntilStates, settleRows, waitTimeout } = await import("./sessionsUntil.js");
+      const { parseUntilStates, pendingWords, settleRows, waitTimeout } = await import("./sessionsUntil.js");
       let wanted: Set<string>;
       let timeout: { ms: number; words: string };
       try {
@@ -7674,7 +7674,7 @@ program
       setTimeout(async () => {
         const last = await fetchSnapshot().catch(() => null);
         const pending = (last?.sessions ?? []).filter((r: any) => watched.has(r.id) && !settled.has(r.id));
-        console.error(`Still waiting after ${timeout.words}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
+        console.error(`Still waiting after ${timeout.words}: ${pending.map((r: any) => `${r.short_id} (${pendingWords(r)})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
         process.exit(2);
       }, timeout.ms);
       for (;;) {
@@ -8928,7 +8928,7 @@ program
   .option("-n, --tail <n>", "Read the last n messages (at most 500)", countOption)
   .option("--ack", "Also mark the session read: clears its unread dot in the web and mobile inbox")
   .option("--ask <question>", "Answer a question from this session, with line citations, checking whether later messages changed the answer")
-  .option("--queued", "Queued messages in full, then recently cancelled ones")
+  .option("--queued", "Messages not delivered yet in full, then recently cancelled ones")
   .option("--json", "Machine-readable output (the messages, or with --ask the answer and its citations)")
   .option("--team <name|id>", "Not needed: a session id already names its workspace (taken and ignored)")
   .allowUnknownOption()
@@ -12900,7 +12900,7 @@ program
       const wt = s.workspace === "shared"
         ? `  ${c.yellow}shared checkout ${s.branch}${c.reset}${portsNote}`
         : s.worktree ? `  ${c.yellow}${s.worktree}${c.reset}${portsNote}` : "";
-      const queued = s.queued ? `  ${c.yellow}queued${c.reset}` : s.start_queue_place ? `  ${c.yellow}queued ${ordinal(s.start_queue_place)}: starts when a machine has room${c.reset}` : "";
+      const queued = s.queued ? `  ${c.yellow}${queuedWords(null)}${c.reset}` : s.start_queue_place ? `  ${c.yellow}${queuedWords(s.start_queue_place)}: starts when a machine has room${c.reset}` : "";
       console.log(`  ${c.cyan}${s.short_id}${c.reset}${wt}${queued}  ${promptGist(s.prompt)}`);
     }
     const waiting = roster.filter((s) => s.queued).length;
