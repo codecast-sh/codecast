@@ -94,9 +94,20 @@ describe("a plan takes no words from a limited doc", () => {
     await plan(w, { short_id: "pl-4", user_id: w.ids.member, workspace: `user:${w.ids.member}`, doc_id: w.ids.note });
     const plans = () => w.t.run(async (ctx) => ctx.db.query("plans").collect());
     const before = await plans();
-    expect((await w.limit("owner", w.ids.note)).plans).toEqual(["pl-1", "pl-2"]);
+    const out = await w.limit("owner", w.ids.note);
+    expect(out.plans).toEqual(["pl-1", "pl-2"]);
+    expect(out.public_plans).toBeUndefined();
     expect(await plans()).toEqual(before);
   });
+});
+
+test("the command says which plans with its words have a public page", async () => {
+  const w = await world({ linked: true });
+  await plan(w, { doc_id: w.ids.note, share_token: LINK });
+  await plan(w, { doc_id: w.ids.note, short_id: "pl-2" });
+  // Its page showed the doc itself, so that link goes off with the limit.
+  await plan(w, { doc_id: w.ids.note, short_id: "pl-3", workspace: own(w), share_token: LINK.replace("1111", "2222") });
+  expect(await w.limit("owner", w.ids.note)).toMatchObject({ plans: ["pl-1", "pl-2", "pl-3"], public_plans: ["pl-1"], plan_link_off: "pl-3" });
 });
 
 describe("a team proposal and a limited charter", () => {
@@ -244,7 +255,9 @@ describe("a limited sheet's cells", () => {
       await settled();
       expect((await query()).lease_until).toBeUndefined();
       await w.command("woodpage06", true);
+      const stamped = (await query()).refreshed_at;
       expect(await w.t.mutation(internal.pageData.claimRefresh, { artifact_id: page, force: true })).toEqual([]);
+      expect((await query()).refreshed_at).toBe(stamped);
       expect((await w.visit("woodpage06")).rows).toEqual([[SECRET]]);
       await w.limit("owner", w.sheet, { off: true });
       await w.patch((await query())._id, { refreshed_at: 1, attempted_at: 1 });
