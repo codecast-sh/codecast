@@ -123,7 +123,7 @@ const isAddMessagesFor = (op: RetryOperation, conversationId: string): boolean =
 /** The server no longer has (or no longer lets this account write) the conversation. */
 export function isStaleConversationError(error: string): boolean {
   return error.includes("Conversation not found") ||
-    error.includes("Unauthorized: can only add messages to your own conversations");
+    /Unauthorized: can only (add messages to|read) your own conversations/.test(error); // a retry reads first which lines it has
 }
 
 // Answers that mean "not now", never "not this op": the daemon's own transcript
