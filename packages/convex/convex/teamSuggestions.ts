@@ -176,6 +176,7 @@ export async function suggestFromTeammate(
   ownerId: Id<"users">,
   body: string,
   queued = false,
+  clientKey?: string,
 ): Promise<Id<"guest_suggestions">> {
   const text = body.trim();
   if (!text) throw new Error("Write a message first");
@@ -196,7 +197,18 @@ export async function suggestFromTeammate(
     status: "pending",
     created_at: Date.now(),
     ...(queued ? { queued: true } : {}),
+    ...(clientKey ? { client_key: clientKey } : {}),
   });
+}
+
+/** The composer sends of one author that became suggestions here, in any state: client id to suggestion. */
+export async function suggestedSends(ctx: Ctx, authorId: Id<"users">, conversationId: Id<"conversations">): Promise<Map<string, Id<"guest_suggestions">>> {
+  const rows: Doc<"guest_suggestions">[] = await ctx.db
+    .query("guest_suggestions")
+    .withIndex("by_author_conversation", (q: any) => q.eq("author_user_id", authorId).eq("conversation_id", conversationId))
+    .order("desc")
+    .take(200);
+  return new Map(rows.flatMap((r) => (!r.kind && r.client_key ? [[r.client_key, r._id] as const] : [])));
 }
 
 // `answers`: who presses the real card, refused as a proposer. Questions are

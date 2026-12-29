@@ -133,9 +133,9 @@ import type { WorkbenchSnapshot } from "../store/workbench";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { getLabelColor, DEFAULT_LABELS } from "../lib/labelColors";
 import { toast } from "sonner";
-import { isPinned } from "../lib/sidebarPins";
+import { isSessionPinned } from "../lib/sessionPins";
 import { isSessionPick, sessionPicks, sessionPickTitle, type SessionPickMode } from "../lib/paletteSessionPicks";
-import { handOffSessionToPhone } from "./menus/HandoffToDeviceItem";
+import { handOffSessionToPhone } from "../lib/handOffToPhone";
 import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../store/undoActions";
 import { gestureToast } from "../store/undoStack";
 import { counted } from "../store/undo/labels";
@@ -2509,7 +2509,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       ? (["session_workspace", "session_priority", "session_notify", "session_recap"] as const).filter((m) => sessionPicks(m, target).length > 0)
       : [],
   ), [open, target, targets, targetType]);
-  const actions = [...paletteActions(targetType, targets, currentUser?._id, chatOn, identityPrefs, (id) => isPinned(useInboxStore.getState(), "session", id)).filter((a) => !isSessionPick(a.key) || offeredPicks.has(a.key)), ...(targetType === "session" && target && targets.length === 1 ? getPaletteSessionCommands(target._id) : [])];
+  const actions = [...paletteActions(targetType, targets, currentUser?._id, chatOn, identityPrefs, (id) => isSessionPinned(useInboxStore.getState(), id)).filter((a) => !isSessionPick(a.key) || offeredPicks.has(a.key)), ...(targetType === "session" && target && targets.length === 1 ? getPaletteSessionCommands(target._id) : [])];
 
   const rootTaskStatuses = useTeamTaskStatusList(target?.team_id);
   const pinnedAgents = usePinnedAgentIds();

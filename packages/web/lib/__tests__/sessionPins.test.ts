@@ -3,6 +3,8 @@ import { useInboxStore } from "../../store/inboxStore";
 import { isSessionPinned, toggleSessionPin } from "../sessionPins";
 import { sessionVerbAccess } from "../sessionVerbAccess";
 import { pinApp } from "../sidebarPins";
+import { paletteActions } from "../paletteActions";
+import { toggleSessionsLikeFirst } from "../../store/undoActions";
 
 const ME = "me000000000000000000000000000000";
 const THEIRS = "jx700000000000000000000000000001";
@@ -34,6 +36,22 @@ describe("Pin session", () => {
     const s = useInboxStore.getState();
     expect(s.sessions[MINE]!.is_pinned).toBe(true);
     expect(s.clientState.ui?.sidebar_pins).toEqual([]);
+  });
+  test("over a mixed selection the palette's label names what the press does, whichever row is first", () => {
+    for (const [first, second] of [[MINE, THEIRS], [THEIRS, MINE]] as const) {
+      seed();
+      toggleSessionPin(first);
+      const label = () => {
+        const s = useInboxStore.getState();
+        return paletteActions("session", [s.sessions[first], s.sessions[second]], ME, false, undefined, (id) => isSessionPinned(useInboxStore.getState(), id)).find((a) => a.key === "session_pin")!.label;
+      };
+      expect(label()).toBe("Unpin 2 sessions");
+      toggleSessionsLikeFirst([first, second], "pin");
+      expect([first, second].map((id) => isSessionPinned(useInboxStore.getState(), id))).toEqual([false, false]);
+      expect(label()).toBe("Pin 2 sessions");
+      toggleSessionsLikeFirst([first, second], "pin");
+      expect([first, second].map((id) => isSessionPinned(useInboxStore.getState(), id))).toEqual([true, true]);
+    }
   });
   test("a pinned session shows in the main window's rail", () => {
     expect(pinApp({ kind: "session", id: THEIRS })).toBeNull();
