@@ -174,12 +174,98 @@ test("pushes left over do not take back a head that a merge state read brought, 
   }
 });
 
-test("a read GitHub answered from before the last push does not take the head back", async () => {
+test("a read GitHub answered from before the last push takes nothing back and is asked again", async () => {
   const w = await world();
   await w.job(await w.pull("synchronize", 5, head(2)));
   await ci(w, 2, 20);
-  await mergeRead(w, 1, 1);
-  expect(await w.row()).toMatchObject({ head_sha: sha(2), checks_state: "success", mergeable: true });
+  expect(await mergeRead(w, 1, 1)).toEqual({ retry: true });
+  const row = await w.row();
+  expect([row.head_sha, row.checks_state, row.mergeable]).toEqual([sha(2), "success", undefined]);
+  // GitHub has caught up by the next one.
+  expect(await mergeRead(w, 2, 5)).toEqual({ retry: false });
+  expect((await w.row()).mergeable).toBe(true);
+});
+
+/** Someone waits for these too. */
+const watch = (w: World, ...events: string[]) => w.t.run(async (ctx: any) => {
+  for (const event_type of events) await ctx.db.insert("agent_tasks", { user_id: w.user, team_id: w.team, title: "Watch", prompt: "Watch", status: "scheduled", schedule_type: "event", event_filter: { event_type, repository: REPO }, created_at: 1, updated_at: 1 });
+});
+const told = async (w: World) => (await w.triggers()).filter((t) => t.startsWith("pr_check"));
+const said = async (w: World) => (await w.all("external_events")).filter((e) => e.kind === "pr_check").map((e) => [e.title, e.sha]);
+
+test("a check that passed on a commit whose push is left over does not turn the head's failure green", async () => {
+  const w = await world();
+  await watch(w, "pr_check_failed", "pr_checks_green");
+  await ci(w, 1, 10, "failure", "test");
+  await w.pull("synchronize", 1, head(2), { before: sha(1) });
+  await ci(w, 2, 20, "success", "test");
+  expect(await w.row()).toMatchObject({ head_sha: sha(1), checks_state: "failure", checks: [{ external_id: "10", conclusion: "failure" }] });
+  expect(await told(w)).toEqual(["pr_check_failed"]);
+  await w.sweep();
+  expect(await w.row()).toMatchObject({ head_sha: sha(2), checks_state: "success", checks: [{ external_id: "20" }] });
+  expect(await told(w)).toEqual(["pr_check_failed", "pr_checks_green"]);
+  expect(await said(w)).toEqual([["CI failed: test", sha(1)], ["CI passed on PR #12", sha(2)]]);
+});
+
+test("a failure on a commit pushed over is not told, and one on a commit whose push is left over is told with that push, once", async () => {
+  const w = await world();
+  await watch(w, "pr_check_failed", "pr_checks_green");
+  await w.job(await w.pull("synchronize", 1, head(2), { before: sha(1) }));
+  await ci(w, 1, 10, "failure", "test");
+  expect(await said(w)).toEqual([]);
+  await w.pull("synchronize", 2, head(3), { before: sha(2) });
+  await ci(w, 3, 30, "failure", "test");
+  expect(await w.row()).toMatchObject({ head_sha: sha(2), checks: [] });
+  expect([await told(w), await said(w)]).toEqual([[], []]);
+  await w.sweep();
+  expect(await w.row()).toMatchObject({ head_sha: sha(3), checks_state: "failure" });
+  expect([await told(w), await said(w)]).toEqual([["pr_check_failed"], [["CI failed: test", sha(3)]]]);
+
+  // The head came with an edit, so its failure was told when it was heard; the push left over does not tell it again.
+  const e = await world();
+  await watch(e, "pr_check_failed");
+  await e.pull("synchronize", 1, head(2), { before: sha(1) });
+  await e.job(await e.pull("edited", 2, head(2)));
+  await ci(e, 2, 20, "failure", "test");
+  await e.sweep();
+  expect([await told(e), await said(e)]).toEqual([["pr_check_failed"], [["CI failed: test", sha(2)]]]);
+});
+
+test("a read that finds the head as it is keeps an older push or edit left over from taking the head or the base back", async () => {
+  for (const [action, moves] of [["synchronize", head(2)], ["edited", { ...head(3), base: { ref: "main", sha: sha(8) } }]] as const) {
+    const w = await world();
+    await w.patch(w.pr, { head_sha: sha(3) });
+    await w.pull(action, 1, moves);
+    await mergeRead(w, 3, 5);
+    await w.sweep();
+    expect([action, (await w.row()).head_sha]).toEqual([action, sha(3)]);
+    expect((await w.all("pull_request_parts")).find((p) => p.part === "merge")?.base_sha).toBe(sha(9));
+  }
+});
+
+test("a read GitHub has gone past writes no conflict and tells none", async () => {
+  const conflict = (w: World, second: number, read_at: number) => w.t.mutation(internal.prShepherd.applyMergeState, {
+    pr_id: w.pr, mergeable: false, mergeable_state: "dirty", behind_by: 4, head_sha: sha(1), base_sha: sha(9), draft: false, requested_reviewers: [], said_at: Date.parse(time(second)), read_at: Date.now() + read_at,
+  });
+  const merge = async (w: World) => { const r = await w.row(); const p = (await w.all("pull_request_parts")).find((x) => x.part === "merge"); return [r.mergeable, r.mergeable_state, p?.behind_by]; };
+  // Overtaken by a push: GitHub is asked again.
+  const w = await world();
+  await watch(w, "pr_conflict");
+  await w.job(await w.pull("synchronize", 5, head(2)));
+  expect(await conflict(w, 1, 1_000)).toEqual({ retry: true });
+  expect(await merge(w)).toEqual([undefined, undefined, undefined]);
+  expect(await w.triggers()).not.toContain("pr_conflict");
+  // Overtaken by a later read, which has written it all.
+  const r = await world();
+  await watch(r, "pr_conflict");
+  await r.t.mutation(internal.prShepherd.applyMergeState, { pr_id: r.pr, mergeable: true, mergeable_state: "clean", behind_by: 0, head_sha: sha(1), base_sha: sha(9), draft: false, requested_reviewers: [], said_at: Date.parse(time(1)), read_at: Date.now() + 2_000 });
+  expect(await conflict(r, 1, 1_000)).toEqual({ retry: false });
+  expect(await merge(r)).toEqual([true, "clean", 0]);
+  expect(await r.triggers()).not.toContain("pr_conflict");
+  // The next one is GitHub's answer now.
+  expect(await conflict(r, 1, 3_000)).toEqual({ retry: false });
+  expect(await merge(r)).toEqual([false, "dirty", 4]);
+  expect(await r.triggers()).toContain("pr_conflict");
 });
 
 test("a check of the old head heard after the new head's does not replace it", async () => {
@@ -483,7 +569,7 @@ test("a read GitHub answered from before a change leaves the draft mark and the 
   const w = await world();
   await w.job(await w.pull("converted_to_draft", 5, { draft: true, requested_reviewers: [{ login: "bob" }] }));
   await mergeRead(w, 1, 1);
-  expect(await w.row()).toMatchObject({ draft: true, requested_reviewers: ["bob"], mergeable: true });
+  expect(await w.row()).toMatchObject({ draft: true, requested_reviewers: ["bob"] });
   // Read after the next change, whose own delivery is still to come. An older one does not undo it.
   await w.pull("labeled", 6, { draft: true, requested_reviewers: [{ login: "bob" }], labels: [{ name: "new" }] });
   await mergeRead(w, 1, 7);
@@ -527,7 +613,7 @@ test("a status read by the deploy backfill does not keep the same status off the
 
 for (const what of ["lint", "Scan checks"]) test(`a ${what === "lint" ? "commit status" : "check suite"} heard before the push of its commit is there once that is worked off, and green is told`, async () => {
   const w = await world();
-  await w.t.run(async (ctx: any) => { await ctx.db.insert("agent_tasks", { user_id: w.user, team_id: w.team, title: "Watch", prompt: "Watch", status: "scheduled", schedule_type: "event", event_filter: { event_type: "pr_checks_green", repository: REPO }, created_at: 1, updated_at: 1 }); });
+  await watch(w, "pr_checks_green");
   await ci(w, 1, 10, "failure", "test");
   await w.pull("synchronize", 1, head(2), { before: sha(1) });
   await w.pull("synchronize", 2, head(3), { before: sha(2) });

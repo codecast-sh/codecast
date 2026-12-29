@@ -204,7 +204,7 @@ describe("check_run", () => {
   test.each([["an older head", "1".repeat(40), false], ["the PR's head", HEAD, true]])("a run cancelled on %s: CI failed said is %p", async (_on, sha, said) => {
     const ctx = context(checkRunPayload({ conclusion: "cancelled", head_sha: sha }), "completed", "check_run");
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
-    expect((await prOf(ctx)).checks[0]).toMatchObject({ conclusion: "cancelled" });
+    expect(((await prOf(ctx)).checks ?? []).map((c: any) => c.conclusion)).toEqual(said ? ["cancelled"] : []);
     expect((ctx.db._tables.external_events ?? []).some((e: any) => /^CI failed/.test(e.title))).toBe(said);
     expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_check_failed")).toBe(said);
   });
