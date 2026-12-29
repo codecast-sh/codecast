@@ -101,18 +101,32 @@ test("count gives each group its own number, one per address, and sends nothing"
   const { t } = await world(PEOPLE);
   expect(await t.action(internal.accountNotice.count, NO_TESTS)).toEqual({
     everyone: { normal: 2, opted_out: 1, deleted: 2, never_signed_in: 1 },
-    synced: { normal: 1, opted_out: 1, deleted: 1, never_signed_in: 0 },
+    used: { normal: 1, opted_out: 1, deleted: 2, never_signed_in: 0 },
     tests: 3,
     no_address: 1,
   });
   expect(mails).toEqual([]);
 });
 
+test("used: a conversation, a GitHub connection or team chat; an account with none of them is left out", async () => {
+  const { t, ids, text, settled } = await world([
+    { email: "convo@people.dev", synced: true }, { email: "hub@people.dev", github: "9" }, { email: "chat@people.dev" }, { email: "none@people.dev" },
+  ]);
+  await t.run((ctx) => ctx.db.insert("chat_reads", { user_id: ids[2], channel_id: "c", team_id: "t", last_read_at: 1, notify_level: "all", updated_at: 1 } as any));
+  const counted = await t.action(internal.accountNotice.count, NO_TESTS);
+  expect([counted.everyone.normal, counted.used.normal]).toEqual([4, 3]);
+  await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS });
+  mails = [];
+  await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, scope: "used", groups: ["normal"], approved_number: 3 });
+  await settled();
+  expect(mails.map((m) => m.to[0]).sort()).toEqual(["chat@people.dev", "convo@people.dev", "hub@people.dev"]);
+});
+
 test("one opt-out counts for every account with that address", async () => {
   const { t } = await world([{ email: "sam@people.dev", optedOut: true }, { email: "Sam@people.dev", synced: true }]);
   const counted = await t.action(internal.accountNotice.count, NO_TESTS);
   expect(counted.everyone).toEqual({ normal: 0, opted_out: 1, deleted: 0, never_signed_in: 0 });
-  expect(counted.synced).toEqual(counted.everyone);
+  expect(counted.used).toEqual(counted.everyone);
 });
 
 test("a line of the test list that names nobody is refused without showing it", async () => {

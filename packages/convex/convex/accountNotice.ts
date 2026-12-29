@@ -29,19 +29,19 @@ export const FIRST_NAME = "[first name]";
 
 // `deleted`: signed in once, no sign-in left. `never_signed_in`: no sign-in and no trace of one.
 const groupValidator = v.union(v.literal("normal"), v.literal("opted_out"), v.literal("deleted"), v.literal("never_signed_in"));
-/** `synced`: people with at least one conversation. `everyone`: every account. */
-const scopeValidator = v.union(v.literal("synced"), v.literal("everyone"));
+/** `used`: people who synced a conversation, connected GitHub or opened team chat. `everyone`: every account. */
+const scopeValidator = v.union(v.literal("used"), v.literal("everyone"));
 const textArgs = { subject: v.string(), body: v.string(), sum: v.string() };
 /** `test_list`: a file's content, one domain or users id per line, `#` starts a comment. `test_list_sum`: its sha256. */
 const testListArgs = { test_list: v.string(), test_list_sum: v.string() };
 
 type Group = Infer<typeof groupValidator>;
 type Scope = Infer<typeof scopeValidator>;
-type Listed = { user_ids: Id<"users">[]; address_hash: string; group: Group; synced: boolean };
+type Listed = { user_ids: Id<"users">[]; address_hash: string; group: Group; used: boolean };
 type Claimed = { id: Id<"account_notice_mails">; to: string; name?: string };
 type Page = { listed: Listed[]; tests: number; no_address: number; cursor: string; done: boolean };
 type PerGroup = Record<Group, number>;
-type Counted = { everyone: PerGroup; synced: PerGroup; tests: number; no_address: number };
+type Counted = { everyone: PerGroup; used: PerGroup; tests: number; no_address: number };
 type Status = { queued: number; claimed: number; sent: number; failed: number; stopped: number; changed: number; total: number };
 
 // An address several accounts share is counted once, in the first of these groups that holds it: one opt-out counts for all.
@@ -76,6 +76,10 @@ export async function testAccounts(list: { test_list: string; test_list_sum: str
 const hasSynced = async (ctx: QueryCtx, user_id: Id<"users">) =>
   !!(await ctx.db.query("conversations").withIndex("by_user_id", (q) => q.eq("user_id", user_id)).first());
 
+const hasUsed = async (ctx: QueryCtx, user: Doc<"users">, synced: boolean) =>
+  synced || !!user.github_id || !!user.github_username ||
+  !!(await ctx.db.query("chat_reads").withIndex("by_user_channel", (q) => q.eq("user_id", user._id)).first());
+
 async function groupOf(ctx: QueryCtx, user: Doc<"users">, synced: boolean): Promise<Group> {
   // Deleting an account takes its sign-in away before its row. A row that is gone holds no address to count.
   const login = await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q) => q.eq("userId", user._id)).first();
@@ -105,21 +109,21 @@ export const page = internalQuery({
         out.no_address++;
       } else {
         const synced = await hasSynced(ctx, user._id);
-        out.listed.push({ user_ids: [user._id], address_hash: await sha256Hex(address), group: await groupOf(ctx, user, synced), synced });
+        out.listed.push({ user_ids: [user._id], address_hash: await sha256Hex(address), group: await groupOf(ctx, user, synced), used: await hasUsed(ctx, user, synced) });
       }
     }
     return out;
   },
 });
 
-/** One entry per address. Accounts sharing it count as synced when any of them is. */
+/** One entry per address. Accounts sharing it count as used when any of them is. */
 export function onePerAddress(listed: Listed[]): Listed[] {
   const byHash = new Map<string, Listed>();
   for (const group of GROUPS) {
     for (const entry of listed) {
       if (entry.group !== group) continue;
       const kept = byHash.get(entry.address_hash);
-      byHash.set(entry.address_hash, kept ? { ...kept, user_ids: [...kept.user_ids, ...entry.user_ids], synced: kept.synced || entry.synced } : entry);
+      byHash.set(entry.address_hash, kept ? { ...kept, user_ids: [...kept.user_ids, ...entry.user_ids], used: kept.used || entry.used } : entry);
     }
   }
   return [...byHash.values()];
@@ -151,7 +155,7 @@ export const count = internalAction({
   args: testListArgs,
   handler: async (ctx, args): Promise<Counted> => {
     const { people, left_out } = await everyone(ctx, args);
-    const counted: Counted = { everyone: perGroup(people), synced: perGroup(people.filter((p) => p.synced)), ...left_out };
+    const counted: Counted = { everyone: perGroup(people), used: perGroup(people.filter((p) => p.used)), ...left_out };
     await ctx.runMutation(internal.accountNotice.keepCount, { test_list_sum: args.test_list_sum, ...counted });
     return counted;
   },
@@ -160,7 +164,7 @@ export const count = internalAction({
 const perGroupValidator = v.object({ normal: v.number(), opted_out: v.number(), deleted: v.number(), never_signed_in: v.number() });
 
 export const keepCount = internalMutation({
-  args: { test_list_sum: v.string(), everyone: perGroupValidator, synced: perGroupValidator, tests: v.number(), no_address: v.number() },
+  args: { test_list_sum: v.string(), everyone: perGroupValidator, used: perGroupValidator, tests: v.number(), no_address: v.number() },
   handler: async (ctx, args): Promise<void> => {
     await ctx.db.insert("account_notice_counts", { ...args, counted_at: Date.now() });
   },
@@ -246,7 +250,7 @@ export const send = internalAction({
     assertCanMail();
     if (!args.groups.length) throw new Error("Name at least one group");
     const { people } = await everyone(ctx, args);
-    const chosen = people.filter((p) => args.groups.includes(p.group) && (args.scope === "everyone" || p.synced));
+    const chosen = people.filter((p) => args.groups.includes(p.group) && (args.scope === "everyone" || p.used));
     if (chosen.length > args.approved_number) throw new Error(`${chosen.length} recipients, above the approved ${args.approved_number}`);
     return await ctx.runMutation(internal.accountNotice.start, {
       subject: args.subject, body: args.body, sum: args.sum,
