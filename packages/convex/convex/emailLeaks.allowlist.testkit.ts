@@ -184,7 +184,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["deployTargetsState.ts:upsertMainCommits", git(1)],
   ["devices.ts:performReparentSessionToDevice", split(row(4, "a conversation row"), named(2))],
   ["emails/digest.ts:sweep", server(3, "the digest goes to the person's own address")],
-  ["emails/send.ts:notifyPasswordChanged", server(2, "the notice goes to the person's own address")],
+  ["emails/send.ts:passwordWasReset", server(2, "the notice goes to the person's own address")],
   ["emails/send.ts:sendEmailChanged", arg(3)],
   ["emails/send.ts:sendPasskeyAdded", arg(2)],
   ["emails/send.ts:sendPasswordChanged", arg(2)],
