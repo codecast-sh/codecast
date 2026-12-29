@@ -1,0 +1,26 @@
+{
+  "name": "card-until run-still-needed",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:run-still-needed"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-until:run-still-needed",
+    "title": "card-until run-still-needed"
+  },
+  "asOf": "2026-12-14T13:00:00.000Z",
+  "trigger": {
+    "type": "card-until"
+  },
+  "meta": {
+    "surface": "card-until",
+    "visibility": "public",
+    "snapshot": "fixtures/card-until/run-still-needed.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "9882ed6f-4d2d-4da5-9f95-0c24504f5c51",
+  "createdAt": "2026-12-29T22:59:44.204Z"
+}
