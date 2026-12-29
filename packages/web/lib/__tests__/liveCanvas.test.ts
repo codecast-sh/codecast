@@ -18,6 +18,19 @@ test("a canvas is live once its script is whole, or when an element carries a ha
   expect(isLiveCanvas('<button onclick="go()">go</button>')).toBe(true);
 });
 
+test("a whole HTML page gets a document of its own, with its own margins, once it is complete", () => {
+  const page = '<!doctype html><html lang="en"><head><style>body{background:teal}</style></head><body class="p"><h1>Hi</h1></body></html>';
+  expect(isLiveCanvas(page)).toBe(true);
+  expect(isLiveCanvas(page.replace("</html>", ""))).toBe(false);
+  expect(isLiveCanvas("<p>about &lt;html&gt;</p>")).toBe(false);
+  const inner = (code: string) => new JSDOM(frameOf(build(code)).getAttribute("srcdoc")!).window.document;
+  expect(inner(page).body.className).toBe("p");
+  expect(inner(page).documentElement.lang).toBe("en");
+  expect(inner(page).querySelector('meta[http-equiv="Content-Security-Policy"]')).not.toBeNull();
+  expect(inner(page).head.innerHTML).not.toContain("body{margin:0");
+  expect(inner("<p>part</p><script>1</script>").head.innerHTML).toContain("body{margin:0;padding:0}");
+});
+
 test("the canvas runs in a frame inside ours, neither with codecast's origin, and both hold the policy that keeps it there", () => {
   const outer = build('<p title="a & b">"quoted"</p><script>window.x = "&lt;"</script>');
   const frame = frameOf(outer);

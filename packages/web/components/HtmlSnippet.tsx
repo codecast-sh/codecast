@@ -22,7 +22,7 @@ import { CANVAS_HOST_CLASS } from "../lib/quoteUnits";
 //    third-party loads) and put in a Shadow DOM here. Plain DOM nodes are cheap
 //    in the virtualized message list, inherit the app's fonts and --sol-* tokens,
 //    and keep the agent's <style> from leaking out.
-//  - Markup with a script runs in a sandboxed frame (LiveCanvas), whose document
+//  - Markup with a script, or a whole HTML page, runs in a sandboxed frame (LiveCanvas), whose document
 //    and the limits on it are built by shared/render/liveCanvas.ts.
 //
 // Security: conversations sync across a team, so both treat a canvas as untrusted.
@@ -209,12 +209,13 @@ export function HtmlSnippet({ code, live = false }: { code: string; live?: boole
       copyText={code}
       copyLabel="Copy HTML"
       wide={wide}
+      bare
       measureKey={debounced}
       fullscreen={() => <ShadowCanvas html={clean} className="w-full" />}
     >
       {runs
         ? (closeFullscreen) => <div><Suspense fallback={<div className="h-[320px]" />}><LiveCanvas key={debounced} code={debounced} title={title} wide={wide} closeFullscreen={closeFullscreen} /></Suspense></div>
-        : <ShadowCanvas html={clean} className="px-5 py-4" />}
+        : <ShadowCanvas html={clean} className="w-full" />}
     </BlockFrame>
   );
 }
