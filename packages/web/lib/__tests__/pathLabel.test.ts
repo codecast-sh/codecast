@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { conversationTabPath, deepLinkSessionId, pathLabel, inboxTabSessionId, poppedTabPath, urlSessionId, tabNeedsUrlRestore, tabAddressPath } from "../pathLabel";
+import { conversationTabPath, deepLinkSessionId, desktopLinkSessionId, pathLabel, inboxTabSessionId, poppedTabPath, urlSessionId, tabNeedsUrlRestore, tabAddressPath } from "../pathLabel";
 
 // A tab is labeled by its ROUTE, never its query string. The regression here:
 // stampedTabPath normalizes a conversation tab to /inbox?s=<id>, and the raw
@@ -223,6 +223,21 @@ describe("poppedTabPath — traversing onto a session entry from another page", 
   it("mirrors a tab navigation entry as-is", () => {
     expect(poppedTabPath({ tabNav: true } as any, "/tasks/ct-1", "", ["/inbox?s=" + A])).toBe("/tasks/ct-1");
     expect(poppedTabPath(null, "/files", "?f=a.md", ["/tasks"])).toBe("/files?f=a.md");
+  });
+});
+
+describe("desktopLinkSessionId: what the desktop picks from the sessions it holds", () => {
+  const full = "jx7000000000000000000000foreign1";
+  const stub = "2qmbqgr8pwbnyq33ze6vc";
+  const held = { [full]: {}, [stub]: {} };
+  it("sends a share link to its route even when the session is held here", () => {
+    expect(desktopLinkSessionId(`/conversation/${full}?share=tok`, held)).toBeNull();
+    expect(desktopLinkSessionId(`/conversation/${stub}?share=tok`, held)).toBeNull();
+  });
+  it("picks a full id, and a stub only while this window holds it", () => {
+    expect(desktopLinkSessionId(`/conversation/${full}`, {})).toBe(full);
+    expect(desktopLinkSessionId(`/conversation/${stub}`, held)).toBe(stub);
+    expect(desktopLinkSessionId(`/conversation/${stub}`, {})).toBeNull();
   });
 });
 
