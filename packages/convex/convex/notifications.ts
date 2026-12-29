@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { MID_TURN_AGENT_STATUSES, closeReturnsOnDone, finishedChild, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, closeReturnsOnDone, finishedChild, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -1052,12 +1052,15 @@ async function liveProcess(ctx: { db: any }, child: any, now: number): Promise<a
   return managed?.last_heartbeat && now - managed.last_heartbeat < HEARTBEAT_ALIVE_MS ? managed : null;
 }
 
-// A live child whose turn is over by its own word: finished as the inbox reads
-// it (shared finishedChild), or done before a machine's turn that has ended
-// since (a harness notice lands just after the pin). Mid-turn, it is at work.
+// What the daemon reports for a child in a turn, coming up, or parked on something that will wake it.
+const AT_WORK_STATUSES: ReadonlySet<string> = new Set([...ACTIVE_AGENT_STATUSES, ...MID_TURN_AGENT_STATUSES, "waiting", "dormant"]);
+
+// A live child whose turn is over by its own word: done, not at work, and
+// finished as the inbox reads it (shared finishedChild) or done before a
+// machine's turn that has ended since.
 function declaredOver(child: any, live: any, releasedAt: number): boolean {
-  if (finishedChild({ ...child, parent_released_at: child.parent_released_at ?? releasedAt })) return true;
-  return child.thread_state_status === "done" && child.last_turn_origin === "machine" && !MID_TURN_AGENT_STATUSES.has(live.agent_status ?? "");
+  if (child.thread_state_status !== "done" || AT_WORK_STATUSES.has(live.agent_status ?? "")) return false;
+  return child.last_turn_origin === "machine" || finishedChild({ ...child, parent_released_at: child.parent_released_at ?? releasedAt });
 }
 
 export async function performReleaseDeadParentChildren(
