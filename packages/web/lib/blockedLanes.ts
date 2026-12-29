@@ -177,9 +177,10 @@ function loginToRevive(d: LaneDevice, now: number, models?: readonly string[]): 
  *  judged on them all. */
 function loginSpent(d: LaneDevice, now: number, models?: readonly string[]): boolean {
   if (!signedOutOn(d, now)) return false;
-  const own = d.profiles.filter((p) => !p.pool_share_id && !p.reserved_for);
+  const own = d.profiles.filter((p) => !p.pool_share_id);
+  // The one it names counts also when it is kept for one job.
   const named = own.filter((p) => isFleetProfile(p, d, now));
-  const logins = named.length > 0 ? named : own;
+  const logins = named.length > 0 ? named : own.filter((p) => !p.reserved_for);
   const refused = refusedAccounts(d, now, models);
   return logins.length > 0 && logins.every((p) => isUsageExhausted(p.usage, now, models) || refused.has(emailKey(p.email) || p.name));
 }

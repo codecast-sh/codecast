@@ -538,3 +538,9 @@ test("a machine with no Claude account at all asks for a sign-in, whatever stopp
     expect([kind, lane.state, lane.signIn?.device.device_id]).toEqual([kind, "wait", "rented"]);
   }
 });
+
+test("no sign-in is offered for a spent login that is kept for one job", () => {
+  const mac = (usage: ReturnType<typeof room>): LaneDevice => ({ ...rented, active_email: "me@x.com", profiles: [{ name: "me", email: "me@x.com", login_expired_at: NOW - H, reserved_for: "reviews", usage }] });
+  expect([authLane(mac(spent(1))).state, authLane(mac(spent(1))).signIn]).toEqual(["wait", undefined]);
+  expect(authLane(mac(room(10))).signIn?.device.device_id).toBe("rented");
+});
