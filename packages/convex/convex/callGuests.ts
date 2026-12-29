@@ -92,7 +92,7 @@ import {
 import { parseRoomKey } from "@codecast/shared/contracts";
 import { liveTranscriptFor, postEvent } from "./callChat";
 import { isRestricted } from "./chatAccess";
-import { huddleAlive } from "./transcripts";
+import { huddleAlive, idleLiveTranscriptsForRoom } from "./transcripts";
 import { isTeamMember } from "./privacy";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { bucketTs } from "./presenceState";
@@ -1372,6 +1372,36 @@ export const enforceGuestRoster = internalAction({
       await ctx.scheduler.runAfter(next, internal.callGuests.enforceGuestRoster, { room_key: args.room_key, tail: args.tail + 1 });
     }
     return { removed };
+  },
+});
+
+/** Put a person whose seat ended (lib/callSeatEnd) out of the media room, now
+ *  and down the same tail a guest gets: the token their client holds still
+ *  connects. Somebody seated again was let back in and is left alone. */
+export const putOutMember = internalAction({
+  args: { room_key: v.string(), user_id: v.id("users"), tail: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const seated: boolean = await ctx.runMutation(internal.callGuests.afterSeatEnded, { room_key: args.room_key, user_id: args.user_id });
+    const cfg = livekitConfigFromEnv();
+    if (seated || !cfg) return;
+    try {
+      await putOutOfRoom(cfg, args.room_key, String(args.user_id));
+    } catch (err) {
+      console.warn(`[callGuests] could not put a member out of ${args.room_key}:`, err);
+    }
+    const next = GUEST_ROSTER_TAIL_MS[args.tail];
+    if (next !== undefined) await ctx.scheduler.runAfter(next, internal.callGuests.putOutMember, { ...args, tail: args.tail + 1 });
+  },
+});
+
+/** Whether the person holds a seat again; a room their leaving emptied starts its grace, as after any leave. */
+export const afterSeatEnded = internalMutation({
+  args: { room_key: v.string(), user_id: v.id("users") },
+  handler: async (ctx, args): Promise<boolean> => {
+    if (await liveSeat(ctx, args.user_id, args.room_key)) return true;
+    const seated = await ctx.db.query("call_members").withIndex("by_room", (q: any) => q.eq("room_key", args.room_key)).collect();
+    if (liveMembers(seated, Date.now()).length === 0) await idleLiveTranscriptsForRoom(ctx, args.room_key, Date.now());
+    return false;
   },
 });
 

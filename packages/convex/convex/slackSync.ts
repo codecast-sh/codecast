@@ -2345,9 +2345,12 @@ export const memberActionAuth = internalQuery({
     const install = await ctx.db.get(link.installation_id);
     if (!install) return { ok: false as const, error: "The Slack workspace is no longer connected" };
     const userToken = await userTokenFor(ctx, install._id, userId);
+    // A private Slack channel takes people on the app's word only from whoever
+    // manages its room here; anyone else asks Slack with their own token.
+    const byApp = !link.slack_channel_private || (await mayManageChannel(ctx, userId, channel));
     const writer = slackMemberWriter({
       isPrivate: !!link.slack_channel_private,
-      botScopes: install.scopes,
+      botScopes: byApp ? install.scopes : null,
       userScopes: userToken?.scopes,
     });
     return {

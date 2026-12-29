@@ -27,7 +27,9 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, huddleChatLineHeader, isApiErrorBanner, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
-import { authorizeRoom, canReadRoomlessCall } from "./callRooms";
+import { authorizeRoom, authorizeRoomNoGrant, canReadRoomlessCall, liveSeat } from "./callRooms";
+import { canReadCall } from "./lib/callReadAccess";
+import { routableSession } from "./lib/callRouteAccess";
 import { MAX_ATTACHMENTS, MAX_CALL_CHAT_TEXT } from "./chatText";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { scheduleFaceLeave, scheduleFaceTell } from "./callFace";
@@ -85,54 +87,76 @@ export const list = query({
           .withIndex("by_room", (q) => q.eq("room_key", args.room_key))
           .order("desc")
           .take(take);
-    rows.reverse();
-    const namer = personNamer(ctx, userId);
-    const users = new Map<string, { name: string; image?: string }>();
-    const agents = new Map<string, AgentIdentity | null>();
-    for (const r of rows) {
-      const key = String(r.user_id);
-      if (!users.has(key)) {
-        const u = await ctx.db.get(r.user_id);
-        users.set(key, { name: u ? await namer.name(u) : "someone", image: u?.image ?? undefined });
-      }
-      if (r.agent_conversation_id && !agents.has(String(r.agent_conversation_id))) {
-        agents.set(String(r.agent_conversation_id), await agentIdentity(ctx, r.agent_conversation_id));
-      }
-    }
-    const shown = await chatNames(ctx, rows);
-    return rows.map((r) => {
-      const u = users.get(String(r.user_id))!;
-      const agent = r.agent_conversation_id ? agents.get(String(r.agent_conversation_id)) ?? null : null;
-      // An event row names its ACTOR (the person who added the agent or
-      // pressed the switch) and carries the agent beside it, so the room can
-      // read "Ada added Ember". An agent's own line is the agent's: its name
-      // is what the room calls it, and it is never "mine" however the row is
-      // owned.
-      const spoken = agent && !r.event;
-      return {
-        _id: r._id,
-        user_id: String(r.user_id),
-        user_name: spoken ? agent.name : (shown(r, r.author_name) ?? shown(r, r.event_guest_name) ?? u.name),
-        user_image: spoken || r.event_guest_name || r.author_name ? undefined : u.image,
-        text: r.text,
-        attachments: r.attachments,
-        at: r._creationTime,
-        mine: !agent && !r.event && !r.author_name && String(r.user_id) === String(userId),
-        transcript_id: r.transcript_id ? String(r.transcript_id) : null,
-        agent,
-        event: (r.event ?? null) as RoomEvent | null,
-        // A recording's end says why ("pressed", "huddle_ended", "limit",
-        // "failed"), and a guest who pressed Stop is named as themselves.
-        event_reason: r.event_reason ?? null,
-        event_guest_name: shown(r, r.event_guest_name) ?? null,
-        // Which run a recording line is about, and what a deleted one had
-        // filmed, so the thread marks a deleted run's lines as gone.
-        event_run_id: r.event_run_id ?? null,
-        event_span: r.event_span ?? null,
-      };
-    });
+    const readable = isRoomlessKey(args.room_key) ? rows : await readableRoomRows(ctx, userId, args.room_key, rows);
+    readable.reverse();
+    return await shapeRows(ctx, userId, readable);
   },
 });
+
+/** The lines of a room this person may read. Being let into the huddle that is on opens that huddle: an earlier one's
+ *  lines go with its record (canReadCall), and a line under no record is its author's, the room's own people's, or
+ *  of the huddle the person is sitting in. */
+async function readableRoomRows(ctx: any, userId: Id<"users">, roomKey: string, rows: Doc<"call_chat_messages">[]): Promise<Doc<"call_chat_messages">[]> {
+  const calls = new Map<string, boolean | null>();
+  for (const id of new Set(rows.flatMap((r) => (r.transcript_id ? [r.transcript_id] : [])))) {
+    const t = await ctx.db.get(id);
+    calls.set(String(id), t ? await canReadCall(ctx, userId, t) : null);
+  }
+  // A line whose record is gone reads like one that never had a record.
+  const record = (r: Doc<"call_chat_messages">) => (r.transcript_id ? calls.get(String(r.transcript_id)) ?? null : null);
+  const looseFrom = !rows.some((r) => record(r) === null) ? Infinity
+    : (await authorizeRoomNoGrant(ctx, userId, roomKey)).ok ? 0
+      : (await liveSeat(ctx, userId, roomKey))?.joined_at ?? Infinity;
+  return rows.filter((r) => record(r) ?? (r._creationTime >= looseFrom || String(r.user_id) === String(userId)));
+}
+
+async function shapeRows(ctx: any, userId: Id<"users">, rows: Doc<"call_chat_messages">[]) {
+  const namer = personNamer(ctx, userId);
+  const users = new Map<string, { name: string; image?: string }>();
+  const agents = new Map<string, AgentIdentity | null>();
+  for (const r of rows) {
+    const key = String(r.user_id);
+    if (!users.has(key)) {
+      const u = await ctx.db.get(r.user_id);
+      users.set(key, { name: u ? await namer.name(u) : "someone", image: u?.image ?? undefined });
+    }
+    if (r.agent_conversation_id && !agents.has(String(r.agent_conversation_id))) {
+      agents.set(String(r.agent_conversation_id), await agentIdentity(ctx, r.agent_conversation_id));
+    }
+  }
+  const shown = await chatNames(ctx, rows);
+  return rows.map((r) => {
+    const u = users.get(String(r.user_id))!;
+    const agent = r.agent_conversation_id ? agents.get(String(r.agent_conversation_id)) ?? null : null;
+    // An event row names its ACTOR (the person who added the agent or
+    // pressed the switch) and carries the agent beside it, so the room can
+    // read "Ada added Ember". An agent's own line is the agent's: its name
+    // is what the room calls it, and it is never "mine" however the row is
+    // owned.
+    const spoken = agent && !r.event;
+    return {
+      _id: r._id,
+      user_id: String(r.user_id),
+      user_name: spoken ? agent.name : (shown(r, r.author_name) ?? shown(r, r.event_guest_name) ?? u.name),
+      user_image: spoken || r.event_guest_name || r.author_name ? undefined : u.image,
+      text: r.text,
+      attachments: r.attachments,
+      at: r._creationTime,
+      mine: !agent && !r.event && !r.author_name && String(r.user_id) === String(userId),
+      transcript_id: r.transcript_id ? String(r.transcript_id) : null,
+      agent,
+      event: (r.event ?? null) as RoomEvent | null,
+      // A recording's end says why ("pressed", "huddle_ended", "limit",
+      // "failed"), and a guest who pressed Stop is named as themselves.
+      event_reason: r.event_reason ?? null,
+      event_guest_name: shown(r, r.event_guest_name) ?? null,
+      // Which run a recording line is about, and what a deleted one had
+      // filmed, so the thread marks a deleted run's lines as gone.
+      event_run_id: r.event_run_id ?? null,
+      event_span: r.event_span ?? null,
+    };
+  });
+}
 
 export type RoomEvent =
   | "agent_joined"
@@ -440,6 +464,12 @@ export const mirrorAgentTurn = internalMutation({
       await ctx.db.delete(feed._id);
       await scheduleFaceLeave(ctx, feed);
       return { mirrored: false, reason: "huddle_over" };
+    }
+    // Whoever brought it in has lost the session since: its words stop here.
+    if (!(await routableSession(ctx, feed.added_by, feed.room_key, String(args.conversation_id)))) {
+      await ctx.db.delete(feed._id);
+      await scheduleFaceLeave(ctx, feed);
+      return { mirrored: false, reason: "no_access" };
     }
     // Every turn since the watermark, oldest first. The settle hands the room's
     // next words over at once but mirrors a beat later, so a quick next turn
