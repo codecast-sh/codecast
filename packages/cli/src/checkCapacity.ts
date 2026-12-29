@@ -401,6 +401,8 @@ interface QueueTicket {
   at: number;
   /** The session that asked (CODECAST_CONVERSATION_ID), whose rank orders the ticket. */
   conversation?: string;
+  /** A bun check run, by its threads. */
+  bunRun?: number;
   file: string;
 }
 
@@ -617,7 +619,7 @@ export async function startWhenSlotFrees(
   const at = queuePlace(dir);
   const file = path.join(queueDir(), `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
   const conversation = opts.conversation ?? (process.env.CODECAST_CONVERSATION_ID || undefined);
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at, ...(conversation ? { conversation } : {}) }));
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at, ...(conversation ? { conversation } : {}), ...(opts.bunRun ? { bunRun: opts.bunRun } : {}) }));
   let lastNote = "";
   let lastBehindCheck = 0;
   const coldCap = opts.bunRun ? bunRunCap(opts.bunRun) : coldBuildCap();
@@ -679,11 +681,13 @@ export async function startWhenSlotFrees(
         let queue = listQueue();
         ahead = queue.findIndex((t) => t.file === file);
         // A first pass starts only with a cold-build slot free; one behind the first in line also leaves the first's.
-        // A bun run waits for a run slot and for memory as the machine has it now (bunRunFits), and stops nothing.
+        // A bun run waits for a run slot and for memory as the machine has it now (bunRunFits), and stops nothing. One
+        // behind another bun run leaves that one's, wherever tsc's asks stand between them.
         const bunRoom = (): boolean => {
-          const { fits, running } = bunRunRoom(root, project, coldCap);
+          const head = queue.slice(0, Math.max(ahead, 0)).find((t): t is QueueTicket & { bunRun: number } => !!t.bunRun);
+          const { fits, running, short } = bunRunRoom(root, project, coldCap, head);
           coldRunning = running;
-          bunShort = !fits && !running;
+          bunShort = short;
           return fits;
         };
         const coldSlotFree = (): boolean => {
