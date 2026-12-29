@@ -19,7 +19,9 @@ const MAX_HEIGHT = 6000;
 // Fullscreen lifts the canvas into the browser's top layer, over the block's
 // fullscreen view and under its header. The frame stays where it is in the
 // page, so the canvas keeps running: moved or drawn again, it would start over.
-const LIFTED: CSSProperties = { position: "fixed", inset: "64px 0 0", width: "auto", height: "auto", maxWidth: "none", maxHeight: "none", margin: 0, padding: "0 32px 32px", border: 0, overflow: "auto", background: "transparent" };
+// It keeps the colours of that place too, so it brings their backdrop: the view
+// under it hangs off the body, which can wear another theme.
+const LIFTED: CSSProperties = { position: "fixed", inset: "64px 0 0", width: "auto", height: "auto", maxWidth: "none", maxHeight: "none", margin: 0, padding: "0 32px 32px", border: 0, overflow: "auto", background: "var(--sol-bg)" };
 
 /** A canvas that runs its own script, in a sandboxed frame (shared/render/liveCanvas.ts). It starts when it comes near
  *  the screen and is kept running for a while after it scrolls away, so coming back finds it as it was left. `closeFullscreen`
