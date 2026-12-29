@@ -60,13 +60,23 @@ export function sheetOfQuery(ctx: { db: any }, reader: string, argsJson: string)
  * A stored query answer as `viewer` may have it: on a limited sheet the cells
  * go, those read before the limit too, and a fixed line stands in their place.
  * `page` is the published page it is served on: a decision's page that showed
- * the sheet when it was limited goes on as it was (the limit keeps which).
+ * the sheet when it was limited keeps the cells it had then (holdsItsCells).
  */
-export async function withoutClosedCells<R extends { args_json: string; result_json?: string; error?: string; truncated?: boolean }>(
+export async function withoutClosedCells<R extends { args_json: string; result_json?: string; error?: string; truncated?: boolean; attempted_at?: number }>(
   ctx: { db: any }, row: R, reader: string, viewer: DocViewer, page?: Id<"artifacts">,
 ): Promise<R> {
   const id = sheetOfQuery(ctx, reader, row.args_json);
   const doc: Doc<"docs"> | null = id ? await ctx.db.get(id) : null;
-  if (!doc || (page && doc.owner_limit?.pages?.includes(page)) || (await limitLeavesOpen(ctx, doc, viewer))) return row;
+  if (!doc) return row;
+  // Never due while it holds them. One published anew with another range has none to keep.
+  if (page && doc.owner_limit?.pages?.includes(page) && (row.result_json || row.error)) return { ...row, attempted_at: Date.now() };
+  if (await limitLeavesOpen(ctx, doc, viewer)) return row;
   return { ...row, result_json: undefined, truncated: undefined, error: CLOSED_SHEET };
+}
+
+/** Whether this answer stands still: on a decision's page that showed the sheet when it was limited, no newer cells are read until it is open again. */
+export async function holdsItsCells(ctx: { db: any }, row: { reader: string; args_json: string; artifact_id: Id<"artifacts"> }): Promise<boolean> {
+  const id = sheetOfQuery(ctx, row.reader, row.args_json);
+  const doc: Doc<"docs"> | null = id ? await ctx.db.get(id) : null;
+  return !!doc?.owner_limit?.pages?.includes(row.artifact_id);
 }
