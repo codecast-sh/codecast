@@ -14,13 +14,15 @@ import { convexAuth, type ConvexAuthConfig } from "@convex-dev/auth/server";
 // ./functions would put this module, which http.ts and lib/access.ts import,
 // on the wrapped builder's import graph.
 import { query } from "./_generated/server";
-import { createAuthConfig } from "@platform/auth/convex";
+import { createAuthConfig, OTP_MAX_AGE_SECONDS } from "@platform/auth/convex";
+import { passwordResetPath } from "@codecast/shared/contracts/passwordResetLink";
 import { GITHUB_SIGN_IN_SCOPES, parseGithubScopes } from "@codecast/shared/contracts/githubScopes";
 import { internal } from "./_generated/api";
 import { advanceCurrentUserViewRevision } from "./principalViewRevisions";
 import { settleName } from "./lib/personNaming";
 import { deliver } from "./emails/send";
 import { passwordReset, verifyEmail } from "./emails/templates";
+import { siteUrl } from "./lib/siteUrl";
 
 /** Whether this deployment can run Google sign-in. */
 export function googleSignInConfigured(): boolean {
@@ -68,7 +70,11 @@ export function codecastAuthConfig() {
         await deliver(
           email,
           kind === "password-reset"
-            ? passwordReset({ code, email })
+            ? passwordReset({
+                email,
+                resetUrl: siteUrl().replace(/\/+$/, "") + passwordResetPath({ email, code }),
+                expiryMinutes: OTP_MAX_AGE_SECONDS / 60,
+              })
             : verifyEmail({ code, email }),
           kind,
         );

@@ -14,7 +14,7 @@ import {
 
 const ALL: Array<{ name: string; email: RenderedEmail }> = [
   { name: "verifyEmail", email: verifyEmail({ code: "A1B2C3", email: "dev@example.com" }) },
-  { name: "passwordReset", email: passwordReset({ code: "X9Y8Z7", email: "dev@example.com" }) },
+  { name: "passwordReset", email: passwordReset({ resetUrl: "https://codecast.sh/reset-password#email=dev%40example.com&token=X9Y8Z7", email: "dev@example.com", expiryMinutes: 15 }) },
   {
     name: "passwordChanged",
     email: passwordChanged({ email: "dev@example.com", changedAt: 1755172800000 }),
@@ -116,10 +116,11 @@ describe("codes", () => {
     expect(e.text).not.toContain("creating your");
   });
 
-  test("reset code appears in preheader, body, and text", () => {
-    const e = passwordReset({ code: "R3S3TT", email: "dev@example.com" });
-    expect(e.html).toContain("R3S3TT");
-    expect(e.text).toContain("R3S3TT");
+  test("a password reset carries its link in both parts", () => {
+    const resetUrl = "https://codecast.sh/reset-password#email=dev%40example.com&token=R3S3TT";
+    const e = passwordReset({ resetUrl, email: "dev@example.com", expiryMinutes: 15 });
+    expect(e.html.replaceAll("&amp;", "&")).toContain(`href="${resetUrl}"`);
+    expect(e.text).toContain(resetUrl);
   });
 });
 
@@ -193,7 +194,7 @@ describe("content specifics", () => {
   });
 
   test("preheader is present but hidden", () => {
-    const e = passwordReset({ code: "AAAAAA", email: "d@e.com" });
-    expect(e.html).toMatch(/display:none[^>]*>Your reset code is AAAAAA/);
+    const e = passwordReset({ resetUrl: "https://codecast.sh/reset-password", email: "d@e.com", expiryMinutes: 15 });
+    expect(e.html).toMatch(/display:none[^>]*>Open the link to choose a new password/);
   });
 });

@@ -194,6 +194,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["emails/send.ts:sendWelcome", arg(2)],
   ["emails/templates.ts:confirmNewEmail", arg(3)],
   ["emails/templates.ts:passkeyAdded", arg(2)],
+  ["emails/templates.ts:passwordReset", arg(2)],
   ["emails/templates.ts:welcome", arg(1)],
   ["expectations.ts:forProject", named(1)],
   ["expectations.ts:sourceSpeakers", named(1)],
