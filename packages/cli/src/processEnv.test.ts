@@ -1,6 +1,12 @@
-import { describe, expect, test } from "bun:test";
-import { envSessionLookup, followsCredentialStore, pickEnv, tmuxEnvNamesSession, tmuxSessionEnvUpdates } from "./processEnv";
+import { afterAll, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { envSessionLookup, followsCredentialStore, onDefaultTmuxSocket, pickEnv, tmuxEnvNamesSession, tmuxSessionEnvUpdates } from "./processEnv";
 import { parseExecStrings } from "./darwinProcess";
+import { snapshotProcessTable, staleTmuxServerKillPlan } from "./processTable";
+import { spawnSync } from "./proc";
+import { hasTmux } from "./tmux";
+import { tmuxSocketDir } from "./tmuxRoute";
 import { attributeProcesses, listedProcesses, processesStartedOutside, summarizeProcesses } from "./systemResources";
 import type { ResourceProcess } from "@codecast/shared/contracts";
 
@@ -145,5 +151,56 @@ describe("followsCredentialStore", () => {
   });
   test("an unreadable environment is unknown", () => {
     expect(followsCredentialStore(1, fleet, () => null)).toBeUndefined();
+  });
+});
+
+describe("onDefaultTmuxSocket", () => {
+  const base = fs.mkdtempSync("/tmp/cast-sock-");
+  afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+  const [ours, own] = ["a", "b"].map((d) => path.join(base, d));
+  for (const dir of [ours, own]) fs.mkdirSync(tmuxSocketDir({ TMUX_TMPDIR: dir }), { recursive: true, mode: 0o700 }); // tmux refuses a wider one
+  fs.symlinkSync(ours, path.join(base, "link"));
+  const on = (strings: string[] | null) => onDefaultTmuxSocket(7, { TMUX_TMPDIR: ours }, () => strings);
+
+  test("follows TMUX, then TMUX_TMPDIR, as tmux does", () => {
+    expect(on(["PATH=/bin", `TMUX_TMPDIR=${ours}`])).toBe(true);
+    expect(on(["PATH=/bin", `TMUX_TMPDIR=${base}/link`])).toBe(true);
+    expect(on(["PATH=/bin", "TMUX=", `TMUX_TMPDIR=${own}`])).toBe(false);
+    expect(on(["PATH=/bin"])).toBe(false);
+    expect(on(["PATH=/bin", `TMUX=${tmuxSocketDir({ TMUX_TMPDIR: ours })}/default,1,0`, `TMUX_TMPDIR=${own}`])).toBe(true);
+    expect(on(["PATH=/bin", `TMUX=${tmuxSocketDir({ TMUX_TMPDIR: ours })}/cast-x,1,0`])).toBe(false);
+  });
+
+  test("shows nothing when the environment or the directory cannot be read", () => {
+    expect(on(null)).toBe(false);
+    expect(on([])).toBe(false);
+    expect(on([`TMUX_TMPDIR=${ours}`])).toBe(false);
+    expect(on(["PATH=/bin", `TMUX_TMPDIR=${base}/gone`])).toBe(false);
+    expect(on(["PATH=/bin", "TMUX_TMPDIR=a"])).toBe(false);
+  });
+
+  test.if(hasTmux())("real servers: the orphan of the default socket is stale, one with its own TMUX_TMPDIR is not", () => {
+    const start = (dir: string) => {
+      const env: NodeJS.ProcessEnv = { ...process.env, TMUX_TMPDIR: dir };
+      delete env.TMUX;
+      const r = spawnSync("tmux", ["new-session", "-d", "-s", "x", "sleep 120", ";", "display-message", "-p", "#{pid}"], { env, encoding: "utf-8" });
+      const pid = Number(r.stdout.trim());
+      expect(pid).toBeGreaterThan(1);
+      return pid;
+    };
+    const pids: number[] = [];
+    try {
+      const orphan = start(ours); pids.push(orphan);
+      fs.rmSync(path.join(tmuxSocketDir({ TMUX_TMPDIR: ours }), "default"));
+      const live = start(ours); pids.push(live);
+      const backend = start(own); pids.push(backend);
+      const table = snapshotProcessTable().filter((p) => pids.includes(p.pid));
+      expect(table.map((p) => p.pid).sort()).toEqual([...pids].sort());
+      const plan = staleTmuxServerKillPlan(table, live, process.getuid?.(), (pid) => onDefaultTmuxSocket(pid, { TMUX_TMPDIR: ours }));
+      expect(plan.kill.map((s) => s.pid)).toEqual([orphan]);
+      expect(plan.restore).toEqual([]);
+    } finally {
+      for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
   });
 });
