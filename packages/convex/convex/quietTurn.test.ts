@@ -7,6 +7,7 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import type { SettleVerdict } from "./idleSummary";
 import schema from "./schema";
+import { writeMessageBatch } from "./messages";
 import { scheduleNeedsInputCheck } from "./managedSessions";
 import { scheduleParkCheck } from "./lib/parkCheck";
 import { enqueuePendingMessage } from "./pendingMessages";
@@ -244,7 +245,7 @@ for (const delivery_status of ["claimed", "delivery-started", "ambiguous"] as co
     const [message] = await w.queued();
     await w.t.run(ctx => ctx.db.patch(message!._id, { delivery_protocol_version: 1, delivery_status }));
     await pressStop(w);
-    expect((await w.row()).quiet_turn_stopped).toBe(true);
+    expect((await w.row()).quiet_turn_stopped_at).toBeGreaterThan(0);
     expect((await w.queued())[0]?.delivery_status).toBe(delivery_status);
     const commands = await w.t.run(ctx => ctx.db.query("daemon_commands").collect());
     expect(commands.filter(c => c.command === "escape")).toHaveLength(1);
@@ -302,6 +303,80 @@ test("without recovery the idle push keeps its original grace period", async () 
   expect(push.scheduledTime).toBeLessThanOrEqual(check.scheduledTime);
 });
 
+async function transcript(w: Awaited<ReturnType<typeof quiet>>, content: string, timestamp: number) {
+  await w.t.run(async ctx => {
+    await writeMessageBatch(ctx, (await ctx.db.get(w.id))!, {
+      conversation_id: w.id, echo_ids: true, messages: [
+        { role: "user", content, timestamp },
+        { role: "assistant", content: "Starting the fix now.", timestamp: timestamp + 1 },
+      ],
+    });
+  });
+}
+
+test("a new queued request retires the older continuation before delivery and Stop", async () => {
+  const w = await quiet("idle");
+  await w.settle("stalled");
+  const [older] = await w.queued();
+  const newer = await w.t.run(async ctx => {
+    const conv = (await ctx.db.get(w.id))!;
+    return enqueuePendingMessage(ctx, conv, conv.user_id, { content: "Fix the second test", human: true });
+  });
+  expect((await w.t.run(ctx => ctx.db.get(older!._id)))?.status).toBe("cancelled");
+  await w.t.run(ctx => ctx.db.patch(newer, { status: "delivered" }));
+  await w.patch({ last_person_turn_at: w.now, has_pending_messages: false });
+  await pressStop(w);
+  expect((await w.queued()).some(m => m.status === "pending")).toBe(false);
+});
+
+test("Stop finds a continuation still pending under an older turn key", async () => {
+  const w = await quiet("idle");
+  await w.settle("stalled");
+  await w.patch({ last_person_turn_at: w.now });
+  await pressStop(w);
+  expect((await w.queued())[0]?.status).toBe("cancelled");
+});
+
+test("only a fresh terminal request releases Stop during transcript sync", async () => {
+  const w = await quiet("idle");
+  await pressStop(w);
+  const stopped = (await w.row()).quiet_turn_stopped_at;
+  await transcript(w, "Fix the original test", stopped - 1000);
+  await transcript(w, "[Request interrupted by user]", stopped + 10);
+  expect((await w.row()).quiet_turn_stopped_at).toBe(stopped);
+  await transcript(w, "Fix the second test", stopped + 20);
+  expect((await w.row()).quiet_turn_stopped_at).toBeUndefined();
+  expect((await w.row()).last_person_turn_at).toBe(stopped + 20);
+  await w.patch({ updated_at: w.at });
+  await w.settle("stalled");
+  expect(await w.queued()).toHaveLength(1);
+}, 30_000);
+
+test("a late echo of a send before Stop does not release it", async () => {
+  const w = await quiet("idle");
+  const content = "Check the second test";
+  const sent = await w.t.run(async ctx => {
+    const conv = (await ctx.db.get(w.id))!;
+    return enqueuePendingMessage(ctx, conv, conv.user_id, { content, human: true });
+  });
+  await pressStop(w);
+  const stopped = (await w.row()).quiet_turn_stopped_at;
+  await w.t.run(async ctx => {
+    await writeMessageBatch(ctx, (await ctx.db.get(w.id))!, {
+      conversation_id: w.id, echo_ids: true,
+      messages: [{ role: "user", content, timestamp: stopped + 10, delivery_ids: [sent] }],
+    });
+  });
+  expect((await w.row()).quiet_turn_stopped_at).toBe(stopped);
+});
+
+test("a terminal request supersedes an undelivered continuation", async () => {
+  const w = await quiet("idle");
+  await w.settle("stalled");
+  await transcript(w, "Fix the second test", w.now);
+  expect((await w.queued())[0]?.status).toBe("cancelled");
+});
+
 test("only a new human send releases Stop, and replaying the old click is harmless", async () => {
   const w = await quiet("idle");
   await pressStop(w);
@@ -311,7 +386,7 @@ test("only a new human send releases Stop, and replaying the old click is harmle
       await enqueuePendingMessage(ctx, conv, conv.user_id, { content: "Continue", human });
     });
     await pressStop(w);
-    expect((await w.row()).quiet_turn_stopped).toBe(human ? undefined : true);
+    expect(!!(await w.row()).quiet_turn_stopped_at).toBe(!human);
   }
 });
 

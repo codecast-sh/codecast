@@ -1,6 +1,6 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, WORK_STARTING_DAEMON_COMMANDS, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
-import { cancelPendingMessageForUser, enqueuePendingMessage, quietTurnClientId, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
+import { cancelQuietTurn, enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
 import { parkOnCloudHost } from "./cloudPlacement";
 import { startQueuedForResume } from "./lib/startQueue";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
@@ -286,12 +286,8 @@ export async function insertEscapeCommand(
   // wins either order of the race with a classifier reply. The transcript
   // can arrive later and the harness may count the interruption as a turn.
   if (!args.release_queued) {
-    await ctx.db.patch(conv._id, { quiet_turn_stopped: true });
-    if (conv.last_person_turn_at && conv.has_pending_messages) {
-      await cancelPendingMessageForUser(ctx, conv.user_id, conv._id, {
-        clientId: quietTurnClientId(conv.last_person_turn_at),
-      }, "leave"); // Escape must reach the daemon even if delivery has begun.
-    }
+    await ctx.db.patch(conv._id, { quiet_turn_stopped_at: Date.now() });
+    await cancelQuietTurn(ctx, conv);
   }
   await ctx.db.insert("daemon_commands", {
     user_id: conv.user_id,

@@ -30,7 +30,7 @@ import { checkConversationAccess, isConversationOwner, teamVisibleConvTeam } fro
 import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
-import { canSendProductMessage, failBypassedInjectedMessages } from "./pendingMessages";
+import { cancelQuietTurn, canSendProductMessage, failBypassedInjectedMessages } from "./pendingMessages";
 import { isOwnRow, legacyEchoRows, pendingRowsForEcho, settleEchoedPending, settleEchoesOn, stampedEchoRows } from "./lib/echoSettle";
 import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
 import { personTurnAnswersPinPatch, personTurnStampPatch, isPersonCommand, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
@@ -1256,6 +1256,7 @@ export const addMessage = mutation({
     }
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
     const turnKind = pinTurnKind(sendMsg);
+    if (!sendMsg.queued && opener?.origin === "person" && args.timestamp) await supersedeQuietTurn(ctx, conversation, args.timestamp);
     Object.assign(convPatch, turnOpenerPatch(conversation, opener, turnKind ? msgTimestamp : null));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, turnKind === "person" ? msgTimestamp : null));
     Object.assign(convPatch, personTurnStampPatch(conversation, turnKind === "person" || answeredAsk || isPersonCommand(sendMsg) ? msgTimestamp : null));
@@ -1670,6 +1671,17 @@ export const writeHostedMessages = internalMutation({
   },
 });
 
+// pinTurnKind also counts interruptions. Only a fresh human opener can
+// supersede a queued continuation or release Stop during transcript sync.
+// Queue echoes already acted at send time. An undated replay proves no new request.
+async function supersedeQuietTurn(ctx: MutationCtx, conv: Doc<"conversations">, at: number) {
+  if (at <= (conv.last_person_turn_at ?? 0)) return;
+  await cancelQuietTurn(ctx, conv);
+  if (conv.quiet_turn_stopped_at && at > conv.quiet_turn_stopped_at) {
+    await ctx.db.patch(conv._id, { quiet_turn_stopped_at: undefined });
+  }
+}
+
 // Everything addMessages does once the writer is known to own the
 // conversation: the device fence, inserts and uuid rewrites, the pending echo
 // settle, the conversation patch (counts, previews, usage rollup, banners),
@@ -1705,6 +1717,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   let lastTurnOpener: TurnOpener | null = null;
   let lastTurnAt: number | null = null;
   let lastPersonTurnAt: number | null = null;
+  let lastHumanOpenerAt = 0;
   // The newest answer a person gave the agent's own question (lib/askAnswer), or command they invoked (isPersonCommand): it stamps last_person_turn_at and moves nothing else.
   let lastAskAnswerAt = 0;
   const askedBefore = args.messages.some((m) => m.role === "user" && m.tool_results?.length) ? await openAskIds(ctx, args.conversation_id) : new Set<string>();
@@ -1911,6 +1924,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     const sendMsg = { _id: messageId, role: msg.role, content: contentToStore, tool_results: safeToolResults, from_user_id: matchingPending?.from_user_id, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: msg.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
+    if (!sendMsg.queued && opener?.origin === "person" && msg.timestamp) lastHumanOpenerAt = Math.max(lastHumanOpenerAt, msg.timestamp);
     lastTurnOpener = opener ?? lastTurnOpener;
     const turnKind = pinTurnKind(sendMsg);
     if (turnKind) lastTurnAt = Math.max(lastTurnAt ?? 0, msgTimestamp);
@@ -2035,6 +2049,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       await onFreshApiErrorPark(ctx, conversation.user_id, nextBannerKind, args.conversation_id);
     }
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
+    if (lastHumanOpenerAt) await supersedeQuietTurn(ctx, conversation, lastHumanOpenerAt);
     Object.assign(convPatch, turnOpenerPatch(conversation, lastTurnOpener, lastTurnAt));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, lastPersonTurnAt));
     Object.assign(convPatch, personTurnStampPatch(conversation, Math.max(lastPersonTurnAt ?? 0, lastAskAnswerAt) || null));

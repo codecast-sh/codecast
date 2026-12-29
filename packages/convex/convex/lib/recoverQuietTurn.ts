@@ -34,7 +34,7 @@ export type Recovery = "unavailable" | "held" | "continued";
 export async function recoverQuietTurn(ctx: MutationCtx, conv: Doc<"conversations">, statusTs: number, read: "stalled" | "machine_wait"): Promise<Recovery> {
   const now = Date.now();
   if (!await canResumeHere(ctx, conv, now)) return "unavailable";
-  if (conv.quiet_turn_stopped || !conv.last_person_turn_at || conv.quiet_turn_continued_at === conv.last_person_turn_at || conv.pending_api_error || conv.is_subagent || conv.is_workflow_sub ||
+  if (conv.quiet_turn_stopped_at || !conv.last_person_turn_at || conv.quiet_turn_continued_at === conv.last_person_turn_at || conv.pending_api_error || conv.is_subagent || conv.is_workflow_sub ||
       conv.inbox_stashed_at || conv.inbox_dismissed_at || conv.inbox_snoozed_until ||
       conv.inbox_killed_at || conv.thread_state_status === "blocked" || userRestOf(conv) ||
       conv.start_queue_key != null || conv.has_pending_messages || conv.ended_at) return "held";

@@ -18,7 +18,7 @@ import { mutation, query, internalMutation, internalQuery, internalAction } from
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
 import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere, nameTwins, otherShortIdMatches } from "./conversationSessionLookup";
@@ -356,6 +356,15 @@ export async function bounceFromEndedSession(ctx: { db: any }, msg: any): Promis
 // Stop and recovery use the same queue key for a human turn.
 export const quietTurnClientId = (personTurn: number) => `quiet-turn:${personTurn}`;
 
+// The queue key belongs to the turn we continued. A newer request can
+// already be in the transcript while that older continuation is pending.
+export async function cancelQuietTurn(ctx: { db: any }, conv: Doc<"conversations">) {
+  if (!conv.quiet_turn_continued_at || !conv.has_pending_messages) return;
+  await cancelPendingMessageForUser(ctx, conv.user_id, conv._id, {
+    clientId: quietTurnClientId(conv.quiet_turn_continued_at),
+  }, "leave"); // Once delivery starts, Escape must still reach the daemon.
+}
+
 // Shared insert path for queueing a message to a conversation's daemon: dedups on
 // client_id, inserts the pending row, and wakes the conversation (un-dismisses,
 // flips completed→active). Both human sends (sendMessageToSession) and session→
@@ -449,6 +458,8 @@ export async function enqueuePendingMessage(
       .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)).first();
     if (existing) return existing._id;
   }
+
+  if (fields.human) await cancelQuietTurn(ctx, conversation);
 
   if (conversation.ended_at) {
     const messageId = await insertEnqueuedPendingMessage(ctx, {
@@ -599,7 +610,7 @@ export async function enqueuePendingMessage(
     ...(conversation.status === "completed" ? { status: "active" } : {}),
     ...wakeHideFields(conversation, { machine: hideWake }),
     ...(fields.origin !== "scheduler" && !fields.quiet && conversation.inbox_snoozed_until ? { inbox_snoozed_until: undefined } : {}),
-    ...(fields.human && conversation.quiet_turn_stopped ? { quiet_turn_stopped: undefined } : {}),
+    ...(fields.human && conversation.quiet_turn_stopped_at ? { quiet_turn_stopped_at: undefined } : {}),
     ...(answersThreadState ? answeredThreadStateFields() : {}),
     // New input opens a new turn, which owes its own report (workerSettle.ts).
     ...(conversation.reported_to_parent_at ? { reported_to_parent_at: undefined } : {}),
