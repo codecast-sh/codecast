@@ -20,13 +20,13 @@ function harness(over: Partial<{ fresh: boolean | "unfetched"; check: CheckResul
   // Each push's diff and record, in order, beside the push calls above.
   const around: string[] = [];
   const recorded: Array<PushChanges | null> = [];
-  const state = { fresh: true as boolean | "unfetched", check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, treeHasHeldList: true, prodNow: null as { drops: string[] } | null, ...over };
+  const state = { fresh: true as boolean | "unfetched", check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, treeHasHeldList: true, prodNow: null as { drops: string[] } | null, duringTypecheck: () => {}, ...over };
   const gate = new Gate({
     now: () => now,
     treeIsFresh: async () => state.fresh,
     base: over.base,
     signature: async () => sig,
-    typecheck: async () => { calls.typecheck += 1; return state.check; },
+    typecheck: async () => { calls.typecheck += 1; state.duringTypecheck(); return state.check; },
     push: async () => {
       calls.push += 1;
       around.push("push");
@@ -169,6 +169,24 @@ describe("gated convex push", () => {
     expect(signatureOf([{ rel: "teams.ts", mtimeMs: 11, size: 100 }, base[1]!])).not.toBe(a);
     expect(signatureOf([base[0]!, { rel: "_generated/api.d.ts", mtimeMs: 99, size: 9 }])).toBe(a);
     expect(signatureOf([base[1]!, base[0]!])).toBe(a);
+  });
+});
+
+describe("a main that moves while the typecheck runs", () => {
+  test.each([[false, "stale", "BEHIND origin/main"], ["unfetched", "unfetched", "'git fetch' of origin/main failed"]] as const)("a tree that is no longer known to hold it (%p) is not pushed, and goes out by itself once it is", async (fresh, said, why) => {
+    const h = harness();
+    h.state.duringTypecheck = () => { h.state.fresh = fresh; };
+    expect(await h.gate.tick()).toBe(said);
+    expect([h.calls, h.recorded]).toEqual([{ push: 0, typecheck: 1 }, []]);
+    expect(h.log.at(-1)).toContain(why);
+    h.state.duringTypecheck = () => {};
+    h.advance(STALE_RETRY_MS - 1);
+    expect(await h.gate.tick()).toBe("quiet");
+    h.state.fresh = true;
+    h.advance(1);
+    // No save in between; the new tree is typechecked again.
+    expect(await h.gate.tick()).toBe("pushed");
+    expect(h.calls).toEqual({ push: 1, typecheck: 2 });
   });
 });
 
