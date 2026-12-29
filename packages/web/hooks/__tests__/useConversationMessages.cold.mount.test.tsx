@@ -16,9 +16,10 @@ const React = await import("react");
 const h = React.createElement;
 
 const { getFunctionName } = await import("convex/server");
-const storeReal = { ...(await import("../../store/inboxStore")) };
-mock.module("../../store/inboxStore", () => ({ ...storeReal, ensureHydrated: async () => false }));
-const { useInboxStore } = storeReal;
+const { realInboxStore, restoreInboxStoreAfterAll } = await import("../../components/__tests__/mockInboxStore");
+mock.module("../../store/inboxStore", () => ({ ...realInboxStore, ensureHydrated: async () => false }));
+restoreInboxStoreAfterAll();
+const useInboxStore = realInboxStore.useInboxStore as typeof import("../../store/inboxStore").useInboxStore;
 let token: string | null = "test-reader";
 const authReal = { ...(await import("@convex-dev/auth/react")) };
 mock.module("@convex-dev/auth/react", () => ({ ...authReal, useAuthToken: () => token }));
