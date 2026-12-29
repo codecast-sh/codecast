@@ -30,11 +30,11 @@ function offsetAt(at: number, timeZone: string): number {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - at;
 }
 
-/** The instant a zone's clock reads this, or null when it never does (a day that is not in the month, the hour the clocks skip). */
-function instantOf(wall: number, timeZone: string): number | null {
-  const guess = wall - offsetAt(wall, timeZone);
-  const at = wall - offsetAt(guess, timeZone);
-  return at + offsetAt(at, timeZone) === wall ? at : null;
+/** Every instant a zone's clock reads this. At a fall-back hour there are two, so the caller must refuse it. */
+function instantsOf(wall: number, timeZone: string): number[] {
+  const DAY = 86_400_000;
+  const offsets = new Set([offsetAt(wall - 2 * DAY, timeZone), offsetAt(wall, timeZone), offsetAt(wall + 2 * DAY, timeZone)]);
+  return [...new Set([...offsets].map((offset) => wall - offset).filter((at) => at + offsetAt(at, timeZone) === wall))].sort();
 }
 
 /** The time a person wrote, as epoch ms. Throws, saying what to write, when it does not name one instant. */
@@ -62,7 +62,9 @@ export function parseUntilTime(raw: string, now: number): number {
   }
   const named = zoneNamed(zone);
   if (!named) return fail(`"${zone}" is not a time zone it knows`);
-  return instantOf(wall, named) ?? fail(`the clocks in ${named} skip that time`);
+  const instants = instantsOf(wall, named);
+  if (instants.length > 1) return fail(`the clocks in ${named} repeat that ambiguous time; give an explicit offset`);
+  return instants[0] ?? fail(`the clocks in ${named} skip that time`);
 }
 
 /** The whole flag. No "::" leaves the sentence alone, so an edit moves only the time; an empty one after it takes the sentence off. */
