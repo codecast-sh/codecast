@@ -240,7 +240,7 @@ export const claimRefresh = internalMutation({
     if (args.force) {
       // The owner asked (cast publish data --refresh): due now, but a running refresh still holds.
       const rows = await ctx.db.query("page_queries").withIndex("by_artifact", (q) => (args.query_id ? q.eq("artifact_id", args.artifact_id).eq("query_id", args.query_id) : q.eq("artifact_id", args.artifact_id))).collect();
-      for (const row of rows) if (!(row.lease_until && row.lease_until > now)) await ctx.db.patch(row._id, { refreshed_at: undefined, attempted_at: undefined });
+      for (const row of rows) if (!(row.lease_until && row.lease_until > now) && !(await holdsItsCells(ctx, row))) await ctx.db.patch(row._id, { refreshed_at: undefined, attempted_at: undefined });
     }
     return await claimStale(ctx, args.artifact_id, args.query_id ?? null, now);
   },

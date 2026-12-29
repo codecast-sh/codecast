@@ -46,6 +46,8 @@ export type LimitResult = {
   /** The plans it is the document of, that the caller may read: a plan takes its document's heading as its title and the
    *  first paragraph as its goal. Those words stay; none are copied while it is limited. */
   plans?: string[];
+  /** Those of `plans` whose public page is on and stays on. */
+  public_plans?: string[];
   /** The published pages that show cells of this sheet: `pages` stop, `decision_pages` go on. */
   pages?: string[];
   decision_pages?: string[];
@@ -90,12 +92,12 @@ async function decisionsHolding(ctx: MutationCtx, userId: Id<"users">, doc: Doc<
   return out;
 }
 
-async function plansHolding(ctx: MutationCtx, userId: Id<"users">, doc: Doc<"docs">): Promise<string[]> {
+async function plansHolding(ctx: MutationCtx, userId: Id<"users">, doc: Doc<"docs">): Promise<Doc<"plans">[]> {
   const rows = await ctx.db.query("plans").withIndex("by_doc_id", (q) => q.eq("doc_id", doc._id)).collect();
   const back = doc.plan_id ? await ctx.db.get(doc.plan_id) : null;
   if (back && !rows.some((p) => p._id === back._id)) rows.push(back);
-  const out: string[] = [];
-  for (const plan of rows) if (await canAccessPlan(ctx, userId, plan)) out.push(plan.short_id);
+  const out: Doc<"plans">[] = [];
+  for (const plan of rows) if (await canAccessPlan(ctx, userId, plan)) out.push(plan);
   return out;
 }
 
@@ -152,14 +154,16 @@ export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, arg
     for (const page of pages) if (await mayNamePage(ctx, page, userId)) out.push(page.slug);
     return out;
   };
-  const found = { decisions: await decisionsHolding(ctx, userId, doc), plans: await plansHolding(ctx, userId, doc), pages: await named(showing.plain), decision_pages: await named(showing.ofDecisions) };
+  const own = workspaceKey({ type: "personal", userId: doc.user_id });
+  const holding = await plansHolding(ctx, userId, doc);
+  const plans = await sharedPlanShowing(ctx, doc, own);
+  const stillPublic = holding.filter((p) => p.share_token && !plans.some((q) => q._id === p._id));
+  const found = { decisions: await decisionsHolding(ctx, userId, doc), plans: holding.map((p) => p.short_id), public_plans: stillPublic.map((p) => p.short_id), pages: await named(showing.plain), decision_pages: await named(showing.ofDecisions) };
   const stays = { ...Object.fromEntries(Object.entries(found).filter(([, ids]) => ids.length)), ...(showing.unread ? { pages_unread: true as const } : {}) };
   if (roles.length && !args.confirm) return { ...base, ...stays, roles, limited: false, changed: false, needs_confirmation: true };
 
-  const own = workspaceKey({ type: "personal", userId: doc.user_id });
   // The links go first, while the rows still say which team they were in.
   await claimShareToken(ctx, "docs", doc, null, userId);
-  const plans = await sharedPlanShowing(ctx, doc, own);
   for (const plan of plans) await claimShareToken(ctx, "plans", plan, null, userId);
   await ctx.db.patch(doc._id, { workspace: own, readers: undefined, owner_limit: { workspace: key, ...(doc.readers?.length ? { readers: doc.readers } : {}), ...(showing.ofDecisions.length ? { pages: showing.ofDecisions.map((p) => p._id) } : {}) } });
   for (const { role, kind, session } of held) {
