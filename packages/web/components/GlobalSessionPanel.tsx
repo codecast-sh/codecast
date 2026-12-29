@@ -82,7 +82,7 @@ import { AccountPoolFeeder, BlockedSessionsBanner } from "./BlockedSessionsBanne
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
 import { useMachineWaits } from "../hooks/useMachineWaits";
-import { blockedForPerson, continuable, waitsForPerson } from "../lib/needsPerson";
+import { blockedForPerson, continuable, movableWaits, waitsForPerson } from "../lib/needsPerson";
 import { useAppOffline } from "../hooks/useAppOffline";
 import { machineWaitReason, machineWaitStatusLabel } from "../lib/machineWait";
 import type { Device } from "../lib/deviceRow";
@@ -1563,10 +1563,10 @@ function SessionListPanelImpl({
   const machineWaits = useMemo(() => {
     if (appOffline || rawMachineWaits.length === 0) return [];
     const blockedIds = new Set(blockedSessions.map((sess) => sess._id));
-    return rawMachineWaits
+    return movableWaits(rawMachineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id))
       .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id) && !isOwnedChildRow(r.row, meId)) }))
       .filter((w) => w.rows.length > 0);
-  }, [appOffline, rawMachineWaits, blockedSessions, meId]);
+  }, [appOffline, rawMachineWaits, s.machineRoster, blockedSessions, meId]);
   const waitsToAct = useMemo(
     () => waitsForPerson(machineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id)),
     [machineWaits, s.machineRoster],

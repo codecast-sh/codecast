@@ -9,12 +9,13 @@
 //     is spent: a continue would only stop again, until one reopens;
 //   - a session on a machine kept for its records: the server refuses to
 //     continue it while that stands, and picks it up afterwards. Its own card
-//     says so, and neither the banner nor the pill lists it (continuable). One
-//     that waits for a review instead (a safety stop) is still listed;
+//     says so, and neither the banner nor the pill lists it (continuable), nor
+//     a message that waits there (movableWaits). A safety stop, which waits for
+//     a review instead, is still listed;
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
 import type { MachineWait } from "@codecast/shared/contracts";
-import { isRecordsReservation, pendingProposal, recoveryModeOf, switchUsagePercent, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
+import { isRecordsReservation, pendingProposal, recoveryModeOf, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
 import { runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
 import { blockedLanes, loginMachine, switchView, type LaneDevice, type LanePoolRow } from "./blockedLanes";
 import { codexSessionLogin, isCodexAgent } from "./limitContinue";
@@ -69,10 +70,13 @@ export function bannerProposal<D extends ProposingDevice>(sessions: ReadonlyArra
 
 type Parked = OnMachine & { _id: string; pending_api_error_kind?: string | null; pending_api_error_at?: number | null; updated_at?: number; model?: string | null };
 
+type ReservationOf = (deviceId: string) => { reserved_for?: string | null } | undefined;
+
 /** The parks a continue or a review can end: all but those on a machine kept
- *  for its records, which the server refuses to continue. */
-export function continuable<S extends Parked>(all: S[], deviceOf: (deviceId: string) => { reserved_for?: string | null } | undefined): S[] {
-  return all.filter((s) => UNREVIVABLE_BANNER_KINDS.has(s.pending_api_error_kind ?? "") || !s.owner_device_id || !isRecordsReservation(deviceOf(s.owner_device_id)));
+ *  for its records, which the server refuses to continue. A full context window
+ *  is one of those: Continue sends it /compact. */
+export function continuable<S extends Parked>(all: S[], deviceOf: ReservationOf): S[] {
+  return all.filter((s) => s.pending_api_error_kind === "safety" || !s.owner_device_id || !isRecordsReservation(deviceOf(s.owner_device_id)));
 }
 
 /** `rows`: the parks that are the person's now. `atReset`: some wait for an
@@ -90,11 +94,17 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   // Judged apart: a meter that shows an account spent holds a limit park, and
   // need not hold a session another error stopped (blockedLanes).
   const waiting = [limited, others].flatMap((sessions) => blockedLanes({ sessions, executorFor, loginMachineFor: loginMachine(accounts, now), pool, now })).filter((lane) => lane.state === "wait");
-  const spent = new Set(waiting.filter((lane) => !lane.keptOff.some((a) => switchUsagePercent(a.usage, now) !== null)).flatMap((lane) => lane.sessionIds));
+  const spent = new Set(waiting.filter((lane) => !lane.keptOff.some((a) => a.measured)).flatMap((lane) => lane.sessionIds));
   const signInEnds = new Set(waiting.filter((lane) => lane.signIn).flatMap((lane) => lane.sessionIds));
   const rows = blocked.filter((s) => signInEnds.has(s._id) || (!spent.has(s._id)
     && (s.pending_api_error_kind !== "limit" || now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS)));
   return { rows, atReset: waiting.length > 0 };
+}
+
+/** The machine waits something can end: nothing is delivered on a machine kept
+ *  for its records, or moved off it, while that stands. */
+export function movableWaits<Row>(waits: MachineWait<Row>[], deviceOf: ReservationOf): MachineWait<Row>[] {
+  return waits.filter((w) => !isRecordsReservation(deviceOf(w.deviceId)));
 }
 
 export function waitsForPerson<Row>(waits: MachineWait<Row>[], deviceOf: (deviceId: string) => Parameters<typeof machineWaitReason>[0]): MachineWait<Row>[] {
