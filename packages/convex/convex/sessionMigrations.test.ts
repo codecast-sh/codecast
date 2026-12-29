@@ -1,3 +1,4 @@
+import { landedStage, RESUME_STILL_QUEUED } from "@codecast/shared/contracts/moveRehearsal";
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import {
@@ -667,6 +668,16 @@ describe("settleLateResume", () => {
     expect(rowsOf(db)[0].status).toBe("failed");
     await settleLateResume({ db }, resume, NOW + 10);
     expect(rowsOf(db)[0]).toMatchObject({ status: "done", error: undefined, finished_at: NOW + 10 });
+    // Counted as moved while the resume was still queued: its start clears that note.
+    rowsOf(db)[0].stage = `moved to box; ${RESUME_STILL_QUEUED}`;
+    await settleLateResume({ db }, resume, NOW + 20);
+    expect(rowsOf(db)[0]).toMatchObject({ status: "done", stage: "running on the destination" });
+    // Still starting when the runner left, then refused there; a row already running is not touched by it.
+    await settleLateResume({ db }, resume, NOW + 25, "No local checkout");
+    expect(rowsOf(db)[0].status).toBe("done");
+    rowsOf(db)[0].stage = landedStage("box", true);
+    await settleLateResume({ db }, resume, NOW + 30, "No local checkout");
+    expect(rowsOf(db)[0]).toMatchObject({ status: "failed", error: "moved, but the resume there failed: No local checkout" });
   });
 });
 
