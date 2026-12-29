@@ -4,6 +4,7 @@
 // and spent its 5 hour window in half an hour. Here a machine counts who is
 // already on each account, moves still on their way included, and
 // rankForMachine (shared accountRank.ts) orders the accounts by that.
+import type { AccountChoice } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
 import { fleetAccount } from "../ccAccountsShared";
 
@@ -48,4 +49,15 @@ export function keptAccounts(
   return new Set(shares
     .filter((s) => !s.team_id && s.device_ids?.includes(deviceId) && s.device_ids.every((id) => local.has(id)))
     .map((s) => key(s.email)));
+}
+
+/** What this machine weighs beside the meters when it picks its next account. */
+export async function accountChoice(ctx: { db: any }, machine: Doc<"devices">, online: Doc<"devices">[], now: number): Promise<AccountChoice> {
+  const machines = machinesByAccount(online, machine.device_id, now);
+  if (machine.is_remote) return { machines };
+  const [shares, devices] = await Promise.all([
+    ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", machine.user_id)).collect(),
+    ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", machine.user_id)).collect(),
+  ]);
+  return { machines, kept: keptAccounts(shares, devices, machine.device_id) };
 }

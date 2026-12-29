@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { isUsageExhausted } from "@codecast/shared/contracts";
 import { poolUsageOverlay } from "../accountPool";
+import { autoSwitchCheck } from "../accountSwitch";
 import { makeFakeDb } from "../testDb";
-import { accountAtLimit, markLimits, sessionLimitUntil, withLimitMark } from "./limitMarks";
+import { accountAtLimit, applyLimitMarks, markLimits, sessionLimitUntil, withLimitMark } from "./limitMarks";
 
 const HOUR = 3600_000;
 const at = Date.UTC(2026, 11, 28, 15, 47);
@@ -81,23 +82,94 @@ test("a meter read after the banner outranks the mark, and the mark ends at the 
 
 // 2026-12-28: jennifer's meter was 11 hours old, so each machine in turn moved
 // onto it although sessions elsewhere had already been refused.
-test("one machine's banner takes the account out for the owner's other machines", async () => {
-  const now = Date.now();
-  const reset = new Date(Math.ceil((now + 2 * HOUR) / 60_000) * 60_000);
-  const h = reset.getUTCHours();
-  const banner = `You've hit your 5-hour limit · resets ${h % 12 || 12}:${String(reset.getUTCMinutes()).padStart(2, "0")}${h < 12 ? "am" : "pm"} (UTC)`;
-  const copy = { name: "pool-j", email: "j@x.com", pool_share_id: "account_shares_j" };
-  const device = { _id: "devices_1", user_id: "users_1", device_id: "one", is_remote: true, cc_accounts: { fleet_store: true, launch_profile: "pool-j", active_since: now - HOUR, profiles: [copy] } } as any;
-  const db = makeFakeDb({
-    devices: [device, { _id: "devices_mac", user_id: "users_1", device_id: "mac", last_seen: now, cc_accounts: { profiles: [{ name: "j", email: "j@x.com", usage: { fetched_at: now - 11 * HOUR, session: { percent: 100, resets_at: now - 10 * HOUR } } }] } }],
-    account_shares: [{ _id: "account_shares_j", user_id: "users_1", email: "j@x.com", holder_device_id: "mac" }],
-    messages: [{ _id: "messages_1", conversation_id: "conversations_1", role: "assistant", content: banner, timestamp: now - 1000 }],
-    conversations: [], team_memberships: [], users: [{ _id: "users_1" }],
+describe("one machine's banner takes the account out everywhere", () => {
+  const spent = (r: Date) => ({ percent: 100, resets_at: r.getTime() });
+  /** A Mac signed in to the account, and a cloud host that draws it from the pool and was refused. */
+  function world() {
+    const now = Date.now();
+    const resetIn = (hours: number) => new Date(Math.ceil((now + hours * HOUR) / 60_000) * 60_000);
+    const banner = (r: Date) => `You've hit your 5-hour limit · resets ${r.getUTCHours() % 12 || 12}:${String(r.getUTCMinutes()).padStart(2, "0")}${r.getUTCHours() < 12 ? "am" : "pm"} (UTC)`;
+    const own = { name: "j", email: "J@x.com", usage: { fetched_at: now - 11 * HOUR, session: { percent: 100, resets_at: now - 10 * HOUR } } as any };
+    const copy = { name: "pool-j", email: "j@x.com", pool_share_id: "account_shares_j" };
+    const host = { _id: "devices_1", user_id: "users_1", device_id: "one", is_remote: true, last_seen: now, cc_accounts: { fleet_store: true, launch_profile: "pool-j", active_since: now - HOUR, profiles: [copy] } } as any;
+    const mac = { _id: "devices_mac", user_id: "users_1", device_id: "mac", last_seen: now, cc_auto_switch: false, cc_auto_continue: false, cc_recovery_ask: false, cc_accounts: { profiles: [own] } } as any;
+    const share = { _id: "account_shares_j", user_id: "users_1", email: "j@x.com", holder_device_id: "mac" } as any;
+    const tables: Record<string, any[]> = {
+      devices: [host, mac], account_shares: [share], messages: [], conversations: [], team_memberships: [], users: [{ _id: "users_1" }],
+      daemon_commands: [], pending_messages: [], recovery_passes: [],
+    };
+    const db = makeFakeDb(tables);
+    /** A session on `device` refused at `ts`, with the reset its banner prints. */
+    const refuse = (device: string, ts: number, reset: Date) => {
+      const n = tables.conversations.length + 1;
+      const park = { _id: `conversations_${n}`, user_id: "users_1", session_id: `s${n}`, agent_type: "claude_code", owner_device_id: device, pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: ts, updated_at: ts } as any;
+      tables.conversations.push(park);
+      tables.messages.push({ _id: `messages_${n}`, conversation_id: park._id, role: "assistant", content: banner(reset), timestamp: ts });
+      return park;
+    };
+    const mark = (machine: any, park: any) => markLimits({ db }, machine, [park], () => poolUsageOverlay({ db } as any, "users_1" as any, machine.cc_accounts.profiles), now);
+    const meter = async (profile: any) => (await poolUsageOverlay({ db } as any, "users_1" as any, [profile]))[0].usage?.session;
+    const pass = (device_id?: string) => (autoSwitchCheck as any)._handler(
+      { db, scheduler: { async runAt() {}, async runAfter() {} } }, { user_id: "users_1", ...(device_id ? { device_id } : {}) });
+    return { now, resetIn, own, copy, host, mac, share, tables, refuse, mark, meter, pass };
+  }
+
+  test("for other machines that draw it, and for the machine that signed in to it", async () => {
+    const w = world();
+    const reset = w.resetIn(2);
+    expect((await w.meter(w.copy)).resets_at).toBeLessThan(w.now);
+    const marks = await w.mark(w.host, w.refuse("one", w.now - 1000, reset));
+    expect(applyLimitMarks([{ email: "j@x.com" }] as any[], marks, w.now)).toEqual([{ email: "j@x.com", usage: { fetched_at: w.now - 1000, session: spent(reset), extra: undefined } }]);
+    expect(await w.meter(w.copy)).toEqual(spent(reset));
+    // The owner's own profile, alone and beside a pool copy.
+    expect(await w.meter(w.own)).toEqual(spent(reset));
+    // An unmeasured own login that borrows the pooled meter reads it as spent too.
+    expect(await w.meter({ name: "pool-j-local", email: "j@x.com" })).toEqual(spent(reset));
   });
-  const read = async () => (await poolUsageOverlay({ db } as any, "users_1" as any, [copy as any]))[0].usage;
-  expect((await read()).session.resets_at).toBeLessThan(now);
-  const park = { _id: "conversations_1", owner_device_id: "one", pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now - 1000 } as any;
-  const seen = await markLimits({ db }, device, [park], [copy as any], now);
-  expect((seen[0] as any).usage.session).toEqual({ percent: 100, resets_at: reset.getTime() });
-  expect((await read()).session).toEqual({ percent: 100, resets_at: reset.getTime() });
+
+  test("a second refusal of the same reset outranks a meter read between the two", async () => {
+    const w = world();
+    const reset = w.resetIn(2);
+    await w.mark(w.host, w.refuse("one", w.now - 60_000, reset));
+    w.own.usage = { fetched_at: w.now - 30_000, session: { percent: 40, resets_at: reset.getTime() } };
+    expect((await w.meter(w.copy)).percent).toBe(40);
+    await w.mark(w.host, w.refuse("one", w.now - 1000, reset));
+    expect(await w.meter(w.copy)).toEqual(spent(reset));
+  });
+
+  test("a machine that reports an older banner late changes nothing", async () => {
+    const w = world();
+    const reset = w.resetIn(4);
+    await w.mark(w.host, w.refuse("one", w.now - 1000, reset));
+    const newest = { limit_until: w.share.limit_until, limit_seen_at: w.share.limit_seen_at };
+    expect(newest).toEqual({ limit_until: reset.getTime(), limit_seen_at: w.now - 1000 });
+    await w.mark(w.host, w.refuse("one", w.now - 60_000, reset));
+    expect(w.share).toMatchObject(newest);
+  });
+
+  test("with recovery off, the pass acts on nothing and still marks the account", async () => {
+    const w = world();
+    const reset = w.resetIn(2);
+    w.refuse("one", w.now - 1000, reset);
+    expect(await w.pass()).toEqual({ acted: "off" });
+    expect(w.share).toMatchObject({ limit_until: reset.getTime(), limit_seen_at: w.now - 1000 });
+    expect(w.tables.daemon_commands).toEqual([]);
+  });
+
+  test("a machine kept for its records tells the others and starts nothing", async () => {
+    const w = world();
+    const reset = w.resetIn(2);
+    w.host.reserved_for = "records, until the lead lifts it";
+    w.refuse("one", w.now - 1000, reset);
+    await w.pass();
+    expect(w.share.limit_until).toBe(reset.getTime());
+    expect(w.tables.daemon_commands).toEqual([]);
+    expect(w.tables.pending_messages).toEqual([]);
+  });
+
+  test("a stop older than the window is not read again", async () => {
+    const w = world();
+    const marks = await markLimits({ db: { query: () => { throw new Error("read"); } } }, w.host, [w.refuse("one", w.now - 6 * HOUR, w.resetIn(2))], async () => [], w.now);
+    expect(marks.size).toBe(0);
+  });
 });
