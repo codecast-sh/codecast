@@ -1,6 +1,7 @@
 // The line's queued resumes (cast workflow resume --queue, an incident's close, a machine's death): planned ahead of new
 // starts in each pass of the line's sweep (orgLine.planSweep) and carried out one by one (orgLine.sweep).
 import { internalMutation } from "./functions";
+import { recordsMachines } from "./lib/recordsHold";
 import { runMachine } from "./lib/runMachine";
 import { isTaskUnblocked } from "./taskWaits";
 import { resumeQueuedRun } from "./failedRunResume";
@@ -13,6 +14,13 @@ const QUEUED_RESUMES_READ = 200;
 /** A run no runner claimed that waited this long is old work: it resumes in a pass of its own (resumeOldCore). */
 export const OLD_RESUME_MS = 24 * 60 * 60_000;
 const isOld = (run: any, now: number) => !run.runner_device && now - run.resume_queued.since > OLD_RESUME_MS;
+
+/** The machine a queued run resumes on. None while that machine is kept for its records, where nothing starts by itself
+ *  (lib/recordsHold.ts): the run stays queued until the reservation ends. */
+async function resumeMachine(ctx: Ctx, run: any): Promise<string | undefined> {
+  const device = await runMachine(ctx, run);
+  return device && !(await recordsMachines(ctx, run.user_id)).has(device) ? device : undefined;
+}
 
 /**
  * Failed runs queued to resume (cast workflow resume --queue), oldest first, each on its own machine while that
@@ -29,7 +37,7 @@ export async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loa
   for (const run of queued) {
     if (out.length >= MAX_STARTS_PER_SWEEP) break;
     if (isOld(run, now) !== old || (old && !(await stillWanted(ctx, run)))) continue;
-    const device = await runMachine(ctx, run);
+    const device = await resumeMachine(ctx, run);
     if (!device) continue;
     const role = run.org_role_id ? roles.find((r) => String(r._id) === String(run.org_role_id)) : null;
     // Outside any line (a person's Ship): it resumes now, on its own machine, as `cast workflow resume` would, and
@@ -87,7 +95,7 @@ const queuedPlace = (run: any, device: string): RunPlace => ({ device, user: Str
 export async function resumePlanned(ctx: Ctx, runId: string, now = Date.now()): Promise<string | null> {
   const run = await ctx.db.get(runId);
   const role = run?.org_role_id ? await ctx.db.get(run.org_role_id) : null;
-  const device = run?.resume_queued ? await runMachine(ctx, run) : undefined;
+  const device = run?.resume_queued ? await resumeMachine(ctx, run) : undefined;
   if (!device) return null;
   if (!(await inLineScope(ctx, run, role, device))) return resumeQueuedRun(ctx, run._id, now);
   if (!(await linesRunIn(ctx, queuedScope(run, role), new Map()))) return null;

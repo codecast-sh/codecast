@@ -106,6 +106,16 @@ describe("runs on a machine that is gone", () => {
     expect(await gone.plan()).toEqual([]);
   });
 
+  test("a machine kept for its records is not gone, however long it is off, until its reservation ends", async () => {
+    const w = await world();
+    const { run } = await w.newRun();
+    const reserve = (reserved_for?: string) => w.t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { reserved_for }); });
+    await reserve("records");
+    expect([await w.plan(), await w.end(run, true), (await w.get(run)).status]).toEqual([[], false, "running"]);
+    await reserve(undefined);
+    expect((await w.plan()).map((g) => g.run_id)).toEqual([run]);
+  });
+
   test("a run whose task waits on a blocker or has a card open is left as it is, until neither holds", async () => {
     const w = await world();
     const blocker = await w.newRun({ status: "completed" });

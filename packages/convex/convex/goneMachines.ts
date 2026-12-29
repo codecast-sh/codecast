@@ -5,9 +5,10 @@
 // line's queue for another machine, anything else stops with a blocker its people are told of.
 //
 // A paused run waits on a person, not a machine, so it is left until its card is answered (it reads running then). So is
-// one whose task has a card still open, or a blocker: whoever parked it says when it goes on.
+// one whose task has a card still open, or a blocker: whoever parked it says when it goes on. A machine kept for its
+// records (lib/recordsHold.ts) is not gone however long it is off: its runs wait until the reservation ends.
 import { v } from "convex/values";
-import { deviceDisplayName } from "@codecast/shared/contracts";
+import { deviceDisplayName, isRecordsReservation } from "@codecast/shared/contracts";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -40,6 +41,7 @@ async function goneMachine(ctx: Ctx, run: Doc<"workflow_runs">, now: number): Pr
   const device = await runMachine(ctx, run);
   if (!device) return null;
   const row = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", device)).first();
+  if (isRecordsReservation(row)) return null;
   const seen = row?.last_seen ?? run.updated_at;
   if (now - seen < GONE_AFTER_MS) return null;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
