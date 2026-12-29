@@ -180,3 +180,18 @@ test("its author revises the rest without being handed the closed part", async (
   expect(taken.changes[0].status).toBe("removed");
   expect(says(taken)).toBe(false);
 });
+
+test("its author is told the closed part is already decided without its words", async () => {
+  const w = await world({ sessionRunsAs: "member" });
+  await post(w, [edit, goal], { api_token: w.token("member"), title: "The crew in May", summary_md: "A goal and a charter." });
+  const refusal = (op: Record<string, unknown>): Promise<string> => w.t.mutation(api.orgProposals.revise, { api_token: w.token("member"), proposal: "op-1", from_session: "sess-harbor", ops: [op] } as any).then(() => { throw new Error("went through"); }, (e: Error) => e.message);
+  await w.as("admin").mutation(api.orgProposals.decide, { change_id: "op-1#1", verdict: "skip" } as any);
+  const ops = [{ op: "remove", seq: 1 }, { op: "amend", seq: 1, edits: { edits: [{ op: "add", line: "Shorter" }] } }];
+  for (const op of ops) expect(says(await refusal(op))).toBe(true);
+  await w.limit("owner", w.ids.charter, { confirm: true });
+  for (const op of ops) {
+    const said = await refusal(op);
+    expect(said).toContain("is already skipped; a revise never touches a change a person decided");
+    expect(says(said)).toBe(false);
+  }
+});
