@@ -12,7 +12,7 @@ import { RetryQueue } from "./retryQueue.js";
 import { markLaunched, takeExcludedPaths } from "./syncScope.js";
 import { codecastPath } from "./codecastDir.js";
 import type { Config } from "./config/types.js";
-import type { SyncService } from "./syncService.js";
+import { SyncService } from "./syncService.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 
 const FOLDER = "/side/notes";
@@ -159,9 +159,9 @@ test("a folder guessed from the transcript's directory name is kept only when it
 const line = (messageUuid: string, content = messageUuid) => ({ messageUuid, role: "human", content, timestamp: 1 });
 
 /** A daemon with this queue file, a server that is up, and the sessions its cache knows. */
-function daemonWith(name: string, cache: Record<string, string>) {
+function daemonWith(name: string, cache: Record<string, string>, service?: SyncService) {
   const calls: Array<{ method: string; args: any[] }> = [];
-  const syncService = new Proxy({} as SyncService, {
+  const syncService = service ?? new Proxy({} as SyncService, {
     get: (_target, method) => typeof method === "symbol" || method === "then" ? undefined : async (...args: unknown[]) => { calls.push({ method, args }); return method === "createConversation" ? `created-${name}` : undefined; },
   });
   const persistPath = path.join(scratch, `${name}.json`);
@@ -231,6 +231,33 @@ test("a line the daemon wrote itself waits with the write it was merged into, an
   expect(await daemon.release(CHOSEN)).toBe(2);
   await daemon.drain();
   expect(daemon.sent()).toEqual(["from the transcript", "from the daemon", "whole", "after"]);
+}, 60_000);
+
+test("a held copy never shortens the line the server has, when the server cannot say at first which lines it has", async () => {
+  // A line of Grok grows under one uuid, and the server takes whatever text comes for it.
+  const rows = new Map([["turn", "the whole answer"]]);
+  const service = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
+  let lookups = 0;
+  (service as any).client = {
+    query: async (_name: string, args: { message_uuids: string[] }) => {
+      if (++lookups === 1) throw new Error("Server Error");
+      return args.message_uuids.filter((uuid) => rows.has(uuid));
+    },
+    mutation: async (_name: string, args: { messages: Array<{ message_uuid: string; content: string }> }) => {
+      for (const message of args.messages) rows.set(message.message_uuid, message.content);
+      return { inserted: args.messages.length, ids: [] };
+    },
+  };
+  const daemon = daemonWith("grown", {}, service);
+  setActiveConfigForTests(LEFT_OUT);
+  await daemon.drain((queue) => queue.add("addMessages", { conversationId: "c", scope: { folder: FOLDER, launched: false }, messages: [line("turn", "the wh"), line("missing")] }));
+  expect(lookups).toBe(0);
+
+  setActiveConfigForTests(CHOSEN);
+  expect(await daemon.release(CHOSEN)).toBe(1);
+  await daemon.drain();
+  expect(lookups).toBe(2);
+  expect([...rows]).toEqual([["turn", "the whole answer"], ["missing", "missing"]]);
 }, 60_000);
 
 test("writes queued by an older version are judged by the folder of their conversation", async () => {
