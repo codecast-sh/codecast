@@ -4,6 +4,7 @@ import { fixture } from "./accountSwitch.recovery.testkit";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { shouldSweepStaleFlag } from "./ccAccountsShared";
 import { RECORDS_KEPT_NOTE } from "./lib/blockedWorkers";
+import { resumeRecovery } from "./lib/hostRecovery";
 
 // Nothing starts by itself on a machine kept for its records, a usage limit
 // that ends included: no continue, no restart, no move to another account.
@@ -162,6 +163,22 @@ describe("what the stopped session says", () => {
     expect(w.jobs).toContainEqual(expect.objectContaining({ device_id: "kept" }));
     await w.auto(autoSwitchCheck, "kept");
     expect(w.woken()).toEqual(["conversations_held", "conversations_mac"]);
+  });
+  test("lifted while the machine is offline, its sessions go on once it is back", async () => {
+    const w = world();
+    await w.auto(autoSwitchCheck);
+    const lastSeen = w.now - 3_600_000;
+    w.kept.last_seen = lastSeen;
+    await performSetDeviceReservation(w.ctx, "users_owner" as any, "kept", "");
+    w.jobs.length = 0;
+    await w.auto(autoSwitchCheck);
+    expect(w.jobs).toEqual([]);
+    // Its next beat, with the row as it stood before it.
+    await resumeRecovery(w.ctx as any, "users_owner" as any, w.kept as any, Date.now());
+    expect(w.jobs).toEqual([expect.objectContaining({ device_id: "kept" })]);
+    w.kept.last_seen = Date.now();
+    await w.auto(autoSwitchCheck, "kept");
+    expect(w.woken()).toContain("conversations_held");
   });
   test("changing the words of the reservation keeps the list and wakes nothing", async () => {
     const list = [{ conversation_id: "conversations_held" }];
