@@ -17,6 +17,7 @@ import * as path from "node:path";
 import { c } from "../colors.js";
 import { execFileSync, spawnSync } from "../proc.js";
 import { keepStationLogs } from "../workspace/recordHold.js";
+import type { PersistedWorkspaceState } from "../workspace/contract.js";
 import type { WorkflowGraph, WorkflowNode } from "./types.js";
 
 const NAMES_TREE = /\$(?:worktree\b|\{worktree\})/;
@@ -61,10 +62,25 @@ export async function restoreRunTree(cwd: string, context: Record<string, string
       return `this run's worktree ${worktree} is gone and its branch ${branch} is checked out in ${holder ? path.basename(holder) : "another worktree"}, where a newer run of this change took it after this one ended: that run carries the change, so this one cannot go on`;
     }
   } catch (err) {
-    // The station that needs it still fails with its own error; the run is not stopped here.
-    console.error(`${c.yellow}Could not put worktree ${worktree} back on ${branch}: ${(err as Error).message}${c.reset}`);
+    const said = (err as Error).message;
+    // A tree that stands without its setup would let the station work in half an install, so the run stops here.
+    if (await standsWithoutSetup(cwd, worktree)) return `the setup of this run's worktree ${worktree} did not finish: ${said}`;
+    // The station that needs a tree that is not there still fails with its own error; the run is not stopped here.
+    console.error(`${c.yellow}Could not put worktree ${worktree} back on ${branch}: ${said}${c.reset}`);
   }
   return null;
+}
+
+async function standsWithoutSetup(cwd: string, name: string): Promise<boolean> {
+  try {
+    const repoRoot = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const { readState } = await import("../workspace/contract.js");
+    const { ownCheckout } = await import("../worktreeLegacy.js");
+    const state = readState(repoRoot, name);
+    return !!state && setupUnfinished(state) && ownCheckout(state.path);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -88,7 +104,17 @@ export async function branchForRemovedTree(repoRoot: string, branch: string): Pr
   return worktreeOf(repoRoot, branch) ? "taken" : "free";
 }
 
-/** Put the run's worktree `name` back on `branch` when its directory is gone; `cwd` is the run's checkout. */
+/**
+ * Whether a workspace's setup never came to its end, by its record. An acquire that failed or was killed leaves its tree
+ * where the machine's never-touch list covers it, a whole checkout with half an install. A record that is broken with a
+ * contract had its setup finished and failed a check after it.
+ */
+const setupUnfinished = (state: PersistedWorkspaceState | null) => state?.state === "creating" || (state?.state === "broken" && !state.contract);
+
+/**
+ * Put the run's worktree `name` back on `branch` when its directory is gone, and run the setup again in one whose setup
+ * never finished, removing nothing from it; `cwd` is the run's checkout.
+ */
 export async function restoreRunWorktree(cwd: string, name: string, branch: string, opts: { noPorts?: boolean } = {}): Promise<RunWorktreeRestore> {
   const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   // The root `cast ws path` resolves from a station's directory, so the checkout lands where it looks.
@@ -99,10 +125,11 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
     // A folder a killed `git worktree add` left is no worktree: git run in it reaches this checkout.
     const { halfMadeWorktree, ownCheckout } = await import("../worktreeLegacy.js");
     if (!ownCheckout(tree)) throw new Error(halfMadeWorktree(tree, name));
-    return "present";
+    if (!setupUnfinished(readState(repoRoot, name))) return "present";
+  } else {
+    const found = await branchForRemovedTree(repoRoot, branch);
+    if (found !== "free") return found;
   }
-  const found = await branchForRemovedTree(repoRoot, branch);
-  if (found !== "free") return found;
   // An explicit branch with no start point attaches to the branch as it stands and never takes a warm pool slot cut from main.
   const { acquireWorkspace } = await import("../workspace/lifecycle.js");
   // The run is already under way, so a disk short of room does not keep its own tree from coming back.
