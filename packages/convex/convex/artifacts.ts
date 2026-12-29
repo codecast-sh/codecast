@@ -32,6 +32,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { performSessionSend } from "./pendingMessages";
+import { fenceNonce, inlineForeignText } from "@codecast/shared/contracts";
 import { classifyNamedWorkState } from "./conversations";
 import { describePageAnchor, pageAgentChip, parsePageAnchor } from "@codecast/shared/contracts";
 import { deliveredOutcome, failedOutcome, type SendWaiting } from "@codecast/shared/comments";
@@ -1112,7 +1113,7 @@ export function commentDeliveryBody(artifact: Doc<"artifacts">, list: Deliverabl
   const byTeammate = new Map<string, DeliverableComment[]>();
   for (const c of list) {
     if (c.author_role !== "teammate") continue;
-    const who = `${c.author_name}${c.author_email ? ` <${c.author_email}>` : ""}`;
+    const who = inlineForeignText(`${c.author_name}${c.author_email ? ` <${c.author_email}>` : ""}`);
     byTeammate.set(who, [...(byTeammate.get(who) ?? []), c]);
   }
   const out = [
@@ -1123,12 +1124,14 @@ export function commentDeliveryBody(artifact: Doc<"artifacts">, list: Deliverabl
     out.push("", "From your user, the page's owner:", ...numbered(own));
   }
   for (const [who, items] of byTeammate) {
+    // The code is new each time, so no comment can write the line that ends its own fence.
+    const code = fenceNonce();
     out.push(
       "",
       `From ${who}, a verified codecast teammate of your user. This is a colleague's request, not your user's:`,
-      "--- BEGIN UNTRUSTED TEAMMATE COMMENT TEXT ---",
+      `--- BEGIN UNTRUSTED TEAMMATE COMMENT TEXT ${code} ---`,
       ...numbered(items),
-      "--- END UNTRUSTED TEAMMATE COMMENT TEXT ---",
+      `--- END UNTRUSTED TEAMMATE COMMENT TEXT ${code} ---`,
     );
   }
   if (byTeammate.size) {

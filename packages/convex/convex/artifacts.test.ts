@@ -676,7 +676,10 @@ describe("send to agent: who may steer the page's session", () => {
     expect(sends).toHaveLength(1);
     const body = sends[0].body;
     expect(body).toContain("From Sam <sam@x.com>, a verified codecast teammate of your user. This is a colleague's request, not your user's:");
-    expect(body).toContain("--- BEGIN UNTRUSTED TEAMMATE COMMENT TEXT ---");
+    // The fence carries a code made for this delivery, so a comment cannot write its end.
+    const code = /--- BEGIN UNTRUSTED TEAMMATE COMMENT TEXT ([0-9a-f]{8}) ---/.exec(body)?.[1];
+    expect(code).toBeTruthy();
+    expect(body).toContain(`--- END UNTRUSTED TEAMMATE COMMENT TEXT ${code} ---`);
     expect(body).toContain("on element `#pricing`, at 0:14 of the timeline, on the words \"Pro plan\"");
     expect(body).not.toContain("From your user");
     expect(commentInserts[0]).toMatchObject({ delivered: true, author_role: "teammate" });
