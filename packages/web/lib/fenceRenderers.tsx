@@ -38,10 +38,10 @@ export function renderFlowCard(slug: string, fallback: ReactNode): ReactNode {
   return <Suspense fallback={<div className="my-2 h-24 max-w-[860px] rounded-xl border border-sol-border/30 bg-sol-bg-alt/40" aria-busy />}><FlowFence code={JSON.stringify({ flow: slug })} fallback={fallback} /></Suspense>;
 }
 
-export function renderFence(language: string | undefined, code: string, opts: { mermaid?: boolean } = {}): ReactNode {
+export function renderFence(language: string | undefined, code: string, opts: { mermaid?: boolean; at?: number } = {}): ReactNode {
   if (opts.mermaid && language === "mermaid") return <MermaidDiagram code={code} />;
   if (language === "cast-vault") return <Suspense fallback={null}><VaultFence code={code} /></Suspense>;
-  const canvas = tryRenderCanvas(language, code);
+  const canvas = tryRenderCanvas(language, code, opts.at);
   if (canvas) return canvas;
   const castDiff = tryRenderCastDiff(language, code);
   if (castDiff) return castDiff;
@@ -61,7 +61,7 @@ export function renderPre(node: any, children: ReactNode, props: any, opts: { me
     const className = codeElement.properties?.className as string[] | undefined;
     const language = className?.find((cls) => cls.startsWith("language-"))?.replace("language-", "");
     const code = extractTextFromHast(codeElement);
-    if (code) return renderFence(language, code, opts);
+    if (code) return renderFence(language, code, { ...opts, at: node.position?.start?.offset });
   }
   return <pre {...props}>{children}</pre>;
 }
