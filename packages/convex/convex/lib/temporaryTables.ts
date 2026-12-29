@@ -80,6 +80,7 @@ export const TEMPORARY_KEPT: Record<string, string> = {
   secret_events: "the audit log of a secret's use; it must outlive the session",
   secret_approvals: "a person's approval of a secret for a session: ids and times, no content, and the secret's own audit trail",
   secret_access_asks: "a request for a secret names the asking session: ids and times, no content",
+  secret_uses: "a secret's read count names the session that last used it: ids and times, no content",
   secrets: "a secret's metadata names the session that last used or requested it: ids, no content, and the secret belongs to a person or workspace",
   machine_resources: "what a machine held at its last report: session ids and sizes, overwritten on every report",
   cast_machines: "sessions held until a cloud machine signs in; cleared then",

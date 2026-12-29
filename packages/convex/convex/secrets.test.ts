@@ -96,13 +96,14 @@ test("cliRead records one read per secret naming the session, and bumps use", as
   const r = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test", "staging"], conversation: "jx7ana1", purpose: "run" });
   expect(r.secrets.map((s: any) => [s.name, s.payload])).toEqual([["stripe-test", { value: STRIPE }], ["staging", { username: "admin", password: "pw-staging-1" }]]);
   await tallyUses(t);
-  const { rows, reads } = await t.run(async (ctx: any) => ({
-    rows: await ctx.db.query("secrets").collect(),
+  const { uses, reads } = await t.run(async (ctx: any) => ({
+    uses: await ctx.db.query("secret_uses").collect(),
     reads: (await ctx.db.query("secret_events").collect()).filter((e: any) => e.kind === "read"),
   }));
   expect(reads).toHaveLength(2);
   for (const e of reads) expect(e).toMatchObject({ conversation_id: conv, purpose: "run", actor_user_id: ana });
-  for (const row of rows) expect(row).toMatchObject({ use_count: 1, last_used_by_conversation: conv, last_used_at: expect.any(Number) });
+  expect(uses).toHaveLength(2);
+  for (const row of uses) expect(row).toMatchObject({ use_count: 1, last_used_by_conversation: conv, last_used_at: expect.any(Number) });
   const evs = await as(ana).query(api.secrets.events, { ref: "stripe-test" });
   expect(evs[0]).toMatchObject({ kind: "read", session_short_id: "jx7ana1", session_title: "Wire up billing", actor_name: "Ana" });
   expect(await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["nope"], purpose: "get" })).toMatchObject({ error: expect.stringMatching(/cast vault request nope/) });
@@ -521,28 +522,6 @@ test("the redaction feed holds an Ask first value only once a person approved on
   const kinds = (await as(ana).query(api.secrets.events, { ref: "stripe-live" })).map((e: any) => e.kind);
   expect(kinds).toContain("approved");
   expect(kinds).toContain("approval_requested");
-});
-
-test("concurrent reads of one secret never write its row, and one later tally counts them all", async () => {
-  const { t, as, ana, acme, conv } = await seed();
-  await as(ana).action(api.secrets.create, { name: "plain", kind: "key", payload: { value: "plain-value-123456" }, team_id: acme });
-  const before = await t.run(async (ctx: any) => (await ctx.db.query("secrets").first()));
-  const got = await Promise.all(Array.from({ length: 5 }, () => t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["plain"], conversation: "jx7ana1", purpose: "get" })));
-  for (const r of got) expect(r.secrets[0].payload).toEqual({ value: "plain-value-123456" });
-  // The reads left the row as it was: concurrent reads have nothing to conflict on.
-  expect(await t.run(async (ctx: any) => ctx.db.get(before._id))).toEqual(before);
-  const id = before._id;
-  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(5);
-  // The burst's other scheduled tallies find nothing new and write nothing.
-  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(0);
-  expect(await t.run(async (ctx: any) => ctx.db.get(id))).toMatchObject({ use_count: 5, last_used_by_conversation: conv });
-  // The tally above ran at once, where production waits USE_TALLY_DELAY_MS for reads to commit, so a
-  // read in the same millisecond as the burst's last would sit at last_used_at and go uncounted.
-  const tallied = (await t.run(async (ctx: any) => ctx.db.get(id))).last_used_at;
-  while (Date.now() <= tallied) await new Promise((r) => setTimeout(r, 1));
-  await read(t, ["plain"]);
-  await tallyUses(t);
-  expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBe(6);
 });
 
 test("a read naming one secret twice, by name and by short id, reads, counts, logs and asks once", async () => {

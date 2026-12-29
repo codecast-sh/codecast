@@ -32,6 +32,7 @@ import { readGate } from "./lib/secretReadGate";
 import { dropAccessAsks, fileAccessAsk } from "./lib/secretAccessAsks";
 import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
 import { renewalOf } from "./lib/secretRenewal";
+import { countUses, dropUses, usesOf } from "./lib/secretUses";
 import { notifyAsked } from "./lib/secretAskNotice";
 import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
 import { consumePresence } from "./lib/presence";
@@ -338,7 +339,7 @@ async function namesOf(ctx: any, viewer: Id<"users">, ids: (Id<"users"> | undefi
 
 /** A row as every surface sees it: metadata only, field by field so a new column never leaks. A viewer without use gets
  *  the locked projection: its name and who has access, nothing about the value, its use, its guards or why it was asked for. */
-function metaOf(row: SecretRow, names: Map<string, string>, view: RowView = { role: "manage" }): SecretMeta {
+async function metaOf(ctx: any, row: SecretRow, names: Map<string, string>, view: RowView = { role: "manage" }): Promise<SecretMeta> {
   // A request holds no value, and whoever fills it needs to see what it is for: never locked.
   if (view.role === "none" && row.status === "ready") {
     return {
@@ -357,6 +358,7 @@ function metaOf(row: SecretRow, names: Map<string, string>, view: RowView = { ro
       access_asks: view.asks,
     };
   }
+  const uses = await usesOf(ctx, row);
   return {
     _id: String(row._id),
     short_id: row.short_id,
@@ -376,9 +378,9 @@ function metaOf(row: SecretRow, names: Map<string, string>, view: RowView = { ro
     updated_at: row.updated_at,
     value_updated_at: valueVersion(row),
     rotated_at: row.rotated_at,
-    last_used_at: row.last_used_at,
-    last_used_by_conversation: row.last_used_by_conversation ? String(row.last_used_by_conversation) : undefined,
-    use_count: row.use_count,
+    last_used_at: uses.last_used_at,
+    last_used_by_conversation: uses.last_used_by_conversation ? String(uses.last_used_by_conversation) : undefined,
+    use_count: uses.use_count,
     requested_by: row.requested_by ? String(row.requested_by) : undefined,
     requested_by_name: row.requested_by ? names.get(String(row.requested_by)) : undefined,
     requested_from_conversation: row.requested_from_conversation ? String(row.requested_from_conversation) : undefined,
@@ -410,7 +412,7 @@ export const list = query({
     const views = await Promise.all(rows.map(async (r) => [r, judge.roleOf(r)] as const));
     // Names only of the rows the viewer may open, and of the people who asked for access.
     const names = await namesOf(ctx, userId, views.flatMap(([r, role]) => (role === "none" && r.status === "ready" ? [] : peopleOf(r))));
-    return await Promise.all(rows.map(async (r) => metaOf(r, names, await viewOf(ctx, r, judge, names))));
+    return await Promise.all(rows.map(async (r) => metaOf(ctx, r, names, await viewOf(ctx, r, judge, names))));
   },
 });
 
@@ -423,7 +425,7 @@ export const show = query({
     const row = await findSecret(ctx, userId, args.ref, "see", { status: args.status, judge });
     if ("error" in row) return row;
     const names = await namesOf(ctx, userId, peopleOf(row));
-    return metaOf(row, names, await viewOf(ctx, row, judge, names));
+    return await metaOf(ctx, row, names, await viewOf(ctx, row, judge, names));
   },
 });
 
@@ -939,6 +941,7 @@ export const remove = mutation({
     await recordSecretEvent(ctx, row, "deleted", { actor: userId, restricted: isRestricted(row.access as any) });
     for (const r of await ctx.db.query("secret_versions").withIndex("by_secret", (q) => q.eq("secret_id", row._id)).collect()) await ctx.db.delete(r._id);
     for (const r of await ctx.db.query("secret_values").withIndex("by_secret", (q) => q.eq("secret_id", row._id)).collect()) await ctx.db.delete(r._id);
+    await dropUses(ctx, row._id);
     await clearApprovals(ctx, row, "all", `${row.name} was removed from the Vault`);
     await dropAccessAsks(ctx, row._id, undefined, `${row.name} was removed from the Vault`);
     await ctx.db.delete(row._id);
@@ -1314,35 +1317,22 @@ export const recordReads = internalMutation({
 });
 
 /**
- * A read leaves its use on the row later. Patching the row inside the read
- * made every concurrent read of one secret conflict on it, and a burst (a
- * fleet starting with the same key, 22 in one minute on 2026-12-02) failed
- * the reads themselves after Convex's retries. The read's event is the
- * record; `tallyUse` runs USE_TALLY_DELAY_MS later and folds the read events
- * since the row's last_used_at into use_count, last_used_at and
- * last_used_by_conversation. By then every read that started before the
- * cutoff has committed, so nothing is counted twice or skipped, and the
- * first tally of a burst counts it all: the later ones find nothing and
- * write nothing.
+ * A read is counted later, and never on the secret's own row, which every
+ * read of it loads: counting there, inside the read or after it, failed other
+ * reads of a busy secret on write conflicts. The read's event is the record;
+ * `tallyUse` runs USE_TALLY_DELAY_MS later and folds the events since the last
+ * count into secret_uses (lib/secretUses.ts). By then every read that started
+ * before the cutoff has committed, so nothing is counted twice or skipped, and
+ * the first tally of a burst counts it all: the later ones write nothing.
  */
 const USE_TALLY_DELAY_MS = 10_000;
 const USE_TALLY_SETTLE_MS = 3_000;
-const USE_KINDS = new Set(["read", "signed_in"]);
 
 export const tallyUse = internalMutation({
   args: { id: v.id("secrets"), through: v.number() },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.id);
-    if (!row) return 0;
-    const from = row.last_used_at ?? 0;
-    const through = Math.max(args.through, Date.now() - USE_TALLY_SETTLE_MS);
-    if (through <= from) return 0;
-    const events = await ctx.db.query("secret_events").withIndex("by_secret_at", (q) => q.eq("secret_id", args.id).gt("at", from).lte("at", through)).collect();
-    const uses = events.filter((e) => USE_KINDS.has(e.kind));
-    const last = uses.at(-1);
-    if (!last) return 0;
-    await ctx.db.patch(row._id, { last_used_at: last.at, last_used_by_conversation: last.conversation_id, use_count: (row.use_count ?? 0) + uses.length });
-    return uses.length;
+    return row ? await countUses(ctx, row, Math.max(args.through, Date.now() - USE_TALLY_SETTLE_MS)) : 0;
   },
 });
 
