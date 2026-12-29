@@ -29,13 +29,13 @@ test("a linked machine whose daemon marked its sign-in expired reports authFaile
 });
 
 test("a machine its team removed names the team", () => {
-  const files = { [`${HOME}/.codecast/daemon.state`]: JSON.stringify({ authExpired: true, removedBy: "Littlebird" }) };
+  const files = { [`${HOME}/.codecast/daemon.state`]: JSON.stringify({ authExpired: true, removedBy: "Meadowlark" }) };
   const readFile = (p) => { if (!(p in files)) throw new Error("ENOENT"); return files[p]; };
   const linked = on(`${HOME}/.local/bin/cast`, `${HOME}/.codecast/config.json`);
   const s = createDaemonSetup({ exists: linked, readFile, home: HOME, platform: "darwin", env: {} }).state();
   assert.equal(s.authFailed, true);
-  assert.equal(s.removedBy, "Littlebird");
-  files[`${HOME}/.codecast/daemon.state`] = JSON.stringify({ authExpired: false, removedBy: "Littlebird" });
+  assert.equal(s.removedBy, "Meadowlark");
+  files[`${HOME}/.codecast/daemon.state`] = JSON.stringify({ authExpired: false, removedBy: "Meadowlark" });
   assert.equal(createDaemonSetup({ exists: linked, readFile, home: HOME, platform: "darwin", env: {} }).state().removedBy, undefined);
 });
 

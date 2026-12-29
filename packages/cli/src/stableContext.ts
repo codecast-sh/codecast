@@ -12,6 +12,7 @@ import path from "path";
 import { writeFileAtomicAsync } from "./fsAtomic.js";
 import { callerHeaders } from "@codecast/shared/contracts/memoryCaller";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
+import { machineLoadFactor } from "./machineLoad.js";
 import { keyedSerial } from "./invalidateSync.js";
 import {
   isExcludedStableItem,
@@ -407,8 +408,21 @@ const STABLE_WARM_ACTIVE_MS = 6 * 60 * 60_000;
 /** The daemon re-reads a cache once it is older than this. */
 export const STABLE_WARM_EVERY_MS = 10 * 60_000;
 
-/** Refresh the caches recent starts used, so a directory that sat idle does not start cold. */
-export async function warmStableCaches(config: StableContextConfig | null, dir = stableCacheDir(), now = Date.now()): Promise<number> {
+const warming = new Set<string>();
+
+/** Refresh recent caches without competing with foreground work on a busy host. */
+export async function warmStableCaches(config: StableContextConfig | null, dir = stableCacheDir(), now = Date.now(), load = machineLoadFactor): Promise<number> {
+  dir = path.resolve(dir);
+  if (warming.has(dir)) return 0;
+  warming.add(dir);
+  try {
+    return await warmStablePass(config, dir, now, load);
+  } finally {
+    warming.delete(dir);
+  }
+}
+
+async function warmStablePass(config: StableContextConfig | null, dir: string, now: number, load: () => number): Promise<number> {
   let names: string[];
   try {
     names = (await fs.promises.readdir(dir)).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
@@ -432,6 +446,9 @@ export async function warmStableCaches(config: StableContextConfig | null, dir =
       continue;
     }
     if (now - usedAt > STABLE_WARM_ACTIVE_MS || now - cached.at < STABLE_WARM_EVERY_MS) continue;
+    // Keep cleanup running, but defer optional network reads while overloaded.
+    // Recheck each folder since load can rise during a pass.
+    if (load() > 1) continue;
     const refreshed = await fs.promises.stat(stamp).catch(() => null);
     if (refreshed && now - refreshed.mtimeMs < STABLE_WARM_EVERY_MS) continue;
     await refreshStableCache(config, { ...cached.opts, cacheDir: dir }, true);

@@ -13,11 +13,13 @@ mock.module('react-native', () => ({
 }));
 mock.module('@react-navigation/native', () => ({ NavigationContext: React.createContext(null) }));
 mock.module('convex/react', () => ({ useConvex: () => ({}) }));
-mock.module('expo-secure-store', () => ({ getItem: () => null, setItem: () => {}, deleteItemAsync: async () => {} }));
+const secure = new Map<string, string>();
+mock.module('expo-secure-store', () => ({ getItem: (k: string) => secure.get(k) ?? null, setItem: (k: string, v: string) => void secure.set(k, v), deleteItemAsync: async (k: string) => void secure.delete(k) }));
 mock.module('@/lib/dictationHost', () => ({ DICTATION_NEEDS_MIC: 'mic', DICTATION_NEEDS_UPDATE: 'update', phoneDictationHost: () => ({}) }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 mock.module('@/components/sessionFormat', () => ({ formatRelativeTime: () => 'now' }));
-mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
+const sheets: { label: string; selected?: boolean; onPress: () => void }[][] = [];
+mock.module('@/lib/popups', () => ({ appAlert: () => {}, showActionSheet: (_title: string, items: any[]) => void sheets.push(items) }));
 const notices: string[] = [];
 mock.module('@/lib/undoBar', () => ({ showNotice: (t: string) => void notices.push(t) }));
 let canPlay = true;
@@ -114,6 +116,21 @@ test('no blocking team: the ordinary line, and it follows the teams live', async
   expect(m.line()).toBe(dictationTeamBlock([CLINIC])!);
   await TestRenderer.act(async () => setStore({ teams: [] }));
   expect(m.line()).toBe('A mic in the message boxes types what you say.');
+});
+
+test('the dictation language is picked here and kept on this phone; no row while dictation is off', async () => {
+  const m = await mount();
+  const row = () => m.r.root.findAll((n) => n.type === ('NavRow' as any) && n.props.label === 'Language')[0];
+  const selected = () => sheets.at(-1)!.find((i) => i.selected)?.label;
+  expect(row()!.props.detail).toBe('Auto');
+  await TestRenderer.act(async () => row()!.props.onPress());
+  expect(selected()).toBe('Auto');
+  await TestRenderer.act(async () => sheets.at(-1)!.find((i) => i.label === 'Japanese')!.onPress());
+  expect([[...secure.values()], row()!.props.detail]).toEqual([['ja'], 'Japanese']);
+  await TestRenderer.act(async () => row()!.props.onPress());
+  expect(selected()).toBe('Japanese');
+  await TestRenderer.act(async () => setStore({ currentUser: { _id: 'u1', dictation_enabled: false } }));
+  expect(row()).toBeUndefined();
 });
 
 test('Read aloud is a switch: off by default, one write each way', async () => {

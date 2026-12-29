@@ -85,7 +85,7 @@ type SyncProject = {
 
 /**
  * One row of the sharing list: a repository with every checkout of it folded
- * beneath (Dhaval had four clones of littlebird and twenty codex worktrees,
+ * beneath (one person had four clones of meadowlark and twenty codex worktrees,
  * one "Only me" row each), or a single folder with no repository. `path` is
  * the newest checkout, the one a share is written on; the server stamps the
  * repository on that rule and the other checkouts follow it.

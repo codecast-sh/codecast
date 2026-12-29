@@ -1,5 +1,5 @@
 import { publicPersonName } from "./lib/personNaming";
-import { mutation, query, internalMutation, internalQuery, action } from "./functions";
+import { mutation, query, internalMutation, internalQuery, internalAction, action } from "./functions";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
@@ -9,8 +9,10 @@ import { deliverToAnchor, userCanAccessAnchor, userCanAdminAnchor, visibleAnchor
 import { isTeamAdmin, isTeamMember } from "./privacy";
 import { activeTeamMembershipFor } from "./lib/access";
 import { APP_REMOVED_ERROR, installationForTeam } from "./lib/slackOutbound";
+import { DM_RECONNECT_ERROR, linkMayFlow } from "./lib/slackPersonalAccess";
 import { allowedWebOrigin, signState, slackAuthorizeUrl, slackRedirectUri, tokenHasDmScopes, verifyState, webBaseUrl } from "./lib/slackOAuth";
 import { teamPolicyOf } from "./lib/teamPolicyGuard";
+import { slackApi } from "./lib/slackApi";
 import { slackMayCarryContent, slackSend } from "./lib/slackSend";
 import { escapeForeignControlChars, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
 
@@ -307,6 +309,8 @@ export const storeUserToken = internalMutation({
     const teamId = ctx.db.normalizeId("teams", args.team_id);
     const userId = ctx.db.normalizeId("users", args.user_id);
     if (!teamId || !userId) return { ok: false as const, error: "bad_ids" };
+    // They may have left while Slack was asking them.
+    if (!(await isTeamMember(ctx, userId, teamId))) return { ok: false as const, error: "not_a_member" };
     if (!(await installationForTeam(ctx, teamId))) return { ok: false as const, error: "no_workspace" };
     const install = await installationForTeam(ctx, teamId, args.workspace_id);
     if (!install) return { ok: false as const, error: "wrong_workspace" };
@@ -332,28 +336,52 @@ export const storeUserToken = internalMutation({
   },
 });
 
+/**
+ * End a person's token at Slack, once they left the team it was given for. Their
+ * row is gone already, so a refusal leaves nothing here to use; a network failure
+ * is tried again for forty minutes.
+ */
+export const revokeUserToken = internalAction({
+  args: { token: v.string(), attempt: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<void> => {
+    const res = await slackApi(args.token, "auth.revoke");
+    if (res.ok) return;
+    const attempt = args.attempt ?? 0;
+    const passing = /^(network:|ratelimited|http_5|internal_error|fatal_error|service_unavailable)/.test(res.error ?? "");
+    if (passing && attempt < 4) {
+      await ctx.scheduler.runAfter(60_000 * 3 ** attempt, internal.slack.revokeUserToken, { token: args.token, attempt: attempt + 1 });
+      return;
+    }
+    if (res.error !== "token_revoked" && res.error !== "invalid_auth") console.error("[slack] a departed member's token was not revoked:", res.error);
+  },
+});
+
 // A workspace connected again after its install row went (removed from Slack,
 // or replaced) gets its team's mirrors and people's tokens back: the rows that
 // still name this workspace but point at an install that no longer exists.
 async function reattachWorkspace(ctx: MutationCtx, teamId: Id<"teams">, workspaceId: string, installId: Id<"slack_installations">) {
   const now = Date.now();
-  const links = await ctx.db
-    .query("slack_channel_links")
-    .withIndex("by_team", (q: any) => q.eq("team_id", teamId))
-    .collect();
-  for (const link of links) {
-    if (link.workspace_id !== workspaceId || (await ctx.db.get(link.installation_id))) continue;
-    const removed = link.last_error === APP_REMOVED_ERROR;
-    await ctx.db.patch(link._id, {
-      installation_id: installId,
-      updated_at: now,
-      ...(removed ? { paused: false, last_error: undefined } : {}),
-    });
-  }
+  // The tokens first: a direct message may flow again only on its owner's.
   const tokens = (await ctx.db.query("slack_user_tokens").collect()).filter((t) => t.workspace_id === workspaceId);
   for (const token of tokens) {
     if (token.installation_id === installId || (await ctx.db.get(token.installation_id))) continue;
     await ctx.db.patch(token._id, { installation_id: installId, updated_at: now });
+  }
+  const links = await ctx.db
+    .query("slack_channel_links")
+    .withIndex("by_team", (q: any) => q.eq("team_id", teamId))
+    .collect();
+  const flows = new Map<string, boolean>(); // by the direct message's owner: each asked about once
+  for (const link of links) {
+    if (link.workspace_id !== workspaceId || (await ctx.db.get(link.installation_id))) continue;
+    const removed = link.last_error === APP_REMOVED_ERROR;
+    const whose = `${link.kind}/${link.owner_user_id ?? ""}`;
+    if (removed && !flows.has(whose)) flows.set(whose, await linkMayFlow(ctx, { ...link, installation_id: installId }));
+    await ctx.db.patch(link._id, {
+      installation_id: installId,
+      updated_at: now,
+      ...(!removed ? {} : flows.get(whose) ? { paused: false, last_error: undefined } : { last_error: DM_RECONNECT_ERROR }),
+    });
   }
 }
 

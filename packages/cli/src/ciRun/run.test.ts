@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import os from "node:os";
 import path from "node:path";
 import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
+import { ownTempFolder } from "../test-helpers/ownTempFolder.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { runCi } from "./command.js";
 import { heldOpen, LocalExecutor, sh, sweepStaleHomes } from "./executor.js";
@@ -15,6 +16,7 @@ import { jobHash, parseCommandFile, runConclusion, runnerCpus, runnerName } from
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "castci-test-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+ownTempFolder();
 
 const CI_YML = `
 name: CI
@@ -202,7 +204,7 @@ describe("the pieces", () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "castci-home-reaptest-"));
     mkdirSync(path.join(home, "cache"), { recursive: true });
     const script = `const { reapWhenGone } = await import(${JSON.stringify(path.join(import.meta.dir, "executor.ts"))}); reapWhenGone(process.pid, process.argv[1]); console.log("armed"); setInterval(() => {}, 1000);`;
-    const run = Bun.spawn([process.execPath, "-e", script, home], { stdout: "pipe" });
+    const run = Bun.spawn([process.execPath, "-e", script, home], { stdout: "pipe", env: { ...process.env } });
     const reader = run.stdout.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("armed");
     expect(existsSync(home)).toBe(true);

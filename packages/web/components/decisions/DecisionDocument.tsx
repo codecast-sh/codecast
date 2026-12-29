@@ -23,16 +23,23 @@ import "../line/workspace/workspace.css";
 import { OptionPages } from "./OptionPages";
 import { DecisionPager } from "./DecisionPager";
 import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep";
+import { useAddressedDecisionView } from "../../hooks/useDecisionView";
+import { withView } from "../../lib/decisions/decisionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { HandoffNote } from "./DecisionParties";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./ChangeCardView";
-import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
+import { KEYS_ONLY, TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { PriorityCardDecision } from "./PriorityCardDecision";
 import { ShareControl } from "../ShareControl";
 import { decisionWaitLabel, ladderRecommenders, waitsOnViewer } from "../../lib/decisionLinks";
 import { DecisionAnswerPanel, DecisionAnswerRecord, restatesCard, useDecisionAnswering, useDecisionPage } from "./DecisionAnswering";
 import "./decisions.css";
 import { Button } from "../ui/button";
+import { KeyCap } from "../KeyCap";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useTabActive } from "../../hooks/usePagePresence";
+import { hasOpenModal } from "../../shortcuts";
+import { keyBelongsElsewhere } from "../../shortcuts/keyOwnership";
 
 // The decision document page (docs/architecture/decisions-as-documents.md
 // D4). Reads the store: the live row from sessionDecisions (optimistic
@@ -82,6 +89,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const jumpToAsk = useJumpToDecisionAsk(decision.conversation_id, decision._id, decision.question);
   // Read before the answer, so the slot this decision held is known once it leaves the list.
   const step = useDecisionStep([decision.short_id, decision._id]);
+  const listView = useAddressedDecisionView();
 
   // Who asked, who may answer, who holds it. A change card leads with the
   // change and its proof, so for one these facts follow the card.
@@ -102,7 +110,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
       <div className={`${priorityCard ? "max-w-6xl" : "max-w-4xl"} mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16`}>
         {nav ?? (pager && (
           <nav className="decision-nav flex items-center gap-3" data-decision-nav>
-            <Link href="/decisions" className={`inline-flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors no-underline${priorityCard ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-nav-all>
+            <Link href={withView("/decisions", listView)} className={`inline-flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors no-underline${priorityCard ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-nav-all>
               <ArrowLeft className="w-3 h-3" /> All decisions
             </Link>
             {/* A priority card's page is built for the phone too: 44px controls there, no key caps. */}
@@ -273,6 +281,17 @@ function DecisionNext({ decisionId, step, openSession }: { decisionId: string; s
   const refs = (q: (typeof waiting)[number]) => q.decisionId ? [q.shortId, q.decisionId] : [`s:${q.conversationId}`];
   const queued = (listNext && waiting.find((q) => refs(q).some((r) => r?.toLowerCase() === listNext))) || waiting[0];
   const next = queued ? refs(queued)[0] ?? queued.decisionId ?? null : null;
+  const active = useTabActive();
+  useWatchEffect(() => {
+    if (!active || !next) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key !== "n" && e.key !== "N") || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented || hasOpenModal() || keyBelongsElsewhere(e.target)) return;
+      e.preventDefault();
+      step.go(next);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, next, step]);
   return (
     // Pinned to the bottom of the page's scroll, so the next step shows where the answer was given.
     <div className="decision-next-bar mt-4 flex items-center gap-2.5 flex-wrap" data-decision-next>
@@ -280,7 +299,7 @@ function DecisionNext({ decisionId, step, openSession }: { decisionId: string; s
         <MessagesSquare />Open the session
       </Button>}
       <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
-        {next ? <>Next decision<ArrowRight /></> : "No decisions waiting"}
+        {next ? <>Next decision<span className={KEYS_ONLY}><KeyCap size="xs" tone="onAccent">N</KeyCap></span><ArrowRight /></> : "No decisions waiting"}
       </Button>
     </div>
   );

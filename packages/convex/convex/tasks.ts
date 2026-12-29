@@ -1480,6 +1480,9 @@ export const snippet = query({
 
     let sessionPlans: { title: string; doc_type: string }[] = [];
     let activePlanSnippet = "";
+    // The session may be a teammate's shared one, so its plan, that plan's tasks and its task's parent are each named
+    // only when the caller may open them.
+    const mayRead = await accessJudgeFor(ctx, auth.userId);
     if (args.conversation_id) {
       const conv = await resolveSessionConversation(ctx, auth.userId, args.conversation_id);
       if (conv) {
@@ -1502,20 +1505,16 @@ export const snippet = query({
 
         if (conv.active_plan_id) {
           const plan = await ctx.db.get(conv.active_plan_id);
-          if (plan) {
+          if (plan && (await mayRead("plans", plan))) {
             const planLines: string[] = [];
             planLines.push(`Active Plan: ${inlineForeignText(plan.title)} (${plan.short_id}) [${plan.status}]`);
             if (plan.goal) planLines.push(`Goal: ${inlineForeignText(plan.goal)}`);
-            if (plan.progress) {
-              const p = plan.progress;
-              planLines.push(`Progress: ${p.done}/${p.total} done, ${p.in_progress} in progress, ${p.open} open`);
-            }
-            if (plan.task_ids) {
-              for (const tid of plan.task_ids.slice(0, 10)) {
-                const t = await ctx.db.get(tid);
-                // Skip subtasks that predate the task_ids exclusion rule.
-                if (t && !t.parent_id) planLines.push(`  - ${t.short_id}: ${inlineForeignText(t.title)} [${t.status}]`);
-              }
+            const p = plan.progress;
+            if (p) planLines.push(`Progress: ${p.done}/${p.total} done, ${p.in_progress} in progress, ${p.open} open`);
+            for (const tid of plan.task_ids?.slice(0, 10) ?? []) {
+              const t = await ctx.db.get(tid);
+              // Skip subtasks that predate the task_ids exclusion rule.
+              if (t && !t.parent_id && (await mayRead("tasks", t))) planLines.push(`  - ${t.short_id}: ${inlineForeignText(t.title)} [${t.status}]`);
             }
             activePlanSnippet = planLines.join("\n");
           }
@@ -1583,7 +1582,8 @@ export const snippet = query({
           // subtasks, so a session that claimed a leaf subtask would otherwise
           // never see the row it is working. Show its parent breadcrumb too.
           if (bound.parent_id) {
-            const bp: any = await ctx.db.get(bound.parent_id);
+            const parent: any = await ctx.db.get(bound.parent_id);
+            const bp = parent && (await mayRead("tasks", parent)) ? parent : null;
             lines.push(`Your task ${bound.short_id}: ${inlineForeignText(bound.title)} [${bound.status}]${bp ? ` — subtask of ${bp.short_id} ${inlineForeignText(bp.title)}` : ""}`);
           } else if (p.total > 0) {
             lines.push(`Your task ${bound.short_id} — ${p.done}/${p.total} subtasks done, open ones:`);

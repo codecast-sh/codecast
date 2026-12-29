@@ -1,7 +1,7 @@
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { createServerAnalytics } from "@platform/analytics/server";
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { createRequire } from "module";
@@ -19,6 +19,7 @@ import { mcpForwardHeaders } from "./mcpForward";
 import { frameCheckResponse } from "./frameCheck";
 import { registerRepoPages } from "./repoPages";
 import { artifactRedirectTarget } from "./artifactRedirect";
+import { registerInstallScripts } from "./installScripts";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json");
@@ -71,7 +72,7 @@ const BINARIES: Record<string, string> = {
 // constant bumped by the release lagged every release by a commit and a
 // Railway build (1.1.119 downloaded as 1.1.118, 2026-09-24). The constant is
 // only the fallback when the feed cannot be read.
-const MAC_DMG_VERSION = "1.1.153";
+const MAC_DMG_VERSION = "1.1.155";
 /** The latest version a desktop feed under desktop/ names, read at most once a
  * minute; `fallback` until the feed is read. latest-mac.yml is the Mac feed,
  * latest.yml the Windows one (electron-updater's names). */
@@ -161,30 +162,7 @@ app.get("/download/:binary", (c) => {
   return c.redirect(url, 302);
 });
 
-// Per-channel install links: `curl -fsSL codecast.sh/i/<source> | sh` serves the
-// same script as /install and records which channel handed the link out. A
-// terminal install never loads the site, so a UTM tag cannot carry the source.
-const INSTALL_SOURCE = /^[a-z0-9-]{1,32}$/;
-
-async function serveInstallScript(c: Context, file: "install.sh" | "install.ps1", source?: string) {
-  try {
-    const script = await readFile(join(DIST_DIR, file), "utf-8");
-    phCapture("install_script_downloaded", { script: file === "install.sh" ? "sh" : "ps1", ...(source ? { source } : {}) });
-    c.header("Content-Type", "text/plain; charset=utf-8");
-    c.header("Cache-Control", "public, max-age=3600");
-    return c.text(script);
-  } catch {
-    return c.text("Install script not found", 404);
-  }
-}
-
-app.get("/install", (c) => serveInstallScript(c, "install.sh"));
-app.get("/install.ps1", (c) => serveInstallScript(c, "install.ps1"));
-app.get("/i/:source", (c) => {
-  const source = c.req.param("source").toLowerCase();
-  if (!INSTALL_SOURCE.test(source)) return c.text("Unknown install link", 404);
-  return serveInstallScript(c, "install.sh", source);
-});
+registerInstallScripts(app, DIST_DIR, phCapture);
 
 // Apple rejects an AASA served as octet-stream (serveStatic's fallback for the
 // extensionless file), so serve it explicitly as JSON. assetlinks.json rides

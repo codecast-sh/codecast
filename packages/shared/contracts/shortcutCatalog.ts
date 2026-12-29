@@ -101,6 +101,7 @@ export type ShortcutAction =
   | 'sidebar.back'
   | 'sidebar.toggleRight'
   | 'sidebar.toggleComments'
+  | 'sidebar.toggleOverview'
   | 'terminal.toggle'
   | 'anchor.toggle'
   | 'workbench.1'
@@ -496,6 +497,8 @@ export const SHORTCUTS: ShortcutDef[] = [
   // raw file, and back to live preview when you're done looking.
   { key: 'ctrl+shift+e', mac: 'meta+shift+e', action: 'vault.sourceMode', skipInputCheck: true, description: 'Toggle note source mode' },
   { key: 'ctrl+\\', action: 'sidebar.toggleComments', skipInputCheck: true, description: 'Toggle comments rail' },
+  { key: 'ctrl+shift+\\', action: 'sidebar.toggleOverview', skipInputCheck: true, description: 'Toggle session overview' },
+  { key: 'ctrl+shift+|', action: 'sidebar.toggleOverview', skipInputCheck: true, description: 'Toggle session overview' },
   // Workbenches: switch the whole chrome to a saved arrangement (rail order —
   // see lib/workbenchSwitch). One key, wholesale — never a per-panel tweak.
   { key: 'alt+1', action: 'workbench.1', skipInputCheck: true, description: 'Switch to saved layout 1' },

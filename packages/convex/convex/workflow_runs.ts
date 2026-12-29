@@ -10,7 +10,7 @@ import { runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { tellAskerRefused } from "./decisionReaders";
-import { readersAtWork } from "./lib/cardReaders";
+import { outlivesStation } from "./lib/closeAside";
 import { adoptedCategory } from "./lib/decisionCategory";
 import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { createStackCore } from "./decisionStacks";
@@ -61,6 +61,7 @@ import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
 import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
+import { waitFactsOf } from "./lib/shipPulse";
 import { followUpFailure, prUnseen, type WithScheduler } from "./flowStops";
 import { runRepository } from "./runRepository";
 import { noMemoryFor, startedInRun } from "./lib/sessionStarts";
@@ -335,7 +336,7 @@ export async function pauseAtGateCore(
     // session): ask as that session's owner, or askCore refuses it as not ours.
     const askAs = { userId: asker.user_id as Id<"users"> };
     const ask = (card?: ChangeCard) => askCore(ctx, askAs, {
-      session_id: asker.session_id,
+      session_id: String(asker._id),
       question,
       context_md: body || undefined,
       options: args.choices.map((c) => ({ label: stripGateKey(c.label), ...(c.description ? { description: c.description } : {}) })),
@@ -467,9 +468,9 @@ export async function cancelCore(ctx: Ctx, run: any, now = Date.now(), reason = 
 // inbox with its transcript, and a send restarts it. A runner that is
 // restarted or dies (SIGTERM, SIGHUP, a crash) reports nothing, so the hand
 // it was waiting on keeps working for the runner that resumes the run
-// (runResume.ts). The run's worktree outlives the hand (lineTrialBranch.ts), and so do the readers of its open card,
-// which the gate waits for. Hands are the node sessions nested under the run's own session (runner spawnHand);
-// `nodeIds` limits the stop to those stations.
+// (runResume.ts). The run's worktree outlives the hand (lineTrialBranch.ts), and so do the sessions it started that have
+// a process of their own, the readers its gate waits for among them (outlivesStation). Hands are the node sessions
+// nested under the run's own session (runner spawnHand); `nodeIds` limits the stop to those stations.
 const isRunHand = (conv: { parent_conversation_id?: unknown }, run: { primary_conversation_id?: unknown }): boolean =>
   String(conv.parent_conversation_id ?? "") === String(run.primary_conversation_id);
 
@@ -480,7 +481,7 @@ export async function stopStationHands(ctx: Ctx, run: any, nodeIds?: string[]): 
     if (!node.session_id || (nodeIds && !nodeIds.includes(node.node_id))) continue;
     const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || conv.inbox_killed_at || !isRunHand(conv, run)) continue;
-    await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true, by: { run_id: String(run._id) }, spare: await readersAtWork(ctx, conv._id) });
+    await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true, by: { run_id: String(run._id) }, spare: await outlivesStation(ctx, conv) });
     stopped++;
   }
   return stopped;
@@ -2195,10 +2196,8 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
     const e = await enrichRun(ctx, run, reads);
     // A later run on the task was judged above among change runs only; the other ways a run goes stale stand.
     if (e.superseded && e.superseded.why !== "newer_run") continue;
-    if (run.task_id) {
-      const task = await ctx.db.get(run.task_id);
-      if (task && isTerminalTaskStatus(task.status)) continue;
-    }
+    const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+    if (task && isTerminalTaskStatus(task.status)) continue;
     runs.push({
       _id: run._id,
       status: run.status as ShippingRun["status"],
@@ -2209,11 +2208,10 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
       workflow_label: e.workflow_label ?? null,
       current_node_id: run.current_node_id ?? null,
       current_node_label: e.current_node_label ?? null,
-      node_statuses: run.node_statuses.map((n) => ({ node_id: n.node_id, status: n.status, ...(n.started_at != null ? { started_at: n.started_at } : {}) })),
+      node_statuses: run.node_statuses.map((n) => ({ node_id: n.node_id, status: n.status, ...(n.started_at != null ? { started_at: n.started_at } : {}), ...(n.completed_at != null ? { completed_at: n.completed_at } : {}), ...(n.label ? { label: n.label } : {}), ...(n.session_id ? { driven: true } : {}) })),
       pr: run.pr ?? null,
       fail_reason: run.fail_reason ?? null,
-      // The session a fix station waits on, and whether it waits on a person (the card says so, and links the ask).
-      waiting_on_session: run.waiting_on_session ? { node_id: run.waiting_on_session.node_id, conversation_id: run.waiting_on_session.conversation_id, since: run.waiting_on_session.since, ...(run.waiting_on_session.blocked ? { blocked: true } : {}) } : null,
+      ...(await waitFactsOf(ctx, userId, run, task)),
       // The stations' own verdicts, which the stepper reads before the station statuses.
       ci_verdict: run.ci_verdict ? { green: run.ci_verdict.green, head_sha: run.ci_verdict.head_sha, at: run.ci_verdict.at } : null,
       review_verdict: run.review_verdict ? { verdict: run.review_verdict.verdict, at: run.review_verdict.at, head_sha: run.review_verdict.head_sha } : null,

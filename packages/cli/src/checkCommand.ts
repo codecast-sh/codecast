@@ -71,8 +71,10 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const { checkRefusedElsewhere, sendUnfit, waitHere } = elsewhere;
   const realDeps = standIn.hosts ?? elsewhere.realDeps;
   const { learnedP95, repoOf, shortHere } = await import("./checkCapacity.js");
-  const { readChecker } = await import("./checkConfig.js");
-  const needOf = (project: string) => learnedP95(repoOf(root), project);
+  const { bunPeakKey, bunRunSpare, bunThreads } = await import("./checkBunRuns.js");
+  const { readBunPin, readChecker } = await import("./checkConfig.js");
+  const bun = readChecker(root) === "bun";
+  const needOf = (project: string) => learnedP95(repoOf(root), bun ? bunPeakKey(project) : project);
   const { readWatchState } = await import("./check.js");
   const { queueMark, STILL_RUNNING, STILL_ON_HOST } = await import("./stationQueue.js");
   // A pass under way in this tree for a project asked about, this ask's or an earlier one's.
@@ -85,7 +87,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const began = Date.now();
   // What this machine could not hold even with every watcher stopped waits in no line here: it goes to a host now.
   const unfit: import("./checkOutcome.js").ProjectOutcome[] = [];
-  if (o.elsewhere && !o.json && readChecker(root) !== "bun") {
+  if (o.elsewhere && !o.json && !bun) {
     for (const t of wanted) {
       const short = shortHere(root, t);
       if (short) unfit.push({ project: t.name, failure: new CheckFailure(`this machine cannot hold the ${t.name} typecheck`, "no-room", { short }) });
@@ -166,13 +168,16 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // A watcher that runs already needs no slot.
   const { isPidAlive } = await import("./pidAlive.js");
   const runs = (project: string) => { const s = standIn.ask ? null : readWatchState(watchDir(root, project)); return !!s && isPidAlive(s.pid); };
-  // --fresh stops each program first, and bun runs take seconds: both keep to their turn.
-  const inTurn = o.fresh || readChecker(root) === "bun";
+  // --fresh stops each program's watcher first, and a run on the machine's own bun takes four threads: both keep to their
+  // turn. A pinned bun's runs take one each, so a spare slot lets a program's ask go now, and the ask starts its run itself.
+  const pin = readBunPin(root);
+  const inTurn = bun ? !pin : o.fresh;
   await sideBySide(wanted.filter((t) => !unfit.some((x) => x.project === t.name)), {
     run: runOne,
     spare: async (target) => {
       if (inTurn || (o.elsewhere && !o.json && waitHere(Date.now() - began, false) === null)) return false;
       if (runs(target.name)) return true;
+      if (bun && !standIn.ask) return bunRunSpare(root, target.name, bunThreads(pin));
       // Whatever breaks the start (a full disk, no process left) is this program's to report, from its own ask: thrown
       // here it would end the command with exit 1, which reads as type errors, and lose the others' verdicts.
       const started = await startSpare(target).catch(() => null);

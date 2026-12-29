@@ -384,6 +384,162 @@ describe('tabs the human is using stay theirs', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(run(ctx, 'humanUsed.has(40)')).toBe(false);
   });
+
+  test('handoff stores sanitized session metadata, forwards formatted view to page.js and popup, and opens only its stored safe URL', async () => {
+    const created: any[] = [];
+    const updated: any[] = [];
+    const focusedWins: number[] = [];
+    let openTabs: any[] = [{ id: 5, windowId: 1, url: 'https://app.example.com/', title: 'Example App', groupId: -1 }];
+    const { chrome, ctx } = context({
+      tabs: {
+        get: async (id: number) => openTabs.find((t) => t.id === id) ?? { id, windowId: 1, url: 'https://app.example.com/', title: 'Example App', groupId: -1 },
+        query: async () => openTabs,
+        create: async (p: any) => { created.push(p); return { id: 99, windowId: 1, ...p }; },
+        update: async (id: number, p: any) => { updated.push({ id, ...p }); return { id, windowId: 1, ...p }; },
+        sendMessage: async () => ({ ok: true }),
+      },
+      windows: {
+        get: async (id: number) => ({ id, type: 'normal', focused: false }),
+        getLastFocused: async () => ({ id: 1, focused: false }),
+        update: async (id: number) => { focusedWins.push(id); return { id, focused: true }; },
+      },
+    });
+    run(ctx, 'ownershipLoaded = Promise.resolve()');
+
+    // Rejects unsafe URL scheme while preserving safe metadata (clickable: false, raw url never leaked to page.js).
+    await run(ctx, `setHandoff(5, {
+      id: "h-unsafe",
+      text: "Sign in",
+      session: { title: "Bad link", url: "javascript:alert(1)" }
+    })`);
+    expect(run(ctx, 'pageStatus(5)')).toEqual({
+      state: 'waiting',
+      handoff: {
+        id: 'h-unsafe',
+        text: 'Sign in',
+        session: { title: 'Bad link', roleLabel: '', task: '', shortId: '', clickable: false },
+      },
+    });
+
+    // Deduplicates role name when a standing role's title matches its role display name.
+    await run(ctx, `setHandoff(5, {
+      id: "h-standing",
+      text: "Approve OAuth",
+      session: { title: "Engineering lead", role: "Engineering lead", roleHandle: "@eng", shortId: "jx79smx" }
+    })`);
+    expect(run(ctx, 'pageStatus(5).handoff.session')).toEqual({
+      title: 'Engineering lead',
+      roleLabel: '@eng',
+      task: '',
+      shortId: 'jx79smx',
+      clickable: false,
+    });
+
+    // Stores full safe session metadata and forwards the same formatted view to pageStatus and tabAction.
+    await run(ctx, `setHandoff(5, {
+      id: "h-good",
+      text: "Sign in to Example App",
+      session: {
+        title: "Connect Acme mailboxes",
+        role: "Engineering lead",
+        roleHandle: "@eng",
+        shortId: "jx717af",
+        task: "ct-4102",
+        url: "https://codecast.sh/conversation/jx717af9x0k8q2m4n6p8r1t3v5w7y9z1"
+      }
+    })`);
+    const ps = run(ctx, 'pageStatus(5)');
+    expect(ps.handoff.session).toEqual({
+      title: 'Connect Acme mailboxes',
+      roleLabel: '@eng · Engineering lead',
+      task: 'ct-4102',
+      shortId: 'jx717af',
+      clickable: true,
+    });
+    const tabState = await run(ctx, 'tabAction({ op: "tab-state", tabId: 5 })');
+    expect(tabState.handoff.session).toEqual(ps.handoff.session);
+
+    // Wrong handoff id is refused; valid handoff-open-session opens the stored URL (ignoring any url field in msg).
+    const wrongResp = await new Promise<any>((resolve) => {
+      chrome.runtime.onMessage.emit(
+        { op: 'handoff-open-session', id: 'wrong-id', url: 'https://evil.example/' },
+        { tab: { id: 5 }, frameId: 0 },
+        resolve,
+      );
+    });
+    expect(wrongResp).toEqual({ ok: false });
+    expect(created).toHaveLength(0);
+
+    const openDone = await new Promise<any>((resolve) => {
+      chrome.runtime.onMessage.emit(
+        { op: 'handoff-open-session', id: 'h-good', url: 'https://evil.example/' },
+        { tab: { id: 5 }, frameId: 0 },
+        resolve,
+      );
+    });
+    expect(openDone).toEqual({ ok: true });
+    expect(created).toEqual([{ url: 'https://codecast.sh/conversation/jx717af9x0k8q2m4n6p8r1t3v5w7y9z1', active: true }]);
+
+    // When a non-agent tab is already open on that session URL, focus it instead of opening a duplicate.
+    openTabs = [
+      ...openTabs,
+      { id: 77, windowId: 2, url: 'https://codecast.sh/conversation/jx717af9x0k8q2m4n6p8r1t3v5w7y9z1#msg-1', title: 'Connect Acme mailboxes', groupId: -1 },
+    ];
+    await run(ctx, 'tabAction({ op: "tab-open-session", tabId: 5 })');
+    expect(created).toHaveLength(1);
+    expect(updated).toEqual([{ id: 77, active: true }]);
+    expect(focusedWins).toEqual([2]);
+  });
+
+  test('handoff-open-session and handoff-done await loadOwnership when waking a stopped worker', async () => {
+    const created: any[] = [];
+    const { chrome, ctx } = context({
+      storage: {
+        session: {
+          get: async () => ({
+            tabRoles: {
+              handoffs: [[5, {
+                id: 'h-woken',
+                text: 'Sign in',
+                state: 'waiting',
+                expires: Date.now() + 60_000,
+                session: { title: 'Woken session', url: 'https://codecast.sh/conversation/jx7woke' },
+              }]],
+            },
+          }),
+          set: async () => {},
+        },
+        local: storageArea(),
+      },
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1, url: 'https://app.example.com/', title: 'App', groupId: -1 }),
+        query: async () => [{ id: 5, windowId: 1, url: 'https://app.example.com/', title: 'App', groupId: -1 }],
+        create: async (p: any) => { created.push(p); return { id: 88, windowId: 1, ...p }; },
+        sendMessage: async () => ({ ok: true }),
+      },
+    });
+    // Fresh worker: handoffs is empty and ownershipLoaded is null until loadOwnership() runs.
+    expect(run(ctx, 'handoffs.size')).toBe(0);
+    const opened = await new Promise<any>((resolve) => {
+      chrome.runtime.onMessage.emit(
+        { op: 'handoff-open-session', id: 'h-woken' },
+        { tab: { id: 5 }, frameId: 0 },
+        resolve,
+      );
+    });
+    expect(opened).toEqual({ ok: true });
+    expect(created).toEqual([{ url: 'https://codecast.sh/conversation/jx7woke', active: true }]);
+
+    const finished = await new Promise<any>((resolve) => {
+      chrome.runtime.onMessage.emit(
+        { op: 'handoff-done', id: 'h-woken' },
+        { tab: { id: 5 }, frameId: 0 },
+        resolve,
+      );
+    });
+    expect(finished).toEqual({ ok: true });
+    expect(run(ctx, 'handoffs.get(5).state')).toBe('done');
+  });
 });
 
 describe('a command that hits another extension\'s frame', () => {

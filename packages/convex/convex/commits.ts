@@ -92,10 +92,12 @@ export const addCommit = mutation({
           });
         }
 
-        await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
-          conversation_id: args.conversation_id,
-          reason: "commit",
-        });
+        if (!(await ctx.runQuery(internal.jobLag.optionalWorkSkipped, {}))) {
+          await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
+            conversation_id: args.conversation_id,
+            reason: "commit",
+          });
+        }
       }
     }
 

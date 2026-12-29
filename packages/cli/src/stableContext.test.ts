@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import fs from "fs";
 import os from "os";
@@ -275,6 +275,31 @@ describe("stable-context at session start", () => {
     expect(built!.stale).toBe(true);
   });
 
+  test("overlapping warmer passes share admission and release it after failure", async () => {
+    const cacheDir = scratch();
+    const original = fs.promises.readdir;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const read = spyOn(fs.promises, "readdir").mockImplementation(async () => {
+      await gate;
+      throw new Error("injected read failure");
+    });
+    try {
+      const first = warmStableCaches(null, cacheDir);
+      for (let i = 0; i < 100; i++) {
+        expect(await warmStableCaches(null, cacheDir)).toBe(0);
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+      release();
+      expect(await first).toBe(0);
+    } finally {
+      release();
+      read.mockRestore();
+    }
+    expect(fs.promises.readdir).toBe(original);
+    expect(await warmStableCaches(null, cacheDir)).toBe(0);
+  });
+
   test("the warmer refreshes only folders that exist and were used lately, and drops removed ones", async () => {
     const cacheDir = scratch();
     const live = fs.mkdtempSync(path.join(cacheDir, "live-"));
@@ -298,9 +323,14 @@ describe("stable-context at session start", () => {
     const asked: string[] = [];
     const inner = serve();
     globalThis.fetch = (async (input: unknown, init?: RequestInit) => { asked.push(String(input)); return inner(input as string, init); }) as typeof fetch;
-    expect(await warmStableCaches(config, cacheDir, now)).toBe(1);
+    for (let i = 0; i < 100; i++) {
+      expect(await warmStableCaches(config, cacheDir, now, () => 8)).toBe(0);
+    }
+    expect(asked).toHaveLength(0);
+    expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
+    expect(await warmStableCaches(config, cacheDir, now, () => 1)).toBe(1);
     const calls = asked.length;
-    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(await warmStableCaches(config, cacheDir, now + 60_000, () => 1)).toBe(0);
     expect(asked).toHaveLength(calls);
     expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
     expect(fs.statSync(liveFile).mtimeMs).toBe(before.mtimeMs);
@@ -308,9 +338,9 @@ describe("stable-context at session start", () => {
     expect(asked.some((u) => u.endsWith("/cli/org/where"))).toBe(true);
     fs.utimesSync(liveFile + ".refreshed", 1, 1);
     await refreshStableCache(config, { mode: "team", global: false, cwd: live, cacheDir });
-    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(await warmStableCaches(config, cacheDir, now + 60_000, () => 1)).toBe(0);
     fs.rmSync(live, { recursive: true });
-    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(await warmStableCaches(config, cacheDir, now + 60_000, () => 1)).toBe(0);
     expect(fs.existsSync(liveFile + ".refreshed")).toBe(false);
   });
 

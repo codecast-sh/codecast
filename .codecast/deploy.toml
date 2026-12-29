@@ -100,8 +100,8 @@ live = "json:https://dl.codecast.sh/latest.json#sourceCommit,version"
 policy = "auto"
 # A send waits for the cut in flight on the Mac, then up to an hour for CI on its commit before finalize.
 deadline = "4h"
-# No finish: a release is forced only once it has been live 8h with no rollback (sd-4745), by the
-# Release Captain running `cast force-update <version> --deploy dp-N` (deploys.md DP20).
+# No finish: a release is forced only once it has been live 8h with no rollback (sd-4745), by a
+# team admin running `cast force-update <version> --deploy dp-N` (deploys.md DP20).
 
 # An OTA update to every channel, sent by the server once CI on main is green (auto). Land
 # deploys the backend before main moves, so the backend it calls is live first. The app

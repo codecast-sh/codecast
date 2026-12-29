@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resolveSpawnerConversation } from "./daemon.js";
+import { nextSpawnLinkAttempt, resolveSpawnerConversation } from "./daemon.js";
 import { declareSpawnParent } from "./spawnParents.js";
 import { TmuxSpawnRegistry } from "./tmuxSpawns.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
@@ -80,3 +80,9 @@ test("an inherited conversation this machine does not know nests nothing", async
     run.stop();
   }
 }, DETACHED_RUN_TIMEOUT_MS);
+
+test("does not count an attempt that stopped waiting for the process table", () => {
+  expect([nextSpawnLinkAttempt(1, false), nextSpawnLinkAttempt(2, false), nextSpawnLinkAttempt(3, false)]).toEqual([2, 3, null]);
+  expect([nextSpawnLinkAttempt(1, true), nextSpawnLinkAttempt(3, true)]).toEqual([1, 3]);
+  expect(nextSpawnLinkAttempt(undefined, true)).toBeNull(); // linked, or nothing to link
+});

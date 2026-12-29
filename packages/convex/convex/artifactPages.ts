@@ -22,7 +22,7 @@ import { PAGE_GATE_SIGNAL } from "@codecast/shared/render";
 import { PAGE_VIEWS_CSS, PAGE_VIEWS_JS } from "./lib/pageViews";
 import { PAGE_READING_SCRIPT } from "./lib/pageReading";
 import { PAGE_IDENTITY_GLOBAL } from "./lib/castData";
-import { iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
+import { GATE_ICON, LOCK_SVG, iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
 export { escAttr, escHtml };
 
 export interface BrandOpts {
@@ -1616,6 +1616,7 @@ ${PAGE_VIEWS_JS}
   // --- manage sheet (owner key only) ---
   var mgr=document.getElementById("__cc_mgr");
   var mgrPw=false;
+  var mgrOpen=false;
   var mnote=function(msg){mgr.innerHTML="";mgr.appendChild(el("div","__cc_note",msg));};
   var mreq=function(extra){
     var b={slug:CC.slug,owner_key:ownerKey},k;
@@ -1662,6 +1663,22 @@ ${PAGE_VIEWS_JS}
       pr.appendChild(pin);pr.appendChild(sv);pr.appendChild(cx);
       mgr.appendChild(pr);
       pin.focus();
+    }
+    if(ac.card_only){
+      var cg=el("div","__cc_kv");
+      cg.appendChild(el("span","__cc_k","Opens for"));
+      cg.appendChild(el("span","__cc_v __cc_on",mgrOpen?"Anyone with the link?":"team members"));
+      cg.appendChild(el("span","__cc_sp"));
+      var og=el("button","__cc_btn __cc_danger",mgrOpen?"Open to anyone":"Open up");og.type="button";
+      og.title="Let anyone who has the link open this page, signed in or not";
+      og.addEventListener("click",function(){if(!mgrOpen){mgrOpen=true;renderMgr(j);return;}mgrOpen=false;og.disabled=true;mset({card_only:false});});
+      cg.appendChild(og);
+      if(mgrOpen){
+        var oc=el("button","__cc_btn","Cancel");oc.type="button";
+        oc.addEventListener("click",function(){mgrOpen=false;renderMgr(j);});
+        cg.appendChild(oc);
+      }
+      mgr.appendChild(cg);
     }
     var eg=el("div","__cc_kv");
     eg.appendChild(el("span","__cc_k","Email gate"));
@@ -1898,10 +1915,7 @@ export function brandArtifactHtml(html: string, opts: BrandOpts): string {
 // One shared shell keeps them visually coherent with the bar.
 // ---------------------------------------------------------------------------
 
-const GATE_ICON = { sw: 1.8, stroke: "#e86c5d" };
-const LOCK_SVG = iconSvg(22, `<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>`, GATE_ICON);
 const MAIL_SVG = iconSvg(22, `<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>`, GATE_ICON);
-const CLOCK_SVG = iconSvg(22, `<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>`, GATE_ICON);
 
 export function passwordGatePage(o: { slug: string; title: string; apiBase: string; shareUrl: string }): string {
   const body = `
@@ -1969,41 +1983,6 @@ ${PAGE_GATE_SIGNAL}
       },function(){reset("Network error — try again");});
   });
 })();</script>`;
-  return pageShell(o.title, body);
-}
-
-/** A team-gated page (regulated data) seen without its member token. A member
- * opens it through the app: /pages/auth signs them in, asks ownerUnlock for the
- * token, and comes back here with it. Names the team, never the page, whose
- * title may itself be regulated data. */
-export function teamGatePage(o: { slug: string; teamName: string | null; shareUrl: string }): string {
-  let origin = "https://codecast.sh";
-  try { origin = new URL(o.shareUrl).origin; } catch { /* default host */ }
-  const open = `${origin}/pages/auth?slug=${encodeURIComponent(o.slug)}&back=${encodeURIComponent(o.shareUrl)}`;
-  const team = o.teamName ? escHtml(o.teamName) : "this team";
-  const body = `
-${PAGE_GATE_SIGNAL}
-<div class="top"><a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a></div>
-<div class="card" style="max-width:420px;margin:12vh auto 0">
-  <div class="glyph">${LOCK_SVG}</div>
-  <h1 style="font-size:16px;color:var(--ink);margin:0 0 6px">${team} members only</h1>
-  <p style="margin:0 0 18px;opacity:.7">Sign in with an account in ${team} to open it.</p>
-  <a class="primary" id="go" href="${escAttr(open)}" style="display:block;text-align:center;text-decoration:none">Open in Codecast</a>
-</div>
-<script>(function(){var a=document.getElementById("go");try{var u=new URL(a.href);u.searchParams.set("back",location.href);a.href=u.toString();}catch(e){}})();</script>`;
-  return pageShell("Members only", body);
-}
-
-export function expiredPage(o: { title: string }): string {
-  const body = `
-${PAGE_GATE_SIGNAL}
-<div class="top"><a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a></div>
-<div class="card" style="max-width:420px;margin:16vh auto 0;text-align:center">
-  <div class="glyph" style="margin:0 auto 14px">${CLOCK_SVG}</div>
-  <h1 style="font-size:16px;color:var(--ink);margin:0 0 6px">This link has expired</h1>
-  <p style="margin:0;opacity:.7">The author set an expiry on <b>${escHtml(o.title)}</b> and it has passed.</p>
-  <p style="margin:14px 0 0;opacity:.55">If you need access, ask the author to republish or extend the expiry.</p>
-</div>`;
   return pageShell(o.title, body);
 }
 

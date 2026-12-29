@@ -126,8 +126,8 @@ describe("model-scoped windows cap their model, not the account", () => {
     }),
   };
   const nearlySpent = {
-    name: "joannagerkin",
-    email: "joanna@x.com",
+    name: "pool-extra",
+    email: "extra@x.com",
     usage: usage({
       session: { percent: 0 },
       weekly: { percent: 97, resets_at: now + 2 * 86_400_000 },
@@ -144,7 +144,7 @@ describe("model-scoped windows cap their model, not the account", () => {
 
   test("the switch picks the account with the most room in its own week", () => {
     const picks = fallbackProfiles([nearlySpent, fablePegged, { name: "active", email: "a@x.com" }], "a@x.com", now);
-    expect(picks.map((p) => p.name)).toEqual(["claude2", "joannagerkin"]);
+    expect(picks.map((p) => p.name)).toEqual(["claude2", "pool-extra"]);
   });
 
   test("the meters still show the Fable window, and name it when it is the one pegged", () => {

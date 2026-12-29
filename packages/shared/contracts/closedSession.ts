@@ -162,21 +162,24 @@ export function closeInFlightReason(f: InFlightFacts): InFlightReason | null {
 // and while the birth hide holds it is in no list.
 export type FireAndForgetRow = {
   fire_and_forget?: boolean | null;
+  /** Written once, as the row is created: the birth hide carries this exact stamp. */
+  started_at?: number | null;
   inbox_closed_at?: number | null;
   inbox_stashed_at?: number | null;
   inbox_stash_hidden?: boolean | null;
 };
 
-/** The hide a fire-and-forget session is born with: a Close and a hidden stash, stamped together. */
-export function fireAndForgetBirthFields(now: number): { inbox_closed_at: number; inbox_stashed_at: number; inbox_stash_hidden: true } {
-  return { inbox_closed_at: now, inbox_stashed_at: now, inbox_stash_hidden: true };
+/** The hide a fire-and-forget session is born with: a Close and a hidden stash, both stamped with the row's own started_at. */
+export function fireAndForgetBirthFields(startedAt: number): { inbox_closed_at: number; inbox_stashed_at: number; inbox_stash_hidden: true } {
+  return { inbox_closed_at: startedAt, inbox_stashed_at: startedAt, inbox_stash_hidden: true };
 }
 
 /**
  * Whether a fire-and-forget session is still out of sight as it was born: in no inbox list, the stashed and retired
  * ones included. Anything that brought it back cleared the stash (a block, a stall, an ask, a person's send), and a
- * person's own stash or close stamps anew, so from then on it lists like any session.
+ * person's own stash or close stamps anew, so from then on it lists like any session. A Close mid-turn, and a
+ * machine wake of a closed one, write the same shape: only the birth hide carries the row's started_at.
  */
 export function isFireAndForgetHidden(row: FireAndForgetRow): boolean {
-  return !!row.fire_and_forget && !!row.inbox_stash_hidden && row.inbox_closed_at != null && row.inbox_closed_at === row.inbox_stashed_at;
+  return !!row.fire_and_forget && !!row.inbox_stash_hidden && row.inbox_closed_at != null && row.inbox_closed_at === row.inbox_stashed_at && row.inbox_closed_at === row.started_at;
 }

@@ -302,6 +302,31 @@ export function canCarrySessions(
   return !p.reserved_for && !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
 }
 
+/** The first login saved on a machine whose sign-in would bring its sessions
+ *  back: dead with no live token behind it, on an account no profile there says
+ *  is spent or refused. Pool copies and logins kept for one job do not count.
+ *  While there is one the daemon keeps a signed-out machine off spent accounts
+ *  and the blocked banner offers the sign-in; both ask this, of every profile.
+ *  One model's own spent week does not count: the login still runs the others,
+ *  and the daemon cannot know which models the sessions stopped there run. */
+export function deadLoginWithRoom<
+  P extends {
+    email?: string;
+    usage?: CcUsage | null;
+    login_expired_at?: number | null;
+    access_refused_at?: number | null;
+    setup_token?: { expires_at: number } | null;
+    reserved_for?: string | null;
+    pool_share_id?: string;
+  },
+>(profiles: readonly P[], now: number): P | undefined {
+  const barred = (p: P) => !!p.access_refused_at || isUsageExhausted(p.usage, now);
+  const sameAccount = (a: P, b: P) => a === b || (!!a.email && a.email.trim().toLowerCase() === b.email?.trim().toLowerCase());
+  return profiles.find((p) =>
+    !p.pool_share_id && !p.reserved_for && !!p.login_expired_at && !(p.setup_token && p.setup_token.expires_at > now) &&
+    !profiles.some((q) => sameAccount(p, q) && barred(q)));
+}
+
 // ---------------------------------------------------------------------------
 // Explaining a recovery decision
 // ---------------------------------------------------------------------------
@@ -319,10 +344,16 @@ export function accountDisplayName(profiles: ReadonlyArray<{ name: string; email
   return p?.email || profileLabel(p?.name ?? key!.trim());
 }
 
+/** What a pooled copy's profile name starts with on every machine that holds one (accountPool.poolProfileName). */
+export const POOL_PROFILE_PREFIX = "pool-";
+
+/** Whether a profile name is a pooled copy's, which it still is once the copy left the machine and took its profile along. */
+export const isPoolProfileName = (name: string): boolean => name.startsWith(POOL_PROFILE_PREFIX);
+
 /** A profile's name as a person reads it: the daemon id without the
- * account-pool `pool-` prefix. Commands and keys keep the raw id. */
+ * account-pool prefix. Commands and keys keep the raw id. */
 export function profileLabel(name: string): string {
-  return name.replace(/^pool-/, "");
+  return isPoolProfileName(name) ? name.slice(POOL_PROFILE_PREFIX.length) : name;
 }
 
 /** The machine's `last_action` ("switch:<profile>", "manual", ...) as a phrase. */

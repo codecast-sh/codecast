@@ -4,7 +4,7 @@
 //
 // The timeline is today back as far as the reader has scrolled, fed in
 // chunks of TIMELINE_CHUNK_DAYS days. Each chunk is its own subscription, so
-// a flooded week (a Littlebird week is well over the 600 stories one call
+// a flooded week (a Meadowlark week is well over the 600 stories one call
 // serves) stops short inside its own chunk and never starves the rest. The
 // first chunk is fed by the hook; older chunks are ChangesChunkFeed elements
 // the page mounts as it reaches them.

@@ -4,8 +4,8 @@
 // target, that proposal is the account. Web's park card and the phone's
 // recovery banner both read and act through here.
 
-import { fleetAccount, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { classifyApiErrorBanner, fallbackProfiles, labeledUsageWindows, livePercent, modelLimitFamily, pendingProposal } from "@codecast/shared/contracts";
+import { AUTO_CONTINUE_WINDOW_MS, AUTO_SWITCH_ATTEMPT_EVIDENCE_MS, fleetAccount, recoveryModeOf, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { classifyApiErrorBanner, fallbackProfiles, labeledUsageWindows, livePercent, modelLimitFamily, isUsageExhausted, peggedWindow, pendingProposal } from "@codecast/shared/contracts";
 import { commitModelChange } from "./modelSwitch";
 import { useInboxStore } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -13,13 +13,70 @@ import { requestAccountSwitchCommand } from "./sessionCommands";
 
 export type LimitProfile = { name: string; email?: string; usage?: CcUsage; login_expired_at?: number; setup_token?: { stored_at: number; expires_at: number } };
 
+export function isCodexAgent(agentType: string | null | undefined): boolean {
+  return agentType === "codex" || agentType === "codex_cli";
+}
+
+/** The ChatGPT login a machine's Codex sessions run on. */
+export function codexActiveProfile(device: any): LimitProfile | undefined {
+  const profiles: LimitProfile[] = device?.codex_accounts?.profiles ?? [];
+  const email = device?.codex_accounts?.active_email;
+  return email ? profiles.find((p) => p.email === email) : profiles.length === 1 ? profiles[0] : undefined;
+}
+
+/** The ChatGPT login one Codex session spends. Codex holds the login it started
+ *  with after the machine signs into another, so the recorded account goes
+ *  first, and an account this machine no longer lists has no meter to read. */
+export function codexSessionLogin(device: any, account: string | null | undefined): LimitProfile | undefined {
+  if (!account) return codexActiveProfile(device);
+  const profiles: LimitProfile[] = device?.codex_accounts?.profiles ?? [];
+  return profiles.find((p) => p.name === account || p.email === account);
+}
+
+/** Will the recovery loop still act on a park when its account opens at `at`?
+ *  Switching accounts by itself, it acts on any park. In the other modes that
+ *  resume it leaves one older than AUTO_CONTINUE_WINDOW_MS alone (accountSwitch
+ *  recentEnough), so a weekly limit that opens days later stays parked. It looks
+ *  a little after the reset, never on it. An unknown reset promises nothing. */
+export function resumesByItselfAt(device: any, parkedAt: number | undefined, at: number | undefined): boolean {
+  if (!device) return false;
+  const mode = recoveryModeOf({ cc_auto_switch: device.auto_switch, cc_recovery_ask: device.ask_first, cc_auto_continue: device.auto_continue });
+  if (mode === "auto") return true;
+  if (mode === "off" || parkedAt == null || at == null) return false;
+  return at + RESET_LOOK_MARGIN_MS <= parkedAt + AUTO_CONTINUE_WINDOW_MS;
+}
+const RESET_LOOK_MARGIN_MS = 5 * 60_000;
+
+/** When the login a machine's Codex sessions start on can next run one: now
+ *  when its meter shows room, its reset when spent, undefined when unread. */
+export function machineCodexOpensAt(device: any, now: number): number | undefined {
+  const usage = codexActiveProfile(device)?.usage;
+  if (!usage) return undefined;
+  return isUsageExhausted(usage, now) ? peggedWindow(usage, now)?.resets_at : now;
+}
+
+/** When a login's meter was read with room after a park, or undefined. The same
+ *  evidence the recovery loop continues on (decideAutoSwitch): a reading taken
+ *  right after the park can still lag it, so only a settled one counts. */
+export function meterSeenOpenAt(usage: CcUsage | undefined, parkedAt: number, now: number): number | undefined {
+  if (!usage || usage.fetched_at < parkedAt + AUTO_SWITCH_ATTEMPT_EVIDENCE_MS) return undefined;
+  // `now` ticks coarsely, so a fresh reading can be ahead of it.
+  return isUsageExhausted(usage, now) ? undefined : Math.min(usage.fetched_at, now);
+}
+
 /** The account the session ran on (fleet), and the best other one to continue
  *  on. `family` is the model whose week alone parked the session ("fable"):
  *  that week is per account, so the pick must have room on it. Ranked without
  *  it, a Fable park pointed at an account whose Fable week was as spent as the
  *  one it left, while the one account with Fable left went unoffered
- *  (2026-11-22). */
-export function limitContinueTarget(device: any, now: number, live: boolean, family?: string): { fleetEmail?: string; active?: LimitProfile; best?: LimitProfile } {
+ *  (2026-11-22). A Codex session runs on the machine's ChatGPT login: no Claude
+ *  account can continue it, so it has an active account and no best one. */
+export function limitContinueTarget(device: any, now: number, live: boolean, family?: string, agentType?: string | null): { fleetEmail?: string; active?: LimitProfile; best?: LimitProfile } {
+  if (isCodexAgent(agentType)) {
+    const codex = device?.codex_accounts;
+    const active = codexActiveProfile(device);
+    return { fleetEmail: codex?.active_email ?? active?.email, active };
+  }
   const profiles: LimitProfile[] = device?.profiles ?? [];
   const fleetEmail = fleetAccount(device, now).email;
   const active = profiles.find((p) => p.email && p.email === fleetEmail);

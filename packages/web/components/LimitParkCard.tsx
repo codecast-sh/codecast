@@ -24,7 +24,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { DISPATCH_REFUSED, latestSessionCommand, switchPending } from "../lib/sessionCommands";
 import { formatResetPhrase, limitResetAsPrinted, limitWindowLabel, parseLimitResetAt } from "../lib/limitReset";
 import type { LimitRecoveryAction } from "../lib/limitRecovery";
-import { continueOnAccount, continueOnModel, familyStandingLabel, limitContinueTarget, otherModelFor } from "../lib/limitContinue";
+import { continueOnAccount, continueOnModel, familyStandingLabel, limitContinueTarget, machineCodexOpensAt, otherModelFor, resumesByItselfAt } from "../lib/limitContinue";
 import { useAccountRecoveryToggles } from "../hooks/useAccountRecoveryToggles";
 import { RecoveryModePicker } from "./RecoveryModeSelect";
 import { Button } from "./ui/button";
@@ -53,15 +53,22 @@ export function LimitParkCard({
     ? latestSessionCommand(s.sessionCommands, (r) => r.kind === "switch" && r.conversation_id === conversationId)
     : undefined));
   const requestedTarget = switchRow && switchRow.result !== DISPATCH_REFUSED && !switchRow.error ? switchRow.profile : undefined;
-  const { now, device, phase } = useLimitRecovery(conversationId, timestamp, live, requestedTarget);
+  const { now, device, codex, ownLogin, onMachineLogin, login, spentWindow, resetAt, seenOpen, phase } = useLimitRecovery(conversationId, timestamp, live, requestedTarget, parseLimitResetAt(message, timestamp));
   const busy = switchPending(switchRow, now);
-  const resetAt = parseLimitResetAt(message, timestamp);
   const resetPassed = resetAt != null && now >= resetAt;
-  const windowLabel = limitWindowLabel(message);
+  // Codex's banner never says which window closed; its meter does.
+  const windowLabel = spentWindow?.label.startsWith("Week") ? "Weekly limit"
+    : spentWindow?.label.startsWith("Session") ? "Session limit"
+    : limitWindowLabel(message);
+  // Where OpenAI sells more credits, when its banner names the page.
+  const creditsUrl = codex ? /https:\/\/chatgpt\.com\/[^\s,)]*usage\b/.exec(message)?.[0] : undefined;
   const printedReset = limitResetAsPrinted(message);
-  const pinnedAccount = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.cc_account : undefined));
+  const pinnedAccount = useInboxStore((s) => {
+    const row = conversationId ? s.sessions[conversationId] : undefined;
+    return codex ? row?.codex_account : row?.cc_account;
+  });
 
-  const profiles: Profile[] = device?.profiles ?? [];
+  const profiles: Profile[] = (codex ? device?.codex_accounts?.profiles : device?.profiles) ?? [];
   // Only one model's week is spent ("Fable limit"). That week is per account:
   // another account with room on it continues the session on the same model,
   // and only when none has room is the way on another model.
@@ -69,11 +76,12 @@ export function LimitParkCard({
   // The account the session ran on (its own token pin when it has one, else
   // the machine's fleet account) and the account the button continues on: one
   // rule, shared with the phone (lib/limitContinue).
-  const { fleetEmail, active, best } = limitContinueTarget(device, now, live, limitFamily);
-  const accountLabel = accountDisplayName(profiles, pinnedAccount ?? active?.email ?? fleetEmail);
+  const { fleetEmail, active, best } = limitContinueTarget(device, now, live, limitFamily, codex ? "codex" : undefined);
+  const accountLabel = ownLogin ? undefined : accountDisplayName(profiles, pinnedAccount ?? (codex ? login : active)?.email ?? fleetEmail);
   const bestLabel = accountDisplayName(profiles, best?.email ?? best?.name);
-  const exhausted = isExhaustionCurrent(device?.auto_switch_state?.exhausted_at, profiles, now);
-  const proposal = live && device ? pendingProposal([device], now) : null;
+  // The exhaustion stamp and the proposed switch are about the Claude accounts.
+  const exhausted = !codex && isExhaustionCurrent(device?.auto_switch_state?.exhausted_at, profiles, now);
+  const proposal = live && device && !codex ? pendingProposal([device], now) : null;
   // The standing shown on the button matches the meters: "stale" when a rolled
   // window is unmeasured, never a confident green percent the switcher distrusts.
   const bestNote = best ? (limitFamily && familyStandingLabel(best.usage, limitFamily, now)) || standingLabel(best.usage, now) : null;
@@ -117,6 +125,8 @@ export function LimitParkCard({
   // tooltip so the card can be checked against the terminal.
   const when = resetAt == null
     ? null
+    : seenOpen
+      ? "window open again"
     : resetPassed
       ? `window reset ${formatAgo(now - resetAt)}`
       : `resets ${formatResetPhrase(resetAt, now)}`;
@@ -135,6 +145,14 @@ export function LimitParkCard({
     next = `${windowLabel.replace(/ limit$/, "")} is out${best ? "" : " on every account"} — continue on ${otherModelLabel}, or it waits for the reset.`;
   } else if (!device) {
     next = "Parked until the window resets — send a message after that.";
+  } else if (onMachineLogin && resumesByItselfAt(device, timestamp, resetAt)) {
+    nextIcon = <TimerReset className="h-3 w-3 shrink-0 text-sol-cyan" />;
+    next = "Resumes on its own when the window resets — nothing to do.";
+  } else if (codex && !onMachineLogin && !ownLogin && resumesByItselfAt(device, timestamp, machineCodexOpensAt(device, now))) {
+    // Still on a login the machine has left: its own reset wakes nothing.
+    next = "Parked until this machine's current ChatGPT login has room, or you continue it.";
+  } else if (codex) {
+    next = "Parked until you continue it.";
   } else if (device.auto_switch && exhausted) {
     next = exhaustionBannerCopy(profiles, now);
   } else if (proposal) {
@@ -149,7 +167,7 @@ export function LimitParkCard({
   } else if (device.auto_switch) {
     nextIcon = <Zap className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Auto-switch is on — moving this session to an account with room, nothing to do.";
-  } else if (device.auto_continue) {
+  } else if (resumesByItselfAt(device, timestamp, resetAt)) {
     nextIcon = <TimerReset className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Resumes on its own when the window resets — nothing to do.";
   } else {
@@ -223,7 +241,12 @@ export function LimitParkCard({
                 or {otherModelLabel}
               </button>
             )}
-            {device && <RecoveryModePicker control={recovery} />}
+            {creditsUrl && !resetPassed && (
+              <a href={creditsUrl} target="_blank" rel="noreferrer" className="text-meta text-sol-cyan hover:underline">
+                Buy credits
+              </a>
+            )}
+            {device && !ownLogin && <RecoveryModePicker control={recovery} />}
             <Link href="/settings/claude-accounts" className="text-meta text-sol-cyan hover:underline">
               Accounts
             </Link>

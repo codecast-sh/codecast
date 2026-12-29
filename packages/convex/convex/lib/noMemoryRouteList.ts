@@ -6,14 +6,14 @@
 //
 // POST routes are listed by path, GET routes as GET:path.
 export const OPEN_CLI_ROUTES = `
-GET:/cli/a/* GET:/cli/data.js GET:/cli/email/unsubscribe GET:/cli/mcp GET:/cli/motion.js GET:/cli/player.js
+GET:/cli/a/* GET:/cli/data.js GET:/cli/email/unsubscribe GET:/cli/mcp GET:/cli/motion.js GET:/cli/pictures/* GET:/cli/player.js
 GET:/cli/public/repo/* GET:/cli/replays/chunk GET:/cli/replays/player GET:/cli/share/call/audio
 GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-blocked /cli/accounts/publish
 /cli/accounts/recovery-status /cli/accounts/restamp-park /cli/accounts/save /cli/accounts/switch
 /cli/agents/get /cli/agents/list /cli/agents/remove /cli/agents/resolve /cli/agents/upsert /cli/alert
 /cli/anchor/brief /cli/anchor/channels /cli/anchor/create /cli/anchor/decommission /cli/anchor/link-channel
 /cli/anchor/list /cli/anchor/resolve /cli/anchor/say /cli/anchor/say-chat /cli/anchor/unlink-channel
-/cli/anchor/wake /cli/artifacts/attach /cli/artifacts/comment /cli/artifacts/data /cli/artifacts/delete
+/cli/anchor/wake /cli/artifacts/attach /cli/artifacts/audience /cli/artifacts/comment /cli/artifacts/data /cli/artifacts/delete
 /cli/artifacts/edit /cli/artifacts/email-unlock /cli/artifacts/identity /cli/artifacts/list
 /cli/artifacts/manage /cli/artifacts/publish /cli/artifacts/rollback /cli/artifacts/unlock /cli/artifacts/upload /cli/artifacts/view /cli/auth-request
 /cli/bookmark /cli/bookmark/delete /cli/brief/edit /cli/browser/frame /cli/browser/pane-offer
@@ -31,7 +31,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/chat/slack/update /cli/chat/stop /cli/chat/thread /cli/checkouts /cli/checkouts/report /cli/ci/failures
 /cli/ci/gate /cli/ci/lease/claim /cli/ci/lease/enqueue /cli/ci/lease/finish /cli/ci/lease/heartbeat
 /cli/ci/lease/pending /cli/ci/lease/register-pool /cli/ci/lease/release /cli/ci/log /cli/ci/record
-/cli/ci/request /cli/ci/show /cli/claim-auth /cli/command-claim /cli/command-result /cli/connector/calls
+/cli/ci/request /cli/ci/show /cli/claim-auth /cli/closed-pictures/remove /cli/closed-pictures/upload /cli/command-claim /cli/command-result /cli/connector/calls
 /cli/connector/capabilities /cli/connector/do /cli/connector/read /cli/connector/refresh
 /cli/conversations/count /cli/conversations/delete-by-path /cli/decide /cli/decide/answer /cli/decide/comment
 /cli/decide/escalate /cli/decide/pass-to /cli/decide/read /cli/decide/readers /cli/decide/recommend

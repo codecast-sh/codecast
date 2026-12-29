@@ -4,6 +4,10 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { CodeBlock } from "./CodeBlock";
 import { BlockFrame } from "./BlockFrame";
 import { hasCharts, hydrateCharts } from "../lib/castChart";
+import { closedPictureAddresses } from "@codecast/shared/contracts/closedPictures";
+import { usePictureSignIn } from "../hooks/useClosedPicture";
+import { hydrateClosedPictures } from "../lib/closedPictureDom";
+import { webOrigin } from "../lib/closedPictures";
 import { hydrateWidgets, WIDGET_BASE_CSS } from "../lib/castWidgets";
 import { canvasHrefToRoute } from "../lib/canvasLinks";
 import { useRouter } from "next/navigation";
@@ -91,6 +95,12 @@ export function ShadowCanvas({ html, className = "", onEvent }: { html: string; 
   const router = useRouter();
   const routerRef = useRef(router);
   routerRef.current = router;
+  // A canvas is redrawn for a new sign-in only when it shows a closed picture.
+  const hasClosed = useMemo(() => closedPictureAddresses(html, webOrigin()).length > 0, [html]);
+  const signIn = usePictureSignIn();
+  const server = hasClosed ? signIn.server : "";
+  const jwt = hasClosed ? signIn.jwt : null;
+  const pending = hasClosed && signIn.pending;
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
@@ -137,14 +147,16 @@ export function ShadowCanvas({ html, className = "", onEvent }: { html: string; 
     hydrateWidgets(root);
     // Charts (Observable Plot) hydrate after layout settles so we can size them to
     // the container; Plot is lazy-loaded, so it costs nothing unless a chart appears.
+    const releasePictures = hydrateClosedPictures(root, { server, jwt, pending });
     if (hasCharts(root)) {
       const raf = requestAnimationFrame(() => {
         const width = (host.clientWidth || 600) - 24; // minus the p-3 padding
         void hydrateCharts(root, width);
       });
-      return () => cancelAnimationFrame(raf);
+      return () => { cancelAnimationFrame(raf); releasePictures(); };
     }
-  }, [html]);
+    return releasePictures;
+  }, [html, server, jwt, pending]);
 
   return <div className={className} style={{ contain: "layout paint", isolation: "isolate", position: "relative" }}><div ref={hostRef} className={CANVAS_HOST_CLASS} /></div>;
 }

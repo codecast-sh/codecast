@@ -28,9 +28,9 @@ import * as path from "path";
 import { readProfileIndexFile } from "./readForUpdate.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
-import { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
 import { attributeFingerprint } from "./ccMintIdentity.js";
-export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint };
+export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
+export { CC_SCOPED_PROBE_SYSTEM, fetchRateLimitFingerprint, fetchTokenUsageSnapshot } from "./ccTokenProbe.js";
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
@@ -51,7 +51,8 @@ import {
 import { isRemoteDevice } from "./remote/device.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
-import { canCarrySessions, chooseLaunchAccount, fallbackProfiles, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
+import { fleetCandidates } from "./ccFleetFallback.js";
+import { chooseLaunchAccount, isPoolProfileName, POOL_PROFILE_PREFIX, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
 import { osUserName } from "./agentEnv.js";
 
@@ -88,6 +89,7 @@ export interface CcProfileMeta {
   // Pooled copy: ccPool.ts
   pool_share_id?: string;
   pool_contributor?: string;
+  pool_own?: boolean; // the machine's owner put this account in the pool, so it is theirs and not a colleague's
   pool_hidden?: boolean; pool_label?: string; // whether the sharer hides the login from this person, and the name the copy goes by then (poolDisplay.ts)
   active: boolean;
 }
@@ -1312,6 +1314,13 @@ export function writeAccountToken(name: string, token: string): string {
   return file;
 }
 
+/** Refuse a person's own token under a pool copy's name with no profile behind it: the server cannot see that token, and
+ *  reads the name as a shared account that left this machine. */
+export function assertOwnTokenName(name: string): void {
+  if (!isPoolProfileName(name) || readProfileIndex().profiles[name]) return;
+  throw new CcAccountError(`Names starting with "${POOL_PROFILE_PREFIX}" are kept for accounts shared with you. Store the token under another name.`);
+}
+
 export function removeAccountToken(name: string): boolean {
   const file = accountTokenFilePath(name);
   const existed = fs.existsSync(file);
@@ -1441,9 +1450,9 @@ function fleetLaunchFile(): string {
   return path.join(defaultConfigDir(), "cc-fleet.env");
 }
 
-/** This machine holds at least one copy from an account pool (ccPool.ts). */
-function holdsPoolCopies(): boolean {
-  return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id);
+/** This machine holds at least one copy from an account pool (ccPool.ts), or with `ownOnly` one of its owner's own accounts. */
+function holdsPoolCopies(ownOnly = false): boolean {
+  return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id && (!ownOnly || !!m.pool_own));
 }
 
 /** A cloud host holding pool copies (ccPool.ts, accountPool.deviceMayHold). */
@@ -1617,14 +1626,16 @@ export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?:
   const recorded = isRemoteDevice() ? readLaunchRecord()?.profile : undefined;
   const name = launchProfileName(now) ?? (isRemoteDevice() ? undefined : activeProfileName());
   if (!name) {
-    // A teammate's user on a team machine, signed into no Claude account of
-    // its own and holding pool copies, starts on the pool as a host does
-    // rather than waiting for someone to sign it in. Only there: team copies
-    // reach every teammate's laptop too, and a laptop whose login read fails
-    // once must never move onto a colleague's account.
+    // A machine signed into no Claude account of its own starts on the pool
+    // rather than waiting for someone to sign it in. On a team machine any copy
+    // will do. Elsewhere only the owner's own accounts: team copies reach every
+    // teammate's laptop too, and it must never move onto a colleague's account.
+    // The read is strict, so a keychain that cannot answer (it throws) is not
+    // taken for a machine with no login. The stub /logout leaves behind is.
     if (!isRemoteDevice()) {
       const teamMachine = opts.teamMachine ?? !!teamHostHeartbeat();
-      if (!(teamMachine && holdsPoolCopies() && !(await readActiveCredentialAsync()))) return null;
+      if (!holdsPoolCopies(!teamMachine) || credentialHealth(await readActiveCredentialAsync(true)).usable) return null;
+      if (!teamMachine) return startOnOwnPool(now);
     }
     const copy = recorded ? poolCopyForAccount(recorded) : null;
     if (copy) {
@@ -1632,7 +1643,7 @@ export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?:
         return `moved the ${describeFleetWrite(await putFleetOn(copy, now))} onto its pool copy`;
       } catch { /* the copy cannot carry; rank the rest */ }
     }
-    const state = await moveFleetToFallback(undefined, now);
+    const state = await moveFleetToFallback(undefined, now, { ownOnly: false });
     return state && `started the ${describeFleetWrite(state)} from the pool`;
   }
   const { login, machine } = await fleetLoginFor(name);
@@ -1646,7 +1657,7 @@ export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?:
   // A refused account mints a good-looking store whose every session dies on
   // its first turn, so putFleetOn succeeding says nothing about it.
   if (readProfileIndex().profiles[name]?.access_refused_at) {
-    const moved = await failFleetOver(name, login, now);
+    const moved = await failFleetOver(name, login, now, opts.teamMachine);
     if (moved) return moved;
   }
   const before = readFleetState();
@@ -1654,10 +1665,20 @@ export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?:
     const state = await putFleetOn(name, now);
     return before?.profile === state.profile && before.expires_at === state.expires_at ? null : describeFleetWrite(state);
   } catch (err) {
-    const moved = await failFleetOver(name, login, now);
+    const moved = await failFleetOver(name, login, now, opts.teamMachine);
     if (moved) return moved;
     return `cannot carry "${name}": ${err instanceof Error ? err.message : String(err)}`;
   }
+}
+
+/** Start a signed-out machine on one of its owner's own pooled accounts, a
+ *  spent one too (fleetCandidates): sessions there park on a limit that
+ *  names a reset, where a machine on no account stops them on "Not logged in". */
+async function startOnOwnPool(now: number): Promise<string> {
+  const failures: string[] = [];
+  const state = await moveFleetToFallback(undefined, now, { orSpent: true, ownOnly: true, failures });
+  if (state) return `started the ${describeFleetWrite(state)} from its owner's pool`;
+  return `cannot start on its owner's pool: ${failures[0] ?? "no pooled account of theirs can carry sessions"}`;
 }
 
 /** The fleet's account can never carry a session again until a person signs
@@ -1674,12 +1695,14 @@ export function fleetLoginDead(name: string, login: string | null, now = Date.no
 /** Move the fleet off a dead account onto the one auto-switch would pick
  *  (fallbackProfiles: reachable, not spent, most headroom). Staying would fail
  *  every session launched on the store, and a run that dies on its first turn
- *  never parks, so the server's auth recovery never sees it. Returns what it
- *  did, naming the sign-in the dead account needs; null when the account is
+ *  never parks, so the server's auth recovery never sees it. With no login of
+ *  its own the machine takes a spent account too (startOnOwnPool). Returns what
+ *  it did, naming the sign-in the dead account needs; null when the account is
  *  not dead or nothing else can carry the fleet. */
-async function failFleetOver(dead: string, login: string | null, now: number): Promise<string | null> {
+async function failFleetOver(dead: string, login: string | null, now: number, teamMachine?: boolean): Promise<string | null> {
   if (!fleetLoginDead(dead, login, now)) return null;
-  const state = await moveFleetToFallback(dead, now);
+  const ownOnly = await ownAccountsOnly(teamMachine);
+  const state = await moveFleetToFallback(dead, now, { ownOnly, orSpent: ownOnly });
   const why = readProfileIndex().profiles[dead]?.access_refused_at
     ? `"${dead}"'s organization refuses subscription access`
     : `"${dead}" is signed out (cast accounts signin ${dead})`;
@@ -1695,31 +1718,32 @@ function withLaunchFacts<P extends { name: string; uuid?: string; email?: string
   return { ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) };
 }
 
-/** Fleet onto auto-switch's pick besides `leaving`, else null. With `orSpent`,
- *  accounts at their limit come after those with room, soonest reset first
- *  (an unknown reset last), as chooseLaunchAccount ranks them for a launch. */
+/** The daemon moves a machine with no login of its own, unless it is a team
+ *  machine, onto its owner's accounts alone, and one whose keychain cannot say.
+ *  A switch the server sends (switchFleetTo) is not checked here. */
+async function ownAccountsOnly(teamMachine = !!teamHostHeartbeat()): Promise<boolean> {
+  if (isRemoteDevice() || teamMachine) return false;
+  return !credentialHealth(await readActiveCredentialAsync(true).catch(() => null)).usable;
+}
+
+/** Fleet onto the first of fleetCandidates besides `leaving` that can carry it,
+ *  else null. `ownOnly` is ownAccountsOnly unless given; `failures` collects why
+ *  each account tried could not carry. */
 export async function moveFleetToFallback(
   leaving: string | undefined,
   now: number,
-  opts: { orSpent?: boolean } = {},
+  opts: { orSpent?: boolean; ownOnly?: boolean; failures?: string[] } = {},
 ): Promise<FleetState | null> {
   const { accounts: usage } = readUsageCache();
-  const others = listProfiles()
-    // A host's fleet carries only its pool copies (fleetStoreEnabled).
-    .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id))
-    .map((p) => withLaunchFacts(p, usage));
-  const leavingEmail = leaving ? readProfileIndex().profiles[leaving]?.email : undefined;
-  const withRoom = fallbackProfiles(others, leavingEmail, now);
-  const spent = opts.orSpent
-    ? others
-      .filter((p) => p.email && p.email !== leavingEmail && canCarrySessions(p, now) && !withRoom.includes(p))
-      .sort((a, b) => (usableAgainAt(a.usage, now) ?? Number.MAX_VALUE) - (usableAgainAt(b.usage, now) ?? Number.MAX_VALUE))
-    : [];
-  for (const candidate of [...withRoom, ...spent]) {
+  const ownOnly = opts.ownOnly ?? (await ownAccountsOnly());
+  const held = listProfiles().map((p) => withLaunchFacts(p, usage));
+  // A host's fleet carries only its pool copies (fleetStoreEnabled).
+  for (const candidate of fleetCandidates(held, leaving, now, { orSpent: opts.orSpent, ownOnly, poolOnly: isRemoteDevice() })) {
     try {
       return await putFleetOn(candidate.name, now);
-    } catch {
+    } catch (err) {
       // This one cannot carry either (its login lapsed since the last probe): try the next.
+      opts.failures?.push(err instanceof Error ? err.message : String(err));
     }
   }
   return null;
@@ -1746,12 +1770,35 @@ export function storeLaunchPrefix(file: string): string {
 
 type LaunchRoute = { prefix: string; account?: string; profile?: string };
 
+function isPoolCopy(name: string | undefined): boolean {
+  return !!name && !!readProfileIndex().profiles[name]?.pool_share_id;
+}
+
+/** A pin to a pool copy, on this machine or gone from it: one that was taken back, or that stayed on the machine the
+ *  session moved from, left no profile and no token here and is known by its name. */
+function pinsPoolCopy(pin: string): boolean {
+  return isPoolCopy(pin) || (isPoolProfileName(pin) && !readProfileIndex().profiles[pin] && !accountSourcePrefix(pin));
+}
+
+/** The profile the shared store runs sessions on now, or undefined when it carries none. */
+function storeProfile(): string | undefined {
+  return fleetStoreLaunches() && fs.existsSync(fleetLaunchFile()) ? readFleetState()?.profile : undefined;
+}
+
 /** Where a launch lands as asked, and the saved profile that actually runs
- *  (`profile`), which the spent check reads. */
+ *  (`profile`), which the spent check reads. A pool copy has no credential of
+ *  its own to source, so a pin to one (pinsPoolCopy) lands where an unpinned
+ *  launch does: on the store, whichever account that carries. */
 function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void): LaunchRoute {
-  if (!pin && fleetStoreLaunches() && fs.existsSync(fleetLaunchFile())) {
-    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: readFleetState()?.profile };
+  if (pin && pinsPoolCopy(pin)) {
+    const route = askedLaunchRoute(undefined, warn);
+    if (route.profile !== pin) {
+      warn?.(`cc_account "${pin}" is ${isPoolCopy(pin) ? "a pooled copy this machine is not running on" : "not saved on this machine"} — launching on ${route.profile ? `"${route.profile}"` : "the machine's own login"}`);
+    }
+    return route;
   }
+  const carried = pin ? undefined : storeProfile();
+  if (carried) return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: carried };
   const account = pin ?? launchProfileName();
   const prefix = accountSourcePrefix(account, warn);
   if (prefix) return { prefix, account, profile: account };
@@ -1761,7 +1808,7 @@ function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void)
 /** How a launch can run on profile `name` right now, or null: the fleet store
  *  when it carries that profile, else the profile's own launch credential. */
 function launchRouteOnto(name: string): LaunchRoute | null {
-  if (fleetStoreLaunches() && fs.existsSync(fleetLaunchFile()) && readFleetState()?.profile === name) {
+  if (storeProfile() === name) {
     return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: name };
   }
   const prefix = accountSourcePrefix(name);
@@ -1774,7 +1821,9 @@ function launchRouteOnto(name: string): LaunchRoute | null {
  *  An empty prefix is the keychain login, attributed as such. When the
  *  account that would run is spent, a launch the machine placed (no pin, or
  *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
- *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent. */
+ *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent,
+ *  unless it names a pool copy the store does not carry: nobody chose the
+ *  account that runs then. */
 export function launchAccountPrefix(
   pin: string | undefined,
   warn?: (msg: string) => void,
@@ -1789,7 +1838,7 @@ export function launchAccountPrefix(
   const routes = new Map<string, LaunchRoute>();
   const choice = chooseLaunchAccount({
     natural: asked.profile && profiles[asked.profile] ? option(asked.profile) : undefined,
-    personPin: !!pin && opts.pinBy !== "machine",
+    personPin: !!pin && opts.pinBy !== "machine" && (asked.profile === pin || !pinsPoolCopy(pin)),
     others: () => Object.keys(profiles).flatMap((name) => {
       if (name === asked.profile) return [];
       const route = launchRouteOnto(name);
@@ -1842,123 +1891,6 @@ export function extractSetupToken(text: string): string | null {
   return raw;
 }
 
-const CC_MESSAGES_URL = process.env.CODECAST_CC_MESSAGES_URL || "https://api.anthropic.com/v1/messages";
-// Haiku 4.5, not 5.5: on a subscription token claude-haiku-5-5 answers a bare
-// call 429 with no window headers (three accounts, 2026-10-07).
-const CC_PROBE_MODEL = process.env.CODECAST_CC_PROBE_MODEL || "claude-haiku-4-5-20251001";
-
-/** One-token model call whose only purpose is the rate-limit headers. Costs a
- *  handful of input tokens on the account; never touches the credential store. */
-async function probeModel(
-  bearerToken: string,
-  model: string,
-  fetchImpl: typeof fetch = fetch,
-  system?: string,
-): Promise<{ status: number; fp: RateLimitFingerprint; scoped: CcUsageWindow | null; windowed: boolean; body: () => Promise<string> }> {
-  const res = await fetchImpl(CC_MESSAGES_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${bearerToken}`,
-      "anthropic-beta": "oauth-2025-04-20",
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-      "user-agent": "codecast-account-probe",
-    },
-    body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "hi" }], ...(system && { system }) }),
-    signal: AbortSignal.timeout(20000),
-  });
-  const fp = parseRateLimitFingerprint(res.headers);
-  // A refusal for a spent window names the windows it was judged on. One that
-  // names none was refused for another reason and says nothing about them.
-  const windowed = fp.five_hour_reset != null || fp.seven_day_reset != null || !!res.headers.get("anthropic-ratelimit-unified-status");
-  return { status: res.status, fp, scoped: parseScopedRateLimitWindow(res.headers), windowed, body: () => res.text().catch(() => "") };
-}
-
-export async function fetchRateLimitFingerprint(bearerToken: string, fetchImpl?: typeof fetch): Promise<RateLimitFingerprint> {
-  const { status, fp, body } = await probeModel(bearerToken, CC_PROBE_MODEL, fetchImpl);
-  // A limit-parked account answers 429 — with the same window headers, which
-  // is all the fingerprint needs (2026-09-01: a mint for an exhausted account
-  // was thrown away because the probe treated its 429 as a failure).
-  // The 7d reset is the part an identity check needs; an account with no
-  // 5-hour window never sends the 5h one.
-  if ((status < 200 || status >= 300) && fp.seven_day_reset == null) {
-    throw new CcAccountError(`Account probe failed: HTTP ${status} ${(await body()).slice(0, 160)}`);
-  }
-  return fp;
-}
-
-// The model whose own weekly window the usage endpoint reports as
-// `weekly_scoped` (the /usage screen's third bar).
-const CC_SCOPED_PROBE_MODEL = process.env.CODECAST_CC_SCOPED_PROBE_MODEL || "claude-fable-5-2";
-// A subscription token reaches the scoped model only as Claude Code. Asked
-// bare, the API answers an empty 429 whatever the window holds; with Claude
-// Code's system line it answers with the model's own window headers. Without
-// it six token accounts read no Fable meter while every one was at 100%, and
-// auto-switch hopped a Fable session across all of them (2026-11-21).
-export const CC_SCOPED_PROBE_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude.";
-
-/**
- * A usage reading for an account whose saved login is dead but whose setup
- * token is live. The usage endpoint needs the login, so without this such an
- * account is read only by its own running sessions, whose statusLine carries
- * the two unified windows and never the model-scoped one: its Fable meter
- * froze at the last poll. On 2026-09-23 claude@ read Fable 55% from a poll 30
- * hours old while every Fable request on it was refused, and auto-switch kept
- * continuing sessions into it instead of moving them.
- *
- * The token can make model requests, and those answer the question directly.
- * One call on the probe model gives both unified windows from the headers. If
- * those windows admit requests, one call on the scoped model asks about its
- * window. An answer that carries the model's window is the reading itself. A
- * refusal that names rate-limit windows, with the unified ones open, can only
- * be the model's own window: it is spent. A success without the window means
- * it is not spent and its percent is unknowable, so an older reading below 100
- * is kept and a pegged one is dropped. When the unified windows refuse, the
- * scoped call proves nothing and the previous scoped reading stands.
- *
- * A refusal that names no window proves nothing either. The API answers a bare
- * request for the scoped model with an empty 429 whatever the window holds: on
- * 2026-11-17 six token accounts read "Fable 100%" with no reset time while one
- * of them ran Fable sessions at 31% of that window. Such a reading is dropped
- * unless it came with a reset time that has not passed.
- */
-export async function fetchTokenUsageSnapshot(
-  token: string,
-  prev: CcUsageSnapshot | undefined,
-  opts: { fetchImpl?: typeof fetch; now?: number } = {},
-): Promise<CcUsageSnapshot> {
-  const now = opts.now ?? Date.now();
-  const fp = await fetchRateLimitFingerprint(token, opts.fetchImpl);
-  const window = (util: number | null, reset: number | null): CcUsageWindow | undefined =>
-    util == null ? undefined : { percent: Math.round(util * 100), ...(reset != null && { resets_at: reset * 1000 }) };
-  const snap: CcUsageSnapshot = { fetched_at: now };
-  const session = window(fp.five_hour_utilization, fp.five_hour_reset);
-  const weekly = window(fp.seven_day_utilization, fp.seven_day_reset);
-  if (session) snap.session = session;
-  if (weekly) snap.weekly = weekly;
-  const prevScoped = prev?.weekly_scoped;
-  const unifiedOpen = (session?.percent ?? 0) < 100 && (weekly?.percent ?? 0) < 100;
-  if (!unifiedOpen) {
-    if (prevScoped) snap.weekly_scoped = prevScoped;
-    return snap;
-  }
-  const scoped = await probeModel(token, CC_SCOPED_PROBE_MODEL, opts.fetchImpl, CC_SCOPED_PROBE_SYSTEM);
-  const label = prevScoped?.label ?? "Fable";
-  const liveReset = prevScoped?.resets_at && prevScoped.resets_at > now ? prevScoped.resets_at : undefined;
-  if (scoped.scoped) {
-    snap.weekly_scoped = { ...scoped.scoped, label };
-  } else if (scoped.status === 429 && scoped.windowed) {
-    snap.weekly_scoped = { percent: 100, ...(liveReset && { resets_at: liveReset }), label };
-  } else if (scoped.status === 429) {
-    if (prevScoped && (prevScoped.percent < 100 || liveReset)) snap.weekly_scoped = prevScoped;
-  } else if (scoped.status >= 200 && scoped.status < 300) {
-    if (prevScoped && prevScoped.percent < 100) snap.weekly_scoped = prevScoped;
-  } else if (prevScoped) {
-    snap.weekly_scoped = prevScoped;
-  }
-  return snap;
-}
-
 /** The stored setup token itself, or null. Only the usage probe reads it: a
  *  launch sources the file and never handles the secret. */
 export function readAccountTokenValue(name: string): string | null {
@@ -1989,7 +1921,7 @@ export function accountSourcePrefix(name: string | undefined, warn?: (msg: strin
   // gate can say which account the session runs on.
   // A pool copy rides only the fleet store, which a take-back can empty; a
   // token sourced into a process could not be taken back from it.
-  if (readProfileIndex().profiles[name]?.pool_share_id) return "";
+  if (isPoolCopy(name)) return "";
   const nameExport = `export CODECAST_CC_ACCOUNT=${name}; `;
   const token = accountTokenInfo(name);
   if (token && token.expires_at > Date.now()) return `${ACCOUNT_LAUNCH_UNSET}${sourceFilePrefix(token.file)}${nameExport}`;
@@ -2010,11 +1942,17 @@ export function accountSourcePrefix(name: string | undefined, warn?: (msg: strin
 
 /** Why a session a person asked to run on account `name` cannot, or null. The
  *  start is refused: accountSourcePrefix would leave it on the keychain login.
- *  A pool copy is left to the fleet store. */
+ *  A pool copy runs only while the fleet store carries it. */
 export function pinnedAccountProblem(name: string): string | null {
   if (!VALID_PROFILE_NAME.test(name)) return `"${name}" is not a profile name; see: cast accounts ls`;
   const profiles = readProfileIndex().profiles;
-  if (profiles[name]?.pool_share_id || accountSourcePrefix(name)) return null;
+  if (isPoolCopy(name)) {
+    const runsOn = askedLaunchRoute(undefined).profile;
+    if (runsOn === name) return null;
+    const now = runsOn ? `this machine runs on "${runsOn}" now` : "this machine's shared account store carries none now";
+    return `account "${name}" is a pooled copy, and ${now}. Start without --account, or move the machine first: cast accounts use ${name}`;
+  }
+  if (accountSourcePrefix(name)) return null;
   if (profiles[name]) return `account "${name}" has no launch credential on this machine. Sign into it again from Settings, or run: cast accounts token ${name}`;
   return `no saved account named "${name}" on this machine (saved: ${Object.keys(profiles).sort().join(", ") || "none"}). Sign into it, then run: cast accounts save ${name}`;
 }
@@ -2023,6 +1961,21 @@ export function pinnedAccountProblem(name: string): string | null {
  *  required: a session restarted later still falls back and comes up. */
 export function startAccountProblem(args: Record<string, unknown>): string | null {
   return args.cc_account_required === true && typeof args.cc_account === "string" ? pinnedAccountProblem(args.cc_account) : null;
+}
+
+/** The args a start refused for its account runs with now, or the problem that still holds it. The spawner chose the
+ *  account while the machine was on it; the shared store has moved on since, and may never come back. So on a machine
+ *  whose store carries an account the start runs there, like one that names none, rather than wait for good. A login
+ *  of the machine's own that needs signing in is still waited for: that one a person can bring back.
+ *  `cc_account_left` rides back with the start's result, so the server takes the name off the session.
+ *  `mayMove` false: the start waits for its account whatever the store carries. */
+export function heldStartArgs(args: Record<string, unknown>, mayMove = true): { args: Record<string, unknown> } | { problem: string } {
+  const problem = startAccountProblem(args);
+  if (!problem) return { args };
+  const named = String(args.cc_account);
+  if (!mayMove || !storeProfile() || (readProfileIndex().profiles[named] && !isPoolCopy(named))) return { problem };
+  const { cc_account: _named, cc_account_required: _required, ...rest } = args;
+  return { args: { ...rest, cc_account_left: named } };
 }
 
 /** An outgoing login may hold the only fresh token. A failed save must
@@ -2365,7 +2318,7 @@ export async function rotateOauthCredential(
   const expiresAt = now + expiresInSec * 1000;
   // A grant we rotated is the same account as the token it rotated from. Carry
   // the proof over: an unproved new token is named by ~/.claude.json's label,
-  // and a label lagging the login filed jordanbelman357's grant as "claude"
+  // and a label lagging the login filed examplelogin's grant as "claude"
   // (2026-10-04), so that profile's meter read the wrong account.
   const inherited = verifiedIdentityFor(oauth?.accessToken);
   if (inherited) {

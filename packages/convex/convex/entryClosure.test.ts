@@ -14,18 +14,21 @@ import { staticClosure } from "./staticClosure.testkit";
 // `import type`, or calling the other module's function through
 // `ctx.runMutation(internal.x.y)` (never import(): queries and mutations refuse
 // it). Raise a budget only for growth the entry itself needs.
+// 2026-12-27: users, conversations, messages and devices each sat at their budget, and the one more is
+// lib/sessionNarrativeTrigger, a leaf over the generated api: removing or rewriting a session's words, or handing it to
+// a new owner, drops the overview made from them in the same mutation, and a turn's end asks for a new one.
 const BUDGETS: Record<string, number> = {
-  "users.ts": 160,
-  "conversations.ts": 201, // 2026-12-20: main sat at 200, and placing a new session by its owner's repo link (lib/repoLinkPlacement, a leaf over lib/access) is the one more
+  "users.ts": 161,
+  "conversations.ts": 203, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more
   "agentTasks.ts": 180,
-  "messages.ts": 150,
+  "messages.ts": 151,
   "idleSummary.ts": 150,
   "notifications.ts": 160,
   "teams.ts": 150,
   "cloud.ts": 126, // 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
-  "devices.ts": 145,
+  "devices.ts": 146,
   "machineResources.ts": 80,
   "pendingMessages.ts": 110,
 };

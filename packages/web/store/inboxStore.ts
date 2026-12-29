@@ -1,3 +1,4 @@
+import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
 import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
 import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark"; import { leavesFieldsOut } from "@codecast/shared/contracts/decisionForm";
@@ -61,7 +62,7 @@ import { shadowSyncTable, withLiveShadow } from "./liveShadow";
 import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, rowOf, sameShape, seenValue, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
-import { applyWorkbench as applyWorkbenchPure, captureStage, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
+import { applyWorkbench as applyWorkbenchPure, captureStage, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, viewsOnScreen, type WorkbenchSnapshot } from "./workbench";
 import { declareViewNav, freshHomeLaunchPending, hasViewNavigated, recordNavEvent, settleFreshHomeLaunch, type ViewNavSource } from "./viewNav";
 import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteAckedLock, type PendingEntry } from "./syncProtocol";
 import { dropLock, lockAt, lockEntries } from "./pendingLocks";
@@ -342,6 +343,18 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
 function stubTitle(agentType: string, firstMessage?: string): string {
   return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
+
+/** Either blank name: switching a stub's agent keeps the one it opened with. */
+const isBlankTitle = (title: string | undefined): boolean => title === "New conversation" || title === "New session";
+
+/** A stub opened before anything was typed takes its name from the first
+ *  message as it is sent, on both of its rows. */
+function nameStubFromSend(draft: { sessions: Record<string, any>; conversations: Record<string, any> }, stubId: string, content: string): void {
+  if (isConvexId(stubId)) return;
+  for (const row of [draft.sessions[stubId], draft.conversations[stubId]]) {
+    if (row && isBlankTitle(row.title)) row.title = stubTitle(row.agent_type, content);
+  }
+}
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
 import type { SessionMapLayout, SessionMapView } from "../components/sessionMap/sessionMapModel";
@@ -418,7 +431,6 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
-import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type ReexplainRowFields } from "./decisionReexplainSlice";
 import { createSessionTagSlice, type SessionTagSliceActions } from "./sessionTagSlice";
 import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
@@ -837,6 +849,8 @@ export type InboxSession = ToolBlockerRow & {
   // The settle classifier's verdict for the CURRENT settle (server nulls a
   // stale one), consulted only when the agent made no declaration of its own.
   settle_verdict?: "done" | "needs_input" | "machine_wait" | "dormant" | null;
+  /** What that verdict says the session needs from the person. */
+  settle_ask?: SettleAsk | null;
   is_pinned?: boolean;
   // When the user pinned this session (Date.now() ms). Drives a stable order in
   // the Pinned group so cards don't reshuffle on agent status churn.
@@ -1710,7 +1724,7 @@ export type SessionDecisionItem = {
   // Who asked, as a snapshot (see schema); the live session row wins at render.
   session_title?: string;
   project_path?: string;
-} & DecisionRowStamps & ParkFields & ReexplainRowFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
+} & DecisionRowStamps & ParkFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
 
 // What the stack page hands setStackPolicy: the mutation's own argument names.
 export type StackPolicyPatch = {
@@ -2037,6 +2051,8 @@ import { showsModern } from "../lib/modernStyle";
 export type AnchorPanelTarget = { kind: "anchor"; id: string } | { kind: "session"; id: string };
 
 export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionStarts").StartsClientUI & import("../lib/recapSetting").RecapClientUI & {
+  /** The session overview beside each conversation: open until the person closes it, then closed until they open it. */
+  overview_open?: boolean;
   theme?: "light" | "dark";
   // Sessions whose canvas is on (lib/sessionCanvas): conversation id → the
   // page the person pinned, null for "the latest page". Absent is off.
@@ -5714,6 +5730,18 @@ export function isFavoriteInStore(
   );
 }
 
+// What listFavorites sends of a session. The session row answers first: a
+// session whose conversation was never opened has only a stub there.
+const FAVORITE_FIELDS = ["title", "session_id", "updated_at", "message_count", "agent_type"] as const;
+function favoriteEntry(state: { conversations?: Record<string, any>; sessions?: Record<string, any> }, id: string): any {
+  const entry = { ...state.conversations?.[id] };
+  for (const f of FAVORITE_FIELDS) {
+    const value = state.sessions?.[id]?.[f];
+    if (value != null) entry[f] = value;
+  }
+  return entry;
+}
+
 // The favorites list with `id` in or out of it; the same list when it already agrees.
 function withFavoriteMembership(list: any[], id: string, on: boolean, entry: any): any[] {
   const idx = list.findIndex((f) => f?._id === id);
@@ -5729,7 +5757,7 @@ function reconcileFavoritesWithLocks(list: any[], state: any): any[] {
   for (const [key, lock] of Object.entries(state.pending ?? {}) as [string, any][]) {
     if (lock?.type !== "field" || !key.startsWith("conversations:") || !key.endsWith(":is_favorite")) continue;
     const id = key.slice("conversations:".length, -":is_favorite".length);
-    out = withFavoriteMembership(out, id, !!lock.value, state.conversations?.[id]);
+    out = withFavoriteMembership(out, id, !!lock.value, favoriteEntry(state, id));
   }
   return out;
 }
@@ -6470,7 +6498,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -8829,6 +8857,17 @@ const recentlyRequestedPendingMessages = new Map<string, number>();
 const PENDING_MESSAGE_REDRIVE_COALESCE_MS = 5_000;
 const resolvedSessionPreparations = new Map<string, Promise<void>>();
 
+// Sends another window of this app is carrying out, drawn here from its copy
+// (lib/composeHandoff). That window expands mentions and finishes uploads
+// before it dispatches, and the server keeps the first payload per client id,
+// so an automatic redrive from here could win with the wrong one. A person's
+// Retry here takes the send over (retryPendingSend). In memory only: after a
+// reload the journaled row is anyone's to send again.
+const sendsOwnedElsewhere = new Set<string>();
+export function noteSendOwnedElsewhere(clientId: string): void {
+  sendsOwnedElsewhere.add(clientId);
+}
+
 function notePendingMessageSendRequested(clientId?: string): void {
   if (!clientId) return;
   const now = Date.now();
@@ -8888,6 +8927,7 @@ export async function retryPendingSend(convId: string, clientId: string, fallbac
   const row = (store.pendingMessages[convId] ?? []).find((m: Message) => m._clientId === clientId || m._id === clientId);
   const send = row ? pendingRowSendArgs(row) : { content: fallbackContent, imageIds: undefined, uploading: false };
   if (send.uploading) return "uploading";
+  sendsOwnedElsewhere.delete(clientId); // the person sends it from here now
   const wasFailed = !!row?._isFailed;
   const failAgain = () => { if (wasFailed) useInboxStore.getState().markOptimisticAsFailed(convId, clientId); };
   if (!isConvexId(convId)) {
@@ -8930,6 +8970,7 @@ export function redrivePendingMessagesFor(convexId: string, messages?: Message[]
     // on "[Request interrupted by user]", 2026-09-29).
     if (isInterruptControlMessage(message.content)) continue;
     const clientId = message._clientId || message._id;
+    if (sendsOwnedElsewhere.has(clientId)) continue;
     const requestedAt = recentlyRequestedPendingMessages.get(clientId);
     if (requestedAt && Date.now() - requestedAt < PENDING_MESSAGE_REDRIVE_COALESCE_MS) continue;
     const { content, imageIds, uploading } = pendingRowSendArgs(message);
@@ -12243,7 +12284,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (this.sessions[id]) (this.sessions[id] as any).is_favorite = next;
     if (!this.conversations[id]) this.conversations[id] = { _id: id } as any;
     (this.conversations[id] as any).is_favorite = next;
-    this.favorites = withFavoriteMembership(this.favorites as any[], id, next, this.conversations[id]);
+    this.favorites = withFavoriteMembership(this.favorites as any[], id, next, favoriteEntry(this, id));
   }),
 
   // The folder-transfer strip's Cancel paints at once; the
@@ -12523,10 +12564,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // synced pending_messages row, not a return value. Args mirror the server
   // handler: [conversation_id, content, image_storage_ids, client_id].
   retryPendingMessage: asyncAction(function (this: Draft, convId: string, ref: { messageId?: string; clientId?: string; force?: boolean }) {
-    // A retry ends the hold: the card stops saying "held" on the press.
+    // A retry ends the hold or unconfirmed failure immediately on the draft.
     const status = (this as any).pendingMessageStatus?.[convId];
     for (const row of [status, ...(status?.inflight ?? [])]) {
       if (!row || !((ref.messageId && row.message_id === ref.messageId) || (ref.clientId && row.client_id === ref.clientId))) continue;
+      if (row.status === "failed" || row.status === "undeliverable") row.status = "pending";
       delete row.hold_reason;
       delete row.hold_screen;
     }
@@ -12830,7 +12872,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       ...existing,
       _id: sessionId,
       session_id: sessionId,
-      title: stubTitle(opts.agent_type, opts.first_message),
+      title: promptTitle(opts.first_message) || (isBlankTitle(existing?.title) ? "" : existing?.title) || stubTitle(opts.agent_type),
       updated_at: now,
       started_at: existing?.started_at ?? now,
       project_path: opts.project_path,
@@ -12861,7 +12903,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         ? { owner_device_id: opts.cloud_device_id, cloud_placement: "pending" as const, cloud_workspace: opts.cloud_workspace ?? "isolated" }
         : {}),
       // Fire and forget: out of every list from the first frame, as the server stamps it.
-      ...(opts.fire_and_forget ? { fire_and_forget: true, ...fireAndForgetBirthFields(now) } : {}),
+      ...(opts.fire_and_forget ? { fire_and_forget: true, ...fireAndForgetBirthFields(existing?.started_at ?? now) } : {}),
     } as InboxSession;
     nextSession._launchSnapshot = launchSnapshotFromRow(nextSession);
     this.sessions[sessionId] = nextSession;
@@ -13984,7 +14026,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   // The viewer may no longer read this transcript (its owner shares it as a
   // summary): forget the messages cached while they could, here and in IDB.
+  // The summaries written from its messages go too, off disk in the window that
+  // writes them.
   dropConversationContent: sync(function (this: Draft, convId: string) {
+    const gists = ((this as any).messageGists ?? {}) as Record<string, { conversation_id?: string }>;
+    const written = Object.keys(gists).filter((id) => gists[id]?.conversation_id === convId);
+    for (const id of written) deleteRow(gists as any, id);
+    if (written.length && (this as any).syncRole === "host") noteEvictedRows("messageGists", written);
     if (!this.messages[convId] && !this.userMessages[convId] && !this.pagination[convId]) return;
     delete this.messages[convId];
     delete this.userMessages[convId];
@@ -14099,6 +14147,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   addOptimisticMessage: sync(function (this: Draft, convId: string, content: string, images?: Array<OptimisticImage>, clientId?: string, at?: number) {
+    nameStubFromSend(this, convId, content);
     return appendOptimisticMessage(this, convId, content, images, clientId, at);
   }),
 
@@ -14565,7 +14614,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!isConvexId(realId)) return null;
     const pending = get().pendingMessages[realId] || [];
     for (const m of pending as any[]) {
-      if (m._isLocalQueue || m._isSettled || m.images?.some((image: any) => image.uploading)) continue;
+      if (m._isLocalQueue || m._isSettled || sendsOwnedElsewhere.has(m._clientId || m._id) || m.images?.some((image: any) => image.uploading)) continue;
       // Prefer the recorded dispatch bytes (see redrivePendingMessagesFor) —
       // a row that already sent once must replay identically to dedupe.
       const content = m._dispatchContent || m.content || "";
@@ -16078,7 +16127,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       path,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
-      views: captureViews(st.clientState.ui),
+      views: viewsOnScreen(st.clientState.ui, st.tabs.find((t: AppTab) => t.id === st.activeTabId)),
       stage: captureStage(st.tabs.find((t: AppTab) => t.id === st.activeTabId)?.layout),
     });
     return st.createSavedView({ name, page: "workspace", prefs: snap });
@@ -16094,7 +16143,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       path: path ?? prev?.path,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
-      views: captureViews(st.clientState.ui),
+      views: viewsOnScreen(st.clientState.ui, st.tabs.find((t: AppTab) => t.id === st.activeTabId)),
       stage: captureStage(st.tabs.find((t: AppTab) => t.id === st.activeTabId)?.layout),
     });
     st.updateSavedView(id, { prefs: snap });
@@ -16768,7 +16817,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createAgentConnectionsSlice(),
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
-  ...createDecisionReexplainSlice(),
   ...createSessionTagSlice(),
   ...createClaudeProfileSlice(),
   ...createAgentProfileSlice(),
@@ -17788,7 +17836,7 @@ if (!survivingInboxStore) useInboxStore.subscribe((state, prev) => {
 // turn (sim/windowSlots.ts copies them). Nothing in production calls these.
 export const __createInboxStoreForTests = createInboxStore;
 const windowBindings = () => ({
-  _heldOverlayFacts, recentlyRequestedPendingMessages, resolvedSessionPreparations, recentThawTimer, _userMsgsProbed, _idbHydrating, hydrationEpoch, _lastParityCheckAt, deferredDeletedSessions, heldAnswerDeliveries,
+  _heldOverlayFacts, recentlyRequestedPendingMessages, resolvedSessionPreparations, recentThawTimer, _userMsgsProbed, _idbHydrating, hydrationEpoch, _lastParityCheckAt, deferredDeletedSessions, heldAnswerDeliveries, sendsOwnedElsewhere,
   _membershipKey, _membershipVal, _visibleMemo, _pendingSendSigRef, _pendingSendSig, _placementDeadlineMemo, _placedMemo,
 });
 /** The live per-window bindings (collections by reference), and set() for the ones a window swaps by value. */

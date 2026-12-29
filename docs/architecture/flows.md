@@ -221,6 +221,8 @@ and the Flows page. Nothing is deleted: a run already on a retired flow keeps th
 row stays readable for its versions and as a segment a run resolves. A repository's own flow of that slug still lists.
 A flow another listed flow composes (runs as a segment, or extends) refuses to retire, naming them, unless they retire
 in the same command; the team's default flow (its `default_flow`, else `change`) cannot retire. `cast flow restore <flow>` with no version brings one back.
+A command that changes a library (`retire`, `restore`, `pin`) takes the team named, else the one the directory is mapped to,
+else the calling session's own workspace, and stops when that cannot be read (`libraryForWrite`).
 
 ## FL3. Segments compose
 

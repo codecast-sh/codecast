@@ -44,7 +44,7 @@ describe("conversationProjectRoot", () => {
   // to one level below "code" turned every one of them into a single chip for
   // ~/code/work.noindex, which is not a checkout.
   test("a git_root is the checkout, however deep below a code parent", () => {
-    const root = "/Users/a/code/work.noindex/GitHub/littlebird";
+    const root = "/Users/a/code/work.noindex/GitHub/meadowlark";
     expect(conversationProjectRoot({ git_root: root })).toBe(root);
     expect(conversationProjectRoot({ git_root: root, project_path: `${root}/apps/web` })).toBe(root);
     expect(conversationProjectRoot({ git_root: `${root}/` })).toBe(root);
@@ -89,11 +89,11 @@ describe("foldCheckoutsByRepository", () => {
 
   test("worktrees of one repo become one entry with all their sessions", () => {
     const folded = foldCheckoutsByRepository([
-      tally(`${GH}/lb-feature`, 40, "acme/littlebird", 500),
-      tally(`${GH}/littlebird`, 2, "acme/littlebird", 100),
-      tally("/Users/a/code/work/lb2/wt-1", 8, "acme/littlebird", 300),
+      tally(`${GH}/ml-feature`, 40, "acme/meadowlark", 500),
+      tally(`${GH}/meadowlark`, 2, "acme/meadowlark", 100),
+      tally("/Users/a/code/work/ml2/wt-1", 8, "acme/meadowlark", 300),
     ]);
-    expect(folded).toEqual([tally(`${GH}/littlebird`, 50, "acme/littlebird", 500)]);
+    expect(folded).toEqual([tally(`${GH}/meadowlark`, 50, "acme/meadowlark", 500)]);
   });
 
   test("with no checkout named after the repo, the most used one stands for it", () => {
@@ -105,9 +105,9 @@ describe("foldCheckoutsByRepository", () => {
 
   test("the repo name matches whatever the case", () => {
     expect(foldCheckoutsByRepository([
-      tally(`${GH}/wt`, 9, "acme/littlebird"),
-      tally(`${GH}/LittleBird`, 1, "acme/littlebird"),
-    ])[0].path).toBe(`${GH}/LittleBird`);
+      tally(`${GH}/wt`, 9, "acme/meadowlark"),
+      tally(`${GH}/MeadowLark`, 1, "acme/meadowlark"),
+    ])[0].path).toBe(`${GH}/MeadowLark`);
   });
 
   test("a worktree under a dot folder never stands for the repo by borrowing its name", () => {

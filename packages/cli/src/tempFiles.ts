@@ -18,6 +18,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastDir } from "./codecastDir.js";
+import { mayDelete } from "./workspace/recordHold.js";
 
 /** How long a scratch file survives before a sweep removes it. */
 export const TEMP_TTL_MS = 24 * 60 * 60 * 1000;
@@ -50,7 +51,7 @@ export function agentTempDir(kind: string): string {
 }
 
 /**
- * Delete scratch files older than the TTL, at most once per interval.
+ * Delete scratch files older than the TTL, at most once per interval, and none on a held machine.
  *
  * Returns how many files went, so a caller (or a test) can tell a real sweep
  * from a skipped one — a skip returns 0 the same way an empty directory does,
@@ -68,6 +69,8 @@ export function sweepTempDir(
   } catch {
     // No marker, or one we cannot read: this process should sweep.
   }
+
+  if (!mayDelete(dir)) return 0;
 
   let removed = 0;
   const cutoff = now - ttl;

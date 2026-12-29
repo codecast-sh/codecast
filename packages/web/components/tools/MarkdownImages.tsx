@@ -3,6 +3,10 @@ import { useContext, useState, useCallback, Children } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useImageGallery, useGalleryMessageId, ImageLightbox } from "../ImageGallery";
 import { isVideoSrc } from "@codecast/shared/contracts/castPlayer";
+import { ClosedPictureBox } from "../ClosedPicture";
+import { useOnScreen } from "../../hooks/useOnScreen";
+import { closedPictureOf } from "../../lib/closedPictures";
+import { useClosedPicture } from "../../hooks/useClosedPicture";
 import { isRemoteImageSrc } from "../../lib/trustedImageOrigins";
 import { loadCastPlayer } from "../../lib/loadCastPlayer";
 import { MarkdownImageSize, type ImageSize } from "../../lib/markdownImageSize";
@@ -90,11 +94,21 @@ export function CollapsibleImage({
     if (src && gallery && !blocked) gallery.register({ src, href: src, messageId });
   }, [src, messageId, gallery, blocked]);
 
+  // A closed picture's address stays its identity (gallery, notes, copied link);
+  // only what the <img> draws is the copy fetched with the reader's sign-in.
+  const closedToken = closedPictureOf(src);
+  const [onScreen, watchScreen] = useOnScreen();
+  const { picture, retry } = useClosedPicture(closedToken, onScreen);
+
   if (!src || errored) return null;
 
   if (blocked) return <RemoteMediaGate src={src} kind="image" onLoad={() => setRevealed(true)} />;
 
   const caption = captionFromAlt(alt);
+  if (closedToken && picture.state !== "ready" && picture.state !== "loading") {
+    return <ClosedPictureBox picture={picture} caption={caption} address={src} onRetry={retry} />;
+  }
+  const drawn = closedToken ? (picture.state === "ready" ? picture.url : undefined) : src;
   const size = imageSizeFromTitle(title, fallbackSize);
   const portrait = size === "whole" && aspect !== null && aspect < 1;
   const fullWidth = size === "wide" || (size === "whole" && !portrait) || (size === "auto" && aspect !== null && aspect >= WIDE_ASPECT);
@@ -103,6 +117,7 @@ export function CollapsibleImage({
   const cap = size === "wide" || size === "whole" ? undefined : MD_IMAGE_COLLAPSED_HEIGHT;
   return (
     <span
+      ref={closedToken ? watchScreen : undefined}
       className={`my-2 block cursor-pointer ${size === "small" ? "max-w-60" : portrait ? "w-fit max-w-full" : fullWidth ? "max-w-full" : "max-w-md"}`}
       onClick={() => (gallery ? gallery.open(src) : setSoloOpen(true))}
     >
@@ -118,8 +133,8 @@ export function CollapsibleImage({
             <span className="text-sol-text-dim text-xs">Loading image...</span>
           </span>
         )}
-        <img
-          src={src}
+        {drawn && <img
+          src={drawn}
           alt={alt || "Image"}
           className={portrait ? "block h-auto w-auto max-w-full" : "block w-full h-auto"}
           style={loaded ? (portrait ? { maxHeight: WHOLE_PORTRAIT_MAX_HEIGHT } : undefined) : { width: 0, height: 0, overflow: 'hidden', position: 'absolute' }}
@@ -128,7 +143,7 @@ export function CollapsibleImage({
             setAspect(img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1);
           }}
           onError={() => setErrored(true)}
-        />
+        />}
         {/* Measured from the rendered box, so a column resize re-decides it. */}
         {loaded && cap !== undefined && <ClipProbe cap={cap} onChange={setClipped} />}
         {clipped && cap !== undefined && (

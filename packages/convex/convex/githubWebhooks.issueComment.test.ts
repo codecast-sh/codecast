@@ -5,7 +5,6 @@ import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { processCommentWebhooks } from "./githubWebhooks";
 import { wake, wakeShepherd } from "./prShepherd";
 import { recordMirror } from "./codeComments";
-import { createUserFromGithub } from "./teams";
 
 const CONV = "conv_1" as any;
 const PR = "pr_1" as any;
@@ -358,10 +357,10 @@ describe("an owner with no linked GitHub account", () => {
 
   test.each(["without", "after"])("the session's own replies never wake it again, %s a GitHub org import: one wake in ten rounds, each reply minutes after its run ended", async (when) => {
     const ctx = context({}, { ...unlinked, github_webhook_events: [comment(0, "teammate", 22)] }, { author_github_username: "someone-else" });
-    // The import finds nobody with the owner's GitHub account, since they never linked it, and makes a second member for it.
+    // An import before invitations replaced it made a second member for a GitHub account nobody had linked. Those rows remain.
     if (when === "after") {
-      const made = await (createUserFromGithub as any)._handler(ctx, { github_id: "7", github_username: "owner-on-github", github_avatar_url: "https://github.com/7.png", team_id: "team_1", role: "member" });
-      expect(ctx.db._tables.team_memberships.some((m: any) => m.user_id === made.user_id)).toBe(true);
+      ctx.db._tables.users.push({ _id: "user_7", github_id: "7", github_username: "owner-on-github", name: "owner-on-github", team_id: "team_1" });
+      ctx.db._tables.team_memberships.push({ _id: "m7", user_id: "user_7", team_id: "team_1", role: "member" });
     }
     await run(ctx);
     expect(ctx.db._tables.pull_requests[0].shepherd_wake_count).toBe(1);

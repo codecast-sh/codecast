@@ -5,7 +5,7 @@
 // Run: bun test components/sheetPreview/useSheetPreview.mount.test.tsx
 import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
-import { SHEET_PREVIEW_MAX_FILE_BYTES, SHEET_PREVIEW_PARSE_TIMEOUT_MS, SHEET_PREVIEW_STALL_MS } from "./limits";
+import { PREVIEW_MAX_FILE_BYTES, PREVIEW_PARSE_TIMEOUT_MS, PREVIEW_STALL_MS } from "../filePreview/limits";
 import type { SheetPreviewState } from "./useSheetPreview";
 
 let React: typeof import("react");
@@ -84,35 +84,35 @@ const MIB = 1024 * 1024;
 
 test("a file the caller knows is past the cap is refused without a request", async () => {
   respond(() => new Response("x"));
-  const root = await mount(SHEET_PREVIEW_MAX_FILE_BYTES + 1);
-  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: SHEET_PREVIEW_MAX_FILE_BYTES } });
+  const root = await mount(PREVIEW_MAX_FILE_BYTES + 1);
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: PREVIEW_MAX_FILE_BYTES } });
   expect(fetched).toBe(0);
   act(() => root.unmount());
 });
 
 test("a body that says it is past the cap is refused before a byte of it is read", async () => {
   let opened = 0;
-  respond(() => ({ ok: true, headers: new Headers({ "content-length": String(SHEET_PREVIEW_MAX_FILE_BYTES + 1) }), body: { getReader: () => { opened++; throw new Error("read"); } } }) as unknown as Response);
+  respond(() => ({ ok: true, headers: new Headers({ "content-length": String(PREVIEW_MAX_FILE_BYTES + 1) }), body: { getReader: () => { opened++; throw new Error("read"); } } }) as unknown as Response);
   const root = await mount();
-  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: SHEET_PREVIEW_MAX_FILE_BYTES } });
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: PREVIEW_MAX_FILE_BYTES } });
   expect(opened).toBe(0);
   act(() => root.unmount());
 });
 
 test("a body that sends more than the cap, whatever it said, is cut off while it streams", async () => {
   const pulled = { n: 0, cancelled: false };
-  respond(() => new Response(bodyOf(SHEET_PREVIEW_MAX_FILE_BYTES / MIB + 5, pulled)));
+  respond(() => new Response(bodyOf(PREVIEW_MAX_FILE_BYTES / MIB + 5, pulled)));
   const root = await mount();
-  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: SHEET_PREVIEW_MAX_FILE_BYTES } });
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: PREVIEW_MAX_FILE_BYTES } });
   // It stopped reading at the first piece past the cap, and told the server so.
-  expect(pulled.n).toBeLessThanOrEqual(SHEET_PREVIEW_MAX_FILE_BYTES / MIB + 2);
+  expect(pulled.n).toBeLessThanOrEqual(PREVIEW_MAX_FILE_BYTES / MIB + 2);
   expect(pulled.cancelled).toBe(true);
   expect(worker).toBeNull();
   act(() => root.unmount());
 });
 
 test("a body of exactly the cap is read and handed to the parse", async () => {
-  respond(() => new Response(bodyOf(SHEET_PREVIEW_MAX_FILE_BYTES / MIB, { n: 0, cancelled: false })));
+  respond(() => new Response(bodyOf(PREVIEW_MAX_FILE_BYTES / MIB, { n: 0, cancelled: false })));
   const root = await mount();
   expect(seen.status).toBe("loading");
   expect(worker).not.toBeNull();
@@ -124,7 +124,7 @@ test("a download that sends no byte is given up on after the stall limit", async
   respond((init) => new Response(new ReadableStream({ start(c) { init.signal?.addEventListener("abort", () => c.error(new Error("aborted"))); } })));
   const root = await mount();
   expect(seen.status).toBe("loading");
-  await tick(SHEET_PREVIEW_STALL_MS - 1);
+  await tick(PREVIEW_STALL_MS - 1);
   expect(seen.status).toBe("loading");
   await tick(1);
   // The file was not unreadable, the server was slow: the message says so.
@@ -138,7 +138,7 @@ test("each piece that arrives starts the stall limit over, so a slow download th
   const root = await mount();
   // Three pieces, each 20 seconds after the one before: 60 seconds in all, and never 30 seconds without one.
   for (let i = 0; i < 3; i++) {
-    await tick(SHEET_PREVIEW_STALL_MS - 10_000);
+    await tick(PREVIEW_STALL_MS - 10_000);
     expect(seen.status).toBe("loading");
     await act(async () => body.enqueue(new Uint8Array(10)));
   }
@@ -166,7 +166,7 @@ test("a parse that runs past 30 seconds ends the worker, says it took too long, 
   const root = await mount();
   expect(seen.status).toBe("loading");
   expect(worker).not.toBeNull();
-  await tick(SHEET_PREVIEW_PARSE_TIMEOUT_MS - 1);
+  await tick(PREVIEW_PARSE_TIMEOUT_MS - 1);
   expect(seen.status).toBe("loading");
   expect(terminated).toBe(0);
   await tick(1);

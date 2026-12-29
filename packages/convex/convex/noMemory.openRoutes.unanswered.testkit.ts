@@ -76,7 +76,7 @@ export const UNPROVEN = {
 `.trim().split(/\s+/)),
   rejected: new Set(`
 /cli/accounts/publish /cli/accounts/save /cli/agents/remove /cli/anchor/brief /cli/anchor/decommission
-/cli/anchor/resolve /cli/anchor/wake /cli/artifacts/edit /cli/artifacts/email-unlock /cli/artifacts/identity
+/cli/anchor/resolve /cli/anchor/wake /cli/artifacts/audience /cli/artifacts/edit /cli/artifacts/email-unlock /cli/artifacts/identity
 /cli/artifacts/manage /cli/artifacts/publish /cli/artifacts/rollback /cli/artifacts/unlock /cli/artifacts/upload
 /cli/auth-request /cli/bookmark /cli/bookmark/delete /cli/calls/board /cli/calls/bots/cancel /cli/calls/bots/send
 /cli/calls/frame-share /cli/calls/pin /cli/calls/pins /cli/calls/unpin /cli/cap/bind /cli/cap/kit/publish
@@ -86,7 +86,7 @@ export const UNPROVEN = {
 /cli/chat/slack/update /cli/chat/stop /cli/chat/thread /cli/checkouts /cli/checkouts/report /cli/ci/failures
 /cli/ci/lease/claim /cli/ci/lease/enqueue /cli/ci/lease/finish /cli/ci/lease/heartbeat /cli/ci/lease/pending
 /cli/ci/lease/register-pool /cli/ci/lease/release /cli/ci/log /cli/ci/record /cli/ci/request /cli/ci/show
-/cli/claim-auth /cli/command-claim /cli/command-result /cli/connector/calls /cli/connector/capabilities
+/cli/claim-auth /cli/closed-pictures/remove /cli/closed-pictures/upload /cli/command-claim /cli/command-result /cli/connector/calls /cli/connector/capabilities
 /cli/connector/do /cli/connector/read /cli/connector/refresh /cli/conversations/count
 /cli/conversations/delete-by-path /cli/decide /cli/decisions/delete /cli/deploys/added-by /cli/deploys/main-commits
 /cli/deploys/pause /cli/deploys/pause/grant /cli/deploys/pause/lift /cli/deploys/pause/status /cli/deploys/rollback

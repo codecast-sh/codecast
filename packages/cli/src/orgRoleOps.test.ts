@@ -13,6 +13,7 @@ function harness(answer: any) {
   const deps: RoleOpsDeps = {
     cliPost: async (path: string, body: any) => { posts.push([path, structuredClone(body)]); return answer; },
     readWorkspace: async () => ({ kind: "team" as const, team_id: "teams_a" }),
+    writeWorkspace: async () => ({ kind: "team" as const, team_id: "teams_a" }),
     workspaceArgs: () => ({ team_id: "teams_a" }),
     workspaceLabel: () => "Acme",
     webUrl: () => "https://codecast.sh/",

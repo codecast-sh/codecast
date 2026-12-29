@@ -13,6 +13,7 @@ import { purgeChatMembership } from "./chatMembershipPurge";
 import { removeFromTeamHosts } from "../teamHosts";
 import { scheduleSeatSync } from "./teamSeats";
 import { rerouteEscalatedWait } from "./inboxOwners";
+import { endSlackAccess } from "./slackPersonalAccess";
 
 // An owner row on a session another account runs steers that account's
 // daemon, and it was granted inside one team: starting the session on a
@@ -156,6 +157,7 @@ export async function endMembership(
     });
   }
   await purgeChatMembership(ctx as any, userId, teamId);
+  await endSlackAccess(ctx, userId, teamId, opts);
   // Their logins on the team's machines go too (locked, home kept).
   await removeFromTeamHosts(ctx as any, userId, teamId);
   const mappings = await ctx.db

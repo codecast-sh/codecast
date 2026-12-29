@@ -25,10 +25,11 @@ export function openingAgent<Id extends string>(defaultAgent: Id, options: Reado
   return options.find((o) => !o.hosted)?.id ?? defaultAgent;
 }
 
-/** Why the hosted assistant can't take what is attached, or null when nothing is. */
-export function hostedAttachmentRefusal(attached: { selectedImages: readonly unknown[]; files: readonly unknown[] }): string | null {
+/** Why the hosted assistant can't take what is attached, a pick still being
+ *  readied included, or null when nothing is. */
+export function hostedAttachmentRefusal(attached: { selectedImages: readonly unknown[]; files: readonly unknown[]; preparing: readonly unknown[] }): string | null {
   if (attached.selectedImages.length > 0) return HOSTED_IMAGE_REFUSAL;
-  if (attached.files.length > 0) return HOSTED_FILE_REFUSAL;
+  if (attached.files.length > 0 || attached.preparing.length > 0) return HOSTED_FILE_REFUSAL;
   return null;
 }
 

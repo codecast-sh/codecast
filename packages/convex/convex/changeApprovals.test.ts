@@ -286,7 +286,7 @@ describe("the run behind it", () => {
   });
 
   test("for a change Cam asked for (by codecast's record), an engineer's in-person yes before the build approves its judged files only, bound to that diff", async () => {
-    const users = [{ _id: "cam", name: "Cameron Musgrave" }, { _id: "ash", name: "Ashot" }, { _id: "sam", name: "Samvit" }];
+    const users = [{ _id: "cam", name: "Cam Marchand" }, { _id: "ash", name: "Ashot" }, { _id: "sam", name: "Samvit" }];
     const tasks = [{ _id: "t1", user_id: "cam" }];
     const yes = (who: string, at: number, over: Record<string, any> = {}) => ({ _id: `sd_${who}_${at}`, short_id: `sd-${who}`, task_id: "t1", status: "answered", station: "pre-build", options: [{ label: "Yes" }, { label: "No" }], answer_index: 0, answered_by: { kind: "user", id: who }, resolved_at: at, ...over });
     const engineers = [{ user_id: "ash", name: "Ashot" }];
@@ -305,9 +305,9 @@ describe("the run behind it", () => {
     // Cam's own yes, one given after the build began, one given through a session, or a non-engineer's: none counts.
     const notYet = ctxOf({ workflow_runs: [later], users, tasks, session_decisions: [yes("cam", 50), yes("ash", 150), yes("ash", 40, { answered_by: { kind: "user", id: "ash", via: "c1" } }), yes("sam", 30)] });
     expect(await (settle as any)._handler(notYet, asked)).toMatchObject({ state: "pending", description: "needs Samvit: edits outreach/line/change/land.cast" });
-    // Not Cam's change by codecast's record: a Cameron trailer unlocks nothing.
+    // Not Cam's change by codecast's record: a Cam trailer unlocks nothing.
     const notCam = ctxOf({ workflow_runs: [later], users, tasks: [{ _id: "t1", user_id: "sam" }], session_decisions: [yes("ash", 50)] });
-    expect(await (settle as any)._handler(notCam, { ...asked, requested_by: "Cameron" })).toMatchObject({ state: "pending" });
+    expect(await (settle as any)._handler(notCam, { ...asked, requested_by: "Cam" })).toMatchObject({ state: "pending" });
   });
 
   test("a card that showed no judged diff approves nothing when Shipped", async () => {
@@ -357,7 +357,7 @@ test("the Release Captain's exemption needs every commit of the pull request to 
 describe("the approval card", () => {
   const reviewed = (mechanism?: boolean) => ({ node_statuses: [{ node_id: "review", status: "completed", session_id: "rev", started_at: 2 }], review_verdict: { node_id: "review", verdict: "ship", head_sha: HEAD, ...(mechanism === undefined ? {} : { mechanism }), at: 3, attempt: 1 } });
   const run = (over: Record<string, any> = {}) => ({ _id: "run1", user_id: "host", team_id: "team1", status: "running", created_at: 1, task_id: "t1", primary_conversation_id: "c_log", pr: { repository: REPO, number: 7, first_head_sha: HEAD, head_sha: HEAD, at: 1 }, ...reviewed(false), ...over });
-  const users = [{ _id: "u_jason", name: "Jason Benn" }, { _id: "u_ashot", name: "Ashot" }, { _id: "u_cam", name: "Cameron" }, { _id: "host", name: "Host" }];
+  const users = [{ _id: "u_jason", name: "Jason Benn" }, { _id: "u_ashot", name: "Ashot" }, { _id: "u_cam", name: "Cam" }, { _id: "host", name: "Host" }];
   const memberships = users.map((u, i) => ({ _id: `m${i}`, team_id: "team1", user_id: u._id }));
   // Each person's own session too: a card no run is behind is asked only there.
   const conversations = [{ _id: "c_log", session_id: "wf-run1", user_id: "host", title: "Change" }, { _id: "c_rev", session_id: "rev", user_id: "host", title: "Review" }, { _id: "c_anchor", session_id: "anchor", user_id: "host", title: "Agent" },
@@ -435,7 +435,7 @@ describe("the approval card", () => {
     // An unknown owner id, and no admin but its author: whoever installed codecast's app.
     const inst = { ...installation, installed_by_user_id: "u_cam" };
     const onlyAuthor = world({ workflow_runs: [], users: withLogins, github_app_installations: [inst], team_memberships: memberships.map((m) => (m.user_id === "u_jason" ? { ...m, role: "admin" } : m)) });
-    expect(await (settle as any)._handler(onlyAuthor.ctx, { ...noAnswer, people: { ...people, author_login: "jason-gh", area_owner: { user_id: "not-an-id", name: "Samvit" } } })).toMatchObject({ description: "needs a review by Cameron: the automatic review could not answer (the team's model budget has no room for it)" });
+    expect(await (settle as any)._handler(onlyAuthor.ctx, { ...noAnswer, people: { ...people, author_login: "jason-gh", area_owner: { user_id: "not-an-id", name: "Samvit" } } })).toMatchObject({ description: "needs a review by Cam: the automatic review could not answer (the team's model budget has no room for it)" });
     expect(cards(onlyAuthor.db)[0].asked_user_ids).toEqual(["u_cam"]);
   });
 

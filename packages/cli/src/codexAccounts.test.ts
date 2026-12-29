@@ -144,7 +144,7 @@ describe("codexAccounts", () => {
   describe("refreshCodexUsageSnapshots", () => {
     it("probes the active account via the real home, dormant via snapshot dirs, and skips the covered profile", async () => {
       // Dormant profile for a second account.
-      writeActiveAuth(authJson({ email: "dev@footage.com", accountId: "acct-2", plan: "plus" }));
+      writeActiveAuth(authJson({ email: "dev@footage.example", accountId: "acct-2", plan: "plus" }));
       saveCodexProfile("footage");
       // Active login is a different account (auto-enrolled by the refresh).
       writeActiveAuth(authJson());
@@ -169,7 +169,7 @@ describe("codexAccounts", () => {
     });
 
     it("never starts a second app-server in a profile home that has one: the pooled profile is read through its server, the others are probed as before", async () => {
-      writeActiveAuth(authJson({ email: "dev@footage.com", accountId: "acct-2", plan: "plus" }));
+      writeActiveAuth(authJson({ email: "dev@footage.example", accountId: "acct-2", plan: "plus" }));
       saveCodexProfile("footage");
       writeActiveAuth(authJson({ email: "dev@work.com", accountId: "acct-3" }));
       saveCodexProfile("work");

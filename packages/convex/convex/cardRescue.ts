@@ -17,6 +17,7 @@ import { formatSessionMessage, isClosedSession, normalizeSubagentCaps } from "@c
 import { READER_ANGLES, readerBrief, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { artifactUrl } from "./lib/artifactRules";
+import { readerPages } from "./lib/cardPages";
 import { askerCanAct, openDecisions } from "./lib/cardReaders";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { ownDevice } from "./lib/ownDevice";
@@ -154,6 +155,7 @@ export async function nextStep(ctx: any, card: Card, now: number): Promise<Step>
 /** The same brief `cast decide` hands a reader. The checkout's addendum is not on the server, so the reader opens it. */
 async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): Promise<string> {
   const task = card.task_id ? await ctx.db.get(card.task_id) : null;
+  const pages = await readerPages(ctx, card);
   return readerBrief(angle, {
     handle: card.short_id ?? String(card._id),
     version: card.check_version ?? 1,
@@ -161,6 +163,7 @@ async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): 
     kind: card.kind,
     form: card.form,
     report_url: card.report_slug ? artifactUrl(card.report_slug) : undefined,
+    pages,
     task: task?.short_id,
     asked_in: asker.short_id,
     prior_checks: card.prior_checks,
@@ -197,8 +200,9 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
     const seat = { angle, conversation_id: started.conversationId };
     if (at >= 0) seats[at] = seat;
     else seats.push(seat);
+    // Seated as it starts: when the next start is refused, this one is still known for a reader.
+    await ctx.db.patch(card._id, { readers: [...seats] });
   }
-  await ctx.db.patch(card._id, { readers: seats });
 }
 
 async function stopReading(ctx: any, reader: Conv): Promise<void> {
@@ -206,10 +210,13 @@ async function stopReading(ctx: any, reader: Conv): Promise<void> {
   await killConversation(ctx, reader.user_id, { conversation_id: reader._id, mark_completed: true }, { cause: "reader_done", keepWorkspace: true });
 }
 
-/** Stops a reader that gave its verdict on a card whose asker is gone (readVerdictCore). */
+/** Stops a reader with nothing left to read: it gave its verdict and its asker is gone (readVerdictCore), or its card
+ *  was resolved or became a new version (lib/closeAside). `unless_seated_on`: it goes on while it reads that card. */
 export const stopReader = internalMutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), unless_seated_on: v.optional(v.id("session_decisions")) },
   handler: async (ctx, args): Promise<void> => {
+    const card = args.unless_seated_on ? await ctx.db.get(args.unless_seated_on) : null;
+    if (card?.readers?.some((r) => r.conversation_id === args.conversation_id)) return;
     const reader = await ctx.db.get(args.conversation_id);
     if (reader) await stopReading(ctx, reader);
   },

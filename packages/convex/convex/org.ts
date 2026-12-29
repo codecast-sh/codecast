@@ -12,7 +12,9 @@ import { isOrphanOrSubagent, type WorkState } from "./inboxFilters";
 import { nestParentIdOf } from "./ccAccountsShared";
 import { derivePresenceState } from "./presenceState";
 import { WORKING_SET_RECENCY_MS, addressesAgent, inboxEpoch, extractRepoFromRemoteUrl, parseThreadStateStatus, threadStateHeadline, type ThreadStateStatus } from "@codecast/shared/contracts";
-import { pagePictureUrl, storageUrl } from "./lib/sessionMedia";
+import { pagePictureUrl } from "./lib/sessionMedia";
+import { storageUrl } from "./lib/storageUrl";
+import { type GateReads, mayNamePage } from "./lib/cardPages";
 import { accessJudgeFor, canAccessDoc, workspaceKey } from "./lib/access";
 import { userCanAccessRole } from "./lib/orgAccess";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
@@ -53,7 +55,7 @@ export const ORG_ROW_CAP = 3000;
 const ORG_WINDOW_MS = WORKING_SET_RECENCY_MS;
 const PAGE_DEFAULT = 50;
 
-type Ctx = { db: any };
+type Ctx = { db: any; storage?: any };
 type StateCounts = Record<WorkState, number>;
 type OrgSession = {
   _id: Id<"conversations">;
@@ -573,6 +575,8 @@ export const handsStartedBy = query({
     const now = Date.now();
     const states = await classifyWorkStates(ctx, userId, hands, new Map(), now);
     const out: HandStarted[] = [];
+    // A hand names its task only to a reader who may open the task.
+    const mayRead = await accessJudgeFor(ctx, userId);
     for (const c of hands) {
       // The wrapped ctx.db.get widens to a union of every table, so the id
       // cast alone does not narrow the RESULT — assert the doc type too, or
@@ -587,7 +591,7 @@ export const handsStartedBy = query({
         state: states.get(c._id.toString()) ?? "idle",
         started_at: c.started_at,
         updated_at: c.updated_at,
-        task_short_id: task?.short_id ?? null,
+        task_short_id: task && (await mayRead("tasks", task)) ? task.short_id : null,
         ...stateOf(c),
       });
     }
@@ -1268,11 +1272,14 @@ export async function computeScopeFeed(
   const hasMore = merged.length > page.length || !!calls?.more;
 
   // Thumbnails only for the rows that ship: an image artifact or a page
-  // thumbnail, and the newest image a session showed.
+  // thumbnail, and the newest image a session showed. A page closed to this
+  // reader keeps its row and gives up its title.
+  const gateReads: GateReads = new Map();
   for (const row of page) {
     if (row.kind === "artifact") {
-      const a = await ctx.db.get(row.id as any);
-      row.image_url = await pagePictureUrl(ctx, a as any);
+      const a: any = await ctx.db.get(row.id as any);
+      if (a && !(await mayNamePage(ctx as any, a, resolved.userId, gateReads))) row.title = "Protected page";
+      row.image_url = await pagePictureUrl(ctx, a);
     } else if (row.kind === "session") {
       const img = await ctx.db.query("conversation_images")
         .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", row.id))
@@ -1511,10 +1518,12 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
   const summary = await computeScopeSummary(ctx, resolved, now, scan);
 
   const hands: BriefHand[] = [];
+  const mayRead = await accessJudgeFor(ctx, viewerId);
   for (const session of scan.byParent.get(`role:${role._id.toString()}`) ?? []) {
     const c = scan.sessions.get(session._id.toString())?.raw;
     if (!c || leftOut?.(c)) continue;
-    const task = c.active_task_id ? await ctx.db.get(c.active_task_id) : null;
+    const bound = c.active_task_id ? await ctx.db.get(c.active_task_id) : null;
+    const task = bound && (await mayRead("tasks", bound)) ? bound : null;
     hands.push({
       _id: c._id,
       short_id: c.short_id ?? String(c._id).slice(0, 7),

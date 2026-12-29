@@ -8,6 +8,7 @@ import { refuseOrgUndo, showOrgLog } from "./orgHistoryRun";
 const deps: OrgInitDeps = {
   cliPost: async () => { throw new Error("unexpected HTTP call"); },
   readWorkspace: async (team) => team === "personal" ? { kind: "personal" } : { kind: "team", id: "team-a" },
+  writeWorkspace: async (team) => team === "personal" ? { kind: "personal" } : { kind: "team", id: "team-a" },
   workspaceArgs: (ws) => ws.kind === "team" ? { team_id: ws.id } : {},
   workspaceLabel: (ws) => ws.kind === "team" ? "Acme" : "personal",
   webUrl: () => "https://codecast.sh/",

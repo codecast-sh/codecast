@@ -12,14 +12,14 @@
 // query returns it: values
 // leave through `reveal` (a signed-in person) and `cliRead` (an agent's
 // token, naming its session), each recording an event before the value goes
-// out, and through `redactionValues`, which feeds the caller's own daemon its
-// redaction list. An Ask first secret holds an agent's read until a person
+// out, and through `redactionPlan` and `redactionPart`, which feed the caller's
+// own daemon its redaction list. An Ask first secret holds an agent's read until a person
 // approves it for that session (a decision on the conversation). Rotate keeps
 // the previous value for 7 days (`versions`, `restore`). Every refusal is a
 // sentence that says what to do next.
 
 import { v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query } from "./functions";
+import { action, internalMutation, internalAction, internalQuery, mutation, query } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -36,8 +36,8 @@ import { notifyAsked } from "./lib/secretAskNotice";
 import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
-import { pageRedactionFeed, type PagedRedactionFeed } from "./lib/redactionPages";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { readPart, type RedactionPart, type RedactionPlan } from "./lib/redactionPages";
+import { ambiguousCallerRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
@@ -55,7 +55,6 @@ import {
   envNameProblem,
   payloadFingerprint,
   pickSecretByName,
-  redactionValuesOf,
   REDACTION_RULES_VERSION,
   secretEnvProblem,
   secretNameProblem,
@@ -74,7 +73,7 @@ import {
 import { DAEMON_COMMAND_TTL_MS, formatVaultDeclined, formatVaultReady, isHostedAgentType } from "@codecast/shared/contracts";
 import { isManaged, vaultRows } from "./lib/managedSecret";
 import { captureAccessFor, runVouchFor, scopedBy, vouchFor } from "./lib/secretCapture";
-import { approvedForUser, feedRow, hasValue, liveVersions, reachedUser, valueRefOf, valueVersion, type FeedRow, type ValueRef } from "./lib/secretFeed";
+import { approvedForUser, feedRefValidator, feedRow, hasValue, liveVersions, openValues, reachedUser, stillInFeed, valueRefOf, valueVersion, type FeedRef, type FeedRow, type ValueRef } from "./lib/secretFeed";
 import { accessForWrite, accessInputValidator, accessRefusal, accessInputOf, fillNeed, heldForPerson, roleFor, vaultAccessFor, viewOf, type AccessInput, type RowView, type VaultJudge } from "./lib/secretAccess";
 import { atLeast, isExposed, isRestricted, type VaultRole } from "@codecast/shared/contracts/secretAccess";
 import { hiddenSessions, sessionLeftOut, wordOf } from "./lib/searchSelf";
@@ -181,11 +180,15 @@ export async function findSecret(
  * The session a request or a read names, when the caller owns it; else none.
  * A teammate's shared session is viewable, never the caller's to act from:
  * naming it would wake it with a "human" line, notify its people and put the
- * read on its record.
+ * read on its record. An id that fits several of the caller's own is refused:
+ * an Ask first approval belongs to one session.
  */
-async function resolveConversation(ctx: any, userId: Id<"users">, ref?: string): Promise<Doc<"conversations"> | null> {
-  if (!ref) return null;
-  return (await findConversationByAnyRefWhere(ctx, ref, (c: any) => isConversationOwner(ctx, userId, c))) as any;
+async function resolveConversation(ctx: any, userId: Id<"users">, ref?: string): Promise<{ conversation: Doc<"conversations"> | null } | { error: string }> {
+  if (!ref) return { conversation: null };
+  const isCallers = (c: any) => isConversationOwner(ctx, userId, c);
+  const ambiguous = await ambiguousCallerRef(ctx, ref, isCallers);
+  if (ambiguous) return { error: ambiguous };
+  return { conversation: (await findConversationByAnyRefWhere(ctx, ref, isCallers)) as any };
 }
 
 // ── Who answers for a sign-in's sites ────────────────────────────────────────
@@ -217,7 +220,7 @@ export const ciphertexts = internalQuery({
 // keeps each read far under Convex's 16 MiB cap.
 const CIPHER_BATCH = 8;
 // Batches read this many at a time. A workspace with a few hundred secrets
-// holds thousands of value refs; one query after another took redactionValues
+// holds thousands of value refs; one query after another took the redaction feed
 // to 30 s under load, past the daemon's timeout, so every daemon refetched it
 // each minute and held two action slots for the whole wait (2026-12-14).
 const CIPHER_READS_IN_FLIGHT = 8;
@@ -744,8 +747,7 @@ async function tellAskers(ctx: any, askers: Id<"conversations">[], from: Id<"use
     const conversation: any = await ctx.db.get(id);
     if (!conversation) continue;
     if (isHostedAgentType(conversation.agent_type) && String(from) !== String(conversation.user_id)) continue;
-    // The line is the Vault's own fixed notice, so it records nobody's input into the session.
-    await enqueuePendingMessage(ctx, conversation, from, { content, client_id: clientId, human: true, wake_cause: "approval", server_notice: true });
+    await enqueuePendingMessage(ctx, conversation, from, { content, client_id: clientId, human: true, wake_cause: "approval" });
     delivered = true;
   }
   return delivered;
@@ -1120,7 +1122,9 @@ export const request = mutation({
     const why = args.why?.trim() || undefined;
     const problem = metaProblem({ name, env, sites, note: why });
     if (problem) return { error: problem };
-    const conversation = await resolveConversation(ctx, userId, args.conversation);
+    const asking = await resolveConversation(ctx, userId, args.conversation);
+    if ("error" in asking) return { error: asking.error };
+    const { conversation } = asking;
     const now = Date.now();
     if (args.renew) {
       // Only an explicit renewal replaces a value: a plain ask for a name that exists is told it exists.
@@ -1266,7 +1270,9 @@ export const readTargets = internalQuery({
       }
       rows.push({ id: row._id, short_id: row.short_id, name: row.name, kind: row.kind, workspace: row.workspace, ...valueRefOf(row), env: row.env, sites: row.sites, sites_by_token: row.sites_by_token, value_updated_at: valueVersion(row) });
     }
-    const conversation = await resolveConversation(ctx, args.user_id, args.conversation);
+    const asking = await resolveConversation(ctx, args.user_id, args.conversation);
+    if ("error" in asking) return { error: asking.error };
+    const { conversation } = asking;
     return { rows, conversation_id: conversation?._id };
   },
 });
@@ -1283,7 +1289,7 @@ export const recordReads = internalMutation({
     grant: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<SecretNeedsApproval | { error: string } | null> => {
-    // Access, outside input and Ask first, judged on the rows as they are now, before any value leaves.
+    // Access and Ask first, judged on the rows as they are now, before any value leaves.
     const rows = (await Promise.all(args.ids.map((id) => ctx.db.get(id)))).filter((r): r is SecretRow => !!r);
     const held = await readGate(ctx, args.user_id, rows, args.kind, args.conversation_id, args.purpose ?? "get", args.why);
     if (held) return held;
@@ -1478,42 +1484,38 @@ export const recordRedactionSync = internalMutation({
 });
 
 /**
- * Every value the caller can read, current and kept (redactionRows), flattened for the daemon's
- * known-value redaction (memory only), with the version it matches. Not an
- * agent's read (no use is counted), but each value's first copy to this user
- * is recorded before it leaves (recordRedactionSync). Paged (lib/redactionPages.ts).
+ * What the caller's daemon redacts (memory only), as refs: the /cli/vault/redaction-values
+ * route plans it here, then opens it a part at a time (redactionPart,
+ * lib/redactionPages.ts). Access is judged again, and each value's first copy to this
+ * user recorded (recordRedactionSync), before any is opened. No use is counted: not an agent's read.
  */
-export const redactionValues = action({
+export const redactionPlan = internalAction({
   args: { api_token: v.string() },
-  handler: async (ctx, args): Promise<PagedRedactionFeed | { error: string }> => {
+  handler: async (ctx, args): Promise<RedactionPlan | { error: string }> => {
     const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
     if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
     const got = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
-    const values: { name: string; value: string }[] = [];
-    const encs = await loadCiphertexts(ctx, got.rows.flatMap((row) => row.values));
-    // Judged again, and each first copy recorded, before any value leaves.
     const unsent = got.rows.filter((r) => r.unsent).map((r) => r.id);
     const byRole = got.rows.filter((r) => r.byRole).map((r) => r.id);
     const dropped = new Set<string>(unsent.length || byRole.length ? await ctx.runMutation(internal.secrets.recordRedactionSync, { user_id: userId, unsent, by_role: byRole }) : []);
-    let at = 0;
-    for (const row of got.rows) {
-      const found = new Set<string>();
-      let opened = false;
-      // A row judged away keeps only the kept versions that reached this user; its current value stays.
-      const keep = dropped.has(String(row.id)) ? new Set(row.ifDropped) : null;
-      const encsOf = encs.slice(at, (at += row.values.length));
-      for (const [i, enc] of encsOf.entries()) {
-        if (keep && !keep.has(i)) continue;
-        const payload = enc ? await decryptSecret(enc, row.workspace) : null;
-        if (!payload) continue;
-        opened = true;
-        for (const value of redactionValuesOf(row.kind, payload)) found.add(value);
-      }
-      if (!opened) continue;
-      for (const value of found) values.push({ name: row.name, value });
-    }
-    return pageRedactionFeed({ version: got.version, values });
+    // A row judged away keeps only the kept versions that reached this user; its current value stays.
+    const rows = got.rows.map(({ id, name, kind, workspace, values, ifDropped }) => ({ id, name, kind, workspace, values: dropped.has(String(id)) ? values.filter((_, i) => ifDropped.includes(i)) : values }));
+    return { user_id: userId, version: got.version, rows };
   },
+});
+
+export const redactionHeld = internalQuery({
+  args: { user_id: v.id("users"), refs: v.array(feedRefValidator) },
+  handler: async (ctx, args) => stillInFeed(ctx, args.user_id, args.refs as FeedRef[]),
+});
+
+export const redactionPart = internalAction({
+  args: { user_id: v.id("users"), refs: v.array(feedRefValidator) },
+  handler: async (ctx, args): Promise<RedactionPart> =>
+    readPart(args.refs as FeedRef[], async (refs) => {
+      const held: boolean[] = await ctx.runQuery(internal.secrets.redactionHeld, { user_id: args.user_id, refs });
+      return loadCiphertexts(ctx, refs.map((r, i) => (held[i] ? r : {})));
+    }, openValues),
 });
 
 /**

@@ -240,3 +240,35 @@ describe("the owners model on a classic card", () => {
   });
 });
 
+// A quiet row can still store is_unresponsive: true from before the rule
+// exempted a subagent inside its parent's process (rowUnresponsive).
+describe("one status dot, whatever unresponsive flag the row stored", () => {
+  const quiet = { is_idle: true, agent_status: null, last_role_is_user: true, updated_at: NOW - 24 * 60 * MIN } as unknown as Partial<InboxSession>;
+  const dots = (html: string) => [...html.matchAll(/title="(Session unresponsive|Message pending|Live|Idle|Working)"/g)].map((m) => m[1]);
+  for (const [where, over, props] of [
+    ["the full card", {}, {}],
+    ["a subagent row", { is_subagent: true, parent_conversation_id: "c-lead" }, { underParent: true }],
+  ] as Array<[string, Partial<InboxSession>, Props]>) {
+    test(where, () => {
+      const finished = { ...quiet, ...over, session_id: "agent-ab12", runs_in_parent: true };
+      for (const is_unresponsive of [true, false]) expect(dots(render({ ...finished, is_unresponsive }, props))).toEqual(["Idle"]);
+      expect(dots(render({ ...quiet, ...over, session_id: "0b6e2c1a-uuid", runs_in_parent: false, is_unresponsive: true }, props))).toEqual(["Session unresponsive"]);
+    });
+  }
+});
+
+describe("a classic card under Needs You", () => {
+  const ask = { settle_verdict: "needs_input", settle_ask: { need: "decision", text: "Pick who pays the new price" } } as Partial<InboxSession>;
+  const pin = { thread_state: "Checkout is ready except for one price", thread_state_status: "blocked", thread_state_at: NOW - MIN, thread_state_msg_count: 12 } as Partial<InboxSession>;
+
+  test("leads with the need word and gives the ask two lines", () => {
+    const html = render({ _id: "c-ask", ...pin, ...ask }, { sectionStatus: "blocked" });
+    expect(html).toMatch(/data-sv-need[^>]*>Decision<\/span><span class="[^"]*line-clamp-2[^"]*">Pick who pays the new price</);
+  });
+
+  test("says neither in another section", () => {
+    const html = render({ _id: "c-ask-done", ...pin, ...ask, thread_state_status: "working" } as Partial<InboxSession>, { sectionStatus: "working" });
+    expect(html).not.toContain("data-sv-need");
+    expect(html).not.toContain("Pick who pays the new price");
+  });
+});

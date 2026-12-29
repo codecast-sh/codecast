@@ -178,13 +178,15 @@ export async function refreshConversationPrStatus(
     title: chosen.title,
     state: chosen.shepherd_state ?? foldShepherdState(chosen),
     at: Date.now(),
+    team_id: chosen.team_id,
   };
   const current = conversation.pr_status;
   const same =
     current &&
     String(current.pr_id) === String(next.pr_id) &&
     current.state === next.state &&
-    current.title === next.title;
+    current.title === next.title &&
+    String(current.team_id) === String(next.team_id);
   if (same) return;
 
   await ctx.db.patch(conversationId, { pr_status: next });
@@ -660,7 +662,7 @@ export const refreshMergeState = internalAction({
 
 // A push to a base branch touches every open PR aimed at it, and a busy repo
 // has hundreds. One job per PR filled the scheduler's ten slots with GitHub
-// round trips for minutes after each merge to main (littlebird, ~212 PRs, ~425
+// round trips for minutes after each merge to main (meadowlark, ~212 PRs, ~425
 // jobs a push), so every other scheduled write in prod waited behind them.
 // A batch holds one slot and runs a few requests at a time.
 const MERGE_STATE_BATCH_SIZE = 100;

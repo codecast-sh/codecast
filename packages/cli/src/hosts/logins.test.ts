@@ -8,7 +8,7 @@ import { readHosts, writeHosts, type CloudHost } from "../browser/cloudHost";
 import { HOST_AWS_COMMAND, parseHostAws, registerHostLoginsCommand, type HostLoginsDeps } from "./logins";
 
 let dir: string, prev: string | undefined, prevHome: string | undefined;
-const legacy: CloudHost = { id: "i-old", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1" };
+const legacy: CloudHost = { id: "i-old", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1", reservationReadAt: 1 };
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-host-logins-"));
@@ -137,5 +137,49 @@ describe("cast hosts logins --aws-profile", () => {
     expect(read().own).toEqual(["~/.aws/config"]);
     fs.rmSync(path.join(dir, ".aws"), { recursive: true });
     expect(read()).toMatchObject({ names: [], own: [] });
+  });
+});
+
+describe("a host kept for its records", () => {
+  const offline = async () => { throw new Error("offline"); };
+  beforeEach(() => {
+    process.exitCode = 0;
+    writeHosts([{ ...legacy, reservedFor: "records, until further notice" }]);
+    deps = { hostAws: async () => ({ names: ["default", "wake", "admin"], own: [] }), serverTime: async () => SERVER, reservations: offline };
+    fs.mkdirSync(path.join(dir, ".aws"));
+    fs.writeFileSync(path.join(dir, ".aws", "credentials"), "[default]\naws_access_key_id = Id\naws_secret_access_key = SECRETd\n\n[wake]\naws_access_key_id = Iw\naws_secret_access_key = SECRETw\n");
+  });
+  afterEach(() => { process.exitCode = 0; });
+  const stays = "It still holds the AWS profiles default, wake, admin.";
+
+  test("a narrower AWS setting is said to leave the wider set there, before and after it is stored", async () => {
+    for (const yes of [[], ["--yes"]]) {
+      const said = (await cast("i-old", "--aws-profile", "wake", ...yes)).join("\n");
+      expect(said).toContain("i-old loses nothing by this setting: it is kept for its records (records, until further notice)");
+      expect(said).toContain(stays);
+      expect(said).not.toMatch(/It loses|will hold only|daemon pushes|SECRET/);
+      expect(said.split(stays)).toHaveLength(2);
+    }
+    expect(readHosts()[0].logins).toEqual({ off: [], aws: { profiles: ["wake"], set_at: SERVER } });
+  });
+
+  test("a login turned off stays there, and showing the setting says so too", async () => {
+    for (const args of [["--off", "aws,kube"], []]) {
+      const said = (await cast("i-old", ...args)).join("\n");
+      expect(said).toContain("logins to i-old: all but aws, kube");
+      expect(said).toContain("A login turned off here stays there and is no longer renewed.");
+      expect(said).toContain(stays);
+      expect(said).not.toContain("daemon pushes");
+    }
+    deps.hostAws = async () => null;
+    expect((await cast("i-old")).join("\n")).toContain("It did not answer, so which AWS profiles it still holds is unknown.");
+  });
+
+  test("once the reservation is lifted the command speaks and acts as for any host, which is not asked just to show the setting", async () => {
+    deps.reservations = async () => [{ device_id: "d", cloud_host: { instance_id: "i-old" } }];
+    expect((await cast("i-old", "--aws-profile", "wake")).join("\n")).toContain("It loses: admin.");
+    deps.hostAws = async () => { throw new Error("asked"); };
+    expect(await cast("i-old")).toEqual(["logins to i-old: all"]);
+    expect((await cast("i-old", "--off", "kube")).join("\n")).toContain("the daemon pushes the new set within a minute");
   });
 });

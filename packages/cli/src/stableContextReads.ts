@@ -12,12 +12,12 @@ import type { PushedPoolRow } from "./workflow/flowPool.js";
  * Where the session sits in the org (shared/contracts/orgWhere), or null when the read fails. `cwd` is the session's
  * folder: before its row has synced, the folder's rules say which org it is in, never the person's active team.
  */
-export async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string, cwd?: string): Promise<OrgWhere | null> {
+export async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string, cwd?: string, timeoutMs = 15_000): Promise<OrgWhere | null> {
   const response = await fetch(`${siteUrl}/cli/org/where`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ api_token: apiToken, session, ...(cwd ? { cwd } : {}) }),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) return null;
   const where = (await response.json()) as OrgWhere | null;

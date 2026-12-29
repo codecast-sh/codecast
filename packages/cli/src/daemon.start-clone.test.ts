@@ -28,8 +28,8 @@ test("the repo is cloned to the same place under this home, and the session's su
     const remote = bareRepo(root);
     const home = path.join(root, "Users", "rentamac");
     fs.mkdirSync(home, { recursive: true });
-    const dest = cloneDestination("/Users/david/git/littlebird/backend", { git_root: "/Users/david/git/littlebird", git_remote_url: remote }, home)!;
-    expect(dest).toEqual({ root: path.join(home, "git", "littlebird"), cwd: path.join(home, "git", "littlebird", "backend") });
+    const dest = cloneDestination("/Users/dana/git/meadowlark/backend", { git_root: "/Users/dana/git/meadowlark", git_remote_url: remote }, home)!;
+    expect(dest).toEqual({ root: path.join(home, "git", "meadowlark"), cwd: path.join(home, "git", "meadowlark", "backend") });
     expect(await cloneCheckout(remote, dest.root, "[TEST]")).toBe(true);
     expect(fs.existsSync(path.join(dest.cwd, "app.ts"))).toBe(true);
     // Never cloned over a folder that holds files, and a failed clone leaves nothing behind.

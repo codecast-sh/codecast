@@ -5,6 +5,8 @@
 // never reads a formula; delimited text is decoded by what the bytes are.
 import { detectSeparator, parseDelimited, type CellStyle, type DelimitedCap } from "@codecast/shared/artifacts/sheets";
 import { SheetFileError } from "../sheets/importFile";
+import type { PreviewFailure } from "../filePreview/failure";
+import { failureOf } from "../filePreview/failureOf";
 import { readXlsxPreview } from "../sheets/xlsxPreview";
 import { isWorkbookName } from "./kind";
 import { isNumberText } from "./numberText";
@@ -43,11 +45,8 @@ export type SheetPreviewTab = {
 /** `omittedSheets` counts the sheets left out because the workbook has more than a preview keeps. */
 export type SheetPreviewData = { tabs: SheetPreviewTab[]; omittedSheets: number };
 
-/**
- * Why a preview failed, in words a person can act on. `code` tells a file we refused from one we could not read.
- * `limitBytes` is the file size it went past; a file can also be too large in what it unpacks to, which names none.
- */
-export type SheetPreviewFailure = { message: string; code: "encrypted" | "too-large" | "timeout" | "download" | "invalid"; limitBytes?: number };
+/** Why a preview failed, the same words for every kind of preview. */
+export type SheetPreviewFailure = PreviewFailure;
 
 export function isDelimitedName(name: string): boolean {
   return /\.(csv|tsv|txt)$/i.test(name);
@@ -137,8 +136,4 @@ export async function parseSheetPreview(bytes: Uint8Array, name: string, locale?
   return { tabs: [delimitedTab(name, bytes)], omittedSheets: 0 };
 }
 
-/** A failure as the data a worker can send back and a card can show. */
-export function failureOf(e: unknown): SheetPreviewFailure {
-  if (e instanceof SheetFileError) return { message: e.message, code: e.code };
-  return { message: "This file couldn't be read", code: "invalid" };
-}
+export { failureOf };

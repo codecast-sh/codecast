@@ -18,6 +18,8 @@ function fakeRepo(states: Array<{ head: string; under?: string[]; runs: FakeRun[
       const sha = args[args.length - 1];
       return { status: 0, stdout: sha in people ? `Ana\x1fAna\x1f${people[sha]}` : "github-actions[bot]\x1fgithub-actions[bot]\x1f0", stderr: "" };
     }
+    // No .codecast/ci.toml: GitHub's runs are its CI.
+    if (cmd === "git" && args[0] === "ls-tree") return { status: 0, stdout: "", stderr: "" };
     if (cmd === "git" && args[0] === "rev-list") return { status: 0, stdout: [states[look].head, ...(states[look].under ?? [])].join("\n"), stderr: "" };
     if (cmd === "gh" && args[0] === "run" && args[1] === "list" && args.includes("--event")) return { status: 0, stdout: JSON.stringify([{ workflowName: "CI" }, { workflowName: "Lint" }]), stderr: "" };
     if (cmd === "gh" && args[0] === "run" && args[1] === "list") {
@@ -115,6 +117,44 @@ describe("waitForMain", () => {
     // 50 of its 60 minutes were spent on the older CLI: one more 10-minute wait, and red since the head it saw there.
     expect(r.line).toBe("Main CI stayed red for 1h (red since dddddddddd), at eeeeeeeeee: CI.");
     expect(resumed.now()).toBe(600_000);
+  });
+
+  // GitHub runs no CI (ci.yml disabled there): the repository's own pool judges main, by the App's commit status.
+  describe("where the repository's own pool judges main", () => {
+    const pooled = (looks: Array<Record<string, { state: string; description?: string } | null>>, people: Record<string, number> = {}, o: { toml?: string; runs?: FakeRun[]; statuses?: number; workflows?: string } = {}) => {
+      const shas = Object.keys(looks[0]!);
+      const repo = fakeRepo(looks.map(() => ({ head: shas[0]!, under: shas.slice(1), runs: o.runs ?? [] })), {}, people);
+      let look = -1;
+      const exec: Exec = (cmd, args, cwd) => {
+        if (cmd === "git" && args[0] === "ls-remote") look = Math.min(look + 1, looks.length - 1);
+        if (cmd === "git" && args[0] === "ls-tree") return { status: 0, stdout: ".codecast/ci.toml\n", stderr: "" };
+        if (cmd === "git" && args[0] === "show") return { status: 0, stdout: o.toml ?? 'name = "app-ci"\n', stderr: "" };
+        if (cmd === "gh" && args.some((a) => a.endsWith("/actions/workflows"))) return { status: 0, stdout: o.workflows ?? "", stderr: "" };
+        const at = cmd === "gh" && args[0] === "api" ? /commits\/(\w+)\/statuses/.exec(args[1]!)?.[1] : null;
+        if (at) return { status: o.statuses ?? 0, stdout: looks[look]![at] ? JSON.stringify(looks[look]![at]) : "", stderr: "" };
+        return repo.exec(cmd, args, cwd);
+      };
+      return waitForMain({ cwd: ".", base: "main", deadlineMs: 600_000, intervalMs: 300_000, ...repo, exec });
+    };
+    const ok = { state: "success", description: "app-ci passed" };
+    test("its pass ends the wait, once a pending run gave one", async () => {
+      expect(await pooled([{ aaaa1: { state: "pending" } }, { aaaa1: ok }])).toEqual({ ok: true, line: "Main CI is green at aaaa1." });
+    });
+    test("a superseded or not triggered head is judged by the commit under it", async () => {
+      expect((await pooled([{ aaaa1: { state: "success", description: "not triggered: no CI job runs for this change" }, bbbb2: { state: "error" }, cccc3: ok }])).line).toStartWith("Main CI is green at cccc3");
+    });
+    test("its failure is red, naming its jobs, and a person's fresh push it has not judged is waited for", async () => {
+      expect(await pooled([{ aaaa1: { state: "failure", description: "app-ci failed: test-web" } }])).toEqual({ ok: false, line: "Main CI stayed red for 10m (red since aaaa1), at aaaa1: app-ci failed: test-web." });
+      expect((await pooled([{ aaaa1: null, bbbb2: ok }], { aaaa1: 600 })).ok).toBe(false);
+    });
+    test("GitHub's old green never stands for a pool that is silent or cannot be read, unless GitHub still runs the workflow", async () => {
+      const runs = [{ id: 20, name: "CI", status: "completed", conclusion: "success", sha: "bbbb2" }];
+      const silent = [{ aaaa1: null, bbbb2: null }];
+      expect(await pooled(silent, {}, { runs })).toEqual({ ok: false, line: "Main CI never read green in 10m: codecast/app-ci has not reported on main's newest commits." });
+      expect((await pooled(silent, {}, { runs, toml: 'name = "app-ci' })).line).toContain(".codecast/ci.toml does not parse");
+      expect((await pooled(silent, {}, { runs, statuses: 1 })).line).toContain("gh could not read codecast/app-ci on aaaa1");
+      expect((await pooled(silent, {}, { runs, workflows: ".github/workflows/ci.yml\n" })).ok).toBe(true);
+    });
   });
 
   test("spoken durations", () => {

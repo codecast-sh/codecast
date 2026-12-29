@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
 import { keepsPinAt, machineWaitDetail, machineWaitReason, machineWaitsShouldAutoOpen, machineWaitStatusLabel, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
-import { moveTargetsForWait } from "./machineWaitMove";
+import { moveRefusal, moveTargetsForWait } from "./machineWaitMove";
 import { sessionCardLine } from "./sessionCardLine";
 import { statusFailure, sessionStatusOf } from "./sessionStatus";
 import { threadStateView } from "./threadState";
@@ -70,6 +70,50 @@ describe("a card whose machine does not serve it", () => {
 });
 
 describe("the line for a machine", () => {
+  test("a finished subagent inside its parent's process waits on no machine", () => {
+    const quiet = { has_pending: false, pending_since: null, last_role_is_user: true, thread_state: null, thread_state_status: null, agent_status: null, last_heartbeat: null };
+    const waiting = (over: Record<string, any>) => waitingByMachine([row({ ...quiet, ...over })], new Set(["mac"]), NOW);
+    expect(waiting({ session_id: "0b6e2c1a-uuid", runs_in_parent: false })).toHaveLength(1);
+    expect(waiting({ session_id: "agent-a1b2c3d4e5", runs_in_parent: true })).toEqual([]);
+    expect(waiting({ session_id: "agent-a1b2c3d4e5" })).toEqual([]);
+    // A message somebody queued for it is still undelivered.
+    expect(waiting({ session_id: "agent-a1b2c3d4e5", runs_in_parent: true, has_pending: true, pending_since: NOW - HOUR })).toHaveLength(1);
+  });
+
+  test("a session a person stashed waits on no machine, unless a message is queued for it", () => {
+    const unanswered = { has_pending: false, pending_since: null, last_role_is_user: true, session_id: "0b6e2c1a-uuid", thread_state: null, thread_state_status: null };
+    const waiting = (over: Record<string, any>) => waitingByMachine([row({ ...unanswered, ...over })], new Set(["mac"]), NOW);
+    expect(waiting({})).toHaveLength(1);
+    expect(waiting({ inbox_stashed_at: NOW - HOUR })).toEqual([]);
+    expect(waiting({ inbox_stashed_at: NOW - HOUR, has_pending: true, pending_since: NOW - 30 * MIN })).toHaveLength(1);
+  });
+
+  // Its process ended before its last lines synced, so last_role_is_user stays true (8 of 13 rows on 2026-12-26).
+  test("a session that closed its last turn by its own word waits on no machine", () => {
+    const quiet = { has_pending: false, pending_since: null, last_role_is_user: true, session_id: "0b6e2c1a-uuid", last_turn_at: NOW - 5 * HOUR, thread_state_at: NOW - 5 * HOUR + MIN };
+    const waiting = (over: Record<string, any>) => waitingByMachine([row({ ...quiet, ...over })], new Set(["mac"]), NOW);
+    for (const thread_state_status of ["done", "dormant", "blocked"]) expect(waiting({ thread_state_status })).toEqual([]);
+    // Still mid turn by its own word, pinned before a later turn, or with a message queued: it waits.
+    expect(waiting({ thread_state_status: "working" })).toHaveLength(1);
+    expect(waiting({ thread_state_status: "done", thread_state_at: NOW - 6 * HOUR })).toHaveLength(1);
+    expect(waiting({ thread_state_status: "done", has_pending: true, pending_since: NOW - HOUR })).toHaveLength(1);
+  });
+
+  test("a message sent moments ago is not listed beside one that is stuck", () => {
+    const [wait] = waitingByMachine([row(), row({ _id: "new", pending_since: NOW - MIN })], new Set(["mac"]), NOW);
+    expect(wait.rows.map((r) => r.row._id)).toEqual(["a"]);
+  });
+
+  // The row still stores is_unresponsive: true, as one fetched before the rule did.
+  test("that finished subagent's own card reads done, not failed", () => {
+    const quiet = { is_subagent: true, has_pending: false, pending_since: null, last_role_is_user: true, thread_state: null, thread_state_status: null, agent_status: null, last_heartbeat: null };
+    const inParent = row({ ...quiet, session_id: "agent-ab12", runs_in_parent: true });
+    const ownProcess = row({ ...quiet, session_id: "0b6e2c1a-uuid", runs_in_parent: false });
+    expect(statusFailure(inParent, NOW)).toBeNull();
+    expect(sessionStatusOf({ row: inParent, placement: placed, now: NOW, nested: true })).toBe("done");
+    expect(statusFailure(ownProcess, NOW)).toEqual({ label: "Unresponsive" });
+  });
+
   test("names the machine, how many wait and the longest wait", () => {
     const rows = [row(), row({ _id: "b", pending_since: NOW - HOUR }), row({ _id: "c", has_pending: false })];
     const [wait, ...rest] = waitingByMachine(rows, new Set(["mac"]), NOW);
@@ -194,6 +238,26 @@ describe("the line for a machine", () => {
 
   test("only the viewer's own machines have one", () => {
     expect(waitingByMachine([row({ owner_device_id: "theirs" })], new Set(["mac"]), NOW)).toEqual([]);
+  });
+
+  test("a move every online machine refuses says why, never that there is no machine", () => {
+    const device = (id: string, over: Record<string, any> = {}): any => ({ device_id: id, label: id, platform: "darwin", last_seen: NOW, is_remote: false, local_project_roots: [], online: true, ...over });
+    const refusalFor = (session: any, targets: any[]) => moveRefusal(moveTargetsForWait("mac", [session], targets, [device("mac"), ...targets], null, NOW).options);
+    const antigravity = row({ agent_type: "antigravity" });
+    expect(refusalFor(antigravity, [device("laptop"), device("old", { online: false })])).toBe("Only Claude Code sessions can be transferred");
+    expect(refusalFor(row(), [device("laptop")])).toBeNull();
+    expect(refusalFor(antigravity, [])).toBeNull();
+    // Every other machine offline: said of the list, never as "Machine is offline" under the stuck machine's name.
+    expect(refusalFor(antigravity, [device("old", { online: false })])).toBe("No online machine to move to");
+    expect(refusalFor(row(), [device("old", { online: false })])).toBe("No online machine to move to");
+  });
+
+  test("a refusal that opens with a machine's name keeps the name as typed", () => {
+    const device = (id: string, over: Record<string, any> = {}): any => ({ device_id: id, label: id, display_name: id, platform: "darwin", last_seen: NOW, is_remote: false, local_project_roots: [], online: true, ...over });
+    const source = device("main-mac", { online: false });
+    const cloud = device("cloud-1", { platform: "linux", is_remote: true });
+    const { options } = moveTargetsForWait("main-mac", [row({ owner_device_id: "main-mac" })], [cloud], [source, cloud], null, NOW);
+    expect(moveRefusal(options)).toBe("main-mac is offline");
   });
 });
 

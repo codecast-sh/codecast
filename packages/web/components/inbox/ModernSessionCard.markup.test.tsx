@@ -170,8 +170,9 @@ describe("the Modern session card", () => {
   // card carries the classifier's line, not the pin's claim of delivery.
   test("an overruled done pin shows the action the classifier read", () => {
     const pin = { thread_state: "Found the classes; all done", thread_state_status: "done", thread_state_at: Date.now(), thread_state_msg_count: 12 };
-    const html = render({ _id: "c-refuted", ...pin, settle_verdict: "needs_input", idle_summary: "Choose whether to run the class search" }, { sectionStatus: "blocked" });
+    const html = render({ _id: "c-refuted", ...pin, settle_verdict: "needs_input", settle_ask: { need: "decision", text: "Choose whether to run the class search" }, idle_summary: "Class search findings" }, { sectionStatus: "blocked" });
     expect(html).toContain("Choose whether to run the class search");
+    expect(html).toContain("Decision");
     expect(html).not.toContain("Found the classes; all done");
     const stands = render({ _id: "c-stands", ...pin, settle_verdict: "done", idle_summary: "Found the classes" }, { sectionStatus: "done" });
     expect(stands).toContain("Found the classes; all done");

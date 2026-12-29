@@ -16,6 +16,8 @@ The session that made a change owns it through deploy and production validation.
 
 Main deploys itself; nobody presses deploy. Web rebuilds on every push, the backend goes out at Land, the phone and desktop apps once CI on main is green, and the CLI as its commit lands, released only once its CI passes. When CI on main goes red under your change, fix it forward straight away: later deploys wait on green. Once live, the run wakes you to validate in production (the live surface, `cast events`, logs, metrics, or a trigger when it needs a soak window). Fix forward or roll back on a regression, and pin `cast state --status done` only once validated.
 
+**Whatever reaches main goes out (Ashot, 2026-12-27).** Only these may stop a change: CI and checks in code, the flow's one independent review, a yes that a written rule reserves for a person, and a production pause that a person ordered or a rollback brought. No agent role or session gives a go, a price approval, a slot, an order or a freeze, or pauses production on its own judgment, and none waits for one. An agent may set and lift a pause that belongs to something a person approved. One that sees a danger puts the stop in code or brings the fact to a person. The session whose change broke main or a deploy fixes it; @eng answers for it when that session does not, or when none is named, by a fix forward or a revert. A rollback needs the pause permission: a session of someone who holds it may roll back its own change's regression, and any other session fixes forward or reverts and brings the need for a rollback to someone who holds it.
+
 ## Vendored platform packages
 
 `platform/packages/` is a GENERATED mirror of `~/src/platform`. Never edit it by hand: change the canonical copy, run `scripts/vendor-platform.sh`, and commit the mirror with `platform/package.json`, `platform/tsconfig.base.json` and `platform/vendor-manifest.txt`, which CI checks. Every `@platform` dep points inside the checkout (`file:../../platform/packages/<name>`), never at `~/src/platform`, because Railway, the CLI release and the desktop build run from a fresh clone. Never delete `packages/web/node_modules/.vite` under a live dev server that lacks `plugins/depsCacheGuard.ts`. Adopting a package, or a red `test-platform` job: `docs/architecture/vendored-platform.md`.
@@ -24,7 +26,7 @@ Main deploys itself; nobody presses deploy. Web rebuilds on every push, the back
 
 Typecheck with `cast check`; never run `tsc --noEmit` yourself (thirty fresh `tsc` runs put this machine into swap and stalled everything on it). This tree's programs are listed in `.codecast/check.toml`: `cli`, `web`, `convex`, `mobile`, `sim`, `evals`, `playground` and `ci-scripts`. `cast check` runs those your changes since origin/main reach, or all when nothing changed; `--all` runs every one, `cast check web` one.
 
-When a check is red with errors nobody wrote ("has no exported member 'X'" for an export that is on disk), a watcher is holding a half-written tree: confirm the code on disk, then run `cast check <project> --fresh` before changing anything.
+When a check is red with errors nobody wrote ("has no exported member 'X'" for an export that is on disk), the run read the tree while another session was writing it: confirm the code on disk, then run `cast check <project>` again before changing anything. Each ask reads the disk, so `--fresh`, which rechecks every file, is only for a verdict that stays wrong.
 
 ## Tests
 
@@ -41,7 +43,7 @@ A Convex deploy pushes a whole-tree snapshot: a tree behind origin/main DELETES 
 - **Deploy ONLY via `packages/convex/deploy.sh`. Raw `npx convex deploy` is banned.** The script refuses a tree behind codecast-sh/codecast main, keeps the repo-root `.env.local` from hijacking the CLI, typechecks, and holds a lock so overlapping runs wait. When it refuses because no machine has room to typecheck, deploy again later; never work around it.
 - **The dev watcher pushes to prod too.** It is `packages/convex/scripts/gated-push.ts`, started by `dev.sh`; never run a raw `convex dev`, which shipped a `ReferenceError` to prod on 2026-09-21, and don't start the watcher by hand from `packages/convex`. If `dev.sh` refuses to start it from a stale tree, pull; it starts by itself afterwards.
 - **A clean `git status` is NOT a freshness check.** Deploy only from a superset of origin/main. If you are testing unpushed functions, push them early: any other superset deploy reverts what is not on origin/main.
-- **Every push prints what it drops from prod, then goes ahead regardless.** Read that list. A `deploy_dropped_work` notification means a push dropped work of yours that went out uncommitted or through the watcher: commit and push it, then redeploy, or let it go.
+- **Every push prints what it drops from prod, then goes ahead regardless**, except one that would take the held list of the shared folders off prod, which is refused. Read that list. A `deploy_dropped_work` notification means a push dropped work of yours that went out uncommitted or through the watcher: commit and push it, then redeploy, or let it go.
 
 How the freshness check, push records and typecheck fallback work: `packages/convex/AGENTS.md`.
 
@@ -85,7 +87,7 @@ Two separate fields; conflating them is the bug class this design replaced.
 - **`workspace` is ACCESS**: `team:<id>` or `user:<id>`, written at create time by `computeWorkspaceKey`, recomputed only when a linked conversation's visibility changes. Every read, server and client, is one equality against the viewer's key.
 - **`team_id` is ROUTING**: which team's inbox, feed and notifications a row flows to. It grants nothing.
 
-**No access path may read `team_id`; no routing path may read `workspace`.** "Routed to team T, readable only by its owner" (`team_id: T`, `workspace: user:<owner>`) is a product requirement. The sync log's delivery side is the one deliberate exception (`packages/convex/AGENTS.md`).
+**No access path may read `team_id`; no routing path may read `workspace`.** "Routed to team T, readable only by its owner" (`team_id: T`, `workspace: user:<owner>`) is a product requirement. Two deliberate exceptions: the sync log's delivery side (`packages/convex/AGENTS.md`), and the pages published with a decision, which open for the decision's whole team besides its readers (`decisionPageTeam` in `convex/lib/decisionTeam.ts`, sd-7973).
 
 **Reads may default, writes must be explicit.** A wrong guess on a write puts a row in a workspace nobody was looking at. Use `resolveWorkspaceForRead` / `resolveWorkspaceForWrite` in the CLI, `resolveTeamForRead` / `requireTeamForWrite` in chat.
 

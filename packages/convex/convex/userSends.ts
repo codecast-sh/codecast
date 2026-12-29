@@ -8,7 +8,7 @@ import { createTeamFeedFilter, isExpiredTemporary } from "./privacy";
 import { dayBounds } from "./lib/teamDay";
 import { isTestArtifactPath } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessTask } from "./lib/access";
+import { canAccessTask, prStatusFor } from "./lib/access";
 import { leavesNoMemory } from "./lib/searchSelf";
 import { featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 
@@ -76,7 +76,8 @@ async function promptFactsOf(ctx: { db: any }, viewer: Id<"users">, canReadPrior
     const t: Doc<"tasks"> | null = await ctx.db.get(c.active_task_id);
     if (t && (await canAccessTask(ctx, viewer, t))) facts.task = t.short_id;
   }
-  if (c.pr_status) facts.pr = `${c.pr_status.repository}#${c.pr_status.number}`;
+  const pr = await prStatusFor(ctx, viewer, c);
+  if (pr) facts.pr = `${pr.repository}#${pr.number}`;
   return facts;
 }
 

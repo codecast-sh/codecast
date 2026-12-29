@@ -23,6 +23,14 @@ export function claudeProjectDirName(cwd: string): string {
   return cwd.replace(/[^a-zA-Z0-9]/g, "-");
 }
 
+/** claudeProjectDirName for a folder on this machine: Claude names it from the real path, so a symlink's own name is a
+ *  dir it never reads. A folder that is gone keeps the path it is known by. */
+export function localClaudeProjectDirName(cwd: string): string {
+  let real = cwd;
+  try { real = fs.realpathSync(cwd); } catch {}
+  return claudeProjectDirName(real);
+}
+
 /**
  * Encode a working directory into pi's session-directory name, verbatim to pi's
  * own rule (session-manager.ts): drop a leading slash, replace every `/`, `\`, `:`

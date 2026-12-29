@@ -1,19 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { guessStart, sameStart, startComposeContext, startFromRow, startsRosterSig, teamOfProject, unsentStub, workspaceStartOptions } from "../sessionStarts";
 
-const teams = [{ _id: "tLB", name: "Littlebird" }, { _id: "tCC", name: "Codecast" }, { _id: "tNone", name: "Empty" }];
+const teams = [{ _id: "tML", name: "Meadowlark" }, { _id: "tCC", name: "Codecast" }, { _id: "tNone", name: "Empty" }];
 const recentProjects = [
-  { path: "/u/a/GitHub/littlebird", team_id: "tLB" },
+  { path: "/u/a/GitHub/meadowlark", team_id: "tML" },
   { path: "/u/a/GitHub/slack-bot", team_id: null },
   { path: "/u/a/code/codecast", team_id: "tCC" },
 ];
-const roster = [{ local_project_roots: ["/u/a/GitHub/littlebird", "/u/a/code/codecast", "/u/a/GitHub/slack-bot"] }];
+const roster = [{ local_project_roots: ["/u/a/GitHub/meadowlark", "/u/a/code/codecast", "/u/a/GitHub/slack-bot"] }];
 
 describe("workspaceStartOptions", () => {
   test("one start per workspace that has a folder, from its most recent one", () => {
     const opts = workspaceStartOptions({ teams, recentProjects, machineRoster: roster });
     expect(opts.map((o) => [o.name, o.start.project, o.saved])).toEqual([
-      ["Littlebird", "/u/a/GitHub/littlebird", false],
+      ["Meadowlark", "/u/a/GitHub/meadowlark", false],
       ["Codecast", "/u/a/code/codecast", false],
     ]);
   });
@@ -35,7 +35,7 @@ describe("workspaceStartOptions", () => {
 describe("teamOfProject", () => {
   test("a folder's own tag, else its repo's on another machine", () => {
     expect(teamOfProject(recentProjects, "/u/a/code/codecast")).toBe("tCC");
-    expect(teamOfProject(recentProjects, "/other/machine/littlebird")).toBe("tLB");
+    expect(teamOfProject(recentProjects, "/other/machine/meadowlark")).toBe("tML");
     expect(teamOfProject(recentProjects, "/u/a/GitHub/slack-bot")).toBeNull();
     expect(teamOfProject(recentProjects, undefined)).toBeNull();
   });
@@ -45,11 +45,11 @@ describe("guessStart", () => {
   const opts = workspaceStartOptions({ teams, recentProjects, machineRoster: roster });
   test("the one workspace a prompt names, by its name or its folder's", () => {
     expect(guessStart("the Codecast composer needs a start row", opts)).toBe("tCC");
-    expect(guessStart("fix the leave banner in littlebird", opts)).toBe("tLB");
+    expect(guessStart("fix the leave banner in meadowlark", opts)).toBe("tML");
   });
   test("none or several named: no guess", () => {
     expect(guessStart("fix the leave banner", opts)).toBeNull();
-    expect(guessStart("port littlebird's banner to codecast", opts)).toBeNull();
+    expect(guessStart("port meadowlark's banner to codecast", opts)).toBeNull();
     expect(guessStart("", opts)).toBeNull();
   });
   test("whole words only", () => {

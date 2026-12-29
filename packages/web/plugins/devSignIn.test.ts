@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { adminCheckout, cliIdentity, devSessionHandler, refusal } from "./devSignIn";
+import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, refusal } from "./devSignIn";
 
 const PROD = "https://convex.codecast.sh";
 const ok = { method: "POST", peer: "127.0.0.1", headers: { host: "localhost:3207", "sec-fetch-site": "same-origin" } };
@@ -117,6 +117,19 @@ describe("devSessionHandler", () => {
       mint: async () => minted,
     });
     expect((await call(handler)).body.error).toContain("no admin key");
+  });
+
+  test("a mint run.sh refuses is asked for once, and one that merely failed again", async () => {
+    for (const [cause, mints] of [[REFUSED, 1], [undefined, 3]] as const) {
+      let asked = 0;
+      const handler = devSessionHandler(() => PROD, () => [], {
+        identity: () => ({ userId: "u1", convexUrl: PROD }),
+        checkout: () => "/repo",
+        mint: async () => { asked++; throw new Error("sign in on the page itself", { cause }); },
+      });
+      for (let i = 0; i < 3; i++) expect(await call(handler)).toEqual({ status: 503, body: { error: "minting failed: sign in on the page itself" } });
+      expect(asked).toBe(mints);
+    }
   });
 
   test("a refused request never reaches the mint", async () => {

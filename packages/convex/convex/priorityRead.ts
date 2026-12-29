@@ -11,7 +11,7 @@ import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, 
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { sessionRun } from "./lib/prioritySessionGate";
 import { passTiming } from "./priorityPassSweep";
-import { linkedSessionState, settledDone } from "./lib/prioritySessionState";
+import { listedSessionState, settledDone } from "./lib/prioritySessionState";
 import { itemStateOfSession, orderItems } from "@codecast/shared/contracts/priorityDerive";
 import { isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityItem, type PriorityItemState, type PriorityLinkRef, type PriorityList, type PriorityRow, type PrioritySession, type PrioritySessionItem, type PrioritySessionState, type PriorityStatus } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -385,7 +385,7 @@ async function planSessions(reads: LinkReads, plan: ItemPlan, mapped: Doc<"conve
 async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: PriorityLinkRef[] | null, mapped: number, now: number): Promise<PriorityItem[]> {
   type Through = Pick<PrioritySessionItem, "task" | "task_status" | "task_priority" | "plan">;
   type Found = { session: Doc<"conversations">; mine: boolean; through?: Through } | { item: PriorityItem } | null;
-  const standsIn = (c: Doc<"conversations"> | null): c is Doc<"conversations"> => !!c && String(c.priority_id ?? "") === String(p._id) && isLive(linkedSessionState(c, now));
+  const standsIn = (c: Doc<"conversations"> | null): c is Doc<"conversations"> => !!c && String(c.priority_id ?? "") === String(p._id) && isLive(listedSessionState(c, now));
   const asSession = async (c: Doc<"conversations">, through?: Through): Promise<Found> => ({ session: c, mine: await reads.mine(c), through });
   // Every read starts at once (each is memoized per call); what they found is laid down below in the order this list names them.
   const mappedRows = await r.sessionsOf(p, mapped);
@@ -416,7 +416,7 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
     const had = sessions.get(id);
     // A session owns at most one task (conversations.active_task_id), so this only lays a plan onto a task's stand-in, or repeats one.
     if (had) { Object.assign(had, f.through ?? {}); continue; }
-    const session_state = linkedSessionState(c, now);
+    const session_state = listedSessionState(c, now);
     sessions.set(id, {
       kind: "session",
       id,

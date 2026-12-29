@@ -33,7 +33,10 @@
  */
 
 import { execFile } from "./proc.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { promisify } from "node:util";
+import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { githubRepo } from "./cloud/gitOrigin.js";
 import { fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
 import {
@@ -157,6 +160,48 @@ export async function githubOriginAt(dir: string): Promise<string | null> {
   return repo ? `https://github.com/${repo}` : null;
 }
 
+/** How long a caller waits for a checkout's origin. The read itself goes on, and the next pass has its answer. */
+const ORIGIN_WAIT_MS = 5_000;
+/** checkout -> the git directory its repository's worktrees share. */
+const commonDirs = new Map<string, string>();
+/** Per shared git directory: origin's address as last read, at which mtime of its config, and the read under way. */
+const originUrls = new Map<string, { mtimeMs?: number; url: string | null; reading?: Promise<void> }>();
+
+/** `owner/name` of the checkout's GitHub origin, or null (originUrlOf). */
+export async function originRepositoryOf(root: string, waitMs?: number): Promise<string | null> {
+  return extractRepoFromRemoteUrl(await originUrlOf(root, waitMs));
+}
+
+/**
+ * The address of the checkout's origin, or null. For what asks every minute about every checkout: git runs only when
+ * the config, which worktrees share, has changed since the last read. A read that fails or takes too long leaves the
+ * last known address and is tried again at the next ask.
+ */
+export async function originUrlOf(root: string, waitMs = ORIGIN_WAIT_MS): Promise<string | null> {
+  const dir = commonDirs.get(root) ?? await waitAtMost(gitCommonDir(root).then((d) => { if (d) commonDirs.set(root, d); return d; }), waitMs);
+  if (!dir) return null;
+  let known = originUrls.get(dir);
+  if (!known) originUrls.set(dir, known = { url: null });
+  const mtimeMs = await fs.promises.stat(path.join(dir, "config")).then((s) => s.mtimeMs, () => undefined);
+  if (mtimeMs === undefined) commonDirs.delete(root); // moved or gone: found again at the next ask
+  else if (mtimeMs !== known.mtimeMs) {
+    known.reading ??= readOriginUrl(root).then((url) => {
+      if (url !== undefined) Object.assign(known, { mtimeMs, url });
+    }).finally(() => { known.reading = undefined; });
+    await waitAtMost(known.reading, waitMs);
+  }
+  return known.url;
+}
+
+/** Origin's address, null when there is no origin, undefined when git did not say. */
+async function readOriginUrl(root: string): Promise<string | null | undefined> {
+  try {
+    return (await git(root, ["remote", "get-url", "origin"])) || null;
+  } catch (e) {
+    return (e as { code?: unknown }).code === 2 ? null : undefined; // git's exit for "No such remote"
+  }
+}
+
 /**
  * The entries `git status --porcelain -z` names: "XY path", NUL-separated,
  * where a rename or copy adds its original path as the next entry (skipped:
@@ -202,6 +247,8 @@ export function resetGitPlaneState(): void {
   origins.clear();
   lastFetchOk.clear();
   repoRootCache.clear();
+  commonDirs.clear();
+  originUrls.clear();
 }
 
 /**

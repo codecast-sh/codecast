@@ -12,10 +12,11 @@
 //   so this host leaves it to another for AVOID_MS while another host holds a live run on the lane (ciPoolHost.ts); a
 //   host with none awake beside it takes its own retry at once.
 
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CiConfig, CiHostRules } from "@codecast/shared/contracts/ciConfig";
+import { mayDelete } from "../workspace/recordHold.js";
 
 /** The host as the kernel reports it, in Union's runner's field names (its readout reads them too). */
 export type HostReadings = {
@@ -238,6 +239,20 @@ export function sweepAvoid(home?: string, now = Date.now()): void {
     const f = path.join(avoidDir(home), n);
     try { if (now - statSync(f).mtimeMs > AVOID_MS) rmSync(f, { force: true }); } catch {}
   }
+}
+
+/** What a run writes into its results folder. */
+const RESULTS = ["jobs", "runner.log", "verdict.json", "not-triggered.txt", "admission.json", "resources.json"];
+
+/**
+ * Take the last run's results out of `out`, for a new run there. While they are held they move into
+ * `<out>.earlier-<time>` beside it. One that cannot be moved throws: job logs append, so a run over it would mix the two.
+ */
+export function clearResults(out: string): void {
+  const there = RESULTS.map((n) => path.join(out, n)).filter((f) => existsSync(f));
+  if (!there.length) return;
+  const aside = mayDelete(out) ? null : mkdtempSync(`${out}.earlier-${Math.floor(Date.now() / 1000)}-`);
+  for (const f of there) aside ? renameSync(f, path.join(aside, path.basename(f))) : rmSync(f, { recursive: true, force: true });
 }
 
 /** Keep a run directory out of the readout and the next run's way: `<out>.infra-<time>`, as Union's dispatcher does. */

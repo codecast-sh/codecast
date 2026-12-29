@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
-import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
+import { DEFAULT_WEB_URL, readLocalConfig, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
 import { registerDecisionsCommand } from "./decisionsCommand.js";
@@ -125,10 +125,9 @@ import {
   WorkspaceUnresolved,
   otherWorkspacesWith,
   elsewhereHint,
-  noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
-import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
+import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, assertOwnTokenName, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
 import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
@@ -154,8 +153,8 @@ import { ensureTmux, tryInstallTmux, tmuxRun, hasTmux, listCodecastPanes, pickPa
 import { routeTmuxArgs, socketOfTmuxEnv } from "./tmuxRoute.js";
 import { editHarnessJson, removeHarnessFile, withHarnessCause, writeHarnessFile } from "./harness.js";
 import { isManagedInstall } from "./managedInstall.js";
-import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
-import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
+import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, SOURCE_UPDATE_NOTE, howToUpdate, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
+import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, findOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
 import { installAllStableHooks, parseStableHookClient, removeAllStableHooks, runStableContextHook } from "./stableContext.js";
 import { isCredentialHelperFastPath, isRelayHookArgv, isStableContextFastPath as isStableContextFastPathArgv, isTaskContextFastPath, MESSAGING_ONLY_NO_DAEMON_MESSAGE, messagingOnly, runFastPath } from "./fastPath.js";
 import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
@@ -182,7 +181,8 @@ import {
 } from "./reconciliation.js";
 import { parseSessionFile, extractSlug, extractCwd } from "./parser.js";
 import { SyncService } from "./syncService.js";
-import { resolveLocalProjectPath, claudeProjectDirName } from "./projectPathResolver.js";
+import { resolveLocalProjectPath, claudeProjectDirName, localClaudeProjectDirName } from "./projectPathResolver.js";
+import { inheritedClaudeProjectsDir } from "./claudeConfigDirs.js";
 import type { DoctorDeps } from "./doctor.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
 import { deviceId, deviceLabel } from "./remote/device.js";
@@ -226,6 +226,7 @@ import { buildImplementerPrompt as _buildImplementerPrompt, buildCriticPrompt, r
 // ordinary invocation pays for it (see the laziness rule in commandGroups.ts).
 const prompts = () => import("@inquirer/prompts");
 import { type Config, getAgentArgs, isCloudMirrorEnabled } from "./config/types.js";
+import { automaticUpdates } from "./config/automaticUpdates.js";
 import { applyManagedPolicy, exitIfPolicyBlocks, serverOverlay, lockedConfigKey, managedByLabel, policyRefusal, readManagedProfile, snippetPolicyRefusal, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import { removedDeviceMessage } from "@codecast/shared/contracts/managedPolicy";
 import { readProviderKeyStore, writeProviderKeyStore } from "./providerKeyStore.js";
@@ -588,6 +589,8 @@ interface DaemonState {
   cursorAccess?: "granted" | "denied";
   /** Loop freeze budget written by the daemon's 30s monitor tick (see LoopFreezeLedger). */
   loopFreeze?: LoopFreezeState;
+  /** Syncing waits for the Vault's first poll after a start (the daemon's monitor tick). */
+  vaultWait?: { since: number; error: string | null };
   fleetCounts?: FleetCounts;
   /** Hang marker left by a previous daemon and consumed at boot (daemonMarkers.ts). */
   lastHang?: HangMarker;
@@ -753,6 +756,16 @@ function readConfig(): Config | null {
     if (storedPlain) writeConfig(config);
   }
   return serverOverlay.apply(config);
+}
+
+/**
+ * The config for a command that changes a setting or signs in, and writes the
+ * whole file back. readConfig answers null when the sign-in token cannot be
+ * decrypted, and starting from {} then would drop every other key; this keeps
+ * them, with the token still as stored.
+ */
+function readConfigToEdit(): Config {
+  return readConfig() ?? readLocalConfig() ?? {};
 }
 
 function writeConfig(config: Config): void {
@@ -1295,6 +1308,7 @@ async function showStatus(options: { network?: boolean; json?: boolean } = {}): 
         pendingConversations: state?.pendingSyncConversations ?? 0,
         oldestPendingMs: state?.pendingSyncOldestMs ?? 0,
         noProgressMs: state?.pendingSyncNoProgressMs ?? 0,
+        waitsForVaultList: (pid && state?.vaultWait) || null,
         stuck: await stuckSyncs,
         mode: config?.sync_mode ?? "all",
         projects: config?.sync_projects ?? [],
@@ -1346,6 +1360,11 @@ async function showStatus(options: { network?: boolean; json?: boolean } = {}): 
     const queueNoProgressMs = state?.pendingSyncNoProgressMs ?? 0;
     const queueSize = state?.pendingQueueSize ?? 0;
     const hasBacklog = queueMessages > 0 || queueSize > 0;
+
+    if (pid && state?.vaultWait) {
+      row("Syncing", fmt.warning(`waits for the Vault list, ${formatRelativeTime(state.vaultWait.since)}`));
+      console.log(`  ${fmt.muted(`Last error: ${state.vaultWait.error ?? "no answer yet"}. Messages to agents still arrive; it tries again by itself.`)}`);
+    }
 
     if (state?.lastSyncTime) {
       // "Last sync" is the last queue-drain tick, NOT proof everything is on the
@@ -1752,8 +1771,8 @@ async function runOnboarding(config: Config): Promise<void> {
   if (process.stdin.isTTY) {
     await promptProjectSelection(config);
     await promptTeamSelection(config);
-    await promptMemoryEnablement();
-    await promptStableEnablement();
+    await promptMemoryEnablement(config);
+    await promptStableEnablement(config);
 
     if (!ensureTmux()) {
       try {
@@ -1774,16 +1793,18 @@ async function runOnboarding(config: Config): Promise<void> {
       writeConfig(config);
       await updateSyncSettingsOnServer(config);
     }
-    await promptMemoryEnablement(false);
+    await promptMemoryEnablement(config, false);
     // Skills default on like memory: they cost nothing until invoked.
-    await installSkillsSnippet(true);
-    config.skills_enabled = true;
-    config.skills_version = getSkillsVersion();
-    writeConfig(config);
+    if (config.skills_enabled !== false) {
+      await installSkillsSnippet(true);
+      config.skills_enabled = true;
+      config.skills_version = getSkillsVersion();
+      writeConfig(config);
+    }
     console.log(`${fmt.muted("Applied:")}`);
     console.log(`  ${fmt.value("Sync: all projects")}     ${fmt.muted("change:")} ${fmt.cmd("cast sharing")} ${fmt.muted("(or Set up with an agent on the web)")}`);
-    console.log(`  ${fmt.value("Agent memory: on")}       ${fmt.muted("change:")} ${fmt.cmd("cast memory --disable")}`);
-    console.log(`  ${fmt.value("Skills: on")}             ${fmt.muted("change:")} ${fmt.cmd("cast install skills --disable")}`);
+    console.log(`  ${fmt.value(config.memory_enabled ? "Agent memory: on " : "Agent memory: off")}      ${fmt.muted("change:")} ${fmt.cmd(config.memory_enabled ? "cast memory --disable" : "cast memory")}`);
+    console.log(`  ${fmt.value(config.skills_enabled ? "Skills: on " : "Skills: off")}            ${fmt.muted("change:")} ${fmt.cmd(`cast install skills${config.skills_enabled ? " --disable" : ""}`)}`);
     console.log(`  ${fmt.value("Stable context: off")}    ${fmt.muted("change:")} ${fmt.cmd("cast stable solo")}\n`);
     ensureTmux();
   }
@@ -1827,7 +1848,7 @@ async function runOnboarding(config: Config): Promise<void> {
 async function runLogin(setupToken: string): Promise<void> {
   console.log("\n=== cast Login ===\n");
   console.log("Exchanging setup token...\n");
-  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfig());
+  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfigToEdit());
 
   try {
     const response = await cliFetch(`${convexUrl.replace(".cloud", ".site")}/cli/exchange-token`, {
@@ -1853,7 +1874,7 @@ async function runLogin(setupToken: string): Promise<void> {
 
     const result = await response.json();
 
-    const existingConfig = readConfig();
+    const existingConfig = readConfigToEdit();
     const config: Config = {
       ...existingConfig,
       user_id: result.user_id,
@@ -1898,7 +1919,7 @@ function authFallbackHint(webUrl: string, opts: { enrolling?: boolean } = {}): s
 async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<void> {
   console.log(`\n${c.bold}cast${c.reset} ${fmt.muted("Authentication")}\n`);
   // A managed profile, the environment or config.json names the deployment this machine signs in to.
-  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfig());
+  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfigToEdit());
 
   const agents = detectAgents();
   if (agents.length > 0) {
@@ -1977,7 +1998,7 @@ async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<v
     process.exit(1);
   }
 
-  const existingConfig = readConfig();
+  const existingConfig = readConfigToEdit();
   const config: Config = {
     ...existingConfig,
     user_id: authResult.userId,
@@ -2443,7 +2464,8 @@ function uninstallSkillsSnippet(): void {
 // boot-after-self-update (via the hidden `snippets-refresh` command) — a
 // daemon that self-updates never runs the interactive paths, and without this
 // its feature snippets stayed at the old version until a human ran `cast
-// update`. Mutates `config` (messaging backfill) and persists when it does.
+// update`. Restores missing on/off keys first (restoreMissingKeys), in
+// `config` and on disk.
 /**
  * The snippets installSnippetSection writes straight from the catalog. Install,
  * refresh and the `cast install` table all derive from this one list, so a new
@@ -2468,8 +2490,31 @@ function snippetDescriptor(slug: string) {
   return d;
 }
 
+/**
+ * Turn the key back on for every section that is on disk with no key at all:
+ * a refresh skips a section without one, so it would stay at its old text for
+ * good. An explicit false is the person's choice and stands. Returns the keys
+ * it set in `config`; the caller saves.
+ */
+function restoreMissingKeys(config: Record<string, any>): Record<string, true> {
+  const texts = getSnippetTargets().map((t) => fs.existsSync(t.filePath) ? fs.readFileSync(t.filePath, "utf-8") : "");
+  const restored: Record<string, true> = {};
+  for (const [key, spec] of Object.entries(SECTION_BY_ENABLED_KEY)) {
+    if (config[key] === undefined && texts.some((text) => findOwnedSections(text, spec).length > 0)) restored[key] = true;
+  }
+  Object.assign(config, restored);
+  return restored;
+}
+
 async function refreshEnabledSnippets(config: Record<string, any>): Promise<void> {
   if (messagingOnly(config)) return;
+  // Saved through a fresh read: `config` may predate a long download.
+  const saved = readConfigToEdit();
+  const restored = restoreMissingKeys(saved);
+  if (Object.keys(restored).length > 0) {
+    writeConfig(saved);
+    Object.assign(config, restored);
+  }
   if (config.memory_enabled) installMemorySnippet(true);
   if (config.task_enabled) installTaskSnippet(true);
   if (config.work_enabled) installWorkSnippet(true);
@@ -2522,8 +2567,10 @@ function uninstallOrchestration(): void {
 // interactive=false (piped/headless install) applies the prompt's default
 // answer — memory on — through the exact same install path, so the two modes
 // can't drift.
-async function promptMemoryEnablement(interactive = true): Promise<void> {
-  const config = readConfig() || {};
+// Writes through the caller's `config`: onboarding saves that object again
+// afterwards, and a copy read here would lose its keys to that save.
+async function promptMemoryEnablement(config: Config, interactive = true): Promise<void> {
+  if (Object.keys(restoreMissingKeys(config)).length > 0) writeConfig(config);
 
   // Auto-update already-enabled snippets. Staleness is decided by a CONTENT
   // HASH of the body this binary ships (snippetStale, ./snippets.ts) — a body
@@ -2702,20 +2749,8 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
     return;
   }
 
-  const claudeMdPath = path.join(os.homedir(), ".claude", "CLAUDE.md");
-  if (fs.existsSync(claudeMdPath)) {
-    const content = fs.readFileSync(claudeMdPath, "utf-8");
-    if ((content.includes("codecast search") || content.includes("cast search")) && config.memory_enabled === undefined) {
-      config.memory_enabled = true;
-      stampSnippet(config, "memory", getMemoryVersion());
-      config.work_enabled = true;
-      stampSnippet(config, "tasks", getWorkVersion());
-      writeConfig(config);
-      installMemorySnippet(false);
-      installWorkSnippet(false);
-      return;
-    }
-  }
+  // Nobody is here to ask again, so an explicit off stands.
+  if (!interactive && config.memory_enabled === false) return;
 
   let enableMemory = true;
   if (interactive) {
@@ -2731,7 +2766,11 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
 
   if (enableMemory) {
     const result = installMemorySnippet(false);
-    installWorkSnippet(false);
+    if (config.work_enabled === undefined) {
+      installWorkSnippet(false);
+      config.work_enabled = true;
+      stampSnippet(config, "tasks", getWorkVersion());
+    }
     if (result.installed) {
       const targets = getSnippetTargets();
       console.log(`\nMemory enabled. Added to:`);
@@ -2748,9 +2787,7 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
   }
 }
 
-async function promptStableEnablement(): Promise<void> {
-  const config = readConfig() || {};
-
+async function promptStableEnablement(config: Config): Promise<void> {
   if (config.stable_mode !== undefined) {
     return;
   }
@@ -2988,9 +3025,9 @@ function groupDeps(): GroupDeps {
   return {
     getCliEndpoint, detectCurrentSessionId, resolveProjectId, readConfig,
     flow: {
-      cliPost, callingSession, subjectSession, realCwd: getRealCwd, pulseSession: detectCurrentSessionId,
+      cliPost, callingSession, unnamedAgent: () => !!findAgentAncestor(), subjectSession, realCwd: getRealCwd, pulseSession: detectCurrentSessionId,
       // Where a flow command reads (the team named, else the one this shell reads) and where a switch writes.
-      readWorkspace, writeWorkspace: (team?: string) => writeWorkspace(team, { teamRequired: true }),
+      readWorkspace, writeWorkspace: (team, opts) => writeWorkspace(team, { teamRequired: true, ...opts }),
       directoryWorkspace: async (subjects) => {
         const { directoryWorkspace, checkoutLocation } = await import("./directoryTeam.js");
         const cwd = getRealCwd();
@@ -3068,7 +3105,7 @@ mdm
       console.error(`Enrollment refused: ${result.error}`);
       process.exit(1);
     }
-    const enrolled = readConfig() ?? {};
+    const enrolled = readConfigToEdit();
     const now = new Date().toISOString();
     // sign_in_at keeps the next runs (every login, every profile change) from opening another page.
     enrolled.managed_enrollment = { enrollment_id: result.enrollment_id, team_id: result.team_id, team_name: result.team_name, token_prefix: step.token.slice(0, 16), at: now, ...(step.signIn ? { sign_in_at: now } : {}) };
@@ -4596,6 +4633,7 @@ accountsCmd
         const existed = removeAccountToken(name);
         console.log(existed ? `${c.green}✓${c.reset} removed token for ${c.cyan}${name}${c.reset}` : `${c.dim}no token stored for ${name}${c.reset}`);
       } else {
+        assertOwnTokenName(name);
         const token = await promptHiddenSecret(`Paste the setup-token for ${name}: `);
         const file = writeAccountToken(name, token);
         const info = accountTokenInfo(name)!;
@@ -5135,9 +5173,11 @@ program
   .option("--repair", "Session form: rebuild the transcript from the server copy instead of resuming the local one")
   .addHelpText("after",
     "\nExamples:\n" +
-    "  cast restart --wait           # restart the daemon (updating it first), wait until connected\n" +
+    "  cast restart --wait           # restart the daemon, wait until connected\n" +
     "  cast restart jx7c6zk          # restart that session's agent\n" +
     "  cast restart jx7c6zk --tmux   # ...and attach to the pane it comes up in\n\n" +
+    "Without a session ID it installs a newer version first, unless automatic updates\n" +
+    "are off: then it restarts the installed version, and cast update installs the newer.\n\n" +
     "With a session ID this does what the web header's \"Restart session\" does: the\n" +
     "daemon stops the agent, DISCARDING what it was doing, then resumes the transcript\n" +
     "in a fresh pane (the pair to cast kill <session>). To attach without disturbing\n" +
@@ -5163,12 +5203,16 @@ program
     let installedAt: number | null = null;
     if (!staysUp) stopDaemon();
     const available = await checkForUpdates(true);
-    if (available) {
+    const auto = automaticUpdates(CONFIG_FILE);
+    if (available && auto !== "on") {
+      const why = auto === "off" ? "Automatic updates are off" : `${CONFIG_FILE} could not be read, so automatic updates count as off`;
+      console.log(`${why}: restarting v${getVersion()}. v${available} is available; ${howToUpdate()}`);
+    } else if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
-      const { success, error } = await performUpdate();
+      const { success, error } = await performUpdate("command");
       if (success) {
         installedAt = Date.now();
-        const config = readConfig() || {};
+        const config = readConfigToEdit();
         await refreshEnabledSnippets(config);
         console.log(`Updated to v${available}`);
         // A daemon started while the update ran (another cast command's
@@ -5730,8 +5774,9 @@ with no project given, the ones this tree's changes reach: those whose program h
 changed since the fork point from origin's default branch (committed, staged, unstaged or
 untracked), or one in the same folder, and every one when nothing changed. Without that file, the tsconfig nearest this
 directory. A project can also be a directory or a tsconfig path. One watcher serves every
-session on the tree and re-checks only what changed, so an answer takes seconds. checker = "bun"
-at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
+session on the tree and re-checks only what changed, so an answer takes seconds. A [bun] table
+(the bun it pins, which cast fetches) or checker = "bun" (the machine's own) runs one
+\`bun check\` per ask instead (\`cast guide check\`).
 
   cast check                            the projects this tree's changes reach
   cast check --all                      every project
@@ -5747,7 +5792,7 @@ stayed full or the watcher's answer was stale; 124 the pass outlived the wait an
 (75 with --elsewhere, when no host answered either).
 Whenever a failure has a next action, the last stderr line is "cast: hint: <next action>".`,
   )
-  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track)")
+  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track); in a tree that checks with bun, check every file again")
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
@@ -5762,7 +5807,9 @@ program
   .description("Run one typecheck watcher in the foreground (internal; `cast check` starts these detached)")
   .option("--bun <bin>", "One bun check run instead")
   .option("--run <id>", "Its id")
-  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string }) => {
+  .option("--fresh", "Check every file, whatever bun saved")
+  .option("--threads <n>", "Threads that run uses")
+  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string; fresh?: boolean; threads?: string }) => {
     const { runCheckProcess } = await import("./checkBun.js");
     await runCheckProcess(root, project, tsconfig, o);
   });
@@ -6134,7 +6181,7 @@ program
         }
       }
 
-      const updatedConfig: Config = config || {};
+      const updatedConfig = readConfigToEdit();
       const allParams: any = updatedConfig.agent_default_params || {};
       const agentParams = { ...(allParams[agentArg] || {}), ...parsedFlags };
       allParams[agentArg] = agentParams;
@@ -6146,9 +6193,9 @@ program
 
       try {
         const { ConvexHttpClient } = await import("convex/browser");
-        const client = new ConvexHttpClient(updatedConfig.convex_url!);
+        const client = new ConvexHttpClient(config!.convex_url!);
         await (client as any).mutation("users:updateAgentDefaultParams", {
-          api_token: updatedConfig.auth_token,
+          api_token: config!.auth_token,
           agent: agentArg,
           params: agentParams,
         });
@@ -6178,7 +6225,7 @@ program
         console.error(`${key} takes a whole number, ${floor} or more${floor === 0 ? " (0 = no limit)" : ""}`);
         process.exit(1);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       next[group] = { ...(next[group] ?? {}), [field]: n };
       writeConfig(next);
       console.log(`Updated ${key}: ${n}`);
@@ -6201,7 +6248,7 @@ program
         const { resolveOwnDevice } = await import("./workflow/placedChange.js");
         await resolveOwnDevice(value, key);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       const devices = { ...(next.flow?.devices ?? {}) };
       if (repo) { if (clear) delete devices[repo]; else devices[repo] = value; }
       next.flow = { ...(next.flow ?? {}), ...(repo ? { devices } : { device: clear ? undefined : value }) };
@@ -6223,7 +6270,7 @@ program
         console.error("check.reserve_gb takes a number of GB, 0 or more");
         process.exit(1);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       next.check = { ...(next.check ?? {}), reserve_gb: n };
       writeConfig(next);
       const left = budgetBytes();
@@ -6245,7 +6292,7 @@ program
         console.error("claude_backend takes sdk or tmux");
         process.exit(1);
       }
-      writeConfig({ ...(config || {}), claude_backend: backend });
+      writeConfig({ ...readConfigToEdit(), claude_backend: backend });
       console.log(`Updated claude_backend: ${backend}`);
       try {
         const { ConvexHttpClient } = await import("convex/browser");
@@ -6288,7 +6335,7 @@ program
       process.exit(1);
     }
 
-    const newConfig: Config = config || {};
+    const newConfig = readConfigToEdit();
     let stored: string | boolean = value;
     if (BOOLEAN_CONFIG_KEYS.has(configKey)) {
       const v = String(value).trim().toLowerCase();
@@ -6824,7 +6871,7 @@ program
       return;
     }
 
-    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await readWorkspace(teamArg), workspaceLabel, pathArg, !!options.dryRun, options.days ?? []);
+    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await (!options.dryRun && (pathArg?.trim() || options.days?.length) ? writeWorkspace(teamArg, { teamRequired: true }) : readWorkspace(teamArg)), workspaceLabel, pathArg, !!options.dryRun, options.days ?? []);
     if (action === "members" || action === "people") {
       const ws = await readWorkspace(pathArg);
       if (ws.kind !== "team") {
@@ -8528,8 +8575,8 @@ interface ReconstitutionContext {
   config: Config;
 }
 
-function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = path.join(os.homedir(), ".claude", "projects")): string {
-  const projectSlug = claudeProjectDirName(projectPath || process.cwd());
+function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = inheritedClaudeProjectsDir()): string {
+  const projectSlug = localClaudeProjectDirName(projectPath || process.cwd());
   const projectDir = path.join(projectsDir, projectSlug);
   return path.join(projectDir, `${sessionId}.jsonl`);
 }
@@ -8555,6 +8602,9 @@ function linkSessionToConversation(sessionId: string, conversationId: string): v
     // is the pre-fix behavior. The user still gets a working session.
   }
 }
+
+/** The folder a resume starts Claude in: the session's, or the current one when that is not on this machine. */
+const resumeFolder = (projectPath?: string | null) => (projectPath && fs.existsSync(projectPath) ? projectPath : process.cwd());
 
 async function ensureLocalSession(
   sessionId: string,
@@ -8609,7 +8659,12 @@ async function launchSession(sessionId: string, agentType?: string, extraArgs?: 
   }
   if (client === "claude") {
     const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(readConfig(), sessionId, reconCtx?.conversationId);
-    const resolvedId = await ensureLocalSession(sessionId, projectPath, reconCtx, profile?.projectsDir);
+    const { placed, problem } = (await import("./transcriptCopies.js")).placeTranscriptOrProblem({ sessionId, cwd: resumeFolder(projectPath), into: profile?.projectsDir });
+    if (problem) {
+      console.error(problem);
+      process.exit(1);
+    }
+    const resolvedId = placed ? sessionId : await ensureLocalSession(sessionId, resumeFolder(projectPath), reconCtx, profile?.projectsDir);
     if (reconCtx) await (await import("./resumeOwnership.js")).adoptForForegroundResume(reconCtx.conversationId, projectPath);
     launchClaude(resolvedId, extraArgs, showArgsHint, projectPath, profile);
     return;
@@ -8722,13 +8777,14 @@ function openInNewTab(cmd: string, cwd?: string | null): void {
 }
 
 function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, profile?: import("./claudeProfileCli.js").ForegroundClaudeProfile | null): void {
-  let resumeId = sessionId;
+  let resumeId = sessionId, rewritten: string | undefined;
   if (!CLAUDE_UUID_RE.test(sessionId)) {
     const oldPath = claudeSessionPath(sessionId, projectPath, profile?.projectsDir);
     const rewrite = rewriteSubagentJsonlToUuid(sessionId, oldPath);
     if (rewrite.rewrote) {
       console.log(`Converted subagent session ${sessionId} -> ${rewrite.resumeId}`);
       resumeId = rewrite.resumeId;
+      rewritten = rewrite.newJsonlPath;
       // Fork artifacts must not linger once unmapped — the daemon's watcher
       // would mint a doppelgänger conversation for the leftover file.
       removeForkArtifactJsonl(sessionId, oldPath);
@@ -8751,7 +8807,7 @@ function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: bool
 
   // Override the recorded model with its live short alias so the resume never
   // lands on a retired pinned snapshot (see resumeModelFlagFromFile).
-  const transcript = claudeSessionPath(resumeId, projectPath, profile?.projectsDir);
+  const transcript = rewritten ?? claudeSessionPath(resumeId, resumeFolder(projectPath), profile?.projectsDir);
   const modelFlag = profile ? profile.modelFlag(transcript, combined || "") : resumeModelFlagFromFile(transcript, combined || "");
   if (modelFlag) {
     args.push(...modelFlag.trim().split(/\s+/));
@@ -11140,7 +11196,7 @@ const memoryCommand = program
   )
   .option("--disable", "Remove the snippet from this machine and keep it off")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.memory_enabled = false;
@@ -11191,7 +11247,7 @@ program
   .option("--stubs", "Write short sections (what the capability is, when to use it) and leave the flags to `cast guide <topic>`")
   .option("--full", "Write the complete sections (the default)")
   .action(async (snippetArg: string | undefined, options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     // Full sections or stubs, for this run AND every later refresh: the section
     // writers read `guidance_mode` back off config.json (snippets.ts), so the
@@ -12896,7 +12952,7 @@ program
   .option("--no-auto", "Disable auto-updates")
   .option("--auto", "Enable auto-updates (default)")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     // Commander defaults auto to true, so ask argv whether a flag was typed.
     const autoLock = process.argv.some((a) => a === "--auto" || a === "--no-auto") ? lockedConfigKey("auto_update") : null;
@@ -12919,7 +12975,7 @@ program
     }
 
     if (isDevMode()) {
-      console.log("cast is running from a source checkout; update it with git pull instead.");
+      console.log(SOURCE_UPDATE_NOTE);
       return;
     }
 
@@ -12937,7 +12993,7 @@ program
     // left the machine with no daemon at all.
     const previous = daemonPids();
 
-    const { success, error } = await performUpdate();
+    const { success, error } = await performUpdate("command");
     const installedAt = Date.now();
     if (error === UPDATE_IN_PROGRESS) {
       console.error("Another cast process is updating this install; run `cast update` again in a minute.");
@@ -13670,25 +13726,19 @@ const anchor = program
   .showHelpAfterError(true)
   .hook("preAction", requireOrgFeatureHook);
 
-/** Which workspace's agent a verb means. A bare --team is the active team; a
- *  value is a team name or id, resolved the way every other --team is (a raw
+/** Which workspace's agent a verb means. A bare --team is the calling
+ *  session's own team, or the active one outside a session; a value is a team name or id, resolved the way every other --team is (a raw
  *  name sent as team_id matched no agent). No --team is the personal one. */
 async function anchorScope(team: string | boolean | undefined): Promise<{ scopeType: "team" | "user"; teamId?: string }> {
   if (!team) return { scopeType: "user" };
-  const teamId = workspaceArgs(await readWorkspace(typeof team === "string" ? team : undefined)).team_id;
-  if (!teamId) {
-    console.error(typeof team === "string"
-      ? `No team matches "${team}": pass --team <name|id> (cast teams lists them)`
-      : "No team named and the active workspace is personal: pass --team <name|id> (cast teams lists them)");
-    process.exit(1);
-  }
+  const teamId = workspaceArgs(await writeWorkspace(typeof team === "string" ? team : undefined, { teamRequired: true })).team_id;
   return { scopeType: "team", teamId };
 }
 
 anchor
   .command("create")
   .description("Seat the workspace's agent: its root role, Head of People by default (same as cast org staff)")
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .option("-C, --dir <path>", "Project the agent lives and works in (default: current)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
@@ -13787,7 +13837,7 @@ anchor
   .command("wake")
   .description("Send a message to the workspace's agent (auto-resumes it if dormant)")
   .argument("<message>", stdinText("What to tell it"))
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .action(async (message: string, options: any) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
@@ -13831,7 +13881,7 @@ anchor
 anchor
   .command("brief")
   .description("Re-send the workspace's agent its standing briefing (who it is, its routines, how it reaches people)")
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .action(async (options: any) => {
     const { scopeType, teamId } = await anchorScope(options.team);
     const anchorRow = await cliPost("/cli/anchor/resolve", { scope_type: scopeType, team_id: teamId });
@@ -13854,7 +13904,7 @@ anchor
   .command("rm")
   .alias("decommission")
   .description("Retire the workspace's agent: stop it being persistent and drop its Slack mappings")
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .action(async (options: any) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
@@ -13897,7 +13947,7 @@ anchor
   .command("link-channel")
   .description("Map a Slack channel to the workspace's agent so @mentions there wake it")
   .argument("<channel>", "Slack channel id (e.g. C0123ABCD)")
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .option("-C, --dir <path>", "Project cwd for work from this channel")
   .action(async (channel: string, options: any) => {
     const config = readConfig();
@@ -13957,7 +14007,7 @@ anchor
       const sessionId = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
       // The workspace every chat command reads: --team by name or id, else
       // the calling session's team, else the active workspace when a team.
-      const ws = await sessionWorkspace(options.team);
+      const ws = await writeWorkspace(options.team);
       const teamId = workspaceArgs(ws).team_id;
       const body: Record<string, any> = {
         content: text,
@@ -14069,7 +14119,7 @@ roleGroup
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
     if (!options.add.length && !options.remove.length) { console.error("Nothing to change: pass --add and/or --remove."); process.exit(1); }
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const target = await resolveOrgTarget(handle, ws);
     if (target.kind !== "role") { console.error(`"${handle}" is a person, not a role.`); process.exit(1); }
     const from_session = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
@@ -14095,7 +14145,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await (options.merge !== undefined || options.set ? writeWorkspace : sessionWorkspace)(options.team);
     const target = await resolveOrgTarget(handle, ws);
     if (target.kind !== "role") { console.error(`"${handle}" is a person, not a role.`); process.exit(1); }
     const from_session = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
@@ -14152,8 +14202,9 @@ function toldSuffix(told: { sessions?: number; roles?: number } | null | undefin
   return parts.length ? `${c.dim}; ${parts.join(", ")}${c.reset}` : "";
 }
 
-async function resolveRoleId(ref: string, team?: string): Promise<string> {
-  const ws = await sessionWorkspace(team);
+/** A role by handle in the workspace the command changes (or, with `read`, reads). */
+async function resolveRoleId(ref: string, team?: string, read = false): Promise<string> {
+  const ws = await (read ? sessionWorkspace : writeWorkspace)(team);
   const target = await resolveOrgTarget(ref, ws);
   if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
   return target.role_id;
@@ -14224,7 +14275,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (name: string, options: any) => {
-    const ws = await sessionWriteWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const reports_to = options.reportsTo ? await resolveOrgTarget(options.reportsTo, ws) : undefined;
     const project_ids = await Promise.all((options.project as string[]).map((r) => resolveProjectId(r)));
     const plan_ids = await Promise.all((options.plan as string[]).map((r) => resolvePlanId(r)));
@@ -14298,7 +14349,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
-    const role_id = await resolveRoleId(handle, options.team);
+    const role_id = await resolveRoleId(handle, options.team, true);
     const brief = await cliPost("/cli/brief/get", { role_id });
     if (!brief) { console.error("Role not found"); process.exit(1); }
     if (options.json) { console.log(JSON.stringify(brief, null, 2)); return; }
@@ -14548,7 +14599,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const role_id = await resolveRoleId(handle, options.team);
     const people = async (refs: string[] | undefined): Promise<string[]> => {
       const out: string[] = [];
@@ -14599,7 +14650,7 @@ const briefCmd = program
   .option("--json", "Machine-readable output")
   .action(async (handle: string | undefined, options: any) => {
     let role_id: string;
-    if (handle) role_id = await resolveRoleId(handle, options.team);
+    if (handle) role_id = await resolveRoleId(handle, options.team, true);
     else {
       const self = await ownRole();
       if (!self) { console.error("Not inside a role's session: pass a handle (cast brief @handle)"); process.exit(1); }
@@ -14856,7 +14907,7 @@ org
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     if (ws.kind !== "team") { console.error("Profiles belong to a team's members. Name the team: --team <name>"); process.exit(1); }
     const target = await resolveOrgTarget(ref, ws);
     if (target.kind !== "user") { console.error(`${ref} is a role. A role's charter: cast org show ${ref}`); process.exit(1); }
@@ -14886,7 +14937,7 @@ org
   .option("--charter <text>", stdinText("One or two sentences on what the role owns"))
   .option("--json", "Machine-readable output")
   .action(async (name: string, options: any) => {
-    const ws = await sessionWriteWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const reports_to = options.reportsTo ? await resolveOrgTarget(options.reportsTo, ws) : undefined;
     const role = await cliPost("/cli/org/create", { ...workspaceArgs(ws), name, handle: options.handle, reports_to, charter: options.charter, from_session: callingSession() });
     if (options.json) { console.log(JSON.stringify(role, null, 2)); return; }
@@ -14902,7 +14953,7 @@ org
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (subject: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const isOrg = /^or-\d+$/.test(subject) || subject.startsWith("@") || subject === "me";
     const from_session = callingSession();
     const who = isOrg ? await resolveOrgTarget(subject, ws) : null;
@@ -14928,12 +14979,12 @@ org
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const target = await resolveOrgTarget(ref, ws);
     if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
     const result = await cliPost("/cli/org/retire", { role_id: target.role_id, standing_session: options.standing, from_session: callingSession() });
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
-    console.log(`${c.green}✓${c.reset} retired ${result.name} ${c.dim}(${result.cleared} session${result.cleared === 1 ? "" : "s"} back under their owners${result.standing_session === "kept" ? "; the standing session keeps running as a plain agent" : result.standing_session === "retired" ? "; the standing session was retired" : ""})${c.reset}`);
+    console.log(`${c.green}✓${c.reset} retired ${result.name} ${c.dim}(${result.cleared} session${result.cleared === 1 ? "" : "s"} back under their owners${result.still_releasing ? " so far, the rest are following" : ""}${result.standing_session === "kept" ? "; the standing session keeps running as a plain agent" : result.standing_session === "retired" ? "; the standing session was retired" : ""})${c.reset}`);
   });
 
 // A reset clears the org (org-staffing.md S27). The workspace is named
@@ -14945,7 +14996,7 @@ org
   .option("-y, --yes", "Skip the confirmation")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await sessionWriteWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const body = { ...workspaceArgs(ws), from_session: callingSession() };
     const preview = await cliPost("/cli/org/reset", { ...body, dry_run: true });
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -14958,7 +15009,7 @@ org
     }
     const result = await cliPost("/cli/org/reset", body);
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
-    console.log(`${c.green}✓${c.reset} reset the org of ${workspaceLabel(ws)} ${c.dim}(${plural(result.roles.length, "role")} retired, ${plural(result.sessions_returned, "session")} back with their owners, ${plural(result.triggers_cancelled, "trigger")} cancelled, ${plural(result.proposals_archived, "proposal")} archived)${c.reset}`);
+    console.log(`${c.green}✓${c.reset} reset the org of ${workspaceLabel(ws)} ${c.dim}(${plural(result.roles.length, "role")} retired, ${plural(result.sessions_returned, "session")} back with their owners${result.still_releasing ? " so far, the rest are following" : ""}, ${plural(result.triggers_cancelled, "trigger")} cancelled, ${plural(result.proposals_archived, "proposal")} archived)${c.reset}`);
   });
 
 // The scope feed (scopes-and-feed.md F2): what a role owns, merged newest first.
@@ -15001,7 +15052,7 @@ org
 // health (docs/architecture/org-init.md, org-staffing.md): the analyzer
 // prompt and the apply walk live in orgInitRun.ts, registered by orgInit.ts;
 // they attach to the org group above.
-const orgDeps = { cliPost, readWorkspace: sessionWorkspace, workspaceArgs, workspaceLabel, webUrl: () => readConfig()?.web_url || WEB_URL, callingSession, realCwd: getRealCwd };
+const orgDeps = { cliPost, readWorkspace: sessionWorkspace, writeWorkspace: (team?: string) => writeWorkspace(team), workspaceArgs, workspaceLabel, webUrl: () => readConfig()?.web_url || WEB_URL, callingSession, realCwd: getRealCwd };
 registerOrgInitCommands(program, orgDeps);
 registerOrgTemplateCommands(program, orgDeps);
 registerOrgRoleOpsCommands(program, { ...orgDeps, resolveRoleId });
@@ -15085,7 +15136,7 @@ chat
     // A WRITE resolves its workspace here and sends it explicitly. Letting the
     // server fall back to users.active_team_id is how `cast chat new` once put
     // a channel in team Union while the shell context said codecast.
-    const ws = await sessionWriteWorkspace(options.team, { teamRequired: true });
+    const ws = await writeWorkspace(options.team, { teamRequired: true });
     const result = await cliPost("/cli/chat/create-channel", {
       ...workspaceArgs(ws), name, topic: options.topic,
       ...(options.community ? { kind: "community" } : options.private ? { kind: "private" } : {}),
@@ -15486,9 +15537,10 @@ const SLACK_DIRECTION_ARROW: Record<string, string> = {
   both: "⇄", slack_to_codecast: "←", codecast_to_slack: "→",
 };
 
-// Slack is a team feature: every verb here, read or write, names a real team.
-async function slackWorkspace(options: any): Promise<Workspace> {
-  const ws = await writeWorkspace(options.team, { teamRequired: true });
+// Slack is a team feature: a verb that changes something names a real team, and
+// one that only lists (`read`) takes the team every chat list does.
+async function slackWorkspace(options: any, read = false): Promise<Workspace> {
+  const ws = read ? await chatReadWorkspace(options.team) : await writeWorkspace(options.team, { teamRequired: true });
   await requireWorkspaceFeature(ws, "chat");
   return ws;
 }
@@ -15535,10 +15587,10 @@ function slackPairLabel(chatName: string, link: any): string {
 chatSlack
   .command("ls", { isDefault: true })
   .description("The team's Slack connection and every mirrored channel pair")
-  .option("--team <name|id>", "Team to show (default: your active team)")
+  .option("--team <name|id>", "Team to show (default: this session's own, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await slackWorkspace(options);
+    const ws = await slackWorkspace(options, true);
     const status = await slackStatus(ws);
     if (options.json) {
       console.log(JSON.stringify(status, null, 2));
@@ -15578,10 +15630,10 @@ chatSlack
 chatSlack
   .command("channels")
   .description("Slack channels the app can see, and which ones are already mirrored")
-  .option("--team <name|id>", "Team whose Slack to list (default: your active team)")
+  .option("--team <name|id>", "Team whose Slack to list (default: this session's own, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await slackWorkspace(options);
+    const ws = await slackWorkspace(options, true);
     const result = await cliPost("/cli/chat/slack/channels", workspaceArgs(ws));
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));
@@ -15604,7 +15656,7 @@ chatSlack
   .description("Mirror a chat channel with a Slack channel")
   .argument("<chat-channel>", "Codecast channel: #name or id")
   .argument("<slack-channel>", "Slack channel: #name or id (C…)")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--direction <dir>", "both, from-slack, or to-slack", "both")
   .option("--backfill <window>", "Pull Slack history in: none, 1d, 7d, 30d, 90d, all (up to 25000 lines)", "none")
   .option("--no-threads", "Roots only, no thread replies")
@@ -15671,7 +15723,7 @@ chatSlack
   .command("add")
   .description("Bring Slack channels into codecast as mirrored channels of the same name")
   .argument("<slack-channel...>", "Slack channels: #name or id (C…), one or more")
-  .option("--team <name|id>", "Team the new channels belong to (default: your active team)")
+  .option("--team <name|id>", "Team the new channels belong to (default: this session's team; a personal session must name one; else your active team)")
   .option("--direction <dir>", "both, from-slack, or to-slack", "both")
   .option("--history <window>", "Slack history to bring in: none, 1d, 7d, 30d, 90d, all (up to 25000 lines)", "30d")
   .option("--json", "Machine-readable output")
@@ -15725,7 +15777,7 @@ chatSlack
   .command("set")
   .description("Change a mirror's controls (which lines cross, direction) or run its history import again")
   .argument("<chat-channel>", "Codecast channel: #name or id")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--direction <dir>", "both, from-slack, or to-slack")
   .option("--threads", "Mirror thread replies")
   .option("--no-threads", "Roots only")
@@ -15786,10 +15838,10 @@ chatSlack
 chatSlack
   .command("people")
   .description("People seen in the mirrored Slack channels and which teammate each one is")
-  .option("--team <name|id>", "Team whose Slack to read (default: your active team)")
+  .option("--team <name|id>", "Team whose Slack to read (default: this session's own, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await slackWorkspace(options);
+    const ws = await slackWorkspace(options, true);
     const result = await cliPost("/cli/chat/slack/people", workspaceArgs(ws));
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));
@@ -15813,7 +15865,7 @@ chatSlack
   .description("Say who a Slack person is: a teammate, or 'none' to keep their Slack name")
   .argument("<slack-user>", "Slack person: @handle, name, or id (U…)")
   .argument("<teammate>", "Teammate: @handle, name, email, or 'none'")
-  .option("--team <name|id>", "Team whose Slack to change (default: your active team)")
+  .option("--team <name|id>", "Team whose Slack to change (default: this session's team; a personal session must name one; else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (slackRef: string, teammateRef: string, options: any) => {
     const ws = await slackWorkspace(options);
@@ -15867,7 +15919,7 @@ chatSlack
   .command("dms")
   .description("Bring your Slack direct messages into codecast (on) or stop (off)")
   .argument("<on|off>", "on or off")
-  .option("--team <name|id>", "Team whose Slack you connected (default: your active team)")
+  .option("--team <name|id>", "Team whose Slack you connected (default: this session's team; a personal session must name one; else your active team)")
   .option("--history <window>", "History to bring in when turning on: none, 1d, 7d, 30d, 90d, all", "30d")
   .option("--json", "Machine-readable output")
   .action(async (state: string, options: any) => {
@@ -15910,7 +15962,7 @@ chatSlack
   .command("pause")
   .description("Stop mirroring a channel pair without removing the link")
   .argument("<chat-channel>", "Codecast channel: #name or id")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (chatRef: string, options: any) => {
     await slackPauseAction(chatRef, options, true);
@@ -15920,7 +15972,7 @@ chatSlack
   .command("resume")
   .description("Resume a paused channel pair (also clears its last error)")
   .argument("<chat-channel>", "Codecast channel: #name or id")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (chatRef: string, options: any) => {
     await slackPauseAction(chatRef, options, false);
@@ -15930,7 +15982,7 @@ chatSlack
   .command("unlink")
   .description("Remove a channel's Slack mirror")
   .argument("<chat-channel>", "Codecast channel: #name or id")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (chatRef: string, options: any) => {
     const ws = await slackWorkspace(options);
@@ -16805,7 +16857,7 @@ trigger
   .description("Install trigger snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove trigger snippet and disable")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.task_enabled = false;
@@ -16999,17 +17051,6 @@ async function requireOrgFeatureHook(_group: Command, actionCommand: Command): P
 
 /** Workspace for an org, role or anchor read: --team, else the calling session's own workspace (its team, or personal), else the pointer (sessionTeamStamp). */
 async function sessionWorkspace(team?: string) { return readWorkspace(team, team ? null : await sessionTeamStamp(tryCliPost, callingSession())); }
-/** The same default for a create or reset. A personal session creates in personal, and a team-only create there names no team. */
-async function sessionWriteWorkspace(team?: string, opts: { teamRequired?: boolean } = {}): Promise<Workspace> {
-  if (team) return writeWorkspace(team, opts);
-  const ws = await sessionWorkspace();
-  if (ws.kind === "team") return writeWorkspace(ws.teamId, opts);
-  if (opts.teamRequired) {
-    console.error(noTeamMessage(await workspaceRoster()));
-    process.exit(1);
-  }
-  return ws;
-}
 /** Workspace for a chat read that names no room (channels, search). A personal session's workspace has no chat, so there it reads the pointer's team. */
 async function chatReadWorkspace(team?: string) {
   const stamp = team ? null : await sessionTeamStamp(tryCliPost, callingSession());
@@ -17063,14 +17104,12 @@ async function requireWorkspaceFeature(ws: Workspace, key: TeamFeatureKey): Prom
   process.exit(1);
 }
 
-/** Workspace for a WRITE. Exits with the list of real teams rather than
- *  letting the server guess where a created row belongs. */
-async function writeWorkspace(
-  explicitTeam?: string,
-  opts: { teamRequired?: boolean } = {},
-): Promise<Workspace> {
+/** Workspace for a WRITE: --team, else the calling session's own (writeWorkspace.ts), else at a person's shell the
+ *  pointer. Exits with the list of real teams rather than letting the server guess where a created row belongs. */
+async function writeWorkspace(explicitTeam?: string, opts: { teamRequired?: boolean } = {}): Promise<Workspace> {
+  const sessionStamp = explicitTeam ? undefined : await (await import("./writeWorkspace.js")).writerStamp(tryCliPost, callingSession(), () => !!findAgentAncestor());
   try {
-    return resolveWorkspaceForWrite(await workspaceRoster(), explicitTeam, opts);
+    return resolveWorkspaceForWrite(await workspaceRoster(), explicitTeam, { ...opts, sessionStamp });
   } catch (e) {
     if (e instanceof WorkspaceUnresolved) {
       console.error(e.message);
@@ -18582,7 +18621,7 @@ work
   .description("Install work item snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove work snippet and disable")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.work_enabled = false;
@@ -19264,7 +19303,7 @@ initiativeCmd
   .option("--milestone <title[=YYYY-MM-DD]>", "A step on the way, with the day it is due (repeatable): \"Private beta open=2026-11-01\"", collectRepeatable)
   .option("--source <ref>", "Where the goal was stated (repeatable): call:<id>#<line>, chat:<id>, doc:<id>, a session short id with an optional :line, ct-N, pl-N, a link, or the words said", collectRepeatable)
   .option("--labels <labels>", "Comma-separated labels")
-  .option("--team <name|id|personal>", "Workspace to create in (default: the active team)")
+  .option("--team <name|id|personal>", "Workspace to create in (default: this session's own, else the active team)")
   .action(async (title: string, options: any) => {
     // Read every argument before the workspace is resolved, so a mistyped one costs no call.
     const milestones = options.milestone?.map((m: string) => initiativeArg(readMilestoneArg(m)));
@@ -22253,7 +22292,7 @@ program
   .argument("[mode]", "solo, team, or off")
   .option("-g, --global", "Include sessions from all projects (default: current project only)")
   .action(async (mode, options) => {
-    const config = readConfig() || {} as Config;
+    const config = readConfigToEdit();
 
     if (!mode) {
       const current = (config as any).stable_mode;
@@ -22311,7 +22350,7 @@ program
   .command("snippets-refresh", { hidden: true })
   .description("Re-install all enabled snippets at the current binary's versions (internal use — daemon boot after a version change)")
   .action(async () => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
     await refreshEnabledSnippets(config);
     console.log("snippets refreshed");
   });
@@ -23017,7 +23056,7 @@ workflow
   .command("push [file]")
   .description("Push a workflow to the web UI")
   .option("--publish", "Publish it to a workspace's pool of flows (cast flow publish runs this)")
-  .option("--team <name>", "With --publish: the team whose pool it joins (default: your active team; personal keeps it yours)")
+  .option("--team <name>", "With --publish: the team whose pool it joins (default: this session's own, else your active team; personal keeps it yours)")
   .action(async (file: string | undefined, options: { publish?: boolean; team?: string }) => {
     const path = await import("path");
     const fs = await import("fs");
@@ -23068,7 +23107,7 @@ workflow
   .description("Install workflow snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove workflow snippet and disable")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.workflow_enabled = false;
@@ -23104,7 +23143,7 @@ messaging
   .description("Install the messaging snippet (how to use cast send) into agent instructions (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove the messaging snippet and stop refreshing it")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.messaging_enabled = false;
@@ -23157,11 +23196,11 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
   // managed install (Codecast.pkg, root-owned) is updated by the MDM.
   if (isDevMode() || isManagedInstall()) return;
 
-  const config = readConfig();
-  if (config?.auto_update === false) {
+  if (automaticUpdates(CONFIG_FILE) !== "on") {
     showUpdateNotice(available);
     return;
   }
+  const config = readConfig();
 
   // A version that just failed to install would fail again on the next
   // invocation — back off to the passive notice instead of a daemon bounce.
@@ -23176,7 +23215,7 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
 
   console.error(`\nAuto-updating to v${available}...`);
   autoUpdateInstalling = true;
-  const { success, error } = await performUpdate();
+  const { success, error } = await performUpdate("automatic");
   const installedAt = Date.now();
   // Another process is installing this release: not a failure to back off from.
   if (error === UPDATE_IN_PROGRESS) return;

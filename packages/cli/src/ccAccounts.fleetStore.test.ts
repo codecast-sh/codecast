@@ -10,6 +10,7 @@ import {
   fleetBearer,
   fleetLoginDead,
   maintainFleetStore,
+  moveFleetToFallback,
   setLaunchProfile,
   fleetStoreDir,
   invalidateAccountsCache,
@@ -26,11 +27,19 @@ import {
   fleetStoreLaunches,
   getAccountsHeartbeatPayload,
   switchFleetTo,
+  startAccountProblem,
+  heldStartArgs,
+  assertOwnTokenName,
 } from "./ccAccounts.js";
+import { recordAccountStart, refuseAccountStart, refusedStart, releaseAccountStart } from "./accountStartHold.js";
 import { launchedOnCurrentFleet, paneOnCurrentFleet } from "./ccLiveGate.js";
+import { hostArgv } from "./claudeSdk/client.js";
+import { fleetStoreStamp } from "./accountCopyResume.js";
 import { removePoolProfile } from "./ccPool.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
+import { resumePinFor } from "../../convex/convex/ccAccountsShared";
+import { blockedLanes, loginMachine, type LaneDevice } from "../../web/lib/blockedLanes";
 
 // The fleet store (see "Fleet store" in ccAccounts.ts) against a sandboxed
 // $HOME with the file-backed store, so nothing touches the real keychain.
@@ -206,10 +215,10 @@ describe("fleet store (sandboxed $HOME)", () => {
 
   describe("a cloud host drawing on the pool", () => {
     const POOL = "sk-ant-oat01-" + "p".repeat(90);
-    const addCopy = (name: string, email: string, shareId: string) => {
+    const addCopy = (name: string, email: string, shareId: string, own?: boolean) => {
       writeAccountToken(name, POOL);
       const index = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-accounts.json"), "utf-8"));
-      index.profiles[name] = { email, saved_at: 1, pool_share_id: shareId };
+      index.profiles[name] = { email, saved_at: 1, pool_share_id: shareId, ...(own !== undefined ? { pool_own: own } : {}) };
       fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify(index));
       invalidateAccountsCache();
     };
@@ -262,6 +271,141 @@ describe("fleet store (sandboxed $HOME)", () => {
       expect(launchProfileName(now)).toBeUndefined();
     });
 
+    it("a signed-out Mac starts on its owner's own pooled account, never on a colleague's", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain("from its owner's pool");
+      expect(launchProfileName(now)).toBe("pool-mine");
+      expect(getAccountsHeartbeatPayload()).toMatchObject({ fleet_store: true, launch_profile: "pool-mine" });
+    });
+
+    it("the stub /logout leaves, or a credential with no Claude login in it, is a signed-out Mac", async () => {
+      fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+      for (const left of [login("", 0), { mcpOAuth: { server: { accessToken: "x" } } }]) {
+        fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+        fs.rmSync(path.join(home, ".codecast", "cc-launch.json"), { force: true });
+        invalidateAccountsCache();
+        addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+        const blob: any = left;
+        if (blob.claudeAiOauth) blob.claudeAiOauth.refreshToken = "";
+        fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), JSON.stringify(blob));
+        expect(await maintainFleetStore(now, { teamMachine: false })).toContain("from its owner's pool");
+      }
+    });
+
+    it("a signed-out Mac whose owner's account is refused never moves onto a colleague's", async () => {
+      const refuse = () => {
+        const file = path.join(home, ".codecast", "cc-accounts.json");
+        const index = JSON.parse(fs.readFileSync(file, "utf-8"));
+        index.profiles["pool-mine"].access_refused_at = now;
+        fs.writeFileSync(file, JSON.stringify(index));
+        invalidateAccountsCache();
+      };
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      await maintainFleetStore(now, { teamMachine: false });
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      refuse();
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBe("pool-mine");
+      addCopy("pool-mine-2", "c@x.com", "account_shares_c", true);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain("refuses subscription access");
+      expect(launchProfileName(now)).toBe("pool-mine-2");
+    });
+
+    /** A Mac logged out of "me", with its leftover activation stamp and its owner's pooled account spent for a day. */
+    const loggedOut = (me: { percent?: number; stamped?: boolean; fable?: number }) => {
+      const dir = path.join(home, ".codecast");
+      const weekly = (percent: number) => ({ fetched_at: now, weekly: { percent, resets_at: now + 86_400_000 } });
+      fs.writeFileSync(path.join(dir, "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "me@x.com", uuid: "u-me", saved_at: 1, login_expired_at: 1 } } }));
+      if (me.stamped !== false) fs.writeFileSync(path.join(dir, "cc-active.json"), JSON.stringify({ key: "u-me", since: 1 }));
+      fs.writeFileSync(path.join(dir, "cc-usage.json"), JSON.stringify({
+        accounts: { "b@x.com": weekly(100), ...(me.percent !== undefined ? { "u-me": { ...weekly(me.percent), ...(me.fable ? { weekly_scoped: { label: "Fable", percent: me.fable, resets_at: now + 86_400_000 } } : {}) } } : {}) },
+      }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+    };
+    /** What the blocked banner says of a session stopped there, from the daemon's own heartbeat. */
+    const bannerLane = (...models: string[]) => {
+      const device = { device_id: "mac", label: "Mac", is_remote: false, online: true, ...getAccountsHeartbeatPayload()! } as LaneDevice;
+      return blockedLanes({ sessions: (models.length ? models : [undefined]).map((model, i) => ({ _id: `s${i || ""}`, owner_device_id: "mac", pending_api_error_kind: "auth", model })), executorFor: () => device, loginMachineFor: loginMachine([device], now), pool: [], now })[0];
+    };
+
+    it("a logged-out Mac whose own account has room keeps its sign-in after the daemon's tick", async () => {
+      for (const me of [{ percent: 10 }, {}, { percent: 10, stamped: false }]) {
+        fs.rmSync(path.join(home, ".codecast", "cc-active.json"), { force: true });
+        loggedOut(me);
+        for (const tick of [0, 1, 2]) {
+          if (tick) await maintainFleetStore(now, { teamMachine: false });
+          expect([bannerLane().state, bannerLane().resumesOn, bannerLane().signIn?.sessionIds]).toEqual(["wait", "b@x.com", ["s"]]);
+        }
+        expect(launchProfileName(now)).toBeUndefined();
+      }
+      // Claude's config still names another saved login, dead and spent: the daemon waits, so the banner must ask.
+      const index = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-accounts.json"), "utf-8"));
+      const usage = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-usage.json"), "utf-8"));
+      const configFile = path.join(home, ".claude.json");
+      for (const [reserved, waits] of [[undefined, true], ["reviews", false]] as const) {
+        index.profiles.x = { email: "x@x.com", uuid: "u-x", saved_at: 1, login_expired_at: 1 };
+        index.profiles.me.reserved_for = reserved;
+        usage.accounts["u-x"] = usage.accounts["b@x.com"];
+        fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify(index));
+        fs.writeFileSync(path.join(home, ".codecast", "cc-usage.json"), JSON.stringify(usage));
+        fs.writeFileSync(configFile, JSON.stringify({ oauthAccount: { emailAddress: "x@x.com", accountUuid: "u-x" } }));
+        invalidateAccountsCache();
+        expect(getAccountsHeartbeatPayload()?.active_email).toBe("x@x.com");
+        await maintainFleetStore(now, { teamMachine: false });
+        expect([launchProfileName(now), bannerLane().signIn?.email]).toEqual(waits ? [undefined, "me@x.com"] : ["pool-mine", undefined]);
+      }
+      fs.rmSync(configFile);
+      fs.rmSync(path.join(home, ".codecast", "cc-launch.json"), { force: true });
+      // Once the pooled account has room again the Mac starts on it by itself.
+      fs.rmSync(path.join(home, ".codecast", "cc-usage.json"));
+      invalidateAccountsCache();
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBe("pool-mine");
+    });
+
+    it("one model's spent week on the login never leaves the Mac waiting with no sign-in, whatever its sessions run", async () => {
+      loggedOut({ percent: 10, fable: 100 });
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBeUndefined();
+      const fable = "claude-fable-5-2", sonnet = "claude-sonnet-5-6";
+      for (const models of [[], [sonnet], [fable], [sonnet, sonnet, fable]]) {
+        expect([bannerLane(...models).state, bannerLane(...models).signIn?.email]).toEqual(["wait", "me@x.com"]);
+      }
+    });
+
+    it("a Mac logged out of a spent login starts on its owner's spent account, never on a colleague's with room", async () => {
+      loggedOut({ percent: 100 });
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain('"me" is signed out');
+      expect(launchProfileName(now)).toBe("pool-mine");
+      expect(bannerLane().signIn).toBeUndefined();
+    });
+
+    it("a dead login hands over to the pool's copy of the same account", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "b@x.com", saved_at: 1, login_expired_at: 1 } } }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      setLaunchProfile("me", undefined, now);
+      expect((await moveFleetToFallback("me", now, { ownOnly: true }))?.profile).toBe("pool-mine");
+    });
+
+    it("a Mac signed into its own login stays on it whatever copies it holds", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), JSON.stringify(login("access-own", now + 6 * 3_600_000)));
+      expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
+      expect(readFleetState()).toBeNull();
+    });
+
     it("never keeps one of its own profiles as the launch account", () => {
       process.env.CODECAST_REMOTE_DEVICE = "1";
       addCopy("pool-a", "a@x.com", "account_shares_a");
@@ -294,7 +438,7 @@ describe("fleet store (sandboxed $HOME)", () => {
     // measured meter. The same email's copy is the account the switch asked for.
     it("stays on the pool copy of the account it was switched to", async () => {
       process.env.CODECAST_REMOTE_DEVICE = "1";
-      addCopy("pool-musgrave", "m@x.com", "account_shares_m");
+      addCopy("pool-extra", "m@x.com", "account_shares_m");
       addCopy("pool-other", "o@x.com", "account_shares_o");
       writeAccountToken("hand", TOKEN);
       const indexPath = path.join(home, ".codecast", "cc-accounts.json");
@@ -313,19 +457,204 @@ describe("fleet store (sandboxed $HOME)", () => {
       invalidateAccountsCache();
 
       const switched = await switchFleetTo("hand", now);
-      expect(switched.to).toBe("pool-musgrave");
+      expect(switched.to).toBe("pool-extra");
       expect(switched.mode).toBe("fleet");
-      expect(readFleetState()?.profile).toBe("pool-musgrave");
-      expect(launchProfileName(now)).toBe("pool-musgrave");
+      expect(readFleetState()?.profile).toBe("pool-extra");
+      expect(launchProfileName(now)).toBe("pool-extra");
 
       setLaunchProfile("hand", undefined, now);
       const did = await maintainFleetStore(now);
-      expect(did).toContain("pool-musgrave");
-      expect(readFleetState()?.profile).toBe("pool-musgrave");
-      expect(launchProfileName(now)).toBe("pool-musgrave");
+      expect(did).toContain("pool-extra");
+      expect(readFleetState()?.profile).toBe("pool-extra");
+      expect(launchProfileName(now)).toBe("pool-extra");
 
       await expect(switchFleetTo("tok", now)).rejects.toThrow(/pool copy/);
-      expect(readFleetState()?.profile).toBe("pool-musgrave");
+      expect(readFleetState()?.profile).toBe("pool-extra");
+    });
+
+    describe("a session that names a pooled copy", () => {
+      const asked = (name: string) => startAccountProblem({ cc_account: name, cc_account_required: true });
+      /** The credential variables a launch leaves in the process, by name and value. A leftover login must not survive. */
+      const carried = (prefix: string, argv?: string[]) => {
+        const env = { HOME: home, PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "leftover", ANTHROPIC_API_KEY: "leftover" };
+        const r = argv ? spawnSync(argv[0], argv.slice(1), { env, encoding: "utf-8" }) : spawnSync("/bin/bash", ["-c", `${prefix}env`], { env, encoding: "utf-8" });
+        return Object.fromEntries(r.stdout.split("\n").filter((l) => /^(CLAUDE_|ANTHROPIC_|CODECAST_CC_)/.test(l)).map((l) => l.split(/=(.*)/s).slice(0, 2)));
+      };
+
+      beforeEach(() => {
+        process.env.CODECAST_REMOTE_DEVICE = "1";
+        addCopy("pool-a", "a@x.com", "account_shares_a");
+        addCopy("pool-b", "b@x.com", "account_shares_b");
+      });
+
+      it("runs on the shared store when the store carries that copy, in a pane and on the SDK", async () => {
+        await putFleetOn("pool-a", now);
+        expect(asked("pool-a")).toBeNull();
+        const launch = launchAccountPrefix("pool-a", undefined, { now });
+        expect(launch.account).toBe(FLEET_GATE_ACCOUNT);
+        expect(fleetStoreStamp(launch.prefix)).toBe("1");
+        expect(carried(launch.prefix)).toEqual({ CLAUDE_SECURESTORAGE_CONFIG_DIR: fleetStoreDir() });
+        // The SDK host is cast itself wrapped in the same prefix; `env` stands in for it.
+        expect(carried("", hostArgv(["/usr/bin/env", "-u", "NONE", "bash", "-c", "env"], "spec", launch.prefix))).toEqual({ CLAUDE_SECURESTORAGE_CONFIG_DIR: fleetStoreDir() });
+      });
+
+      it("is refused at a new start when the store carries another copy, naming the account the machine runs on", async () => {
+        await putFleetOn("pool-b", now);
+        expect(asked("pool-a")).toBe('account "pool-a" is a pooled copy, and this machine runs on "pool-b" now. Start without --account, or move the machine first: cast accounts use pool-a');
+        expect(asked("pool-b")).toBeNull();
+      });
+
+      it("held for its account, starts on what the store carries now, and still waits for a login of the machine's own", async () => {
+        const start = (cc_account: string) => ({ conversation_id: "c1", model: "opus", cc_account, cc_account_required: true });
+        // Nothing on the store: there is no account to start on.
+        expect(heldStartArgs(start("pool-a"))).toEqual({ problem: expect.stringContaining("carries none now") });
+        await putFleetOn("pool-b", now);
+        const onStore = (cc_account_left: string) => ({ args: { conversation_id: "c1", model: "opus", cc_account_left } });
+        expect(heldStartArgs(start("pool-a"))).toEqual(onStore("pool-a"));
+        // The laptop's name for an account this machine saved as a pooled copy ("mike" for "pool-mike-2").
+        expect(heldStartArgs(start("mike"))).toEqual(onStore("mike"));
+        expect(heldStartArgs(start("pool-b"))).toEqual({ args: start("pool-b") });
+        fs.rmSync(path.join(home, ".codecast", "cc-accounts", "lapsing.json"));
+        invalidateAccountsCache();
+        expect(heldStartArgs(start("lapsing"))).toEqual({ problem: expect.stringContaining('account "lapsing" has no launch credential') });
+      });
+
+      it("runs a start refused here on the store's account, but not one saved before refusals were dated", async () => {
+        await putFleetOn("pool-b", now);
+        const ran: string[] = [];
+        const daemon = {
+          readConfig: () => ({}) as any, forgetProcessedCommand: () => {}, primedClaims: new Map(), started: () => ran.length > 0,
+          executeCommandBatch: async (cmds: Array<{ args?: string }>) => { ran.push(...cmds.map((c) => c.args!)); },
+        };
+        const args = (conversation_id: string) => ({ conversation_id, model: "opus", cc_account: "pool-a", cc_account_required: true });
+        recordAccountStart("held-old", { id: "cmd-old", args: JSON.stringify(args("held-old")) });
+        await expect(releaseAccountStart("held-old", null, daemon)).rejects.toThrow("pool-a");
+        expect(ran).toEqual([]);
+        expect(refusedStart("held-old")?.id).toBe("cmd-old");
+        expect(refuseAccountStart("cmd-new", args("held-new"), "held-new", null, () => {})).toContain("Not started");
+        expect(await releaseAccountStart("held-new", null, daemon)).toBe(true);
+        expect(ran.map((a) => JSON.parse(a))).toEqual([{ conversation_id: "held-new", model: "opus", cc_account_left: "pool-a" }]);
+        expect(refusedStart("held-new")).toBeNull();
+      });
+
+      it("restarts on the store when the store carries another copy, and says so", async () => {
+        await putFleetOn("pool-b", now);
+        const said: string[] = [];
+        const launch = launchAccountPrefix("pool-a", (m) => said.push(m), { now });
+        expect(launch.account).toBe(FLEET_GATE_ACCOUNT);
+        expect(carried(launch.prefix)).toEqual({ CLAUDE_SECURESTORAGE_CONFIG_DIR: fleetStoreDir() });
+        expect(said).toEqual(['cc_account "pool-a" is a pooled copy this machine is not running on — launching on "pool-b"']);
+      });
+
+      it("is refused at a new start, and restarts like a session that names none, while the store is empty or lapsed", async () => {
+        const check = (at: number) => {
+          expect(asked("pool-a")).toContain('account "pool-a" is a pooled copy, and this machine\'s shared account store carries none now');
+          expect(launchAccountPrefix("pool-a", undefined, { now: at })).toEqual(launchAccountPrefix(undefined, undefined, { now: at }));
+        };
+        check(now);
+        await putFleetOn("pool-a", now);
+        const file = path.join(fleetStoreDir(), "state.json");
+        fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf-8")), expires_at: now - 1 }));
+        check(now);
+      });
+
+      it("restarts on the store after its copy was taken back, or on a machine that never had it", async () => {
+        await putFleetOn("pool-a", now);
+        await removePoolProfile("pool-a", now);
+        expect(readFleetState()?.profile).toBe("pool-b");
+        for (const name of ["pool-a", "pool-elsewhere"]) {
+          const said: string[] = [];
+          const launch = launchAccountPrefix(name, (m) => said.push(m), { now });
+          expect(launch.account).toBe(FLEET_GATE_ACCOUNT);
+          expect(fleetStoreStamp(launch.prefix)).toBe("1");
+          expect(carried(launch.prefix)).toEqual({ CLAUDE_SECURESTORAGE_CONFIG_DIR: fleetStoreDir() });
+          expect(said).toEqual([`cc_account "${name}" is not saved on this machine — launching on "pool-b"`]);
+          expect(asked(name)).toContain(`no saved account named "${name}" on this machine`);
+        }
+      });
+
+      describe("judged by the server from what the machine reports", () => {
+        /** A restart end to end: the machine's report, the pin the server answers, the launch on it. */
+        const restart = (pin: string, is_remote: boolean) => {
+          process.env.CODECAST_REMOTE_DEVICE = is_remote ? "1" : "0";
+          invalidateAccountsCache();
+          const report = getAccountsHeartbeatPayload()!;
+          const kept = resumePinFor({ cc_account: pin }, { is_remote, cc_accounts: report as any }, now);
+          return { listed: report.profiles.some((p) => p.name === pin), kept, launch: launchAccountPrefix(kept, undefined, { now }) };
+        };
+
+        for (const is_remote of [true, false]) {
+          const where = is_remote ? "a cloud host" : "a laptop";
+          it(`keeps a person's account that has a token and no profile, on ${where}`, async () => {
+            await putFleetOn("pool-b", now);
+            writeAccountToken("mine", TOKEN);
+            const { listed, kept, launch } = restart("mine", is_remote);
+            expect(listed).toBe(false);
+            expect(kept).toBe("mine");
+            expect(launch.account).toBe("mine");
+            expect(launch.prefix).toContain("cc-token-mine.env");
+          });
+
+          it(`drops a pooled copy that was taken back and runs on the store, on ${where}`, async () => {
+            await putFleetOn("pool-b", now);
+            await removePoolProfile("pool-a", now);
+            const { listed, kept, launch } = restart("pool-a", is_remote);
+            expect({ listed, kept }).toEqual({ listed: false, kept: undefined });
+            expect(launch.account).toBe(FLEET_GATE_ACCOUNT);
+          });
+
+          it(`leaves a person's name that is not saved here as it is, on the machine's own login, on ${where}`, async () => {
+            await putFleetOn("pool-b", now);
+            const { kept, launch } = restart("elsewhere", is_remote);
+            expect(kept).toBe("elsewhere");
+            expect(launch).toEqual({ prefix: SUBSCRIPTION_KEY_UNSET, account: undefined });
+          });
+        }
+      });
+
+      it("refuses a person's own token under a pooled copy's name, unless a profile has that name", () => {
+        expect(() => assertOwnTokenName("pool-mine")).toThrow('Names starting with "pool-" are kept for accounts shared with you');
+        expect(() => assertOwnTokenName("pool-a")).not.toThrow();
+        expect(() => assertOwnTokenName("mine")).not.toThrow();
+      });
+
+      it("restarts like a session that names none once the last copy was taken back", async () => {
+        await putFleetOn("pool-a", now);
+        await removePoolProfile("pool-b", now);
+        await removePoolProfile("pool-a", now);
+        expect(launchAccountPrefix("pool-a", undefined, { now })).toEqual(launchAccountPrefix(undefined, undefined, { now }));
+      });
+
+      it("moves to an account with room when its own is spent and the store no longer carries the one it named", async () => {
+        process.env.CODECAST_REMOTE_DEVICE = "0";
+        await putFleetOn("pool-b", now);
+        const spent = { fetched_at: now, weekly: { percent: 100, resets_at: now + 86_400_000 } };
+        const room = { fetched_at: now, session: { percent: 5, resets_at: now + 3_600_000 }, weekly: { percent: 5, resets_at: now + 86_400_000 } };
+        fs.writeFileSync(path.join(home, ".codecast", "cc-usage.json"), JSON.stringify({ accounts: { "b@x.com": spent, "u-tok": room } }));
+        // Nobody chose pool-b, so its limit does not hold the session there.
+        expect(launchAccountPrefix("pool-a", undefined, { now }).account).toBe("tok");
+        // A person who named pool-b stays on it.
+        expect(launchAccountPrefix("pool-b", undefined, { now }).account).toBe(FLEET_GATE_ACCOUNT);
+      });
+
+      it("names the machine's own login in the refusal when that is what runs", () => {
+        process.env.CODECAST_REMOTE_DEVICE = "0";
+        fs.writeFileSync(path.join(home, ".codecast", "cc-active.json"), JSON.stringify({ key: "u-live", since: 1 }));
+        fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+        fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), JSON.stringify(login("access-keychain", now + 6 * 3_600_000)));
+        fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "live@x.com", accountUuid: "u-live" } }));
+        invalidateAccountsCache();
+        expect(asked("pool-a")).toContain('this machine runs on "live" now');
+      });
+
+      it("leaves a person's own saved login on its own store", async () => {
+        process.env.CODECAST_REMOTE_DEVICE = "0";
+        await putFleetOn("pool-b", now);
+        expect(asked("tok")).toBeNull();
+        const launch = launchAccountPrefix("tok", undefined, { now });
+        expect(launch.account).toBe("tok");
+        expect(launch.prefix).toContain("cc-token-tok.env");
+      });
     });
   });
 

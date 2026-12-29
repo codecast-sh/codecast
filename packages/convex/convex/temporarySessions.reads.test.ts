@@ -2,7 +2,8 @@
 // conversation and message reads, and the person's own sends feed.
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
-import { checkConversationAccess, conversationAccessMemo } from "./privacy";
+import { conversationAccessMemo } from "./lib/access";
+import { checkConversationAccess } from "./privacy";
 import { isExpiredTemporary } from "./lib/accessKeys";
 import { HOUR, convOf, row, setup, sweep, temporary } from "./temporarySessions.testkit";
 

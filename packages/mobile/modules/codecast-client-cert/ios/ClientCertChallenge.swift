@@ -47,6 +47,11 @@ public enum ClientCertChallenge {
         return Answer(disposition: .useCredential, credential: credential, ask: ask)
     }
 
+    /// Whether `url` is for the armed origin: a request that begins there may be given the identity.
+    public static func isArmed(url: URL?) -> Bool {
+        ClientCertOrigin.of(url).map { ClientCertState.shared.isArmed($0) } ?? false
+    }
+
     /// "required" or "rejected" when `error`, the end of a request to the armed
     /// origin, says its server wanted a certificate and had none or turned the one
     /// it got down (ClientCertState.refusalKind); nil for anything else, and for a

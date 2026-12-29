@@ -2,10 +2,9 @@
 
 import { useState } from "react";
 import { useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
 import { AlertTriangle, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { actedBlockedConversations, blockedHeadlineCause, runsOwnFleet, skippedBlockedWorkers } from "@codecast/convex/convex/ccAccountsShared";
+import { actedBlockedConversations, blockedHeadlineCause, skippedBlockedWorkers } from "@codecast/convex/convex/ccAccountsShared";
 import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
 import { contextWindowTokens, formatCountdown, pendingProposal, restartShareOfRemaining, type MachineWait } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
@@ -14,13 +13,14 @@ import { useT } from "../hooks/useI18n";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
-import { blockedLanes, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { blockedLanes, loginMachine, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
 import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
 import { machineWaitReason, machineWaitStatusLabel, machineWaitsShouldAutoOpen } from "../lib/machineWait";
+import { accountProfilesOf } from "../lib/accountProfiles";
+import { laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
-import { settingsDataKey } from "../lib/settingsData";
 import { compactAge } from "../lib/threadState";
 import { getProjectName, useInboxStore, type InboxSession } from "../store/inboxStore";
 import { AuthErrorBadge } from "./AuthErrorBadge";
@@ -41,20 +41,16 @@ import { Button } from "./ui/button";
 // settings/auto-switch, not in this banner. Own component so its account query
 // stays out of the hot panel render.
 /** Feeds the account pool while a blocked lane waits: only then does the banner read it. */
-function AccountPoolFeeder() {
+export function AccountPoolFeeder() {
   useSyncAccountPool();
   return null;
 }
 
-type AccountProfiles = FunctionReturnType<typeof api.accountSwitch.listAccountProfiles>;
-/** The account rows every window already holds (useSyncSettings feeds them). */
-const accountProfilesOf = (st: ReturnType<typeof useInboxStore.getState>) =>
-  st.settingsData[settingsDataKey("accountProfiles", st.currentUser?._id) ?? ""]?.value as AccountProfiles | undefined;
-
 const FALLBACK_WAIT_DEVICE: Pick<Device, "platform" | "is_remote"> = { platform: "darwin", is_remote: false };
 
 /** Unified inbox banner for sessions blocked on account limits/login/errors AND
- *  sessions waiting on offline, overloaded, or stalled machines. Snoozes for
+ *  sessions waiting on a machine that is offline. What it lists by itself is
+ *  only what a press ends (lib/needsPerson.ts). Snoozes for
  *  24h cross-device via separate keys (`blocked_sessions_banner` for account
  *  blocks, `machine_waits_banner` for stuck machines) so snoozing a stuck
  *  machine never hides a fresh account outage; the rail header pill brings the
@@ -238,25 +234,22 @@ export function BlockedSessionsBanner({
   // Rows show their cause only when the causes differ; otherwise the headline says it.
   const mixedCauses = new Set(blocked.map((sess) => sess.pending_api_error_kind)).size > 1;
 
-  // The sign-in CTA's executor: the online primary (non-remote) machine — the
-  // one whose keychain holds the login and whose browser the OAuth flow opens
-  // in. Remotes run a pushed credential copy and can never sign in themselves.
-  const loginDevice = (accountData?.devices ?? []).find((d) => d.online && !d.is_remote);
-  const actedAuthIds = acted.filter((sess) => sess.pending_api_error_kind === "auth").map((sess) => sess._id);
   const devices = accountData?.devices ?? [];
   const deviceById = new Map(devices.map((d) => [d.device_id, d]));
-  // A remote on a pushed copy of the primary's login is revived through the
-  // primary; a cloud host on its own fleet store (the line pool) runs and is
-  // judged on its own accounts, the routing insertSwitchCommands applies.
-  const executorFor = (sess: { owner_device_id?: string | null }) => {
-    const owner = sess.owner_device_id ? deviceById.get(sess.owner_device_id) : undefined;
-    return owner && owner.online && (!owner.is_remote || runsOwnFleet({ is_remote: true, cc_accounts: owner })) ? owner : loginDevice;
-  };
+  const executorFor = laneExecutor(devices);
   // Accounts belong to machines, so the banner answers per group of machines
   // that hold the same ones (lib/blockedLanes): a laptop can switch while the
   // line hosts wait for their own pool to reset.
-  const lanes = blockedLanes({ sessions: revivable, executorFor: (sess) => executorFor(sess as InboxSession), pool: accountPool, now });
+  const lanes = blockedLanes({ sessions: revivable, executorFor, loginMachineFor: loginMachine(devices, now), pool: accountPool, now });
   const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
+  // Where every session stopped on login, the sign-in is the remedy. In a mixed
+  // fleet the banner leads with continue or switch, and a loud sign-in under
+  // "usage limits" reads as the wrong fix, except for a lane that waits: it has
+  // neither, and signing in is all that ends its wait before the reset.
+  const loginOnly = authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0;
+  const signIn = lanes.find((lane) => lane.signIn && (loginOnly || lane.state === "wait"))?.signIn;
+  const signInDevice = signIn && deviceById.get(signIn.device.device_id);
+  const signInIds = acted.filter((sess) => signIn?.sessionIds.includes(sess._id)).map((sess) => sess._id);
   // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
   const recoveryDevice = devices.find((d) => !d.is_remote);
   // The proposal belongs to the lane whose machines hold the account it names.
@@ -601,14 +594,9 @@ export function BlockedSessionsBanner({
         />
       )}
 
-      {/* The big sign-in CTA belongs only to a LOGIN incident — the same
-          condition that makes the headline read "blocked on login". In a mixed
-          fleet (limits + a few signed out) the remedy the banner leads with is
-          continue/switch; a loud sign-in button under "usage limits" reads as
-          the wrong fix. */}
-      {hasBlocked && authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && loginDevice && (
+      {signInDevice && (
         <div className="border-t border-sol-border/35 px-2.5 py-2">
-          <SignInCta device={loginDevice} authSessionIds={actedAuthIds} disabled={busy} />
+          <SignInCta device={signInDevice} signInAs={signIn?.email} authSessionIds={signInIds} disabled={busy} />
         </div>
       )}
 

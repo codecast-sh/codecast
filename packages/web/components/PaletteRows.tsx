@@ -20,6 +20,7 @@ import { stripMarkdown } from "@codecast/shared/contracts/plainText";
 import { highlightMatch, getSnippet } from "../lib/searchHighlight";
 import { SearchOrigin } from "./search/SearchOrigin";
 import { StampTime } from "./StampTime";
+import { rowActivityAt } from "../lib/rowActivityAt";
 import { DeviceIcon, deviceDisplayName, type Device } from "./DeviceBadge";
 import { type SessionStanding } from "../lib/instantSessionSearch";
 import { SESSION_STATUS, statusOfStanding, type StatusRow } from "../lib/sessionStatus";
@@ -180,6 +181,13 @@ function ProjectChip({ directory }: { directory?: string | null }) {
   );
 }
 
+/** When a row last changed, at its end; nothing when no time is known. */
+export function RowTime({ row }: { row: Parameters<typeof rowActivityAt>[0] }) {
+  const at = rowActivityAt(row);
+  if (at === undefined) return null;
+  return <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0"><StampTime ts={at} format={formatDateSmart} /></span>;
+}
+
 /** A "Recent Sessions" row: its status mark, identity line, label, where it
  *  is when that is news (set aside, another machine, another workspace),
  *  whose, how many messages, age. */
@@ -234,7 +242,7 @@ export const PaletteSessionRow = memo(function PaletteSessionRow({ conv, bucket,
       {messages !== null && (
         <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0" data-palette-messages={messages}>{messages} msgs</span>
       )}
-      <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0"><StampTime ts={conv.updated_at} format={formatDateSmart} /></span>
+      <RowTime row={conv} />
     </CommandPrimitive.Item>
   );
 });
@@ -354,7 +362,7 @@ export function PaletteTaskRow({ task, status, onSelect, valuePrefix = "__entity
       <span className="truncate flex-1">{task.title || "Untitled"}</span>
       {status && <span className={`text-meta flex-shrink-0 ${status.color}`}>{status.label}</span>}
       <ShortId id={task.short_id} className="text-meta text-sol-text-dim tabular-nums" />
-      <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0"><StampTime ts={task.updated_at} format={formatDateSmart} /></span>
+      <RowTime row={task} />
     </CommandPrimitive.Item>
   );
 }

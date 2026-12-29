@@ -19,7 +19,7 @@ import { offlineConvexClient } from "../../test-helpers/offlineConvex";
 // stays in the box, and send is disabled until a folder is picked. Before
 // this, Enter painted the prompt as sent, emptied the box, and the refusal
 // came back as a corner toast while the session sat in the inbox forever
-// with no messages (Lyn, 2026-11-29).
+// with no messages (a user, 2026-11-29).
 // Run: bun test components/__tests__/composerFolderHold.mount.test.tsx
 
 afterAll(() => {

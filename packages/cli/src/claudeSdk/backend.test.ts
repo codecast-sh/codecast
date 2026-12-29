@@ -1,7 +1,7 @@
 // The daemon's side of the SDK backend, with real host processes running the
 // real SDK against the replaying fake claude (testing/fakeClaude.ts).
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { START_PAUSE_MAX_MS, imagesFromTags, type ClaudeSdkBackend, type ClaudeSdkBackendDeps } from "./backend.js";
@@ -152,6 +152,62 @@ describe("ClaudeSdkBackend", () => {
     expect(spawns.length).toBe(2);
     expect(spawns[1]).toContain(`--session-id=${world.spec().sessionId}`);
   }, T);
+
+  describe("a resume continues the newest of the session's transcripts", () => {
+    /** Transcripts of the session in `old` (three days old) and `newest`, and a backend that places them for real. */
+    async function twoCopies(old: string, newest: string, world = fakeWorld(["text", "text"])) {
+      worlds.push(world);
+      const { placeNewestTranscript } = await import("../transcriptCopies.js");
+      const { localClaudeProjectDirName } = await import("../projectPathResolver.js");
+      const projects = path.join(world.dir, "store", "projects"), sessionId = world.spec().sessionId;
+      const at = (cwd: string) => path.join(projects, localClaudeProjectDirName(cwd), `${sessionId}.jsonl`);
+      const write = (cwd: string, text: string, daysAgo: number) => {
+        fs.mkdirSync(path.dirname(at(cwd)), { recursive: true });
+        fs.writeFileSync(at(cwd), text);
+        const when = new Date(Date.now() - daysAgo * 86_400_000);
+        fs.utimesSync(at(cwd), when, when);
+      };
+      write(old, "old copy", 3);
+      write(newest, "three days on", 0);
+      const over = { placeTranscript: async (_c: string, s: string, cwd: string) => { placeNewestTranscript({ sessionId: s, cwd, projectsDirs: [projects], into: projects, log: () => {} }); } };
+      return { world, over, text: (cwd: string) => fs.readFileSync(at(cwd), "utf8"), spawns: () => world.fakeLog().filter((l) => l.startsWith("spawn ")).length };
+    }
+
+    test("a switch from the terminal into a folder that holds an old copy", async () => {
+      const world = fakeWorld(["text"]);
+      const c = await twoCopies(world.spec().cwd, path.join(world.dir, "moved"), world);
+      const b = makeBackend(world, undefined, c.over);
+      await b.backend.start("conv1", world.spec({ resume: true }));
+      expect(c.text(world.spec().cwd)).toBe("three days on");
+      expect(c.spawns()).toBe(1);
+    }, T);
+
+    test("a host whose folder is gone, placed in one that holds an old copy", async () => {
+      const world = fakeWorld(["text", "text"]);
+      const home = world.spec().cwd, worktree = path.join(world.dir, "worktree");
+      const c = await twoCopies(home, worktree, world);
+      fs.mkdirSync(worktree);
+      const b = makeBackend(world, undefined, { ...c.over, resumeCwd: async () => ({ cwd: home }) });
+      await b.backend.start("conv1", world.spec({ cwd: worktree }));
+      const { readHostState } = await import("./client.js");
+      process.kill(readHostState(world.spec().sessionId, world.hostDir)!.pid, "SIGKILL");
+      await until(() => b.stopped.length, 60_000, "gone");
+      fs.rmSync(worktree, { recursive: true, force: true });
+      expect(await b.backend.ensure("conv1", { userInitiated: true })).not.toBeNull();
+      expect(c.text(home)).toBe("three days on");
+    }, T);
+
+    test("no host starts on an old copy the newest could not replace", async () => {
+      const world = fakeWorld(["text"]);
+      const home = world.spec().cwd;
+      const c = await twoCopies(home, path.join(world.dir, "moved"), world);
+      const b = makeBackend(world, undefined, c.over);
+      const copy = spyOn(fs, "copyFileSync").mockImplementation(() => { throw new Error("ENOSPC: no space left on device"); });
+      try { await expect(b.backend.start("conv1", world.spec({ resume: true }))).rejects.toThrow("ENOSPC"); } finally { copy.mockRestore(); }
+      expect(c.text(home)).toBe("old copy");
+      expect(c.spawns()).toBe(0);
+    }, T);
+  });
 
   test("a resume whose folder was torn down runs where resumeCwd places it, or refuses", async () => {
     const world = fakeWorld(["text", "text"]);

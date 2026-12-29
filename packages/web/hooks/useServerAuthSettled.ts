@@ -64,6 +64,19 @@ export function useServerAuthenticated(): boolean {
   return isAuthenticated;
 }
 
+/** Is a sign-in still being read or renewed, or confirmed? While it is, a 401
+ *  answers an old token, and nobody may be told they are signed out. A tree
+ *  with no auth provider has nothing to wait for (see useServerAuthenticated). */
+export function useSignInPending(): boolean {
+  try {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- reads its context before it can throw, so the hook count is the same on every render (see above)
+    const { isLoading, isAuthenticated } = useConvexAuth();
+    return isLoading || isAuthenticated;
+  } catch {
+    return false;
+  }
+}
+
 /** Both halves of the server auth signal a feeder acts on. `settled`: the
  *  server has confirmed this caller at least once (latched). `identityLost`:
  *  it did, and the socket is anonymous now, so any answer is a stranger's. */

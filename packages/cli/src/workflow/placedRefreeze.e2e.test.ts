@@ -6,7 +6,9 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { freezeSessionChange, refreezeSessionChange, snapshotRunTree } from "./flowChange";
-import { readFrozenChange } from "./flowChangeFile";
+import { readFrozenChange, writePlacedChange } from "./flowChangeFile";
+import { runLiveVia, type RunLive } from "./liveRuns";
+import { lineRunsRoot } from "./runDirs";
 import { preparePlacedChange, pushChangeBranch, refreezePlacedChange, type CastRun } from "./placedChange";
 import { noteRebase } from "./rebaseRecord";
 import { ENV, freshState, git, sandbox, tool, transcript, useSandbox, write } from "./carry.testkit";
@@ -15,7 +17,7 @@ useSandbox();
 
 describe("a placed run's refreeze", () => {
   /** A session's change to a.txt frozen in `laptop`, and a run of it started on `box`, whose worktree is `tree`. */
-  async function placedWorld(name: string) {
+  async function placedWorld(name: string, only?: string[]) {
     freshState();
     const origin = path.join(sandbox, `${name}-origin.git`);
     const laptop = path.join(sandbox, `${name}-laptop`);
@@ -42,7 +44,7 @@ describe("a placed run's refreeze", () => {
     };
     edit("a.txt", "one\nfirst try\nthree\n");
     const slug = `change-${name}`;
-    const placed = { ...(await freezeSessionChange(laptop, conversation.slice(0, 10), { branch: `codecast/${slug}`, worktree: slug })), conversation, pushed: true };
+    const placed = { ...(await freezeSessionChange(laptop, conversation.slice(0, 10), { branch: `codecast/${slug}`, worktree: slug, only })), conversation, pushed: true };
     expect(pushChangeBranch(laptop, placed)).toBeNull();
 
     const tree = path.join(sandbox, `${name}-tree`);
@@ -58,7 +60,7 @@ describe("a placed run's refreeze", () => {
     };
     const first = (await start()).tip;
     expect(first).toBe(placed.tip);
-    const sendBack = async () => (await refreezePlacedChange(laptop, placed)).tip;
+    const sendBack = async (since?: number) => (await refreezePlacedChange(laptop, placed, since)).tip;
     const onBox = () => git(box, "rev-parse", placed.branch);
     const read = (file: string) => fs.readFileSync(path.join(tree, file), "utf-8");
     /** Main moves on origin by a commit to m.txt; returns it, fetched on the box. */
@@ -67,7 +69,7 @@ describe("a placed run's refreeze", () => {
       git(box, "push", "-q", "origin", `${main}:refs/heads/main`);
       return main;
     };
-    return { origin, laptop, box, tree, runDir, first, branch: placed.branch, edit, start, sendBack, onBox, read, moveMain };
+    return { origin, laptop, box, tree, runDir, first, placed, branch: placed.branch, edit, start, sendBack, onBox, read, moveMain };
   }
 
   test("a fix to the lines the run froze replaces the frozen commit, round after round", async () => {
@@ -92,6 +94,20 @@ describe("a placed run's refreeze", () => {
     const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
     expect(change.tip).toBe(fix);
     expect([w.read("a.txt"), w.read("b.txt")]).toEqual(["one\ntwo\nthree\n", "fix\n"]);
+  }, 180_000);
+
+  test("a file the fix adds outside --only goes in, that round and the next; one written before the brief stays out", async () => {
+    const w = await placedWorld("only", ["a.txt"]);
+    w.edit("m.txt", "other work\n");
+    // Edits are dated ten seconds back (placedWorld), and so is the brief between these two.
+    await Bun.sleep(50);
+    const brief = Date.now() - 10_000;
+    await Bun.sleep(50);
+    w.edit("b.txt", "fix\n");
+    const held = (tip: string) => ["a.txt", "b.txt", "m.txt"].map((f) => git(w.laptop, "show", `${tip}:${f}`));
+    expect(held(await w.sendBack(brief))).toEqual(["one\nfirst try\nthree", "fix", "base"]);
+    w.edit("a.txt", "one\nfixed\nthree\n");
+    expect(held(await w.sendBack())).toEqual(["one\nfixed\nthree", "fix", "base"]);
   }, 180_000);
 
   test("work made in the run's worktree since the freeze, committed or not, goes on top of the fix and of the next one", async () => {
@@ -138,6 +154,46 @@ describe("a placed run's refreeze", () => {
     expect(w.onBox()).toBe(w.first);
     expect((await w.start()).tip).toBe(next);
     expect([git(w.tree, "rev-parse", "HEAD"), w.read("a.txt")]).toEqual([next, "one\nfixed twice\nthree\n"]);
+  }, 180_000);
+
+  test("a file the session's other placed run froze stays out of the fix while that run lives, and is said", async () => {
+    const w = await placedWorld("two", ["a.txt"]);
+    // Edits are dated ten seconds back (placedWorld), and so is the brief before these two.
+    const brief = Date.now() - 10_000;
+    await Bun.sleep(50);
+    w.edit("b.txt", "half done\n");
+    w.edit("a.txt", "one\nfixed\nthree\n");
+    const other = path.join(lineRunsRoot(w.laptop), "change-other");
+    const held = { ...w.placed, branch: "codecast/change-other", worktree: "change-other", only: ["b.txt"], paths: ["b.txt"] };
+    const sendBack = (live?: RunLive) => refreezePlacedChange(w.laptop, w.placed, brief, live);
+    const b = (tip: string) => git(w.laptop, "show", `${tip}:b.txt`);
+
+    // Placed a moment ago, its run not known yet.
+    writePlacedChange(other, held);
+    const early = await sendBack();
+    expect([early.paths, b(early.tip)]).toEqual([["a.txt"], "base"]);
+    expect(early.held).toEqual([{ path: "b.txt", why: "another live run change-other of this session froze it, so it ships there" }]);
+
+    writePlacedChange(other, { ...held, run: "run-b" });
+    const asked: string[] = [];
+    const during = await sendBack(async (id) => { asked.push(id); return true; });
+    expect([during.paths, asked]).toEqual([["a.txt"], ["run-b"]]);
+    // The server not answering is no sign that it ended.
+    expect((await sendBack(runLiveVia(async () => { throw new Error("offline"); }))).paths).toEqual(["a.txt"]);
+
+    const after = await sendBack(runLiveVia(async () => ({ runs: [{ status: "completed" }] })));
+    expect([after.paths, b(after.tip)]).toEqual([["a.txt", "b.txt"], "half done"]);
+  }, 180_000);
+
+  test("a fix main already holds is refused with why, and the branch stays as it was", async () => {
+    const w = await placedWorld("landed");
+    w.edit("a.txt", "one\nfixed\nthree\n");
+    git(w.laptop, "commit", "-qam", "the fix, on main");
+    git(w.laptop, "push", "-q", "origin", "main");
+    git(w.laptop, "fetch", "-q", "origin");
+    const main = git(w.laptop, "rev-parse", "origin/main");
+    await expect(w.sendBack()).rejects.toThrow(`already on main at ${main.slice(0, 10)}, so nothing was sent`);
+    expect(git(w.origin, "rev-parse", w.branch)).toBe(w.first);
   }, 180_000);
 
   describe("in a worktree the run itself rebased onto main", () => {

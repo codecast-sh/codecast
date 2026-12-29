@@ -20,7 +20,7 @@ export const useBackends = () => afterEach(async () => {
 });
 
 // `answer` returning null is a person who has not answered yet: the card stays open.
-export function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkPermissionAnswer | null = () => null, over: Partial<ClaudeSdkBackendDeps> = {}, castArgvOverride?: string[]) {
+export function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkPermissionAnswer | null = () => null, over: Partial<ClaudeSdkBackendDeps> = {}, castArgvOverride?: string[], startTimeoutMs?: number, attachTimeoutMs?: number) {
   const activity: SdkActivity[] = [];
   const permissions: SdkPermissionRequest[] = [];
   const stopped: string[] = [];
@@ -52,9 +52,10 @@ export function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) 
     resumeModelEffort: () => ({ model: [], effort: [] }),
     resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
+    placeTranscript: async () => {},
   };
   Object.assign(deps, over);
-  const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true, startTimeoutMs: castArgvOverride ? 3_000 : 240_000, initTimeoutMs: world.dir.includes("hang") ? 5_000 : 240_000 });
+  const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true, startTimeoutMs: startTimeoutMs ?? (castArgvOverride ? 3_000 : 240_000), ...(attachTimeoutMs ? { attachTimeoutMs } : {}), initTimeoutMs: world.dir.includes("hang") ? 5_000 : 240_000 });
   backends.push(backend);
   return { backend, activity, permissions, stopped, cards, closed };
 }

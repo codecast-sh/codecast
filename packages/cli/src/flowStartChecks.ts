@@ -7,6 +7,7 @@ import * as path from "node:path";
 import type { FlowDeps } from "./flowCommand.js";
 import type { WorkflowGraph } from "./workflow/types.js";
 import type { previewSessionChange } from "./workflow/flowChange.js";
+import { runLiveVia } from "./workflow/liveRuns.js";
 
 export type FlowStart = {
   top: string;
@@ -42,12 +43,6 @@ const same = (a: string, b: string) => fs.realpathSync(a) === fs.realpathSync(b)
 const holds = (tree: string, dir: string) => {
   const rel = path.relative(fs.realpathSync(tree), fs.realpathSync(dir));
   return rel !== ".." && !rel.startsWith(`..${path.sep}`);
-};
-
-/** Whether a run is pending, running or paused, for the checkout's hold; null when that cannot be read. */
-export const runLiveVia = (deps: Pick<FlowDeps, "cliPost">) => async (runId: string): Promise<boolean | null> => {
-  const read = await deps.cliPost("/cli/workflow-runs/list", { run_id: runId, limit: 1, slim: true }).catch(() => null);
-  return Array.isArray(read?.runs) ? ["pending", "running", "paused"].includes(String(read.runs[0]?.status ?? "")) : null;
 };
 
 /** Throw why this run would not start, having changed nothing; else what a start would do and what is left unchecked. */
@@ -97,7 +92,7 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
 
   if (s.checkoutGitDir) {
     const { checkoutRunRefusal } = await import("./workflow/checkoutRunHold.js");
-    const held = await checkoutRunRefusal(s.checkoutGitDir, runLiveVia(deps));
+    const held = await checkoutRunRefusal(s.checkoutGitDir, runLiveVia(deps.cliPost));
     if (held) throw new Error(held);
   }
 

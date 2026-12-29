@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { codecastPath } from "../codecastDir.js";
+import { dropRecordFile, mayDelete } from "../workspace/recordHold.js";
 
 export interface RunRecord {
   id: string;
@@ -20,6 +21,8 @@ export interface RunRecord {
   sha: string;
   base: string;
   dirty: boolean;
+  /** Why it went to a host reserved for one job (CAST_RUN_RESERVED). */
+  reservedWhy?: string;
   createdAt: number;
   timings: Record<string, number>;
   uploadBytes?: number;
@@ -29,7 +32,7 @@ export interface RunRecord {
 }
 
 export const runsDir = () => process.env.CAST_RUN_LOCAL_DIR || codecastPath("runs");
-const recordFile = (id: string) => path.join(runsDir(), `${id}.json`);
+export const recordFile = (id: string) => path.join(runsDir(), `${id}.json`);
 
 export function saveRecord(r: RunRecord): void {
   fs.mkdirSync(runsDir(), { recursive: true });
@@ -39,7 +42,7 @@ export function saveRecord(r: RunRecord): void {
 }
 
 export function dropRecord(id: string): void {
-  fs.rmSync(recordFile(id), { force: true });
+  dropRecordFile(recordFile(id), "run");
 }
 
 export function readRecord(id: string): RunRecord | undefined {
@@ -54,8 +57,9 @@ export function listRecords(): RunRecord[] {
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
-/** Keep this machine's newest 200 run records (and their diverted outputs); older ones go. */
+/** Keep this machine's newest 200 run records (and their diverted outputs); older ones go, unless this machine is held. */
 export function pruneRecords(keep = 200): void {
+  if (!mayDelete(runsDir())) return;
   for (const r of listRecords().slice(keep)) {
     fs.rmSync(recordFile(r.id), { force: true });
     fs.rmSync(path.join(runsDir(), r.id), { recursive: true, force: true });

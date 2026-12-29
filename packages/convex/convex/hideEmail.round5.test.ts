@@ -147,6 +147,11 @@ describe("a daemon's answer", () => {
 describe("the pin a teammate resumes under", () => {
   test("is the runner's alone", async () => {
     const w = await world("shared");
+    // The pin holds while the machine's fleet store carries the copy.
+    await w.t.run(async (c: any) => {
+      const box = (await c.db.query("devices").collect()).find((d: any) => d.device_id === "max-box");
+      await c.db.patch(box._id, { cc_accounts: { ...box.cc_accounts, fleet_store: true, launch_profile: "pool-mia.cole" } });
+    });
     const conv = await w.t.run((c: any) => c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "s-pin", short_id: "pinsess", started_at: 1, updated_at: 1, message_count: 1, is_private: false, team_visibility: "full", status: "active", cc_account: "pool-mia.cole" } as any));
     const asRunner: any = await w.as(w.max).mutation(api.accountSwitch.pinForResume, { conversation_id: conv, device_id: "max-box" });
     expect(asRunner.cc_account).toBe("pool-mia.cole");

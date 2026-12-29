@@ -1,0 +1,485 @@
+/** What a laptop's copies do per machine, through the real functions and a stand-in ssh that runs each command in a throwaway home. */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { credentialPushHosts, hostReservations, patchHost, reachableRemoteHosts, readHosts, registryLockPath, toRemoteHost, writeHosts, type CloudHost } from "../browser/cloudHost";
+import { mirrorHomeToHost, runMirrorTick } from "../cloud/mirror/push";
+import { startStandaloneMirror } from "../cloud/mirror/runner";
+import { mirrorForPrepare, readyHostHome, type ReadyHostHomeOptions } from "../cloud/prepare";
+import { syncChoice } from "../hosts/syncChoice";
+import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
+import { credentialPushScript, replaceFromStdin } from "./credentialPush";
+import { functionBlock } from "../test-helpers/sourceRegion";
+import { deviceLabel } from "./device";
+import { LoginRounds, readKeyStore } from "./loginRounds";
+import { copiesTo, withReservation } from "./recordsHost";
+import { copyAgentAuthToRemote, copyAgentAuthToRemoteAsync, copyCredentialToRemote, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, ensureRemoteCodexTrust, shq, sshBase, sshDestination, type RemoteHost } from "./session-move";
+import { SHARED_HOST_PUSH_GUARD } from "./sharedHostGuard";
+
+const READ = Date.parse("2026-12-01T00:00:00Z");
+let dir: string, there: string, saved: NodeJS.ProcessEnv;
+
+const CRED = JSON.stringify({ claudeAiOauth: { accessToken: "made-up-access", refreshToken: "made-up-refresh", expiresAt: Date.now() + 3_600_000, scopes: ["user:inference"] } });
+const entry = (id: string, more: Partial<CloudHost> = {}): CloudHost => ({ id, provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", platform: "linux", address: `198.51.100.${id.slice(2)}`, reservationReadAt: READ, ...more });
+const ordinary = entry("i-1"), records = entry("i-2", { reservedFor: "records, until further notice" }), ci = entry("i-3", { reservedFor: "ci: pool" });
+const row = (id: string, reserved_for?: string) => ({ device_id: `d-${id}`, reserved_for, cloud_host: { instance_id: id } });
+const offline = async () => { throw new Error("offline"); };
+
+beforeEach(() => {
+  saved = { ...process.env };
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "records-host-")));
+  there = path.join(dir, "there");
+  const bin = path.join(dir, "bin"), home = path.join(dir, "home");
+  for (const p of [path.join(there, ".claude"), path.join(there, ".codecast"), bin, path.join(home, ".codecast"), path.join(home, ".claude"), path.join(dir, "calls")]) fs.mkdirSync(p, { recursive: true });
+  // Keeps each call's arguments and input, then runs the command as the machine would.
+  fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/bash
+c=$(mktemp -d "${dir}/calls/XXXXXX"); printf '%s\\0' "$@" > "$c/argv"; cat > "$c/input"
+HOME="${there}" CODECAST_NO_AUTO_UPDATE=1 /bin/bash -c "\${@: -1}" < "$c/input"
+`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+  process.env.HOME = home;
+  process.env.CODECAST_DIR = path.join(home, ".codecast");
+  delete process.env.CODEX_HOME;
+  fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), CRED);
+  writeHosts([ordinary, records, ci]);
+});
+afterEach(() => {
+  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+  Object.assign(process.env, saved);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const calls = () => fs.readdirSync(path.join(dir, "calls")).map((n) => ({
+  argv: fs.readFileSync(path.join(dir, "calls", n, "argv"), "utf-8").split("\0").slice(0, -1), input: fs.readFileSync(path.join(dir, "calls", n, "input"), "utf-8"),
+}));
+const only = () => { const c = calls(); expect(c).toHaveLength(1); fs.rmSync(path.join(dir, "calls"), { recursive: true }); fs.mkdirSync(path.join(dir, "calls")); return c[0]!; };
+const bundle = { origin: { user_id: "U", device_id: "D", pushed_at: "t" }, files: [{ path: "~/.grok/auth.json", content: "g", mode: 0o600 }], absent: [], codexTrustPaths: ["/x"], claudeEnv: {} };
+const mode = (h: RemoteHost) => copiesTo(h).signIns;
+
+describe("which machine only gets renewals", () => {
+  test("a host in hand keeps its label when the registry has since moved on to another address", () => {
+    const inHand = toRemoteHost(records);
+    writeHosts([{ ...records, address: "198.51.100.77", reservedFor: undefined }]);
+    expect(mode(inHand)).toBe("renewals");
+  });
+
+  test("by its label; a CI machine and any other are answered as before", () => {
+    expect([ordinary, records, ci].map((h) => copiesTo(toRemoteHost(h)))).toMatchObject([{ signIns: "all", home: true }, { signIns: "renewals", home: false, why: expect.stringContaining("records, until further notice") }, { signIns: "none", home: true }]);
+  });
+
+  test("a reservation that cannot be read: the last known one counts", async () => {
+    for (const [id, want] of [["i-1", "all"], ["i-2", "renewals"], ["i-3", "none"]] as const) {
+      const host = await withReservation(toRemoteHost(readHosts().find((h) => h.id === id)!), offline);
+      expect(mode(host)).toBe(want);
+      expect(mode({ ...host, reservedFor: undefined, reservationKnown: undefined })).toBe(want);
+    }
+    const reachable = (await hostReservations(offline, Date.now() + 400 * 86_400_000)).map((r) => mode(toRemoteHost(r.host)));
+    expect(reachable).toEqual(["all", "renewals", "none"]);
+  });
+
+  test("never read counts as records until the server has answered once, with a row or without one", async () => {
+    // What an older release wrote: no label and no time either.
+    writeHosts([entry("i-1", { reservationReadAt: undefined }), entry("i-4", { reservationReadAt: undefined })]);
+    const [a, b] = readHosts().map(toRemoteHost) as [RemoteHost, RemoteHost];
+    expect(copiesTo(await withReservation(a, offline))).toMatchObject({ signIns: "renewals", home: false, why: expect.stringContaining("could not be read yet") });
+    expect(mode(await withReservation(a, async () => [row("i-1")]))).toBe("all");
+    expect(mode(await withReservation(b, async () => [row("i-1")]))).toBe("all");
+    // Now both are on record, for a later push with the server away.
+    expect([mode(await withReservation(a, offline)), mode(await withReservation(b, offline))]).toEqual(["all", "all"]);
+    expect(readHosts().map((h) => [!!h.reservationReadAt, !!h.reservationAskedAt])).toEqual([[true, false], [false, true]]);
+  });
+
+  test("a never-read host from the registry only gets renewals when the registry is gone or has moved on; one built by hand gets everything", async () => {
+    const cloud = entry("i-1", { reservationReadAt: undefined });
+    const inHand = toRemoteHost(cloud), byHand: RemoteHost = { address: cloud.address!, user: "ubuntu", keyPath: "/k", remoteBaseDir: "/home/ubuntu/work" };
+    for (const registry of [[], [{ ...cloud, address: "198.51.100.77" }]]) {
+      writeHosts(registry);
+      expect(copiesTo(await withReservation(inHand, offline))).toMatchObject({ signIns: "renewals", home: false });
+      expect(copiesTo(await withReservation(byHand, offline))).toEqual({ signIns: "all", home: true });
+    }
+    // Read before as not reserved, it gets everything, registry or none.
+    expect(mode(toRemoteHost(ordinary))).toBe("all");
+  });
+
+  test("an error, a server that never answers and the empty list of a signed-out laptop are no answer", async () => {
+    writeHosts([entry("i-1", { reservationReadAt: undefined })]);
+    const host = toRemoteHost(readHosts()[0]!);
+    let reply: () => Response | Promise<Response> = () => Response.json({}, { status: 503 });
+    const server = Bun.serve({ port: 0, idleTimeout: 30, fetch: () => reply() });
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "config.json"), JSON.stringify({ auth_token: "made-up", convex_url: `http://127.0.0.1:${server.port}` }));
+    try {
+      expect(mode(await withReservation(host))).toBe("renewals");
+      reply = () => Response.json({ status: "error", errorMessage: "Unauthorized", logLines: [] }, { status: 560 });
+      expect(mode(await withReservation(host))).toBe("renewals");
+      reply = () => Response.json({ status: "success", value: [], logLines: [] });
+      expect(mode(await withReservation(host))).toBe("renewals");
+      reply = () => new Promise(() => {});
+      expect(mode(await withReservation(host))).toBe("renewals");
+      expect(readHosts()[0]).toEqual(entry("i-1", { reservationReadAt: undefined }));
+      reply = () => Response.json({ status: "success", value: [row("i-1")], logLines: [] });
+      expect(mode(await withReservation(host))).toBe("all");
+    } finally { server.stop(true); }
+  }, 30_000);
+
+  test("of several device rows of one machine, a records label counts whichever comes first", async () => {
+    for (const labels of [["build line", "records"], ["records", "build line"], [undefined, "records"]]) {
+      expect(mode(await withReservation(toRemoteHost(ordinary), async () => labels.map((l) => row("i-1", l))))).toBe("renewals");
+      expect(readHosts()[0]!.reservedFor).toBe("records");
+    }
+  });
+
+  test("a label set or removed on the server holds from the next push on, also when the registry cannot be written", async () => {
+    expect(mode(await withReservation(toRemoteHost(records), async () => [row("i-2")]))).toBe("all");
+    expect(readHosts()[1]!.reservedFor).toBeUndefined();
+    const held = setInterval(() => fs.writeFileSync(registryLockPath(), "999999"), 200);
+    fs.writeFileSync(registryLockPath(), "999999");
+    try {
+      expect(mode(await withReservation(toRemoteHost(ordinary), async () => [row("i-1", "records")]))).toBe("renewals");
+    } finally { clearInterval(held); fs.rmSync(registryLockPath(), { force: true }); }
+  });
+
+  test("a host built without the registry gets the label of the entry at its address; an unregistered one gets everything", () => {
+    const mac = (address: string): RemoteHost => ({ address, user: "m1", keyPath: "/k", remoteBaseDir: "/Users/m1/work" });
+    patchHost("i-1", { tailnet: { ip: "100.64.0.9", name: "n", checkedAt: 1 }, reservedFor: "records" });
+    expect([records.address!, "100.64.0.9", ordinary.address!, "203.0.113.9"].map((a) => mode(mac(a)))).toEqual(["renewals", "renewals", "renewals", "all"]);
+  });
+});
+
+describe("the login copies", () => {
+  test("every other machine gets exactly what it got before", async () => {
+    for (const cloud of [ordinary, ci]) {
+      const host = toRemoteHost(cloud);
+      const sent = (command: string) => [...sshBase(host), sshDestination(host), command];
+      const login = sent(`${SHARED_HOST_PUSH_GUARD}${credentialPushScript(deviceLabel())}`);
+      expect(copyCredentialToRemote(host)).toEqual({ pushed: true, cred: CRED });
+      expect(only()).toEqual({ argv: login, input: CRED });
+      expect(await copyCredentialToRemoteAsync(host)).toEqual({ pushed: true, cred: CRED });
+      expect(only()).toEqual({ argv: login, input: CRED });
+      expect(await copyProviderKeysToRemoteAsync(host, '{"openai":"k"}')).toEqual({ pushed: true });
+      expect(only()).toEqual({ argv: sent(`${SHARED_HOST_PUSH_GUARD}${replaceFromStdin("~/.codecast", "provider-keys.json")}`), input: '{"openai":"k"}' });
+      expect(await copyProviderKeysToRemoteAsync(host, null)).toEqual({ pushed: true });
+      expect(only().argv).toEqual(sent("rm -f ~/.codecast/provider-keys.json"));
+      const agents = { argv: sent(`${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(AGENT_AUTH_RECEIVER)}`), input: JSON.stringify(bundle) };
+      expect(copyAgentAuthToRemote(host, bundle)).not.toHaveProperty("said");
+      expect(only()).toEqual(agents);
+      await copyAgentAuthToRemoteAsync(host, bundle);
+      expect(only()).toEqual(agents);
+      expect(ensureRemoteCodexTrust(host, "/w", { userId: "U", deviceId: "D" }).pushed).toBe(true);
+      expect(JSON.parse(only().input)).toMatchObject({ files: [], codexTrustPaths: ["/w"] });
+    }
+  });
+
+  test("a records machine: each copy, sync or not, renews what is there and says what happened", async () => {
+    const host = toRemoteHost(records);
+    const login = path.join(there, ".claude", ".credentials.json");
+    expect(copyCredentialToRemote(host).said).toBe("the Claude login not there, so not added");
+    fs.writeFileSync(login, "older");
+    expect(copyCredentialToRemote(host)).toEqual({ pushed: true, cred: CRED, said: "renewed the Claude login (1 file)" });
+    expect(fs.readFileSync(login, "utf-8")).toBe(CRED);
+    expect((await copyCredentialToRemoteAsync(host)).said).toBe("the Claude login in step");
+    fs.writeFileSync(login, "older");
+    expect((await copyCredentialToRemoteAsync(host)).said).toBe("renewed the Claude login (1 file)");
+    fs.writeFileSync(path.join(there, ".codecast", "provider-keys.json"), '{"openai":"old"}');
+    expect((await copyProviderKeysToRemoteAsync(host, '{"groq":"no","openai":"new"}')).said).toBe("renewed the provider keys (1 file: openai)");
+    expect(copyAgentAuthToRemote(host, bundle).said).toBe("the agent logins in step");
+    expect((await copyAgentAuthToRemoteAsync(host, bundle)).said).toBe("the agent logins in step");
+    expect(fs.readdirSync(there).sort()).toEqual([".claude", ".codecast"]);
+    expect(fs.readdirSync(path.join(there, ".codecast"))).toEqual(["provider-keys.json"]);
+  });
+
+  test("no provider keys here, or a trust entry for a moved session: nothing is sent at all", async () => {
+    expect((await copyProviderKeysToRemoteAsync(toRemoteHost(records), null)).said).toContain("the ones there stay");
+    expect(ensureRemoteCodexTrust(toRemoteHost(records), "/w", { userId: "U", deviceId: "D" })).toMatchObject({ pushed: true });
+    expect(calls()).toEqual([]);
+  });
+
+  test("a renewal the machine did not take throws, as any failed login push does", async () => {
+    fs.writeFileSync(path.join(dir, "bin", "ssh"), "#!/bin/sh\ncat >/dev/null; exit 255\n", { mode: 0o755 });
+    expect(() => copyCredentialToRemote(toRemoteHost(records))).toThrow("receiver exited 255");
+    await expect(copyCredentialToRemoteAsync(toRemoteHost(records))).rejects.toThrow("receiver exited 255");
+    expect(copyAgentAuthToRemote(toRemoteHost(records), bundle).pushed).toBe(false);
+  });
+});
+
+describe("the home mirror", () => {
+  const config = { user_id: "U" } as never;
+  const mustNot = (what: string) => async () => { throw new Error(`${what} was called`); };
+  const untouched = { readStamp: mustNot("the stamp read"), pullMemory: mustNot("the memory read"), build: mustNot("the build"), push: mustNot("the push"), readLocalStamps: () => { throw new Error("stamps"); }, writeLocalStamps: () => {}, readConfig: () => config } as never;
+
+  test("no path sends a records machine files or reads its memories; a start does not fail on it", async () => {
+    const host = toRemoteHost(records);
+    expect(await mirrorHomeToHost(host, { force: true, deps: untouched })).toMatchObject({ pushed: false, skipped: "takes no home", reason: expect.stringContaining("kept for its records") });
+    const lines: string[] = [];
+    const line = await mirrorForPrepare(host, "i-2", (m) => lines.push(m), { config, mirror: (h, o) => mirrorHomeToHost(h, { ...o, deps: untouched }) });
+    expect(line).toStartWith("no instruction files or agent settings copied: it is kept for its records");
+    expect(lines).toEqual([line]);
+    expect(calls()).toEqual([]);
+  });
+
+  test("the timer says it once per machine, not every minute", async () => {
+    const lines: string[] = [];
+    const deps = { ...(untouched as object), listHosts: async () => [toRemoteHost(records)], loggedFailures: new Set<string>(), log: (m: string) => lines.push(m) };
+    for (let i = 0; i < 3; i++) expect(await runMirrorTick({ reason: "mirror_changed", onlyIfChanged: i > 0 }, deps)).toEqual({ pushed: [], failed: [], skipped: ["ubuntu@198.51.100.2"] });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("kept for its records");
+  });
+
+  test("the timer reads the reservations before each round, and still goes to a CI machine", async () => {
+    const asked: string[] = [];
+    const hosts = async () => [row("i-1", "records"), row("i-2"), row("i-3", "ci: pool")];
+    const listed = await reachableRemoteHosts([], async () => true, (await hostReservations(hosts)).map((r) => r.host));
+    expect(listed.map((h) => copiesTo(h).home)).toEqual([false, true, true]);
+    // The runner's own list: a server that says i-1 is kept for its records now.
+    const server = Bun.serve({ port: 0, fetch: async (req) => { asked.push(new URL(req.url).pathname); return Response.json({ status: "success", value: await hosts(), logLines: [] }); } });
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "config.json"), JSON.stringify({ user_id: "U", auth_token: "made-up", convex_url: `http://127.0.0.1:${server.port}` }));
+    writeHosts([entry("i-1", { address: undefined })]);
+    const run = startStandaloneMirror({ intervalMs: 60_000, log: () => {} });
+    try { await run.settled(); } finally { await run.stop(); server.stop(true); }
+    expect(asked).toEqual(["/api/query"]);
+    expect(readHosts()[0]!.reservedFor).toBe("records");
+  });
+
+  test("cast hosts sync refuses a named records machine and previews for the first one that takes a home", async () => {
+    const rows = async () => [row("i-1", "records"), row("i-2", "records too"), row("i-3", "ci: pool")];
+    expect(await syncChoice(readHosts()[1], rows)).toEqual({ refused: expect.stringContaining("i-2 gets no instruction files or agent settings: it is kept for its records (records too)") });
+    expect(await syncChoice(readHosts()[2], rows)).toMatchObject({ preview: { id: "i-3" } });
+    expect(await syncChoice(undefined, rows)).toMatchObject({ preview: { id: "i-3" } });
+    expect(await syncChoice(undefined, async () => [row("i-1"), row("i-2"), row("i-3")])).toMatchObject({ preview: { id: "i-1" } });
+    writeHosts([records]);
+    expect(await syncChoice(undefined, offline)).toEqual({ preview: undefined });
+    expect(calls()).toEqual([]);
+  });
+});
+
+describe("the daemon's login rounds", () => {
+  const KEYS = '{"openai":"made-up"}';
+  const to = (h: CloudHost) => `ubuntu@${h.address}`;
+  /** The hosts dialed since the last look. */
+  const dialed = () => { const c = calls().flatMap((x) => x.argv.filter((a) => a.startsWith("ubuntu@"))).sort(); fs.rmSync(path.join(dir, "calls"), { recursive: true }); fs.mkdirSync(path.join(dir, "calls")); return c; };
+  const noPython = () => fs.writeFileSync(path.join(dir, "bin", "python3"), "#!/bin/sh\necho 'python3: command not found' >&2; exit 127\n", { mode: 0o755 });
+  const python = () => fs.rmSync(path.join(dir, "bin", "python3"));
+  function rounds(first: Parameters<typeof hostReservations>[0], readKeys?: () => string | null) {
+    const state = { rows: first, keys: KEYS as string | null, now: Date.now(), lines: [] as string[], revived: 0 };
+    const r = new LoginRounds({
+      hosts: async () => (await hostReservations(state.rows)).filter((x) => x.host.id !== "i-3").map((x) => toRemoteHost(x.host)),
+      readKeys: readKeys ?? (() => state.keys), now: () => state.now, log: (l) => state.lines.push(l), revive: async () => { state.revived++; return 0; },
+    });
+    return { r, state, tick: async () => { await r.claude("tick", { onlyIfChanged: true }); await r.keys("tick", { onlyIfChanged: true }); } };
+  }
+
+  test("a records machine that fails first costs the next machine nothing, is said once, and is not dialed again on the next tick", async () => {
+    writeHosts([records, ordinary]);
+    noPython();
+    const { r, state, tick } = rounds(offline);
+    await tick();
+    expect(dialed()).toEqual([to(ordinary), to(ordinary), to(records), to(records)]);
+    expect(fs.readFileSync(path.join(there, ".claude", ".credentials.json"), "utf-8")).toBe(CRED);
+    expect(fs.readFileSync(path.join(there, ".codecast", "provider-keys.json"), "utf-8")).toBe(KEYS);
+    expect(state.revived).toBe(1);
+    await tick();
+    expect(dialed()).toEqual([]);
+    // The forced round tries the login again: the same failure is not said again, and once it lands, sessions there are continued.
+    await r.claude("periodic");
+    expect(dialed()).toEqual([to(ordinary), to(records)]);
+    expect(state.lines.filter((l) => l.includes("not renewed"))).toEqual([expect.stringContaining(`Claude login not renewed on ${to(records)}: python3 missing`), expect.stringContaining(`provider keys not renewed on ${to(records)}: python3 missing`)]);
+    expect(state.revived).toBe(1);
+    python();
+    await r.claude("periodic");
+    expect(state.revived).toBe(2);
+    // The keys wait half an hour, then are tried once.
+    dialed();
+    await tick();
+    expect(dialed()).toEqual([]);
+    state.now += 30 * 60_000;
+    await tick();
+    await tick();
+    expect(dialed()).toEqual([to(records)]);
+  });
+
+  test("with every machine a failed renewal the login still counts as pushed until the forced round", async () => {
+    writeHosts([records]);
+    noPython();
+    const { state, tick } = rounds(offline);
+    await tick();
+    expect(dialed()).toHaveLength(2);
+    await tick();
+    expect(dialed()).toEqual([]);
+    expect(state.revived).toBe(0);
+  });
+
+  test("an ordinary machine that fails ends its round and is dialed again on every tick, as before", async () => {
+    writeHosts([ordinary, entry("i-5")]);
+    fs.renameSync(path.join(there, ".codecast"), path.join(there, "x"));
+    fs.writeFileSync(path.join(there, ".codecast"), "");
+    fs.rmSync(path.join(there, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(there, ".claude"), "");
+    const { state, tick } = rounds(offline);
+    for (let i = 0; i < 2; i++) { await tick(); expect(dialed()).toEqual([to(ordinary), to(ordinary)]); }
+    expect(state.lines.filter((l) => l.includes("push failed (tick)"))).toHaveLength(4);
+  });
+
+  test("never read, the server away, then back: the full keys arrive without a key change, and a records machine is not dialed meanwhile", async () => {
+    const unread = entry("i-1", { reservationReadAt: undefined });
+    writeHosts([unread, records]);
+    const store = path.join(there, ".codecast", "provider-keys.json");
+    const { r, state } = rounds(offline);
+    const tick = () => r.keys("tick", { onlyIfChanged: true });
+    await tick();
+    expect(dialed()).toEqual([to(unread), to(records)]);
+    expect(fs.existsSync(store)).toBe(false);
+    await tick();
+    expect(dialed()).toEqual([]);
+    state.rows = async () => [row("i-1"), row("i-2", "records")];
+    await tick();
+    expect(dialed()).toEqual([to(unread)]);
+    expect(fs.readFileSync(store, "utf-8")).toBe(KEYS);
+    expect(state.lines.at(-1)).toBe(`[REMOTE-KEYS] pushed provider keys to ${to(unread)} (tick)`);
+    await tick();
+    expect(dialed()).toEqual([]);
+    // Keys cleared here stay there, undialed, until the label goes; then they go too, without a further step.
+    state.keys = null;
+    state.rows = async () => [row("i-1", "records"), row("i-2", "records")];
+    await tick();
+    expect(dialed()).toEqual([]);
+    state.rows = async () => [row("i-1"), row("i-2", "records")];
+    await tick();
+    expect(dialed()).toEqual([to(unread)]);
+    expect(fs.existsSync(store)).toBe(false);
+  });
+
+  test("a key store that cannot be read dials nobody and clears nothing; read again it is sent, and a missing one still clears", async () => {
+    const unread = entry("i-1", { reservationReadAt: undefined });
+    writeHosts([unread, records, entry("i-5")]);
+    const store = path.join(dir, "home", ".codecast", "provider-keys.json"), theirs = path.join(there, ".codecast", "provider-keys.json");
+    const { r, state } = rounds(offline, () => readKeyStore(store));
+    const tick = () => r.keys("tick", { onlyIfChanged: true });
+    fs.writeFileSync(store, KEYS);
+    await tick();
+    expect(dialed()).toHaveLength(3);
+    // A folder in its place cannot be read, by root either. i-1 is owed the store now, and i-5 has it.
+    fs.rmSync(store);
+    fs.mkdirSync(store);
+    state.rows = async () => [row("i-1"), row("i-2", "records"), row("i-5")];
+    for (let i = 0; i < 2; i++) await tick();
+    await r.keys("web set");
+    expect(dialed()).toEqual([]);
+    expect(fs.readFileSync(theirs, "utf-8")).toBe(KEYS);
+    expect(state.lines.filter((l) => l.includes("cannot be read"))).toHaveLength(1);
+    fs.rmdirSync(store);
+    fs.writeFileSync(store, KEYS);
+    await tick();
+    expect(dialed()).toEqual([to(unread)]);
+    fs.rmSync(store);
+    await tick();
+    expect(dialed()).toEqual([to(unread), to(entry("i-5"))].sort());
+    expect(fs.existsSync(theirs)).toBe(false);
+  });
+
+  test("why a machine only gets renewals is said once for all its logins, and again when the reason changes", async () => {
+    const unread = entry("i-1", { reservationReadAt: undefined });
+    writeHosts([unread, records, entry("i-5")]);
+    const { r, state, tick } = rounds(offline);
+    const why = () => state.lines.filter((l) => l.includes("only gets renewals"));
+    await tick();
+    await r.claude("periodic");
+    for (const h of readHosts()) r.renewalsOnly(toRemoteHost(h)); // the agent logins' loop
+    const [a, b] = [expect.stringMatching(/198\.51\.100\.1 only gets renewals: its reservation could not be read yet/), expect.stringMatching(/198\.51\.100\.2 only gets renewals: it is kept for its records \(records, until/)];
+    expect(why()).toEqual([a, b]);
+    state.rows = async () => [row("i-1", "records"), row("i-2", "records, until further notice"), row("i-5")];
+    await r.claude("periodic");
+    expect(why()).toEqual([a, b, expect.stringMatching(/198\.51\.100\.1 only gets renewals: it is kept for its records \(records\)/)]);
+  });
+
+  test("the daemon's timers keep a records machine: all three loops take the one host list, which leaves out CI machines alone", async () => {
+    const daemon = fs.readFileSync(path.join(import.meta.dir, "..", "daemon.ts"), "utf-8");
+    const body = (name: string) => functionBlock(daemon, name).text;
+    expect(body("reachableTransferHosts")).toMatch(/\{\s+return reachableCredentialHosts\(listScalewayHosts\(\)\);\s+\}/);
+    expect(credentialPushHosts(readHosts()).map((h) => h.id)).toEqual(["i-1", "i-2"]);
+    // The Claude login and the provider keys.
+    expect(daemon.match(/new LoginRounds\(\{ hosts: (\w+),/)?.[1]).toBe("reachableTransferHosts");
+    expect(body("pushCredentialToRemoteHosts")).toContain("loginRounds.claude(reason, opts)");
+    expect(body("pushProviderKeysToRemoteHosts")).toContain("loginRounds.keys(reason, opts)");
+    // The agent logins: its hosts, grouped, each with the line on why it only gets renewals, then its copy.
+    const agents = body("pushAgentAuthToRemoteHosts");
+    expect(agents.match(/\w*Hosts\(/g)).toEqual(["pushAgentAuthToRemoteHosts(", "reachableTransferHosts("]);
+    expect(agents).toContain("of agentAuthPushGroups(reachable, remoteHome)");
+    expect(agents).toContain("const hosts = planAgentAuthPush(members, hash, lastPushedAgentAuthHashByHost, opts);\n");
+    expect(agents).toMatch(/for \(const host of hosts\) \{\s+const key = agentAuthHostKey\(host\);\s+loginRounds\.renewalsOnly\(host\);\s+const res = await copyAgentAuthToRemoteAsync\(host, bundle\);/);
+    // No host is skipped before its copy: the one `continue` follows a failed one.
+    expect(agents.match(/\bcontinue\b/g)).toHaveLength(1);
+    expect(agents.indexOf("continue")).toBeGreaterThan(agents.indexOf("if (!res.pushed)"));
+  });
+
+  test("each round reaches a records machine with a renewal", async () => {
+    writeHosts([records]);
+    for (const [p, was] of [[".claude/.credentials.json", "old"], [".codecast/provider-keys.json", '{"openai":"old"}']] as const) fs.writeFileSync(path.join(there, p), was);
+    const { r, state } = rounds(offline);
+    await r.claude("tick", { onlyIfChanged: true });
+    expect(fs.readFileSync(path.join(there, ".claude", ".credentials.json"), "utf-8")).toBe(CRED);
+    await r.keys("tick", { onlyIfChanged: true });
+    expect(JSON.parse(fs.readFileSync(path.join(there, ".codecast", "provider-keys.json"), "utf-8"))).toEqual(JSON.parse(KEYS));
+    expect(state.lines.filter((l) => l.includes(": renewed "))).toHaveLength(2);
+    // The agent logins' copy, with the host the daemon's loop would hand it.
+    expect(await copyAgentAuthToRemoteAsync(toRemoteHost(records), bundle)).toMatchObject({ pushed: true, said: expect.any(String) });
+    expect(dialed()).toEqual([to(records), to(records), to(records)]);
+  });
+});
+
+describe("a wake or a start", () => {
+  async function steps(cloud: CloudHost, more: ReadyHostHomeOptions = {}) {
+    const ran: string[] = [];
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "config.json"), '{"user_id":"U"}');
+    const report = await readyHostHome(toRemoteHost(cloud), {
+      cloudId: cloud.id, reservations: offline, localGitRoot: "/Users/a/src/app", diskStep: () => 1e12,
+      castStep: () => { ran.push("cast"); return "cast"; },
+      hostSetup: () => { ran.push("setup"); return { report: { ok: true, applied: true }, spec: { packages: [], services: [], run: [] } }; },
+      loginsDeps: { pushClaude: () => { ran.push("claude"); return { pushed: true }; }, push: () => { ran.push("logins"); return { pushed: true, kept: [] }; }, sources: () => ({ home: path.join(dir, "home"), now: 0, deviceId: "D" }) },
+      toolsDeps: { required: () => ({}) as never, run: () => { ran.push("tools"); return { ok: [], installed: [], missing: [], unsupported: [], install: false }; } },
+      mirrorDeps: async () => { ran.push("mirror"); return { pushed: true, changed: 0, hash: "h" }; },
+      onProgress: (m) => ran.push(`> ${m}`),
+      ...more,
+    });
+    return { ran: ran.filter((r) => !r.startsWith(">")), said: ran.filter((r) => r.startsWith(">")), report, git: calls().length };
+  }
+
+  test("a records machine: its sign-ins and one line why, and no other step", async () => {
+    const r = await steps(records);
+    expect(r.ran).toEqual(["claude", "logins"]);
+    expect(r.said[0]).toStartWith("> no codecast update, setup, tools, git or config files: it is kept for its records");
+    expect(r.git).toBe(0);
+    expect(r.report).toMatchObject({ mirror: "not mirrored", signInsOnly: expect.any(String), logins: { pushed: true } });
+    expect(Object.keys(r.report).sort()).toEqual(["logins", "mirror", "signInsOnly"]);
+    expect((await steps(records, { skipLogins: true })).ran).toEqual([]);
+  });
+
+  test("an ordinary and a ci: machine: every step as before", async () => {
+    for (const cloud of [ordinary, ci]) {
+      const r = await steps(cloud);
+      expect(r.ran).toEqual(["cast", "setup", "claude", "logins", "tools", "mirror"]);
+      expect(r.git).toBeGreaterThan(0);
+      expect(r.report).not.toHaveProperty("signInsOnly");
+      fs.rmSync(path.join(dir, "calls"), { recursive: true });
+      fs.mkdirSync(path.join(dir, "calls"));
+    }
+  });
+
+  test("a label set since the last read holds for this very start", async () => {
+    expect((await steps(ordinary, { reservations: async () => [row("i-1", "records")] })).ran).toEqual(["claude", "logins"]);
+  });
+});
+
+test("no other file writes a login or the mirror to a machine past these functions", () => {
+  const src = path.join(import.meta.dir, "..");
+  const owners: Record<string, string[]> = {
+    // Each name is what a new caller would need to push without asking copiesTo.
+    "AGENT_AUTH_RECEIVER": ["remote/agentAuthReceiver.py.ts", "remote/renewOnly.py.ts", "remote/session-move.ts"],
+    "credentialPushScript": ["remote/credentialPush.ts", "remote/session-move.ts"],
+    "replaceFromStdin": ["remote/credentialPush.ts", "remote/session-move.ts"],
+    "pushMirrorToHostAsync": ["cloud/mirror/push.ts", "cloud/mirror/runner.ts"],
+  };
+  const files = fs.readdirSync(src, { recursive: true, encoding: "utf-8" }).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+  for (const [name, allowed] of Object.entries(owners)) {
+    expect({ name, files: files.filter((f) => new RegExp(`\\b${name}\\b`).test(fs.readFileSync(path.join(src, f), "utf-8"))).sort() }).toEqual({ name, files: allowed });
+  }
+});
