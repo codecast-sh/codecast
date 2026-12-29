@@ -50,7 +50,7 @@ import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, Ch
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
-import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
+import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
@@ -263,47 +263,6 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     const timer = setTimeout(() => setRetryState("idle"), 30_000);
     return () => clearTimeout(timer);
   }, [retryState]);
-  useWatchEffect(() => {
-    if (!isPending || !conversationId || !isConvexId(conversationId)) { setRetryVisible(false); return; }
-    const remaining = PENDING_RETRY_AFTER_MS - (Date.now() - timestamp);
-    if (remaining <= 0) { setRetryVisible(true); return; }
-    const t = setTimeout(() => setRetryVisible(true), remaining);
-    return () => clearTimeout(t);
-  }, [isPending, conversationId, timestamp]);
-  // The agent being alive and processing proves a queued message will be delivered
-  // when the current turn ends — the daemon defers injection until the pane is idle
-  // (ensureTmuxReady), so a long thinking turn legitimately holds the message. Don't
-  // offer "kill & restart" there: it would interrupt and discard live work.
-  const agentActive = isActiveAgentStatus(agentStatus);
-  const agentBooting = isBootingAgentStatus(agentStatus);
-  // Alive-but-parked (dormant/waiting/done) sessions share the booting budget:
-  // the pane heartbeats, so a pending message is one daemon pass from landing.
-  const agentAliveIdle = isAliveIdleStatus(agentStatus);
-  // Short grace after the agent flips busy→idle before escalating: the daemon
-  // injects the deferred message within its next poll, so we avoid a false
-  // "hasn't reached the agent" flash in the gap between idle and that inject.
-  const [idleGraceElapsed, setIdleGraceElapsed] = useState(false);
-  useWatchEffect(() => {
-    if (!isPending || agentActive) { setIdleGraceElapsed(false); return; }
-    // A hosted turn starts within seconds when nothing else runs, so its
-    // bubble offers Try again sooner.
-    const t = setTimeout(() => setIdleGraceElapsed(true), hostedConversation ? PENDING_HOSTED_STALL_MS : PENDING_IDLE_GRACE_MS);
-    return () => clearTimeout(t);
-  }, [isPending, agentActive, hostedConversation]);
-  // While the session is still booting/resuming/connecting, hold off the kill &
-  // restart escalation for a much longer budget (measured from when the message was
-  // sent): a cold launch — and especially a resume — routinely runs past the short
-  // idle grace before the agent flips to "working". Premature escalation here is the
-  // "Message hasn't reached the agent" false alarm that flashes during a normal boot.
-  const [bootGraceElapsed, setBootGraceElapsed] = useState(false);
-  useWatchEffect(() => {
-    if (!isPending || !(agentBooting || agentAliveIdle)) { setBootGraceElapsed(false); return; }
-    const budget = agentStatus === "resuming" ? PENDING_RESUME_GRACE_MS : PENDING_BOOT_GRACE_MS;
-    const remaining = budget - (Date.now() - timestamp);
-    if (remaining <= 0) { setBootGraceElapsed(true); return; }
-    const t = setTimeout(() => setBootGraceElapsed(true), remaining);
-    return () => clearTimeout(t);
-  }, [isPending, agentBooting, agentAliveIdle, agentStatus, timestamp]);
   // Durable, server-persisted delivery proof for this conversation's pending message —
   // the same signal the composer banner trusts (messageReachedSession). The daemon marks
   // the row "injected" the instant it lands in the tmux pane and resets it to "pending" if
@@ -320,6 +279,57 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     conversationId && isConvexId(conversationId) ? conversationId : null,
     !!isPending,
   );
+  // A Stop and send is held until the turn it stops has ended. Nothing is
+  // delivering before that, so every grace below starts at its release.
+  const heldForStop = pendingMessageHeldForStop(messageId, conversationPending);
+  const delivering = !!isPending && !heldForStop;
+  const wasHeldRef = useRef(false);
+  const releasedAtRef = useRef<number | null>(null);
+  useWatchEffect(() => {
+    if (!heldForStop && wasHeldRef.current) releasedAtRef.current = Date.now();
+    wasHeldRef.current = heldForStop;
+  }, [heldForStop]);
+  useWatchEffect(() => {
+    if (!delivering || !conversationId || !isConvexId(conversationId)) { setRetryVisible(false); return; }
+    const remaining = PENDING_RETRY_AFTER_MS - (Date.now() - (releasedAtRef.current ?? timestamp));
+    if (remaining <= 0) { setRetryVisible(true); return; }
+    const t = setTimeout(() => setRetryVisible(true), remaining);
+    return () => clearTimeout(t);
+  }, [delivering, conversationId, timestamp]);
+  // The agent being alive and processing proves a queued message will be delivered
+  // when the current turn ends — the daemon defers injection until the pane is idle
+  // (ensureTmuxReady), so a long thinking turn legitimately holds the message. Don't
+  // offer "kill & restart" there: it would interrupt and discard live work.
+  const agentActive = isActiveAgentStatus(agentStatus);
+  const agentBooting = isBootingAgentStatus(agentStatus);
+  // Alive-but-parked (dormant/waiting/done) sessions share the booting budget:
+  // the pane heartbeats, so a pending message is one daemon pass from landing.
+  const agentAliveIdle = isAliveIdleStatus(agentStatus);
+  // Short grace after the agent flips busy→idle before escalating: the daemon
+  // injects the deferred message within its next poll, so we avoid a false
+  // "hasn't reached the agent" flash in the gap between idle and that inject.
+  const [idleGraceElapsed, setIdleGraceElapsed] = useState(false);
+  useWatchEffect(() => {
+    if (!delivering || agentActive) { setIdleGraceElapsed(false); return; }
+    // A hosted turn starts within seconds when nothing else runs, so its
+    // bubble offers Try again sooner.
+    const t = setTimeout(() => setIdleGraceElapsed(true), hostedConversation ? PENDING_HOSTED_STALL_MS : PENDING_IDLE_GRACE_MS);
+    return () => clearTimeout(t);
+  }, [delivering, agentActive, hostedConversation]);
+  // While the session is still booting/resuming/connecting, hold off the kill &
+  // restart escalation for a much longer budget (measured from when the message was
+  // sent): a cold launch — and especially a resume — routinely runs past the short
+  // idle grace before the agent flips to "working". Premature escalation here is the
+  // "Message hasn't reached the agent" false alarm that flashes during a normal boot.
+  const [bootGraceElapsed, setBootGraceElapsed] = useState(false);
+  useWatchEffect(() => {
+    if (!delivering || !(agentBooting || agentAliveIdle)) { setBootGraceElapsed(false); return; }
+    const budget = agentStatus === "resuming" ? PENDING_RESUME_GRACE_MS : PENDING_BOOT_GRACE_MS;
+    const remaining = budget - (Date.now() - (releasedAtRef.current ?? timestamp));
+    if (remaining <= 0) { setBootGraceElapsed(true); return; }
+    const t = setTimeout(() => setBootGraceElapsed(true), remaining);
+    return () => clearTimeout(t);
+  }, [delivering, agentBooting, agentAliveIdle, agentStatus, timestamp]);
   const messageReachedSession = pendingMessageReachedSession(messageId, conversationPending);
   const unconfirmed = pendingMessageUnconfirmed(messageId, conversationPending);
   const holdReason = pendingMessageHoldReason(messageId, conversationPending);
@@ -347,6 +357,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const bannerState = pendingBannerState(agentStatus, {
     cloudPlacing,
     queuedToStart,
+    heldForStop,
     retryEligible: retryVisible && pendingMessageCanRetry(content),
     restartInFlight: retrying,
     idleGraceElapsed,

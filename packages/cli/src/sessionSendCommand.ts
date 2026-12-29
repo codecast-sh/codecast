@@ -24,12 +24,12 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "The text is injected into the target session as a new turn, attributed to\n" +
       "this session so the recipient (and the dashboard) can see who sent it. You\n" +
       "can message any session you can see in the feed (your own, or one shared\n" +
-      "with a team you're in). A message the target cannot take yet stays queued\n" +
+      "with a team you're in). A message the target cannot take yet is kept\n" +
       "and is delivered when it can: when it goes idle, or when its machine comes\n" +
       "back. Your session is told when there is something for you to do: the\n" +
       "target no longer exists, its terminal cannot take the message, or its\n" +
       "arrival was never confirmed. A send still waiting after 60 minutes is\n" +
-      "reported once, and stays queued. cast send <session_id> --status shows\n" +
+      "reported once, and is kept. cast send <session_id> --status shows\n" +
       "where each send stands, and --cancel stops the ones no machine has taken\n" +
       "yet (--cancel <ref> for just one, with the ref --status shows).\n\n" +
       "A send to a killed session stops and says what restarting it would cost,\n" +
@@ -38,7 +38,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "that sends it. Every other session takes the message, however long it idled.\n" +
       "An id that several sessions share stops too, and lists each by a longer id.\n\n" +
       "Detached scripts must pass --from <your session id> if the calling\n" +
-      "session cannot be detected. An unattributed message is not queued.\n\n" +
+      "session cannot be detected. An unattributed message is not sent.\n\n" +
       "The receipt says when the message arrives: now (the target is idle), at\n" +
       "its next tool call (a busy Claude Code session; a turn that makes no\n" +
       "further call takes it when it ends), when its current turn ends (other\n" +
@@ -54,7 +54,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "  cast send jx7c6zk --fyi \"main is red from 9f8e7d, not your change\"\n" +
       "  cast send jx7c6zk --status               # your last sends there: typed in, delivered\n" +
       "  cast send jx7c6zk --status --json        # the same rows for a script\n" +
-      "  cast send jx7c6zk --cancel               # stop your still queued sends there\n" +
+      "  cast send jx7c6zk --cancel               # stop your undelivered sends there\n" +
       "  cast send jx7c6zk --raw \"/model opus\"   # slash command, no wrapper\n" +
       "  cast send jx7c6zk - <<'EOF'\n" +
       "  Multi-line briefing with headings and code blocks,\n" +
@@ -71,7 +71,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
     .addOption(new Option("--intent <intent>", "inform is --fyi, done is --done, request asks for a reply").choices(SESSION_MESSAGE_INTENTS).hideHelp())
     .option("--status", "Show your recent sends to this session: when each was typed in and delivered")
     .option("--json", "With --status: the rows as JSON (created_at, status, typed_in_at, delivered_at, reason, intent, preview)")
-    .option("--cancel [ref]", "Cancel your sends to this session that are still queued, or just the one with this ref")
+    .option("--cancel [ref]", "Cancel your sends to this session that are not delivered yet, or just the one with this ref")
     .option("--raw", "Deliver the text exactly as typed, without the session-message wrapper, for the agent's own slash commands (/model opus, /effort high). Own sessions only.")
     .action(async (sessionId: string, text: string | undefined, options: SendOptions) => {
       if (options.intent) {
@@ -81,7 +81,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       if (options.cancel !== undefined) {
         if (text !== undefined) throw new Error("--cancel takes no message text");
         const extra = (["done", "fyi", "raw", "wake", "status", "json"] as const).find((flag) => options[flag]);
-        if (extra) throw new Error(`--cancel stops queued sends; it does not take --${extra}`);
+        if (extra) throw new Error(`--cancel stops sends not delivered yet; it does not take --${extra}`);
         const from = (options.from ?? io.currentSession())?.trim();
         if (!from) throw new Error("Sender session not detected. Pass --from <your session id>.");
         const ref = typeof options.cancel === "string" ? options.cancel : undefined;
@@ -141,7 +141,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
 
 // One report for every send into a session (cast send, cast role wake): what
 // reached whom, and an honest headline when the target has no live daemon to
-// take it, since the message then waits in the queue instead of arriving.
+// take it, since the message is then kept instead of arriving.
 export function printSendResult(result: any, print: (text: string) => void, opts: { target: string; label?: string; fromSession: boolean }): void {
   const to = opts.label ?? `${c.cyan}${result.to_short_id || opts.target}${c.reset}`;
   const unattributed = !result.from_short_id || result.from_short_id === "unknown";
@@ -150,14 +150,14 @@ export function printSendResult(result: any, print: (text: string) => void, opts
   const arrives = arrivalOf(result);
   if (arrives === "when_online") {
     const statusId = result.to_short_id || opts.target;
-    print(`${c.yellow}…${c.reset} queued for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. It is kept until then; a send still waiting after 60 minutes is reported once${statusId ? `: cast send ${statusId} --status shows where it stands` : ""}.`);
+    print(`${c.yellow}…${c.reset} kept for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. A send still waiting after 60 minutes is reported once${statusId ? `: cast send ${statusId} --status shows where it stands` : ""}.`);
   } else if (arrives === "held" || arrives === "with_owner" || arrives === "never") {
-    print(`${c.yellow}…${c.reset} queued for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}.`);
+    print(`${c.yellow}…${c.reset} kept for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}.`);
   } else {
     print(`${c.green}✓${c.reset} sent to ${to}${fromNote}${teamNote}${arrives ? `, arrives ${sendArrivalPhrase(arrives)}` : ""}`);
   }
   if (opts.fromSession && unattributed) {
-    print(`${c.yellow}!${c.reset} ${c.dim}the server queued this message without resolving its sender; check --from before sending again${c.reset}`);
+    print(`${c.yellow}!${c.reset} ${c.dim}the server took this message without resolving its sender; check --from before sending again${c.reset}`);
   }
   if (result.auto_owned) {
     print(`${c.dim}you now own this session — it'll sit in your inbox until dismissed (cast disown ${result.to_short_id || opts.target} to release)${c.reset}`);
