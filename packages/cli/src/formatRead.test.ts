@@ -189,8 +189,8 @@ describe("formatReadResult fits a page an agent can read whole", () => {
   test("codecast's own continue is told apart from one somebody wrote", () => {
     const line = (n: number, over = {}) => ({ line: n, role: "user", content: "continue", timestamp: at, ...over });
     const out = strip(formatReadResult({ conversation, messages: [line(1, { codecast_resume: true }), line(2)] }));
-    expect(out.match(/sent by codecast after an account limit/g)).toHaveLength(1);
-    expect(out).toMatch(/1: \S+ \(sent by codecast/);
+    expect(out.match(/codecast's own continue to a stopped session/g)).toHaveLength(1);
+    expect(out).toMatch(/1: \S+ \(codecast's own continue/);
   });
 
   test("a turn holding only tool results prints nothing unless --full", () => {

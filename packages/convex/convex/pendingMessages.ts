@@ -30,7 +30,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, isSwitchResumeSend, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { composerChannel, switchOfResumeSend, type ResumeMark, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -394,9 +394,9 @@ export async function enqueuePendingMessage(
     channel?: "composer";
     // With channel: what the person typed in the box (composerChannel).
     typed_text?: string;
-    // Codecast's own "continue" after an account limit. Never a caller's word: set
-    // where the server sends it, or once the server has traced it (pendingMessageWrites.ts).
-    codecast_resume?: boolean;
+    // Codecast's own "continue" to a stopped session. Never a caller's word: true where
+    // the server sends it, else the switch the server traced it to (pendingMessageWrites.ts).
+    codecast_resume?: ResumeMark;
     // A note the session reads on its NEXT turn, never a turn of its own: the
     // row is parked as "held" (the daemon and the retry cron read "pending"
     // only) and nothing about the conversation moves, so a session whose
@@ -732,7 +732,7 @@ export const sendMessageToSession = mutation({
       client_id: args.client_id,
       origin: args.origin,
       human: args.human === true && args.origin !== "scheduler",
-      codecast_resume: await isSwitchResumeSend(ctx, authUserId, conversation._id, args),
+      codecast_resume: await switchOfResumeSend(ctx, authUserId, conversation._id, args),
     });
   },
 });

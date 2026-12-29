@@ -65,7 +65,8 @@ export interface SwitchContinueDeps {
   file?: string;
 }
 
-export type OfferResult = { queued: number; finished: number; already: number };
+/** `continues`: the conversations taken into the queue, which the switch's report names (the server's mark on their continue rests on it). */
+export type OfferResult = { queued: number; finished: number; already: number; continues: string[] };
 
 export class SwitchContinueQueue {
   private queue: Entry[] = [];
@@ -94,7 +95,7 @@ export class SwitchContinueQueue {
    * continued under its current park joins the back of the queue.
    */
   offer(offers: SwitchContinueOffer[]): OfferResult {
-    const out: OfferResult = { queued: 0, finished: 0, already: 0 };
+    const out: OfferResult = { queued: 0, finished: 0, already: 0, continues: [] };
     for (const offer of offers) {
       const park = this.deps.parkOf(offer.conversationId, offer.sessionId);
       if (!park.owed) {
@@ -110,6 +111,7 @@ export class SwitchContinueQueue {
       }
       this.queue.push({ ...offer, offeredAt: now });
       out.queued++;
+      out.continues.push(offer.conversationId);
     }
     this.save();
     return out;

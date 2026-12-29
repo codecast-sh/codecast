@@ -35,7 +35,7 @@ export type PendingMessageInsertFields = {
   channel?: "composer";
   typedText?: string;
   // Codecast's own "continue" (schema pending_messages.codecast_resume).
-  codecastResume?: boolean;
+  codecastResume?: ResumeMark;
   createdAt: number;
   // Park the row as "held" (a standing session's turn, released by the wake
   // rail's flush) instead of "pending".
@@ -140,7 +140,7 @@ async function insertPendingMessageRow(
     origin: fields.origin,
     human: fields.human || undefined,
     ...(fields.channel ? { channel: fields.channel, ...(fields.typedText ? { typed_text: fields.typedText } : {}) } : {}),
-    ...(fields.codecastResume ? { codecast_resume: true } : {}),
+    ...(fields.codecastResume ? { codecast_resume: fields.codecastResume } : {}),
     status: fields.held || fields.queued ? ("held" as const) : ("pending" as const),
     ...(fields.queued ? { queued: true } : {}),
     ...(fields.quiet ? { quiet: true } : {}),
@@ -322,15 +322,16 @@ export async function wakeHostedConversation(
 }
 
 // ---------------------------------------------------------------------------
-// The mark on codecast's own "continue": the message that sets a session going again after its account's limit,
-// sent by the automatic pass or by `cast accounts use --continue`. A reader that must know whether anyone wrote to
+// The mark on codecast's own "continue": the message that sets a stopped session going again (its account's limit, a
+// dropped connection), sent by the automatic pass or by `cast accounts use --continue`. A reader that must know whether anyone wrote to
 // a session (Union's landing voids a reviewer's verdict when somebody did) can then leave exactly these out.
 //
 // The mark lives on the queue row (pending_messages.codecast_resume) and is computed for the reader, never taken
-// from a caller: no public function has an argument for it. The server marks its own sends. A machine sends the
-// continue itself after a switch, on the same API token its sessions hold, so that send is marked only when its
-// client id names a real, recent switch of the same person that owes this very session a continue. Whoever sends
-// first under that id can only send the word the switch was about to send, once.
+// from a caller: no public function has an argument for it. The server marks its own sends (true). A machine sends the
+// continue itself after a switch, on the same API token its sessions hold, and may pass a listed session over because
+// it needs none. So that send only points at its switch, and counts once the machine's report on that switch names the
+// session among those it took on (`continues`): a reader sees no mark before the report, or from a machine whose cast
+// reports no names. Whoever sends first under such an id can only send the word the switch was about to send, once.
 // ---------------------------------------------------------------------------
 
 /** The only text that is ever sent or read under the mark. */
@@ -346,7 +347,10 @@ export function switchContinueClientId(commandId: string, conversationId: string
   return `acct-switch-${commandId}-${conversationId}`;
 }
 
-/** Whether this switch owes the session a continue of codecast's own, not one a person's press painted an id for. */
+/** Codecast's own send, or the switch a machine's send names, which has yet to say so. */
+export type ResumeMark = true | Id<"daemon_commands">;
+
+/** Whether this switch may owe the session a continue of codecast's own, not one a person's press painted an id for. */
 export function switchOwesResume(command: Doc<"daemon_commands"> | null, userId: Id<"users">, conversationId: string, now: number): boolean {
   if (!command || command.command !== "switch_account" || String(command.user_id) !== String(userId)) return false;
   if (now - command.created_at > RESUME_MARK_MAX_AGE_MS) return false;
@@ -356,18 +360,27 @@ export function switchOwesResume(command: Doc<"daemon_commands"> | null, userId:
   return [args.conversation_ids, args.follow_ids].some((ids) => Array.isArray(ids) && ids.includes(conversationId));
 }
 
-/** Whether a send that reached a public function is the continue a switch owes this session. */
-export async function isSwitchResumeSend(
+/** The switch a send to a public function names as its own, when that switch may owe this session a continue. Never for a person's send. */
+export async function switchOfResumeSend(
   ctx: { db: any },
   userId: Id<"users">,
   conversationId: Id<"conversations">,
-  send: { content: string; client_id?: string; image_storage_id?: unknown; image_storage_ids?: unknown[] },
-): Promise<boolean> {
-  if (send.content !== RESUME_TEXT || send.image_storage_id || send.image_storage_ids?.length) return false;
+  send: { content: string; client_id?: string; human?: boolean; image_storage_id?: unknown; image_storage_ids?: unknown[] },
+): Promise<Id<"daemon_commands"> | undefined> {
+  if (send.human || send.content !== RESUME_TEXT || send.image_storage_id || send.image_storage_ids?.length) return undefined;
   const [, commandRef, conversationRef] = send.client_id?.match(SWITCH_CONTINUE_ID_RE) ?? [];
-  if (!commandRef || conversationRef !== String(conversationId)) return false;
+  if (!commandRef || conversationRef !== String(conversationId)) return undefined;
   const commandId = ctx.db.normalizeId("daemon_commands", commandRef);
-  return !!commandId && switchOwesResume(await ctx.db.get(commandId), userId, String(conversationId), Date.now());
+  return commandId && switchOwesResume(await ctx.db.get(commandId), userId, String(conversationId), Date.now()) ? commandId : undefined;
+}
+
+/** Whether the machine that ran this switch reported the session among those it took on to continue. */
+function switchContinued(command: Doc<"daemon_commands"> | null, conversationId: string): boolean {
+  if (!command?.executed_at || !command.result) return false;
+  try {
+    const { continues } = JSON.parse(command.result);
+    return Array.isArray(continues) && continues.includes(conversationId);
+  } catch { return false; }
 }
 
 /** Whether a transcript line is a marked continue: the very line its marked queue row settled on, still saying only that. */
@@ -377,5 +390,6 @@ export async function isCodecastResume(ctx: { db: any }, message: Doc<"messages"
   const row: Doc<"pending_messages"> | null = await ctx.db.query("pending_messages")
     .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", message.conversation_id).eq("client_id", message.client_id))
     .first();
-  return row?.codecast_resume === true && row.content === RESUME_TEXT && String(row.echo_message_id) === String(message._id);
+  if (!row?.codecast_resume || row.human || row.content !== RESUME_TEXT || String(row.echo_message_id) !== String(message._id)) return false;
+  return row.codecast_resume === true || switchContinued(await ctx.db.get(row.codecast_resume), String(message.conversation_id));
 }
