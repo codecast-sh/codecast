@@ -11,6 +11,8 @@ const POSTHOG = "https://us.i.posthog.com https://us-assets.i.posthog.com";
 const GOOGLE_ADS = "https://www.googletagmanager.com https://www.google.com https://googleads.g.doubleclick.net https://www.googleadservices.com";
 const AVATARS = "https://avatars.githubusercontent.com https://*.googleusercontent.com https://avatars.slack-edge.com https://a.slack-edge.com https://*.gravatar.com";
 
+const FRAMED_BY = "'self' https://local.codecast.sh";
+
 // The document policy, sent REPORT-ONLY (PARENT-10). It is the draft of the
 // policy we would enforce, so the reports it collects say exactly what
 // enforcing it would break. Nothing here blocks anything in a browser; moving
@@ -29,7 +31,7 @@ export const DOCUMENT_POLICY = [
   `object-src ${CONVEX_HTTP}`,
   "base-uri 'self'",
   "form-action 'self'",
-  "frame-ancestors 'self' https://local.codecast.sh",
+  `frame-ancestors ${FRAMED_BY}`,
 ].join("; ");
 
 // max-age only: no includeSubDomains (other hosts under codecast.sh are not
@@ -38,12 +40,21 @@ export const DOCUMENT_POLICY = [
 export const HSTS = "max-age=86400";
 
 // Pages whose one press grants something must never render inside another
-// site: a page that frames one under a decoy can steer the press. These get an
-// ENFORCED frame-ancestors 'none' and X-Frame-Options DENY regardless of the
-// report-only draft above. The agent consent page (/oauth/authorize) grants an
-// outside agent read access as the person (docs/architecture/agent-mcp.md).
+// page, ours included: a page that frames one under a decoy can steer the
+// press. The agent consent page (/oauth/authorize) grants an outside agent
+// read access as the person (docs/architecture/agent-mcp.md).
 export function isUnframeablePath(pathname: string): boolean {
   return pathname === "/oauth/authorize" || pathname.startsWith("/oauth/authorize/");
+}
+
+/** Who may frame a page, ENFORCED apart from the report-only draft above; null
+ *  for anyone. The signed-in app holds presses that share, spend and send, so
+ *  only the app itself frames it (a browser pane, and a local checkout's). The
+ *  pages made to travel, marketing and shared ones, may be embedded anywhere. */
+export function frameAncestors(pathname: string): string | null {
+  if (isUnframeablePath(pathname)) return "'none'";
+  if (seoFor(pathname) !== undefined || /^\/(share|a|r)\//.test(pathname)) return null;
+  return FRAMED_BY;
 }
 
 // Sentry's CSP security endpoint for a DSN, or null when the DSN is missing or
@@ -86,34 +97,26 @@ export interface ResponsePolicyOptions {
 const HOUR_MS = 60 * 60 * 1000;
 
 /** Pages no search engine should list.
- *  - Guest meeting links (/meet/<token>) and a call's public page
- *    (/share/call/<token>). A shared doc or plan is its team's own writing; a
- *    call is mostly other people's speech, guests' included, and a guest never
- *    chose to publish it, so its link travels as a card and never as a search
- *    result carrying their names and words.
- *  - A shared conversation (/share/<token>) and a shared message
- *    (/share/message/<token>). Shared conversations aren't meant for search
- *    engines. Only the bare token matches: docs, plans and the other shared
- *    kinds sit one level down (/share/doc/<token>) and stay listable. The
- *    header leaves link previews alone, and robots.txt must keep allowing
- *    these paths, or a crawler never sees it.
+ *  - Every link somebody shares: a conversation, message, call, doc, plan,
+ *    decision or any other kind under /share/, a guest's meeting link
+ *    (/meet/<token>) and a published page (/a/<slug>). Whoever holds the link
+ *    may read it; nobody chose to have it found by a search for a name or a
+ *    phrase in it. The header leaves link previews alone, and robots.txt must
+ *    keep allowing these paths, or a crawler never sees it.
  *  - The public repo browser (/r/<owner>/<repo>/...). Its file blobs and commit
  *    lists are thin near-duplicates under one generic title; Google indexed
  *    tens of thousands of them in Oct 2026 and they dragged the whole site down
  *    in search. robots.txt keeps allowing /r/ so crawlers can see this header. */
 export function isUnindexedPath(pathname: string): boolean {
-  return /^\/(meet|share\/call|share\/message|r)(\/|$)/.test(pathname)
-    || /^\/share\/[^/]{6,}\/?$/.test(pathname);
+  return /^\/(meet|share|a|r)(\/|$)/.test(pathname);
 }
 
 /** Pages a search engine may list: the marketing routes in sitemap.xml
- *  (lib/seoRoutes.ts), shared docs, plans and the like (/share/<kind>/...) and published pages (/a/...),
- *  which are meant to travel as links. Every other page is the signed-in app,
- *  a sign-in screen or a profile: the SPA shell, which says nothing until it
+ *  (lib/seoRoutes.ts). Every other page is a shared link, the signed-in app, a
+ *  sign-in screen or a profile: the SPA shell, which says nothing until it
  *  runs and was indexed by the tens of thousands as copies of the homepage. */
 export function isListablePage(pathname: string): boolean {
-  if (isUnindexedPath(pathname)) return false;
-  return seoFor(pathname) !== undefined || /^\/(share|a)\//.test(pathname);
+  return !isUnindexedPath(pathname) && seoFor(pathname) !== undefined;
 }
 
 /** The X-Robots-Tag a response carries, or null for a page search engines may list.
@@ -148,21 +151,20 @@ export function createResponsePolicy(options: ResponsePolicyOptions = {}): Middl
     c.header("Referrer-Policy", "strict-origin-when-cross-origin");
     c.header("Permissions-Policy", "camera=(self), microphone=(self), display-capture=(self), clipboard-read=(self), clipboard-write=(self)");
     c.header("Strict-Transport-Security", HSTS);
-    // A guest link is a door into a live meeting, and a call's public page
-    // is its people's words: one pasted somewhere public must not become a
-    // search result. A header, not a robots.txt
+    // A shared link pasted somewhere public must not become a search
+    // result. A header, not a robots.txt
     // Disallow: unfurl bots honor robots.txt too, and the card is how the
     // link is meant to travel.
     // App pages get noindex for the same reason the repo browser does: each
     // one is the SPA shell under the homepage's title.
     const pathname = new URL(c.req.url).pathname;
-    const robots = robotsDirective(pathname, !!c.res.headers.get("Content-Type")?.includes("text/html"));
+    const isHtml = !!c.res.headers.get("Content-Type")?.includes("text/html");
+    const robots = robotsDirective(pathname, isHtml);
     if (robots) c.header("X-Robots-Tag", robots);
-    if (isUnframeablePath(pathname)) {
-      c.header("X-Frame-Options", "DENY");
-      c.header("Content-Security-Policy", "frame-ancestors 'none'");
-    }
-    if (!c.res.headers.get("Content-Type")?.includes("text/html")) return;
+    if (isUnframeablePath(pathname)) c.header("X-Frame-Options", "DENY");
+    if (!isHtml) return;
+    const ancestors = frameAncestors(pathname);
+    if (ancestors) c.header("Content-Security-Policy", `frame-ancestors ${ancestors}`);
     if (shouldReport()) {
       // report-uri for Firefox and Safari; Chrome prefers report-to when the
       // named endpoint exists. Reporting-Endpoints, not Report-To: Cloudflare
