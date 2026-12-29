@@ -9,6 +9,14 @@
  *   kind "keys":   body is the provider key store, for ~/.codecast/provider-keys.json
  *   kind "agents": body is the AgentAuthBundle
  *
+ * What a laptop sends here is already narrowed to the logins Claude and Codex
+ * run on (recordsLogins.ts). With `asksBedrock` in the bundle the laptop also
+ * holds an AWS login: `wants:aws` is printed when Claude or Codex runs through
+ * Amazon Bedrock on this machine, and only then does the laptop send it.
+ *
+ * Every file replaced is noted in ~/.codecast/login-renewals.jsonl: the time,
+ * the file and the device that sent it (`from`), never a value.
+ *
  * The rule: a sign-in that is there and differs gets its new value. A missing
  * one is not created, one the laptop no longer has stays, and a path that is
  * not a plain file under plain folders is left alone (`error:`). Everything is
@@ -56,6 +64,29 @@ def there(rel):
     dest = home_path(rel)
     check_components(dest)
     return dest, read_bytes(dest)
+
+def on_bedrock():
+    # Whether Claude or Codex runs through Amazon Bedrock here, by their own settings files.
+    try:
+        with open(home_path("~/.codex/config.toml"), encoding="utf-8") as f:
+            top = re.split(r"(?m)^\\s*\\[", f.read(), maxsplit=1)[0]
+        if re.search(r"(?m)^\\s*model_provider\\s*=\\s*[\\x22\\x27]amazon-bedrock[\\x22\\x27]", top):
+            return True
+    except (OSError, ValueError):
+        pass
+    settings = read_json(home_path("~/.claude/settings.json"))
+    env = settings.get("env") if isinstance(settings, dict) else None
+    return isinstance(env, dict) and str(env.get("CLAUDE_CODE_USE_BEDROCK", "")).lower() in ("1", "true", "yes", "on")
+
+def note_renewals(dests, sender):
+    # One line per file replaced. A log that is a link or no plain file is not written through.
+    dest = os.path.join(CODECAST, "login-renewals.jsonl")
+    check_components(dest)
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    lines = "".join(json.dumps({"at": at, "login": "~/" + os.path.relpath(d, HOME), "from": sender}) + "\\n" for d in dests)
+    fd = os.open(dest, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(lines)
 
 def plan_claude(plan, body):
     def step():
@@ -234,10 +265,12 @@ def renew_main():
     try:
         payload = json.loads(sys.stdin.read())
         kind, body = payload["kind"], payload["body"]
+        sender = payload.get("from") if isinstance(payload.get("from"), str) else None
     except Exception:
         out("error:payload:invalid json")
         return 1
     written = 0
+    done = []
     token = None
     try:
         plan = compare(kind, body)
@@ -250,8 +283,14 @@ def renew_main():
                 try:
                     replace_group(group)
                     written += len(group)
+                    done.extend(dest for dest, _ in group)
                 except Exception as e:
                     plan.errors.append("%s:%s" % ("+".join("~/" + os.path.relpath(dest, HOME) for dest, _ in group), e))
+            if done:
+                try:
+                    note_renewals(done, sender)
+                except Exception as e:
+                    plan.errors.append("login-renewals:%s" % e)
     except Refused:
         out("refused:other-user")
         return 3
@@ -261,6 +300,8 @@ def renew_main():
     finally:
         if token:
             release_lock(token)
+    if kind == "agents" and body.get("asksBedrock") and on_bedrock():
+        out("wants:aws")
     for e in plan.errors:
         out("error:" + str(e).replace("\\n", " "))
     out("applied files=%d kept=%s deleted=0 env=%s trust=0" % (written, ",".join(plan.kept), ",".join(plan.env)))

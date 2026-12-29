@@ -16,6 +16,8 @@ export interface AgentAuthPushOutcome {
   /** Per-file errors the receiver reported (`<path>:<why>`). */
   errors?: string[];
   unparseableSettings?: boolean;
+  /** The machine kept for its records runs Claude or Codex through Amazon Bedrock, so its AWS login counts as theirs (recordsLogins.ts). */
+  wantsAws?: boolean;
   /** What happened there, when the machine only gets renewals (recordsHost.ts). */
   said?: string;
 }
@@ -44,6 +46,7 @@ export function parseAgentAuthReceiverOutput(stdout: string, status: number | nu
     env: list(field("env")),
     trust: Number(field("trust")) || 0,
     ...(errors.length ? { errors } : {}),
+    ...(lines.includes("wants:aws") ? { wantsAws: true } : {}),
     ...(lines.includes("settings:unparseable") ? { unparseableSettings: true } : {}),
   };
 }
