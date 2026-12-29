@@ -2994,7 +2994,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // this starts it. A press on a target that is not a server row yet waits.
   startShip: async (ctx, userId, [target, clientKey, decisionId]: [{ kind: "task" | "conversation" | "pull_request"; id: string }, string, string | undefined], result?: { agent?: boolean }) => {
     if (!isServerId(target?.id)) throw new Error("Nothing to ship yet");
-    return await startShipCore(ctx as any, userId, target, { clientKey, decisionId, agentTab: !!result?.agent });
+    return await startShipCore(ctx as any, userId, target, { clientKey, decisionId, agentTab: !!result?.agent, signed_in: true });
   },
   setPrShepherd: async (ctx, _userId, [prId, conversationId, enabled]: [string, string | undefined, boolean]) => {
     return await ctx.runMutation!((api as any).prShepherd.setShepherd, { pr_id: prId, ...(conversationId ? { conversation_id: conversationId } : {}), enabled });

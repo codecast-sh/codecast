@@ -17,7 +17,7 @@ import { emitNotification } from "../notificationRouter";
 import { carriedByAgent } from "./answerRoute";
 import { mayBeJudged } from "./judgedDiff";
 import { runWorkflowOf, shipsChange } from "./runGraph";
-import { approvalOutsideOwners } from "./decisionAccess";
+import { answeredInPerson, answersShip, approvalOutsideOwners } from "./decisionAccess";
 
 export type ApprovalGate = {
   installation_id: number;
@@ -241,7 +241,7 @@ export async function settleCardApproval(
   ctx: { db: any; scheduler: any },
   row: { _id: Id<"session_decisions">; user_id: Id<"users">; asked_user_ids?: Id<"users">[]; passed_to?: Doc<"session_decisions">["passed_to"]; workflow_run_id?: Id<"workflow_runs">; options: Array<{ label: string }>; task_id?: Id<"tasks">; conversation_id: Id<"conversations">; approval?: ApprovalStamp; approval_card?: boolean; trial?: boolean },
   verdict: { status: string; answer_index?: number },
-  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean },
   now: number,
 ): Promise<void> {
   if (verdict.status === "withdrawn") return;
@@ -259,7 +259,8 @@ export async function settleCardApproval(
     // Ship approves nothing, and the status asks again. The run's card read the change whole, so its Ship also binds to
     // the whole diff it showed, which covers a mechanism until any code changes.
     // A run's own card never clears a hold: only codecast's approval card for it does (settleApprovalCard).
-    const a = row.approval;
+    // Nor does one a session relayed or a token alone gave: the run goes on, and the status still asks the person.
+    const a = answeredInPerson(by) ? row.approval : undefined;
     if (a) for (const key of new Set([a.judged_key, ...(a.whole_key ? [a.whole_key] : [])])) {
       await ctx.db.insert("change_approvals", {
         repository: a.repository,
@@ -316,7 +317,7 @@ async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; hel
 export async function approvalCardRefusal(
   ctx: { db: any },
   row: { approval_card?: boolean; status?: string; options: Array<{ label: string }>; asked_user_ids?: Id<"users">[]; approval?: ApprovalStamp },
-  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean },
   verdict?: { status: string; answer_index?: number },
 ): Promise<string | null> {
   if (!row.approval_card || !row.approval || verdict?.status === "withdrawn") return null;
@@ -330,9 +331,10 @@ export async function approvalCardRefusal(
   }))).filter(Boolean);
   const who = names.length ? names.join(" or ") : "the person it asks";
   if (by.kind !== "user" || !by.user_id) return `Only ${who} answers this approval card, in person: a role or a policy does not.`;
-  if (carriedByAgent(by)) return `Only ${who} answers this approval card, in person: an answer a session gives for its person does not count. Answer it on the web, or from a plain shell.`;
+  if (carriedByAgent(by)) return `Only ${who} answers this approval card, in person: an answer a session gives for its person does not count. Answer it on the web or the phone.`;
   if (!asked.includes(String(by.user_id))) return `Only ${who} answers this approval card: it asks them, not you.`;
   const approving = verdict?.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
+  if (approving && !answeredInPerson(by)) return UNSIGNED_SHIP;
   const barred = !row.approval.run_id || row.approval.reason === "held";
   if (approving && barred && row.approval.pr_number !== undefined && await isPrAuthor(ctx, row.approval.repository, row.approval.pr_number, by.user_id)) {
     const others = names.length > 1 ? `; ${who} can, besides you` : "";
@@ -352,26 +354,32 @@ async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Prom
   return !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of && subagentName(n.id) === PRESENTER_SUBAGENT);
 }
 
+/** A Ship that merges, given with an api token and no session named: nothing says a person pressed it. */
+const UNSIGNED_SHIP = "This Ship merges a change, so it counts only from a person signed in: press it on the web or the phone. Nothing was recorded and the card is still open.";
+
 /**
- * Why a Ship a session relays for its person (`cast decide answer --for-human`, `via`) would not land the change its
- * card is about, refused so the card stays open for the person instead of being asked again; null for any other answer.
+ * Why a Ship would not land the change its card is about: one a session relays for its person (`cast decide answer
+ * --for-human`, `via`), or one a token alone gave. It is refused so the card stays open for the person instead of being asked again; null for any other answer.
  * The run is the one the card gates, else its change's live run, else its task's unmerged run, since that landing check reads every card on the
  * task: a driver's, which no gate takes up, or one another session posted. A relayed Revise or Drop lands nothing and
  * stands.
  */
-export async function relayedShipRefusal(
+export async function landingShipRefusal(
   ctx: { db: any },
-  row: { short_id?: string; workflow_run_id?: Id<"workflow_runs">; change_id?: Id<"code_changes">; task_id?: Id<"tasks">; options: Array<{ label: string; route?: string }>; trial?: boolean },
-  by: { via?: Id<"conversations">; agent_tab?: boolean },
-  verdict?: { status: string; answer_index?: number },
+  row: { change_id?: Id<"code_changes">; short_id?: string; workflow_run_id?: Id<"workflow_runs">; task_id?: Id<"tasks">; options: Doc<"session_decisions">["options"]; card?: Doc<"session_decisions">["card"]; trial?: boolean },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean },
+  verdict?: { status: string; answer_index?: number; answer_text?: string },
 ): Promise<string | null> {
-  // A trial's answer only records what the person would have done: nothing lands on it.
-  if (row.trial || !carriedByAgent(by) || verdict?.status !== "answered" || !shipOption(row.options[verdict.answer_index ?? -1])) return null;
+  if (by.kind !== "user" || row.trial || !verdict || answeredInPerson(by)) return null;
+  // A pick without a matching gate edge leaves the words to route the run.
+  const readings = [verdict, { status: verdict.status, answer_text: verdict.answer_text }];
+  if (!readings.some((v) => answersShip(row, v))) return null;
   const task: Doc<"tasks"> | null = !row.workflow_run_id && !row.change_id && row.task_id ? await ctx.db.get(row.task_id) : null;
   const runId = row.workflow_run_id ?? task?.workflow_run_id;
   const change: Doc<"code_changes"> | null = !runId && row.change_id ? await ctx.db.get(row.change_id) : null;
   const run: Doc<"workflow_runs"> | null = runId ? await ctx.db.get(runId) : change ? await liveRunOfChange(ctx, change) : null;
   if (!run || (task && run.status === "completed") || !(await landsOnOwnShip(ctx, run))) return null;
+  if (!by.via) return UNSIGNED_SHIP;
   return `Your human answers this one on the card: its Ship lands a change, and the landing counts only a Ship they give themself, so one you pass on would only have them asked again. Nothing was recorded and the card is still open. Point them to ${row.short_id ?? "the card"} and leave it to them.`;
 }
 
@@ -438,7 +446,7 @@ async function runOfYes(ctx: { db: any }, taskId: Id<"tasks">, at: number): Prom
 /**
  * The engineer's yes recorded before the run built anything (ct-98540): a card asked as the pre-build question
  * (`cast decide --station pre-build` on the run's task; the asker must use that station, recorded on ct-98540), answered yes in
- * person (a user's own answer, not given through a session) by someone main's engineers file lists, before the run's
+ * person (a user's own answer, not given through a session or by a token alone) by someone main's engineers file lists, before the run's
  * attempt began. The newest such answer, or null. It covers judged paths only, never a mechanism, and binds to the
  * judged diff the run first pushed (changeApprovals.settle records it then). A run with a change takes it only as the
  * next run created after it (runOfYes).
@@ -450,7 +458,7 @@ export async function preBuildYes(ctx: { db: any }, run: { _id?: Id<"workflow_ru
   const startedAt = run.visits_reset_at ?? run.created_at;
   for (const d of cards) {
     if (d.station !== PRE_BUILD_STATION) continue;
-    if (d.answered_by?.kind !== "user" || carriedByAgent(d.answered_by) || (d.resolved_at ?? Infinity) > startedAt) continue;
+    if (d.answered_by?.kind !== "user" || carriedByAgent(d.answered_by) || d.answered_by.by_token || (d.resolved_at ?? Infinity) > startedAt) continue;
     if (!engineers.some((e) => e.user_id === String(d.answered_by.id))) continue;
     if (!saysYes(d.options?.[d.answer_index ?? -1]?.label)) continue;
     if (run.change_id && String(await runOfYes(ctx, run.task_id, d.resolved_at)) !== String(run._id)) continue;

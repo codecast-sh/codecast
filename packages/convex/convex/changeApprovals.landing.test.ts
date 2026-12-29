@@ -146,7 +146,7 @@ describe("a landing commit, with no pull request", () => {
     expect(card.approval.pr_number).toBeUndefined();
     expect(card.context_md).toContain(`https://github.com/${REPO}/commit/${SQUASH}`);
     expect(w.run().landing.approval).toMatchObject({ card_id: card._id, card_key: "whole:w1:mechanism" });
-    await settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_ashot" as any }, 50);
+    await settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_ashot" as any, signed_in: true }, 50);
     const approval = w.db._tables.change_approvals.find((a: any) => a.decision_id === card._id);
     expect(approval).toMatchObject({ workflow_run_id: "run1", judged_key: "whole:w1", head_sha: SQUASH, source: "card" });
     expect(approval.pr_number).toBeUndefined();
@@ -160,7 +160,7 @@ describe("a landing commit, with no pull request", () => {
     const stamp: any = await approvalStampFor(w.ctx as any, "run1" as any);
     expect(stamp).toEqual({ approval: { repository: REPO, run_id: "run1", sha: SQUASH, judged_key: "k1", whole_key: "whole:w1", files: [JUDGED] } });
     const own = { _id: "sd_own", user_id: "host", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log", ...stamp };
-    await settleCardApproval(w.ctx as any, own as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "host" as any }, 60);
+    await settleCardApproval(w.ctx as any, own as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "host" as any, signed_in: true }, 60);
     expect(w.db._tables.change_approvals.map((a: any) => [a.judged_key, a.workflow_run_id, a.head_sha, a.pr_number])).toEqual([["k1", "run1", SQUASH, undefined], ["whole:w1", "run1", SQUASH, undefined]]);
     // A carry moves the landing on: the stamp follows only once the new commit's status is worked out.
     w.run().landing = { ...w.run().landing, sha: CARRIED };
@@ -183,7 +183,7 @@ describe("a landing commit, with no pull request", () => {
     expect(await (settle as any)._handler(w.ctx, { ...run2, whole_key: "w2" })).toMatchObject({ state: "pending", description: "needs Ashot: the review called it a mechanism" });
     // A Revise on the new run's own card takes back the earlier run's yes too: an earlier yes never outlives a later no.
     const revise = { _id: "sd_own2", workflow_run_id: "run2", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log" };
-    await settleCardApproval(w.ctx as any, revise as any, { status: "answered", answer_index: 1 }, { kind: "user", user_id: "host" as any }, 70);
+    await settleCardApproval(w.ctx as any, revise as any, { status: "answered", answer_index: 1 }, { kind: "user", user_id: "host" as any, signed_in: true }, 70);
     expect(w.db._tables.change_approvals[0].revoked_at).toBe(70);
     expect(await (settle as any)._handler(w.ctx, run2)).toMatchObject({ state: "pending" });
   });

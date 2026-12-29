@@ -57,8 +57,8 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
   const NEXT = "c".repeat(40);
   const ctxOf = (db: any) => ({ db, scheduler: { runAfter: async () => {} } });
   /** A person answers a card through the real answer path (sessionDecisions.answerCore): on the web, or from a session. */
-  const answerAs = (db: any, card: any, userId: string, o: { session_id?: string; for_human?: boolean; answer_index?: number } = {}) =>
-    answerCore(ctxOf(db) as any, { userId: userId as any }, { decision_id: card.short_id, answer_index: o.answer_index ?? 0, ...(o.session_id ? { session_id: o.session_id } : {}), ...(o.for_human ? { for_human: true } : {}) });
+  const answerAs = (db: any, card: any, userId: string, o: { session_id?: string; for_human?: boolean; token?: boolean; answer_index?: number } = {}) =>
+    answerCore(ctxOf(db) as any, { userId: userId as any, signed_in: !o.token }, { decision_id: card.short_id, answer_index: o.answer_index ?? 0, ...(o.session_id ? { session_id: o.session_id } : {}), ...(o.for_human ? { for_human: true } : {}) });
 
   test("no judged file and not a mechanism goes green with no person; the model read the diff, its files and the repo's definition, never the title, body or commits", async () => {
     stubs();
@@ -244,6 +244,9 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
     // A dismissal by someone the card did not ask, through the one resolve path every surface takes: refused.
     const { finalizeAnswer } = await import("./sessionDecisions");
     await expect(finalizeAnswer(ctxOf(db) as any, db._tables.session_decisions.find((d: any) => d._id === card._id), { status: "dismissed" } as any, { kind: "user", id: "u_cam", user_id: "u_cam" as any }, { deliver: false })).rejects.toThrow("Only Ashot or Jason answers this approval card");
+    stillOpen();
+    // Ashot's token with no session named: any agent on his machine could send it.
+    expect(await answerAs(db, card, "u_ashot", { token: true })).toEqual({ error: expect.stringContaining("press it on the web or the phone") });
     stillOpen();
     // Ashot himself, on the web: the hold clears and the card closes.
     expect(await answerAs(db, card, "u_ashot")).not.toHaveProperty("error");

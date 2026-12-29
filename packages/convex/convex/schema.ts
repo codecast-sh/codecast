@@ -5695,6 +5695,8 @@ export default defineSchema({
         via: v.optional(v.id("conversations")),
         // The recorded route (lib/answerRoute.ts).
         agent_tab: v.optional(v.boolean()),
+        // Given with an api token and no session named: whose machine asked, not that the person did (decisionAccess answeredInPerson).
+        by_token: v.optional(v.boolean()),
       })
     ),
     // Set when a role answered under a grant.

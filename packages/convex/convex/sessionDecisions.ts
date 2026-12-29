@@ -90,9 +90,8 @@ import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
 import { optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { AGENT_TAB_REFUSED, answeredByStamp, carriedByAgent, HOSTED_ANSWER_IN_PERSON, newAnswerDetail, refusalOnRoute } from "./lib/answerRoute";
-import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
+import { approvalCardRefusal, approvalStampFor, landingShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 import { GATE_PRESENT_AGAIN } from "./lib/runLive";
-
 export const optionValidator = v.object({
   label: v.string(),
   description: v.optional(v.string()),
@@ -753,20 +752,18 @@ export const handUpStranded = internalMutation({
     return done;
   },
 });
-
 // ── Answers ───────────────────────────────────────────────────────────────────
-
 // Verdict shape, the asker's answer label and per-kind validation live in
 // lib/decisionVerdict.ts (pure, no ctx).
 export { answerLabel, normalizeVerdict, verdictOfRow, type Verdict };
-
 // signed_in: a person answering from the app with their own sign-in (the
 // web's resolve and dispatch rail), never through an api token, which the
 // session that asked holds too. presence: the grant string a passkey
 // confirmation handed that person's client (passkeys.ts presenceBegin). Only
-// Vault's Ask first reads them (secretApprovalRefusal).
-export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; presence?: string };
-
+// Vault's Ask first reads that (secretApprovalRefusal). texted: a text from
+// the person's own number (channels/linqInbound.ts), which counts for a Ship
+// (lib/decisionAccess answeredInPerson) and for nothing that asks a sign-in.
+export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean; presence?: string };
 export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assistant's question";
 
 // A hosted conversation's question is its consent gate
@@ -795,15 +792,13 @@ async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy)
   if (by.kind === "user" && by.signed_in && String(by.user_id ?? "") === String(conversation.user_id) && !carriedByAgent(by)) return null;
   return FOLDER_MOVE_ANSWER_REFUSED;
 }
-
 // Every refusal a resolve path checks before it writes: a hosted
 // conversation's question is its owner's, and a Vault Ask first decision is a
 // signed-in person's, whose Approve takes a passkey (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
-export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  return refusalOnRoute(by, async (by) => (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, carriedByAgent(by) ? AGENT_TAB_REFUSED : null, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict)));
+export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index" | "answer_text">): Promise<string | null> {
+  return refusalOnRoute(by, async (by) => (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, carriedByAgent(by) ? AGENT_TAB_REFUSED : null, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await landingShipRefusal(ctx, row, by, verdict)));
 }
-
 // The one place a decision is resolved, for every path (web resolve, CLI
 // answer, a role under a grant, a stack auto default, a dismissal). First
 // writer wins: a row that is no longer open is left alone. A card still with
@@ -2058,11 +2053,9 @@ export const recommend = mutation({
 // a session answers AS the session's human, because they told their agent to
 // in that conversation. It is recorded as their answer with the session as
 // its route (answered_by.via). An agent account speaks for nobody, and a
-// session never answers a question it asked or Ships a landing (relayedShipRefusal).
-
+// session never answers a question it asked or Ships a landing (landingShipRefusal).
 export const SESSION_CANNOT_ANSWER_AS_PERSON =
   "A session cannot answer as a person on its own judgment. If your human explicitly told you in this conversation to answer this decision (or agreed to this choice), pass --for-human. Otherwise they answer it from the web or a plain shell; only the holder role under a grant answers on its own.";
-
 async function answererFor(
   ctx: Ctx,
   auth: { userId: Id<"users"> },
@@ -2111,19 +2104,21 @@ async function answererFor(
   if (await userMayRead(ctx, auth.userId, row)) return { kind: "user", id: String(auth.userId), user_id: auth.userId };
   return { error: "Unauthorized: not your decision" };
 }
-
 export async function answerCore(
   ctx: Ctx,
-  auth: { userId: Id<"users"> },
+  // `signed_in`, `texted`: how the person reached us, said by a caller that knows (AnsweredBy), never by a client.
+  auth: { userId: Id<"users">; signed_in?: boolean; texted?: boolean },
   args: { decision_id: string; session_id?: string; for_human?: boolean; answer_index?: number; answer_json?: any; answer_text?: string; agent_tab?: boolean },
 ): Promise<any> {
   const row = await findDecision(ctx, args.decision_id);
   if (!row) return { error: "Decision not found" };
   if (row.status !== "pending" && row.status !== "checking") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
   const now = Date.now();
-  const answerer = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
-  if ("error" in answerer) return answerer;
-  const by: AnsweredBy = args.agent_tab ? { ...answerer, agent_tab: true } : answerer;
+  const who = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
+  if ("error" in who) return who;
+  const by: AnsweredBy = { ...who, ...(args.agent_tab ? { agent_tab: true } : {}),
+    ...(who.kind === "user" && !who.via && auth.signed_in ? { signed_in: true } : {}),
+    ...(who.kind === "user" && !who.via && auth.texted ? { texted: true } : {}) };
   // With its readers, only its own people answer (a person at their own word through --for-human among them).
   if (!takesAnswerFrom(row, by.kind === "user" ? by.user_id : null)) return { error: `Decision is ${row.status}`, ...resolvedSummary(row) };
   const refusal = await answerRefusal(ctx, row, by);
@@ -2150,10 +2145,9 @@ export const answer = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
-    return answerCore(ctx, auth, args);
+    return answerCore(ctx, { userId: auth.userId }, args);
   },
 });
-
 // `cast decide show`: one decision with its document, for a role reading its
 // ladder or an agent re-reading its own ask. A pure read, so a query: as a
 // mutation it queued behind writes and re-ran on every write to the rows it
@@ -2197,7 +2191,6 @@ export const resolve = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-
     const row = await ctx.db.get(args.decision_id);
     if (!row) throw new Error("Decision not found");
     if (!(await userMayRead(ctx, userId, row))) throw new Error("Unauthorized: not your decision");
@@ -2350,7 +2343,6 @@ export async function grantCore(
   }
   return { id, already_granted: false, expires_at: now + GRANT_TTL_MS, forced: !history.eligible };
 }
-
 // Web only: grants come from the card's "Let this role answer questions like
 // this here" or from a stack's page (decisionStacks.delegateStack).
 // No api token path: every agent session holds its host's token, and a
