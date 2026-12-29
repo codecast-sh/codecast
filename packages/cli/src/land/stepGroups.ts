@@ -1,3 +1,4 @@
+import type { EventEmitter } from "node:events";
 import type { ChildProcess } from "../proc.js";
 import { watchSteps } from "./stepProgress.js";
 
@@ -39,4 +40,35 @@ export function stepGroups() {
 
   const watch = (dir: string) => watchSteps(dir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
   return { trackStep, stopSteps, watch };
+}
+
+/** Keep listening until exit, since a second signal (including one re-raised by a lock handler)
+ * must not interrupt the first signal's wait for the group and lease. */
+export function onStepSignal(signals: EventEmitter, handle: (code: number) => void, hangup = false) {
+  const codes = { SIGINT: 130, SIGTERM: 143, ...(hangup ? { SIGHUP: 129 } : {}) };
+  let stopping = false;
+  const handlers = Object.entries(codes).map(([sig, code]) => [sig, () => {
+    if (stopping) return;
+    stopping = true;
+    handle(code);
+  }] as const);
+  for (const [sig, listener] of handlers) signals.on(sig, listener);
+  return () => { for (const [sig, listener] of handlers) signals.off(sig, listener); };
+}
+
+/** Fit the stop and release inside the runner's 10s kill grace. If a deploy is still running,
+ * leave the turn to lapse so another machine cannot immediately push over it. */
+export async function stopThenRelease(stop: (ms: number) => Promise<boolean>, release: () => Promise<unknown>, log?: (line: string) => void) {
+  const budget = 8000;
+  const until = Date.now() + budget;
+  if (!await stop(budget)) {
+    log?.(`A deploy step did not stop within ${budget / 1000}s. The lease stays held until it lapses.`);
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([release(), new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, until - Date.now())); })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

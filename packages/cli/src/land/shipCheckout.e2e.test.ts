@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { holdRepoLease } from "./repoLease.js";
 import { makePlan, runPlan, type ShipPlan } from "./shipCheckout.js";
 
@@ -89,6 +90,33 @@ const said = (text: string, ms: number) => ({ type: "assistant", timestamp: at(m
 const DIRECT = `[ship]\nmode = "direct"\ncheck = "test ! -e BROKEN"\ntests = false\n\n[[ship.deploy]]\nname = "backend"\nwhen = ["server/**"]\nrun = "git rev-parse HEAD > ../deployed-at && test -z \\"$(git log origin/main..HEAD --format=%s | grep -v . )\\""\nstage = "before_push"\n`;
 
 describe("cast ship checkout, direct mode", () => {
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
+    test(`${signal} to the ship alone stops its deploy group before releasing the turn`, async () => {
+      const command = "trap 'echo stopped >> ../order; exit 0' TERM; bash -c 'touch ../started; sleep 2; touch ../finished'; wait";
+      const w = world({ "server/api.ts": "1\n" }, DIRECT.replace(/^run = .*$/m, `run = "${command}"`));
+      write(w.shared, "server/api.ts", "2\n");
+      const before = w.originLog();
+      const dir = path.dirname(w.shared);
+      const ship = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+        import { makePlan, runPlan } from ${JSON.stringify(path.join(import.meta.dir, "shipCheckout.ts"))};
+        import { appendFile } from "node:fs/promises";
+        await runPlan(await makePlan(process.cwd(), {}), {
+          lease: async () => async () => {
+            await appendFile("../order", "released\\n");
+          },
+        });
+      `], { cwd: w.shared, env: { ...ENV, PATH: process.env.PATH!, HOME: sandbox, CODECAST_DIR: process.env.CODECAST_DIR! }, stderr: "inherit" });
+      await pollUntil(() => fs.existsSync(path.join(dir, "started")), "the detached deploy to start");
+      ship.kill(signal);
+      await ship.exited;
+      await pollUntil(() => fs.existsSync(path.join(dir, "finished")) || fs.existsSync(path.join(dir, "order")), "the deploy to finish or stop");
+      expect(fs.existsSync(path.join(dir, "finished"))).toBe(false);
+      expect(ship.exitCode).toBe(code);
+      expect(read(dir, "order")).toBe("stopped\nreleased\n");
+      expect(w.originLog()).toBe(before);
+    }, 20_000);
+  }
+
   test("losing the turn stops a running deploy and prevents the push", async () => {
     const command = "trap 'exit 0' TERM; bash -c 'touch ../started; sleep 1; touch ../finished'; wait";
     const w = world({ "server/api.ts": "1\n" }, DIRECT.replace(/^run = .*$/m, `run = "${command}"`));
