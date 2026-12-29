@@ -75,7 +75,7 @@ function setup(fetchPage: CleanupDeps["fetchPage"], extra: Partial<CleanupDeps["
   const deps: CleanupDeps = {
     signedIn: async () => true,
     fetchPage,
-    files: { localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra },
+    files: { deletes: () => true, localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra },
     log: (line) => lines.push(line),
     now: () => clock,
     ...more,

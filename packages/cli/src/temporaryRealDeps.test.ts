@@ -6,7 +6,7 @@ import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { registerOpencodeStore } from "./opencodeStorage.js";
 import { probeForExec } from "./workers/operations.js";
-import { PS_ARGS, PS_OPTIONS, realCleanupDeps, runAgentCommand } from "./temporaryCleanup.js";
+import { PS_ARGS, PS_OPTIONS, deletingIsOn, realCleanupDeps, runAgentCommand } from "./temporaryCleanup.js";
 
 // The pieces of the real dependencies that the cleanup's other tests replace: the agent command and the PATH it runs on, the call to the
 // server, the OpenCode stores and the shape of the `ps` call. Nothing here runs a real agent, `ps` or `lsof`.
@@ -15,7 +15,12 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-real-deps-"));
 const savedPath = process.env.PATH;
 const savedHome = process.env.HOME;
 const LIMIT = loadScaledMs(15_000);
-beforeAll(() => { process.env.HOME = path.join(scratch, "home"); });
+const configFile = path.join(isolated.dir, "config.json");
+const switchDeleting = (value: unknown) => fs.writeFileSync(configFile, JSON.stringify({ temporary_files_delete: value }));
+beforeAll(() => {
+  process.env.HOME = path.join(scratch, "home");
+  switchDeleting(true); // these tests are about a machine that deletes; what the switch does has its own tests below
+});
 afterEach(() => { process.env.PATH = savedPath; });
 afterAll(() => {
   process.env.PATH = savedPath;
@@ -110,6 +115,35 @@ describe("the Codex profile homes", () => {
     const { createRemover } = await import("./temporaryLocalFiles.js");
     const out = await createRemover({ ...deps.files, claudeConfigDirs: () => [], codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - 3_600_000 });
     expect(out).toEqual([expect.objectContaining({ agent: "codex", action: "deleted", target: copy })]);
+  });
+});
+
+describe("the switch for deleting", () => {
+  afterEach(() => { fs.rmSync(configFile, { recursive: true, force: true }); switchDeleting(true); });
+
+  test.each<[string, () => void]>([
+    ["no config.json", () => fs.rmSync(configFile)],
+    ["a config.json without the key", () => fs.writeFileSync(configFile, "{}")],
+    ["one that is not JSON", () => fs.writeFileSync(configFile, '{"temporary_files_delete": true')],
+    ["one that is a list", () => fs.writeFileSync(configFile, "[true]")],
+    ["one that cannot be read as a file", () => { fs.rmSync(configFile); fs.mkdirSync(configFile); }],
+    ["false", () => switchDeleting(false)],
+    ["the word true", () => switchDeleting("true")],
+    ["the number 1", () => switchDeleting(1)],
+  ])("%s is off", async (_name, write) => {
+    write();
+    expect(deletingIsOn()).toBe(false);
+    const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+    expect(deps.files.deletes?.()).toBe(false);
+  });
+
+  test("it is read again on every ask, so a change needs no restart", async () => {
+    const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+    expect(deps.files.deletes?.()).toBe(true);
+    switchDeleting(false);
+    expect(deps.files.deletes?.()).toBe(false);
+    switchDeleting(true);
+    expect(deps.files.deletes?.()).toBe(true);
   });
 });
 
