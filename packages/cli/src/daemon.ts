@@ -31755,6 +31755,7 @@ async function main(): Promise<void> {
   // finished, so a resume or a kill it was holding is offered to us now instead
   // of after the two minute grace window.
   void releaseStrandedCommandClaims(config).catch(() => {});
+  void import("./run/runRepos.js").then((m) => m.settleRunRepos()).catch(() => {});
 
   // Register this device EARLY + on its own interval, so device presence never
   // depends on the rest of (potentially slow/headless-stalling) init. Logs the

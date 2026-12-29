@@ -5,7 +5,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { heldReason, treePolicyFile } from "../workspace/treePolicy.js";
-import { runnerHeld } from "./runnerHold.js";
+import { hardwareId } from "../machineKey.js";
+import { isRecordsReservation } from "@codecast/shared/contracts";
+import { ownReservationFile, readOwnReservation } from "../workspace/ownReservation.js";
+import { runnerHeld, runnerReserved } from "./runnerHold.js";
 
 let state: IsolatedCodecastDir;
 let home: string;
@@ -72,4 +75,40 @@ test.each<[string, unknown, boolean]>([
 test("text that is no JSON", () => {
   fs.writeFileSync(treePolicyFile(), "{ hold");
   expect(both(path.join(home, "real", "run"))).toBe(true);
+});
+
+/** The runner's reading of the machine's own reservation, held to readOwnReservation's for the id `me`. */
+const reserved = () => runnerReserved({ fs, path, platform: os.platform(), dir: path.dirname(ownReservationFile()), sh: (cmd, argv) => ({ out: Bun.spawnSync([cmd, ...argv]).stdout.toString() }) });
+const binding = (v: unknown) => fs.writeFileSync(path.join(path.dirname(ownReservationFile()), ".device_binding.json"), JSON.stringify(v));
+const me = "0123456789abcdef";
+const hw = hardwareId() || "none";
+
+test.each<[string, unknown, boolean]>([
+  ["no reservation", { device_id: me, reserved_for: null, read_at: 1 }, false],
+  ["another purpose", { device_id: me, reserved_for: "build line", read_at: 1 }, false],
+  ["records named later in the text", { device_id: me, reserved_for: "keep records", read_at: 1 }, false],
+  ["kept for its records", { device_id: me, reserved_for: "  Records, until further notice", read_at: 1 }, true],
+  ["never read", undefined, true],
+  ["another machine's answer", { device_id: "fedcba9876543210", reserved_for: null, read_at: 1 }, true],
+  ["no time of reading", { device_id: me, reserved_for: null }, true],
+  ["a label that is no text", { device_id: me, reserved_for: 1, read_at: 1 }, true],
+  ["no label at all", { device_id: me, read_at: 1 }, true],
+  ["null for a file", null, true],
+])("own reservation: %s", (_name, own, kept) => {
+  binding({ hw, id: me });
+  if (own !== undefined) fs.writeFileSync(ownReservationFile(), JSON.stringify(own));
+  const theirs = readOwnReservation(me);
+  expect(reserved()).toBe(!theirs.known || isRecordsReservation({ reserved_for: theirs.reservedFor }));
+  expect(reserved()).toBe(kept);
+});
+
+test("a machine that cannot tell its own id counts as kept", () => {
+  fs.writeFileSync(ownReservationFile(), JSON.stringify({ device_id: me, reserved_for: null, read_at: 1 }));
+  expect(reserved()).toBe(true);
+  binding({ hw, id: "" });
+  expect(reserved()).toBe(true);
+  // Copied from another machine, answer and all.
+  if (hardwareId()) { binding({ hw: "other-hardware", id: me }); expect(reserved()).toBe(true); }
+  binding({ hw, id: me });
+  expect(reserved()).toBe(false);
 });

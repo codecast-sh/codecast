@@ -122,7 +122,7 @@ describe("a repository that is held", () => {
         const asked = await asking(go);
         expect(originMain(at)).toBe(tip);
         expect(asked).toHaveLength(1);
-        for (const part of [" -c gc.auto=0 -c maintenance.auto=false fetch ", " --no-prune "]) expect(asked[0]).toContain(part);
+        for (const part of [" -c gc.auto=0 -c maintenance.auto=false -c gc.pruneExpire=never fetch ", " --no-prune "]) expect(asked[0]).toContain(part);
       }
       expect(git(at, "for-each-ref", "refs/remotes/origin/gone")).not.toBe("");
       expect(heldFromFetching(at)).toBe(false);

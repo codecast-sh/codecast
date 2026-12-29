@@ -30,6 +30,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { noCleanup } from "./gitNoCleanup.js";
 import { execFileAsync } from "./proc.js";
 import { runGitGroup } from "./gitGroup.js";
 import { isPidAlive } from "./pidAlive.js";
@@ -83,7 +84,7 @@ export interface FetchOptions {
 export const pruning = { allowed: false };
 
 /** For a fetch that must start none of git's clean-up. */
-export const NO_CLEANUP: readonly string[] = ["gc.auto=0", "maintenance.auto=false"];
+export const NO_CLEANUP: readonly string[] = noCleanup();
 
 /** The git directory every worktree of `cwd`'s repository shares, or null outside one. */
 export async function gitCommonDir(cwd: string, env?: NodeJS.ProcessEnv): Promise<string | null> {

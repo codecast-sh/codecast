@@ -20,7 +20,8 @@
  * Ideas from pandora (MIT): pandora/engine/runner.py, pandora/executor/incus.py.
  */
 
-import { runnerHeld } from "./runnerHold.js";
+import { noCleanup, switchOffCleanup } from "../gitNoCleanup.js";
+import { runnerHeld, runnerReserved } from "./runnerHold.js";
 import { runnerSlots, type SlotMeta, type SlotsCtx } from "./runnerSlots.js";
 
 export type RunPhase = "queued" | "preparing" | "running" | "collecting" | "done";
@@ -92,7 +93,7 @@ export interface HostInfoWire {
   slots: number;
 }
 
-export async function hostRunnerMain(args: string[], parts: { slots: typeof runnerSlots; held: typeof runnerHeld }): Promise<number> {
+export async function hostRunnerMain(args: string[], parts: { slots: typeof runnerSlots; held: typeof runnerHeld; reserved: typeof runnerReserved; noCleanup: typeof noCleanup; switchOffCleanup: typeof switchOffCleanup }): Promise<number> {
   const gbm = (process as unknown as { getBuiltinModule(name: string): unknown }).getBuiltinModule;
   const fs = gbm("node:fs") as typeof import("node:fs");
   const path = gbm("node:path") as typeof import("node:path");
@@ -621,7 +622,7 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     // owns every object it holds: a gc in the checkout can never take one from under a slot.
     const bare = path.join(ROOT, "repos", `${path.basename(want)}-${repoKey(want).slice(0, 8)}.git`);
     const pendingId = rest[3];
-    return await withLock(`prep-${repoKey(want)}`, () => {
+    return await withLock(`prep-${repoKey(want)}`, async () => {
       const checkout = sh("git", ["-C", want, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
       // On a held machine the mirror stays as it is, borrowed objects and all; the laptop's push still lands in it.
       const keep = held();
@@ -630,18 +631,20 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
         fs.mkdirSync(path.dirname(bare), { recursive: true });
         if (keep && fs.existsSync(bare)) fs.renameSync(bare, `${bare}.kept-${now()}`);
         else rmTree(bare);
-        if (!checkout.ok || !sh("git", ["clone", "-q", "--bare", "--local", "--no-tags", checkout.out, bare], { timeoutMs: 600_000 }).ok) {
+        if (!checkout.ok || !sh("git", ["clone", "-q", ...parts.noCleanup().flatMap((s) => ["-c", s]), "--bare", "--local", "--no-tags", checkout.out, bare], { timeoutMs: 600_000 }).ok) {
           rmTree(bare);
           must("git", ["init", "-q", "--bare", bare], "init repo");
         }
       }
+      // Any fetch or push may start git's own clean-up: switched off before the first one, held or not, here and in every
+      // mirror beside this one. A value set by hand stays.
+      await parts.switchOffCleanup({ fs, path, settings: parts.noCleanup(), git: (argv) => sh("git", argv) }, path.dirname(bare));
       const alternates = path.join(bare, "objects", "info", "alternates");
-      if (!keep && fs.existsSync(alternates)) {
-        // A mirror made by an older runner borrowed the checkout's objects: copy what it uses into its own store, once.
-        if (sh("git", ["-C", bare, "repack", "-a", "-d", "-q"], { timeoutMs: 600_000 }).ok) fs.rmSync(alternates, { force: true });
+      if (!keep && fs.existsSync(alternates) && !parts.reserved({ fs, path, platform: PLATFORM, dir: STATE_DIR, sh })) {
+        // A mirror made by an older runner borrowed the checkout's objects: copy what it uses into its own store, once. -k keeps
+        // what nothing refers to any more. Not on a machine kept for its records, or that may be.
+        if (sh("git", ["-C", bare, "repack", "-a", "-d", "-k", "-q"], { timeoutMs: 600_000 }).ok) fs.rmSync(alternates, { force: true });
       }
-      // Git tidies up by itself after a push, repacking what is there: not while the machine is held.
-      sh("git", ["-C", bare, "config", ...(keep ? ["gc.auto", "0"] : ["--unset", "gc.auto"])]);
       if (checkout.ok && !keep) {
         // The checkout's refs, copied in (nothing is pruned: gitFetch.ts says why): local, quick, and they tell the
         // laptop what the host already has.
@@ -790,5 +793,5 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
 
 /** The program the host runs: the function's own source, called on argv. */
 export function hostRunnerSource(): string {
-  return `if (typeof process.getBuiltinModule !== "function") { process.stderr.write("cast run host: this host's bun (" + (process.versions.bun || "?") + ") is too old for cast run; upgrade it with: bun upgrade\\n"); process.exit(70); }\n(${hostRunnerMain.toString()})(process.argv.slice(2), { slots: (${runnerSlots.toString()}), held: (${runnerHeld.toString()}) }).then((c) => process.exit(c), (e) => { process.stderr.write("cast run host: " + (e && e.stack || e) + "\\n"); process.exit(70); });\n`;
+  return `if (typeof process.getBuiltinModule !== "function") { process.stderr.write("cast run host: this host's bun (" + (process.versions.bun || "?") + ") is too old for cast run; upgrade it with: bun upgrade\\n"); process.exit(70); }\n(${hostRunnerMain.toString()})(process.argv.slice(2), { slots: (${runnerSlots.toString()}), held: (${runnerHeld.toString()}), reserved: (${runnerReserved.toString()}), noCleanup: (${noCleanup.toString()}), switchOffCleanup: (${switchOffCleanup.toString()}) }).then((c) => process.exit(c), (e) => { process.stderr.write("cast run host: " + (e && e.stack || e) + "\\n"); process.exit(70); });\n`;
 }
