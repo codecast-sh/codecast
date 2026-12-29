@@ -235,6 +235,15 @@ describe("what the stopped session says", () => {
     expect(w.kept).toMatchObject({ reserved_for: "records, one more week", records_allow: list });
     expect(w.jobs).toEqual([]);
   });
+  test("the list is set without the words of the reservation, which stay letter for letter", async () => {
+    const list = [{ conversation_id: "conversations_held" as any, move: true }];
+    const w = world({ reserved_for: "records, until  a (person" });
+    expect(await performSetDeviceReservation(w.ctx, "users_owner" as any, "kept", undefined, list)).toEqual({ reserved_for: "records, until  a (person" });
+    expect(w.kept).toMatchObject({ reserved_for: "records, until  a (person", records_allow: list });
+    await performSetDeviceReservation(w.ctx, "users_owner" as any, "kept", undefined, []);
+    expect(w.kept).toMatchObject({ reserved_for: "records, until  a (person", records_allow: [] });
+    expect(w.jobs).toEqual([]);
+  });
   test("the list takes only sessions that run on that machine", async () => {
     const w = world();
     await expect(performSetDeviceReservation(w.ctx, "users_owner" as any, "kept", RECORDS, [{ conversation_id: "conversations_mac" as any }])).rejects.toThrow("does not run on this machine");

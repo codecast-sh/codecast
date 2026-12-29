@@ -293,18 +293,33 @@ export function registerDevicesCommand(program: Command): void {
   devices
     .command("reserve <device> <purpose...>")
     .description("Keep one of your machines for one job: automatic placement skips it, so work lands there only by name (--device, a move, a line slot)")
-    .option("--allow <session>", "On a machine kept for its records: a session that may still go on over a usage limit when named alone, or also change account with <session>:move. Repeat for more; the list replaces the one before, and --allow none empties it", (v: string, all: string[]) => [...all, v], [] as string[])
-    .action(async (needle: string, words: string[], o: { allow: string[] }) => {
+    .action(async (needle: string, words: string[]) => {
       const purpose = words.join(" ").trim();
       if (!purpose) die("Name the job it is kept for, e.g. cast devices reserve <device> Union line");
       const b = await backend();
       const d = await ownDevice(b, needle);
-      const allow = await Promise.all(o.allow.filter((ref) => ref !== "none").map(async (ref) => {
-        const move = ref.endsWith(":move");
-        return { conversation_id: await sessionId(b, move ? ref.slice(0, -5) : ref), ...(move ? { move } : {}) };
-      }));
-      const res = await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, purpose, ...(o.allow.length ? { allow } : {}) });
-      console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} is reserved for ${res.reserved_for}${allow.length ? `; ${allow.length} named session${allow.length === 1 ? "" : "s"} may go on` : ""}`);
+      const res = await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, purpose });
+      console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} is reserved for ${res.reserved_for}`);
+    });
+
+  devices
+    .command("allow <device> [sessions...]")
+    .description("On a machine kept for its records: the sessions that may still go on over a usage limit, each when it is named alone. <session>:move may change account too. The list you give replaces the one before, none empties it, and no list prints it")
+    .action(async (needle: string, refs: string[]) => {
+      const b = await backend();
+      const d = await ownDevice(b, needle);
+      if (refs.length) {
+        const allow = await Promise.all(refs.filter((ref) => ref !== "none").map(async (ref) => {
+          const move = ref.endsWith(":move");
+          return { conversation_id: await sessionId(b, move ? ref.slice(0, -5) : ref), ...(move ? { move } : {}) };
+        }));
+        await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, allow });
+      }
+      // Read back from the server, so what is printed is what stands.
+      const now = refs.length ? await ownDevice(b, d.device_id) : d;
+      const list = now.records_allow ?? [];
+      console.log(`${deviceDisplayName(now)} · ${now.reserved_for ? `reserved for ${now.reserved_for}` : "not reserved"}`);
+      console.log(list.length ? list.map((a: any) => `  ${a.conversation_id}  goes on when named${a.move ? ", may change account" : ""}`).join("\n") : "  no session may go on over a usage limit");
     });
 
   devices
