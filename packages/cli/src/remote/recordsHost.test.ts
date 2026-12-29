@@ -162,7 +162,7 @@ describe("the login copies", () => {
       expect(only()).toEqual({ argv: sent(`${SHARED_HOST_PUSH_GUARD}${replaceFromStdin("~/.codecast", "provider-keys.json")}`), input: '{"openai":"k"}' });
       expect(await copyProviderKeysToRemoteAsync(host, null)).toEqual({ pushed: true });
       expect(only().argv).toEqual(sent("rm -f ~/.codecast/provider-keys.json"));
-      const agents = { argv: sent(`${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(AGENT_AUTH_RECEIVER)}`), input: JSON.stringify(bundle) };
+      const agents = { argv: sent(`${SHARED_HOST_PUSH_GUARD}umask 077; python3 -B -c ${shq(AGENT_AUTH_RECEIVER)}`), input: JSON.stringify(bundle) };
       expect(copyAgentAuthToRemote(host, bundle)).not.toHaveProperty("said");
       expect(only()).toEqual(agents);
       await copyAgentAuthToRemoteAsync(host, bundle);

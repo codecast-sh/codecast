@@ -46,7 +46,7 @@ function push(kind: string, body: unknown) {
   return raw(JSON.stringify({ kind, body, from: "D" }));
 }
 function raw(input: string) {
-  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", RENEW_RECEIVER], { input, encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "1" }, timeout: 30_000 });
+  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -B -c \"$0\"", RENEW_RECEIVER], { input, encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "1" }, timeout: 30_000 });
   expect(r.stderr).toBe("");
   return { status: r.status, stdout: r.stdout, ...parseAgentAuthReceiverOutput(r.stdout, r.status, r.stderr) };
 }
@@ -279,7 +279,7 @@ d("a sign-in push to a machine kept for its records", () => {
     const script = RENEW_RECEIVER.replace("os.replace(tmp, dest)\n                done", "(os.replace(tmp, dest) if not done else 1 / 0)\n                done");
     expect(script).not.toBe(RENEW_RECEIVER);
     const names = Object.keys(look());
-    const r = spawnSync("python3", ["-c", script], { input: JSON.stringify({ kind: "agents", body: bundle({ files: [file("~/.aws/credentials", "n"), file("~/.aws/config", "n")] }) }), encoding: "utf-8", env: { ...process.env, HOME: home } });
+    const r = spawnSync("python3", ["-B", "-c", script], { input: JSON.stringify({ kind: "agents", body: bundle({ files: [file("~/.aws/credentials", "n"), file("~/.aws/config", "n")] }) }), encoding: "utf-8", env: { ...process.env, HOME: home } });
     expect(r.stdout).toContain("error:~/.aws/credentials+~/.aws/config:");
     expect([read(".aws/credentials"), read(".aws/config")]).toEqual(["[default]\nk = old\n", "[default]\nregion = old\n"]);
     expect(Object.keys(look())).toEqual(names);
