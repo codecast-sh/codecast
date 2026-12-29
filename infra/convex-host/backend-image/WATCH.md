@@ -10,7 +10,7 @@ there before `go`.
 
 The restart turns on two settings that make Convex delete replaced document versions
 faster (ct-117591). They go in just before `go`, below. It either keeps the version that
-runs or moves to the new one too; the Infra lead says which. Set it in every
+runs or moves to the new one too; Ashot's yes names which. Set it in every
 terminal you use on the watching machine:
 
 ```bash
@@ -30,7 +30,9 @@ one. A session goes on only while its turn stays open.
 
 - **The watcher**, a session on Ashot's Main Mac, does everything here. It holds the only
   ssh key to the server and keeps one turn open from the last checks until codecast serves.
-- **Ashot** gives the yes to the restart beforehand, and the Infra lead knows it is coming. From
+- **Ashot** gives one yes beforehand, and the Infra lead knows the restart is coming. The yes covers
+  the restart, the version it runs, and one more restart to go back when a limit under After DONE
+  is passed. Ask for all three together. From
   the `switching` line until codecast serves no session can reach the watcher, so the watcher
   decides alone, by this page.
 - **Ashot is asleep, and no other person is named for the night.** Only the watcher can reach them, with
@@ -110,7 +112,7 @@ reply has to say that it rang. Without that reply there is no `go` tonight.
 
 Stop if the server's `switch.sh` has another hash than yours, either start time is not the
 one you expect, `check` ends REFUSED or prints a DRIFT line, the backup check does not end BACKUP OK, no snapshot from the last day is `completed`,
-Ashot has not said yes to this restart, the dry run says anything else, or one of those is missing.
+Ashot has not said yes to this restart and to going back once at a limit, the dry run says anything else, or one of those is missing.
 
 Open the watch in one terminal and leave it. It reconnects by itself:
 
@@ -192,9 +194,11 @@ ssh convex-prod 'date -u +%T; docker stats --no-stream --format "{{.Name}} {{.Me
 ```
 
 The old version held 121 of its 256 GiB on 2026-12-23, 17.5 hours after its start, and the
-one before it reached 183 in a week. A new one starts far lower. Above 175 GiB, tell the
-Infra lead, who decides. Above 230 GiB for 5 minutes, go back without asking,
-as below: at the limit the kernel kills it.
+one before it reached 183 in a week. A new one starts far lower. Above 175 GiB, read it
+every 10 minutes and tell Ashot and the Infra lead the figure and how fast it grows. That
+level alone does not allow a restart: one there needs its own yes from Ashot. Above 230 GiB
+for 5 minutes, go back at once, as below: the yes given before `go` covers it, and at the
+limit the kernel kills it.
 
 ### The load on Postgres
 
@@ -235,8 +239,9 @@ else changed since the backend started. Tell the Infra lead what it names. If it
 stops for any other reason, or prints `NOT STARTED`, run the same command again: it goes by
 what the running backend has. Do not wait for another night.
 
-The Head of Infrastructure allowed this once, only when a load or memory limit above says
-go back, and only for those two names (2026-12-23). `switch.sh back` alone is not the way
+Ashot's yes before `go` covers this restart once, only when the load limits or the 230 GiB
+memory limit above say go back, and only for those two names. Any other restart, or a second
+one, needs a new yes. `switch.sh back` alone is not the way
 here: it leaves the settings on whenever the old version already serves.
 
 What the clean-up has deleted stays deleted: only versions already replaced for more than 5 days.
