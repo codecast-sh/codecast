@@ -4,7 +4,7 @@ import { isCiReservation, isRecordsReservation } from "./cloudPlacement";
 
 /** What a laptop's own copies may do on a machine. */
 export interface MachineCopies {
-  /** "renewals": a sign-in the machine already has gets its new value; nothing is added, removed or rewritten as it was. */
+  /** "renewals": a Claude or Codex login the machine already has gets its new value (cli remote/recordsLogins.ts); nothing is added, removed or rewritten as it was. */
   signIns: "all" | "renewals" | "none";
   /** Whether the laptop readies the machine's home: instruction files, agent settings, tools, git, codecast updates. */
   home: boolean;

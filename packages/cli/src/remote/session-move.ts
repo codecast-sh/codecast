@@ -28,7 +28,8 @@ import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFl
 import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
-import { copiesTo, homeRefused, KEYS_STAY, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { agentsFor, copiesTo, homeRefused, KEYS_STAY, keysFor, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { withAws } from "./recordsLogins.js";
 import { RENEW_RECEIVER } from "./renewOnly.py.js";
 import { deviceId as localDeviceId, deviceLabel } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
@@ -791,7 +792,7 @@ export interface ProviderKeysPushOutcome {
  * credential push) with a hard 60s kill so a wedged ssh can't leak.
  */
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {
-  if (copiesTo(host).signIns === "renewals") return blob === null ? leftOut(host, KEYS_STAY) : renewed(await renewAsync(host, "keys", blob));
+  if (copiesTo(host).signIns === "renewals") return blob === null ? leftOut(host, KEYS_STAY) : renewed(await renewAsync(host, "keys", keysFor(host, blob)));
   // No local keys → remove the remote store so "cleared here" means "cleared there".
   const argv = blob === null
     ? [...sshBase(host), sshDestination(host), "rm -f ~/.codecast/provider-keys.json"]
@@ -831,7 +832,10 @@ function receiverArgs(host: RemoteHost, program: string): string[] {
  * a host with the Claude login alone is still useful.
  */
 export function copyAgentAuthToRemote(host: RemoteHost, bundle: AgentAuthBundle): AgentAuthPushOutcome {
-  return copiesTo(host).signIns === "renewals" ? renew(host, "agents", bundle) : runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
+  if (copiesTo(host).signIns !== "renewals") return runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
+  const { logins, aws } = agentsFor(host, bundle);
+  const r = renew(host, "agents", logins);
+  return r.wantsAws && aws ? withAws(r, renew(host, "agents", aws)) : r;
 }
 
 function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAuthPushOutcome {
@@ -844,12 +848,15 @@ function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAu
 
 /** Async twin for the daemon's timers: a sync ssh would block the event loop. Hard 60s SIGKILL. */
 export async function copyAgentAuthToRemoteAsync(host: RemoteHost, bundle: AgentAuthBundle): Promise<AgentAuthPushOutcome> {
-  return copiesTo(host).signIns === "renewals" ? renewAsync(host, "agents", bundle) : runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
+  if (copiesTo(host).signIns !== "renewals") return runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
+  const { logins, aws } = agentsFor(host, bundle);
+  const r = await renewAsync(host, "agents", logins);
+  return r.wantsAws && aws ? withAws(r, await renewAsync(host, "agents", aws)) : r;
 }
 
 /** The renew-only push (renewOnly.py.ts), for a machine whose copiesTo says so. */
-const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(host, kind, runReceiver(host, RENEW_RECEIVER, { kind, body }));
-const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(host, kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body }));
+const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(host, kind, runReceiver(host, RENEW_RECEIVER, { kind, body, from: localDeviceId() }));
+const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(host, kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body, from: localDeviceId() }));
 
 /** A failed renewal throws like any other failed push of a login. */
 function renewed(r: AgentAuthPushOutcome, cred?: string): CredentialPushOutcome {

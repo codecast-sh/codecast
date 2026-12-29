@@ -72,7 +72,7 @@ export function staysLines(id: string, why: string, onHost: HostAws | null): str
   return [
     `${id} loses nothing by this setting: ${why}. A login turned off here stays there and is no longer renewed.`,
     onHost
-      ? `It still holds ${onHost.names.length ? `the AWS profiles ${onHost.names.join(", ")}` : "no AWS profiles"}. While its own AWS profile setting differs from this one, its ~/.aws stays as it is and is not renewed.`
+      ? `It still holds ${onHost.names.length ? `the AWS profiles ${onHost.names.join(", ")}` : "no AWS profiles"}. Its ~/.aws is renewed only where Claude or Codex runs through Amazon Bedrock, and not while its own AWS profile setting differs from this one.`
       : `It did not answer, so which AWS profiles it still holds is unknown.`,
   ];
 }
