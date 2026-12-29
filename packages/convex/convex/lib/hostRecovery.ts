@@ -5,6 +5,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isDeviceOnline, recoveryModeOf, runsOwnFleet, withPersonRecovery } from "../ccAccountsShared";
+import { isRecordsReservation } from "@codecast/shared/contracts";
 
 /**
  * The machine one recovery pass judges and moves. Without a device_id it is
@@ -16,6 +17,8 @@ import { isDeviceOnline, recoveryModeOf, runsOwnFleet, withPersonRecovery } from
  * ask-first taken as auto: putting an account in the line pool is the
  * approval, and nobody sits at a host to answer an ask. Returns the host row
  * carrying that mode, so every rule below reads it as it reads a laptop's.
+ * A host kept for its records has no pass: nothing there continues or moves by
+ * itself (recordsHold.ts).
  */
 export async function recoveryFleet(
   ctx: { db: any },
@@ -26,7 +29,7 @@ export async function recoveryFleet(
 ): Promise<Doc<"devices"> | undefined> {
   if (!deviceId) return laptop;
   const host = online.find((d) => d.device_id === deviceId && runsOwnFleet(d));
-  if (!host) return undefined;
+  if (!host || isRecordsReservation(host)) return undefined;
   const person: Doc<"devices"> | undefined = laptop ?? (await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
