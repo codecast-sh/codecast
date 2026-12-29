@@ -27,7 +27,8 @@ async function mount(props: Record<string, unknown>) {
       <MemoryRouter initialEntries={["/triggers"]}><TriggerForm onClose={() => {}} {...props} /></MemoryRouter>
     </ConvexProvider>,
   ));
-  return { host, unmount: async () => { await act(async () => root.unmount()); host.remove(); } };
+  // Radix's focus scope sends its unmount event a tick after the dialog leaves: wait it out before the globals go back.
+  return { host, unmount: async () => { await act(async () => root.unmount()); await new Promise((r) => setTimeout(r, 10)); host.remove(); } };
 }
 const pinText = (host: HTMLElement) => [...host.querySelectorAll("span")].find((s) => s.textContent === "account work");
 
