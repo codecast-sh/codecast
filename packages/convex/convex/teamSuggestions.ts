@@ -201,14 +201,17 @@ export async function suggestFromTeammate(
   });
 }
 
-/** The composer sends of one author that became suggestions here, in any state: client id to suggestion. */
-export async function suggestedSends(ctx: Ctx, authorId: Id<"users">, conversationId: Id<"conversations">): Promise<Map<string, Id<"guest_suggestions">>> {
-  const rows: Doc<"guest_suggestions">[] = await ctx.db
-    .query("guest_suggestions")
-    .withIndex("by_author_conversation", (q: any) => q.eq("author_user_id", authorId).eq("conversation_id", conversationId))
-    .order("desc")
-    .take(200);
-  return new Map(rows.flatMap((r) => (!r.kind && r.client_key ? [[r.client_key, r._id] as const] : [])));
+/** Which of these composer sends became suggestions here, in any state and however old: client id to suggestion. */
+export async function suggestedSends(ctx: Ctx, authorId: Id<"users">, conversationId: Id<"conversations">, clientIds: string[]): Promise<Map<string, Id<"guest_suggestions">>> {
+  const found = await Promise.all([...new Set(clientIds)].map(async (clientId) => {
+    const rows: Doc<"guest_suggestions">[] = await ctx.db
+      .query("guest_suggestions")
+      .withIndex("by_author_client_key", (q: any) => q.eq("author_user_id", authorId).eq("conversation_id", conversationId).eq("client_key", clientId))
+      .collect();
+    const send = rows.find((r) => !r.kind);
+    return send ? [[clientId, send._id] as const] : [];
+  }));
+  return new Map(found.flat());
 }
 
 // `answers`: who presses the real card, refused as a proposer. Questions are

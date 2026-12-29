@@ -114,7 +114,7 @@ export async function parkForAttendingOwner(
   if (String(conversation.user_id) === String(userId) || isPollResponsePayload(send.content) || parseDecisionAnswer(send.content)) return null;
   if ((await checkConversationAccess(ctx, userId, conversation)) !== "team") return null;
   if (send.clientId) {
-    const parked = (await suggestedSends(ctx, userId, conversation._id)).get(send.clientId);
+    const parked = (await suggestedSends(ctx, userId, conversation._id, [send.clientId])).get(send.clientId);
     if (parked) return { suggestion_id: parked };
     for (const table of ["pending_messages", "messages"]) {
       const sent = await ctx.db.query(table)
