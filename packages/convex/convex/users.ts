@@ -3915,6 +3915,8 @@ export const setPinnedAgents = mutation({
   },
 });
 
+/** Set the named agents' modes. An agent left out keeps the mode it has, or
+ *  none: a choice about one agent never decides for another. */
 export const updateAgentPermissionModes = mutation({
   args: {
     claude: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
@@ -3926,15 +3928,9 @@ export const updateAgentPermissionModes = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    await ctx.db.patch(userId, {
-      agent_permission_modes: {
-        claude: args.claude,
-        codex: args.codex,
-        gemini: args.gemini,
-        muse: args.muse,
-        antigravity: args.antigravity,
-      },
-    });
+    const user = await ctx.db.get(userId);
+    const named = Object.fromEntries(Object.entries(args).filter(([, mode]) => mode !== undefined));
+    await ctx.db.patch(userId, { agent_permission_modes: { ...user?.agent_permission_modes, ...named } });
     return userId;
   },
 });
