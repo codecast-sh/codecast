@@ -1,0 +1,32 @@
+import { describe, expect, test } from "bun:test";
+import { placeProjectableRow } from "./inboxPlacement";
+
+describe("who acts next when a session has a wake", () => {
+  test("a blocked pin needs a current machine verdict, a verified wake and no explicit ask", () => {
+    const row = {
+      _id: "waiting", updated_at: 5, message_count: 4, is_idle: true, agent_status: "waiting",
+      thread_state: "The watcher starts the tests when load drops", thread_state_status: "blocked",
+      thread_state_at: 4, settle_verdict: "machine_wait", settle_verdict_at: 6, armed_trigger_kind: "once" as const,
+    };
+    const state = (patch: Partial<typeof row> = {}) => placeProjectableRow({ ...row, ...patch }, false, 7).work_state;
+    expect(state()).toBe("dormant");
+    expect(state({ agent_status: "idle" })).toBe("dormant");
+    expect(state({ thread_state: "Waiting\nYou: approve access" })).toBe("needs_input");
+    expect(state({ thread_state_at: 7 })).toBe("needs_input");
+    expect(state({ updated_at: 7 })).toBe("needs_input");
+    expect(state({ settle_verdict: "needs_input" })).toBe("needs_input");
+    expect(state({ armed_trigger_kind: undefined })).toBe("needs_input");
+  });
+
+  test("a current human question survives a parked session and a reminder", () => {
+    const row = {
+      _id: "ask", updated_at: 5, message_count: 4, is_idle: true, agent_status: "waiting",
+      thread_state_status: "dormant", thread_state_at: 4, settle_verdict: "needs_input",
+      settle_verdict_at: 6, armed_trigger_kind: "standing" as const,
+      settle_ask: { need: "decision", text: "Which date should I book?" },
+    };
+    expect(placeProjectableRow(row, false, 7).work_state).toBe("needs_input");
+    expect(placeProjectableRow({ ...row, thread_state_at: 7 }, false, 7).work_state).toBe("dormant");
+    expect(placeProjectableRow({ ...row, settle_ask: { text: "Continue the work" } }, false, 7).work_state).toBe("dormant");
+  });
+});
