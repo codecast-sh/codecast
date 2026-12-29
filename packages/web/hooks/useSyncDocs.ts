@@ -5,6 +5,7 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { isStubDoc } from "../components/live/liveStub";
 import { useInboxStore, DocDetail } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
+import { refetchDecisionsOfDocs } from "./useSyncDecisionDetail";
 import { useBootstrapCollection } from "./useBootstrapCollection";
 import { countLogMissedRows, crawlResetsFor, runReconcileCrawl, syncMetaKey } from "./reconcileCrawl";
 import { track } from "../lib/analytics";
@@ -267,8 +268,8 @@ export function useSyncMentionDocs() {
 const CACHED_AT_GRAIN_MS = 6 * 60 * 60 * 1000;
 
 /** Store one doc's detail (taskMining.webGetDocDetail shape), or drop the
- *  cached body when the server answers null. */
-export function ingestDocDetail(id: string, d: any): void {
+ *  cached body when the server answers null and ask again for the decisions it is attached to. */
+export function ingestDocDetail(id: string, d: any, convex: Parameters<typeof refetchDecisionsOfDocs>[0]): void {
   const store = useInboxStore.getState();
   if (d) {
     // The detail row spreads the whole doc, embedding included — dead weight
@@ -284,10 +285,12 @@ export function ingestDocDetail(id: string, d: any): void {
     // Deleted or access revoked — a persisted body must not outlive the
     // server's answer, or the page renders stale content forever.
     store.dropDocDetail(id);
+    void refetchDecisionsOfDocs(convex, [id]);
   }
 }
 
 export function useSyncDocDetail(id?: string) {
+  const convex = useConvex();
   const data = useQueryNoThrow(
     api.taskMining.webGetDocDetail,
     // A placeholder doc (a new artifact the server hasn't made yet) has no detail to ask for.
@@ -295,8 +298,8 @@ export function useSyncDocDetail(id?: string) {
   ).data;
 
   useConvexSync(data, useCallback((d: any) => {
-    if (id) ingestDocDetail(id, d);
-  }, [id]));
+    if (id) ingestDocDetail(id, d, convex);
+  }, [id, convex]));
 
   return data as DocDetail | null | undefined;
 }

@@ -78,7 +78,7 @@ function fetchFor(ref: Ref): Fetch | null {
   }
   if (type === "doc") {
     if (st.docDetails?.[id]?.content !== undefined) return null;
-    return { key: `doc:${id}`, run: (c) => c.query(api.taskMining.webGetDocDetail, { id }).then((d) => () => ingestDocDetail(id, d)) };
+    return { key: `doc:${id}`, run: (c) => c.query(api.taskMining.webGetDocDetail, { id }).then((d) => () => ingestDocDetail(id, d, c)) };
   }
   return null;
 }
