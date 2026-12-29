@@ -359,24 +359,54 @@ test("the storage uuid shows in no pass", async () => {
   expect(JSON.stringify(said)).not.toContain((await rowOf(token))!.storage_id);
 });
 
-test("a reader goes by pass, and by the checked route where the worker is missing or fails", async () => {
+test("a reader goes by pass; the checked route stands in for a worker that fails, says so in the log, and is left alone while the backend is busy", async () => {
   const token = await picture(SHOT);
-  let asked: string[] = [], edgeDown = false;
+  let asked: string[] = [], query: (() => Response) | null = null, edge: (() => Response) | null = null;
   const ask = async (url: string, init: RequestInit): Promise<Response> => {
-    const route = new URL(url).pathname;
-    asked.push(route);
-    if (url === EDGE) return edgeDown ? new Response("Try again", { status: 502 }) : worker.fetch(new Request(url, init), { STORAGE_ORIGIN, PICTURE_PASS_SECRET: SECRET });
-    if (route !== "/api/query") return t.fetch(route, init as any);
-    return Response.json({ status: "success", value: await t.query(api.closedPictures.pass, JSON.parse(String(init.body)).args) });
+    const { pathname, search } = new URL(url);
+    asked.push(pathname + search);
+    if (url === EDGE) return edge ? edge() : worker.fetch(new Request(url, init), { STORAGE_ORIGIN, PICTURE_PASS_SECRET: SECRET });
+    if (pathname !== "/api/query") return t.fetch(pathname + search, init as any);
+    return query ? query() : Response.json({ status: "success", value: await t.query(api.closedPictures.pass, JSON.parse(String(init.body)).args) });
   };
-  const read = async (as: Person) => { asked = []; const res = await fetchClosedPicture(ask, { api: "https://api.test", site: "https://site.test", token, signIn: { apiToken: as.token } }); return res.status; };
+  const read = async (as: Person) => {
+    asked = [];
+    return [(await fetchClosedPicture(ask, { api: "https://api.test", site: "https://site.test", token, signIn: { apiToken: as.token } })).status, asked];
+  };
   const route = CLOSED_PICTURE_ROUTE + token;
+  const warned: string[] = [], warn = console.warn;
+  console.warn = (line: string) => { if (line.startsWith("[closed picture]")) warned.push(line); };
+  try {
+    expect(await read(mate)).toEqual([200, ["/api/query", route]]);
+    withWorker();
+    expect(await read(mate)).toEqual([200, ["/api/query", "/"]]);
+    expect(await read(stranger)).toEqual([404, ["/api/query"]]);
+    expect(await read({ ...mate, token: "made up" })).toEqual([401, ["/api/query"]]);
+    expect(warned).toEqual([]);
 
-  expect([await read(mate), asked]).toEqual([200, ["/api/query", route]]);
-  withWorker();
-  expect([await read(mate), asked]).toEqual([200, ["/api/query", "/"]]);
-  expect([await read(stranger), asked]).toEqual([404, ["/api/query"]]);
-  expect([await read({ ...mate, token: "made up" }), asked]).toEqual([401, ["/api/query"]]);
-  edgeDown = true;
-  expect([await read(mate), asked]).toEqual([200, ["/api/query", "/", route]]);
+    // The worker is missing or has another secret.
+    edge = () => new Response("Not found", { status: 404 });
+    expect(await read(mate)).toEqual([200, ["/api/query", "/", `${route}?instead_of=worker-404`]]);
+    edge = () => { throw new Error("no such host"); };
+    expect(await read(mate)).toEqual([200, ["/api/query", "/", `${route}?instead_of=worker-unreachable`]]);
+    // A server from before the pass, or one where sealing fails.
+    query = () => Response.json({ status: "error", errorMessage: "Could not find public function" });
+    expect(await read(mate)).toEqual([200, ["/api/query", `${route}?instead_of=pass-failed`]]);
+    expect(warned.map((line) => line.split(": ")[1])).toEqual(["worker-404", "worker-unreachable", "pass-failed"]);
+    expect(warned.join()).not.toContain(token);
+
+    // The backend or its storage is busy: one more request to it helps nobody.
+    query = null;
+    edge = () => new Response("Try again", { status: 503 });
+    expect(await read(mate)).toEqual([503, ["/api/query", "/"]]);
+    for (const status of [429, 500, 503]) {
+      query = () => new Response("", { status });
+      expect(await read(mate)).toEqual([status, ["/api/query"]]);
+    }
+    query = () => { throw new Error("timed out"); };
+    await expect(read(mate)).rejects.toThrow("timed out");
+    expect(asked).toEqual(["/api/query"]);
+  } finally {
+    console.warn = warn;
+  }
 });

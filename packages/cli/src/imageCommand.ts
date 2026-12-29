@@ -175,6 +175,7 @@ function closedToken(address: string): string {
 export async function fetchClosed(deps: PublishDeps, address: string): Promise<{ bytes: Buffer; mediaType: string }> {
   const { siteUrl, apiToken } = deps.getCliEndpoint();
   const response = await fetchClosedPicture(cliFetchRead, { api: siteUrl.replace(/\.convex\.site$/, ".convex.cloud"), site: siteUrl, token: closedToken(address), signIn: { apiToken } });
+  if (process.env.CAST_DEBUG && response.url) console.error(`[cast] the picture's answer came from ${new URL(response.url).host}`);
   if (response.status === 401) throw new Error("this machine is not signed in to codecast; run cast login");
   if (!response.ok) throw new Error(response.status === 404 ? "no picture opens for you at this address: it is only for people in its workspace, or it was deleted" : `could not read the picture (HTTP ${response.status})`);
   return { bytes: Buffer.from(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? "image/png" };
