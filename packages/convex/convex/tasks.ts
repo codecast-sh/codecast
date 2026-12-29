@@ -192,7 +192,7 @@ export async function resolveStatusWrite(
 // conversations.ts: exact match on github_username/name/email first, then a
 // UNIQUE case-insensitive substring on name/email. Returns null when nothing
 // matches or a substring is ambiguous — it never guesses between two people.
-async function findTeamMemberId(
+export async function findTeamMemberId(
   ctx: any,
   query: string,
   teamId?: Id<"teams">,

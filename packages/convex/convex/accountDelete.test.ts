@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
 import { purgeAccountPass } from "./accountDelete";
 
 const ME = "u".repeat(31) + "m";
@@ -33,7 +36,8 @@ describe("purgeAccountPass", () => {
       channel_messages: [{ _id: "cm1", user_id: ME, created_at: 1 }, { _id: "cm2", user_id: MATE, created_at: 1 }],
     });
     const purged: string[] = [];
-    const ctx: any = { db, scheduler: { runAfter: async (_ms: number, _fn: any, a: any) => { if (a.conversation_id) purged.push(a.conversation_id); } } };
+    const runMutation = async (_fn: any, a: any) => { await db.delete(rows("team_memberships").find((m: any) => m.user_id === a.user_id)._id); };
+    const ctx: any = { db, runMutation, scheduler: { runAfter: async (_ms: number, _fn: any, a: any) => { if (a.conversation_id) purged.push(a.conversation_id); } } };
     const rows = (t: string) => (db as any)._tables[t] ?? [];
 
     expect(await purgeAccountPass(ctx, ME as any)).toBe(true);
@@ -43,7 +47,7 @@ describe("purgeAccountPass", () => {
 
     let passes = 1;
     while (await purgeAccountPass(ctx, ME as any).then((more) => (passes++, more)));
-    expect(passes).toBe(3);
+    expect(passes).toBe(4);
     expect(purged.length).toBe(250);
     expect(rows("conversations").map((r: any) => r._id)).toEqual(["mateconv"]);
     expect(rows("recovery_passes").map((r: any) => r._id)).toEqual(["rp3"]);
@@ -58,5 +62,25 @@ describe("purgeAccountPass", () => {
     expect(rows("channel_messages").map((r: any) => r._id)).toEqual(["cm2"]);
     expect(rows("authAccounts")).toEqual([]);
     expect(rows("users").map((r: any) => r._id)).toEqual([MATE]);
+  });
+});
+
+// A deleted account leaves its teams as anyone who leaves does: a login on the team's machine is taken off it.
+test("a deleted account leaves its team, and its login comes off the team's machines", async () => {
+  const t = convexTest(schema as any, allModules as any);
+  const ids = await t.run(async (ctx: any) => {
+    const me = await ctx.db.insert("users", { name: "Me", email: "me@x.org" });
+    const mate = await ctx.db.insert("users", { name: "Mate", email: "mate@x.org" });
+    const team = await ctx.db.insert("teams", { name: "T", created_at: 1, invite_code: "t" });
+    for (const user_id of [me, mate]) await ctx.db.insert("team_memberships", { user_id, team_id: team, role: user_id === mate ? "admin" : "member", joined_at: 1 });
+    const host = await ctx.db.insert("team_hosts", { team_id: team, name: "Box", admin_user_id: mate, admin_linux_user: "ubuntu", device_id: "box", created_at: 1 });
+    const login = await ctx.db.insert("team_host_members", { host_id: host, team_id: team, user_id: me, linux_user: "me", status: "active", created_at: 1 });
+    return { me, team, login };
+  });
+  while (await t.run(async (ctx: any) => await purgeAccountPass(ctx, ids.me)));
+  await t.run(async (ctx: any) => {
+    expect(await ctx.db.get(ids.me)).toBeNull();
+    expect((await ctx.db.query("team_memberships").collect()).length).toBe(1);
+    expect((await ctx.db.get(ids.login))?.status).toBe("removing");
   });
 });
