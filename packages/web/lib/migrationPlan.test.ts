@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { landedStage, RESUME_STILL_QUEUED, WAITING_FOR_TURN } from "@codecast/shared/contracts/moveRehearsal";
-import { batchLooksUnclaimed, conversationMigrationOf, eligibilityFor, migrationMoveView, MIGRATION_DONE_LINGER_MS, MIGRATION_FAILED_LINGER_MS, MOVES_PAGE, moveClock, type MigrationBatch, type MigrationCandidate, type MigrationDevice } from "./migrationPlan";
+import { ASKED_TO_START_THERE, landedStage, RESUME_STILL_QUEUED, WAITING_FOR_TURN } from "@codecast/shared/contracts/moveRehearsal";
+import { startSuperseded, batchLooksUnclaimed, conversationMigrationOf, eligibilityFor, migrationMoveView, MIGRATION_DONE_LINGER_MS, MIGRATION_FAILED_LINGER_MS, MOVES_PAGE, moveClock, type MigrationBatch, type MigrationCandidate, type MigrationDevice } from "./migrationPlan";
 
 // The panel's eligibility mirror of convex/sessionMigrations planMigration:
 // the same answers, so a greyed row here is a skipped row there.
@@ -76,7 +76,23 @@ describe("migrationMoveView", () => {
     const row = { status: "failed", handed_off: true, error: "Moved to Main Mac, which took its resume and is still starting it.", finished_at: NOW };
     const offload = { resource_offload: {} as any };
     expect(view(batch({ ...row, stage: landedStage("the destination", true) }, offload))).toEqual({ phase: "landed", label: "Moved to Main Mac · still starting there" });
-    expect(view(batch({ ...row, stage: null, error: "No local checkout" }, offload))).toMatchObject({ phase: "failed", recovery: "restart" });
+    expect(view(batch({ ...row, stage: null, error: "No local checkout" }, offload))).toMatchObject({ phase: "failed", recovery: "start" });
+  });
+
+  test("an ask to start there is offered again once its command has expired with no answer", () => {
+    const asked = batch({ status: "failed", handed_off: true, stage: ASKED_TO_START_THERE, finished_at: NOW });
+    expect(view(asked)).toEqual({ phase: "landed", label: "Moved to Main Mac · asked it to start there" });
+    expect(view(asked, NOW + 5 * 60_000)).toMatchObject({ phase: "failed", recovery: "start" });
+  });
+
+  test("a failed handoff is out of date once the session ran or changed machines, not by a status from before it", () => {
+    const row = batch({ status: "failed", handed_off: true, finished_at: NOW }).rows[0];
+    const session = { owner_device_id: "mac", agent_status: "idle", agent_status_updated_at: NOW - 1 };
+    expect(startSuperseded(row, undefined)).toBe(false);
+    expect(startSuperseded(row, session)).toBe(false);
+    expect(startSuperseded(row, { ...session, agent_status: "stopped", agent_status_updated_at: NOW + 1 })).toBe(false);
+    expect(startSuperseded(row, { ...session, agent_status: "working", agent_status_updated_at: NOW + 1 })).toBe(true);
+    expect(startSuperseded(row, { ...session, owner_device_id: "box" })).toBe(true);
   });
 
   test("a wait of zero is already interrupting: nothing left to cancel", () => {
@@ -88,7 +104,7 @@ describe("migrationMoveView", () => {
     expect(view(batch(failed))).toMatchObject({ recovery: "retry" });
     const there = batch({ ...failed, handed_off: true });
     for (const b of [there, withSecond(there), { ...there, resource_offload: {} as any }]) {
-      expect(view(b)).toEqual({ phase: "failed", label: "Main Mac did not start the session · No local checkout", recovery: "restart", page: null });
+      expect(view(b)).toEqual({ phase: "failed", label: "Main Mac did not start the session · No local checkout", recovery: "start", page: null });
     }
   });
 

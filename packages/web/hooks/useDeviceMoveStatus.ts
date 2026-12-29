@@ -23,11 +23,12 @@ import {
   MOVES_PAGE,
   ROW_STATUS_LABEL,
   settledAtOf,
+  startSuperseded,
   type MigrationBatch,
   type MigrationBatchRow,
   type MigrationMoveView,
 } from "../lib/migrationPlan";
-import { DISPATCH_REFUSED, deviceMoveStatusOf, latestRestartRow, latestSessionCommand, requestSessionMove, requestSessionRestart, sessionCommandTimedOut } from "../lib/sessionCommands";
+import { DISPATCH_REFUSED, deviceMoveStatusOf, latestRestartRow, latestSessionCommand, requestSessionMove, sessionCommandTimedOut } from "../lib/sessionCommands";
 import type { RestartPhase, RestartStage } from "./useSessionRestart";
 import { useConversationCommands } from "./useSessionCommands";
 import { useCoarseNow } from "./useCoarseNow";
@@ -102,16 +103,19 @@ export function useDeviceMoveStatus(conversationId: string | undefined): {
     else if (view.phase === "failed" || gesture.result === DISPATCH_REFUSED) useInboxStore.getState().dismissSessionCommand(gesture._id);
   }, [gesture, resumed, migrationSpeaks, ended, view?.phase]);
 
-  // Starting it on the destination is a restart, which has a line of its own.
+  // A restart asked for elsewhere has a line of its own, and a session that has
+  // run since, or changed machines, has nothing left to start.
   const failedAt = view?.phase === "failed" ? settledAtOf(migration!.row) : null;
   const restarted = useInboxStore((s) => failedAt !== null && (latestRestartRow(s.sessionCommands, conversationId)?.requested_at ?? 0) > failedAt);
+  const superseded = useInboxStore((s) => failedAt !== null && !!migration!.row.handed_off
+    && startSuperseded(migration!.row, s.sessions[conversationId!] ?? (s.conversations[conversationId!] as any)));
 
   const batchId = migration?.batch.batch_id;
   return useMemo(() => {
     const idle = { phase: "idle" as RestartPhase, stage: null, failure: null, startedAt: null, restoredLabel: undefined };
     if (!conversationId) return idle;
-    if (restarted) return idle;
-    if (migrationSpeaks && view) return migrationStatus(view, conversationId, batchId!, names.dest, t);
+    if (restarted || superseded) return idle;
+    if (migrationSpeaks && view) return migrationStatus(view, migration!, names.dest, t);
     if (!gesture || ended || phase === "idle") return idle;
     const dest = gesture.to_label ?? gesture.to_device_id ?? "";
     return {
@@ -125,10 +129,11 @@ export function useDeviceMoveStatus(conversationId: string | undefined): {
         void requestSessionMove(conversationId, { device_id: gesture.to_device_id, is_remote: !!gesture.to_remote, label: dest }).catch(() => {});
       },
     };
-  }, [conversationId, gesture, phase, stage?.label, stage?.tone, failure, migrationSpeaks, ended, view?.phase, view?.label, (view as any)?.detail, (view as any)?.tone, (view as any)?.cancellable, (view as any)?.startedAt, (view as any)?.step, (view as any)?.waitEndsAt, (view as any)?.canMoveNow, (view as any)?.interrupts, (view as any)?.attempt, (view as any)?.recovery, restarted, (view as any)?.page, names.dest, batchId, t]);
+  }, [conversationId, gesture, phase, stage?.label, stage?.tone, failure, migrationSpeaks, ended, view?.phase, view?.label, (view as any)?.detail, (view as any)?.tone, (view as any)?.cancellable, (view as any)?.startedAt, (view as any)?.step, (view as any)?.waitEndsAt, (view as any)?.canMoveNow, (view as any)?.interrupts, (view as any)?.attempt, (view as any)?.recovery, restarted, superseded, (view as any)?.page, names.dest, batchId, migration?.row.migration_id, migration?.row.attempt, t]);
 }
 
-function migrationStatus(view: MigrationMoveView, conversationId: string, batchId: string, dest: string, t: ReturnType<typeof useT>) {
+function migrationStatus(view: MigrationMoveView, m: { batch: MigrationBatch; row: MigrationBatchRow }, dest: string, t: ReturnType<typeof useT>) {
+  const batchId = m.batch.batch_id;
   const store = () => useInboxStore.getState();
   if (view.phase === "done") return { phase: "restored" as RestartPhase, stage: null, failure: null, startedAt: null, restoredLabel: view.label };
   if (view.phase === "landed") {
@@ -137,9 +142,9 @@ function migrationStatus(view: MigrationMoveView, conversationId: string, batchI
   }
   if (view.phase === "failed") {
     return { phase: "failed" as RestartPhase, stage: null, failure: view.label, startedAt: null, restoredLabel: undefined,
-      retry: view.recovery === "restart" ? () => void requestSessionRestart(conversationId).catch(() => {})
+      retry: view.recovery === "start" ? () => void store().startMovedSession(batchId, m.row.migration_id, m.row.attempt).catch(() => {})
         : view.recovery === "retry" ? () => void store().retryMigrationBatch(batchId).catch(() => {}) : undefined,
-      retryLabel: view.recovery === "restart" ? t("Restart there") : undefined,
+      retryLabel: view.recovery === "start" ? t("Start there") : undefined,
       page: view.page ? { href: view.page, label: view.page === MOVES_PAGE ? t("All sessions") : t("Review") } : undefined };
   }
   return {

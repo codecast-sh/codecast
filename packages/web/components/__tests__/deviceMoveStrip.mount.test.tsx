@@ -62,7 +62,7 @@ afterEach(async () => {
   await React.act(async () => { await new Promise((r) => setTimeout(r, 10)); });
   host.remove();
   useInboxStore.getState()._clearDispatch(owner);
-  useInboxStore.setState({ migrationBatches: null, sessionCommands: {} });
+  useInboxStore.setState({ migrationBatches: null, sessionCommands: {}, sessions: {} });
 });
 
 async function show(b: MigrationBatch) {
@@ -163,12 +163,28 @@ test("a failed move: Try again for one session, the review for one that was free
   expect(dispatched).toEqual([]);
 });
 
-test("handed over but refused there: Restart there restarts the session, and the restart's own line takes over", async () => {
+test("handed over but refused there: Start there asks that machine again, never a restart, and says so at once", async () => {
   await show(batch({ status: "failed", error: "No local checkout", handed_off: true, finished_at: Date.now() - 1000 }));
   expect(host.textContent).toContain("Main Mac did not start the session · No local checkout");
-  expect(buttons()).toEqual(["Restart there"]);
-  await press("Restart there");
-  expect(dispatched.map(([action]) => action)).toEqual(["restartSession"]);
+  expect(buttons()).toEqual(["Start there"]);
+  await press("Start there");
+  expect(dispatched).toEqual([["startMovedSession", ["mg-1", "r1", 1]]]);
+  expect(host.textContent).toContain("asked it to start there");
+  expect(buttons()).toEqual([]);
+});
+
+test("a message that starts the session, or a move to another machine, takes Start there away", async () => {
+  const failed = batch({ status: "failed", error: "No local checkout", handed_off: true, finished_at: Date.now() - 1000 });
+  const session = { _id: "c1", owner_device_id: "mac", agent_status: "idle", agent_status_updated_at: Date.now() - 60_000 };
+  const set = (over: Record<string, unknown>) => React.act(async () => useInboxStore.setState({ sessions: { c1: { ...session, ...over } } as any }));
+  useInboxStore.setState({ sessions: { c1: session } as any });
+  await show(failed);
+  expect(buttons()).toEqual(["Start there"]);
+  await set({ agent_status: "working", agent_status_updated_at: Date.now() });
+  expect(host.textContent).toBe("");
+  await set({});
+  expect(buttons()).toEqual(["Start there"]);
+  await set({ owner_device_id: "box" });
   expect(host.textContent).toBe("");
 });
 
