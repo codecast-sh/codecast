@@ -46,7 +46,13 @@ export type LanePoolRow = { mine: boolean; team_id: string | null; email: string
 export type LaneAccount = { key: string; name: string; email?: string; usage?: CcUsage; missingOn: string[] };
 
 /** One of your accounts with room that the pool keeps off a lane's machines. */
-export type KeptOffAccount = { email: string; usage?: CcUsage; deviceIds: string[] };
+export type KeptOffAccount = {
+  email: string;
+  usage?: CcUsage;
+  deviceIds: string[];
+  /** A reading of its current windows, for the models the lane's sessions run, shows the room; unset, it is a guess. */
+  measured: boolean;
+};
 
 export type LaneSession = { _id: string; pending_api_error_kind?: string | null; model?: string | null };
 
@@ -140,13 +146,26 @@ function inventoryKey(d: LaneDevice, now: number): string {
   return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
 }
 
-/** What recovery's refusals leave a machine for the models its sessions run.
- *  Machines that differ here decide apart, or one would bring back an account
- *  that refused the other's sessions. */
-function refusalKey(d: LaneDevice, now: number, models: readonly string[]): string {
-  const spent = d.profiles.filter((p) => foundSpent(d, p.usage, now, models)).map((p) => `${emailKey(p.email)}/${p.pool_share_id ? "pool" : "own"}`);
-  const refused = signedOutOn(d, now) ? refusedAccounts(d, now, models) : [];
-  return [spent, refused].map((names) => [...new Set(names)].sort().join(",")).join("|");
+/** The meter of the account a machine runs. */
+const fleetUsageOf = (d: LaneDevice, now: number) => d.profiles.find((p) => isFleetProfile(p, d, now))?.usage;
+
+/** What a machine would do with its sessions by itself. Machines share a lane
+ *  only when this agrees: merged, one would be continued on an account that
+ *  stopped the other's sessions. Once recovery was refused, the accounts count
+ *  by name too, so no machine is offered one that refused it. */
+function decisionKey(d: LaneDevice, now: number, models: readonly string[]): string {
+  const usage = fleetUsageOf(d, now);
+  const refused = foundSpent(d, usage, now, models);
+  const signedOut = signedOutOn(d, now);
+  const view = switchView(d, now, models);
+  const open = fallbackProfiles(view.profiles, view.active_email, now, models).map((p) => emailKey(p.email));
+  const stays = !signedOut && !refused && !isUsageExhausted(usage, now, models);
+  const next = open.length > 0 ? "open" : d.profiles.some((p) => !!p.email && usableOn(d, p, now)) ? "spent" : "dead";
+  const decision = stays ? "stay" : [signedOut ? "out" : "in", refused ? "refused" : "metered", next].join("/");
+  const spent = d.profiles.filter((p) => foundSpent(d, p.usage, now, models)).map((p) => `${emailKey(p.email) || p.name}/${p.pool_share_id ? "pool" : "own"}`);
+  if (!refused && spent.length === 0) return decision;
+  const names = [spent, signedOut ? refusedAccounts(d, now, models) : [], open].map((list) => [...new Set(list)].sort().join(","));
+  return [decision, ...names].join("|");
 }
 
 // The profiles that are the account a machine runs: its own login and the
@@ -211,7 +230,7 @@ export function blockedLanes<S extends LaneSession>(input: {
   });
   const modelsOn = new Map<LaneDevice, string[]>();
   for (const { sess, d, inventory, models } of placed) {
-    const key = d ? `${inventory}|${refusalKey(d, now, models)}` : inventory;
+    const key = d ? `${inventory}|${decisionKey(d, now, models)}` : inventory;
     if (d) modelsOn.set(d, models);
     const g: Group = groups.get(key) ?? { devices: new Map(), sessions: [] };
     if (d) g.devices.set(d.device_id, d);
@@ -225,9 +244,8 @@ export function blockedLanes<S extends LaneSession>(input: {
     const models = [...new Set(g.sessions.map((s) => s.model).filter((m): m is string => !!m))];
     const refusedOn = (d: LaneDevice, usage: CcUsage | undefined) => foundSpent(d, usage, now, modelsOn.get(d));
     const fleetEmailOf = (d: LaneDevice) => fleetAccount(d, now).email;
-    const fleetUsageOf = (d: LaneDevice) => d.profiles.find((p) => isFleetProfile(p, d, now))?.usage;
     const fleetEmails = [...new Set(devices.map(fleetEmailOf).filter((e): e is string => !!e))];
-    const fleetUsage = devices.map(fleetUsageOf).find((u) => !!u);
+    const fleetUsage = devices.map((d) => fleetUsageOf(d, now)).find((u) => !!u);
 
     // Switch targets: what auto-switch itself would rank on each machine.
     const options: LaneAccount[] = [];
@@ -269,9 +287,9 @@ export function blockedLanes<S extends LaneSession>(input: {
     }
 
     const limitOnly = g.sessions.every((s) => !s.pending_api_error_kind || s.pending_api_error_kind === "limit");
-    const refused = (d: LaneDevice) => refusedOn(d, fleetUsageOf(d));
+    const refused = (d: LaneDevice) => refusedOn(d, fleetUsageOf(d, now));
     const fleetRefused = devices.length > 0 && devices.every(refused);
-    const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d), now, models) || refused(d));
+    const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d, now), now, models) || refused(d));
     const signedOut = devices.length > 0 && devices.every((d) => signedOutOn(d, now));
     const holdsUsable = devices.some((d) => d.profiles.some((p) => !!p.email && usableOn(d, p, now)));
     // A meter may be wrong about sessions another error stopped. An account that
@@ -330,7 +348,7 @@ export function blockedLanes<S extends LaneSession>(input: {
         const missing = devices.filter((d) => !held(d, email));
         if (missing.length === 0) continue;
         const list = r.device_ids ?? null;
-        if (list && missing.some((d) => !list.includes(d.device_id))) keptOff.push({ email, usage: r.usage ?? undefined, deviceIds: list });
+        if (list && missing.some((d) => !list.includes(d.device_id))) keptOff.push({ email, usage: r.usage ?? undefined, deviceIds: list, measured: showsRoom(r.usage ?? undefined, now, models) });
         else arriving.push(email);
       }
     }

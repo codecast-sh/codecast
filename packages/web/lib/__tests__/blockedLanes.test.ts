@@ -367,3 +367,52 @@ test("a week scoped to one model holds only the machines whose sessions run it",
   // The machine whose Fable week is spent runs only Opus here, so neither waits.
   expect(lanes("claude-opus-5-6", "claude-fable-5-2").every(([state]) => state === "continue")).toBe(true);
 });
+
+// What each machine's lane decides, and the restart it would send.
+const decisions = (machines: LaneDevice[]) => {
+  const lanes = limitLanes(machines);
+  return Object.fromEntries(machines.map((d) => {
+    const lane = lanes.find((l) => l.sessionIds.includes(d.device_id))!;
+    const [batch] = restartBatches([{ _id: d.device_id }], new Map([[d.device_id, lane]]), (l) => laneTarget(l, ""));
+    return [d.device_id, [lane.state, lane.cannotStay, batch ? batch.target?.email ?? "stays" : "no restart"]];
+  }));
+};
+const healthy = (d: LaneDevice, id: string): LaneDevice => ({ ...d, device_id: id, label: id, auto_switch_state: undefined });
+
+test("a healthy machine beside a refused one changes nothing about what the refused one does", () => {
+  // The login they run is saved on neither, so only the mark says it refused.
+  const local = { is_remote: false, fleet_store: undefined, launch_profile: undefined, active_email: "gone@x.com" };
+  const refused = tried("refused", 5, [read("spare", 30, 1)], local);
+  expect(decisions([refused, healthy(refused, "ok")])).toEqual({ refused: ["switch", true, "spare@x.com"], ok: ["continue", false, "stays"] });
+  const stuck = tried("refused", 5, [read("spare", 100, 1)], local);
+  expect(decisions([stuck, healthy(stuck, "ok")])).toEqual({ refused: ["wait", false, "no restart"], ok: ["continue", false, "stays"] });
+});
+
+test("two hosts on different copies of one account are told apart by the copy that refused", () => {
+  const profiles = [read("me", 40, 10), { ...read("me", 20, 1), name: "pool-me", pool_share_id: "s1" }, read("spare", 30, 1)];
+  const own = tried("own", 5, profiles, { launch_profile: "me" });
+  const copy = tried("copy", 5, profiles, { launch_profile: "pool-me" });
+  expect(decisions([own, copy])).toEqual({ own: ["switch", true, "spare@x.com"], copy: ["continue", false, "stays"] });
+});
+
+test("machines decide together only as each would alone", () => {
+  const dead = { login_expired_at: NOW - 60_000 };
+  const inventories = [
+    [read("me", 40, 10), read("spare", 30, 1)],
+    [read("me", 20, 1), read("spare", 30, 10)],
+    [read("me", 40, 10), { ...read("spare", 30, 1), ...dead }],
+    [{ ...read("me", 40, 10), ...dead }, read("spare", 30, 1)],
+    [read("me", 100, 1), read("spare", 100, 1)],
+    [read("me", 100, 1), read("spare", 30, 1)],
+    [{ ...read("me", 40, 10), ...dead }, read("spare", 100, 1)],
+    [{ ...read("me", 40, 10), ...dead }, { ...read("spare", 30, 1), ...dead }],
+  ];
+  const variants = inventories.flatMap((profiles) => [0, 5, 15].map((minutes): LaneDevice => ({
+    ...tried("", minutes, profiles, { launch_profile: "me" }), ...(minutes ? {} : { auto_switch_state: undefined }),
+  })));
+  const named = (d: LaneDevice, id: string) => ({ ...d, device_id: id, label: id });
+  for (const [i, one] of variants.entries()) for (const [j, two] of variants.entries()) {
+    const [a, b] = [named(one, "a"), named(two, "b")];
+    expect([i, j, decisions([a, b])]).toEqual([i, j, { ...decisions([a]), ...decisions([b]) }]);
+  }
+});
