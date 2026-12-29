@@ -11,6 +11,7 @@ import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSuba
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
+import { isOwnRemote, peopleOf } from "./lib/ownRemote";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
 import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
@@ -2292,6 +2293,8 @@ export const getProjectInfo = query({
       project_path: conv.project_path ?? null,
       git_root: conv.git_root ?? repo?.git_root ?? null,
       git_remote_url: normalizeRemoteAddress(conv.git_remote_url ?? repo?.git_remote_url ?? null),
+      // Whether a machine of theirs may clone it unasked (lib/ownRemote.ts).
+      git_remote_own: await isOwnRemote(ctx, await peopleOf(ctx, userId, conv), conv, conv.git_remote_url ?? repo?.git_remote_url),
       // Resume effort fallback: a session launched with --effort but never
       // switched in-session has no transcript echo to re-pin from; the
       // conversation row is the only durable record.
