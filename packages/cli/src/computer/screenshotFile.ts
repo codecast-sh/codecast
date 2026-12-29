@@ -7,9 +7,9 @@
  * helper writes the picture itself, into the directory named here, and the
  * reply carries only its path: 0600, inside a 0700 directory this uid owns,
  * swept after 24 hours by the CLI. Both helpers apply the same directory
- * checks (macOS ScreenshotFile.swift, Linux helper.py), because `$TMPDIR` is
- * world-writable on some systems and a symlink planted at the directory name
- * would redirect every capture to a path someone else chose.
+ * checks (macOS ScreenshotFile.swift, Linux helper.py). It lies in codecast's
+ * own directory and never in the temp folder, which other users of a shared
+ * machine can write to.
  *
  * The `.last-cleanup` marker keeps the sweep off the hot path: an agent in a
  * tight observe/act loop would otherwise stat the whole directory on every
@@ -17,8 +17,8 @@
  */
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { codecastPath } from "../codecastDir.js";
 import { mayDelete } from "../workspace/recordHold.js";
 import type { ComputerSnapshotResult } from "./types.js";
 
@@ -28,7 +28,7 @@ const CLEANUP_MARKER = ".last-cleanup";
 const SUFFIX = "-screenshot.png";
 
 export function screenshotDir(): string {
-  return path.join(os.tmpdir(), "codecast-computer");
+  return codecastPath("tmp", "computer");
 }
 
 /** Delete captures older than the TTL, at most once an hour, and none on a held machine. */

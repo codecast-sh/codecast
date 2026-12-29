@@ -27,8 +27,8 @@ const PLACES: Array<{ what: string; paths: () => string[] }> = [
   { what: "session files", paths: () => [codecastPath("agent-status"), codecastPath("session-registry"), codecastPath("claude-sdk")] },
   { what: "set aside", paths: () => [keptDir()] },
   { what: "browser folders", paths: () => [codecastPath("browser", "engine", "sessions"), ...named(os.tmpdir(), (n) => n.startsWith("agent-browser-profile-"))] },
-  { what: "pictures", paths: () => [path.join(os.tmpdir(), "codecast-computer"), codecastPath("tmp")] },
-  { what: "CI results", paths: () => [path.join(os.homedir(), "ci", "runs"), path.join(os.tmpdir(), "castci")] },
+  { what: "pictures", paths: () => [codecastPath("tmp")] },
+  { what: "CI results", paths: () => [path.join(os.homedir(), "ci", "runs")] },
   { what: "CI homes and test values", paths: () => named(os.tmpdir(), (n) => n.startsWith("castci-home-") || n.startsWith("cast-cases-")) },
 ];
 
