@@ -31,6 +31,7 @@ import { roleOfRun } from "./lib/actor";
 import { roleMergeAllowance } from "./lib/regretRead";
 import { runWorkflowOf } from "./lib/runGraph";
 import { byPerson, cardRef, isShipAnswer, newestFirst, offersShip, verdictLabel } from "./lib/taskVerdicts";
+import { shippedByOutsider } from "./lib/decisionAccess";
 import { heldCiApproval, type CiApproval } from "./lib/ciApproval";
 import { scheduleApprovalPost, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { parseOwnerRepo } from "@codecast/shared/contracts";
@@ -146,7 +147,8 @@ export const runAttempt = (run: { visits_reset_at?: number; created_at: number }
  *    policy's Ship is no person's, and Revise, Drop or a dismissal refuses.
  * 3. Otherwise the task's newest person verdict on another run's card (an answer or a dismissal by a user): Ship
  *    carries over to this rerun, as that person; anything else refuses until a person answers Ship on a later
- *    card. A Ship covers the task, not a commit: the newest verdict is what revokes it.
+ *    card. A Ship covers the task, not a commit: the newest verdict is what revokes it. A Ship from someone the card
+ *    did not ask is no verdict, here or on this run's own card (lib/decisionAccess answerOwners).
  * 4. Otherwise a run its own graph cleared to land: the stamp a script station wrote (`clearForMergeCore`) in the
  *    run's current attempt, and the person who started the run (`run.user_id`) authorizes it. Every resume, reask
  *    and land-again drops the stamp, so it is never inferred from what a run lacks. An agent account is no person.
@@ -168,11 +170,12 @@ export async function personAuthorized(ctx: any, run: any): Promise<PersonAuthor
 
   const own = decided.find(isOwn);
   if (own) {
+    if (shippedByOutsider(own)) throw new Error(`No role started this run and someone its card ${cardRef(own)} did not ask answered Ship on it, ${NOTHING_AUTHORIZES}`);
     if (isShipAnswer(own) && own.answered_by?.kind === "user") return { user_id: String(own.answered_by.id), why: `ship on card ${cardRef(own)}` };
     const who = own.answered_by?.kind && own.answered_by.kind !== "user" ? `a ${own.answered_by.kind}` : "a person";
     throw new Error(`No role started this run and ${who} ${verdictWords(own, `its card ${cardRef(own)}`)}, ${NOTHING_AUTHORIZES}`);
   }
-  const earlier = decided.find(byPerson);
+  const earlier = decided.find((d) => byPerson(d) && !shippedByOutsider(d));
   if (earlier) {
     if (isShipAnswer(earlier)) return { user_id: String(earlier.answered_by.id), why: `ship on earlier run's card ${cardRef(earlier)}` };
     throw new Error(`No role started this run and a person ${verdictWords(earlier)}, the task's newest verdict, ${NOTHING_AUTHORIZES}`);

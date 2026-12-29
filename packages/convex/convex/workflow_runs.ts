@@ -32,6 +32,7 @@ import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
 import { gateKeptOn, gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
+import { shippedByOutsider } from "./lib/decisionAccess";
 import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { stationStay } from "./lib/stationStay";
@@ -294,6 +295,10 @@ export async function pauseAtGateCore(
   const station = await stationSession(ctx, args.asker_session_id, run);
   const own = station ? await standingCard(ctx, run, station._id, args.node_id, { node: args.asker, session: args.asker_session_id }) : null;
   if (!own && (station || args.asker || !GATE_COMPOSES_CARDS)) return { error: `${args.asker ?? "the presenting station"} posted no card for this gate`, present_again: true };
+  if (own && shippedByOutsider(own)) {
+    await ctx.db.patch(own._id, { gate_routed_at: now }); // spent, as when it is answered at the gate (settleGateRun)
+    return { error: `someone ${own.short_id ?? "its card"} did not ask answered Ship on it`, present_again: true };
+  }
   if (own) {
     // A card still waiting (or still with its readers) joins the gate's stack (a trial's runs gather in one the person opens when they review).
     const stackRow = stackRef && own.status !== "answered" ? await ctx.db.query("decision_stacks").withIndex("by_short_id", (q: any) => q.eq("short_id", stackRef)).first() : null;

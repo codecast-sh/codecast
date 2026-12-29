@@ -21,6 +21,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { liveRoleByHandle, userCanAccessRole, userCanAdminRole, type ScopedSeat } from "./lib/orgAccess";
 import { OPEN_CATEGORIES } from "./lib/decisionCategory";
 import { findDecision, findStack, finalizeAnswer, answerRefusal, refreshHolder, activeGrantFor, GRANT_TTL_MS } from "./sessionDecisions";
+import { stackableBy } from "./lib/decisionAccess";
 import { currentDecisions } from "./lib/superseded";
 import { isPriorityCard, priorityCardVisibleTo, PRIORITY_CARD_HANDOFF_REFUSED } from "./lib/priorityCardAccess";
 
@@ -214,8 +215,7 @@ export async function addToStackCore(ctx: Ctx, userId: Id<"users">, stackRef: st
   if (!row) return { error: `Decision not found: ${decisionRef}` };
   // A stack's delegate role and policies would take it from its person (lib/priorityCardAccess, the rule).
   if (isPriorityCard(row)) return { error: PRIORITY_CARD_HANDOFF_REFUSED };
-  const people = (row.asked_user_ids ?? [row.user_id]).map(String);
-  if (!people.includes(String(userId)) && row.user_id.toString() !== userId.toString()) {
+  if (!stackableBy(row).some((id) => String(id) === String(userId))) {
     return { error: "Only a person the decision was asked of can add it to a stack" };
   }
   if (row.stack_id && row.stack_id !== stack._id) {

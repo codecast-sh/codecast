@@ -37,6 +37,7 @@
 //
 // Nothing posts for a repository until an admin opts it in (setGate), "shadow" first, under its own context.
 import { publicPersonName } from "./lib/personNaming";
+import { appMergeRefusal, mergeStandingFor } from "./lib/mergeStanding";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -622,6 +623,16 @@ export const mergeAsApp = internalAction({
     if (out.state !== "success") return { merged: false, error: `not approved: ${out.description}` };
     const latest = await shownStatus(repository, args.expected_head_sha, out.context, out.token);
     if (latest?.state !== "success") return { merged: false, error: `GitHub's ${out.context} status on ${args.expected_head_sha.slice(0, 10)} is ${latest?.state ?? "missing"}${out.reason ? ` (${out.reason})` : ""}` };
+    // Codecast's rule is one of the repository's: its other required checks and reviews hold this merge too. GitHub works
+    // the state out again after the status just posted, so an unknown one gets a few seconds.
+    const pr = { repository, number: args.pr_number };
+    let standing = await mergeStandingFor(ctx, pr, out.token, true);
+    for (let i = 0; i < 4 && standing.merge_state === "UNKNOWN"; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      standing = await mergeStandingFor(ctx, pr, out.token, true);
+    }
+    const refused = appMergeRefusal(pr, standing.merge_state);
+    if (refused) return { merged: false, error: refused };
     const result: any = await ctx.runAction(internal.githubApi.mergePullRequest, {
       repository, pr_number: args.pr_number, method: args.method ?? "squash", github_access_token: out.token,
       expected_head_sha: args.expected_head_sha, delete_branch: args.delete_branch, head_ref: args.head_ref,
