@@ -3683,8 +3683,7 @@ cliRoute("/cli/sessions/unpin", async (ctx, body) => {
 cliRoute("/cli/sessions/originator", originatorRoute);
 cliRoute("/cli/intent/verify", intentVerifyRoute);
 
-cliRoute("/cli/docs/share", async (ctx, body) => await ctx.runMutation(api.docs.generateShareLink, body));
-cliRoute("/cli/docs/unshare", async (ctx, body) => await ctx.runMutation(api.docs.unshare, body));
+for (const [route, fn] of [["share", api.docs.generateShareLink], ["unshare", api.docs.unshare], ["limit", api.docLimits.limit]] as const) cliRoute(`/cli/docs/${route}`, async (ctx, body) => await ctx.runMutation(fn as any, body));
 cliRoute("/cli/docs/delete", async (ctx, body) => await ctx.runMutation(api.docs.remove, body));
 // `cast doc lab`: a Lab tool (alternatives, trim, flag, typos) run on the
 // stored doc, its result written in as drafting markup (docLab.runOnDoc).

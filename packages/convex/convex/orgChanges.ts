@@ -15,6 +15,7 @@ import { recalcPlanProgress } from "./tasks";
 import { setTaskStatus } from "./orgInit";
 import { outsideKeptArea, scopeIds } from "./lib/orgScope";
 import { cliDocWriter, writeDocBody } from "./lib/docBody";
+import { CLOSED_ROLE_DOC, readRoleDoc } from "./lib/roleDocs";
 import { noteOrgChange, openOrgBatch, openBatchId, resumeOrgBatch, sessionParent, withOrgChange, type OrgWrite } from "./lib/orgChangeLog";
 import { withOwnersAudit } from "./lib/ownersAudit";
 import { roleMayHoldSession } from "./lib/sessionTell";
@@ -33,6 +34,21 @@ const patchOf = (fields: Record<string, any>) => Object.fromEntries(Object.entri
 function publicRow(row: any): OrgLogRow {
   const { _id, batch, seq, kind, subject, before, after, effects, labels, role_ids, undoes, undone_by } = row;
   return { _id, batch, seq, kind, subject, before: { ...before }, after: { ...after }, effects: { ...effects }, labels, role_ids, at: row.created_at, ...(undoes ? { undoes } : {}), ...(undone_by ? { undone_by } : {}) };
+}
+
+/** The log names a charter's text before and after an edit. A charter limited
+ *  to its owner since (lib/roleDocs) shows a fixed line to everybody else. */
+async function asReadBy(ctx: Ctx, userId: Id<"users">, rows: OrgLogRow[]): Promise<OrgLogRow[]> {
+  const closed = new Map<string, boolean>();
+  const hide = (f: OrgLogRow["before"]) => (f.charter ? { ...f, charter: CLOSED_ROLE_DOC.charter } : f);
+  return Promise.all(rows.map(async (row) => {
+    if (row.subject.type !== "role" || (!row.before.charter && !row.after.charter)) return row;
+    if (!closed.has(row.subject.id)) {
+      const role = await ctx.db.get(row.subject.id);
+      closed.set(row.subject.id, !!role && (await readRoleDoc(ctx, role, "charter", userId)).state === "closed");
+    }
+    return closed.get(row.subject.id) ? { ...row, before: hide(row.before), after: hide(row.after) } : row;
+  }));
 }
 
 async function rowsOf(ctx: Ctx, batch: string): Promise<StoredRow[]> {
@@ -72,9 +88,9 @@ async function entryOf(ctx: Ctx, userId: Id<"users">, batch: any): Promise<OrgLo
     _id: String(batch._id), batch: String(batch._id), workspace: batch.workspace, ...(batch.team_id ? { team_id: String(batch.team_id) } : {}),
     seq: batch.seq, at: batch.created_at, door: batch.door, gesture: batch.gesture,
     actor: { user_id: String(batch.user_id), name: await namerFor(ctx, userId).name(actor), ...(batch.proposal ? { proposal: batch.proposal } : {}), ...(batch.ask ? { ask: batch.ask } : {}) },
-    row_count: batch.row_count, kinds: batch.kinds, lead: lead ? publicRow(lead) : null, role_ids: batch.role_ids,
+    row_count: batch.row_count, kinds: batch.kinds, lead: lead ? (await asReadBy(ctx, userId, [publicRow(lead)]))[0] : null, role_ids: batch.role_ids,
     ...(batch.undoes ? { undoes: String(batch.undoes) } : {}),
-    ...(batch.gesture === "undo" ? { undoes_lead: targetLead?.workspace === batch.workspace ? publicRow(targetLead) : null } : {}),
+    ...(batch.gesture === "undo" ? { undoes_lead: targetLead?.workspace === batch.workspace ? (await asReadBy(ctx, userId, [publicRow(targetLead)]))[0] : null } : {}),
     ...(undone ? { undone_by: { ...undone, name: await namerFor(ctx, userId).name(await ctx.db.get(undone.user_id)) } } : {}),
     may_undo: !!lead && await mayChangeRow(ctx, userId, lead),
   };
@@ -109,7 +125,7 @@ export async function getEntry(ctx: Ctx, userId: Id<"users">, ref: string) {
   const batch = await requireBatch(ctx, userId, ref);
   const rows = await rowsOf(ctx, batch._id);
   if (rows.length > CAP) throw new Error("This entry is too large to open at once");
-  return { entry: await entryOf(ctx, userId, batch), rows: rows.filter((r) => r.workspace === batch.workspace).map(publicRow) };
+  return { entry: await entryOf(ctx, userId, batch), rows: await asReadBy(ctx, userId, rows.filter((r) => r.workspace === batch.workspace).map(publicRow)) };
 }
 
 /** A profile is the person's own or a team admin's to change (orgPeople.performSetProfile). */
@@ -688,7 +704,12 @@ export const list = query({ args: { ...authArgs, team_id: v.optional(v.id("teams
 export const get = query({ args: { ...authArgs, batch: v.string() }, handler: async (ctx, args) => getEntry(ctx, await caller(ctx, args.api_token), args.batch) });
 export const origin = query({ args: { subject: v.string() }, handler: async (ctx, args) => { const id = await getAuthenticatedUserId(ctx); return id ? recordOrigin(ctx, id, args.subject) : null; } });
 export const previousSeats = query({ args: { conversation_id: v.string() }, handler: async (ctx, args) => { const id = await getAuthenticatedUserId(ctx); return id ? previousSeatsOf(ctx, id, args.conversation_id) : null; } });
-export const previewUndo = query({ args: { ...authArgs, batch: v.string(), with: v.optional(v.array(v.string())) }, handler: async (ctx, args) => (await planUndo(ctx, await caller(ctx, args.api_token), args.batch, args.with)).preview });
+export const previewUndo = query({ args: { ...authArgs, batch: v.string(), with: v.optional(v.array(v.string())) }, handler: async (ctx, args) => {
+  const userId = await caller(ctx, args.api_token);
+  const { preview } = await planUndo(ctx, userId, args.batch, args.with);
+  const left = await asReadBy(ctx, userId, preview.left_alone.map((l) => l.row));
+  return { ...preview, will_change: await asReadBy(ctx, userId, preview.will_change), left_alone: preview.left_alone.map((l, i) => ({ ...l, row: { ...l.row, ...left[i] } })) };
+} });
 const undoArgs = { ...authArgs, batch: v.string(), with: v.optional(v.array(v.string())), from_session: v.optional(v.string()) };
 export const undo = mutation({ args: undoArgs, handler: async (ctx, args) => performUndo(ctx, await caller(ctx, args.api_token), args) });
 export const redo = mutation({ args: undoArgs, handler: async (ctx, args) => performUndo(ctx, await caller(ctx, args.api_token), args, true) });

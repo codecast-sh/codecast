@@ -7,6 +7,7 @@ import { FOREIGN_PLAN_CAPS, foreignProse, referenceGuidance, foreignTaskSource }
 import type { RegisteredQuery } from "convex/server";
 import { resolveActor } from "./lib/actor";
 import { afterRoleDocWrite } from "./orgRoles";
+import { isLimitedToOwner, mayCopyToPlan } from "./lib/docLimit";
 import { v, type ObjectType } from "convex/values";
 import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } from "./functions";
 import { Id, type Doc } from "./_generated/dataModel";
@@ -459,7 +460,7 @@ async function syncDocToPlanEntity(
   if (doc?.plan_id) {
     const plan = await ctx.db.get(doc.plan_id);
     if (plan) {
-      await ctx.db.patch(plan._id, { title, goal, updated_at: now });
+      if (mayCopyToPlan(doc, plan)) await ctx.db.patch(plan._id, { title, goal, updated_at: now });
       if (conversationId && !plan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
         await makePermanent(ctx, conversationId, "plan");
         await ctx.db.patch(plan._id, { session_ids: [...(plan.session_ids || []), conversationId] });
@@ -483,7 +484,7 @@ async function syncDocToPlanEntity(
     .withIndex("by_doc_id", (q: any) => q.eq("doc_id", docId))
     .first();
   if (existingPlan) {
-    await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
+    if (mayCopyToPlan(doc, existingPlan)) await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
     if (!doc?.plan_id) await ctx.db.patch(docId, { plan_id: existingPlan._id });
     if (conversationId && !existingPlan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
       await makePermanent(ctx, conversationId, "plan");
@@ -501,6 +502,9 @@ async function syncDocToPlanEntity(
     }
     return existingPlan.short_id;
   }
+
+  // A new plan takes its readers from the session: none is made from a doc limited to its owner.
+  if (isLimitedToOwner(doc)) return undefined;
 
   const short_id = generatePlanShortId();
   const planId = await ctx.db.insert("plans", {
@@ -781,7 +785,7 @@ export const patch = mutation({
       const plan = await ctx.db.get(doc.plan_id);
       if (plan) {
         const { title, goal } = extractPlanInfo(newContent);
-        if (title) await ctx.db.patch(plan._id, { title, goal, updated_at: Date.now() });
+        if (title && mayCopyToPlan(doc, plan as any)) await ctx.db.patch(plan._id, { title, goal, updated_at: Date.now() });
       }
     }
 

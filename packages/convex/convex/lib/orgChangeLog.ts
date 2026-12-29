@@ -10,6 +10,7 @@
 // can forget the log. The open row and the open batch ride the mutation's
 // ctx under a symbol.
 
+import { isLimitedToOwner } from "./docLimit";
 import type { Id } from "../_generated/dataModel";
 import {
   canonical,
@@ -92,7 +93,8 @@ function recordWrite(s: State, table: string, id: string, before: any, after: an
   const prior = s.writes.get(id) ?? { table, id, before: {}, after: {} };
   // An insert reads from the tombstone the undo will leave: a retired role, a done project, a cancelled goal (with nobody driving it and no projects), never an erasure.
   keys ??= before ? FIELDS[table] : table === "anchors" ? ["status", "org_role_id"] : table === "conversations" ? ["org_role_id", "standing_role_id", "anchor_id", "acting_user_id"] : table === "org_roles" || table === "projects" || table === "agent_tasks" ? ["status"] : table === "initiatives" ? ["status", "owner", "project_ids"] : [];
-  if (table === "docs" && (before ?? after)?.doc_type !== "charter") keys = keys.filter((key) => key !== "content");
+  // Only a charter's text, and none of one limited to its owner: the workspace reads this log.
+  if (table === "docs" && ((before ?? after)?.doc_type !== "charter" || isLimitedToOwner(before ?? after))) keys = keys.filter((key) => key !== "content");
   for (const key of keys) {
     const was = before ? before[key] ?? null : table === "org_roles" ? "retired" : table === "projects" ? "done" : table === "anchors" ? key === "status" ? "decommissioned" : null : table === "conversations" ? null : table === "initiatives" ? key === "status" ? "cancelled" : key === "project_ids" ? [] : null : "cancelled";
     const now = after?.[key] ?? null;

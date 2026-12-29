@@ -61,6 +61,9 @@ export const sweepPage = internalMutation({
     for (const row of page.page as any[]) {
       const conv = args.table === "artifacts" ? null : await convOf(linkedConversationId(row));
       const expected = args.table === "artifacts" ? await pageWorkspace(ctx, row, convCache) : currentWorkspaceKey(row, conv);
+      // A document limited to its owner is no drift, and the key kept for its return is what its people had:
+      // correcting that here could open it wider than it was.
+      if (row.owner_limit) continue;
       const stored = typeof row.workspace === "string" && row.workspace ? row.workspace : undefined;
       if (stored === expected) continue;
       if (stored) stale++; else missing++;

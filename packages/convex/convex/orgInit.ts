@@ -99,7 +99,7 @@ import { mintProjectShortId } from "./lib/projectShortId";
 type Ctx = { db: any };
 
 import { ANALYSIS_WINDOW_MS, IDLE_ROLE_DAYS, WAKE_HISTORY_DAYS, ANALYSIS_CAPS, LANDING_WINDOW_MS, LONG_RUNNING_MIN_AGE_MS } from "./lib/orgAnalysisCaps";
-import { roleCharterOf } from "./lib/roleCharter";
+import { charterToEdit, roleCharterOf } from "./lib/roleCharter";
 import { isPriorityCard } from "./lib/priorityCardAccess";
 import { SESSION_USE_DAYS, sessionUseOf, type SessionUse } from "./lib/sessionUse";
 export { ANALYSIS_WINDOW_MS, IDLE_ROLE_DAYS, WAKE_HISTORY_DAYS, ANALYSIS_CAPS, LANDING_WINDOW_MS, LONG_RUNNING_MIN_AGE_MS } from "./lib/orgAnalysisCaps";
@@ -322,7 +322,7 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
       reports_to: parent,
       scope: scopeNames,
       whole_workspace: isWholeWorkspaceRole(role),
-      charter: (await roleCharterOf(ctx, role)).slice(0, 400) || undefined,
+      charter: (await roleCharterOf(ctx, role, userId)).slice(0, 400) || undefined,
       standing: !!role.anchor_id,
       checked_at: role.checked_at ?? null,
       hands,
@@ -1213,7 +1213,7 @@ export async function applyScope(ctx: Ctx, userId: Id<"users">, boundary: Bounda
 // person's accept authorises.
 export async function applyCharterEdit(ctx: Ctx, userId: Id<"users">, boundary: Boundary, p: OrgCharterEditChange, opts: ApplyOpts): Promise<ApplyResult> {
   const role = await liveRole(ctx, boundary, p.handle);
-  const current = await roleCharterOf(ctx, role);
+  const current = await charterToEdit(ctx, role, userId);
   const edited = applyCharterEdits(current, p.edits);
   if (edited.error !== undefined) return { status: "error", error: `@${role.handle}'s charter: ${edited.error}` };
   const charter = edited.charter;

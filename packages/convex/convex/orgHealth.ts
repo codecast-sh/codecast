@@ -22,7 +22,8 @@ import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { activityPlanOf, computeStale, type ActivitySession } from "./lib/orgActivity";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { approxMessageBytes, isNavigableUserMessage, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
-import { roleCharterOf } from "./lib/roleCharter";
+import { shownCharterOf } from "./lib/roleCharter";
+import { NOBODY, openRoleDoc, type RoleDocViewer } from "./lib/roleDocs";
 import { teamRooms } from "./chatAccess";
 import { roleReportsOf } from "./orgPeople";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
@@ -421,7 +422,8 @@ export async function readHealthDecisions(ctx: Ctx, teamId: Id<"teams"> | undefi
 
 export type OrgHealth = Awaited<ReturnType<typeof computeOrgHealth>>;
 
-export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, opts?: { decisions?: HealthDecisions; work?: WorkTasks; unplaced?: OrgUnplaced | UnplacedUnread | null }) {
+export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, opts?: { decisions?: HealthDecisions; work?: WorkTasks; unplaced?: OrgUnplaced | UnplacedUnread | null; /** The pass stores or sends what it finds to others, so it reads no brief or charter limited to its owner. */ for_others?: boolean }) {
+  const docsReader: RoleDocViewer = opts?.for_others ? NOBODY : userId;
   const unplacedRead = opts?.unplaced ?? null;
   const unplaced = unplacedRead && !("unread" in unplacedRead) ? unplacedRead : null;
   const cut7 = now - HEALTH_WINDOW_7D_MS;
@@ -640,7 +642,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
     // A goal of a person who reports to the role that stalled or has had
     // nothing matched to it for the unmatched window (org-roles-run-work.md
     // R6) is a stall the role chases, counted with the rest.
-    const briefDoc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
+    const briefDoc = await openRoleDoc(ctx, role, "brief", docsReader);
     const people = await computeReportingPeople(ctx, userId, role, briefDoc ? { content: briefDoc.content ?? "", updated_at: briefDoc.updated_at ?? briefDoc._creationTime ?? 0 } : null, null, now, now);
     const goalStalls = people.reduce((n, p) => n + p.goals.filter((g) => g.stalled || g.unmatched).length, 0);
     // What of the area is stuck on the people who report to it (org-people.md
@@ -782,7 +784,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
       flow: { decisions_7d: flow.decisions_7d, median_recommend_min: flow.median_recommend_min, review_stalls: stalls, done_7d: done7, hands_window: hands.length, sends_7d: { to: toRows.map((r) => ({ handle: r.handle, n: r.n })), from: fromRows.map((r) => ({ handle: r.handle, n: r.n })) } },
       idle_days: activity.idle_days,
       age_days: activity.age_days,
-      has_charter: !!(await roleCharterOf(ctx, role)),
+      has_charter: !!(await shownCharterOf(ctx, role, docsReader)),
       breaches: role.overload_streak ?? 0,
       program_ended: programEnded,
     });

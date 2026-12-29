@@ -16,6 +16,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { liveOrchestrator, orchestratorLeftAsleep } from "./lib/prioritySessionGate";
 import { hasFirstMessage } from "./lib/startBrief";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { canAccessDoc } from "./lib/access";
 import { makePermanent } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
@@ -74,7 +75,7 @@ async function personOf(ctx: Ctx, p: Pick<Priority, "user_id">): Promise<string>
 async function planBodyOf(ctx: Ctx, p: Priority): Promise<{ short_id: string; body: string } | null> {
   const plan: Doc<"plans"> | null = p.plan_id ? await ctx.db.get(p.plan_id) : null;
   const doc: Doc<"docs"> | null = plan?.doc_id ? await ctx.db.get(plan.doc_id) : null;
-  const body = doc?.content?.trim();
+  const body = doc && (await canAccessDoc(ctx, p.user_id, doc)) ? doc.content?.trim() : undefined;
   return plan && body ? { short_id: plan.short_id, body } : null;
 }
 
