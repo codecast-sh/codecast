@@ -43,15 +43,26 @@ export const ANALYSIS_CAPS = {
   calls_without_summary: 8,
   call_segments: 150,
   call_lines: 8,
-  /** The goals people stated (readGoalCandidates, lib/statedGoals): the window's chat lines and call turns read for candidates, alongside answered decisions and plan decisions. A call turn shorter than this states no direction worth a model's read. */
+  /** The goals people stated (orgSaid.readGoalSource, lib/statedGoals): the window's chat lines and call turns read for candidates, alongside answered decisions and plan decisions. A call turn shorter than this states no direction worth a model's read. */
   goal_messages_per_channel: 1200,
   goal_segments_per_call: 1500,
   goal_segments: 12_000,
   goal_turn_min_chars: 40,
   /** Each member's newest answered decisions of the window, so the access reads stay inside a query's read limit. */
   goal_decisions_per_member: 120,
-  /** The landing read (readLanding): commits per repository over its own window, newest first; at the cap the search says so. */
+  /** The landing read (orgInputPages.readRepoCommits): commits per repository over its own window, newest first; at the cap the search says so. */
   landing_commits_per_repo: 1200,
+  /** The activity read: commits per repository inside the window, newest first. */
+  activity_commits_per_repo: 500,
+  /** What the people read counts: answered decisions and calls of the window. */
+  people_decisions: 2000,
+  people_calls: 500,
+  /** The live routines of one member, per status. */
+  routines_per_member: 4000,
+  /** Bytes one session's evidence read may take from its messages, and again from its commits, which carry whole diffs. */
+  evidence_bytes: 24 * 1024 * 1024,
+  /** Channels one stated goals query reads. */
+  goal_channels_per_read: 10,
   /** The templates the workspace may hire (its own and Codecast's), one line each: under 4 KB of the inputs at both caps. */
   templates: 12,
   template_description_chars: 160,

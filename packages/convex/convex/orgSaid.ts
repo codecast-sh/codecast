@@ -1,17 +1,15 @@
 import { personNameFor } from "./lib/personNaming";
 import { Id } from "./_generated/dataModel";
-import { scopedFetch } from "./data";
 import { namedTextOf, namesRecord, recordWords } from "./lib/orgActivity";
 import { canAccessChannel, teamRooms } from "./chatAccess";
 import { userMayRead } from "./lib/decisionAccess";
 import { callModel } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
 import { pickStatedGoals, type AskModel, type GoalCandidate, type StatedGoals } from "./lib/statedGoals";
-import { canReadCall } from "./lib/callReadAccess";
-import { isRoomlessKey } from "@codecast/shared/contracts";
 import { ANALYSIS_CAPS, ANALYSIS_WINDOW_MS } from "./lib/orgAnalysisCaps";
 import { callNames } from "./lib/callSpeakers";
 import type { ProjectRef } from "./orgInit";
+import type { InputCut } from "@codecast/shared/contracts/orgInputGaps";
 
 // The org analysis's reads of what people said and the goals they stated
 // (docs/architecture/org-init.md), split out of orgInit.ts.
@@ -133,27 +131,14 @@ const segmentsOf = async (ctx: Ctx, t: any, take: number) => {
     text: x.text ?? "",
   }));
 };
-/** The window's calls the caller may read and in which something was said,
- *  newest first, up to the cap. The cap counts these, never the huddles that
- *  ended before words: Union had 30 such rows in a month, and counted against
- *  the cap they pushed two weeks of real calls out of the read. */
-async function readableCalls(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, now: number): Promise<any[]> {
-  const cutoff = now - ANALYSIS_WINDOW_MS;
-  const out: any[] = [];
-  for await (const t of ctx.db.query("transcripts").withIndex("by_team_started", (q: any) => q.eq("team_id", teamId).gte("started_at", cutoff)).order("desc")) {
-    if (out.length >= ANALYSIS_CAPS.calls) break;
-    if ((t.started_at ?? 0) < cutoff || t.status !== "ended") continue;
-    if (isRoomlessKey(t.room_key) && !t.rec_shared) continue;
-    if (!t.summary && !(t.action_items ?? []).length && !(t.participants ?? []).length) continue;
-    if (!(await canReadCall(ctx as any, userId, t))) continue;
-    out.push(t);
-  }
-  return out;
-}
-export async function readSaid(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, now: number, chatRead: Array<{ channel: any; msgs: any[] }>, projects: ProjectRef[]): Promise<Said> {
+const callOf = (ctx: Ctx, id: Id<"transcripts">): Promise<any> => ctx.db.get(id);
+/** `callIds` are the window's calls the caller may read, newest first (orgInputPages, said_calls). */
+export async function readSaid(ctx: Ctx, teamId: Id<"teams">, callIds: Id<"transcripts">[], chatRead: Array<{ channel: any; msgs: any[] }>, projects: ProjectRef[]): Promise<Said> {
   const calls: SaidCall[] = [];
   let unsummarised = 0;
-  for (const t of await readableCalls(ctx, userId, teamId, now)) {
+  for (const id of callIds) {
+    const t = await callOf(ctx, id);
+    if (!t) continue;
     const call: SaidCall = { id: t.short_id ?? null, title: t.title ?? null, started_at: t.started_at, ended_at: t.ended_at ?? null, participants: (await callNames(ctx, t, [])).people().map((p) => p.name), summary: t.summary ? String(t.summary).slice(0, ANALYSIS_CAPS.call_summary_chars) : null, summary_status: t.summary_status ?? null, action_items: (t.action_items ?? []).slice(0, ANALYSIS_CAPS.call_action_items).map((a: any) => String(a).slice(0, 200)) };
     // A huddle with people in it and no summary (too short for one, or the
     // summary failed) is the gap the reviewer used to read as silence: its
@@ -190,67 +175,94 @@ export async function readSaid(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"
 // each newest first); lib/statedGoals has a model pick the lines that
 // state direction. The session openings come from the org slice's long
 // running rows, so they are added where both slices meet.
-/** The window's goal candidates from decisions, plans, chat and calls. */
-export async function readGoalCandidates(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number): Promise<{ candidates: GoalCandidate[]; truncated: boolean }> {
-  if (!teamId) return { candidates: [], truncated: false };
+/** One source's candidates. `cut` names what a cap left out. */
+export type GoalRead = { candidates: GoalCandidate[]; cut: InputCut[] };
+/** One read per source, chat by a run of channels, so each has its own budget. */
+export type GoalSource = { from: "decisions" } | { from: "plans"; plans: any[] } | { from: "chat"; first: number } | { from: "calls"; calls: Id<"transcripts">[] };
+/** The sources in signal order: goal lines are picked from the front. */
+export const goalSources = (plans: any[], calls: Id<"transcripts">[]): GoalSource[] => [
+  { from: "decisions" },
+  { from: "plans", plans: plans.filter((p) => p.decision_log?.length || p.entries?.some((e: any) => e.type === "decision")).map((p) => ({ _id: p._id, short_id: p.short_id, user_id: p.user_id, entries: p.entries, decision_log: p.decision_log })) },
+  ...Array.from({ length: Math.ceil(ANALYSIS_CAPS.channels / ANALYSIS_CAPS.goal_channels_per_read) }, (_, i): GoalSource => ({ from: "chat", first: i * ANALYSIS_CAPS.goal_channels_per_read })),
+  { from: "calls", calls },
+];
+/** The window's goal candidates from one source, newest first. */
+export async function readGoalSource(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, now: number, source: GoalSource): Promise<GoalRead> {
   const cutoff = now - ANALYSIS_WINDOW_MS;
+  const candidates: GoalCandidate[] = [];
+  const cut: InputCut[] = [];
   const names = new Map<string, string>();
   const nameOfUser = async (id: any) => {
     const k = String(id);
     if (!names.has(k)) { const u: any = await ctx.db.get(id); names.set(k, u ? personNameFor(u, null) : "?"); }
     return names.get(k)!;
   };
-  // Answered decisions: what a member chose, with the question it answered.
-  const decisions: GoalCandidate[] = [];
-  const readable = new Map<string, boolean>();
-  const memberIds: Id<"users">[] = (await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect()).map((m: any) => m.user_id);
-  for (const memberId of memberIds) {
-    const rows: any[] = await ctx.db.query("session_decisions").withIndex("by_user_status_resolved", (q: any) => q.eq("user_id", memberId).eq("status", "answered").gte("resolved_at", cutoff)).order("desc").take(ANALYSIS_CAPS.goal_decisions_per_member);
-    for (const d of rows) {
-      if (String(d.team_id ?? "") !== String(teamId) || d.answered_by?.kind === "policy" || d.answered_by?.kind === "role") continue;
-      // One access read per asking session and audience, not per card: a busy founder answers dozens from one thread.
-      const key = JSON.stringify([d.conversation_id, d.asked_user_ids ?? [d.user_id], (d.hops ?? []).map((h: any) => h.role_id), d.workflow_run_id ? d.task_id : null]);
-      if (!readable.has(key)) readable.set(key, await userMayRead(ctx, userId, d));
-      if (!readable.get(key)) continue;
-      const chosen = typeof d.answer_index === "number" ? d.options?.[d.answer_index]?.label : undefined;
-      const answer = [chosen, d.answer_text].filter(Boolean).join(": ");
-      if (!answer) continue;
-      decisions.push({ kind: "decision", at: d.resolved_at, by: await nameOfUser(d.resolved_by ?? d.user_id), where: d.short_id ?? String(d._id), text: `Asked: ${d.question}\nAnswered: ${answer}` });
+  if (source.from === "decisions") {
+    // Answered decisions: what a member chose, with the question it answered.
+    const readable = new Map<string, boolean>();
+    const memberIds: Id<"users">[] = (await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect()).map((m: any) => m.user_id);
+    let read = 0, capped = false;
+    for (const memberId of memberIds) {
+      const rows: any[] = await ctx.db.query("session_decisions").withIndex("by_user_status_resolved", (q: any) => q.eq("user_id", memberId).eq("status", "answered").gte("resolved_at", cutoff)).order("desc").take(ANALYSIS_CAPS.goal_decisions_per_member);
+      read += rows.length;
+      if (rows.length >= ANALYSIS_CAPS.goal_decisions_per_member) capped = true;
+      for (const d of rows) {
+        if (String(d.team_id ?? "") !== String(teamId) || d.answered_by?.kind === "policy" || d.answered_by?.kind === "role") continue;
+        // One access read per asking session and audience, not per card: a busy founder answers dozens from one thread.
+        const key = JSON.stringify([d.conversation_id, d.asked_user_ids ?? [d.user_id], (d.hops ?? []).map((h: any) => h.role_id), d.workflow_run_id ? d.task_id : null]);
+        if (!readable.has(key)) readable.set(key, await userMayRead(ctx, userId, d));
+        if (!readable.get(key)) continue;
+        const chosen = typeof d.answer_index === "number" ? d.options?.[d.answer_index]?.label : undefined;
+        const answer = [chosen, d.answer_text].filter(Boolean).join(": ");
+        if (!answer) continue;
+        candidates.push({ kind: "decision", at: d.resolved_at, by: await nameOfUser(d.resolved_by ?? d.user_id), where: d.short_id ?? String(d._id), text: `Asked: ${d.question}\nAnswered: ${answer}` });
+      }
     }
+    if (capped) cut.push({ section: "answered decisions read for stated goals", read });
+  } else if (source.from === "plans") {
+    // Decisions recorded on the workspace's plans.
+    for (const p of source.plans) {
+      const owner = await nameOfUser(p.user_id);
+      const entries = [
+        ...(p.entries ?? []).filter((e: any) => e.type === "decision").map((e: any) => ({ at: e.timestamp, by: e.author ?? owner, text: e.content, why: e.rationale })),
+        ...(p.decision_log ?? []).map((e: any) => ({ at: e.timestamp, by: owner, text: e.decision, why: e.rationale })),
+      ];
+      for (const e of entries) if (e.at >= cutoff && e.text?.trim()) candidates.push({ kind: "plan", at: e.at, by: e.by, where: p.short_id ?? String(p._id), text: e.why ? `${e.text}\nWhy: ${e.why}` : e.text });
+    }
+  } else if (source.from === "chat") {
+    // Every person written line of the window's channels.
+    const { nameOf, isPerson } = chatAuthors(ctx);
+    const channels: any[] = await teamRooms(ctx, teamId, ANALYSIS_CAPS.channels);
+    for (const ch of channels.slice(source.first, source.first + ANALYSIS_CAPS.goal_channels_per_read)) {
+      if (!ch.name || ch.archived_at || ch.kind === "dm" || !(await canAccessChannel(ctx as any, userId, ch))) continue;
+      const msgs: any[] = await ctx.db.query("chat_messages").withIndex("by_channel_created", (q: any) => q.eq("channel_id", ch._id).gte("created_at", cutoff)).order("desc").take(ANALYSIS_CAPS.goal_messages_per_channel);
+      if (msgs.length >= ANALYSIS_CAPS.goal_messages_per_channel) cut.push({ section: `#${ch.name} lines read for stated goals`, read: msgs.length });
+      for (const m of msgs) if (usableChat(m) && (await isPerson(m))) candidates.push({ kind: "chat", at: m.created_at, by: await nameOf(m), where: `#${ch.name}`, text: m.content.trim() });
+    }
+  } else {
+    // Every speaker's turn of every readable call, newest call first.
+    let segmentsLeft = ANALYSIS_CAPS.goal_segments;
+    let capped = false;
+    for (const id of source.calls) {
+      if (segmentsLeft <= 0) { capped = true; break; }
+      const t = await callOf(ctx, id);
+      if (!t) continue;
+      const take = Math.min(ANALYSIS_CAPS.goal_segments_per_call, segmentsLeft);
+      const segments = await segmentsOf(ctx, t, take);
+      if (segments.length >= take) capped = true;
+      segmentsLeft -= segments.length;
+      for (const l of speakerTurns(segments)) if (l.line.length >= ANALYSIS_CAPS.goal_turn_min_chars) candidates.push({ kind: "call", at: l.at, by: l.by, where: t.short_id ?? t.title ?? "a call", text: l.line });
+    }
+    if (capped) cut.push({ section: "call lines read for stated goals", read: ANALYSIS_CAPS.goal_segments - segmentsLeft });
+    return { candidates, cut };
   }
-  decisions.sort((a, b) => b.at - a.at);
-  // Decisions recorded on the workspace's plans.
-  const plansRead = await scopedFetch(ctx, "plans", { userId, workspace: "team" as const, teamId, limit: ANALYSIS_CAPS.plans });
-  const planned: GoalCandidate[] = [];
-  for (const p of plansRead.records as any[]) {
-    const owner = await nameOfUser(p.user_id);
-    const entries = [
-      ...(p.entries ?? []).filter((e: any) => e.type === "decision").map((e: any) => ({ at: e.timestamp, by: e.author ?? owner, text: e.content, why: e.rationale })),
-      ...(p.decision_log ?? []).map((e: any) => ({ at: e.timestamp, by: owner, text: e.decision, why: e.rationale })),
-    ];
-    for (const e of entries) if (e.at >= cutoff && e.text?.trim()) planned.push({ kind: "plan", at: e.at, by: e.by, where: p.short_id ?? String(p._id), text: e.why ? `${e.text}\nWhy: ${e.why}` : e.text });
-  }
-  planned.sort((a, b) => b.at - a.at);
-  // Every person written line of the window's channels.
-  const { nameOf, isPerson } = chatAuthors(ctx);
-  const written: GoalCandidate[] = [];
-  const channels: any[] = await teamRooms(ctx, teamId, ANALYSIS_CAPS.channels);
-  for (const ch of channels) {
-    if (!ch.name || ch.archived_at || ch.kind === "dm" || !(await canAccessChannel(ctx as any, userId, ch))) continue;
-    const msgs: any[] = await ctx.db.query("chat_messages").withIndex("by_channel_created", (q: any) => q.eq("channel_id", ch._id).gte("created_at", cutoff)).order("desc").take(ANALYSIS_CAPS.goal_messages_per_channel);
-    for (const m of msgs) if (usableChat(m) && (await isPerson(m))) written.push({ kind: "chat", at: m.created_at, by: await nameOf(m), where: `#${ch.name}`, text: m.content.trim() });
-  }
-  written.sort((a, b) => b.at - a.at);
-  // Every speaker's turn of every readable call, newest call first.
-  const spoken: GoalCandidate[] = [];
-  let segmentsLeft = ANALYSIS_CAPS.goal_segments;
-  for (const t of await readableCalls(ctx, userId, teamId, now)) {
-    if (segmentsLeft <= 0) break;
-    const segments = await segmentsOf(ctx, t, Math.min(ANALYSIS_CAPS.goal_segments_per_call, segmentsLeft));
-    segmentsLeft -= segments.length;
-    for (const l of speakerTurns(segments)) if (l.line.length >= ANALYSIS_CAPS.goal_turn_min_chars) spoken.push({ kind: "call", at: l.at, by: l.by, where: t.short_id ?? t.title ?? "a call", text: l.line });
-  }
-  return { candidates: [...decisions, ...planned, ...written, ...spoken], truncated: segmentsLeft <= 0 };
+  return { candidates: candidates.sort((a, b) => b.at - a.at), cut };
+}
+/** The sources' reads as one, in their order: chat's runs of channels are newest first across all of them. */
+export function joinGoalReads(reads: GoalRead[]): { candidates: GoalCandidate[]; truncated: boolean } {
+  const all = reads.flatMap((r) => r.candidates);
+  const chat = all.filter((c) => c.kind === "chat").sort((a, b) => b.at - a.at);
+  return { candidates: [...all.filter((c) => c.kind === "decision" || c.kind === "plan"), ...chat, ...all.filter((c) => c.kind === "call")], truncated: reads.some((r) => r.cut.length > 0) };
 }
 /** The opening brief of each long running session a person started, as a goal candidate. */
 export function sessionOpeningCandidates(rows: Array<{ id: string; short_id?: string; owner?: string; started_at: number; first_message?: string }>): GoalCandidate[] {

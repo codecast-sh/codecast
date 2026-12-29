@@ -1689,8 +1689,8 @@ export const brief = query({
 // org.analysisInputs (docs/architecture/org-init.md O1): the evidence `cast
 // org init` reads. Lives in orgInit.ts with the apply path; re-exported here
 // so the CLI route and the web read it as org.*.
-// It is an action over three bounded query slices (orgInit.analysisPart);
-// the route runs orgInit.analysisInputs directly.
+// It is an action over bounded queries, one per part and per table page
+// (orgInit.gatherInputs, orgInputPages); the route runs orgInit.analysisInputs directly.
 
 // org.health (docs/architecture/org-staffing.md S3): the flow signals and
 // flags the capacity model raises. Lives in orgHealth.ts; re-exported so the

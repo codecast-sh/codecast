@@ -19,6 +19,7 @@
     "./contracts/cleanThreadRows": "./contracts/cleanThreadRows.ts",
     "./contracts/messageReplay": "./contracts/messageReplay.ts",
     "./contracts/systemTags": "./contracts/systemTags.ts",
+    "./contracts/orgInputGaps": "./contracts/orgInputGaps.ts",
     "./contracts/agentNotice": "./contracts/agentNotice.ts",
     "./contracts/agentAccess": "./contracts/agentAccess.ts",
     "./contracts/accessHeaders": "./contracts/accessHeaders.ts",

@@ -9,6 +9,7 @@ import * as path from "path";
 import { spawn } from "./proc.js";
 import { fmt } from "./colors.js";
 import { unplacedLines } from "./orgUnplacedLines.js";
+import { inputGapLines } from "@codecast/shared/contracts/orgInputGaps";
 import { headOfPeoplePrompt } from "@codecast/shared/contracts/headOfPeoplePrompt";
 import {
   ORG_CHANGE_KINDS,
@@ -42,10 +43,12 @@ export type PromptFacts = {
   summary: OrgInitSummary;
   /** The analyzer's proposals still open, oldest first: the reference states them as facts. */
   open?: ReadonlyArray<{ short_id: string; title: string; decided: number; total: number; created_at?: number }>;
+  /** What the inputs could not give, one line each. */
+  gaps?: readonly string[];
 };
 
 export function buildOrgAnalyzerPrompt(opts: PromptFacts): string {
-  return headOfPeoplePrompt({ workspace: opts.workspace, person: opts.summary.person ?? "the person who asked for this review", mode: opts.mode, team: opts.teamFlag, open: opts.open });
+  return headOfPeoplePrompt({ workspace: opts.workspace, person: opts.summary.person ?? "the person who asked for this review", mode: opts.mode, team: opts.teamFlag, open: opts.open, gaps: opts.gaps });
 }
 
 /** Where coverage stands before the proposal (I2), as `cast org inputs` prints it. */
@@ -167,6 +170,8 @@ export async function showInputs(deps: OrgInitDeps, options: any): Promise<void>
   if (options.json) { console.log(JSON.stringify(inputs, null, 2)); return; }
   const s = summarizeInputs(inputs);
   console.log(`${fmt.highlight(inputs.workspace.name || deps.workspaceLabel(ws))} ${fmt.muted(`· ${inputs.window_days} days`)}`);
+  // What is missing comes before the counts it is missing from.
+  for (const line of inputGapLines(inputs)) console.log(`  ${fmt.warning(line)}`);
   console.log(`  ${s.projects} projects · ${s.plans} plans · ${s.tasks_open} open tasks (${inputs.tasks.unfiled_open} unfiled) · ${s.members} members · ${s.sessions_30d} sessions${inputs.sessions.truncated ? " (truncated)" : ""} · ${s.roles} roles`);
   for (const p of inputs.projects) console.log(`  ${fmt.muted("project")} ${p.short_id ?? ""} ${p.title} ${fmt.muted(`· ${p.tasks.open} open of ${p.tasks.total} tasks · ${p.plans} plans`)}`);
   // Roots group by repo for the eye; the prompt still lists every path,
@@ -174,7 +179,7 @@ export async function showInputs(deps: OrgInitDeps, options: any): Promise<void>
   const byRepo = new Map<string, { sessions: number; roots: number }>();
   for (const g of inputs.git_roots) { const k = g.repo ?? g.git_root; const cur = byRepo.get(k) ?? { sessions: 0, roots: 0 }; cur.sessions += g.sessions; cur.roots++; byRepo.set(k, cur); }
   for (const [repo, v] of byRepo) console.log(`  ${fmt.muted("repo")} ${repo} ${fmt.muted(`· ${v.sessions} sessions${v.roots > 1 ? ` across ${v.roots} checkouts` : ""}`)}`);
-  for (const r of inputs.org.roles) console.log(`  ${fmt.muted("role")} @${r.handle} ${r.name} ${fmt.muted(`· ${r.idle ? "idle" : `${r.idle_days}d since a scope event`} · ${r.wakes_7d.total} wakes/7d${r.wakes_7d.days_at_cap ? ` (${r.wakes_7d.days_at_cap} days at cap)` : ""}${r.overlaps.length ? ` · overlaps ${r.overlaps.map((o: any) => `@${o.handle}`).join(", ")}` : ""}`)}`);
+  for (const r of inputs.org.roles) console.log(`  ${fmt.muted("role")} @${r.handle} ${r.name} ${fmt.muted(`· ${r.idle === undefined ? "last scope event not read" : r.idle ? "idle" : `${r.idle_days}d since a scope event`} · ${r.wakes_7d.total} wakes/7d${r.wakes_7d.days_at_cap ? ` (${r.wakes_7d.days_at_cap} days at cap)` : ""}${r.overlaps.length ? ` · overlaps ${r.overlaps.map((o: any) => `@${o.handle}`).join(", ")}` : ""}`)}`);
   // What each person did (org-people.md P5): the people pass reads these against each profile.
   for (const p of inputs.people?.members ?? []) {
     const counts = `${p.sessions} sessions · ${p.commits} commits · ${p.tasks_closed} tasks closed · ${p.tasks_open} open · ${p.decisions_answered} decisions · ${p.calls_led} calls led`;
@@ -201,9 +206,17 @@ export async function showInputs(deps: OrgInitDeps, options: any): Promise<void>
 
 export async function runAnalyzer(deps: OrgInitDeps, mode: OrgInitMode, options: { team?: string; spawn?: boolean }): Promise<void> {
   const { ws, args } = await membership(deps, options);
-  const inputs = await deps.cliPost("/cli/org/analysis-inputs", args, { timeoutMs: ANALYSIS_INPUTS_TIMEOUT_MS });
-  if (!inputs) fail(`You are not a member of ${deps.workspaceLabel(ws)}.`);
-  const workspace = inputs.workspace.name || deps.workspaceLabel(ws);
+  // The instructions hold without the facts, so a failed read is stated in
+  // them and never stops them. A refusal (signed out, no access) still does.
+  let unread: string | undefined;
+  const inputs = await deps.cliPost("/cli/org/analysis-inputs", args, { timeoutMs: ANALYSIS_INPUTS_TIMEOUT_MS, throwOnError: true }).catch((e: any) => {
+    if (e?.status === 401 || e?.status === 403) fail(e.message);
+    unread = String(e?.message ?? e).split("\n")[0];
+    return null;
+  });
+  if (!inputs && unread === undefined) fail(`You are not a member of ${deps.workspaceLabel(ws)}.`);
+  const workspace = inputs?.workspace.name || deps.workspaceLabel(ws);
+  const gaps = unread === undefined ? inputGapLines(inputs) : inputGapLines({ unread: [{ section: "all of the inputs", reason: unread }] });
   // One proposal at a time per company. An analyzer parked on a usage limit
   // after posting looks dead from the queue; it is not, and a second run
   // would post a second set of ghosts. Printing the prompt is guarded the
@@ -221,7 +234,7 @@ export async function runAnalyzer(deps: OrgInitDeps, mode: OrgInitMode, options:
       `Decide it on the org page (${proposalUrl(deps, open.short_id)}) before running this again.`,
     );
   }
-  const prompt = buildOrgAnalyzerPrompt({ mode, workspace, teamFlag: options.team, summary: summarizeInputs(inputs), open: opens });
+  const prompt = buildOrgAnalyzerPrompt({ mode, workspace, teamFlag: options.team, summary: summarizeInputs(inputs), open: opens, gaps });
   if (!options.spawn) { process.stdout.write(prompt); return; }
   const code = await spawnAnalyzer(prompt, ORG_INIT_LABEL);
   if (code !== 0) process.exit(code);

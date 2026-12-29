@@ -7,6 +7,7 @@ import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { hideWorld, MIA } from "./hideEmail.testkit";
 import { readSaid } from "./orgSaid";
+import { pagesInProcess, readAllPages } from "./orgInputPages";
 
 setDefaultTimeout(60_000);
 const NOW = Date.now();
@@ -70,7 +71,10 @@ test("no reader of a call gives her address or the part before it, whatever the 
   reads.getLive = await viewer.query(api.transcripts.getLive, { room_key: "rec:abcdefgh-7202" });
   reads.readUnsent = await w.t.query(internal.transcripts.readUnsent, { transcript_id: seeded.live });
   reads.chatList = await viewer.query(api.callChat.list, { room_key: "rec:abcdefgh-7201", transcript_id: seeded.done });
-  reads.readSaid = await w.t.run((c: any) => readSaid(c, w.max, w.team, NOW + 60_000, [], []));
+  reads.readSaid = await w.t.run(async (c: any) => {
+    const { rows } = await readAllPages(pagesInProcess(c, { userId: w.max, teamId: w.team }), { table: "said_calls", since: 0 }, 40);
+    return readSaid(c, w.team, rows.map((r) => r._id), [], []);
+  });
   reads.callLine = await viewer.query(api.priorities.callLine, {});
   reads.listenInputs = await w.t.query(internal.priorityListener.listenInputs, { user_id: w.max, transcript_id: seeded.done });
 

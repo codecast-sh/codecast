@@ -6,6 +6,7 @@ import { hashToken } from "./apiTokens";
 import { hideWorld, MIA } from "./hideEmail.testkit";
 import { insertRoomRow, relayLineToFeeds } from "./callChat";
 import { readSaid } from "./orgSaid";
+import { pagesInProcess, readAllPages } from "./orgInputPages";
 
 setDefaultTimeout(60_000);
 const ALT = "mia.alt@example.dev";
@@ -73,7 +74,10 @@ async function reads(s: Awaited<ReturnType<typeof seed>>) {
   const excerpt: any = await viewer.query(api.transcripts.webGetCallRef, { ref: "cl-77", from_seq: 1, to_seq: s.last });
   const cli: any = await w.t.query(api.transcripts.cliGetCall, { api_token: token, transcript_id: "cl-77" });
   const found: any[] = await viewer.query(api.transcripts.webSearchCalls, { q: "needle" });
-  const said: any = await w.t.run((c: any) => readSaid(c, w.max, w.team, NOW + 60_000, [], []));
+  const said: any = await w.t.run(async (c: any) => {
+    const { rows } = await readAllPages(pagesInProcess(c, { userId: w.max, teamId: w.team }), { table: "said_calls", since: 0 }, 40);
+    return readSaid(c, w.team, rows.map((r) => r._id), [], []);
+  });
   const names = (rows: any[], key = "speaker_name") => rows.map((r) => r[key]);
   return {
     web: { lines: names(web.segments), roster: names(web.participants, "name"), voices: names(web.speakers, "name"), speaker_names: Object.values(web.speaker_names) },

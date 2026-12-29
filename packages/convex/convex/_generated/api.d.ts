@@ -949,6 +949,7 @@ import type * as orgHandoff from "../orgHandoff.js";
 import type * as orgHealth from "../orgHealth.js";
 import type * as orgInbox from "../orgInbox.js";
 import type * as orgInit from "../orgInit.js";
+import type * as orgInputPages from "../orgInputPages.js";
 import type * as orgLine from "../orgLine.js";
 import type * as orgLineMerge from "../orgLineMerge.js";
 import type * as orgPeople from "../orgPeople.js";
@@ -2203,6 +2204,7 @@ declare const fullApi: ApiFromModules<{
   orgHealth: typeof orgHealth;
   orgInbox: typeof orgInbox;
   orgInit: typeof orgInit;
+  orgInputPages: typeof orgInputPages;
   orgLine: typeof orgLine;
   orgLineMerge: typeof orgLineMerge;
   orgLineResumes: typeof orgLineResumes;

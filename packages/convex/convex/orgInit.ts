@@ -2,7 +2,7 @@ import { namerFor, personNamer } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { labelsOf, noteOrgChange, recordSubject, roleSubject, whereOfBoundary, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
 import { performSetProfile } from "./orgPeople";
-import { readPeopleEvidence } from "./lib/orgPeopleEvidence";
+import { peopleEvidenceOf, readPeopleContext } from "./lib/orgPeopleEvidence";
 import { personName } from "./lib/sessionTell";
 import { PROFILE_FIELDS, proposedProfile, type OrgPersonProfileChange } from "@codecast/shared/contracts/orgPersonProfile";
 import type { PersonProfile } from "@codecast/shared/contracts/personProfile";
@@ -11,26 +11,29 @@ import { applyFile, applyFileSession, looseSessionsOf } from "./lib/orgSessionFi
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
 import { matchHandle } from "@codecast/shared/chat";
 import { movedFields } from "@codecast/shared/contracts/orgChange";
-import { action, mutation, query } from "./functions";
+import { action, internalQuery, mutation, query } from "./functions";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { scopedFetch } from "./data";
-import { workspaceForResource, workspaceKey } from "./lib/access";
+import { requireTeamMembership, workspaceForResource, workspaceKey } from "./lib/access";
 import { userCanAdminRole } from "./lib/orgAccess";
 import { isScopeless, scopeIds } from "./lib/orgScope";
 import { collectOrgSessions, requireWorkspaceCaller, resolveScope, sessionsInScope } from "./org";
 import { sessionsOwnedBy, tasksOwnedBy } from "./lib/orgOwnership";
 import { performRehomeSessions, type RehomeResult } from "./sessionOwnership";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { activitySessionsFromScan, latestEventAnywhere, readActivityCommits, readWorkTasks, reposFromScan, roleActivity, slimWorkTasks, type WorkTasks } from "./orgHealth";
-import { activityPlanOf, computeOrgActivity, isLandedCommit, landingFor, namedTextOf, namesRecord, recordWords, type OrgActivity, type RecordRef } from "./lib/orgActivity";
+import { lastScopeEventOf, latestEventAnywhere, latestItemOf, roleActivity, scopeItemsOf } from "./orgHealth";
+import { GapLog, pagesInProcess, readRepoCommits, readRoutines, readWorkRows, slimScanOf, type InputPage, type InputRead, type PageReader, type RepoCommits, type SlimScan, type WorkRows } from "./orgInputPages";
+import type { InputCut } from "@codecast/shared/contracts/orgInputGaps";
+import { mapLimit } from "@codecast/shared/async";
+import { activityPlanOf, computeOrgActivity, isLandedCommit, landingFor, namedTextOf, namesRecord, recordWords, type ActivityCommit, type OrgActivity, type RecordRef } from "./lib/orgActivity";
 import { canAccessChannel, teamRoomsAndDms } from "./chatAccess";
 import type { VendorGate } from "./lib/vendorGuard";
 import type { AskModel, StatedGoals } from "./lib/statedGoals";
-import { goalModelAsk, readGoalCandidates, readSaid, readStatedGoals } from "./orgSaid";
-import { computeCoverage, unplacedOrUnread, withUnplaced } from "./lib/orgCoverage";
+import { goalModelAsk, goalSources, joinGoalReads, readGoalSource, readSaid, readStatedGoals, type GoalSource } from "./orgSaid";
+import { computeCoverage, unplacedOrUnread, withUnplaced, type OrgUnplaced, type SessionRef } from "./lib/orgCoverage";
 import { planDriverRefs, readUnplaced } from "./orgUnplaced";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { DAILY_CAP_KEYS, type LandedCommit } from "@codecast/shared/contracts/orgCapacity";
@@ -104,10 +107,12 @@ const topOf = (m: Map<string, number>, n: number) =>
   Array.from(m.entries()).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, n).map(([name, count]) => ({ name, count }));
 const objOf = (m: Map<string, number>): Record<string, number> => Object.fromEntries(m);
 
-// The inputs are three bounded reads, each its own query so none crosses the
-// execution limit on a large workspace, run from one action and merged once.
-// computeAnalysisInputs runs the same three in process for tests and any
-// server side caller; the shape is identical either way.
+// How the inputs are read. Every table that grows with the workspace is paged,
+// each page a query of its own (orgInputPages); what needs the session scan or
+// a lookup by id runs as a part (inputPartOf), one query each; everything else
+// is pure over the slim rows, in gatherInputs. The action and the tests run the
+// same gatherInputs, so the two cannot drift. A read that fails, or stops at
+// its cap, is named in the answer (`unread`, `cut`).
 
 type AnalysisWork = ReturnType<typeof shapeWork>;
 type AnalysisOrg = Awaited<ReturnType<typeof computeAnalysisOrg>>;
@@ -119,13 +124,30 @@ export type AnalysisHandoff = {
   latest_event: number | null;
 };
 
+/** What the roles' clocks need of the work: each role's newest task or plan
+ *  change, the plans, and the tasks a scanned session is bound to. */
+export type ScopeWork = { latest: Record<string, number | null>; plans: any[]; tasks: any[] };
+function scopeWorkOf(rows: WorkRows, scan: SlimScan | null): ScopeWork | null {
+  if (!scan || !rows.projects || !rows.open_plans || !rows.work) return null;
+  const all = { projects: new Set(rows.projects.map((p) => String(p._id))), plans: rows.open_plans, tasks: rows.work.tasks };
+  const bound = new Set(scan.sessions.map((s) => s.active_task_id).filter(Boolean));
+  return {
+    latest: Object.fromEntries(scan.roles.filter((r) => !isWholeWorkspaceRole(r)).map((r) => [String(r._id), latestItemOf(scopeItemsOf(r.scope, all))])),
+    plans: all.plans.map((p) => ({ _id: p._id, project_id: p.project_id })),
+    tasks: all.tasks.filter((t) => bound.has(String(t._id))).map((t) => ({ _id: t._id, project_id: t.project_id, plan_id: t.plan_id })),
+  };
+}
+
 function statusCounts(rows: any[]): Record<string, number> {
   const m = new Map<string, number>();
   for (const t of rows) bump(m, t.status ?? "open");
   return objOf(m);
 }
 
-function shapeWork(projects: any[], plans: any[], tasks: any[], docs: any[], tasksTruncated = false) {
+/** The projects, plans, task counts and docs by type, pure over the work rows. */
+function shapeWork(rows: WorkRows) {
+  const projects = rows.projects ?? [], plans = rows.plans ?? [], docs = rows.docs ?? [];
+  const tasks = rows.work?.tasks ?? [], tasksTruncated = rows.truncated.tasks;
   const tasksByProject = new Map<string, any[]>();
   const tasksByPlan = new Map<string, any[]>();
   let unfiledOpen = 0;
@@ -187,36 +209,22 @@ function shapeWork(projects: any[], plans: any[], tasks: any[], docs: any[], tas
     plans: planRows,
     tasks: { total: tasks.length, by_status: statusCounts(tasks), unfiled_open: unfiledOpen, truncated: tasksTruncated, closed_counted: "inside the window only" },
     docs_by_type: objOf(docsByType),
-    truncated: {
-      projects: projects.length >= ANALYSIS_CAPS.projects,
-      plans: plans.length >= ANALYSIS_CAPS.plans,
-      tasks: tasksTruncated,
-      docs: docs.length >= ANALYSIS_CAPS.docs,
-    },
+    truncated: rows.truncated,
     handoff,
   };
 }
 
-// ── Work items, through the workspace chokepoint ──────────────────────────
-export async function computeAnalysisWork(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined): Promise<AnalysisWork> {
-  const fetchOpts = teamId ? { userId, workspace: "team" as const, teamId } : { userId, workspace: "personal" as const };
-  // Every open row of the workspace plus the month's changes (orgHealth
-  // readWorkTasks): real work only, complete for what is open, so the counts
-  // and the stale reading are not the newest N of the table. Rows closed
-  // before the window are not read; `tasks.by_status` counts done and
-  // dropped inside the window and says so.
-  const [projects, plans, work, docs] = await Promise.all([
-    scopedFetch(ctx, "projects", { ...fetchOpts, limit: ANALYSIS_CAPS.projects }).then((r) => r.records),
-    scopedFetch(ctx, "plans", { ...fetchOpts, limit: ANALYSIS_CAPS.plans }).then((r) => r.records),
-    readWorkTasks(ctx, userId, teamId, { perStatus: ANALYSIS_CAPS.tasks, updatedSince: Date.now() - ANALYSIS_WINDOW_MS, recentCap: ANALYSIS_CAPS.tasks }),
-    scopedFetch(ctx, "docs", { ...fetchOpts, limit: ANALYSIS_CAPS.docs, stripFields: ["content", "entries", "content_embedding"] }).then((r) => r.records),
-  ]);
-  return shapeWork(projects, plans, work.tasks, docs, work.any_truncated);
+/** The work slice of one small workspace, read in this process. */
+export async function computeAnalysisWork(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number = Date.now()): Promise<AnalysisWork> {
+  return shapeWork(await readWorkRows(pagesInProcess(ctx, { userId, teamId }), now, new GapLog()));
 }
 
 // ── Sessions (the org scan), members, labels, git roots, roles ────────────
-export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, work: AnalysisHandoff) {
+export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, work: AnalysisHandoff, scopeWork: ScopeWork | null) {
   const scan = await collectOrgSessions(ctx, userId, teamId, now);
+  const cut: InputCut[] = [];
+  if (scan.truncated) cut.push({ section: "sessions of the last 30 days", read: scan.sessions.size });
+  if (scan.memberIds.length > ANALYSIS_CAPS.members) cut.push({ section: "members", read: ANALYSIS_CAPS.members, left_out: scan.memberIds.length - ANALYSIS_CAPS.members });
   const perMember = new Map<string, { sessions: number; by_path: Map<string, number> }>();
   const gitRoots = new Map<string, { git_root: string; remote_url?: string; repo?: string; sessions: number }>();
   const titlesByPath = new Map<string, Array<{ short_id?: string; title: string; updated_at: number }>>();
@@ -261,6 +269,7 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
   const buckets: any[] = await ctx.db.query("inbox_buckets").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const bucketName = new Map(buckets.filter((b) => !b.archived_at).map((b) => [String(b._id), b.name]));
   const assignments: any[] = await ctx.db.query("bucket_assignments").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).take(ANALYSIS_CAPS.assignments);
+  if (assignments.length >= ANALYSIS_CAPS.assignments) cut.push({ section: "sessions filed under labels", read: assignments.length });
   for (const a of assignments) {
     const name = a.bucket_id ? bucketName.get(String(a.bucket_id)) : undefined;
     if (name && byId.has(String(a.conversation_id))) bump(labels, name);
@@ -270,6 +279,7 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
   const roleRows = scan.roles;
   const planProjectOf = await planProjectsOf(ctx, roleRows.map((r: any) => r.scope));
   const projectTitle = new Map(work.projects.map((p) => [p.id, p.title]));
+  const projectIds = new Set(projectTitle.keys());
   const planShort = new Map(work.plans.map((p) => [p.id, p.short_id]));
   // The whole workspace idle clock: the newest task or plan (handed over from
   // the work slice) or the newest scanned session.
@@ -289,9 +299,11 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
     };
     // Last activity in the scope and the week's wakes: the one reading
     // org.health uses (orgHealth.roleActivity).
-    // The slice's own scan: one session scan for every role, not one each
-    // (nine scoped roles passed Convex's 100 MB read limit, ct-56046).
-    const activity = await roleActivity(ctx, userId, role, now, { wholeWorkspaceLatest: latestAnywhere, scan });
+    // The slice's own scan and the work already read: one read for every role,
+    // not one each (nine scoped roles passed Convex's 100 MB read limit, ct-56046).
+    const items = scopeItemsOf(role.scope, { projects: projectIds, plans: scopeWork?.plans ?? [], tasks: scopeWork?.tasks ?? [] });
+    const lastScopeEventAt = isWholeWorkspaceRole(role) || !scopeWork ? null : await lastScopeEventOf(ctx, { userId, teamId }, role, items, scopeWork.latest[String(role._id)] ?? null, now, scan);
+    const activity = await roleActivity(ctx, userId, role, now, { wholeWorkspaceLatest: latestAnywhere, lastScopeEventAt });
     const caps = capsFor(role);
     const hands = (scan.byParent.get(`role:${String(role._id)}`) ?? []).length;
     const parent = role.reports_to?.kind === "role"
@@ -320,9 +332,8 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
       standing: !!role.anchor_id,
       checked_at: role.checked_at ?? null,
       hands,
-      last_scope_event_at: activity.last_scope_event_at,
-      idle_days: activity.idle_days,
-      idle: activity.idle,
+      // Left out, never guessed, when the work the clock runs on was not read.
+      ...(scopeWork ? { last_scope_event_at: activity.last_scope_event_at, idle_days: activity.idle_days, idle: activity.idle } : {}),
       wakes_7d: activity.wakes_7d,
       overlaps: overlapsAmong(role, roleRows, planProjectOf).map((o) => ({ handle: o.handle, projects: o.project_ids.length, plans: o.plan_ids.length })),
     });
@@ -331,14 +342,15 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
   const projectsWithoutRole = wholeWorkspaceRoles > 0 ? [] : work.projects.filter((p) => !coveredProjects.has(p.id)).map((p) => ({ id: p.id, short_id: p.short_id, title: p.title, open_tasks: p.open_tasks }));
   let sessionsUnfiled = 0;
   for (const [key, list] of scan.byParent) if (key.startsWith("user:")) sessionsUnfiled += list.length;
-  const longRunning = await longRunningSessions(ctx, scan, now, work, userId, teamId);
   const loose = await looseSessionsOf(ctx, scan, userId);
+  if (gitRoots.size > ANALYSIS_CAPS.git_roots) cut.push({ section: "git roots", read: ANALYSIS_CAPS.git_roots, left_out: gitRoots.size - ANALYSIS_CAPS.git_roots });
 
   return {
     members,
     labels: topOf(labels, ANALYSIS_CAPS.labels),
     git_roots: Array.from(gitRoots.values()).sort((a, b) => b.sessions - a.sessions).slice(0, ANALYSIS_CAPS.git_roots),
-    sessions: { total: scan.sessions.size, truncated: scan.truncated, unfiled: sessionsUnfiled, loose, titles_by_path: Object.fromEntries(titlesByPath), long_running: longRunning },
+    sessions: { total: scan.sessions.size, truncated: scan.truncated, unfiled: sessionsUnfiled, loose, titles_by_path: Object.fromEntries(titlesByPath) },
+    cut,
     org: { roles, anchors, projects_without_role: projectsWithoutRole, whole_workspace_roles: wholeWorkspaceRoles },
   };
 }
@@ -391,7 +403,20 @@ export function sessionUseOf(rows: UsageMessage[], startedAt: number, now: numbe
 /** A project as the per session read names it: the handoff's rows. */
 export type ProjectRef = { id: string; short_id?: string | null; title: string };
 export type SessionProjectCounts = { id: string; commits_30d: number; messages_7d: number };
-export type SessionEvidence = { use_7d: SessionUse; projects: SessionProjectCounts[] };
+/** `commits_cut` is how many commits were read when more of the window were left out. */
+export type SessionEvidence = { use_7d: SessionUse; projects: SessionProjectCounts[]; commits_cut?: number };
+/** Rows of a query up to a count or evidence_bytes, whichever comes first: a
+ *  message can hold a tool's whole output and a commit its whole diff. */
+async function takeWithinBytes(query: AsyncIterable<any>, cap: number): Promise<{ rows: any[]; stopped: boolean }> {
+  const rows: any[] = [];
+  let bytes = 0;
+  for await (const row of query) {
+    rows.push(row);
+    bytes += JSON.stringify(row).length;
+    if (rows.length >= cap || bytes >= ANALYSIS_CAPS.evidence_bytes) return { rows, stopped: true };
+  }
+  return { rows, stopped: false };
+}
 /** One session's measured use and its work share by project, from the reads
  *  the session's own query makes: its messages of the week (the same rows the
  *  use is measured on; a user or assistant line that names a project counts
@@ -402,8 +427,9 @@ export type SessionEvidence = { use_7d: SessionUse; projects: SessionProjectCoun
  *  went; the row keeps the projects with a count. */
 export async function readSessionEvidence(ctx: Ctx, conversationId: Id<"conversations">, startedAt: number, now: number, projects: ProjectRef[] = []): Promise<SessionEvidence> {
   const since = now - SESSION_USE_DAYS * 24 * 60 * 60 * 1000;
-  const rows: any[] = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId).gte("timestamp", since)).order("desc").take(ANALYSIS_CAPS.use_messages_per_session);
-  const use_7d = sessionUseOf(rows, startedAt, now);
+  const read = await takeWithinBytes(ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId).gte("timestamp", since)).order("desc"), ANALYSIS_CAPS.use_messages_per_session);
+  const rows = read.rows;
+  const use_7d = sessionUseOf(rows, startedAt, now, read.stopped ? rows.length : undefined);
   const refs = projects.map((p) => ({ p, words: recordWords(p.title) }));
   const messages = new Map<string, number>();
   const commits = new Map<string, number>();
@@ -413,7 +439,8 @@ export async function readSessionEvidence(ctx: Ctx, conversationId: Id<"conversa
     for (const { p, words } of refs) if (namesRecord(named, p, words)) bump(messages, p.id);
   }
   const windowSince = now - ANALYSIS_WINDOW_MS;
-  const commitRows: any[] = await ctx.db.query("commits").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).order("desc").take(ANALYSIS_CAPS.commits_per_session);
+  const commitRead = await takeWithinBytes(ctx.db.query("commits").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).order("desc"), ANALYSIS_CAPS.commits_per_session);
+  const commitRows = commitRead.rows;
   const projectOfTask = new Map<string, string | null>();
   for (const c of commitRows) {
     if ((c.timestamp ?? 0) < windowSince) continue;
@@ -428,7 +455,10 @@ export async function readSessionEvidence(ctx: Ctx, conversationId: Id<"conversa
     }
     for (const id of hit) bump(commits, id);
   }
-  return { use_7d, projects: projects.map((p) => ({ id: p.id, commits_30d: commits.get(p.id) ?? 0, messages_7d: messages.get(p.id) ?? 0 })).filter((p) => p.commits_30d || p.messages_7d) };
+  // Rows come newest first: a stop past the window left nothing of it out.
+  const oldest = commitRows.at(-1);
+  const commits_cut = commitRead.stopped && (oldest?.timestamp ?? 0) >= windowSince ? commitRows.length : undefined;
+  return { use_7d, ...(commits_cut === undefined ? {} : { commits_cut }), projects: projects.map((p) => ({ id: p.id, commits_30d: commits.get(p.id) ?? 0, messages_7d: messages.get(p.id) ?? 0 })).filter((p) => p.commits_30d || p.messages_7d) };
 }
 /** The long running rows with each session's evidence folded in and the
  *  internal ids off them: the ids exist only so the evidence can be read in
@@ -460,20 +490,18 @@ export function withSessionEvidence(rows: any[], evidence: Array<SessionEvidence
 
 type OrgScanResult = Awaited<ReturnType<typeof collectOrgSessions>>;
 const LONG_RUNNING_RECENT_MS = 7 * 24 * 60 * 60 * 1000;
-async function longRunningSessions(ctx: Ctx, scan: OrgScanResult, now: number, work: AnalysisHandoff, userId: Id<"users">, teamId: Id<"teams"> | undefined) {
+/** `routines` are the live recurring ones of every member (readRoutines). */
+export async function longRunningSessions(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, work: AnalysisHandoff, routines: any[]) {
+  const scan: OrgScanResult = await collectOrgSessions(ctx, userId, teamId, now);
   // The live recurring routines, by the session each wakes, read once ahead
   // of the ranking so every old session is judged by the same facts.
   // Each member's own routines, never the server's: a routine runs as the
   // person who armed it, and that person is a member of the workspace whose
   // session it wakes.
   const routinesBySession = new Map<string, any[]>();
-  for (const memberId of scan.memberIds) for (const status of ["scheduled", "running"] as const) {
-    const routineRows: any[] = await ctx.db.query("agent_tasks").withIndex("by_user_status", (q: any) => q.eq("user_id", memberId).eq("status", status)).collect();
-    for (const routine of routineRows) {
-      if (routine.schedule_type === "once" || !routine.originating_conversation_id) continue;
-      const k = String(routine.originating_conversation_id);
-      routinesBySession.set(k, [...(routinesBySession.get(k) ?? []), routine]);
-    }
+  for (const routine of routines) {
+    const k = String(routine.originating_conversation_id);
+    routinesBySession.set(k, [...(routinesBySession.get(k) ?? []), routine]);
   }
   // A session a live routine wakes is a standing job whatever its process is
   // doing between wakes, and the scan reads only rows whose status is active
@@ -520,7 +548,7 @@ async function longRunningSessions(ctx: Ctx, scan: OrgScanResult, now: number, w
   const rows = [];
   for (const { session, raw } of old.slice(0, ANALYSIS_CAPS.long_running)) {
     const startedAt = raw.started_at ?? raw._creationTime;
-    const routines: any[] = routinesBySession.get(String(raw._id)) ?? [];
+    const its: any[] = routinesBySession.get(String(raw._id)) ?? [];
     const opening: any[] = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", raw._id)).order("asc").take(8);
     const first = opening.find((m) => m.role === "user" && typeof m.content === "string" && m.content.trim());
     // Its work share by project (org-eval, 2026-09-23): the tasks it touched
@@ -550,7 +578,7 @@ async function longRunningSessions(ctx: Ctx, scan: OrgScanResult, now: number, w
       // null when the scan did not read it (a routine woke it in), so a reader knows the count is unknown rather than none.
       helpers: session.subagent_count,
       scanned: session.routine_only ? false : undefined,
-      routines: routines.map((t: any) => ({ short_id: t.short_id ?? undefined, title: t.title ?? undefined, schedule: t.schedule_type, every_ms: t.interval_ms ?? undefined })),
+      routines: its.map((t: any) => ({ short_id: t.short_id ?? undefined, title: t.title ?? undefined, schedule: t.schedule_type, every_ms: t.interval_ms ?? undefined })),
       state_line: state || undefined,
       state_status: raw.thread_state_status ?? undefined,
       first_message: first ? String(first.content).trim().slice(0, ANALYSIS_CAPS.first_message_chars) : undefined,
@@ -566,88 +594,58 @@ async function longRunningSessions(ctx: Ctx, scan: OrgScanResult, now: number, w
 }
 
 // ── Activity: ground in what is happening, not what was filed (S9) ─────────
-// A slice of its own so the commit history and the stale computation get their
-// own execution budget on a large workspace. Reads the work rows raw (the org
-// slice never reads tasks), the scan, and the commit history of the scanned
-// repos, then hands them to the one pure reading of activity (lib/orgActivity).
-/** The plans the activity reading judges: every open one (active, draft) up
- *  to the cap, and the newest of any status for the done plans a live task
- *  may still work under. The newest 200 alone hid every plan older than the
- *  200th: on Union six landed plans from June and July never reached the
- *  stale list, so no run could close them (2026-09-21). Bodies are stripped:
- *  the reading needs the title, status, project, timestamps and entries. */
-export const ACTIVITY_PLAN_STRIP = ["body"];
-export async function readActivityPlans(ctx: Ctx, fetchOpts: { userId: Id<"users">; workspace: "team" | "personal"; teamId?: Id<"teams"> }): Promise<any[]> {
-  const byId = new Map<string, any>();
-  for (const status of ["active", "draft"] as const) {
-    const { records } = await scopedFetch(ctx, "plans", { ...fetchOpts, status, limit: ANALYSIS_CAPS.open_plans, stripFields: ACTIVITY_PLAN_STRIP });
-    for (const p of records) byId.set(String(p._id), p);
-  }
-  const { records: newest } = await scopedFetch(ctx, "plans", { ...fetchOpts, limit: ANALYSIS_CAPS.plans, stripFields: ACTIVITY_PLAN_STRIP });
-  for (const p of newest) if (!byId.has(String(p._id))) byId.set(String(p._id), p);
-  return Array.from(byId.values());
-}
-
-/** The open tasks and the month's changes the activity part reads, cut to the
- *  fields it uses (slimWorkTasks). Read in a query of its own on the fanned
- *  path: with the session scan beside it, Union's activity part passed the
- *  4096 read limit (one conversation read per linked task, 2026-11-17). */
-export const readActivityWork = async (ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number): Promise<WorkTasks> =>
-  slimWorkTasks(await readWorkTasks(ctx, userId, teamId, { perStatus: ANALYSIS_CAPS.tasks, updatedSince: now - ANALYSIS_WINDOW_MS, recentCap: ANALYSIS_CAPS.tasks }));
-
-export async function computeAnalysisActivity(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, given?: { work?: WorkTasks }) {
-  const fetchOpts = teamId ? { userId, workspace: "team" as const, teamId } : { userId, workspace: "personal" as const };
-  const [projects, plans, work, scan, initiatives] = await Promise.all([
-    scopedFetch(ctx, "projects", { ...fetchOpts, limit: ANALYSIS_CAPS.projects }).then((r) => r.records),
-    readActivityPlans(ctx, fetchOpts),
-    given?.work ?? readActivityWork(ctx, userId, teamId, now),
-    collectOrgSessions(ctx, userId, teamId, now),
-    scopedFetch(ctx, "initiatives", { ...fetchOpts, limit: ANALYSIS_CAPS.initiatives }).then((r) => r.records),
-  ]);
-  const tasks = work.tasks;
-  const members = [];
+/** What the activity and coverage readings look up by id: the members as the
+ *  caller may see them, the initiatives with their owners' names, and the
+ *  session driving each open plan a goal lists (ct-95899). */
+export async function readActivityContext(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, memberIds: string[], plans: any[]) {
+  const members: Array<{ user_id: string; name: string; email: string | null }> = [];
   const namer = personNamer(ctx, userId);
-  for (const uid of scan.memberIds.slice(0, ANALYSIS_CAPS.members)) {
+  for (const uid of memberIds.slice(0, ANALYSIS_CAPS.members)) {
     const user = await ctx.db.get(uid);
-    members.push({ user_id: String(uid), name: user ? await namer.name(user) : "", email: user ? await namer.address(user) : null });
+    members.push({ user_id: uid, name: user ? await namer.name(user) : "", email: user ? await namer.address(user) : null });
   }
-  const commits = await readActivityCommits(ctx, reposFromScan(scan), now - ANALYSIS_WINDOW_MS, { teamId, userId, sessionIds: new Set(scan.sessions.keys()) });
+  const initiatives: any[] = (await scopedFetch(ctx, "initiatives", { ...(teamId ? { userId, workspace: "team" as const, teamId } : { userId, workspace: "personal" as const }), limit: ANALYSIS_CAPS.initiatives })).records;
+  const user_names: Record<string, string> = {};
+  for (const i of initiatives) if (i.owner?.kind === "user") user_names[String(i.owner.user_id)] ??= (await ctx.db.get(i.owner.user_id))?.name ?? "";
+  const drivers: Array<[string, SessionRef | null]> = Array.from(await planDriverRefs(ctx, userId, plans, initiatives));
+  return { members, initiatives, user_names, drivers, cut: (initiatives.length >= ANALYSIS_CAPS.initiatives ? [{ section: "goals", read: initiatives.length }] : []) as InputCut[] };
+}
+/** A plan's fields the driver lookup reads. */
+const driverPlanOf = (p: any) => ({ _id: p._id, _creationTime: p._creationTime, short_id: p.short_id, title: p.title, status: p.status, project_id: p.project_id, updated_at: p.updated_at, progress: p.progress, current_session_id: p.current_session_id, session_ids: p.session_ids, created_from_conversation_id: p.created_from_conversation_id });
+
+/** Where the work is and who answers for it, pure over the rows read: the
+ *  areas and stale records from commits, sessions, tasks and plans, then the
+ *  coverage from the initiatives down (initiatives-projects-role-page.md I1, I2). */
+function activityOf(now: number, given: { projects: any[]; plans: any[]; tasks: any[]; scan: SlimScan; commits: ActivityCommit[]; context: Awaited<ReturnType<typeof readActivityContext>> }) {
+  const { projects, plans, tasks, scan, commits, context } = given;
   const activity = computeOrgActivity({
     now,
     commits,
-    sessions: activitySessionsFromScan(scan),
+    sessions: scan.sessions,
     projects: projects.map((p: any) => ({ id: String(p._id), short_id: p.short_id, title: p.title, status: p.status, project_path: p.project_path ?? null, updated_at: p.updated_at ?? p._creationTime })),
     plans: plans.map(activityPlanOf),
     tasks: tasks.map((t: any) => ({ id: String(t._id), short_id: t.short_id, title: t.title, status: t.status, plan_id: t.plan_id ? String(t.plan_id) : null, project_id: t.project_id ? String(t.project_id) : null, updated_at: t.updated_at ?? t._creationTime, conversation_ids: (t.conversation_ids ?? []).map((id: any) => String(id)) })),
-    members,
+    members: context.members,
     maxAreas: 40,
   });
-  // Who answers for the work, from the initiatives down (initiatives-projects-
-  // role-page.md I1, I2). This slice already holds every row the reading needs:
-  // the raw projects and plans, the open tasks, the roles and the areas.
-  const userNames: Record<string, string> = {};
-  for (const i of initiatives) if (i.owner?.kind === "user") userNames[String(i.owner.user_id)] ??= (await ctx.db.get(i.owner.user_id))?.name ?? "";
-  // The session driving each open plan a goal lists (ct-95899).
-  const drivers = await planDriverRefs(ctx, userId, plans, initiatives);
-  const coverage = computeCoverage({ projects, plans: plans.map((p: any) => ({ ...p, driver: drivers.get(String(p._id)) ?? null })), tasks, roles: scan.roles, areas: activity.areas, initiatives, userNames });
-  return { activity, coverage, repos: reposFromScan(scan) };
+  const drivers = new Map(context.drivers);
+  const coverage = computeCoverage({ projects, plans: plans.map((p: any) => ({ ...p, driver: drivers.get(String(p._id)) ?? null })), tasks, roles: scan.roles, areas: activity.areas, initiatives: context.initiatives, userNames: context.user_names });
+  return { activity, coverage };
 }
 
-// ── Landing over three months, its own read (org-eval, 2026-09-23) ─────────
-// The activity slice reads 30 days of commits for its areas and its stale
-// clocks; a landing for a stale record usually sits further back. This part
-// reads the same repositories over LANDING_WINDOW_MS under its own cap, keeps
-// the commits on main, and answers only the matched lines per record, so the
-// heavy rows never leave the query. `truncated` says a repository hit the cap,
-// so an empty landing there is "not found in what was read", not "none".
+// ── Landing over three months (org-eval, 2026-09-23) ───────────────────────
+// The activity reads 30 days of commits for its areas and its stale clocks; a
+// landing for a stale record usually sits further back. The search takes the
+// same repositories' commits over LANDING_WINDOW_MS under their own cap, keeps
+// the ones on main, and answers the matched lines per record. `truncated` says
+// a repository hit the cap, so an empty landing there is "not found in what
+// was read", not "none".
 export type LandingSearch = { window_days: number; commits_searched: number; truncated: boolean; by_record: Record<string, LandedCommit[]> };
-export async function readLanding(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, repos: string[], records: RecordRef[], perRepoCap: number = ANALYSIS_CAPS.landing_commits_per_repo): Promise<LandingSearch> {
-  const stats = { truncated: [] as string[] };
-  const commits = await readActivityCommits(ctx, repos, now - LANDING_WINDOW_MS, { teamId, userId, sessionIds: new Set() }, perRepoCap, stats);
-  const landed = commits.filter((c) => c.sha && isLandedCommit(c));
+export function searchLanding(read: Pick<RepoCommits, "landing" | "landing_truncated">, records: RecordRef[]): LandingSearch {
+  const landed = read.landing.filter((c) => c.sha && isLandedCommit(c));
   const by_record: Record<string, LandedCommit[]> = {};
   for (const r of records) if (r.short_id) by_record[r.short_id] = landingFor(landed, r);
-  return { window_days: LANDING_WINDOW_MS / 86_400_000, commits_searched: landed.length, truncated: stats.truncated.length > 0, by_record };
+  return { window_days: LANDING_WINDOW_MS / 86_400_000, commits_searched: landed.length, truncated: read.landing_truncated, by_record };
 }
 /** The records whose landing is searched: every stale plan and task, and every open record a session is bound to. */
 export function landingRecordsOf(activity: OrgActivity): RecordRef[] {
@@ -661,11 +659,13 @@ export function withLanding(activity: OrgActivity, search: LandingSearch): OrgAc
 }
 
 // ── Insights, chat channels, open decisions ───────────────────────────────
-export async function computeAnalysisSignals(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, handoff?: Pick<AnalysisHandoff, "projects">) {
+export async function computeAnalysisSignals(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, handoff: Pick<AnalysisHandoff, "projects">, callIds: Id<"transcripts">[]) {
   const cutoff = now - ANALYSIS_WINDOW_MS;
+  const cut: InputCut[] = [];
   const insightRows: any[] = teamId
     ? await ctx.db.query("session_insights").withIndex("by_team_generated_at", (q: any) => q.eq("team_id", teamId).gte("generated_at", cutoff)).order("desc").take(ANALYSIS_CAPS.insights)
     : await ctx.db.query("session_insights").withIndex("by_actor_generated_at", (q: any) => q.eq("actor_user_id", userId).gte("generated_at", cutoff)).order("desc").take(ANALYSIS_CAPS.insights);
+  if (insightRows.length >= ANALYSIS_CAPS.insights) cut.push({ section: "session insights", read: insightRows.length });
   const themes = new Map<string, number>();
   const outcomes = new Map<string, number>();
   const headlines: Array<{ headline: string; outcome: string; at: number }> = [];
@@ -684,15 +684,18 @@ export async function computeAnalysisSignals(ctx: Ctx, userId: Id<"users">, team
   const chatRead: Array<{ channel: any; msgs: any[] }> = [];
   if (teamId) {
     const { channels: rows } = await teamRoomsAndDms(ctx, userId, teamId, ANALYSIS_CAPS.channels);
+    if (rows.length >= ANALYSIS_CAPS.channels) cut.push({ section: "chat channels", read: rows.length });
     for (const ch of rows) {
       if (!ch.name || ch.archived_at) continue;
       if (!(await canAccessChannel(ctx as any, userId, ch))) continue;
       const msgs: any[] = (await ctx.db.query("chat_messages").withIndex("by_channel_created", (q: any) => q.eq("channel_id", ch._id).gte("created_at", cutoff)).order("desc").take(ANALYSIS_CAPS.messages_per_channel)).filter((m: any) => (m.created_at ?? 0) >= cutoff);
+      if (msgs.length >= ANALYSIS_CAPS.messages_per_channel) cut.push({ section: `lines of ${ch.kind === "dm" ? "a direct message" : `#${ch.name}`}`, read: msgs.length });
       channels.push({ id: String(ch._id), name: ch.name, messages_30d: msgs.length, last_at: msgs[0]?.created_at });
       if (ch.kind !== "dm") chatRead.push({ channel: ch, msgs });
     }
   }
-  const said = teamId ? await readSaid(ctx, userId, teamId, now, chatRead, handoff?.projects ?? []) : { calls: [], chat: [], truncated: false };
+  const said = teamId ? await readSaid(ctx, teamId, callIds, chatRead, handoff.projects) : { calls: [], chat: [], truncated: false };
+  if (said.truncated) cut.push({ section: "chat threads people decided or asked in", read: said.chat.length });
 
   // Open decisions by category: one read per member (the asker's account),
   // never the deployment's newest rows; the cap applies per member.
@@ -702,13 +705,16 @@ export async function computeAnalysisSignals(ctx: Ctx, userId: Id<"users">, team
   const decisionsByCategory = new Map<string, number>();
   for (const memberId of memberIds) {
     const pending: any[] = await ctx.db.query("session_decisions").withIndex("by_user_status_created", (q: any) => q.eq("user_id", memberId).eq("status", "pending").gte("created_at", cutoff)).order("desc").take(ANALYSIS_CAPS.decisions);
+    if (pending.length >= ANALYSIS_CAPS.decisions) cut.push({ section: "open decisions of one member", read: pending.length });
     // A priority card is its person's, not the team's open decision (lib/priorityCardAccess).
     for (const d of pending) if (!isPriorityCard(d)) bump(decisionsByCategory, d.category ?? "uncategorized");
   }
   // The roles a person can hire ready made (org-hire.md H3): a release with
   // its files, so a hire change that names one can be carried out.
   const hireable = (await performCatalog(ctx, userId, { team_id: teamId })).filter((t) => t.installable);
+  if (hireable.length > ANALYSIS_CAPS.templates) cut.push({ section: "role templates", read: ANALYSIS_CAPS.templates, left_out: hireable.length - ANALYSIS_CAPS.templates });
   return {
+    cut,
     insights: { total: insightRows.length, themes: topOf(themes, 30), outcomes: objOf(outcomes), headlines },
     insights_truncated: insightRows.length >= ANALYSIS_CAPS.insights,
     channels,
@@ -719,148 +725,171 @@ export async function computeAnalysisSignals(ctx: Ctx, userId: Id<"users">, team
   };
 }
 
-export function mergeAnalysisInputs(
-  userId: Id<"users">,
-  teamId: Id<"teams"> | undefined,
-  workspaceLabel: string,
-  work: AnalysisWork,
-  org: AnalysisOrg,
-  signals: AnalysisSignals,
-  now: number,
-  activity?: ReturnType<typeof computeOrgActivity>,
-  coverage?: ReturnType<typeof computeCoverage>,
-  goals?: StatedGoals,
-) {
-  const { handoff: _handoff, truncated, ...rest } = work;
-  return {
-    workspace: teamId ? { kind: "team" as const, id: String(teamId), name: workspaceLabel } : { kind: "user" as const, id: String(userId), name: workspaceLabel },
-    window_days: ANALYSIS_WINDOW_MS / 86_400_000,
-    caps: ANALYSIS_CAPS,
-    ...rest,
-    // A list at its cap is a floor, not a count; the analyzer reports it as
-    // "could not verify" rather than as the total.
-    truncated: { ...truncated, insights: signals.insights_truncated, templates: signals.templates_truncated },
-    ...org,
-    insights: signals.insights,
-    channels: signals.channels,
-    // What people said (calls and chat), read for the reviewer's eye.
-    said: goals ? { ...signals.said, goals } : signals.said,
-    // The roles that can be hired from a template, one line each.
-    templates: signals.templates,
-    decisions_open_by_category: signals.decisions_open_by_category,
-    // Ground in what is happening (S9): where code lands, who is in it, and
-    // which records the evidence says are done.
-    ...(activity ? { activity } : {}),
-    // Who answers for it (I1, I2): the initiatives, every project with work
-    // and its lead, and the work outside any project.
-    ...(coverage ? { coverage } : {}),
-    generated_at: now,
-  };
-}
-
 export async function workspaceLabelOf(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined): Promise<string> {
   return teamId ? (await ctx.db.get(teamId))?.name ?? "" : (await ctx.db.get(userId))?.name ?? "";
 }
 
 const workspaceScopeOf = (userId: Id<"users">, teamId: Id<"teams"> | undefined) => (teamId ? `team:${teamId}` : `user:${userId}`);
 
-/** The three slices in one process: tests and server side callers. `ask` is
- *  the stated goals' model read (goalModelAsk on the workspace's gate by default). */
-export async function computeAnalysisInputs(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, ask: AskModel = goalModelAsk({ ctx, scope: { workspace: workspaceScopeOf(userId, teamId) } })) {
-  const work = await computeAnalysisWork(ctx, userId, teamId);
-  const [org, signals, label, activity] = await Promise.all([
-    computeAnalysisOrg(ctx, userId, teamId, now, work.handoff),
-    computeAnalysisSignals(ctx, userId, teamId, now, work.handoff),
-    workspaceLabelOf(ctx, userId, teamId),
-    computeAnalysisActivity(ctx, userId, teamId, now),
-  ]);
-  const evidence = await Promise.all(org.sessions.long_running.rows.map((r: any) => readSessionEvidence(ctx, r.id, r.started_at, now, work.handoff.projects)));
-  org.sessions.long_running.rows = withSessionEvidence(org.sessions.long_running.rows, evidence, work.handoff.projects);
-  const landing = await readLanding(ctx, userId, teamId, now, activity.repos, landingRecordsOf(activity.activity));
-  const people = await readPeopleEvidence(ctx, userId, teamId, now, await readActivityWork(ctx, userId, teamId, now));
-  return { ...mergeAnalysisInputs(userId, teamId, label, work, org, signals, now, withLanding(activity.activity, landing), withUnplaced(activity.coverage, await readUnplaced(ctx, userId, teamId, now)), await readStatedGoals(await readGoalCandidates(ctx, userId, teamId, now), org.sessions.long_running.rows, label, ask)), people };
+/** The reads that need the session scan or a lookup by id, one query each. */
+export type InputPart =
+  | { part: "scan" }
+  | { part: "org"; work: AnalysisHandoff; scopes: ScopeWork | null }
+  | { part: "long_running"; work: AnalysisHandoff; routines: any[] }
+  | { part: "signals"; work: AnalysisHandoff; calls: Id<"transcripts">[] }
+  | { part: "goals"; source: GoalSource }
+  | { part: "activity"; member_ids: string[]; plans: any[] }
+  | { part: "people"; memberships: any[] }
+  | { part: "evidence"; session: Id<"conversations">; started_at: number; projects: ProjectRef[] };
+async function inputPartOf(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, ask: InputPart): Promise<any> {
+  switch (ask.part) {
+    case "scan": return slimScanOf(await collectOrgSessions(ctx, userId, teamId, now));
+    case "org": return computeAnalysisOrg(ctx, userId, teamId, now, ask.work, ask.scopes);
+    case "long_running": return longRunningSessions(ctx, userId, teamId, now, ask.work, ask.routines);
+    case "signals": return computeAnalysisSignals(ctx, userId, teamId, now, ask.work, ask.calls);
+    case "goals": return teamId ? readGoalSource(ctx, userId, teamId, now, ask.source) : { candidates: [], cut: [] };
+    case "activity": return readActivityContext(ctx, userId, teamId, ask.member_ids, ask.plans);
+    case "people": return readPeopleContext(ctx, userId, ask.memberships);
+    // One session's messages of a week and commits, never twelve sessions' in one budget.
+    case "evidence": return readSessionEvidence(ctx, ask.session, ask.started_at, now, ask.projects);
+  }
 }
 
-// One slice per call, so each read stays inside the execution limit on a
-// large workspace; the action below runs the three and merges them.
-export const analysisPart = query({
-  args: {
-    api_token: v.optional(v.string()),
-    team_id: v.optional(v.id("teams")),
-    part: v.union(v.literal("work"), v.literal("org"), v.literal("signals"), v.literal("activity"), v.literal("worktasks"), v.literal("use"), v.literal("landing"), v.literal("goals"), v.literal("people")),
-    work: v.optional(v.any()),
-    now: v.optional(v.number()),
-    session: v.optional(v.id("conversations")),
-    started_at: v.optional(v.number()),
-    projects: v.optional(v.any()),
-    repos: v.optional(v.array(v.string())),
-    records: v.optional(v.any()),
-    /** The activity part's tasks, read by the "worktasks" part in their own budget. */
-    tasks: v.optional(v.any()),
-  },
-  handler: async (ctx, args): Promise<any> => {
+/** Who runs the reads: the action, each one a query, or this process. */
+type InputReads = { page: PageReader; part: (ask: InputPart) => Promise<any>; unplaced: () => Promise<OrgUnplaced | null> };
+
+/** The inputs, assembled. Every read is isolated: one that fails leaves its
+ *  section empty and named in `unread`, and a reading that would be wrong
+ *  without it (activity, coverage, people) is left out rather than computed
+ *  over a hole. */
+async function gatherInputs(reads: InputReads, userId: Id<"users">, teamId: Id<"teams"> | undefined, label: string, now: number, ask: AskModel) {
+  const gaps = new GapLog();
+  const part = <T>(section: string, wanted: InputPart): Promise<T | null> => gaps.read(section, () => reads.part(wanted) as Promise<T>, null);
+  const [rows, scan] = await Promise.all([
+    readWorkRows(reads.page, now, gaps),
+    part<SlimScan>("the session scan (sessions, members, roles)", { part: "scan" }),
+  ]);
+  const work = shapeWork(rows);
+  const { handoff } = work;
+  const repos = Array.from(new Set((scan?.sessions ?? []).map((s) => s.repo).filter((r): r is string => !!r)));
+
+  const scopes = scopeWorkOf(rows, scan);
+  if (!scopes && scan?.roles.length) gaps.unread.push({ section: "when each role's scope last moved", reason: "a section it is computed from was not read" });
+  // Whole calls are read by id, forty at most: finding them walks every transcript of the window.
+  const saidCalls: Promise<Id<"transcripts">[]> = teamId
+    ? gaps.pages(reads.page, "calls", { table: "said_calls", since: now - ANALYSIS_WINDOW_MS }, ANALYSIS_CAPS.calls).then((got) => (got?.rows ?? []).map((c) => c._id))
+    : Promise.resolve([]);
+
+  const [org, longRunning, signals, commits, unplaced, decisions, calls, goalReads, activityContext, peopleContext] = await Promise.all([
+    part<AnalysisOrg>("sessions, members and roles", { part: "org", work: handoff, scopes }),
+    readRoutines(reads.page, scan?.member_ids ?? [], gaps).then((routines) => part<LongRunning>("long running sessions", { part: "long_running", work: handoff, routines })),
+    saidCalls.then((calls) => part<AnalysisSignals>("insights, chat, calls and open decisions", { part: "signals", work: handoff, calls })),
+    // A team's session carries its team_id, which the page checks itself; a personal workspace's may not.
+    readRepoCommits(reads.page, repos, now, gaps, teamId ? undefined : scan?.sessions.map((s) => s._id)),
+    // What reaches no goal, from whole tables, in its own read budget (ct-95900).
+    unplacedOrUnread(reads.unplaced()),
+    teamId ? gaps.pages(reads.page, "answered decisions", { table: "decisions", since: now - ANALYSIS_WINDOW_MS }, ANALYSIS_CAPS.people_decisions) : null,
+    teamId ? gaps.pages(reads.page, "calls each person led", { table: "calls", since: now - ANALYSIS_WINDOW_MS }, ANALYSIS_CAPS.people_calls) : null,
+    teamId ? saidCalls.then((calls) => mapLimit(goalSources(rows.plans ?? [], calls), 4, (source) => part<Awaited<ReturnType<typeof readGoalSource>>>(`stated goals from ${source.from}`, { part: "goals", source }))) : [],
+    scan ? part<Awaited<ReturnType<typeof readActivityContext>>>("goals and their owners", { part: "activity", member_ids: scan.member_ids, plans: (rows.open_plans ?? []).map(driverPlanOf) }) : null,
+    scan && teamId ? part<Awaited<ReturnType<typeof readPeopleContext>>>("members' profiles", { part: "people", memberships: scan.memberships }) : null,
+  ]);
+  for (const got of [org, signals, activityContext, ...goalReads]) gaps.cut.push(...(got?.cut ?? []));
+
+  if (unplaced && "unread" in unplaced) gaps.unread.push({ section: "work no goal carries", reason: unplaced.unread });
+
+  const { projects, open_plans: plans } = rows;
+  const tasks = rows.work?.tasks;
+  const whole = scan && projects && plans && tasks && commits.recent ? { scan, projects, plans, tasks, commits: commits.recent } : null;
+  const activity = whole && activityContext ? activityOf(now, { ...whole, context: activityContext }) : null;
+  if (!activity) gaps.unread.push({ section: "activity and coverage", reason: "a section they are computed from was not read" });
+  const people = !teamId ? { window_days: ANALYSIS_WINDOW_MS / 86_400_000, members: [], truncated: { decisions: false, calls: false } }
+    : whole && peopleContext && decisions && calls ? peopleEvidenceOf(userId, now, { ...whole, context: peopleContext, decisions, calls }) : null;
+  if (!people) gaps.unread.push({ section: "people", reason: "a section it is computed from was not read" });
+
+  // The stated goals' model read is the slowest step: it runs beside the reads of session use.
+  const running = longRunning?.rows ?? [];
+  const [evidence, goals] = await Promise.all([
+    mapLimit(running, 6, (r: any) => part<SessionEvidence>(`use and work share of ${r.short_id ?? "a session"}`, { part: "evidence", session: r.id, started_at: r.started_at, projects: handoff.projects })),
+    readStatedGoals(joinGoalReads(goalReads.filter((g) => !!g)), running, label, ask),
+  ]);
+  evidence.forEach((e, i) => { if (e?.commits_cut !== undefined) gaps.cut.push({ section: `commits of ${running[i].short_id ?? "a session"}`, read: e.commits_cut }); });
+
+  const { handoff: _handoff, truncated, ...workRest } = work;
+  const { cut: _orgCut, sessions, ...orgRest } = org ?? EMPTY_ORG;
+  return {
+    workspace: teamId ? { kind: "team" as const, id: String(teamId), name: label } : { kind: "user" as const, id: String(userId), name: label },
+    // First, so a reader of the JSON meets what is missing before the lists it is missing from.
+    unread: gaps.unread,
+    cut: gaps.cut,
+    window_days: ANALYSIS_WINDOW_MS / 86_400_000,
+    caps: ANALYSIS_CAPS,
+    ...workRest,
+    // A list at its cap is a floor, not a count; the analyzer reports it as
+    // "could not verify" rather than as the total.
+    truncated: { ...truncated, insights: signals?.insights_truncated ?? false, templates: signals?.templates_truncated ?? false },
+    ...orgRest,
+    sessions: { ...sessions, long_running: longRunning ? { ...longRunning, rows: withSessionEvidence(running, evidence, handoff.projects) } : { min_age_days: LONG_RUNNING_MIN_AGE_MS / 86_400_000, old_enough: 0, listed: 0, rows: [] } },
+    insights: signals?.insights ?? { total: 0, themes: [], outcomes: {}, headlines: [] },
+    channels: signals?.channels ?? [],
+    // What people said (calls and chat), read for the reviewer's eye.
+    said: { ...(signals?.said ?? { calls: [], chat: [], truncated: false }), goals },
+    // The roles that can be hired from a template, one line each.
+    templates: signals?.templates ?? [],
+    decisions_open_by_category: signals?.decisions_open_by_category ?? {},
+    // Ground in what is happening (S9): where code lands, who is in it, and
+    // which records the evidence says are done; then who answers for it (I1, I2).
+    ...(activity ? { activity: withLanding(activity.activity, searchLanding(commits, landingRecordsOf(activity.activity))), coverage: withUnplaced(activity.coverage, unplaced) } : {}),
+    // What each person did (org-people.md P5).
+    ...(people ? { people } : {}),
+    generated_at: now,
+  };
+}
+type LongRunning = Awaited<ReturnType<typeof longRunningSessions>>;
+/** The org slice when it was not read: `unread` names it. */
+const EMPTY_ORG: AnalysisOrg = { members: [], labels: [], git_roots: [], sessions: { total: 0, truncated: false, unfiled: 0, loose: { count: 0, rows: [] }, titles_by_path: {} }, cut: [], org: { roles: [], anchors: [], projects_without_role: [], whole_workspace_roles: 0 } };
+
+/** The inputs of one small workspace, read in this process: tests and server
+ *  side callers. `ask` is the stated goals' model read (goalModelAsk on the
+ *  workspace's gate by default). */
+export async function computeAnalysisInputs(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, ask: AskModel = goalModelAsk({ ctx, scope: { workspace: workspaceScopeOf(userId, teamId) } })) {
+  // The pages and parts below trust their caller, as they do under the action (inputCaller).
+  if (teamId) await requireTeamMembership(ctx, userId, teamId);
+  return gatherInputs({
+    page: pagesInProcess(ctx, { userId, teamId }),
+    part: (wanted) => inputPartOf(ctx, userId, teamId, now, wanted),
+    unplaced: () => readUnplaced(ctx, userId, teamId, now),
+  }, userId, teamId, await workspaceLabelOf(ctx, userId, teamId), now, ask);
+}
+
+/** The caller of the inputs, checked once: the parts and pages below are internal and take the id this returns. */
+export const inputCaller = internalQuery({
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
+  handler: async (ctx, args): Promise<{ user_id: Id<"users">; label: string } | null> => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
-    if (!userId) return null;
-    const now = args.now ?? Date.now();
-    if (args.part === "use") {
-      // One session's measured use, read in its own query so twelve sessions'
-      // messages never share one execution budget. Only a session of this
-      // workspace answers: the id came from the org slice, and a caller who
-      // names another workspace's session learns nothing.
-      if (!args.session) return null;
-      const conv: any = await ctx.db.get(args.session);
-      const ours = !!conv && (args.team_id ? String(conv.team_id ?? "") === String(args.team_id) : !conv.team_id && String(conv.user_id) === String(userId));
-      return ours ? readSessionEvidence(ctx, args.session, args.started_at ?? conv.started_at ?? conv._creationTime, now, (args.projects as ProjectRef[] | undefined) ?? []) : null;
-    }
-    if (args.part === "work") return computeAnalysisWork(ctx, userId, args.team_id);
-    if (args.part === "signals") return { ...(await computeAnalysisSignals(ctx, userId, args.team_id, now, args.work as AnalysisHandoff | undefined)), label: await workspaceLabelOf(ctx, userId, args.team_id), user_id: userId };
-    if (args.part === "worktasks") return readActivityWork(ctx, userId, args.team_id, now);
-    if (args.part === "activity") return computeAnalysisActivity(ctx, userId, args.team_id, now, { work: args.tasks as WorkTasks | undefined });
-    if (args.part === "goals") return readGoalCandidates(ctx, userId, args.team_id, now);
-    if (args.part === "people") return readPeopleEvidence(ctx, userId, args.team_id, now, (args.tasks as WorkTasks | undefined) ?? await readActivityWork(ctx, userId, args.team_id, now));
-    if (args.part === "landing") return readLanding(ctx, userId, args.team_id, now, args.repos ?? [], (args.records as RecordRef[] | undefined) ?? []);
-    if (!args.work) throw new Error("the org slice needs the work slice's handoff");
-    return computeAnalysisOrg(ctx, userId, args.team_id, now, args.work as AnalysisHandoff);
+    return userId ? { user_id: userId, label: await workspaceLabelOf(ctx, userId, args.team_id) } : null;
   },
+});
+
+/** One part in a query of its own. */
+export const inputPart = internalQuery({
+  args: { user_id: v.id("users"), team_id: v.optional(v.id("teams")), now: v.number(), ask: v.any() },
+  handler: async (ctx, args): Promise<any> => inputPartOf(ctx, args.user_id, args.team_id, args.now, args.ask as InputPart),
 });
 
 export const analysisInputs = action({
   args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
   handler: async (ctx, args): Promise<any> => {
+    const caller: { user_id: Id<"users">; label: string } | null = await ctx.runQuery((internal as any).orgInit.inputCaller, args);
+    if (!caller) return null;
     const now = Date.now();
-    const part = (api as any).orgInit.analysisPart;
-    // The work slice first: the org and signals slices read its handoff (the
-    // projects, for the chat threads that name one and a session's work share).
-    // The activity part's tasks first, in their own read budget.
-    const tasks = await ctx.runQuery(part, { ...args, part: "worktasks", now });
-    if (!tasks) return null;
-    const [work, activity, unplaced] = await Promise.all([
-      ctx.runQuery(part, { ...args, part: "work", now }),
-      ctx.runQuery(part, { ...args, part: "activity", now, tasks }),
-      // What reaches no goal, from whole tables, in its own read budget (ct-95900).
-      unplacedOrUnread(ctx.runQuery((api as any).orgUnplaced.part, { ...args, now })),
-    ]);
-    if (!work) return null;
-    const [org, signals, goalRead, people] = await Promise.all([
-      ctx.runQuery(part, { ...args, part: "org", now, work: work.handoff }),
-      ctx.runQuery(part, { ...args, part: "signals", now, work: work.handoff }),
-      ctx.runQuery(part, { ...args, part: "goals", now }),
-      // What each person did, in its own read budget (org-people.md P5).
-      ctx.runQuery(part, { ...args, part: "people", now, tasks }),
-    ]);
-    if (!org || !signals) return null;
-    const { label, user_id, ...rest } = signals;
-    // The stated goals' model read is the slowest step: it starts as soon as
-    // its candidates and the sessions' opening briefs are in, beside the reads
-    // of session use and landing, so the inputs answer inside the CLI's wait.
-    const gate: VendorGate = { ctx, scope: { workspace: workspaceScopeOf(user_id, args.team_id), apiToken: args.api_token } };
-    const [evidence, landing, goals] = await Promise.all([
-      Promise.all(org.sessions.long_running.rows.map((r: any) => ctx.runQuery(part, { ...args, part: "use", now, session: r.id, started_at: r.started_at, projects: work.handoff.projects }))),
-      activity ? ctx.runQuery(part, { ...args, part: "landing", now, repos: activity.repos, records: landingRecordsOf(activity.activity) }) : null,
-      goalRead ? readStatedGoals(goalRead, org.sessions.long_running.rows, label, goalModelAsk(gate)) : undefined,
-    ]);
-    org.sessions.long_running.rows = withSessionEvidence(org.sessions.long_running.rows, evidence, work.handoff.projects);
-    return { ...mergeAnalysisInputs(user_id, args.team_id, label, work, org, rest, now, activity && landing ? withLanding(activity.activity, landing) : activity?.activity, activity?.coverage ? withUnplaced(activity.coverage, unplaced) : undefined, goals), people };
+    const who = { user_id: caller.user_id, team_id: args.team_id };
+    const gate: VendorGate = { ctx, scope: { workspace: workspaceScopeOf(caller.user_id, args.team_id), apiToken: args.api_token } };
+    return gatherInputs({
+      page: (read: InputRead, cursor: string | null): Promise<InputPage> => ctx.runQuery((internal as any).orgInputPages.page, { ...who, read, cursor }),
+      part: (ask) => ctx.runQuery((internal as any).orgInit.inputPart, { ...who, now, ask }),
+      unplaced: () => ctx.runQuery((internal as any).orgUnplaced.internalPart, { ...who, now }),
+    }, caller.user_id, args.team_id, caller.label, now, goalModelAsk(gate));
   },
 });
 

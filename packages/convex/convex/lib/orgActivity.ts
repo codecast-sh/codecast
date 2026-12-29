@@ -100,6 +100,8 @@ export type ActivityCommit = {
   author_name?: string | null;
   author_email?: string | null;
   files?: Array<{ filename: string }> | null;
+  /** The areas its files name, when the reader kept those and not the files (orgInputPages). */
+  areas?: string[];
   task_ids?: string[] | null;
   /** The ref a pushed commit landed on (bare name); absent for a commit read
    *  from a transcript, whose branch is not known. */
@@ -289,7 +291,7 @@ function computeAreas(input: ActivityInputs) {
     coverage.total++;
     if (c.sha && isLandedCommit(c)) coverage.landed++;
     const author = (c.author_name ?? c.author_email ?? "").trim() || "unknown";
-    const areas = commitAreaPrefixes(c.files, filesCap);
+    const areas = (c.areas ?? commitAreaPrefixes(c.files, filesCap));
     if (areas.length === 0) coverage.without_files++; else coverage.with_files++;
     if (areas.length > 1) coverage.spanning_areas++;
     const prefixes = new Set<string>(areas.length ? areas : [""]);
@@ -405,7 +407,7 @@ function computePeople(input: ActivityInputs, authorToMember: Map<string, string
   for (const c of input.commits) {
     const uid = authorToMember.get((c.author_name ?? "").toLowerCase()) ?? authorToMember.get((c.author_email ?? "").toLowerCase());
     if (!uid) continue;
-    const areas = commitAreaPrefixes(c.files, filesCap);
+    const areas = (c.areas ?? commitAreaPrefixes(c.files, filesCap));
     for (const prefix of areas.length ? areas : [""]) ensure(uid, prefix).commits++;
   }
   for (const s of input.sessions) {

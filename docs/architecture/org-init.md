@@ -9,9 +9,18 @@ person answers; nothing is created without an answer.
 ## O1. Inputs
 
 `orgInit.analysisInputs({ team_id? })` (route `/cli/org/analysis-inputs`,
-`cast org inputs`) assembles bounded query slices (`orgInit.analysisPart`:
-work, activity, org, signals, goals, landing, per session use) and returns,
-for the workspace: projects with
+`cast org inputs`) assembles many small reads, because one Convex query may
+read 100 MB and is charged for whole rows. A table that grows with the
+workspace is paged, each page an internal query that hands on only the fields
+used (`orgInputPages.page`); the session scan and lookups by id run as parts,
+one internal query each (`orgInit.inputPart`); the rest is pure over those rows
+(`gatherInputs`). No part reads a role's scope again: the roles' clocks come
+from the rows already read. `unread` names a section whose read failed, with
+the reason, and `cut` one that stopped at its cap, with how many rows were read
+and, where known, how many were left out; a reading that would be wrong
+without a missing section is left out. Both commands print these lines, and
+`cast org review` prints its instructions even when every read failed. The
+answer holds, for the workspace: projects with
 task counts by status, plans with progress, docs by type, members with session
 counts by project path (30 days), the top labels, git roots and remote urls
 seen on sessions, session_insights themes and outcomes (30 days), chat
