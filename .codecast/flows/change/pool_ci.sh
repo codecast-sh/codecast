@@ -1,0 +1,15 @@
+# CI on the direct path (.codecast/flows/change.cast): the round's commit goes to codecast's CI pool as a landing run,
+# beside the review. The pool runs all of ci.yml, typecheck included, in about four minutes on hosts of its own, so no
+# round waits for room on the machine the run is on. Land takes this pass when main has not moved, and runs CI on the
+# new tree when it has, so nothing lands on this verdict alone.
+#   exit 0  green; or no verdict (`carried`): Land asks the pool itself
+#   exit 1  red: what failed goes to the session
+# The cast it runs is the change's own tree's, as every script here is.
+carry() { echo "$1 Land asks CI again before anything lands."; [ -z "$CAST_STATION_OUTCOME" ] || echo carried > "$CAST_STATION_OUTCOME"; exit 0; }
+wt="$(cast ws path $worktree 2>/dev/null)"
+{ [ -n "$wt" ] && cd "$wt"; } || carry "CI did not run: the run has no worktree on this machine."
+grep -q 'command("judge")' packages/cli/src/ciCommand.ts 2>/dev/null || carry "CI did not run here: this change's tree predates cast ci judge."
+bun packages/cli/src/index.ts ci judge HEAD --landing "land-check/$run_id" --base "origin/$default_branch" --run "$run_id"
+code=$?
+[ "$code" -eq 3 ] && carry "CI gave no verdict on the change."
+exit "$code"

@@ -657,6 +657,15 @@ round (`landingRound` in `workflow/landSplit.ts`):
   repository, or a Land that reads no repository, is refused (exit 2) rather
   than sent round again.
 
+A flow can have the pool judge the change before Land: `cast ci judge <ref>
+--landing <branch>` (`workflow/checkCi.ts`) runs the same landing CI and waits.
+Codecast's `change` does so beside the review (`direct_ci`), so a round takes
+the longer of the two, and no check needs room on the run's machine. Land takes
+that pass when the default branch has not moved, the usual case, and asks CI
+for the new tree when it has. One red run sends the round to the session,
+except where the default branch's own run fails the same tests; no verdict
+holds nothing, since Land asks the pool itself.
+
 Before it asks CI, a Land with the gate on runs the repository's quick tests
 (`.codecast/quick-tests.toml`, read from the default branch;
 `workflow/quickTests.ts`): the fixed limits a change can pass on an older main
@@ -1341,17 +1350,7 @@ placed with `before=` or `after=` writes no edges (its anchor's routes are
 its own), and a cast that predates machine slots ignores both attributes and
 runs the station as before. A station that is a branch of a fan-out needs no
 `no_slot=`: its wait running out fails that branch alone, and the join's
-edges decide whether the round goes on without it. Codecast's `change` runs
-Local CI that way, beside its check and the review (`direct_checks`): a round
-whose Local CI never got a place lands once the check passes and the review
-approves, and CI on main judges the change. A Local CI its timeout killed is
-no finding either. One that ends red first runs each failing test file again
-alone, on the change and at once on main (`scripts/ci/local-main-check.ts
---tree`), and the session is sent only what fails on the change and not on
-main, or what no test run could judge. The station's output names and counts
-the rest: flaky under load, failing on main too, or not judged, when main
-could not finish the file, in a second, longer run too when there is time
-for one.
+edges decide whether the round goes on without it.
 The place is released when the station ends or the runner exits; the runner
 takes it without the lock's own signal handlers, so a Ctrl-C still records
 the run stopped before the runner exits.

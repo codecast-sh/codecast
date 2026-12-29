@@ -1,45 +1,34 @@
 // How this project's change differs from the library's: one line per edit (cast flow edit change --help).
 digraph change {
-  graph [extends="change", description="Its check, Local CI and an independent review side by side, then straight to main and deploy; the session fixes what they find, and no person is asked"]
-  // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). Check typechecks
-  // the change, Local CI runs CI's own checks on it and an independent reviewer reads it, all three at once, every
-  // round; what they find goes to the session in one brief, and the next round runs all three on its fix (ct-112846).
-  // Land puts it on main under the repository's lease, Convex first. CI on main runs again once it lands.
+  graph [extends="change", description="CI and an independent review side by side, then straight to main and deploy; the session fixes what they find, and no person is asked"]
+  // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). The CI pool runs
+  // all of CI on the change while an independent reviewer reads it; what they find goes to the session in one brief,
+  // and the next round runs both on its fix. Land puts it on main under the repository's lease, Convex first, on this
+  // round's CI pass when main has not moved and on a run of its own when it has.
   direct_check [removed]
   direct_fix [removed]
   direct_revise [removed]
-  direct_checks [label="Check, Local CI and review", shape=component]
-  // The project's check, as the check segment runs it; exit 2 is "no machine could typecheck it" (scripts/flow-check.sh).
-  // It waits up to 3 hours for a machine with room, and says so on its station meanwhile: a full machine is not a
-  // reason to end the run (ct-113748). A type error ends the wait at once.
-  direct_typecheck [label="Check", shape=parallelogram, timeout=10800,
-    script="cmd=$line.commands.check; [ -n \"$cmd\" ] || { echo \"this repository names no check command\"; exit 1; }; wt=\"$(cast ws path $worktree)\"; [ -n \"$wt\" ] && cd \"$wt\" && FLOW_CHECK_WAIT_S=10700 FLOW_CHECK_QUEUED=\"$CAST_STATION_QUEUED\" FLOW_CHECK_STATION=\"--run $run_id --node direct_typecheck --at direct_checks\" bash -c \"$cmd\""]
-  // local_ci.sh says when it carries on. A run that waits its whole timeout for one of the machine's Local CI places
-  // ends the branch no_slot, and the round goes on without Local CI. Of its 40 minutes the run itself takes at most
-  // about 26; the rest is for running its reds again, alone, before any goes to the session.
-  local_ci [label="Local CI", shape=parallelogram, script="@change/local_ci.sh", timeout=2400, machine_slot="local_ci"]
-  direct_joined [label="All three done", shape=tripleoctagon]
+  direct_checks [label="CI and review", shape=component]
+  direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=1500]
+  // On Codex, so a release never waits on the Claude accounts the sessions share.
+  direct_review [agent=codex]
+  direct_joined [label="Both done", shape=tripleoctagon]
   // One fix for the whole round: the runner puts every failed branch's words and the reviewer's note in $stop_reason.
-  // Five rounds is the most any change took in Dec 3-17, when the three had a cap of three each.
+  // Five rounds is the most any change took in Dec 3-17.
   checks_fix [label="Fix findings", backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
-  direct_unchecked [shape=Msquare, label="Not checked here", machine=true, stop="No machine could run the project's check, so the change is not judged yet: $direct_typecheck.summary. Fix the machine, or run the flow again on one that can."]
 
   start -> pr
   start -> direct_checks [condition="ship_mode = direct", label="straight to main"]
-  direct_checks -> direct_typecheck
-  direct_checks -> local_ci
+  direct_checks -> direct_ci
   direct_checks -> direct_review
-  direct_typecheck -> direct_joined
-  local_ci -> direct_joined
+  direct_ci -> direct_joined
   direct_review -> direct_joined
-  // A failed fan-out routes only on edges that name an outcome (runner.ts), so each of these does. local_ci's no_slot
-  // and carried are neither failure here: the round goes on without it. Nor is a Local CI its timeout killed (exit
-  // 124): that is no finding for the session, and CI judges the change in full before it lands (ct-113737).
-  direct_joined -> direct_unchecked [condition="direct_typecheck.outcome = failure and direct_typecheck.exit_code = 2", label="nowhere to typecheck"]
+  // A failed fan-out routes only on edges that name an outcome (runner.ts), so each of these does. A CI its timeout
+  // killed (exit 124) is no finding for the session: Land asks the pool itself before the change lands.
   direct_joined -> direct_rejected [condition="review_verdict = reject and direct_review.outcome = success", label="rejected"]
   // The fix finds who fixes it: the session the change came from, a shared checkout's writers of the files named, or
   // with neither a hand of the run's own; a checkout's change from no session stops there with what was found.
-  direct_joined -> checks_fix [condition="direct_typecheck.outcome = failure or (local_ci.outcome = failure and local_ci.exit_code != 124) or review_verdict = changes", label="found work"]
+  direct_joined -> checks_fix [condition="(direct_ci.outcome = failure and direct_ci.exit_code != 124) or review_verdict = changes", label="found work"]
   direct_joined -> land [condition="review_verdict = approve and direct_review.outcome = success", label="all clear"]
   direct_joined -> direct_unreviewed [condition="outcome = failure", label="no verdict"]
   direct_joined -> direct_unreviewed [label="no verdict"]
