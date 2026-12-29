@@ -30,7 +30,11 @@
 // sandboxed; `local`, `host:` and a Mac run unsandboxed. A half's secrets come from the vault, read by the login of
 // the machine it runs on.
 //
+// --linux-room <GB> --linux-else <host> hand finalize to another host while the --linux one has less disk free than
+// that, or does not say (cli-release-host.ts). Read right before finalize starts.
+//
 //   bun scripts/cli-release-codecast.ts [--dry-run] [--mac <local|host>] [--linux <local|host>] [--repo <dir>]
+//                                       [--linux-room <GB> --linux-else <host>]
 //                                       [--source <sha>] [--workflow-ref <sha>] [--out <dir>]
 //                                       [--deploy-sha <sha>]  (the deploy's commit; default CAST_DEPLOY_SHA)
 //
@@ -44,6 +48,7 @@ import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { readChainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
 import { type Chain, untilRed } from "./ci/release-ci-watch";
+import { finalizeHost, freeGbOf } from "./cli-release-host";
 import { hostStepTimes, slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
 import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
 import { SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
@@ -58,6 +63,8 @@ const dryRun = args.includes("--dry-run");
 const repo = path.resolve(flag("--repo") ?? process.cwd());
 const mac = flag("--mac") ?? process.env.CLI_RELEASE_MAC ?? (process.platform === "darwin" ? "local" : "");
 const linux = flag("--linux") ?? process.env.CLI_RELEASE_LINUX ?? (process.platform === "linux" ? "local" : "");
+const linuxRoomGb = Number(flag("--linux-room") ?? 0);
+const linuxElse = flag("--linux-else");
 // The cast to run (`bun <path>/packages/cli/src/index.ts` runs a checkout's own).
 const [cast, ...castPre] = (process.env.CAST_BIN ?? "cast").split(" ").filter(Boolean) as [string, ...string[]];
 const out = path.resolve(flag("--out") ?? path.join(os.tmpdir(), `cli-release-${Date.now().toString(36)}`));
@@ -71,6 +78,10 @@ const LATER_COMMITS = 15;
 
 if (mac.startsWith("host:")) {
   console.error("The cut runs on the signing Mac, whose kept manifest the driver reads: --mac takes local or an ssh host.");
+  process.exit(2);
+}
+if (!Number.isFinite(linuxRoomGb) || linuxRoomGb < 0 || !!linuxRoomGb !== !!linuxElse || (linuxElse && ![linux, linuxElse].every((w) => w.startsWith("host:")))) {
+  console.error("--linux-room <GB> and --linux-else host:<id> go together, and with --linux host:<id>.");
   process.exit(2);
 }
 if (!mac || !linux) {
@@ -175,6 +186,16 @@ function hostRunSeed(config: string): string {
   return seed;
 }
 
+/** Free disk on a cloud host, where a run there works (/tmp), as `df` says over `cast run`; null when it does not say. */
+async function hostFreeGb(where: string): Promise<number | null> {
+  const { stdout } = await promisify(execFile)(cast, [...castPre, "run", "--host", where.slice("host:".length), "-q", "--queue-wait", "120", "--", "df", "-Pk", "/tmp"],
+    { cwd: hostRunSeed(".codecast/release/finalize.toml"), encoding: "utf-8", timeout: 180_000, env: hostRunEnv() });
+  return freeGbOf(stdout);
+}
+
+/** A release goes to the host it names even while that host is reserved: a reservation must not stop releases. */
+const hostRunEnv = () => ({ ...process.env, CAST_RUN_RESERVED: "a codecast CLI release finalizes on this host" });
+
 /** The runs this driver started in process groups of their own, ended with it when it is stopped. */
 const running = new Set<number>();
 
@@ -190,8 +211,7 @@ function runWorkflow(where: string, label: string, sha: string, workflow: string
   const child = local
     ? spawn(cast, [...castPre, ...runArgs], { detached: true, stdio: ["ignore", "pipe", "pipe"] })
     : host
-      // A release goes to the host it names even while that host is reserved: a reservation must not stop releases.
-      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: hostRunSeed(config), stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CAST_RUN_RESERVED: "a codecast CLI release finalizes on this host" } })
+      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: hostRunSeed(config), stdio: ["ignore", "pipe", "pipe"], env: hostRunEnv() })
       : spawn("ssh", ["-o", "BatchMode=yes", where, `bash -lc ${quoted(["cast", ...runArgs].map(quoted).join(" "))}`], { detached: true, stdio: ["pipe", "pipe", "pipe"] });
   if (!host && child.pid) running.add(child.pid);
   if (!local && !host) {
@@ -318,9 +338,11 @@ try {
   });
   writeFileSync(path.join(out, "ci-verdict.json"), `${JSON.stringify(verdict, null, 2)}\n`);
 
+  const finHost = await finalizeHost(linux, linuxRoomGb, linuxElse, hostFreeGb);
+  if (finHost.why) console.log(`   ${finHost.why}: finalizing on ${finHost.where}`);
   const finDir = linux === "local" ? path.join(out, "finalize") : `/tmp/cli-release-runs/${Date.now().toString(36)}-finalize`;
   const finCode = await phase(dryRun ? "finalize dry run on Linux (identity, rebuilds, CI gate)" : "finalize on Linux (gate, immutable objects, tag, release, latest.json)", () =>
-    runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", ".codecast/release/finalize.toml", [
+    runWorkflow(finHost.where, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", ".codecast/release/finalize.toml", [
       ...(linux === "local" ? ["--unsandboxed"] : []),  // host: adds it in HOST_RUN_SCRIPT
       "--input", `version=${manifest.version}`,
       "--input", `source_commit=${manifest.source_commit}`,
