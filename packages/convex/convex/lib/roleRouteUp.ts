@@ -20,8 +20,25 @@ import type { PendingEvent } from "./eventFilterValidator";
 import { notPriorityCard } from "./priorityCardAccess";
 import { ensureRoleEventTrigger } from "./triggerInsert";
 
+export const LEASE_DURATION_MS = 5 * 60 * 1000;
+
+export function isUnansweredClaimRetry(
+  task: Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "firing_claimed_at">,
+  daemonId: string,
+  now: number,
+): boolean {
+  return task.status === "running" && task.lease_holder === daemonId && task.firing_claimed_at !== undefined
+    && now - task.firing_claimed_at < LEASE_DURATION_MS;
+}
+
+/** Existing clients use retry_count to recognize a passed gate. The reply
+ * carries that continuation hint without spending the stored failure budget. */
+export function firingClaimReply<T extends { retry_count?: number; precheck_delivery_pending?: boolean }>(task: T): T {
+  return task.precheck_delivery_pending ? { ...task, retry_count: Math.max(task.retry_count ?? 0, 1) } : { ...task };
+}
+
 /** The stored claim and its reply carry the same identity, including retries by one daemon. */
-export function nextFiringClaim(task: Pick<Doc<"agent_tasks">, "firing_generation" | "schedule_type" | "requested_run_source">, daemonId: string, now: number, leaseMs: number) {
+export function nextFiringClaim(task: Pick<Doc<"agent_tasks">, "firing_generation" | "schedule_type" | "requested_run_source">, daemonId: string, now: number, leaseMs: number, protocol?: "claim-v1") {
   return {
     ...claimRunSourceFields(task),
     status: "running" as const,
@@ -29,6 +46,7 @@ export function nextFiringClaim(task: Pick<Doc<"agent_tasks">, "firing_generatio
     lease_expires_at: now + leaseMs,
     firing_claimed_at: now,
     firing_generation: (task.firing_generation ?? 0) + 1,
+    firing_protocol: protocol,
     firing_message_id: undefined,
   };
 }
@@ -306,6 +324,7 @@ export function completedTaskRunFields(
     // (cloud dispatch, role events) must not read it again.
     requested_run_focus: undefined,
     precheck_message: undefined,
+    precheck_delivery_pending: undefined,
   };
   if (!isLateSummary) {
     updates.run_count = task.run_count + 1;
@@ -356,4 +375,15 @@ export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type
   // A one-shot keeps its run_at: nothing reads it once the status is terminal,
   // and it is the record of when this trigger actually fired.
   return { status: "completed" };
+}
+
+/** Older daemons forward injectFrame unchanged. Carry the claim in that
+ * envelope too, so backend-first rollout does not require a new send argument. */
+export async function claimedTriggerFrameFor(ctx: TaskCtx, task: Doc<"agent_tasks">, conversation: Doc<"conversations"> | null): Promise<string> {
+  const frame = await triggerFrameFor(ctx, task, conversation);
+  if (task.status !== "running" || !task.lease_holder || task.firing_generation === undefined) return frame;
+  const claim = encodeURIComponent(JSON.stringify({
+    task_id: task._id, generation: task.firing_generation, daemon_id: task.lease_holder,
+  }));
+  return frame.replace("<scheduled-task", `<scheduled-task claim-v1="${claim}"`);
 }

@@ -2851,7 +2851,7 @@ export class SyncService {
     if (!this.apiToken) return null;
     return await this.mutate(
       "agentTasks:claimTask" as any,
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, ...(requireWatch ? { require_watch: true } : {}) }
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 

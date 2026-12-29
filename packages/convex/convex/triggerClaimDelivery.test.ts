@@ -13,7 +13,7 @@ async function setup(scheduleType: "once" | "event" = "once") {
     retry_count: 0, max_retries: 3, run_count: 0, created_at: NOW,
     ...(scheduleType === "event" ? { pending_events: [{ event_type: "pr_comment", title: "First", at: NOW }] } : {}),
   }));
-  const claim = (daemon: string) => w.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: task, daemon_id: daemon });
+  const claim = (daemon: string, legacy = false) => w.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: task, daemon_id: daemon, ...(legacy ? {} : { delivery_protocol: "claim-v1" as const }) });
   const send = (daemon: string, generation?: number) => w.t.mutation(api.pendingMessages.sendMessageToSession, {
     api_token: TOKEN, conversation_id: home, origin: "scheduler",
     content: `<scheduled-task title="Check" task-id="${task}">Look</scheduled-task>`,
@@ -87,19 +87,41 @@ test("a receipt deduplicates retries even after expiry and completion", async ()
   expect(await s.messages()).toHaveLength(1);
 });
 
-test("old clients cannot retire an undelivered trigger while waiting for an update", async () => {
+test("an unchanged legacy daemon delivers once against the new server", async () => {
   const s = await setup();
-  for (let attempt = 0; attempt < 5; attempt++) {
-    expect(await s.claim("old")).not.toBeNull();
-    expect(await s.send("old")).toBeNull();
-    expect(await s.complete("old")).toBe(false);
-    setSystemTime(new Date(NOW + (attempt + 1) * 360_000));
-    await s.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
-    expect((await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).map(t => t._id)).toContain(s.task);
-  }
-  const claim = await s.claim("updated");
-  expect(await s.send("updated", claim?.firing_generation)).not.toBeNull();
-  expect(await s.complete("updated", claim?.firing_generation)).toBe(true);
+  expect(await s.claim("old", true)).not.toBeNull();
+  const content = (await s.t.query(api.agentTasks.injectFrame, { api_token: TOKEN, task_id: s.task }))!;
+  const send = () => s.t.mutation(api.pendingMessages.sendMessageToSession, {
+    api_token: TOKEN, conversation_id: s.home, origin: "scheduler", content,
+  });
+  const receipt = await send();
+  expect(receipt).not.toBeNull();
+  expect(await send()).toBe(receipt);
+  expect(await s.complete("old")).toBe(true);
+  expect(await s.messages()).toHaveLength(1);
+});
+
+test("a passed changes gate survives a send lost before enqueue", async () => {
+  const s = await setup();
+  await s.t.run(ctx => ctx.db.patch(s.task, { schedule_type: "recurring", interval_ms: 60_000, precheck: "printf changed", precheck_mode: "changes", precheck_state: "before" }));
+  await s.claim("first");
+  expect(await s.t.mutation(api.agentTasks.passTaskPrecheck, {
+    api_token: TOKEN, task_id: s.task, daemon_id: "first",
+    command: "printf changed", precheck_mode: "changes", precheck_state: "after", message: "Original change",
+  })).toBe(true);
+  setSystemTime(new Date(NOW + 360_000));
+  await s.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
+  const next = (await s.claim("next"))!;
+  expect(next.retry_count).toBeGreaterThan(0);
+  expect((await s.t.run(ctx => ctx.db.get(s.task)))?.retry_count).toBe(0);
+  expect((await s.claim("next"))?.precheck_message).toBe("Original change");
+  expect(next.precheck_state).toBe("after");
+  expect(next.precheck_message).toBe("Original change");
+  const frame = await s.t.query(api.agentTasks.injectFrame, { api_token: TOKEN, task_id: s.task });
+  expect(frame).toContain("Original change");
+  expect(await s.send("next", next.firing_generation)).not.toBeNull();
+  expect(await s.complete("next", next.firing_generation)).toBe(true);
+  expect(await s.messages()).toHaveLength(1);
 });
 
 test("lease recovery settles an accepted send whose reply was lost", async () => {
@@ -169,3 +191,58 @@ for (const recover of [false, true]) {
     expect(await s.messages()).toHaveLength(1);
   });
 }
+
+for (const sameDaemon of [false, true]) {
+  test(`legacy frame identity fences a delayed send, same daemon ${sameDaemon}`, async () => {
+    const s = await setup();
+    await s.claim("old", true);
+    const oldFrame = (await s.t.query(api.agentTasks.injectFrame, { api_token: TOKEN, task_id: s.task }))!;
+    await s.wake();
+    setSystemTime(new Date(NOW + 120_000));
+    const daemon = sameDaemon ? "old" : "new";
+    await s.claim(daemon, true);
+    const frame = (await s.t.query(api.agentTasks.injectFrame, { api_token: TOKEN, task_id: s.task }))!;
+    const send = (content: string) => s.t.mutation(api.pendingMessages.sendMessageToSession, {
+      api_token: TOKEN, conversation_id: s.home, origin: "scheduler", content,
+    });
+    expect(await send(oldFrame)).toBeNull();
+    const receipt = await send(frame);
+    expect(receipt).not.toBeNull();
+    expect(await send(frame)).toBe(receipt);
+    expect(await s.complete(daemon)).toBe(true);
+    expect(await s.messages()).toHaveLength(1);
+  });
+}
+
+test("an old daemon with a pre-deployment claim can enqueue and complete once", async () => {
+  const s = await setup();
+  await s.claim("old", true);
+  await s.t.run(ctx => ctx.db.patch(s.task, { firing_generation: undefined, firing_protocol: undefined }));
+  const receipt = await s.send("old");
+  expect(receipt).not.toBeNull();
+  expect(await s.send("old")).toBe(receipt);
+  expect(await s.complete("old")).toBe(true);
+  expect(await s.messages()).toHaveLength(1);
+});
+
+test("an unbound frame cannot borrow a versioned claim", async () => {
+  const s = await setup();
+  await s.claim("new");
+  expect(await s.send("old")).toBeNull();
+  expect(await s.complete("new")).toBe(false);
+  expect(await s.messages()).toHaveLength(0);
+});
+
+test("editing a gate discards its pending delivery continuation", async () => {
+  const s = await setup();
+  await s.t.run(ctx => ctx.db.patch(s.task, {
+    schedule_type: "recurring", interval_ms: 60_000, precheck: "printf old", precheck_mode: "changes", precheck_state: "old",
+    precheck_message: "Old change", precheck_delivery_pending: true, retry_count: 0,
+  }));
+  await s.asUser.mutation(api.agentTasks.webUpdate, { task_id: s.task, precheck: "printf new" });
+  const row = (await s.t.run(ctx => ctx.db.get(s.task)))!;
+  expect(row.precheck_delivery_pending).toBeUndefined();
+  expect(row.precheck_message).toBeUndefined();
+  expect(row.precheck_state).toBeUndefined();
+  expect(row.retry_count).toBe(0);
+});

@@ -188,8 +188,8 @@ describe("TaskScheduler device affinity", () => {
 describe("inject claim receipt", () => {
   for (const outcome of ["accepted", "rejected", "unanswered"] as const) {
     it(`carries the claim and only completes an accepted send: ${outcome}`, async () => {
-      const task = { ...spawnTask("receipt"), originating_conversation_id: "home", firing_generation: 7 };
-      const { scheduler, calls } = makeScheduler([task], { claimResult: t => t });
+      const task = { ...spawnTask("receipt"), originating_conversation_id: "home", firing_generation: 6 };
+      const { scheduler, calls } = makeScheduler([task], { claimResult: t => ({ ...t, firing_generation: 7 }) });
       const sent: any[][] = [], completed: any[][] = [];
       scheduler.syncService.sendMessageToSession = async (...args: any[]) => {
         sent.push(args);

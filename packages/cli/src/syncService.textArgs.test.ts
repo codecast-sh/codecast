@@ -69,3 +69,9 @@ test("scheduler writes carry the claim identity through the wire", async () => {
   expect(sent[2].trigger_claim).toBeUndefined();
   expect(sent[3].firing_generation).toBeUndefined();
 });
+
+test("claim requests opt into identity-bearing delivery", async () => {
+  const { sync, sent } = service();
+  await sync.claimTask("task", "daemon");
+  expect(sent[0].delivery_protocol).toBe("claim-v1");
+});

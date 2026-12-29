@@ -198,6 +198,7 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
     last_run_failed: false,
     failed_slots: undefined,
     precheck_message: undefined,
+    precheck_delivery_pending: undefined,
     precheck_state: undefined,
     cadence_slot_at: undefined,
     run_at:

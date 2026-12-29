@@ -695,7 +695,7 @@ export const sendMessageToSession = mutation({
     human: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<Id<"pending_messages"> | null> => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
@@ -727,13 +727,27 @@ export const sendMessageToSession = mutation({
     // on the same task (even by the same daemon) cannot admit an older send.
     const triggerId = args.origin === "scheduler"
       ? args.content.match(/^<scheduled-task\b[^>]*\btask-id="([^"]+)"/)?.[1] : undefined;
-    const claim = args.trigger_claim;
+    let claim = args.trigger_claim;
+    const envelope = args.content.match(/^<scheduled-task\b[^>]*\bclaim-v1="([^"]+)"/)?.[1];
+    if (!claim && envelope) {
+      try { claim = JSON.parse(decodeURIComponent(envelope)); } catch { return null; }
+      if (!claim || typeof claim.task_id !== "string" || !Number.isSafeInteger(claim.generation)
+        || typeof claim.daemon_id !== "string") return null;
+    }
     let claimedTask = null;
     if (claim || triggerId) {
+      if (!claim && triggerId) {
+        const legacyId = ctx.db.normalizeId("agent_tasks", triggerId);
+        const legacy = legacyId ? await ctx.db.get(legacyId) : null;
+        if (!legacy || legacy.firing_generation !== undefined || legacy.firing_protocol
+          || !legacy.lease_holder || legacy.firing_claimed_at === undefined) return null;
+        claim = { task_id: legacy._id, generation: 0, daemon_id: legacy.lease_holder };
+      }
       if (!claim || args.origin !== "scheduler" || triggerId !== claim.task_id) return null;
+      if (!ctx.db.normalizeId("agent_tasks", claim.task_id)) return null;
       claimedTask = await ctx.db.get(claim.task_id);
       if (!claimedTask || claimedTask.originating_conversation_id !== conversation._id
-        || claimedTask.firing_generation !== claim.generation) return null;
+        || (claimedTask.firing_generation ?? 0) !== claim.generation) return null;
       // The receipt survives completion, so retries never queue a second row.
       if (claimedTask.firing_message_id) return claimedTask.firing_message_id;
       if (claimedTask.status !== "running" || claimedTask.lease_holder !== claim.daemon_id

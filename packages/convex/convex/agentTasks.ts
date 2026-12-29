@@ -41,10 +41,10 @@ import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, rearmStoppedTriggers, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
-const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
+export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
 
 // --- Shared core: CLI (api_token) and web (session auth) entry points resolve
 // to a userId, then go through these so the two surfaces can't drift. ---
@@ -225,15 +225,6 @@ async function latestRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks">): Pr
   const latest = runs.sort((a, b) => b._creationTime - a._creationTime)[0];
   // Through the stamp, so the run nests under its owner like every other path.
   return latest ? stampRunConversation(ctx, task.user_id, task, latest.session_id) : null;
-}
-
-export function isUnansweredClaimRetry(
-  task: Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "firing_claimed_at">,
-  daemonId: string,
-  now: number,
-): boolean {
-  return task.status === "running" && task.lease_holder === daemonId && task.firing_claimed_at !== undefined
-    && now - task.firing_claimed_at < LEASE_DURATION_MS;
 }
 
 /** How long a bound device may go without a heartbeat before the sweep stops waiting for it. */
@@ -950,7 +941,7 @@ export const injectFrame = query({
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return null;
     const conversation = task.originating_conversation_id ? await ctx.db.get(task.originating_conversation_id) : null;
-    return await triggerFrameFor(ctx, task, conversation);
+    return await claimedTriggerFrameFor(ctx, task, conversation);
   },
 });
 
@@ -1010,6 +1001,7 @@ export const claimTask = mutation({
     api_token: v.string(),
     task_id: v.id("agent_tasks"),
     daemon_id: v.string(),
+    delivery_protocol: v.optional(v.literal("claim-v1")),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -1020,7 +1012,7 @@ export const claimTask = mutation({
     if (args.require_watch && !watchPrecheckDue(task)) return null;
     // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got (a bad
     // link): the claim landed, so hand it the firing it holds, unchanged (ct-92447).
-    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return { ...task };
+    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply(task);
     if (task.status !== "scheduled") return null;
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
@@ -1034,8 +1026,8 @@ export const claimTask = mutation({
     }
 
     const now = Date.now();
-    const claim = nextFiringClaim(task, args.daemon_id, now, LEASE_DURATION_MS);
-    const continues = triggerFiringContinues(task);
+    const claim = nextFiringClaim(task, args.daemon_id, now, LEASE_DURATION_MS, args.delivery_protocol);
+    const continues = triggerFiringContinues(firingClaimReply(task));
     // Through patchTask (scheduled → running are both armed statuses, so the
     // home's armed_trigger_kind is unchanged — but every lifecycle writer
     // routes through the one restamping chokepoint; see the exhaustive test).
@@ -1047,7 +1039,7 @@ export const claimTask = mutation({
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
-      ...(continues ? {} : { precheck_message: undefined }),
+      ...(continues ? {} : { precheck_message: undefined, precheck_delivery_pending: undefined }),
       // This run sees every pending event, including ones a previous run
       // missed, so none is still owed a run of its own.
       ...(task.pending_events?.some((e) => e.after_claim)
@@ -1055,7 +1047,7 @@ export const claimTask = mutation({
         : {}),
     });
 
-    return { ...task, ...claim, ...(continues ? {} : { precheck_message: undefined }) };
+    return firingClaimReply({ ...task, ...claim, ...(continues ? {} : { precheck_message: undefined, precheck_delivery_pending: undefined }) });
   },
 });
 
@@ -1469,6 +1461,7 @@ export const passTaskPrecheck = mutation({
     await patchTask(ctx, task, {
       ...(args.precheck_state !== undefined && sameGate(task, args.command, args.precheck_mode) ? { precheck_state: args.precheck_state } : {}),
       precheck_message: args.message?.slice(0, TRIGGER_PRECHECK_MESSAGE_CHARS),
+      precheck_delivery_pending: !!task.originating_conversation_id && sameGate(task, args.command, args.precheck_mode),
     });
     return true;
   },
@@ -2289,6 +2282,7 @@ export async function applyTaskUpdate(
   if (gate({ precheck: task.precheck, precheck_mode: task.precheck_mode, ...patch } as any) !== gate(task)) {
     patch.precheck_state = undefined;
     patch.precheck_message = undefined;
+    patch.precheck_delivery_pending = undefined;
   }
   if (args.role_focus !== undefined) patch.role_focus = args.role_focus.trim() || undefined;
   if (args.tune_why !== undefined) patch.tune_why = args.tune_why.trim() || undefined;
