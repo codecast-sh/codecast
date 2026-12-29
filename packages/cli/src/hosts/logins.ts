@@ -6,7 +6,7 @@
  */
 import type { Command } from "commander";
 import { fmt, icons } from "../colors.js";
-import { hostReservations, patchHost, reachableRemoteHosts, readHosts, resolveCloudHost, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, patchHost, reachableRemoteHosts, resolveCloudHost, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import { execFileAsync } from "../proc.js";
 import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, OPT_IN_LOGINS, OPT_IN_RISK, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
 import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileSetting } from "../remote/awsProfiles.js";
@@ -140,8 +140,12 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
           return;
         }
         // `next` was made from the setting read before the server and the host were asked.
-        if (JSON.stringify(readHosts().find((x) => x.id === h.id)?.logins) !== JSON.stringify(h.logins)) throw new Error(`the logins setting of ${h.id} was changed meanwhile; nothing changed, run this again`);
-        patchHost(h.id, { logins: next });
+        const saved = patchHost(h.id, (entry) => {
+          if (entry.deviceId !== h.deviceId) throw new Error(`${h.id} is another device than when this began; nothing changed, run this again`);
+          if (JSON.stringify(entry.logins) !== JSON.stringify(h.logins)) throw new Error(`the logins setting of ${h.id} was changed meanwhile; nothing changed, run this again`);
+          return { logins: next };
+        });
+        if (!saved) throw new Error(`${h.id} was removed meanwhile; nothing changed`);
         if (why) {
           console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)}`);
           sayHeldBack(next);

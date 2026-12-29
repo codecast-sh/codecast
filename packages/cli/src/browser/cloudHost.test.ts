@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { bundleToSend, withReservation } from "../remote/recordsHost";
+import { bundleToSend, copiesTo, copiesToEntry, withReservation } from "../remote/recordsHost";
 import { credentialPushHosts, defaultCloudHost, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
 
 let dir: string, prev: string | undefined;
@@ -286,8 +286,24 @@ describe("an opt-in login and a machine other people can use", () => {
         expect(credentialPushHosts([read!.host])).toHaveLength(strict.startsWith("ci") ? 0 : 1);
       }
     }
-    // Records before CI: the machine's own sign-ins are still renewed.
-    for (const labels of [["ci: pool", "records"], ["records", "ci: pool"]]) expect((await hostReservations(rows(labels)))[0]!.host.reservedFor).toBe("records");
+    // Kept for both: neither a sign-in, a renewal included, nor a home update.
+    for (const labels of [["ci: pool", "records"], ["records", "ci: pool"]]) {
+      writeHosts([{ ...base, deviceId: "d0", logins: on }]);
+      expect(await bundleToSend(inHand, whole, rows(labels))).toEqual(rest);
+      const [read] = await hostReservations(rows(labels));
+      // Also from the registry, with the server out of reach.
+      const [later] = await hostReservations(async () => { throw new Error("offline"); });
+      for (const { host } of [read!, later!]) {
+        expect([host.reservedFor, host.alsoForCi]).toEqual(["records", "ci: pool"]);
+        expect(credentialPushHosts([host])).toEqual([]);
+        expect(copiesToEntry(host)).toMatchObject({ signIns: "none", home: false });
+      }
+      expect(copiesTo(await withReservation(inHand, rows(labels)))).toMatchObject({ signIns: "none", home: false });
+      // The CI label lifted: renewals again.
+      const [lifted] = await hostReservations(rows(["records"]));
+      expect(credentialPushHosts([lifted!.host])).toHaveLength(1);
+      expect(copiesToEntry(readHosts()[0]!)).toMatchObject({ signIns: "renewals", home: false });
+    }
   });
 
   test("a login turned off, or a host shared, moved, removed, doubled or found to be another device, while the server is asked: neither copied nor removed there", async () => {

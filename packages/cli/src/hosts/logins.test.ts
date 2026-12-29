@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { NEW_HOST_LOGINS, readHosts, writeHosts, type CloudHost } from "../browser/cloudHost";
+import { NEW_HOST_LOGINS, readHosts, registryLockPath, writeHosts, type CloudHost } from "../browser/cloudHost";
 import { hostLoginTravels } from "../remote/agentAuth";
 import { HOST_AWS_COMMAND, parseHostAws, registerHostLoginsCommand, type HostLoginsDeps } from "./logins";
 
@@ -109,6 +109,34 @@ describe("cast hosts logins (#99)", () => {
       expect(exit).toHaveBeenCalledWith(1);
       expect(readHosts()[0].logins).toEqual({ off: [] });
     } finally { deps = before; exit.mockRestore(); error.mockRestore(); }
+  });
+
+  test("nor is one changed, or a host removed or replaced, at the last moment before the write", async () => {
+    const on = { ...legacy, logins: { off: ["gh"], also: ["antigravity"] } };
+    const exit = spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const open = fs.openSync;
+    try {
+      for (const [after, says] of [
+        [[{ ...on, logins: { off: ["gh"] } }], "was changed meanwhile; nothing changed"],
+        [[], "was removed meanwhile; nothing changed"],
+        [[{ ...on, deviceId: "another" }], "is another device than when this began; nothing changed"],
+      ] as Array<[CloudHost[], string]>) {
+        writeHosts([on]);
+        error.mockClear(); exit.mockClear();
+        let waited = false;
+        // The other command has its turn while this one waits for the registry's lock.
+        const lock = spyOn(fs, "openSync").mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+          if (p === registryLockPath() && !waited) { waited = true; writeHosts(after); }
+          return (open as (...a: unknown[]) => number)(p, ...rest);
+        }) as typeof fs.openSync);
+        try { await cast("i-old", "--on", "gh"); } finally { lock.mockRestore(); }
+        expect(waited).toBe(true);
+        expect(error.mock.calls.flat().join(" ")).toContain(says);
+        expect(exit).toHaveBeenCalledWith(1);
+        expect(readHosts()).toEqual(after);
+      }
+    } finally { exit.mockRestore(); error.mockRestore(); }
   });
 
   test("turning on an opt-in login says when it is held back, on a machine kept for its records too", async () => {

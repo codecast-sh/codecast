@@ -38,7 +38,7 @@ import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
-import { isCiReservation, isRecordsReservation, machineCopies } from "@codecast/shared/contracts";
+import { isCiReservation, isRecordsReservation, machineCopies, type MachineCopies } from "@codecast/shared/contracts";
 import { withoutOptInLogins, type HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
@@ -76,6 +76,8 @@ export interface CloudHost {
   /** The job this host's daemon is kept for (devices.reserved_for), as last read
    *  from the server by hostReservations. Automatic host picks skip it. */
   reservedFor?: string;
+  /** The CI label of a machine that is kept for its records too (reservationsThatCount). */
+  alsoForCi?: string;
   /** The server said, in the read that returned this entry (hostReservations), that the machine is open to no team. Never stored: another device can open it at any time. */
   ownerOnly?: true;
   /** When the server last said whether this host is reserved. */
@@ -179,19 +181,24 @@ async function reservationRows(): Promise<ReservationRow[]> {
 }
 
 /** An entry's reservation as last read, and whether the server has ever answered for it: an entry with neither a label nor a time says nothing either way. */
-export function reservationOf(h: CloudHost): Pick<RemoteHost, "reservedFor" | "reservationKnown"> {
+export function reservationOf(h: CloudHost): Pick<RemoteHost, "reservedFor" | "alsoForCi" | "reservationKnown"> {
   const known = !!(h.reservedFor || h.reservationReadAt || h.reservationAskedAt);
-  return { ...(h.reservedFor ? { reservedFor: h.reservedFor } : {}), ...(known ? { reservationKnown: true } : {}) };
+  return { ...(h.reservedFor ? { reservedFor: h.reservedFor } : {}), ...(h.alsoForCi ? { alsoForCi: h.alsoForCi } : {}), ...(known ? { reservationKnown: true } : {}) };
 }
 
 /** How long a reservation read from the server still answers for a host while the server is out of reach. */
 const RESERVATION_READ_MS = 10 * 60_000;
 
-/** Of one machine's several reservation labels, the one that counts, in whatever order they come: records, then CI, then any. */
-export function reservationThatCounts(labels: string[]): string | undefined {
-  const first = (is: typeof isCiReservation) => labels.find((l) => is({ reserved_for: l }));
-  return first(isRecordsReservation) ?? first(isCiReservation) ?? labels[0];
+/** Of one machine's several reservation labels, those that count, in whatever order they come: records, then CI, then any. A CI label beside a records one holds as well (copiesFor). */
+export function reservationsThatCount(all: Array<string | undefined>): Pick<CloudHost, "reservedFor" | "alsoForCi"> {
+  const labels = all.map((l) => l?.trim()).filter((l): l is string => !!l);
+  const records = labels.find((l) => isRecordsReservation({ reserved_for: l })), ci = labels.find((l) => isCiReservation({ reserved_for: l }));
+  return { reservedFor: records ?? ci ?? labels[0], alsoForCi: records && ci };
 }
+
+/** machineCopies for a machine with these labels. One kept for its records and for CI gets nothing: no renewal, and no home. */
+export const copiesFor = (r: Pick<CloudHost, "reservedFor" | "alsoForCi">): MachineCopies =>
+  r.alsoForCi ? { signIns: "none", home: false } : machineCopies({ reserved_for: r.reservedFor });
 
 /**
  * These hosts (the registered ones, unless others are given) with their reservations as the server has them now, each
@@ -221,10 +228,10 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
       if (!host.reservationAskedAt) record(host.id, { reservationAskedAt });
       return { host: { ...host, reservationAskedAt, ownerOnly: undefined }, told: false };
     }
-    const reservedFor = reservationThatCounts(mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l));
+    const { reservedFor, alsoForCi } = reservationsThatCount(mine.map((d) => d.reserved_for));
     const ownerOnly = (mine.some((d) => d.device_id === host.deviceId) && mine.every((d) => d.shared_team_ids?.length === 0)) || undefined;
-    if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
-    return { host: { ...host, reservedFor, ownerOnly, reservationReadAt: now }, told: true };
+    if (host.reservedFor !== reservedFor || host.alsoForCi !== alsoForCi || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, alsoForCi, reservationReadAt: now });
+    return { host: { ...host, reservedFor, alsoForCi, ownerOnly, reservationReadAt: now }, told: true };
   });
 }
 
@@ -251,10 +258,10 @@ export async function hostsOpenToRuns(rows?: () => Promise<ReservationRow[]>): P
 /**
  * The registered hosts a laptop's credentials travel to (the Claude login, provider keys, the agent-login bundle):
  * all but CI machines (isCiReservation), whose reservation is read from their device rows by hostReservations. A
- * machine kept for its records stays in: the copies themselves only renew there (remote/recordsHost.ts).
+ * machine kept for its records alone stays in: the copies themselves only renew there (remote/recordsHost.ts).
  */
 export function credentialPushHosts(hosts: CloudHost[]): CloudHost[] {
-  return hosts.filter((h) => machineCopies({ reserved_for: h.reservedFor }).signIns !== "none");
+  return hosts.filter((h) => copiesFor(h).signIns !== "none");
 }
 
 /**
@@ -358,13 +365,15 @@ export function withHostFileLock<T>(lock: string, body: () => T): T {
  * fresh gitAccess dropped the same way. Re-reading inside a `wx` lockfile
  * and merging only the patch removes the lost-update window rather than
  * narrowing it. Returns the merged entry, or undefined (and writes nothing)
- * when no entry has that id.
+ * when no entry has that id. A patch that depends on the entry is a function of
+ * it, asked under the same lock; one that throws writes nothing.
  */
-export function patchHost(id: string, patch: Partial<CloudHost>): CloudHost | undefined {
+export function patchHost(id: string, change: Partial<CloudHost> | ((entry: CloudHost) => Partial<CloudHost>)): CloudHost | undefined {
   return withHostFileLock(registryLockPath(), () => {
     const hosts = readHosts();
     const i = hosts.findIndex((h) => h.id === id);
     if (i === -1) return undefined;
+    const patch = typeof change === "function" ? change(hosts[i]!) : change;
     const merged = { ...hosts[i]!, ...patch } as CloudHost & Record<string, unknown>;
     // An explicit `undefined` in the patch clears the field (gitPubkey when the host lost its key).
     for (const [k, v] of Object.entries(patch)) if (v === undefined) delete merged[k];
@@ -704,7 +713,7 @@ export function sshReachable(host: RemoteHost, timeoutMs = 4000): Promise<boolea
  */
 /** Whether an opt-in login may go to this host now: its owner's alone by the read it came from (an entry straight from the registry takes none), and not one that only gets renewals (recordsHost.ts copiesTo). */
 export const takesOptInLogins = (host: CloudHost): boolean =>
-  !!host.ownerOnly && !host.shared && machineCopies({ reserved_for: host.reservedFor }).signIns === "all";
+  !!host.ownerOnly && !host.shared && copiesFor(host).signIns === "all";
 
 /** The host's login setting as a push may use it now. */
 const loginsTo = (host: CloudHost): HostLogins | undefined => (takesOptInLogins(host) ? host.logins : withoutOptInLogins(host.logins));

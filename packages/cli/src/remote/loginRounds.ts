@@ -60,13 +60,13 @@ export class LoginRounds {
 
   constructor(private readonly deps: LoginRoundsDeps) {}
 
-  /** Whether the host only gets renewals. Says why once per machine and reason, whichever of its logins comes first. */
+  /** Whether the host gets renewals at most. Says why once per machine and reason, whichever of its logins comes first. */
   renewalsOnly(host: RemoteHost): boolean {
-    const { signIns, why } = copiesTo(host), id = machine(host);
-    if (signIns !== "renewals") { this.whys.delete(id); return false; }
+    const { signIns, home, why } = copiesTo(host), id = machine(host);
+    if (home) { this.whys.delete(id); return false; }
     if (why && this.whys.get(id) !== why) {
       this.whys.set(id, why);
-      this.deps.log(`[REMOTE-AUTH] ${agentAuthHostKey(host)} only gets renewals: ${why}`);
+      this.deps.log(`[REMOTE-AUTH] ${agentAuthHostKey(host)} ${signIns === "none" ? "gets no sign-ins" : "only gets renewals"}: ${why}`);
     }
     return true;
   }

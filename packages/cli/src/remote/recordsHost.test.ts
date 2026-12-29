@@ -219,6 +219,20 @@ describe("the login copies", () => {
     expect(arrived()).toContain("second");
   });
 
+  test("a machine kept for its records and for CI: no copy reaches it, one label on each of two entries at its address or both on one", async () => {
+    const host = { ...records, reservedFor: "records", alsoForCi: "ci: pool" };
+    for (const entries of [[host], [{ ...records, reservedFor: "records" }, { ...records, id: "i-9", reservedFor: "ci: pool" }]]) {
+      writeHosts(entries);
+      const h = toRemoteHost(entries[0]!);
+      expect(copiesTo(h)).toMatchObject({ signIns: "none", home: false, why: expect.stringContaining("nothing is sent there") });
+      const outcomes = [copyCredentialToRemote(h), await copyCredentialToRemoteAsync(h), await copyProviderKeysToRemoteAsync(h, "{}"), await copyProviderKeysToRemoteAsync(h, null),
+        copyAgentAuthToRemote(h, bundle), await copyAgentAuthToRemoteAsync(h, bundle), ensureRemoteCodexTrust(h, "/w", { userId: "U", deviceId: "D" })];
+      expect(outcomes.every((o) => o.pushed && !!o.said)).toBe(true);
+      await mirrorHomeToHost(h, { force: true });
+      expect(calls()).toEqual([]);
+    }
+  });
+
   test("no provider keys here, or a trust entry for a moved session: nothing is sent at all", async () => {
     expect((await copyProviderKeysToRemoteAsync(toRemoteHost(records), null)).said).toContain("the ones there stay");
     expect(ensureRemoteCodexTrust(toRemoteHost(records), "/w", { userId: "U", deviceId: "D" })).toMatchObject({ pushed: true });
