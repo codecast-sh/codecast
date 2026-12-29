@@ -194,6 +194,8 @@ test.each([
   await w.step();
   const [filed] = (await w.all("tasks")).filter((x) => x.labels?.includes("stuck-card"));
   expect(filed.description).toContain("sd-1");
+  expect(filed.title).toContain(quoted ? "Ship change 1?" : "sd-1");
+  if (!quoted) expect(filed.title).not.toContain("Ship change 1?");
   expect(filed.description.includes("Ship change 1?")).toBe(quoted);
   expect(filed.description.includes("Checked.")).toBe(quoted);
 });
