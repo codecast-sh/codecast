@@ -362,6 +362,18 @@ test("a reopening still opens it when only an edit came after", async () => {
   expect(await w.triggers()).toContain("pr_opened");
 });
 
+test("a status that failed while the pull request was closed is told once when it is reopened", async () => {
+  const w = await world();
+  await watch(w, "pr_check_failed");
+  await w.patch(w.pr, { state: "closed", closed_at: 1 });
+  await w.job(await w.deliver("status", undefined, { sha: sha(1), context: "lint", state: "failure", branches: [], created_at: time(1), updated_at: time(1) }));
+  expect(await said(w)).toEqual([]);
+  await w.job(await w.pull("reopened", 5));
+  expect(await w.row()).toMatchObject({ state: "open", checks_state: "failure" });
+  await w.job(await w.pull("synchronize", 6));
+  expect([await told(w), await said(w)]).toEqual([["pr_check_failed"], [["CI failed: lint", sha(1)]]]);
+});
+
 test("a close left over does not close what was reopened since, nor undo a merge", async () => {
   const w = await world();
   const old = await w.pull("closed", 1, { state: "closed", closed_at: time(1) });
