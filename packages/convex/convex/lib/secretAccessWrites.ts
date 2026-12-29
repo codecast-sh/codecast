@@ -63,21 +63,23 @@ async function markExposure(ctx: Ctx, row: SecretRow, losers: string[], now: num
   return holders;
 }
 
-/** End the approvals of people who lost use: their sessions read nothing more on them, and an open card covering only this secret is withdrawn. Returns how many approvals it looked at. */
-async function endApprovalsOf(ctx: Ctx, row: SecretRow, losers: Set<string>, now: number): Promise<number> {
-  const approvals: Doc<"secret_approvals">[] = await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect();
+/** End the approvals of people who lost use: their sessions read nothing more on them, and an open card covering only this secret is withdrawn.
+ * With `page`, only that many approvals after a session (a secret has at most one per session). Returns how many it looked at, and the session to go on after, null once there are no more. With `gives` (they left the team) a Give for one of their sessions ends too, which would outlive their leaving otherwise. */
+async function endApprovalsOf(ctx: Ctx, row: SecretRow, losers: Set<string>, now: number, page?: { after?: Id<"conversations">; size: number; gives?: boolean }): Promise<{ looked: number; next: Id<"conversations"> | null }> {
+  const query = ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => (page?.after ? q.eq("secret_id", row._id).gt("conversation_id", page.after) : q.eq("secret_id", row._id)));
+  const approvals: Doc<"secret_approvals">[] = await (page ? query.take(page.size) : query.collect());
   for (const a of approvals) {
     const conversation: Doc<"conversations"> | null = await ctx.db.get(a.conversation_id);
     if (!conversation || !losers.has(String(conversation.user_id))) continue;
     // A give was made for someone without use: losing use they never had changes nothing about it.
-    if (a.via === "give") continue;
+    if (a.via === "give" && !page?.gives) continue;
     await ctx.db.delete(a._id);
     if (a.status !== "pending") continue;
     if (await refreshApprovalDecision(ctx, a.decision_id)) continue;
     const decision = await ctx.db.get(a.decision_id);
     if (decision?.status === "pending") await withdrawCore(ctx as any, decision, now, undefined, `${row.name}'s access changed: you can no longer use it`);
   }
-  return approvals.length;
+  return { looked: approvals.length, next: page && approvals.length === page.size ? approvals.at(-1)!.conversation_id : null };
 }
 
 /**
@@ -93,6 +95,8 @@ export async function afterAccessChange(
   managersBefore: Set<string>,
   actor: Id<"users">,
   detail: string,
+  // Their approvals end in pages of their own (settleMemberPage).
+  approvalsLater = false,
 ): Promise<{ lost: string[]; gained: string[]; holders: number } | null> {
   const row: SecretRow | null = await ctx.db.get(rowId);
   if (!row) return null;
@@ -101,7 +105,7 @@ export async function afterAccessChange(
   const lost = [...before].filter((u) => !after.has(u));
   const gained = [...after].filter((u) => !before.has(u));
   const holders = await markExposure(ctx, row, lost, now);
-  if (lost.length) await endApprovalsOf(ctx, row, new Set(lost), now);
+  if (lost.length && !approvalsLater) await endApprovalsOf(ctx, row, new Set(lost), now);
   await bumpRedaction(ctx, row.workspace);
   await recordSecretEvent(ctx, row, "access_changed", { actor, detail });
   // A change by someone who did not manage it (an admin's override, a group edit) is told to the people who do,
@@ -221,17 +225,23 @@ export async function narrowToAdminsPage(ctx: Ctx, teamId: Id<"teams">, access: 
   return { cursor: page.continueCursor, done: page.isDone, ids, lost };
 }
 
-/** Where settleLost stopped: a secret in its list, and a person in its. */
-export type LostAt = { secret: number; person: number };
+/**
+ * Where settleLost stopped: a secret in its list, and a person in its. The
+ * secret's approvals come before its people: `approvals` is the session they
+ * were gone through up to, null once all were, absent before any.
+ */
+export type LostAt = { secret: number; person: number; approvals?: Id<"conversations"> | null };
 /** Reads one settleLost transaction aims at, well under the 4,096 it may make. */
 export const LOST_READS = 800;
+/** Approvals one read of them takes: a secret can keep any number, so they are gone through in pages of their own. */
+export const APPROVALS_PAGE = 100;
 
 /**
  * What follows for the people a page of narrowing took use from, on each of
  * its secrets: their approvals end, and a value they hold is marked out. It
- * reads per person, per kind of event and per span a value was current, so it
- * stops at LOST_READS, in the middle of a secret if it must, and returns where
- * to go on. Someone given use again since is left alone.
+ * reads per approval, then per person, per kind of event and per span a value was
+ * current, so it stops at LOST_READS, in the middle of a secret if it must, and returns where
+ * to go on, always further than it started. Someone given use again since is left alone.
  */
 export async function settleLost(ctx: Ctx, { ids, lost }: Narrowed, at: LostAt): Promise<LostAt | null> {
   let spent = 0;
@@ -240,17 +250,21 @@ export async function settleLost(ctx: Ctx, { ids, lost }: Narrowed, at: LostAt):
     if (!row) continue;
     const use = await usersWithUse(ctx, row);
     const without = (people: Id<"users">[]) => people.map(String).filter((u) => !use.has(u));
-    let person = i === at.secret ? at.person : 0;
-    if (person === 0) {
-      if (spent >= LOST_READS) return { secret: i, person };
-      spent += 2 * (await endApprovalsOf(ctx, row, new Set(without(lost)), Date.now()));
+    const from: LostAt = i === at.secret ? at : { secret: i, person: 0 };
+    let { person, approvals } = from;
+    const losers = new Set(without(lost));
+    while (approvals !== null) {
+      if (spent >= LOST_READS) return { secret: i, person, ...(approvals ? { approvals } : {}) };
+      const page = await endApprovalsOf(ctx, row, losers, Date.now(), { after: approvals, size: APPROVALS_PAGE });
+      spent += 1 + 2 * page.looked;
+      approvals = page.next;
     }
     spent += 5;
     if (row.status !== "ready") continue;
     const versions: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", row._id)).collect();
     const each = HOLD_KINDS.length * [row, ...versions].reduce((n, v) => n + valueWindows(v).length, 0);
     while (person < lost.length) {
-      if (spent >= LOST_READS) return { secret: i, person };
+      if (spent >= LOST_READS) return { secret: i, person, approvals };
       const next = person + Math.max(1, Math.floor((LOST_READS - spent) / each));
       const people = lost.slice(person, next);
       await markExposure(ctx, (await ctx.db.get(row._id))!, without(people), Date.now());
@@ -265,16 +279,21 @@ export async function settleLost(ctx: Ctx, { ids, lost }: Narrowed, at: LostAt):
  * One page of what follows when a person starts or stops being an admin, or
  * leaves the team: on each secret with an admins grant, who could use and
  * manage it before is who can now, with this person as they were. The judge
- * already answers by their new role. Their asks and session gives go on the
- * secrets the leave itself skipped (onlyAdmins).
+ * already answers by their new role. Their asks go on the secrets the leave
+ * itself skipped (onlyAdmins). `ids` are the secrets they lost: a secret keeps
+ * any number of approvals, so theirs end apart (endMemberApprovals).
  */
-export async function settleMemberPage(ctx: Ctx, args: { userId: Id<"users">; teamId: Id<"teams">; wasAdmin: boolean; left: boolean; actor: Id<"users">; detail: string }, cursor: string | null): Promise<Page> {
+export async function settleMemberPage(ctx: Ctx, args: { userId: Id<"users">; teamId: Id<"teams">; wasAdmin: boolean; left: boolean; actor: Id<"users">; detail: string }, cursor: string | null): Promise<Page & { ids: Id<"secrets">[] }> {
   const who = String(args.userId);
+  const ids: Id<"secrets">[] = [];
   const page = await teamPage(ctx, args.teamId, cursor);
   for (const row of page.page as SecretRow[]) {
     const admins = row.managed_by ? undefined : row.access?.grants.find((g) => g.to.admins);
     if (!admins || (args.left && !onlyAdmins(row))) continue;
-    if (args.left) await dropPersonOn(ctx, row, args.userId);
+    if (args.left) {
+      await dropAsksOn(ctx, row, args.userId);
+      ids.push(row._id);
+    }
     const [use, manage] = [await usersWithUse(ctx, row), await usersWithManage(ctx, row)];
     const [useBefore, manageBefore] = [new Set(use), new Set(manage)];
     if (args.wasAdmin) {
@@ -287,15 +306,25 @@ export async function settleMemberPage(ctx: Ctx, args: { userId: Id<"users">; te
       if (!(await usersWithManage(ctx, without)).has(who)) manageBefore.delete(who);
     }
     if (useBefore.size === use.size && manageBefore.size === manage.size) continue;
-    const done = await afterAccessChange(ctx, row._id, useBefore, manageBefore, args.actor, args.detail);
+    const done = await afterAccessChange(ctx, row._id, useBefore, manageBefore, args.actor, args.detail, true);
+    if (!args.left && done?.lost.length) ids.push(row._id);
     if (done?.gained.length) await closeAsks(ctx, (await ctx.db.get(row._id))!, new Set(done.gained), args.actor, "given");
   }
-  return { cursor: page.continueCursor, done: page.isDone };
+  return { cursor: page.continueCursor, done: page.isDone, ids };
 }
+
+/** One page of a person's approvals on a secret they lost: returns the session to go on after, null once done. Someone given use again since keeps theirs, unless they left. */
+export async function endMemberApprovals(ctx: Ctx, secretId: Id<"secrets">, userId: Id<"users">, left: boolean, after?: Id<"conversations">): Promise<Id<"conversations"> | null> {
+  const row: SecretRow | null = await ctx.db.get(secretId);
+  if (!row || (!left && (await usersWithUse(ctx, row)).has(String(userId)))) return null;
+  return (await endApprovalsOf(ctx, row, new Set([String(userId)]), Date.now(), { after, size: APPROVALS_PAGE, gives: left })).next;
+}
+
+const dropAsksOn = (ctx: Ctx, row: SecretRow, userId: Id<"users">) => dropAccessAsks(ctx, row._id, userId, `${row.name}: the person who asked left the team`);
 
 /** A person who left: their asks on the secret, and any Give for one of their sessions, which would outlive their leaving otherwise. */
 async function dropPersonOn(ctx: Ctx, row: SecretRow, userId: Id<"users">) {
-  await dropAccessAsks(ctx, row._id, userId, `${row.name}: the person who asked left the team`);
+  await dropAsksOn(ctx, row, userId);
   for (const a of await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect()) {
     if (a.via === "give" && String((await ctx.db.get(a.conversation_id))?.user_id) === String(userId)) await ctx.db.delete(a._id);
   }

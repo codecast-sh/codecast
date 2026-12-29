@@ -337,7 +337,8 @@ that names nobody lands the same way (`defaultAccessFor`, at create and at
 request); its author keeps manage, and a request's asker keeps use. Turning it
 off changes only what lands next. Becoming an admin, stopping, or leaving is
 judged at once, and what follows (exposure, asks, approvals, the redaction
-version) is settled in pages (`settleMember`), since a team can hold more
+version) is settled in pages (`settleMember`, then `settleMemberApprovals` for
+their approvals, which a secret can hold any number of), since a team can hold more
 secrets than one transaction may read.
 
 **The judge.** `lib/secretAccess.ts` `vaultAccessFor` reads the caller's

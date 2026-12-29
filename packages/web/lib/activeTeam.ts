@@ -43,12 +43,22 @@ export function teamMembersOf(s: any): any[] {
   return out;
 }
 
+/** A person's place in `teamId`, by that team's roster in the store: null when they are not in it, undefined while it is not held. */
+export function seatInTeam(s: any, teamId: string | null | undefined, userId: string | null | undefined): "admin" | "member" | null | undefined {
+  const list = s?.teamMembers as any[] | null | undefined;
+  if (!teamId || !userId || !list) return undefined;
+  let held = false;
+  for (const m of list) {
+    if ((m?.roster_team ?? activeTeamIdOf(s)) !== teamId) continue;
+    held = true;
+    if (String(m._id) === userId) return m.role === "admin" ? "admin" : "member";
+  }
+  return held ? null : undefined;
+}
+
 /** Whether the signed-in person is an admin of `teamId`, by that team's roster in the store (false while it is not held). */
 export function isAdminOfTeam(s: any, teamId: string | null | undefined): boolean {
-  const me = String(s?.currentUser?._id ?? "");
-  const list = s?.teamMembers as any[] | null | undefined;
-  if (!teamId || !me || !list) return false;
-  return list.some((m) => (m?.roster_team ?? activeTeamIdOf(s)) === teamId && String(m._id) === me && m.role === "admin");
+  return seatInTeam(s, teamId, s?.currentUser?._id ? String(s.currentUser._id) : null) === "admin";
 }
 
 /** Stamp a roster push with the team it answers for (see teamMembersOf). */

@@ -3,6 +3,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { ADMINS_NAME, type GrantTo } from "@codecast/shared/contracts/secretAccess";
 import type { LoginPayload, SecretKind, SecretMeta } from "@codecast/shared/contracts/secrets";
 import { useVaultAdminsOnly, type VaultScope } from "./useSyncSecrets";
+import { seatInTeam } from "../lib/activeTeam";
 import { useInboxStore } from "../store/inboxStore";
 import { useSampleVault } from "../components/secrets/sampleVault";
 import { vaultFailure } from "../components/secrets/vaultModel";
@@ -25,13 +26,8 @@ export function useRequestAsker(row: SecretMeta | undefined): { pick: OnlyPick; 
   const teamId = row?.workspace.startsWith("team:") ? row.workspace.slice(5) : null;
   const id = row?.status === "requested" ? row.requested_by : undefined;
   const mine = useInboxStore((s) => String(s.currentUser?._id ?? "") === id);
-  const seat = useInboxStore((s) => {
-    const roster = (s.teamMembers ?? []).filter((m: any) => m?.roster_team === teamId);
-    if (!teamId || !id || !roster.length) return "unknown";
-    const m: any = roster.find((m: any) => String(m._id) === id);
-    return !m ? "gone" : m.role === "admin" ? "admin" : "member";
-  });
-  if (!teamId || !id || mine || seat === "gone") return null;
+  const seat = useInboxStore((s) => seatInTeam(s, teamId, id));
+  if (!teamId || !id || mine || seat === null) return null;
   return { pick: { to: { user: id }, name: row!.requested_by_name ?? "Someone", role: "use" }, admin: seat === "admin" };
 }
 

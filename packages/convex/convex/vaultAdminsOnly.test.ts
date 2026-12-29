@@ -277,6 +277,50 @@ test("the admins are a grant like any other: added and taken off one secret, and
   expect((await show(s, s.ben, "k")).role).toBe("use");
 });
 
+test("a secret with hundreds of approvals still settles: the loser's end, everyone else's stay, and the copy they read is marked out", async () => {
+  const s = await setup();
+  await add(s, s.ana, "prod-db");
+  await benRead(s, "prod-db");
+  const MANY = 450;
+  const { row, decision } = await s.t.run(async (ctx: any) => {
+    const row = (await ctx.db.query("secrets").collect()).find((r: any) => r.name === "prod-db");
+    const conv = (await ctx.db.query("conversations").collect()).find((c: any) => c.short_id === "jx7ben1");
+    const decision = await ctx.db.insert("session_decisions", {
+      conversation_id: conv._id, session_id: "sess-ben-1", user_id: s.ben, question: "Read prod-db?", options: [{ label: "Approve" }], blocking: true, status: "answered", answer_index: 0, created_at: 1, resolved_at: 1,
+    } as any);
+    return { row, decision };
+  });
+  const approve = (user: any, n: number, tag: string, via?: "give") => s.t.run(async (ctx: any) => {
+    for (let i = 0; i < n; i++) {
+      const conversation_id = await ctx.db.insert("conversations", { user_id: user, team_id: s.acme, agent_type: "claude_code", session_id: `${tag}-${i}`, started_at: 1, updated_at: 1, message_count: 1, is_private: false, status: "active" });
+      await ctx.db.insert("secret_approvals", { secret_id: row._id, workspace: row.workspace, conversation_id, decision_id: decision, status: "approved", at: 1, ...(via ? { via } : {}) });
+    }
+  });
+  /** How many approvals each has: Ana, Ben. */
+  const left = () => s.t.run(async (ctx: any) => {
+    const owners = await Promise.all((await ctx.db.query("secret_approvals").collect()).map(async (a: any) => (await ctx.db.get(a.conversation_id)).user_id));
+    return [s.ana, s.ben].map((u) => owners.filter((o) => o === u).length);
+  });
+  await approve(s.ben, 1, "ben-first");
+  await approve(s.ana, MANY, "ana");
+  await approve(s.ben, 1, "ben-last");
+
+  await switchOn(s);
+  expect((await s.as(s.ana).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).closing).toBeNull();
+  expect(await left()).toEqual([MANY, 0]);
+  expect((await show(s, s.ana, "prod-db")).exposed).toBe(true);
+
+  // The same when an admin stops being one, and when one leaves: only leaving ends a Give.
+  await setRole(s, s.ben, "admin");
+  await approve(s.ben, 1, "ben-admin");
+  await approve(s.ben, 1, "ben-given", "give");
+  await setRole(s, s.ben, "member");
+  expect(await left()).toEqual([MANY, 1]);
+  await s.as(s.ana).mutation(api.teams.removeMember, { member_user_id: s.ben, team_id: s.acme });
+  await settle(s);
+  expect(await left()).toEqual([MANY, 0]);
+});
+
 /** ctx with its database reads counted: each query and each get is one of the 4,096 a transaction may make. */
 const counted = (ctx: any) => {
   const reads = { n: 0 };
