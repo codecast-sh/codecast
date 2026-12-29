@@ -28,18 +28,19 @@ block by "everything to end of file" destroys this paragraph.
 
 ## Visual Canvas
 
-When structure or magnitude carries the meaning (comparisons, flows, timelines, metrics, dashboards), make a `cast-canvas` block of self-contained HTML/CSS/SVG the centerpiece of the reply, or of a `cast decide` card when the picture shows the choices of a question you are asking. Codecast renders it inline, themed, expandable to fullscreen. Keep markdown for ordinary prose, and let the prose around a visual add only what the picture does not say.
+A `cast-canvas` block is a web page of your own, drawn inline in the message at full width and height. Whatever a browser can show, you can put in front of the person: HTML, CSS, SVG, JavaScript, WebGL, a fragment or a whole document. Reach for it whenever seeing or trying something beats reading about it, in a reply or a `cast decide` card, and keep prose for what words say better.
 
 ```cast-canvas
-<div data-canvas-title="Shown in the header"> … </div>
+<div data-canvas-title="Its name"> … </div>
+<script type="module"> … </script>
 ```
 
-**Theme with `--sol-*` tokens; never hardcode colors.** Text `--sol-text/-text-muted/-text-dim` · surfaces `--sol-card/-bg-alt/-border` · accents `--sol-blue/green/yellow/red/magenta/cyan/orange/violet` · soft fill `color-mix(in srgb, var(--sol-blue) 14%, transparent)`. Compose like a report: title, one-line takeaway, panels.
+**The form is yours to choose.** Start from what this subject looks like and how it behaves: a model to turn, a simulation to run, a working mockup, an annotated drawing, a map, a timeline, a small tool, a plain chart, or something nobody has a name for. Give it the size, the layout and the look it deserves.
 
-**Sandboxed: no scripts, no network**; third-party images and fonts are stripped. Upload an image first with `cast image <file-or-url>`, which prints a stable URL for `<img src>` or `![alt](url)`. Never link local paths (`/tmp/…`); the human's browser cannot read them.
+**It runs sandboxed.** Libraries load from jsdelivr, unpkg, cdnjs and esm.sh (`import * as THREE from "https://esm.sh/three"`), fonts from Google Fonts, and nothing else does, so put your data inline. Upload pictures with `cast image <file-or-url>`, which prints a stable URL; a local path (`/tmp/…`) never loads.
 
-Built in: tabs (`<div class="cast-tabs"><section data-tab="Label">…</section></div>`), sortable tables (`<table class="cast-table">`), tooltips (`data-tip="text"`), and charts (`<div class="cast-chart" data-spec='{"marks":[{"type":"barY","data":[…],"x":"label","y":"value"}]}'></div>`, any Observable Plot mark or transform by name).
+**There to use when they help:** colors that follow the reader's light or dark theme (`var(--sol-text)`, `-text-muted`, `-card`, `-bg-alt`, `-border`, `-blue/green/yellow/red/magenta/cyan/orange/violet`), tabs (`<div class="cast-tabs"><section data-tab="Label">…</section></div>`), sortable tables (`<table class="cast-table">`), tooltips (`data-tip="text"`) and Observable Plot charts (`<div class="cast-chart" data-spec='{"marks":[{"type":"barY","data":[…],"x":"label","y":"value"}]}'></div>`).
 
-When the reader should explore (zoom, drill in, hover thousands of points), publish a page with its own script instead (`cast publish`) and put its URL alone on a line. `cast guide visual` covers images, charts and pages in detail.
+Publish a page (`cast publish`) when the result needs its own link, live data or shared state. `cast guide visual` has the detail.
 <!-- cast @VERSION@ -->
 <!-- /codecast-visual -->

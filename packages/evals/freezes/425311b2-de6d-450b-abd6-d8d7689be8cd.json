@@ -1,0 +1,26 @@
+{
+  "name": "guidance visual-explore",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:visual-explore"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:visual-explore",
+    "title": "guidance visual-explore"
+  },
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/visual-explore.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "425311b2-de6d-450b-abd6-d8d7689be8cd",
+  "createdAt": "2026-12-28T19:27:22.421Z"
+}
