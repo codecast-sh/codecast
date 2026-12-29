@@ -65,7 +65,7 @@ import { readLocalViewRevision } from "./localFirstCommands";
 import { daemonLastSeenStale } from "./lib/daemonLiveness";
 import { linkTeamHostBeat } from "./lib/teamHostBeat";
 import { dropLateExportAnswer } from "./lib/folderExportLate";
-import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
+import { resumeRecovery, scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
 import { ensurePersonalShares } from "./lib/personalShares";
 import { beatDeviceAccountNames } from "./lib/deviceAccountNames";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -650,6 +650,7 @@ export const daemonHeartbeat = mutation({
       const switchAheadAt = await scheduleSwitchAhead(ctx, auth.userId, { deviceId: args.device_id, local: localDevice, ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts, seenStale, bookedAt: existingDevice?.switch_ahead_at, now });
       // Only a beat whose meters changed books one, and that beat wrote the row already.
       if (switchAheadAt !== undefined && existingDevice) await ctx.db.patch(existingDevice._id, { switch_ahead_at: switchAheadAt });
+      if (existingDevice) await resumeRecovery(ctx, auth.userId, existingDevice, now);
       await scheduleRecoveryOnNewAccount(ctx, auth.userId, { ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts });
       await beatDeviceAccountNames(ctx, auth.userId, args.device_id, { cc_accounts: args.cc_accounts ?? existingDevice?.cc_accounts, codex_accounts: args.codex_accounts ?? existingDevice?.codex_accounts }, existingDevice, now);
       await ensurePersonalShares(ctx, auth.userId, args.device_id, args.cc_accounts ?? existingDevice?.cc_accounts, existingDevice?.cc_accounts, existingDevice?.last_seen, now);
