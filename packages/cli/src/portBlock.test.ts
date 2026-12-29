@@ -68,6 +68,8 @@ describe("the root script", () => {
     const blocks = `root 28100 28199\n${me.username} 28200 28299\n`;
     expect(fs.readFileSync(file, "utf-8")).toBe(blocks);
     expect(fs.readFileSync(path.join(dir, "rules"), "utf-8")).toContain(`oifname "lo" tcp dport 28200-28299 tcp flags & (syn|ack) == syn meta skuid != { 0, ${me.uid} } reject`);
+    // And nobody else answers on a port of the block.
+    expect(fs.readFileSync(path.join(dir, "rules"), "utf-8")).toContain(`oifname "lo" tcp sport 28200-28299 tcp flags & (syn|ack) == (syn|ack) meta skuid != { 0, ${me.uid} } drop`);
     expect(run(portBlocksScript(file), dir, [me.username]).status).toBe(0);
     expect(fs.readFileSync(file, "utf-8")).toBe(blocks);
   });
