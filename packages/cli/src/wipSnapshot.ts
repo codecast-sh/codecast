@@ -50,6 +50,7 @@ import { runWipPush } from "./wipPush.js";
 import { remoteReaders } from "./remoteReaders.js";
 import { fetchWipRef } from "./snapshotRefs.js";
 import { blobHere, heldBetween, heldSpecs, treeWithHeldOf } from "./snapshotFiles.js";
+import { throughLink, unsafeSyncPath } from "./cloud/syncPaths.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -700,6 +701,10 @@ export async function applySnapshotFastForward(
   }
   if (!start) return { ok: false, reason: "cannot tell where the host's work began; nothing was changed here" };
 
+  // The host named these paths, and the merge below writes to them without git's own check.
+  const named = await gitTry(cwd, ["diff", "--name-only", "-z", start, snap]);
+  if (named === null || named.split("\0").some((rel) => rel && unsafeSyncPath(rel))) return { ok: false, reason: "the host's changes name a path that is git's own or outside this folder; nothing was changed here" };
+
   const matches = await keptHere(cwd, start, snap, opts.skip ?? []);
   if (typeof matches === "string") return { ok: false, reason: matches };
 
@@ -723,15 +728,20 @@ export async function applySnapshotFastForward(
   // mirror's copies of its instruction files); they never come back.
   const settled: string[] = [...(opts.skip ?? []), ...matches];
   const differing: string[] = [];
+  const kept: string[] = [];
   for (const rel of ((await gitTry(cwd, ["diff", "--name-only", "-z", "--diff-filter=A", from, snap])) ?? "").split("\0").filter(Boolean)) {
     if (settled.includes(rel)) continue;
     if (!fs.existsSync(path.join(cwd, rel))) continue;
     settled.push(rel);
+    // Behind a link the bytes are some other file's: never merged into.
+    if (throughLink(cwd, rel)) {
+      if (!fs.lstatSync(path.join(cwd, rel)).isSymbolicLink() || blobHere(cwd, rel) !== (await gitTry(cwd, ["rev-parse", `${snap}:${rel}`]))) kept.push(rel);
+      continue;
+    }
     if ((await gitTry(cwd, ["hash-object", "--", rel])) !== (await gitTry(cwd, ["rev-parse", `${snap}:${rel}`]))) differing.push(rel);
   }
   // An edit or a deletion of a held file here never went to the host, so its commits do not start from it: a patch
   // that deletes the file, or edits one that is gone, would be refused whole.
-  const kept: string[] = [];
   try {
     for (const c of await heldBetween(cwd, from, snap)) {
       if (settled.includes(c.path) || c.was === "-") continue;

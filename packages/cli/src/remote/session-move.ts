@@ -154,7 +154,8 @@ export function ssh(host: RemoteHost, command: string, timeoutMs?: number, opts:
   }
 }
 
-const FOLDER_EXCLUDES = FOLDER_EXCLUDED_NAMES.flatMap((p) => ["--exclude", p]);
+// `.git` under any case: a Mac opens `.GIT` as `.git`, and git there runs what its config names.
+const FOLDER_EXCLUDES = [...FOLDER_EXCLUDED_NAMES, ".[gG][iI][tT]"].flatMap((p) => ["--exclude", p]);
 
 /**
  * What git ignores under `dir`, as anchored rsync patterns (empty outside a
