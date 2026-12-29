@@ -175,13 +175,15 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
   // Signing in and syncing.
   "authSessions", "authAccounts", "api_tokens", "work_email_codes", "client_state", "rate_limits", "sync_cursors", "change_log",
   "local_view_heads", "local_command_receipts",
+  // The old reader key of a row that went back to its owner; the row itself is held.
+  "replaced_workspace_keys",
   // What a machine or a connection reports; the machine or connection itself is held.
   "daemon_commands", "daemon_command_claims", "daemon_logs", "execution_daemon_boots", "relay_heartbeats", "machine_resources",
   "harness_changes", "device_account_names", "recovery_passes", "capability_state", "capability_observation", "mcp_bearer_reads",
   "mcp_calls", "mod_calls", "whisk_mail_receipts", "imsg_event_receipts",
   // Being told things, and looking at them.
   "notifications", "push_outbox", "push_ring", "live_activities", "user_presence", "doc_presence", "view_states",
-  "session_views", "session_reads", "session_viewer_triage", "chat_reads", "thread_reads", "call_hangups",
+  "session_views", "session_reads", "session_viewer_triage", "chat_reads", "chat_thread_views", "thread_reads", "call_hangups",
   // What sessions leave behind; the session itself is held.
   "session_metrics", "session_recaps", "thread_state_events", "path_session_stats", "subagent_slots", "stable_context_spool",
   "conversation_execution_heads", "terminal_frames", "terminal_clipboards", "browser_frames", "session_browser_tabs",
