@@ -23,13 +23,29 @@ async function seed(row: Record<string, unknown> = {}) {
     await t.withIdentity({ subject: `${who}|test` }).mutation(api.dispatch.dispatch, { action: "renameSession", args: [String(ids.s), fields.title], patches: { conversations: { [String(ids.s)]: fields } } });
     return (await t.run((ctx) => ctx.db.get(ids.s))) as any;
   };
-  return { ...ids, patch };
+  // An automatic title, as the owner's daemon sends one.
+  const autoTitle = async (title: string) => {
+    await t.withIdentity({ subject: `${ids.ana}|test` }).mutation(api.conversations.updateTitle, { conversation_id: ids.s, title });
+    return (await t.run((ctx) => ctx.db.get(ids.s))) as any;
+  };
+  return { ...ids, patch, autoTitle };
 }
 
 test("a teammate's rename lands and sticks", async () => {
   const { cat, patch } = await seed();
   const row = await patch(String(cat), { title: "After", title_is_custom: true });
   expect([row.title, row.title_is_custom]).toEqual(["After", true]);
+});
+
+// A client that never opened the session holds only its list row, so its patch
+// is the title alone.
+test("a rename sent from a list row outlives the next automatic title", async () => {
+  for (const who of ["cat", "ana"] as const) {
+    const s = await seed();
+    expect((await s.autoTitle("Automatic")).title).toBe("Automatic");
+    expect((await s.patch(String(s[who]), { title: "After" })).title_is_custom).toBe(true);
+    expect((await s.autoTitle("Automatic again")).title).toBe("After");
+  }
 });
 
 test("a teammate's rename carries nothing else onto the owner's session", async () => {
