@@ -522,6 +522,8 @@ crons.interval("production pauses: lift what a green commit ended, remind who li
 
 // CI statuses GitHub has not taken yet are posted again (ciStatus.ts), and how late scheduled jobs start is measured (jobLag.ts).
 crons.interval("post CI statuses GitHub has not taken", { minutes: 2 }, internal.ciStatus.repostDue, {});
+// GitHub deliveries whose own scheduled job has not started after two minutes (lateWebhooks.ts).
+crons.interval("work off late GitHub deliveries", { minutes: 2 }, internal.lateWebhooks.sweep, {});
 crons.interval("measure how late scheduled jobs start", { minutes: 2 }, internal.jobLag.sample, {});
 
 // Promotions a source's hourly cap held back (ingest.promoteDue): filed as the
