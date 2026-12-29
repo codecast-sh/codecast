@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { neutralizeFrameTags } from "@codecast/shared/contracts/frameTags";
 import { readSessionTrailers, resolveSessions, type BlameResolution, type CommitDescriptor, type ParsedBlame, type SessionRef } from "./blame.js";
 import { git } from "./code/codeGit.js";
 import { prioritiesRecentlyOn } from "./prioritiesOn.js";
@@ -242,7 +243,7 @@ export async function historyPrioritiesHookOutput(
   const context = [
     "<history-priorities>",
     `The recent commits to ${names} came from sessions under these priorities of the person's:`,
-    ...formatPriorityGroups(fresh).map((l) => `- ${l}`),
+    ...formatPriorityGroups(fresh).map((l) => `- ${neutralizeFrameTags(l)}`),
     PRIORITIES_FOOTER,
     "</history-priorities>",
   ].join("\n");

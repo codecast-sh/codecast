@@ -305,6 +305,7 @@
     "./contracts/secretRules": "./contracts/secretRules.ts",
     "./contracts/valueDigest": "./contracts/valueDigest.ts",
     "./contracts/valueForms": "./contracts/valueForms.ts",
+    "./contracts/frameTags": "./contracts/frameTags.ts",
     "./contracts/secretShapes": "./contracts/secretShapes.ts",
     "./contracts/textLinks": "./contracts/textLinks.ts",
     "./contracts/theme": "./contracts/theme.ts",

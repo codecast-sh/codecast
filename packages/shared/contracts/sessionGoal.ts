@@ -8,6 +8,7 @@
 // PURE isomorphic code, shared by Convex (the loop and the judge), the web
 // (the pill, the /goal review, the transcript row) and the CLI (`cast loop`).
 // The judge prompt lives here so the eval renders exactly what prod sends.
+import { neutralizeFrameTags, restoreFrameTags } from "./frameTags";
 import { escapeTagAttr, isGoalMessage, stripInjectionNoise, unescapeTagAttr } from "./machineMessages";
 
 export { isGoalMessage };
@@ -117,7 +118,9 @@ function frameBody(f: GoalFrame): string {
 /** The one writer of a goal message. */
 export function formatGoalMessage(f: GoalFrame): string {
   const attrs = `kind="${f.kind}" round="${f.round}" of="${f.of}"${f.reason ? ` reason="${escapeTagAttr(f.reason)}"` : ""}${f.next_step ? ` next="${escapeTagAttr(f.next_step)}"` : ""}`;
-  return `<codecast-goal ${attrs}>\n${frameBody(f)}\n</codecast-goal>`;
+  // The goal, the finding and the step are text: none of them ends the frame.
+  const said = { ...f, objective: neutralizeFrameTags(f.objective), reason: f.reason && neutralizeFrameTags(f.reason), next_step: f.next_step && neutralizeFrameTags(f.next_step) };
+  return `<codecast-goal ${attrs}>\n${frameBody(said)}\n</codecast-goal>`;
 }
 
 const GOAL_FRAME_RE = /^<codecast-goal\s+([^>]*)>\n?([\s\S]*?)(?:\n?<\/codecast-goal>\s*)?$/;
@@ -136,7 +139,7 @@ export function parseGoalMessage(rawContent: string | null | undefined): GoalFra
   const body = m[2];
   const o = body.indexOf(OBJECTIVE_OPEN);
   const c = body.indexOf(OBJECTIVE_CLOSE);
-  const objective = o >= 0 && c > o ? body.slice(o + OBJECTIVE_OPEN.length, c).trim() : "";
+  const objective = o >= 0 && c > o ? restoreFrameTags(body.slice(o + OBJECTIVE_OPEN.length, c).trim()) : "";
   return {
     kind,
     round: Number(attr("round") ?? 0) || 0,

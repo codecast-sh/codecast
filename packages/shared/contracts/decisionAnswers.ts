@@ -1,3 +1,4 @@
+import { neutralizeFrameTags, restoreFrameTags } from "./frameTags";
 import { escapeTagAttr, stripInjectionNoise, unescapeTagAttr } from "./machineMessages";
 
 // --- Decision answers (cast decide) ------------------------------------------------
@@ -78,8 +79,10 @@ export function decisionIdFromClientId(clientId: string | null | undefined): str
   return clientId?.startsWith(DECISION_ANSWER_CLIENT_PREFIX) ? clientId.slice(DECISION_ANSWER_CLIENT_PREFIX.length) || null : null;
 }
 
+// The answer may be typed by anyone the card asks and the detail is a command's
+// output, so neither carries a frame tag of its own.
 export function formatDecisionAnswer(a: { id: string; question: string; answer: string; detail?: string }): string {
-  return `Decision: ${a.answer}\n<cast-decision id="${a.id}" question="${escapeTagAttr(a.question)}"/>${a.detail ? `\n\n${a.detail}` : ""}`;
+  return `Decision: ${neutralizeFrameTags(a.answer)}\n<cast-decision id="${a.id}" question="${escapeTagAttr(a.question)}"/>${a.detail ? `\n\n${neutralizeFrameTags(a.detail)}` : ""}`;
 }
 
 /** Whether a message is an answer that names its decision (the tagged
@@ -105,8 +108,8 @@ export function parseDecisionAnswer(rawContent: string | null | undefined): Deci
     return legacy ? { id: "", answer: legacy[1].trim() } : null;
   }
   const at = match.index ?? 0;
-  const answer = text.slice(0, at).trim().replace(/^Decision:\s*/, "");
-  const detail = text.slice(at + match[0].length).trim();
+  const answer = restoreFrameTags(text.slice(0, at).trim().replace(/^Decision:\s*/, ""));
+  const detail = restoreFrameTags(text.slice(at + match[0].length).trim());
   return {
     id: match[1],
     question: match[2] !== undefined ? unescapeTagAttr(match[2]) : undefined,
