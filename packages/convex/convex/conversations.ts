@@ -199,6 +199,7 @@ import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seat
 import { stashedAtWithRide } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
+import { privateConversationList } from "./lib/privateConversationList";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -5687,51 +5688,7 @@ export const listPrivateConversations = query({
       throw new Error("Unauthorized: valid API token required");
     }
 
-    const conversations = await ctx.db
-      .query("conversations")
-      .withIndex("by_user_private", (q) => q.eq("user_id", authUserId).eq("is_private", true))
-      .collect();
-
-    const result = await Promise.all(
-      conversations.map(async (c) => {
-        const messages = await ctx.db
-          .query("messages")
-          .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id))
-          .order("asc")
-          .take(20);
-
-        let firstUserMessage = "";
-        for (const msg of messages) {
-          const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
-          if (msg.role === "user" && !hasToolResults) {
-            const text = msg.content?.trim();
-            if (text) {
-              firstUserMessage = clipText(text, 120);
-              if (text.length > 120) firstUserMessage += "...";
-              break;
-            }
-          }
-        }
-
-        const title = c.title
-          || firstUserMessage
-          || (c.slug ? formatSlugAsTitle(c.slug) : null)
-          || "New Session";
-
-        return {
-          conversation_id: c._id,
-          session_id: c.session_id,
-          title,
-          agent_type: c.agent_type,
-          started_at: c.started_at,
-          updated_at: c.updated_at,
-          message_count: c.message_count,
-          project_path: c.project_path,
-        };
-      })
-    );
-
-    return result.sort((a, b) => b.updated_at - a.updated_at);
+    return privateConversationList(ctx.db, authUserId);
   },
 });
 
