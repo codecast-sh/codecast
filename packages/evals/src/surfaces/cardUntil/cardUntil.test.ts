@@ -69,3 +69,9 @@ test('a private source takes its session context from a real read at the named l
     else process.env.CODECAST_EVALS_HOME = previous;
   }
 });
+
+test('a private miss keeps its expected no-write result outside the agent prompt', () => {
+  const snap = { ...fixture('moved-before-delivery').snapshot, expected: 'none' as const };
+  expect(cardUntil.checks!(snap, recorded([]))[0]?.score).toBe(1);
+  expect(wakeOf(snap)).not.toContain('expected');
+});
