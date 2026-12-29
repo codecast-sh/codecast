@@ -7,19 +7,23 @@ import * as Haptics from 'expo-haptics';
 import { Text } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { labelHexColor } from '@/lib/labelColors';
+import { promptNewLabel } from '@/lib/newLabelPrompt';
 import { useAnyWorkspaceFeatureState } from '@/lib/teamFeatures';
 import {
-  useInboxStore, chipBucketFilters, chipProjectFilters, sortLabels, priorityRankOfFromState, cardPriorityRankOf, resolveSubagentRows,
+  useInboxStore, chipBucketFilters, chipProjectFilters, sortLabels, priorityRankOfFromState, cardPriorityRankOf, resolveSubagentRows, resolveInboxViewMode,
   type InboxSession,
 } from '@codecast/web/store/inboxStore';
-import { arrangeHasDirection, resolveInboxArrange, resolveNoProjectGrouping } from '@codecast/web/store/inboxArrange';
-import type { InboxGroup, InboxSort } from '@codecast/web/store/clientPrefsTypes';
+import { resolveInboxOldestFirst, resolveNoProjectGrouping } from '@codecast/web/store/inboxArrange';
+import type { InboxViewMode } from '@codecast/web/store/clientPrefsTypes';
 import { projectAxisLabel, projectAxisNoun, workspaceChipName, workspaceRefOfChipKey } from '@codecast/web/store/workProjects';
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { countFilterMatches } from '@codecast/web/store/filterPreview';
 import { filterFace } from '@codecast/web/store/filterFace';
-import { clearFilter, filterMenuSections, filterOn, filterShown, filterSig, type FilterMenuRow } from '@/lib/inboxFilterMenu';
+import {
+  clearFilter, filterMenuSections, filterOn, filterRowPills, filterShown, filterSig,
+  inboxPickerOptions, isSortViewMode, type FilterMenuRow,
+} from '@/lib/inboxFilterMenu';
 import { badgeFit, nameFloor, nameMinWidth } from '@/lib/titleFit';
 import { DecisionsBadge } from '@/components/decisions/DecisionsBadge';
 
@@ -135,33 +139,13 @@ function Fold({ open, label, onPress }: { open: boolean; label: string; onPress:
   );
 }
 
-/** A control on the bar: its icon, then its value and ⌄ when it has one. */
-/** A control's face: icon, value, ⌄. `bare` drops the value and keeps the ⌄. */
-function Control({ innerRef, icon, value, bare, active, onPress, label, compact }: {
-  innerRef?: RefObject<View | null>; icon: (color: string) => ReactNode; value?: string; bare?: boolean; active?: boolean; onPress: () => void; label: string; compact?: boolean;
-}) {
-  const Theme = useTheme();
-  return (
-    <View ref={innerRef} collapsable={false} style={styles.controlWrap}>
-      <TouchableOpacity
-        style={[styles.control, compact && styles.controlCompact, active && styles.controlActive]}
-        onPress={() => { void Haptics.selectionAsync(); onPress(); }}
-        activeOpacity={0.6}
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        accessibilityState={{ selected: !!active }}
-      >
-        {icon(active ? Theme.text : Theme.textMuted)}
-        {value !== undefined && !bare && <Text style={[styles.controlValue, compact && styles.controlValueCompact]} numberOfLines={1}>{value}</Text>}
-        {value !== undefined && <Feather name="chevron-down" size={13} color={Theme.textMuted0} />}
-      </TouchableOpacity>
-    </View>
-  );
-}
-
-const GROUP: Record<InboxGroup, { label: string; glyph: Glyph }> = {
-  none: { label: 'None', glyph: 'square' },
-  status: { label: 'Status', glyph: 'list' },
+// Mirrors web's InboxViewPicker: one labelled field ("Sort Recent" / "Group Status")
+// opening Sort by (Recent activity, Date created + Newest/Oldest when active) and Group by.
+const VIEW_OPTION: Record<InboxViewMode, { label: string; menuLabel?: string; glyph: Glyph }> = {
+  grouped: { label: 'Status', glyph: 'list' },
+  priorities: { label: 'Priorities', glyph: 'target' },
+  recent: { label: 'Recent', menuLabel: 'Recent activity', glyph: 'clock' },
+  time: { label: 'Created', menuLabel: 'Date created', glyph: 'calendar' },
   bucket: { label: 'Label', glyph: 'tag' },
   plan: { label: 'Plan', glyph: 'map' },
   project: { label: 'Project', glyph: 'trello' },
@@ -170,11 +154,6 @@ const GROUP: Record<InboxGroup, { label: string; glyph: Glyph }> = {
   trigger: { label: 'Trigger', glyph: 'zap' },
   machine: { label: 'Machine', glyph: 'monitor' },
   browser: { label: 'Browser', glyph: 'globe' },
-};
-const SORT: Record<InboxSort, { label: string; short: string; glyph: Glyph }> = {
-  recent: { label: 'Recent activity', short: 'Recent', glyph: 'clock' },
-  created: { label: 'Date created', short: 'Created', glyph: 'calendar' },
-  priority: { label: 'Priority', short: 'Priority', glyph: 'target' },
 };
 
 /** The title while a filter or the Favorites shelf is on: its mark, name,
@@ -208,8 +187,6 @@ export function FilterTitle({ countRows, bucketByConv, subsByParent, listCount, 
     if (face) clearFilter();
     else store().setShowFavorites(false);
   };
-  // What gives way when the header is narrow (lib/titleFit), from the drawn
-  // widths: a hidden copy of the title, the name's floor and both badges.
   const name = face ? face.name : 'Favorites';
   const [w, setW] = useState<Record<string, number>>({});
   const measure = (k: string) => (e: LayoutChangeEvent) => {
@@ -239,98 +216,263 @@ export function FilterTitle({ countRows, bucketByConv, subsByParent, listCount, 
   );
 }
 
-/** The inbox's control row, the desktop rail header's: Filter, Group, Sort,
- *  then how cards show (⋯). Each opens a dropdown under it. `groups` and
- *  `sorts` are what the workspace offers (store/inboxArrange
- *  inboxArrangeOptions); `countRows` the cards the Filter counts. */
-export function InboxControls({ groups, sorts, countRows, bucketByConv, subsByParent, compact = false }: {
-  groups: readonly InboxGroup[];
-  sorts: readonly InboxSort[];
+/** The inbox's control bar, matching the desktop rail header:
+ *  - One Sort/Group picker ("Sort Recent ⌄" / "Group Status ⌄") with the simpler
+ *    combined Sort by + Group by dropdown (exact same modes as web).
+ *  - The horizontal pill list (labels, then projects/folders, plus any active
+ *    workspace/machine/Top N chip) for 1-tap filtering.
+ *  - A "+N" / filter overflow button opening the full filter dropdown (every
+ *    workspace, project, folder, machine, Top N, and label + New label).
+ *  - The "⋯" view options menu (Team's sessions, Favorites, Subagents, Triggers). */
+export function InboxControls({ modes, countRows, bucketByConv, subsByParent, compact = false }: {
+  modes: readonly InboxViewMode[];
   countRows: readonly InboxSession[];
   bucketByConv: Record<string, string | undefined>;
   subsByParent: ReadonlyMap<string, readonly InboxSession[]>;
   compact?: boolean;
 }) {
   const Theme = useTheme();
-  const group = useInboxStore((s) => resolveInboxArrange(s).group);
-  const sort = useInboxStore((s) => resolveInboxArrange(s).sort);
-  const oldestFirst = useInboxStore((s) => resolveInboxArrange(s).oldestFirst);
+  const viewMode = useInboxStore((s) => resolveInboxViewMode(s));
+  const oldestFirst = useInboxStore((s) => resolveInboxOldestFirst(s.clientState?.ui));
   const noProject = useInboxStore((s) => resolveNoProjectGrouping(s.clientState?.ui));
-  const filtered = useInboxStore((s) => filterOn(s as never));
+  const buckets = useInboxStore((s) => s.buckets);
+  const teams = useInboxStore((s) => s.teams);
+  const viewerId = useInboxStore((s) => s.currentUser?._id);
+  const filterKey = useInboxStore((s) => filterSig(s as never));
+  const teamScope = useInboxStore((s) => s.clientState?.ui?.inbox_scope === 'team');
   const showFavorites = useInboxStore((s) => s.showFavorites);
   const subagentRows = useInboxStore((s) => resolveSubagentRows(s.clientState?.ui));
   const cardBars = useInboxStore((s) => resolveCardBars(s.clientState?.ui as never));
-  const filterRef = useRef<View>(null);
-  const groupRef = useRef<View>(null);
-  const sortRef = useRef<View>(null);
+  const topNOn = useAnyWorkspaceFeatureState('priorities') === true;
+  const machines = useRosterMachines();
+  const nameOf = useAxisKeyName();
+
+  const viewRef = useRef<View>(null);
+  const moreRef = useRef<View>(null);
   const optionsRef = useRef<View>(null);
-  const [open, setOpen] = useState<'filter' | 'group' | 'sort' | 'options' | null>(null);
+  const [open, setOpen] = useState<'view' | 'filter' | 'options' | null>(null);
   const close = () => setOpen(null);
   const pick = (apply: () => void) => { void Haptics.selectionAsync(); apply(); close(); };
   const muted = (g: Glyph) => <Feather name={g} size={15} color={Theme.textMuted} />;
-  const timeSort = arrangeHasDirection({ group, sort });
-  // The desktop rail's squeeze (hooks/useRailHead): when the row is wider
-  // than the bar, it first tightens (the side panel's compact faces), then
-  // Group and Sort drop their values to icon + ⌄, before anything clips.
-  // Widths come from hidden copies of the row at each size.
-  const [w, setW] = useState<{ room?: number; full?: number; tight?: number }>({});
-  const put = (k: 'room' | 'full' | 'tight') => (e: LayoutChangeEvent) => {
-    const v = k === 'room' ? Math.floor(e.nativeEvent.layout.width) : Math.ceil(e.nativeEvent.layout.width);
-    setW((p) => (p[k] === v ? p : { ...p, [k]: v }));
-  };
-  const fits = (k: 'full' | 'tight') => w.room === undefined || (w[k] !== undefined && w[k] <= w.room);
-  const size = !compact && fits('full') ? 'full' : fits('tight') ? 'tight' : 'bare';
-  const row = (live: boolean, at: 'full' | 'tight' | 'bare') => {
-    const c = at !== 'full';
-    const bare = at === 'bare';
-    return (
-      <>
-        <Control innerRef={live ? filterRef : undefined} compact={c} icon={(col) => <Ionicons name="filter" size={14} color={col} />} value="Filter" active={filtered} onPress={() => setOpen('filter')} label={filtered ? 'Filter, on' : 'Filter'} />
-        {/* The Favorites shelf has its own layout (by folder), as on the desktop. */}
-        {!showFavorites && <Control innerRef={live ? groupRef : undefined} compact={c} bare={bare} icon={(col) => <Feather name="layers" size={13} color={col} />} value={group === 'none' ? 'No groups' : GROUP[group].label} onPress={() => setOpen('group')} label="Group by" />}
-        {!showFavorites && <Control innerRef={live ? sortRef : undefined} compact={c} bare={bare} icon={(col) => <Ionicons name="swap-vertical" size={14} color={col} />} value={SORT[sort].short} onPress={() => setOpen('sort')} label="Sort by" />}
-        <View style={live ? styles.spacer : undefined} />
-        <Control innerRef={live ? optionsRef : undefined} compact={c} icon={(col) => <Feather name="more-horizontal" size={16} color={col} />} active={showFavorites} onPress={() => setOpen('options')} label="View options" />
-      </>
-    );
-  };
+
+  const { sorts, groups } = useMemo(() => inboxPickerOptions(modes), [modes]);
+  const currentMode = modes.includes(viewMode) ? viewMode : (modes[0] ?? 'grouped');
+  const sorted = isSortViewMode(currentMode);
+  const currentMeta = VIEW_OPTION[currentMode];
+
+  const { pills, popoverOnlyCount } = useMemo(() => {
+    const st = useInboxStore.getState();
+    return filterRowPills({
+      state: st as never,
+      countRows,
+      bucketByConv,
+      labels: sortLabels(st.buckets),
+      namedMachine: (id) => machines.has(id),
+      priorityRankOf: topNOn ? cardPriorityRankOf(priorityRankOfFromState(st as never), subsByParent as never) : undefined,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- filterKey, buckets, teams and viewerId wake on filter/label/workspace edits
+  }, [countRows, bucketByConv, buckets, filterKey, machines, topNOn, subsByParent, teams, viewerId]);
+
+  const optionsChanged =
+    (!showFavorites && teamScope) ||
+    showFavorites ||
+    subagentRows !== resolveSubagentRows({}) ||
+    cardBars !== resolveCardBars({});
 
   return (
-    <View style={[styles.bar, size !== 'full' && styles.barCompact]} testID="inbox-controls" onLayout={put('room')}>
-      <View style={styles.measure} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        {!compact && <View style={styles.measureBar} onLayout={put('full')}>{row(false, 'full')}</View>}
-        <View style={[styles.measureBar, styles.barCompact]} onLayout={put('tight')}>{row(false, 'tight')}</View>
-      </View>
-      {row(true, size)}
+    <View style={[styles.bar, compact && styles.barCompact]} testID="inbox-controls">
+      {/* Single Sort / Group picker (mirrors web InboxViewPicker) */}
+      {!showFavorites && (
+        <View ref={viewRef} collapsable={false} style={styles.fixedControl}>
+          <TouchableOpacity
+            style={[styles.control, compact && styles.controlCompact]}
+            onPress={() => { void Haptics.selectionAsync(); setOpen('view'); }}
+            activeOpacity={0.6}
+            accessibilityRole="button"
+            accessibilityLabel={sorted
+              ? `Sorted by ${(currentMeta.menuLabel ?? currentMeta.label).toLowerCase()}, ${oldestFirst ? 'oldest' : 'newest'} first`
+              : `Grouped by ${currentMeta.label.toLowerCase()}`}
+          >
+            {sorted ? (
+              <Feather name={oldestFirst ? 'arrow-up' : 'arrow-down'} size={13} color={Theme.textMuted} />
+            ) : (
+              <Ionicons name="swap-vertical" size={13} color={Theme.textMuted} />
+            )}
+            {!compact && <Text style={styles.pickerKind}>{sorted ? 'Sort' : 'Group'}</Text>}
+            <Text style={[styles.controlValue, compact && styles.controlValueCompact]} numberOfLines={1}>{currentMeta.label}</Text>
+            <Feather name="chevron-down" size={13} color={Theme.textMuted0} />
+          </TouchableOpacity>
+        </View>
+      )}
 
-      <Dropdown anchor={filterRef} open={open === 'filter'} onClose={close}>
+      {/* Sliding pill list (mirrors web LabelChipsRow) */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.pillsScroll}
+        contentContainerStyle={styles.pillsContent}
+        testID="inbox-filter-pills"
+      >
+        {pills.map((pill) => {
+          const isLabel = pill.term.axis === 'label';
+          const name = isLabel ? (buckets[pill.term.id]?.name ?? 'Deleted label') : nameOf(pill.term.id);
+          const color = labelHexColor(name);
+          return (
+            <TouchableOpacity
+              key={`${pill.term.axis}:${pill.term.id}`}
+              style={[
+                styles.pill,
+                compact && styles.pillCompact,
+                pill.selected && [styles.pillActive, { borderColor: color + '66', backgroundColor: color + '22' }],
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                if (isLabel) clickBucketChip(pill.term.id);
+                else clickProjectChip(pill.term.id, pill.term.path ?? null);
+              }}
+              activeOpacity={0.6}
+              accessibilityRole="button"
+              accessibilityLabel={`${name}, ${pill.count}`}
+              accessibilityState={{ selected: pill.selected }}
+            >
+              <View
+                style={[
+                  pill.excluded ? styles.pillMinus : (isLabel ? styles.pillSquare : styles.pillDot),
+                  { backgroundColor: color, opacity: pill.selected ? 1 : 0.65 },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.pillText,
+                  compact && styles.pillTextCompact,
+                  pill.selected && styles.pillTextActive,
+                  pill.excluded && styles.pillTextExcluded,
+                ]}
+                numberOfLines={1}
+              >
+                {name}
+              </Text>
+              {pill.showCount && (
+                <Text style={[styles.pillCount, pill.selected && styles.pillCountActive]}>{pill.count}</Text>
+              )}
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      {/* "+N" / all-filters popover button (mirrors web's "+N" pill outside the clip shell) */}
+      <View ref={moreRef} collapsable={false} style={styles.fixedControl}>
+        <TouchableOpacity
+          style={[styles.moreBtn, compact && styles.controlCompact]}
+          onPress={() => { void Haptics.selectionAsync(); setOpen('filter'); }}
+          activeOpacity={0.6}
+          accessibilityRole="button"
+          accessibilityLabel={popoverOnlyCount > 0 ? `${popoverOnlyCount} more filters` : 'All filters'}
+        >
+          {popoverOnlyCount > 0 ? (
+            <Text style={styles.moreText}>+{popoverOnlyCount}</Text>
+          ) : (
+            <Ionicons name="filter" size={13} color={Theme.textMuted} />
+          )}
+        </TouchableOpacity>
+      </View>
+
+      {/* View options (mirrors web's InboxViewOptions) */}
+      <View ref={optionsRef} collapsable={false} style={styles.fixedControl}>
+        <TouchableOpacity
+          style={[styles.control, styles.optionsBtn, compact && styles.controlCompact]}
+          onPress={() => { void Haptics.selectionAsync(); setOpen('options'); }}
+          activeOpacity={0.6}
+          accessibilityRole="button"
+          accessibilityLabel="View options"
+          accessibilityState={{ selected: optionsChanged }}
+        >
+          <Feather name="more-horizontal" size={16} color={optionsChanged ? Theme.text : Theme.textMuted} />
+          {optionsChanged && <View style={styles.optionsDot} />}
+        </TouchableOpacity>
+      </View>
+
+      {/* Single Sort / Group dropdown */}
+      <Dropdown anchor={viewRef} open={open === 'view'} onClose={close} width={235}>
+        {sorts.length > 0 && (
+          <>
+            <Heading>Sort by</Heading>
+            {sorts.map((mode) => {
+              const meta = VIEW_OPTION[mode];
+              return (
+                <Row
+                  key={mode}
+                  mark={muted(meta.glyph)}
+                  name={meta.menuLabel ?? meta.label}
+                  check={currentMode === mode}
+                  onPress={() => pick(() => store().setInboxViewMode(mode))}
+                />
+              );
+            })}
+            {sorted && (
+              <>
+                <View style={styles.sep} />
+                {[false, true].map((oldest) => (
+                  <Row
+                    key={String(oldest)}
+                    mark={muted(oldest ? 'arrow-up' : 'arrow-down')}
+                    name={oldest ? 'Oldest first' : 'Newest first'}
+                    check={oldest === oldestFirst}
+                    onPress={() => pick(() => store().setInboxOldestFirst(oldest))}
+                  />
+                ))}
+              </>
+            )}
+          </>
+        )}
+        {sorts.length > 0 && groups.length > 0 && <View style={styles.sep} />}
+        {groups.length > 0 && (
+          <>
+            <Heading>Group by</Heading>
+            {groups.map((mode) => {
+              const meta = VIEW_OPTION[mode];
+              return (
+                <Row
+                  key={mode}
+                  mark={muted(meta.glyph)}
+                  name={meta.label}
+                  check={currentMode === mode}
+                  onPress={() => pick(() => store().setInboxViewMode(mode))}
+                />
+              );
+            })}
+          </>
+        )}
+        {currentMode === 'project' && (
+          <>
+            <View style={styles.sep} />
+            <Heading>No project</Heading>
+            {([['folder', 'By folder', 'folder'], ['together', 'Together', 'layers']] as const).map(([v, l, g]) => (
+              <Row key={v} mark={muted(g)} name={l} check={noProject === v} onPress={() => pick(() => store().setInboxNoProject(v))} />
+            ))}
+          </>
+        )}
+      </Dropdown>
+
+      {/* Full filter popover ("+N" menu) */}
+      <Dropdown anchor={moreRef} open={open === 'filter'} onClose={close} align="right">
         <FilterMenu countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} onPicked={close} />
       </Dropdown>
 
-      <Dropdown anchor={groupRef} open={open === 'group'} onClose={close} width={230}>
-        <Heading>Group by</Heading>
-        {groups.map((g) => (
-          <Row key={g} mark={muted(GROUP[g].glyph)} name={GROUP[g].label} check={group === g} onPress={() => pick(() => store().setInboxGroup(g))} />
-        ))}
-        {group === 'project' && <View style={styles.sep} />}
-        {group === 'project' && <Heading>No project</Heading>}
-        {group === 'project' && ([['folder', 'By folder', 'folder'], ['together', 'Together', 'layers']] as const).map(([v, l, g]) => (
-          <Row key={v} mark={muted(g)} name={l} check={noProject === v} onPress={() => pick(() => store().setInboxNoProject(v))} />
-        ))}
-      </Dropdown>
-
-      <Dropdown anchor={sortRef} open={open === 'sort'} onClose={close} width={230}>
-        <Heading>Sort by</Heading>
-        {sorts.map((o) => (
-          <Row key={o} mark={muted(SORT[o].glyph)} name={SORT[o].label} check={sort === o} onPress={() => pick(() => store().setInboxSort(o))} />
-        ))}
-        {timeSort && <View style={styles.sep} />}
-        {timeSort && [false, true].map((oldest) => (
-          <Row key={String(oldest)} mark={muted(oldest ? 'arrow-up' : 'arrow-down')} name={oldest ? 'Oldest first' : 'Newest first'} check={oldest === oldestFirst} onPress={() => pick(() => store().setInboxOldestFirst(oldest))} />
-        ))}
-      </Dropdown>
-
+      {/* View options dropdown (mirrors web InboxViewOptions) */}
       <Dropdown anchor={optionsRef} open={open === 'options'} onClose={close} align="right" width={260}>
+        {!showFavorites && (
+          <>
+            <Heading>Show</Heading>
+            <Row
+              mark={muted('users')}
+              name="Team's sessions"
+              check={teamScope}
+              onPress={() => { void Haptics.selectionAsync(); store().updateClientUI({ inbox_scope: teamScope ? 'mine' : 'team' } as never); }}
+            />
+            <View style={styles.sep} />
+          </>
+        )}
         <Row mark={muted('star')} name="Favorites only" check={showFavorites} onPress={() => pick(() => store().setShowFavorites(!showFavorites))} />
         <Heading>Subagents on cards</Heading>
         {([['rows', 'A row each', 'list'], ['full', 'A card each', 'layers'], ['hidden', 'Hidden', 'eye-off']] as const).map(([v, l, g]) => (
@@ -345,9 +487,8 @@ export function InboxControls({ groups, sorts, countRows, bucketByConv, subsByPa
   );
 }
 
-/** The desktop Filter menu's lists, one pick at a time: a pick replaces the
- *  whole filter (the plain-click path) and closes the menu; the title then
- *  names it. Each count is the cards the list holds after that pick. */
+/** The "+N" filter menu: every workspace, project, folder, machine, Top N and
+ *  label (with counts and New label…), single pick replacing the filter. */
 function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
   countRows: readonly InboxSession[];
   bucketByConv: Record<string, string | undefined>;
@@ -359,7 +500,6 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
   const teams = useInboxStore((s) => s.teams);
   const viewerId = useInboxStore((s) => s.currentUser?._id);
   const filtered = useInboxStore((s) => filterOn(s as never));
-  const teamScope = useInboxStore((s) => s.clientState?.ui?.inbox_scope === 'team');
   const topNOn = useAnyWorkspaceFeatureState('priorities') === true;
   const machines = useRosterMachines();
   const nameOf = useAxisKeyName();
@@ -404,13 +544,6 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
         selected={!filtered}
         onPress={() => pick(clearFilter)}
       />
-      <Heading>Show</Heading>
-      <Row
-        mark={<Feather name="users" size={15} color={Theme.textMuted} />}
-        name="Team's sessions"
-        check={teamScope}
-        onPress={() => { void Haptics.selectionAsync(); store().updateClientUI({ inbox_scope: teamScope ? 'mine' : 'team' } as never); }}
-      />
       {sections.map((section) => (
         <View key={section.heading}>
           <Heading>{section.heading}</Heading>
@@ -423,16 +556,20 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
           ) : null}
         </View>
       ))}
+      <View style={styles.sep} />
+      <Row
+        mark={<Feather name="plus" size={15} color={Theme.textMuted} />}
+        name="New label…"
+        onPress={() => { onPicked(); promptNewLabel(); }}
+      />
     </>
   );
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  // Takes the header's free room, so the title measures what it may use.
   filterTitle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: TITLE_GAP, minWidth: 0 },
   measure: { position: 'absolute', left: 0, top: 0, width: 4000, flexDirection: 'row', alignItems: 'flex-start', opacity: 0 },
   measureRow: { flexDirection: 'row', alignItems: 'center', gap: TITLE_GAP },
-  measureBar: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16 },
   markBox: { width: 16 },
   clearBox: { width: 17 },
   shrink: { flexShrink: 1 },
@@ -447,16 +584,15 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     gap: 4,
     paddingHorizontal: 12,
   },
-  spacer: { flex: 1 },
-  controlWrap: { flexShrink: 1 },
+  fixedControl: { flexShrink: 0 },
   control: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    height: 32,
-    minWidth: 36,
+    gap: 4,
+    height: 30,
+    minWidth: 32,
     justifyContent: 'center',
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     borderRadius: 9,
     backgroundColor: Theme.bgAlt,
   },
@@ -464,8 +600,10 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     gap: 3,
     paddingHorizontal: 7,
   },
-  controlActive: {
-    backgroundColor: Theme.bgHighlight,
+  pickerKind: {
+    fontSize: 12,
+    fontWeight: '400',
+    color: Theme.textMuted0,
   },
   controlValue: {
     fontSize: 13,
@@ -474,6 +612,102 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   },
   controlValueCompact: {
     fontSize: 12,
+  },
+  pillsScroll: {
+    flex: 1,
+    minWidth: 0,
+  },
+  pillsContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingRight: 2,
+  },
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 30,
+    paddingHorizontal: 9,
+    borderRadius: 15,
+    backgroundColor: Theme.bgAlt,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+  },
+  pillCompact: {
+    paddingHorizontal: 8,
+  },
+  pillActive: {
+    backgroundColor: Theme.bgHighlight,
+  },
+  pillDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  pillSquare: {
+    width: 6,
+    height: 6,
+    borderRadius: 1.5,
+  },
+  pillMinus: {
+    width: 7,
+    height: 2,
+    borderRadius: 1,
+  },
+  pillText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: Theme.textMuted,
+    maxWidth: 120,
+  },
+  pillTextCompact: {
+    maxWidth: 92,
+  },
+  pillTextActive: {
+    color: Theme.text,
+    fontWeight: '600',
+  },
+  pillTextExcluded: {
+    opacity: 0.75,
+  },
+  pillCount: {
+    fontSize: 11,
+    color: Theme.textMuted0,
+    fontVariant: ['tabular-nums'],
+  },
+  pillCountActive: {
+    color: Theme.textMuted,
+  },
+  moreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 30,
+    minWidth: 32,
+    paddingHorizontal: 8,
+    borderRadius: 15,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.border,
+    backgroundColor: Theme.bg,
+  },
+  moreText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: Theme.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  optionsBtn: {
+    position: 'relative',
+  },
+  optionsDot: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Theme.cyan,
   },
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: Theme.border, marginVertical: 6, marginHorizontal: 12 },
   menu: {

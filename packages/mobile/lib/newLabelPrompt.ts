@@ -4,8 +4,8 @@ import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/
 import { appAlert, appPrompt } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 
-/** Asks for a new label's name, creates it and files the session under it. */
-export function promptNewLabel(conversationId: string): void {
+/** Asks for a new label's name, creates it, and files `conversationId` under it when given. */
+export function promptNewLabel(conversationId?: string): void {
   appPrompt('New label', {
     placeholder: 'Name',
     confirm: 'Create',
@@ -16,7 +16,7 @@ export function promptNewLabel(conversationId: string): void {
         try {
           await useInboxStore.getState().createBucket(
             { name: trimmed },
-            { version: 1, kind: "assignBucket", conversationIds: [conversationId] },
+            conversationId ? { version: 1, kind: "assignBucket", conversationIds: [conversationId] } : undefined,
           );
         } catch (error) {
           if (mobileCreateFailureDisposition(error) === "accepted-pending") {

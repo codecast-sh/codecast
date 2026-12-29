@@ -1,10 +1,7 @@
 import { shallow } from "zustand/shallow";
 import { cliNeverConnected } from "../lib/cliConnected";
 import { InboxDecisionQueue } from "./decisions/InboxDecisionQueue";
-import { decisionCardCount } from "../lib/decisionQueue";
-import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
-import { chipMatchOf, filterRail, groupedCardCount, lensRowsOf, matchesIdOf, statusCardCount, type ChipMatch, type FilteredRail, type RailRows } from "./railCards";
-import { buildDecisionQueue } from "../hooks/useDecisionQueue";
+import { chipMatchOf, filterRail, lensRowsOf, matchesIdOf, type ChipMatch, type FilteredRail, type RailRows } from "./railCards";
 import { forkTreeRootId } from "../lib/forkTreeRoot";
 import React, { useState, useCallback, useRef, memo, useMemo } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -80,7 +77,7 @@ import { soundKill } from "../lib/sounds";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { SegmentedToggle } from "./SegmentedToggle";
 import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
-import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
+import { InboxViewPicker } from "./InboxViewPicker";
 import { AccountPoolFeeder, BlockedSessionsBanner } from "./BlockedSessionsBanner";
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
@@ -100,8 +97,7 @@ import { railRowSelector } from "../lib/subagentRows";
 import { blockedInboxSessions, sectionWindow, staleInboxSessions, useCardSubagents } from "../hooks/useCardSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
-import { arrangeHasDirection, arrangeRows, groupsOfModes, resolveInboxArrange, resolveNoProjectGrouping } from "../store/inboxArrange";
-import type { InboxSort } from "../store/clientPrefsTypes";
+import { arrangeRows, resolveInboxArrange, resolveNoProjectGrouping } from "../store/inboxArrange";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
 import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
 import { SessionCard } from "./inbox/SessionCard";
@@ -116,11 +112,11 @@ import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { DeviceIcon, deviceDisplayName, useRosterMachines } from "./DeviceBadge";
 import { Mark } from "./Mark";
 import { machineIdOfChipKey } from "../store/workProjects";
-import { RailFilterMenu } from "./RailFilterMenu";
+import { LabelChipsRow } from "./LabelChipsRow";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { useT } from "../hooks/useI18n";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
-import { useRailHead } from "../hooks/useRailHead";
+import { useTitlebarHead } from "../hooks/useTitlebarHead";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { Button } from "./ui/button";
 import { ListHeadNewSession } from "./inbox/NewSessionButton";
@@ -1013,7 +1009,7 @@ function SessionListPanelImpl({
   ]);
   // Which sections are folded: the person's, shared with their phone.
   const folds = inboxFoldsOf(s);
-  const titlebarRef = useRailHead();
+  const titlebarRef = useTitlebarHead<HTMLDivElement>();
   const router = useRouter();
   const handleKillDismissed = useCallback((id: string) => {
     soundKill();
@@ -1337,7 +1333,7 @@ function SessionListPanelImpl({
   const chipRankOf = (session: InboxSession) => (priorityPlaceOf ? rankLabelOf(priorityPlaceOf(session)) : undefined);
   // The chosen sort orders the sessions inside every group (store/inboxArrange
   // arrangeRows), the same call the keyboard walk makes (computeVisualOrder).
-  const { group: arrangeGroup, sort: arrangeSort, oldestFirst: arrangeOldestFirst } = resolveInboxArrange(s);
+  const { sort: arrangeSort, oldestFirst: arrangeOldestFirst } = resolveInboxArrange(s);
   const sortPlaceOf = arrangeSort === "priority" ? priorityPlaceOf : null;
   const arrangeOf = useMemo(() => ({ sort: arrangeSort, oldestFirst: arrangeOldestFirst }), [arrangeSort, arrangeOldestFirst]);
   const arranged = useCallback(
@@ -1862,9 +1858,6 @@ function SessionListPanelImpl({
     () => inboxViewModes({ hasPriorities: prioritiesOn, hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1, hasBrowser: browserTabsByConv.size > 0 || viewMode === "browser" }),
     [prioritiesOn, visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length, browserTabsByConv.size > 0 || viewMode === "browser"],
   );
-  // What the Group by and Sort by menus offer, under the same availability rules.
-  const groupOptions = useMemo(() => groupsOfModes(viewModes), [viewModes]);
-  const sortOptions = useMemo((): InboxSort[] => (prioritiesOn ? ["recent", "created", "priority"] : ["recent", "created"]), [prioritiesOn]);
   const viewModesKey = showViewTabs ? viewModes.join(",") : "";
   useWatchEffect(() => {
     if (!viewModesKey) return;
@@ -1877,25 +1870,6 @@ function SessionListPanelImpl({
     if (!favoritesView) return null;
     return favoriteSections(allFavorites, globalSubByParent, chipMatch?.match);
   }, [favoritesView, allFavorites, globalSubByParent, chipMatch]);
-  // The cards the view on screen draws under a filter state, through the calls
-  // that draw it above: every Filter menu total and ⇧ preview (the menu calls
-  // it only while open, for each row's resulting filter).
-  const cardsFor = (state: Parameters<typeof chipFilterOpts>[0]): number => {
-    const chip = chipMatchOf(chipFilterOpts(state, bucketByConv));
-    if (favoritesView) return favoriteSections(allFavorites, globalSubByParent, chip?.match).count;
-    if (flatView) return withoutShortRowOpen(flatFor(chip)).length;
-    if (viewMode === "browser") return browserFor(chip).length;
-    const f = filterRail(railRows, chip, messagesOf, Date.now());
-    const rows = lensRowsOf(f);
-    if (viewMode === "trigger") { const v = triggerFor(f, chip); return groupedCardCount(v.triggerGroups, v.projectGroups); }
-    if (viewMode === "bucket") { const v = bucketViewOf(rows); return groupedCardCount(v.labelGroups, v.projectGroups); }
-    if (viewMode === "plan") { const v = planViewOf(rows); return groupedCardCount(v.planGroups, v.projectGroups); }
-    if (viewMode === "machine") { const v = machineViewOf(rows); return groupedCardCount(v.machineGroups, v.projectGroups); }
-    if (isOrgLensMode(viewMode)) { const v = orgLensViewOf(viewMode, rows); return groupedCardCount(v.groups, v.projectGroups); }
-    const st = useInboxStore.getState();
-    const queue = buildDecisionQueue(st.sessionDecisions, st.sessions, st.questionResolutions, meId ?? undefined, pendingSendIdsOf(st, Date.now()));
-    return decisionCardCount(queue, (id) => isPriorityCard(st.sessionDecisions?.[id]), matchesIdOf(chip), f.questions) + statusCardCount(f);
-  };
   // Machines are a filter only once sessions run on more than one.
   const machineChips = namedMachineCounts.length > 1 ? namedMachineCounts : NO_MACHINE_CHIPS;
 
@@ -2582,10 +2556,18 @@ function SessionListPanelImpl({
             <X className="w-3 h-3 text-sol-text-dim group-hover:text-sol-text" />
           </button>
         )}
-        {/* Filter, Group and Sort: what the list holds, its sections, and the
-            order inside each. Which sessions show (the team's, old ones) is
-            the Filter menu's Show section. */}
-        <RailFilterMenu
+        {showViewTabs && (
+          <InboxViewPicker
+            value={viewMode}
+            onChange={s.setInboxViewMode}
+            modes={viewModes}
+            oldestFirst={oldestFirst}
+            onOldestFirstChange={s.setInboxOldestFirst}
+            noProject={noProject}
+            onNoProject={s.setInboxNoProject}
+          />
+        )}
+        <LabelChipsRow
           bucketCounts={bucketCounts}
           projectCounts={projectCounts}
           projectPathByName={projectPathByName}
@@ -2594,16 +2576,7 @@ function SessionListPanelImpl({
           workspaceCounts={workspaceCounts}
           priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : priorityCounts}
           dropSessionOnLabel={dropSessionOnLabel}
-          cardsFor={cardsFor}
-          showTeam={!favoritesView}
-          teamScope={inboxScope === "team"}
-          onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
-          oldCount={!favoritesView ? oldCount : 0}
-          showOld={showAllSessions}
-          onShowOld={(on) => s.setShowOldSessions(on)}
         />
-        {showViewTabs && <InboxGroupMenu value={arrangeGroup} groups={groupOptions} onChange={s.setInboxGroup} noProject={noProject} onNoProject={s.setInboxNoProject} />}
-        {showViewTabs && <InboxSortMenu value={arrangeSort} sorts={sortOptions} direction={arrangeHasDirection({ group: arrangeGroup, sort: arrangeSort })} oldestFirst={arrangeOldestFirst} onChange={s.setInboxSort} onOldestFirst={s.setInboxOldestFirst} />}
         {/* The rail header's tools: the blocked-fleet alert when there is
             one, then one menu for how the list is shown (team scope,
             subagents, old sessions, the bars under cards, favorites). The
@@ -2636,11 +2609,17 @@ function SessionListPanelImpl({
             </button>
           )}
           <InboxViewOptions
+            showTeam={!favoritesView}
+            teamScope={inboxScope === "team"}
+            onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
             subagentCount={!favoritesView ? totalSubagentCount : 0}
             subagentRows={subagentRows}
             onSubagentRows={(value) => s.updateClientUI({ subagent_rows: value })}
             subagentFilter={subagentFilter}
             onSubagentFilter={(value) => s.updateClientUI({ subagent_filter: value })}
+            oldCount={!favoritesView ? oldCount : 0}
+            showOld={showAllSessions}
+            onShowOld={(on) => s.setShowOldSessions(on)}
             showCardBars={!favoritesView && (scheduleRowsView.length > 0 || anyLiveBars)}
             cardBars={cardBars}
             onCardBars={(value) => s.updateClientUI({ card_bars: value })}
