@@ -1,8 +1,8 @@
 // A run whose machine went away for good stayed `running` for ever: only that machine's own daemon looks for its dead
 // runners (workflow_runs.liveRunsForDevice), and a queued resume waits for a slot on it. On Dec 17 two machines went
 // offline and left 15 such runs (ct-117625). This sweep ends them, saying whether each one's branch is on origin, and
-// the death takes the path of a checkout that is gone (machineDeaths.noteMachineDeath): a line's run goes back in the
-// line's queue for another machine, anything else stops with a blocker its people are told of.
+// machineDeaths.noteMachineDeath says what follows: a line's run that never got past its start goes back in the line's
+// queue for another machine, anything else stops with a blocker its people are told of.
 //
 // A paused run waits on a person, not a machine, so it is left until its card is answered (it reads running then). So is
 // one whose task has a card still open, or a blocker: whoever parked it says when it goes on. A machine kept for its
@@ -29,8 +29,6 @@ export const GONE_AFTER_MS = 7 * 24 * HOUR;
 /** Runs ended in one pass, an hour apart: each may start work elsewhere, so a machine that held many hands them over slowly. */
 export const GONE_PER_PASS = 1;
 const RUNS_READ = 200;
-/** How a gone machine's fail reason ends when what the run made can be fetched by another machine. */
-export const BRANCH_ON_ORIGIN = "is on origin";
 
 type Ctx = { db: any };
 
@@ -81,7 +79,7 @@ export const end = internalMutation({
     const run = await ctx.db.get(args.run_id);
     const gone = run && (await goneMachine(ctx, run, now));
     if (!run || !gone) return false;
-    const where = args.on_origin ? `its branch ${args.branch} ${BRANCH_ON_ORIGIN}` : `its work${args.branch ? ` (${args.branch})` : ""} was not found on origin`;
+    const where = args.on_origin ? `its branch ${args.branch} is on origin` : `its work${args.branch ? ` (${args.branch})` : ""} was not found on origin`;
     const reason = `its machine is gone: ${gone.name} has been offline for ${gone.days} days, and ${where}`;
     if (run.status === "failed") await ctx.db.patch(run._id, { resume_queued: undefined, fail_reason: reason, updated_at: now });
     else await cancelCore(ctx, run, now, reason);

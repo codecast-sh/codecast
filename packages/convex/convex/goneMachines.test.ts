@@ -1,5 +1,6 @@
-// A run on a machine that went offline for good ends and, when what it made is on origin, goes back in its line's queue
-// for another machine (goneMachines.ts, ct-117625). Through the sweep and the death's own reading, under convex-test.
+// A run on a machine that went offline for good ends: one that never got past its start goes back in its line's queue for
+// another machine, and started work stays stopped with a blocker saying where it is (goneMachines.ts, ct-117625).
+// Through the sweep and the death's own reading, under convex-test.
 import { afterEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
@@ -46,15 +47,15 @@ async function world(o: { seen?: number } = {}) {
 }
 
 describe("runs on a machine that is gone", () => {
-  test("a line's run whose branch is on origin ends, and its problem is back in the line's queue", async () => {
+  test("a line's started run ends once, and its work is not built again: its blocker says the branch is on origin", async () => {
     const w = await world();
     const { task, run } = await w.newRun();
     expect(await w.plan()).toMatchObject([{ run_id: run, branch: "codecast/onefix-ct-1" }]);
     expect(await w.end(run, true)).toBe(true);
     expect(await w.get(run)).toMatchObject({ status: "failed", fail_reason: "its machine is gone: Mini has been offline for 7 days, and its branch codecast/onefix-ct-1 is on origin" });
     const t = await w.get(task);
-    expect([t.status, t.workflow_run_id]).toEqual(["open", undefined]);
-    expect(await w.notes(task)).toEqual([expect.stringMatching(/^note: Build could not go on: its machine is gone: .*ct-1 is back in the line's queue/)]);
+    expect([t.status, t.workflow_run_id]).toEqual(["in_progress", run]);
+    expect(await w.notes(task)).toEqual([expect.stringMatching(/^blocker: Build could not go on: its machine is gone: .* its branch codecast\/onefix-ct-1 is on origin\. A fresh run would start over without that work, so none starts by itself\./)]);
     // Once: the next pass has nothing left to end.
     expect(await w.plan()).toEqual([]);
     expect(await w.end(run, true)).toBe(false);
@@ -65,7 +66,7 @@ describe("runs on a machine that is gone", () => {
     const gate = { gate_node_id: "build", gate_choices: [{ key: "S", label: "[S] Ship", target: "a" }, { key: "D", label: "[D] Drop", target: "b" }] };
     const cases: Array<[Record<string, unknown>, boolean, string]> = [
       [{}, false, "was not found on origin"],
-      [{ workflow_id: w.ids.change }, true, "The line does not start this run's flow"],
+      [{ workflow_id: w.ids.change, current_node_id: undefined, node_statuses: [] }, true, "The line does not start this run's flow"],
       [{ ...gate, gate_response: "D" }, true, `Its card was answered "Drop"`],
       // Past its gate, a Drop still stands.
       [{ ...gate, gate_node_id: "decide", gate_response: "D" }, true, `Its card was answered "Drop"`],
