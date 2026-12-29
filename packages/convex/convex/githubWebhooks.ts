@@ -72,7 +72,7 @@ import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
 import { type Actor, isFailingCheck, tellFailure, tellGreen, tellHeardBefore } from "./lib/checksGreen";
-import { githubProcessorOf } from "./lib/githubProcessors";
+import { countFailedTry, githubProcessorOf } from "./lib/githubProcessors";
 import { headReadSince, hearNews, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
 import { foldCheck, type HeldChecks, isSyntheticSuite } from "./lib/checkEntries";
 
@@ -1126,19 +1126,26 @@ type CheckItem = { entry: CheckEntry; actor: Actor; sha?: string };
  *
  * `settled` collects PRs whose checks just settled so the caller can ask for
  * their merge state once; without it the refresh is scheduled here.
+ * `again`: an earlier try threw partway, so only what no one was told is told.
  */
 async function applyChecksToPR(
   ctx: any,
   pr: Doc<"pull_requests">,
   items: CheckItem[],
   settled?: Set<Id<"pull_requests">>,
+  again = false,
 ): Promise<void> {
   const before = pr.checks_state;
   let held = pr as HeldChecks;
-  for (const { entry, sha } of items) held = foldCheck(held, sha ? { ...entry, sha } : entry);
+  const news: CheckItem[] = [];
+  for (const item of items) {
+    const { entry, sha } = item;
+    const next = foldCheck(held, sha ? { ...entry, sha } : entry);
+    if (next !== held && (!sha || !pr.head_sha || sha === pr.head_sha)) news.push(item);
+    held = next;
+  }
   const result = await patchPullRequest(ctx, pr._id, { checks: held.checks ?? [], ...(held.checks_aside?.length ? { checks_aside: held.checks_aside } : {}) });
-  items = items.filter((i) => !i.sha || !pr.head_sha || i.sha === pr.head_sha);
-  if (!result || !items.length) return;
+  if (!result || !news.length) return;
   const updated = result.pr;
 
   // When the checks settle, ask GitHub to recompute whether the branch merges.
@@ -1149,14 +1156,15 @@ async function applyChecksToPR(
   // and asking on every one spent two API calls per PR per drain: in a CI storm
   // that was ~7,800 merge state reads an hour, which ran the installation out of
   // its rate limit and failed PR webhook processing with it (2026-11-30).
-  const settledNow = updated.checks_state !== before || items.some((i) => i.entry.status !== "completed");
-  if (settledNow && items.some((i) => i.entry.status === "completed") && updated.checks_state !== "pending") {
+  const settledNow = again || updated.checks_state !== before || news.some((i) => i.entry.status !== "completed");
+  if (settledNow && news.some((i) => i.entry.status === "completed") && updated.checks_state !== "pending") {
     if (settled) settled.add(updated._id);
     else await scheduleMergeStateRefreshes(ctx, [updated._id], CHECK_MERGE_STATE_DELAY_MS);
   }
 
-  for (const { entry, actor } of items) if (isFailingCheck(entry)) await tellFailure(ctx, updated, entry, actor);
-  if (updated.checks_state === "success" && before !== "success") await tellGreen(ctx, updated, items[items.length - 1].actor);
+  if (again) return await tellHeardBefore(ctx, updated);
+  for (const { entry, actor } of news) if (isFailingCheck(entry)) await tellFailure(ctx, updated, entry, actor);
+  if (updated.checks_state === "success" && before !== "success") await tellGreen(ctx, updated, news[news.length - 1].actor);
 }
 
 /** A check_run delivery as the check entry it adds and the PRs it belongs to. */
@@ -1336,44 +1344,54 @@ export const drainCiEvents = internalMutation({
       }
       return { events: 0, prs: 0, settled: 0, failed: [] as string[] };
     }
-    // A patch rewrites the whole row, and the row is mostly its payload (~16 KB
-    // a delivery). Nothing reads a drained payload again (the row stays for
-    // delivery_id dedupe until the prune), so it goes in the same write. Keeping
-    // it made each batch of 50 write ~0.8 MB, and a CI storm's drains pushed prod
-    // past its write limit, refusing message delivery writes (2026-11-10).
-    for (const event of events) await ctx.db.patch(event._id, { processed: true, payload: "" });
-
-    const of = (type: string) => events.filter((e) => e.event_type === type).map(parsePayload).filter(Boolean);
+    type Event = (typeof events)[number];
+    const of = (type: string) => events.filter((e) => e.event_type === type);
     const failed: string[] = [];
-    const attempt = async (what: string, fn: () => Promise<unknown>) => {
+    // What a delivery's own step threw. It stays in the queue for another try.
+    const errors = new Map<Event, unknown>();
+    const attempt = async (what: string, from: Event[], fn: () => Promise<unknown>) => {
       try {
         await fn();
       } catch (error) {
         failed.push(what);
+        for (const event of from) errors.set(event, error);
         console.error(`[githubWebhooks] CI drain ${args.repository}: ${what} failed:`, error);
       }
     };
 
     // Workflow runs first: a check_run reads the triggering event they record.
-    for (const payload of of("workflow_run")) await attempt("workflow_run", () => applyWorkflowRun(ctx, payload));
+    for (const event of of("workflow_run")) await attempt("workflow_run", [event], () => applyWorkflowRun(ctx, JSON.parse(event.payload)));
 
-    const byPr = new Map<Id<"pull_requests">, { pr: Doc<"pull_requests">; items: CheckItem[] }>();
-    for (const payload of of("check_run")) {
-      await attempt("check_run", async () => {
-        const read = await readCheckRun(ctx, payload);
+    const byPr = new Map<Id<"pull_requests">, { pr: Doc<"pull_requests">; items: CheckItem[]; from: Event[] }>();
+    for (const event of of("check_run")) {
+      await attempt("check_run", [event], async () => {
+        const read = await readCheckRun(ctx, JSON.parse(event.payload));
         if (!read?.item) return;
         for (const pr of read.prs) {
-          const group = byPr.get(pr._id) ?? { pr, items: [] };
+          const group = byPr.get(pr._id) ?? { pr, items: [], from: [] };
           group.items.push(read.item);
+          group.from.push(event);
           byPr.set(pr._id, group);
         }
       });
     }
     const settled = new Set<Id<"pull_requests">>();
-    for (const { pr, items } of byPr.values()) await attempt("checks", () => applyChecksToPR(ctx, pr, items, settled));
+    for (const { pr, items, from } of byPr.values()) {
+      await attempt("checks", from, () => applyChecksToPR(ctx, pr, items, settled, from.some((e) => !!e.late_tries)));
+    }
 
     // Suites last: they stand aside for any per-run detail this batch just wrote.
-    for (const payload of of("check_suite")) await attempt("check_suite", () => applyCheckSuite(ctx, payload, settled));
+    for (const event of of("check_suite")) await attempt("check_suite", [event], () => applyCheckSuite(ctx, JSON.parse(event.payload), settled));
+
+    // A patch rewrites the whole row, and the row is mostly its payload (~16 KB
+    // a delivery). Nothing reads a drained payload again (the row stays for
+    // delivery_id dedupe until the prune), so it goes in the same write. Keeping
+    // it made each batch of 50 write ~0.8 MB, and a CI storm's drains pushed prod
+    // past its write limit, refusing message delivery writes (2026-11-10).
+    for (const event of events) {
+      if (errors.has(event)) await countFailedTry(ctx, event, errors.get(event));
+      else await ctx.db.patch(event._id, { processed: true, payload: "" });
+    }
 
     await scheduleMergeStateRefreshes(ctx, [...settled], CHECK_MERGE_STATE_DELAY_MS);
     // A pass that drained anything keeps the claim and looks again; only an empty pass releases.
@@ -1382,7 +1400,7 @@ export const drainCiEvents = internalMutation({
       await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
       await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
     }
-    return { events: events.length, prs: byPr.size, settled: settled.size, failed };
+    return { events: events.length - errors.size, prs: byPr.size, settled: settled.size, failed };
   },
 });
 

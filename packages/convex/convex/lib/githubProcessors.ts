@@ -2,6 +2,8 @@
 // and what lateWebhooks.sweep runs itself when that job has not started. Null = none of its own (a CI delivery is its
 // repository's drain's, an issue is issue sync's).
 import { internal } from "../_generated/api";
+import type { MutationCtx } from "../_generated/server";
+import type { Doc } from "../_generated/dataModel";
 
 export type GithubProcessor = { run: "action" | "mutation"; fn: any };
 
@@ -20,4 +22,15 @@ export function githubProcessorOf(eventType: string, action: string | undefined)
     case "pull_request_review_thread": return { run: "mutation", fn: w.processReviewThreadEvent };
     default: return null;
   }
+}
+
+/** Tries before a delivery that cannot be worked off is marked processed and logged. */
+export const LATE_TRIES_MAX = 3;
+
+/** Working off a delivery threw: count it, and take the delivery out of its queue after the last try. */
+export async function countFailedTry(ctx: Pick<MutationCtx, "db">, event: Doc<"github_webhook_events">, error: unknown): Promise<void> {
+  const late_tries = (event.late_tries ?? 0) + 1;
+  const over = late_tries >= LATE_TRIES_MAX;
+  if (over) console.error(`GitHub delivery ${event.event_type} ${event.delivery_id} given up after ${late_tries} tries:`, error);
+  await ctx.db.patch(event._id, { late_tries, ...(over ? { processed: true } : {}) });
 }
