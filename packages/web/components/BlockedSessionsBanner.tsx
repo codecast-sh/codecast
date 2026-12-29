@@ -239,10 +239,14 @@ export function BlockedSessionsBanner({
   const devices = accountData?.devices ?? [];
   const deviceById = new Map(devices.map((d) => [d.device_id, d]));
   const executorFor = laneExecutor(devices);
+  // The account chosen for a machine: the person's pick, else the one that
+  // machine itself recommends. A recommendation is never another machine's.
+  const proposalKey = proposal?.target_email ? `email:${proposal.target_email}` : null;
+  const accountOn = (deviceId: string) => onAccount[deviceId] ?? (proposalKey && deviceId === proposal?.device_id ? proposalKey : undefined);
   // Accounts belong to machines, so the banner answers per group of machines
   // that hold the same ones (lib/blockedLanes): a laptop can switch while the
   // line hosts wait for their own pool to reset.
-  const lanes = blockedLanes({ sessions: revivable, executorFor, loginMachineFor: loginMachine(devices, now), pool: accountPool, pickedOn: (id) => onAccount[id], now });
+  const lanes = blockedLanes({ sessions: revivable, executorFor, loginMachineFor: loginMachine(devices, now), pool: accountPool, pickedOn: accountOn, now });
   const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
   // Where every session stopped on login, the sign-in is the remedy. In a mixed
   // fleet the banner leads with continue or switch, and a loud sign-in under
@@ -254,11 +258,9 @@ export function BlockedSessionsBanner({
   const signInIds = acted.filter((sess) => signIn?.sessionIds.includes(sess._id)).map((sess) => sess._id);
   // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
   const recoveryDevice = devices.find((d) => !d.is_remote);
-  // The proposal belongs to the lane whose machines hold the account it names.
-  const proposalKey = proposal?.target_email ? `email:${proposal.target_email}` : null;
-  const proposedLane = proposalKey ? lanes.find((lane) => lane.accounts.some((a) => a.key === proposalKey)) : undefined;
+  const proposedLane = lanes.find((lane) => lane.devices.some((d) => d.device_id === proposal?.device_id) && lane.accounts.some((a) => a.key === proposalKey));
   const targetOf = (lane: BlockedLane): LaneAccount | undefined =>
-    laneTarget(lane, lane.devices.map((d) => onAccount[d.device_id]).find((key) => key !== undefined) ?? (lane === proposedLane ? proposalKey! : undefined));
+    laneTarget(lane, lane.devices.map((d) => accountOn(d.device_id)).find((key) => key !== undefined));
   const setLaneAccount = (lane: BlockedLane, key: string) => setOnAccount((m) => ({ ...m, ...Object.fromEntries(lane.devices.map((d) => [d.device_id, key])) }));
   // Only a lane that can continue has anything to restart; a waiting lane's
   // sessions are not offered as ticks that could never act.
