@@ -13,6 +13,7 @@ import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileS
 import { convexUrlOf } from "../remote/convexClient.js";
 import { copiesToEntry } from "../remote/recordsHost.js";
 import { sshBase, sshDestination } from "../remote/session-move.js";
+import { registerHostSignOutCommand } from "./signOut.js";
 
 /** `names`: the profiles. `own`: the files no laptop pushed, which a push keeps (agentAuthReceiver.py.ts). */
 export interface HostAws { names: string[]; own: string[] }
@@ -160,4 +161,5 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
         process.exit(1);
       }
     });
+  registerHostSignOutCommand(hosts);
 }
