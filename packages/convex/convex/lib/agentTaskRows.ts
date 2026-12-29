@@ -161,6 +161,13 @@ export function nextRecurringSlot(task: Pick<Doc<"agent_tasks">, "interval_ms" |
   return slot + (Math.floor((now - slot) / task.interval_ms) + 1) * task.interval_ms;
 }
 
+/** A delivered event firing consumes what it saw. Events received after its
+ * claim remain due for the next run; an empty subscription stays disarmed. */
+export function eventBatchAfterFiring(task: Pick<Doc<"agent_tasks">, "pending_events">, now: number): Pick<Doc<"agent_tasks">, "pending_events" | "run_at"> {
+  const late = (task.pending_events ?? []).filter((event) => event.after_claim);
+  return { pending_events: late.length ? late : undefined, run_at: late.length ? now : undefined };
+}
+
 // Re-arm a retired schedule. Exists for the hide-gesture affordance: killing a
 // session cancels its injecting schedules as a side effect (see
 // cancelTasksBoundToConversation), and both the "Keep schedule" toast action
@@ -395,15 +402,20 @@ async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId:
   let rearmed = 0;
   let left = 0;
   const unmark = { canceled_on_kill_at: undefined, canceled_on_kill_from: undefined };
-  for (const task of await tasksOriginatedBy(ctx, conversationId)) {
+  for (let task of await tasksOriginatedBy(ctx, conversationId)) {
     if (task.status !== "completed" || !task.canceled_on_kill_at) continue;
     if (String(task.user_id) !== String(userId) || task.canceled_on_kill_at < since) {
       left++;
       continue;
     }
     if (await firingLanded(ctx, task)) {
-      await patchTask(ctx, task, unmark);
-      continue;
+      if (task.schedule_type === "once") {
+        await patchTask(ctx, task, unmark);
+        continue;
+      }
+      const batch = eventBatchAfterFiring(task, Date.now());
+      await patchTask(ctx, task, batch);
+      task = { ...task, ...batch };
     }
     const pause = await pauseOnReturn(ctx, task);
     if (pause) await patchTask(ctx, task, { status: "paused", ...unmark, ...pause });
@@ -412,11 +424,11 @@ async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId:
   return { rearmed, left };
 }
 
-/** Whether a once trigger caught mid-firing had its message reach the session,
- *  or on its way there: armed again it would fire twice. A message the stop
+/** Whether a one-shot or event firing had its message reach the session,
+ *  or is on its way there: replaying it would deliver twice. A message the stop
  *  cancelled before any machine took it never landed. */
 async function firingLanded(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<boolean> {
-  if (task.schedule_type !== "once" || task.canceled_on_kill_from !== "running" || task.firing_claimed_at === undefined) return false;
+  if ((task.schedule_type !== "once" && task.schedule_type !== "event") || task.canceled_on_kill_from !== "running" || task.firing_claimed_at === undefined) return false;
   const since: Doc<"pending_messages">[] = await ctx.db.query("pending_messages")
     .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", task.originating_conversation_id).gte("created_at", task.firing_claimed_at))
     .collect();
