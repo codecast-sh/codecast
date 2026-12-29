@@ -299,6 +299,22 @@ describe("whose Ship a card takes after a hand-off", () => {
     expect(owners(tables)).toEqual([MGR, HOST].sort());
   });
 
+  test("taken back after that, it returns to the people it was first asked of alone, on any card", async () => {
+    for (const options of [[{ label: "Ship" }, { label: "Revise" }], [{ label: "Keep" }, { label: "Switch" }]]) for (const last of ["pass", "escalate"] as const) {
+      const { ctx, tables, sd } = await world();
+      const row = () => tables.session_decisions[0];
+      Object.assign(row(), { options });
+      await handOn(ctx, MGR, sd, HOST);
+      await handOn(ctx, MATE, sd, MATE);
+      if (last === "escalate") expect(await escalateCore(ctx, MATE, sd, "Not mine")).toMatchObject({ escalated: true });
+      expect(owners(tables)).toEqual([MGR, HOST].sort());
+      expect(await unassignCore(ctx, MGR, sd)).toEqual({ unassigned: true });
+      expect(row().asked_user_ids).toEqual([MGR]);
+      expect(inboxOf(tables, String(row()._id))).toEqual([MGR]);
+      expect(owners(tables)).toEqual([MGR]);
+    }
+  });
+
   test("a team admin takes over an absent colleague's card, and an escalation counts for the people above", async () => {
     const taken = await world();
     await handOn(taken.ctx, ADMIN, taken.sd, ADMIN);

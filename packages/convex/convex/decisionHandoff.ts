@@ -81,10 +81,11 @@ async function openForHandoff(ctx: Ctx, userId: Id<"users">, decisionId: string)
 }
 
 // The people it was asked of before anyone handed it on: taking the hand-off back returns it to them.
-// A hand-off by someone who did not hold the card (`byHolder` false) keeps everyone whose Ship it took until then.
-function handoffFrom(row: DecisionRow, byHolder = true): Id<"users">[] | undefined {
-  if (!row.passed_to) return row.asked_user_ids;
-  return byHolder ? row.passed_to.from : answerOwners(row);
+// A hand-off by someone who did not hold the card (`byHolder` false) leaves the Ship with everyone it was with until
+// then, someone it had been handed to included: they are named apart (`owners`), since taking it back is not to them.
+function handedOn(row: DecisionRow, byHolder: boolean): Pick<NonNullable<DecisionRow["passed_to"]>, "from" | "owners"> {
+  const from = row.passed_to ? row.passed_to.from : row.asked_user_ids;
+  return { ...(from ? { from } : {}), ...(row.passed_to && !byHolder ? { owners: answerOwners(row) } : {}) };
 }
 
 async function noticeHandoff(ctx: Ctx, row: DecisionRow, type: "decision_passed" | "decision_escalated", by: Id<"users">, to: Id<"users">[], note: string | undefined) {
@@ -120,8 +121,7 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
   if (approvalRefusal) return { error: approvalRefusal };
   const now = Date.now();
   const note = cleanNote(rawNote);
-  const from = handoffFrom(row, by_holder);
-  const passed_to = { ...to, by: userId, at: now, by_holder, ...(from ? { from } : {}), ...(note ? { note } : {}) };
+  const passed_to = { ...to, by: userId, at: now, by_holder, ...handedOn(row, by_holder), ...(note ? { note } : {}) };
   if (to.kind === "user") {
     const target = await ctx.db.get(to.id as Id<"users">);
     if (!target || target.is_bot) return { error: "Pass it to a person or a role" };
@@ -235,9 +235,8 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   const now = Date.now();
   // The server picks whom it climbs to from the owner, so it counts as the owner's own hand-off when the card is theirs to give.
   const by_holder = answerOwners(row).some((id) => String(id) === String(ownerId)) || (await mayHandOn(ctx, userId, row, teamId));
-  const from = handoffFrom(row, by_holder);
   // A pass to the first of them, so ownership moves and re-asks keep it where it was sent; the others share the card.
-  const passed_to = { kind: "user" as const, id: String(to[0]), by: userId, at: now, note, by_holder, ...(from ? { from } : {}) };
+  const passed_to = { kind: "user" as const, id: String(to[0]), by: userId, at: now, note, by_holder, ...handedOn(row, by_holder) };
   await ctx.db.patch(row._id, {
     passed_to,
     escalated: { by: userId, at: now, note, to },
