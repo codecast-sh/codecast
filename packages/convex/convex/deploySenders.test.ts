@@ -145,6 +145,18 @@ describe("a send its machine cannot take moves to a standby", () => {
     }
   });
 
+  test("disk refusal moves once and never moves a send that already ran", async () => {
+    const note = "Stopped at Send: device short of disk: /srv on disk 99% full";
+    for (const sent of [false, true]) {
+      const { t, ctx } = await world();
+      await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+      if (sent) t.deploys[0].sent_at = NOW;
+      await fail(ctx, note);
+      expect(t.deploys[0].device_id).toBe(sent ? PRIMARY : STANDBY);
+      expect(t.daemon_commands).toHaveLength(sent ? 1 : 2);
+    }
+  });
+
   test("which stops are the machine's", () => {
     expect(machineStoppedSend("Stopped at Send: device busy: could not make worktree x in time (all 2 materialize slots on this machine stayed taken)")).toStartWith("device busy:");
     expect(machineStoppedSend("Stopped at Send: This checkout (at abc1234) is behind def5678, and could not make a worktree at def5678 to run from after 3 tries: refused")).toContain("could not make a worktree");
