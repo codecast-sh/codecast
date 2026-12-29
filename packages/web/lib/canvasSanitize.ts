@@ -116,6 +116,16 @@ export function sanitizeCanvasHtml(code: string): string {
   return getPurify().sanitize(code, PURIFY_CONFIG);
 }
 
+/** A diagram's SVG under the canvas's rules. Mermaid writes its labels as HTML inside foreignObject, which stays. */
+export function sanitizeDiagramSvg(svg: string): string {
+  return getPurify().sanitize(svg, {
+    ...PURIFY_CONFIG,
+    ADD_TAGS: [...PURIFY_CONFIG.ADD_TAGS, "foreignobject"],
+    ADD_ATTR: [...PURIFY_CONFIG.ADD_ATTR, "dominant-baseline"],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+  });
+}
+
 export function sanitizeCanvasElement(element: Element): void {
   getPurify().sanitize(element, { ...PURIFY_CONFIG, IN_PLACE: true });
 }
