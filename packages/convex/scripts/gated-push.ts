@@ -231,10 +231,12 @@ async function baseRemote(): Promise<string> {
 export function treeIsFreshAgainst(remote: string, root = ROOT, fetchTimeoutMs = 20_000): GateIO["treeIsFresh"] {
   return async () => {
     // The last-known <remote>/main says nothing about what landed since, so a
-    // failed or hanging fetch is no answer.
-    const fetched = await run(["git", "fetch", remote, "--quiet"], { cwd: root, timeoutMs: fetchTimeoutMs });
+    // failed or hanging fetch is no answer. Main is asked for by name: a plain
+    // fetch succeeds without it in a clone that tracks other branches only.
+    const main = `refs/remotes/${remote}/main`;
+    const fetched = await run(["git", "fetch", "--quiet", remote, `+refs/heads/main:${main}`], { cwd: root, timeoutMs: fetchTimeoutMs });
     if (fetched.code !== 0) return "unfetched";
-    const r = await run(["git", "merge-base", "--is-ancestor", `${remote}/main`, "HEAD"], { cwd: root, timeoutMs: 30_000 });
+    const r = await run(["git", "merge-base", "--is-ancestor", main, "HEAD"], { cwd: root, timeoutMs: 30_000 });
     return r.code === 0;
   };
 }
