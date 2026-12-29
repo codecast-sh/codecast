@@ -166,6 +166,42 @@ describe("a card held by a role that may only recommend on it", () => {
   });
 });
 
+describe("a holder's pass to whoever a reader already gave the card to", () => {
+  const already = { error: "It is already theirs" };
+  const same = (w: any, by: any, to: any) => passCore(w.ctx, by, "sd-1", to);
+
+  test("makes it the role's to answer, once; a reader's second pass changes nothing", async () => {
+    const w = await world();
+    const to = { kind: "role", id: HEAD } as const;
+    expect(await same(w, HOST, to)).toEqual({ passed: true });
+    expect(await same(w, HOST, to)).toEqual(already);
+    expect(await same(w, BOSS, to)).toEqual({ passed: true });
+    expect(await same(w, BOSS, to)).toEqual(already);
+    expect((await w.ship()).error).toBeUndefined();
+    expect(w.run().status).toBe("running");
+  });
+
+  test("makes the person's Ship count, once; what ships nothing was theirs already", async () => {
+    const to = { kind: "user", id: HOST } as const;
+    const w = await world();
+    Object.assign(w.tables.conversations.find((c: any) => c._id === "conversations_plain"), { team_id: TEAM, is_private: false, team_visibility: "full" });
+    expect(await same(w, HOST, to)).toEqual({ passed: true });
+    expect(await same(w, HOST, to)).toEqual(already);
+    expect(await same(w, BOSS, to)).toEqual({ passed: true });
+    expect(await same(w, BOSS, to)).toEqual(already);
+    // Taken back, it is the person's it was asked of.
+    expect(w.row().passed_to.from).toEqual([BOSS]);
+    expect((await answerCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", answer_index: 0 })).error).toBeUndefined();
+    expect(w.run()).toMatchObject({ status: "running", gate_response: "S" });
+
+    const plain = await world();
+    Object.assign(plain.tables.conversations.find((c: any) => c._id === "conversations_plain"), { team_id: TEAM, is_private: false, team_visibility: "full" });
+    Object.assign(plain.row(), { workflow_run_id: undefined, gate_node_id: undefined, options: [{ label: "Keep" }, { label: "Switch" }] });
+    expect(await same(plain, HOST, to)).toEqual({ passed: true });
+    expect(await same(plain, BOSS, to)).toEqual(already);
+  });
+});
+
 describe("the account a role runs as, on a card the role holds", () => {
   const LEAD = "org_roles_lead" as any;
   const byPass = (w: any) => passCore(w.ctx, BOSS, "sd-1", { kind: "role", id: HEAD });
