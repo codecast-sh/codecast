@@ -171,8 +171,9 @@ Host rules: the receiver refuses (exit 3, nothing written) when the bundle's
 `user_id` differs from the host's `~/.codecast/config.json` (the stamp
 `~/.codecast/agent-auth-origin.json` decides only when that file has no
 user); a host `~/.codex/auth.json` with a newer `last_refresh` is kept
-(`kept: codex host-fresher` — run `codex login` on the laptop to re-own the
-grant); the host's codex profile snapshots are removed whenever codex auth is
+(`kept: codex host-fresher`). Leave it at that: a new Codex sign-in on the laptop
+first ends the login already in use, and so signs out every machine that has it.
+The host's codex profile snapshots are removed whenever codex auth is
 carried or removed; `[projects."<path>"] trust_level = "trusted"` is
 appended to `~/.codex/config.toml` for the repo checkout (worktrees under it
 inherit trust) and for a moved session's directory (`cast remote move`).
