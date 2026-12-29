@@ -65,13 +65,30 @@ export function workspaceLabel(s: WorkspaceState, workspace: string | null): str
   return (s.teams ?? []).find((t) => t._id === workspace)?.name ?? tActive("another team");
 }
 
+/** The team sharing a layout puts it in front of: the one it is shared with,
+ *  else the one it opens in, and for a personal one the team on screen. Null
+ *  when there is none. */
+export function workbenchShareTeam(s: WorkspaceState, v: SavedViewRow): string | null {
+  return (v.shared ? v.team_id : workbenchWorkspace(v) ?? s.clientState.ui?.active_team_id) ?? null;
+}
+
+/** Where a layout saved or updated now opens: the workspace on screen. */
+const opensHere = (s: WorkspaceState) => ({
+  description: tActive("Opens in {workspace}", { workspace: workspaceLabel(s, s.clientState.ui?.active_team_id ?? null) }),
+});
+
 /** Save the current arrangement as a layout, and say where it opens. */
 export function saveCurrentWorkbench(name: string, path?: string) {
   const s = useInboxStore.getState();
   s.saveWorkbench(name, path);
-  toast.success(tActive("Saved the layout \"{name}\"", { name }), {
-    description: tActive("Opens in {workspace}", { workspace: workspaceLabel(s, s.clientState.ui?.active_team_id ?? null) }),
-  });
+  toast.success(tActive("Saved the layout \"{name}\"", { name }), opensHere(s));
+}
+
+/** Overwrite a layout with the current arrangement, and say where it now opens. */
+export function updateCurrentWorkbench(v: { _id: string; name: string }, path?: string) {
+  const s = useInboxStore.getState();
+  s.updateWorkbench(v._id, path);
+  toast.success(tActive("\"{name}\" now matches the current layout", { name: v.name }), opensHere(s));
 }
 
 /** A layout's place in the viewer's order. The client key outlives the swap

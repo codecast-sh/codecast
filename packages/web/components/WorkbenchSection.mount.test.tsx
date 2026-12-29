@@ -202,7 +202,8 @@ test("sharing goes to the team the layout opens in, and neither sharing nor copy
     clientState: { ...s.clientState, ui: { ...s.clientState.ui, active_team_id: T2, layout_order: undefined } },
   }) as any);
   const view = (id: string) => (useInboxStore.getState().savedViews as any)[id];
-  const share = (id: string) => click(rowEl(id).querySelector<HTMLElement>('button[title="Share with your team"]')!);
+  const shareButton = (id: string) => rowEl(id).querySelector<HTMLElement>("[data-share-layout]")!;
+  const share = (id: string) => click(shareButton(id));
   const root = createRoot(document.getElementById("root")!);
   try {
     await React.act(async () => root.render(<WorkbenchSection isNarrow={false} />));
@@ -217,10 +218,23 @@ test("sharing goes to the team the layout opens in, and neither sharing nor copy
     assert.deepEqual([byName("Mine copy").prefs.workspace, byName("Mine copy").team_id], [null, undefined]);
     assert.deepEqual([byName("Union copy").prefs.workspace, byName("Union copy").team_id], [T1, T1]);
 
+    // Each button names its team before the press, and the same one after it.
+    assert.deepEqual(["mine", "union", "gone"].map((id) => shareButton(id).title), ["Share with Codecast", "Share with Union", "Can't be shared: saved in a workspace you don't have access to"]);
     await share("union");
     assert.deepEqual([view("union").shared, view("union").team_id, view("union").prefs.workspace], [true, T1, T1]);
     await share("mine");
     assert.deepEqual([view("mine").shared, view("mine").team_id, view("mine").prefs.workspace], [true, T2, null], "shared with the team on screen, still opens in Personal");
+    // An owner's update from Codecast moves where Union's layout opens, not who it is shared with.
+    const { toast } = await import("sonner");
+    await click(rowEl("union").querySelector<HTMLElement>('button[title="Update to the current layout"]')!);
+    assert.equal(view("union").prefs.workspace, T2);
+    const said = toast.getHistory().at(-1) as any;
+    assert.deepEqual([said.title, said.description], ['"Union" now matches the current layout', "Opens in Codecast"]);
+    assert.deepEqual(["mine", "union"].map((id) => shareButton(id).title), ["Stop sharing with Codecast", "Stop sharing with Union"]);
+    await React.act(async () => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, active_team_id: undefined } } }) as any));
+    assert.equal(shareButton("mine").title, "Stop sharing with Codecast");
+    await share("mine");
+    assert.equal(shareButton("mine").title, "Switch to a team to share this layout");
     await share("gone");
     assert.ok(!view("gone").shared, "a team you are not in cannot be shared with");
   } finally {

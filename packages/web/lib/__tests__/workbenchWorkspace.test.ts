@@ -1,9 +1,10 @@
 // A layout holds the workspace it was saved in and goes back to it when opened,
 // through the switch that moves both the server's pointer and the web's mirror.
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { createWorkspace } from "../../store/workspace";
-import { switchToWorkbench, workbenchLanding, workbenchWorkspace } from "../workbenchSwitch";
+import { saveCurrentWorkbench, switchToWorkbench, updateCurrentWorkbench, workbenchLanding, workbenchWorkspace } from "../workbenchSwitch";
 
 const UNION = "a".repeat(32), CODECAST = "b".repeat(32), GONE = "c".repeat(32);
 const get = () => useInboxStore.getState();
@@ -50,6 +51,19 @@ test("updating a layout moves it to the workspace on screen", () => {
   go(CODECAST);
   open("v");
   expect(active()).toEqual([undefined, undefined]);
+});
+
+test("saving and updating each say the workspace they recorded", () => {
+  const said = () => { const t = toast.getHistory().at(-1) as any; return [t.title, t.description]; };
+  go(UNION);
+  saveCurrentWorkbench("Desk", "/inbox");
+  expect(said()).toEqual(['Saved the layout "Desk"', "Opens in Union"]);
+  for (const [team, name] of [[CODECAST, "Codecast"], [undefined, "Personal"]] as const) {
+    go(team);
+    updateCurrentWorkbench(named("Desk"), "/inbox");
+    expect(said()).toEqual(['"Desk" now matches the current layout', `Opens in ${name}`]);
+    expect(named("Desk").prefs.workspace).toBe(team ?? null);
+  }
 });
 
 test("a layout from before workspaces were recorded opens in its row's team, or Personal, and restores its arrangement", () => {
