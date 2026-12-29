@@ -531,6 +531,46 @@ describe("the darwin pair from the builder, the rest built here", () => {
     expect(unknown.out).toContain("artifact manifest contains an unexpected filename");
   });
 
+  /** The build step up to its manifest, with a git, a bun and a jq that write down what they were given. */
+  function build(bunInstall: string) {
+    const run = step("Build the non-macOS binaries").run as string;
+    const root = mkdtempSync(join(tmpdir(), "cli-build-packages-"));
+    const bin = join(root, "bin");
+    const shared = join(root, "machine-cache");
+    try {
+      for (const d of [bin, shared]) mkdirSync(d);
+      writeFileSync(join(shared, "kept"), "kept");
+      const fake = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      fake("git", `case "$2" in add) mkdir -p "$4/packages/cli/scripts"; echo : > "$4/packages/cli/scripts/guard-no-src-shadow.sh"; echo '{}' > "$4/packages/cli/package.json"; echo 'const finalizeTargets = 1' > "$4/packages/cli/scripts/build-with-native.ts" ;; remove) rm -rf "$4" ;; esac`);
+      fake("bun", `echo "$1 $BUN_INSTALL_CACHE_DIR" >> "${join(root, "bun.log")}"\n[[ "$1" == install ]] || exit 0\n${bunInstall}`);
+      fake("timeout", 'while [[ "$1" == --* ]]; do shift; done\necho "limit $1"; shift; exec "$@"');
+      writeFileSync(join(root, "release-expected.json"), "{}");
+      const r = Bun.spawnSync(["bash", "-c", run.slice(0, run.lastIndexOf("for artifact in \\"))], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_WORKSPACE: root, SOURCE_COMMIT: "abc", RELEASE_VERSION: "1.2.4", BUN_INSTALL_CACHE_DIR: shared },
+      });
+      return { code: r.exitCode, out: r.stdout.toString(), root, calls: readFileSync(join(root, "bun.log"), "utf8").trim().split("\n"), left: readdirSync(root), shared: readdirSync(shared) };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("the build installs into a folder of its own, uses only that one, and takes it away", () => {
+    const r = build('mkdir -p "$BUN_INSTALL_CACHE_DIR"; echo x > "$BUN_INSTALL_CACHE_DIR/a-package"');
+    expect(r.code).toBe(0);
+    expect(r.calls.map((c) => c.split(" ")[0])).toEqual(["install", "scripts/build-with-native.ts", `${r.root}/packages/cli/scripts/verify-no-autoload.ts`]);
+    expect(new Set(r.calls.map((c) => c.split(" ")[1]))).toEqual(new Set([join(r.root, "cli-build-packages")]));
+    expect(r.out).toContain("limit 600");
+    expect(r.left).not.toContain("cli-build-packages");
+    expect(r.left).not.toContain("cli-build");
+    expect(r.shared).toEqual(["kept"]);
+  });
+
+  test("an install that fails or runs out of time stops the release, with nothing built", () => {
+    const r = build("exit 124");
+    expect(r.code).toBe(124);
+    expect(r.calls).toHaveLength(1);
+  });
+
   test("the build step adds each linux and windows binary it built to the manifest", () => {
     const run = step("Build the non-macOS binaries").run as string;
     const merge = run.slice(run.lastIndexOf("for artifact in \\"));
