@@ -238,7 +238,7 @@ export const AGENT_AUTH_SOURCES: readonly AgentAuthSource[] = [
   { id: "grok", client: "grok", localPath: (h, e) => path.join(e.GROK_HOME || path.join(h, ".grok"), "auth.json"), remotePath: "~/.grok/auth.json", gate: grokAuthHealth },
   { id: "gemini", client: "gemini", localPath: (h) => path.join(h, ".gemini", "oauth_creds.json"), remotePath: "~/.gemini/oauth_creds.json", gate: (raw) => geminiAuthHealth(raw) },
   { id: "gemini-accounts", client: "gemini", localPath: (h) => path.join(h, ".gemini", "google_accounts.json"), remotePath: "~/.gemini/google_accounts.json", gate: (raw) => (raw === null ? { ship: null, reason: "absent" } : { ship: raw }), requires: "gemini", login: "gemini" },
-  // Opt in: Google does not say whether one person may copy this login between their machines, and has warned that passing it through another app can get the account suspended from Antigravity.
+  // Opt in, for the reason in OPT_IN_RISK.
   { id: "antigravity", client: "antigravity", localPath: antigravityLogin, remotePath: `~/.gemini/antigravity-cli/${ANTIGRAVITY_LOGIN_FILE}`, gate: antigravityAuthHealth, optIn: true },
   // Two empty files, one for the keychain agy tries first and one for the login file it falls back to. With either missing, agy says it is not signed in, token or no token (1.6.4).
   ...["~/.gemini/antigravity-unified-session", `~/.gemini/antigravity-cli/${ANTIGRAVITY_LOGIN_FILE}-session`].map((remotePath, i): AgentAuthSource => (
@@ -359,6 +359,12 @@ export const HOST_LOGIN_NAMES: readonly string[] = [...new Set([...AGENT_AUTH_SO
 
 /** The logins that travel only where they were turned on. */
 export const OPT_IN_LOGINS: ReadonlySet<string> = new Set([...AGENT_AUTH_SOURCES, ...TOOL_AUTH_SOURCES].filter((s) => s.optIn).map(hostLoginName));
+
+/** Why antigravity, the one opt-in login, is not copied unasked: said where a person turns it on. */
+export const OPT_IN_RISK = "Google does not say whether you may copy an Antigravity login between your machines, and has warned that passing it through another app can get the account suspended from Antigravity.";
+
+/** The files those logins are, on the host. */
+export const OPT_IN_PATHS: ReadonlySet<string> = new Set([...AGENT_AUTH_SOURCES, ...TOOL_AUTH_SOURCES].filter((s) => s.optIn).map((s) => s.remotePath));
 
 /** The setting with its opt-in logins taken out, for a host other people can use. */
 export function withoutOptInLogins(logins: HostLogins | undefined): HostLogins | undefined {

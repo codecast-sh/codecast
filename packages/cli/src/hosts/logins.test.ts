@@ -56,6 +56,21 @@ describe("cast hosts logins (#99)", () => {
     expect(readHosts()[0].logins).toEqual({ off: [] });
   });
 
+  test("turning on antigravity says what Google may do to the account, once, and so does the help", async () => {
+    const risk = "can get the account suspended";
+    expect((await cast("i-old", "--on", "antigravity")).join(" ")).toContain(risk);
+    expect((await cast("i-old")).join(" ")).not.toContain(risk);
+    expect((await cast("i-old", "--off", "aws")).join(" ")).not.toContain(risk);
+    expect((await cast("i-old", "--off", "antigravity")).join(" ")).not.toContain(risk);
+    expect((await cast("i-old", "--only", "gh,antigravity")).join(" ")).toContain(risk);
+    const program = new Command();
+    registerHostLoginsCommand(program.command("hosts"), deps);
+    const logins = program.commands[0]!.commands[0]!;
+    let help = "";
+    logins.configureOutput({ writeOut: (s) => { help += s; } }).outputHelp();
+    expect(help).toContain(risk);
+  });
+
   test("turning on an opt-in login says when it is held back, on a machine kept for its records too", async () => {
     const before = deps;
     const row = (teams?: string[], reserved_for?: string) => { deps = { ...before, reservations: async () => [{ device_id: "d", cloud_host: { instance_id: "i-old" }, ...(teams ? { shared_team_ids: teams } : {}), ...(reserved_for ? { reserved_for } : {}) }] }; };

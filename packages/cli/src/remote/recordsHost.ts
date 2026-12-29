@@ -11,7 +11,7 @@
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
 import { hostReservations, loginsTo, readHosts, reservationOf, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
-import { withoutOptInLogins } from "./agentAuth.js";
+import { hostLoginTravels, OPT_IN_LOGINS, OPT_IN_PATHS, withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
 import type { RemoteHost } from "./session-move.js";
 
 /** The registry entries at this host's address: a Scaleway Mac's RemoteHost, or one built by hand, carries no reservation of its own. */
@@ -50,10 +50,11 @@ function decide(known: Reservation[], isRegistered: boolean): CopiesTo {
   return machineCopies({ reserved_for: labels[0] });
 }
 
-/** `host` with its reservation as the server has it now, or the last known one while the server is out of reach, and its opt-in logins decided again from the same read. */
+/** `host` with its reservation as the server has it now, or the last known one while the server is out of reach, and its opt-in logins decided again from the same read, which must have been answered. */
 export async function withReservation(host: RemoteHost, rows?: Parameters<typeof hostReservations>[0]): Promise<RemoteHost> {
   const entries = registered(host);
-  if (!entries.length) return host;
+  // Nobody answers for a host the registry no longer has at this address.
+  if (!entries.length) return host.logins ? { ...host, logins: withoutOptInLogins(host.logins) } : host;
   const hosts = (await hostReservations(rows, Date.now(), entries)).map((r) => r.host);
   const read = hosts.map(reservationOf);
   const logins = !hosts.every(takesOptInLogins) ? withoutOptInLogins(host.logins) : host.fromRegistry && hosts.length === 1 ? loginsTo(hosts[0]!) : host.logins;
@@ -64,6 +65,13 @@ export async function withReservation(host: RemoteHost, rows?: Parameters<typeof
     reservedFor: labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0],
     reservationKnown: read.some((r) => r.reservationKnown),
   };
+}
+
+/** `bundle` as it may go to `host` this moment: a round of pushes can take minutes, so the opt-in logins in it are asked about again and left out unless the server confirms them now. */
+export async function bundleToSend(host: RemoteHost, bundle: AgentAuthBundle, rows?: Parameters<typeof hostReservations>[0]): Promise<AgentAuthBundle> {
+  if (!bundle.files.some((f) => OPT_IN_PATHS.has(f.path))) return bundle;
+  const { logins } = await withReservation(host, rows);
+  return [...OPT_IN_LOGINS].some((n) => hostLoginTravels(logins, n)) ? bundle : { ...bundle, files: bundle.files.filter((f) => !OPT_IN_PATHS.has(f.path)) };
 }
 
 export type RenewalKind = "claude" | "keys" | "agents";

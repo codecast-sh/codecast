@@ -76,8 +76,8 @@ export interface CloudHost {
   /** The job this host's daemon is kept for (devices.reserved_for), as last read
    *  from the server by hostReservations. Automatic host picks skip it. */
   reservedFor?: string;
-  /** When the server last said this machine is open to no team (device_shares). Missing = it is open to one, or nobody has said. */
-  ownerOnlyAt?: number;
+  /** The server said, in the read that returned this entry (hostReservations), that the machine is open to no team. Never stored: another device can open it at any time. */
+  ownerOnly?: true;
   /** When the server last said whether this host is reserved. */
   reservationReadAt?: number;
   /** When the server first answered with no device row for this host: nobody has reserved it, which is not the same as never having asked. */
@@ -192,7 +192,8 @@ const RESERVATION_READ_MS = 10 * 60_000;
  * recorded on its registry entry when it has one. A device row is a host's when it carries the host's device id or
  * reports its instance, and any reservation among them holds: an entry may never have learned its device id, or keep
  * one the host has since left. `told` is false when nobody can say whether the host is reserved: no device row is
- * its, or the server is out of reach and the last answer is old.
+ * its, or the server is out of reach and the last answer is old. `ownerOnly` has no such fallback: only an answer in
+ * this read sets it.
  */
 export async function hostReservations(rows: () => Promise<ReservationRow[]> = reservationRows, now = Date.now(), hosts = readHosts()): Promise<Array<{ host: CloudHost; told: boolean }>> {
   if (!hosts.length) return [];
@@ -204,21 +205,21 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
     if (writable) try { patchHost(id, patch); } catch { writable = false; }
   };
   return hosts.map((host) => {
-    if (!devices) return { host, told: !!host.reservedFor || now - (host.reservationReadAt ?? 0) < RESERVATION_READ_MS };
+    if (!devices) return { host: { ...host, ownerOnly: undefined }, told: !!host.reservedFor || now - (host.reservationReadAt ?? 0) < RESERVATION_READ_MS };
     const mine = devices.filter((d) => d.device_id === host.deviceId || d.cloud_host?.instance_id === host.id);
     if (!mine.length) {
       // An empty roster is what a signed-out laptop gets, so it is no answer.
-      if (!devices.length) return { host, told: false };
+      if (!devices.length) return { host: { ...host, ownerOnly: undefined }, told: false };
       const reservationAskedAt = host.reservationAskedAt ?? now;
-      if (!host.reservationAskedAt || host.ownerOnlyAt) record(host.id, { reservationAskedAt, ownerOnlyAt: undefined });
-      return { host: { ...host, reservationAskedAt, ownerOnlyAt: undefined }, told: false };
+      if (!host.reservationAskedAt) record(host.id, { reservationAskedAt });
+      return { host: { ...host, reservationAskedAt, ownerOnly: undefined }, told: false };
     }
     // A machine with several device rows is kept for its records when any of them says so.
     const labels = mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l);
     const reservedFor = labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0];
-    const ownerOnlyAt = mine.every((d) => d.shared_team_ids?.length === 0) ? now : undefined;
-    if (host.reservedFor !== reservedFor || !host.ownerOnlyAt !== !ownerOnlyAt || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, ownerOnlyAt, reservationReadAt: now });
-    return { host: { ...host, reservedFor, ownerOnlyAt, reservationReadAt: now }, told: true };
+    const ownerOnly = mine.every((d) => d.shared_team_ids?.length === 0) || undefined;
+    if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
+    return { host: { ...host, reservedFor, ownerOnly, reservationReadAt: now }, told: true };
   });
 }
 
@@ -293,7 +294,7 @@ export function writeHosts(hosts: CloudHost[]): void {
   const p = registryPath();
   fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   const tmp = `${p}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify({ hosts }, null, 2), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ hosts: hosts.map((h) => ({ ...h, ownerOnly: undefined })) }, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, p);
 }
 
@@ -696,12 +697,9 @@ export function sshReachable(host: RemoteHost, timeoutMs = 4000): Promise<boolea
  * the host's tailnet IP while this laptop sees its node online there
  * (cloud/tailnet.ts), else its public address.
  */
-/** Whether only its owner uses this host. The server's word for it expires, so a machine opened to a team while the server was out of reach does not pass on an old answer. */
-export const ownerOnlyHost = (host: Pick<CloudHost, "shared" | "ownerOnlyAt">, now = Date.now()): boolean => !host.shared && now - (host.ownerOnlyAt ?? 0) < RESERVATION_READ_MS;
-
-/** Whether an opt-in login may go to this host now: its owner's alone, and not one that only gets renewals (recordsHost.ts copiesTo). */
+/** Whether an opt-in login may go to this host now: its owner's alone by the read it came from (an entry straight from the registry takes none), and not one that only gets renewals (recordsHost.ts copiesTo). */
 export const takesOptInLogins = (host: CloudHost): boolean =>
-  ownerOnlyHost(host) && !!reservationOf(host).reservationKnown && machineCopies({ reserved_for: host.reservedFor }).signIns === "all";
+  !!host.ownerOnly && !host.shared && machineCopies({ reserved_for: host.reservedFor }).signIns === "all";
 
 /** The host's login setting as a push may use it now. */
 export const loginsTo = (host: CloudHost): HostLogins | undefined => (takesOptInLogins(host) ? host.logins : withoutOptInLogins(host.logins));
