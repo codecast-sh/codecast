@@ -4,6 +4,8 @@
 // that can Ship, a stack acts only when its owner's own Ship would count.
 import type { Doc, Id } from "../_generated/dataModel";
 import { isTeamAdmin } from "../privacy";
+import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
+import { roleStartsOnItsOwn } from "./orgCaps";
 import { answerOwners, canShip, passGivesAnswer, roleOnlyHears } from "./decisionAccess";
 
 type Ctx = { db: any };
@@ -58,11 +60,25 @@ export async function onlyHears(ctx: Ctx, row: DecisionRow, roleId: Id<"org_role
   return roleOnlyHears(row, roleId) && String(await actingDelegate(ctx, row)) !== String(roleId);
 }
 
-/** Whether the card is with a role that may answer it, so no person needs it in their queue. A reader's pass makes a role
- *  the holder by name alone (refreshHolder), and a stack's delegate answers only while its grant for the category lives. */
+/** Whether the card is a line run's change card that this role answers as a lead on its ladder, whatever its category. */
+export function leadAnswersChangeCard(row: DecisionRow, role: Doc<"org_roles">): boolean {
+  const changeCard = !!row.card || (!!row.workflow_run_id && row.gate_node_id === CARD_GATE_NODE_ID);
+  return changeCard && !roleOnlyHears(row, role._id) && (row.hops ?? []).some((h) => String(h.role_id) === String(role._id)) && roleStartsOnItsOwn(role);
+}
+
+/** The grant a role answers the card under, or null: only a role that starts work on its own has one to use (S23.1). */
+export async function answeringGrant(ctx: Ctx, row: DecisionRow, role: Doc<"org_roles">, now: number): Promise<Doc<"decision_grants"> | null> {
+  return roleStartsOnItsOwn(role) ? activeGrantFor(ctx, [role._id], row.category ?? "unknown", await grantScopes(ctx, row), now) : null;
+}
+
+/** Whether the card is with a role that may answer it, so no person needs it in their queue: handed over by someone who
+ *  held it, or put there by its ladder or a holder's stack while the role can answer it as sessionDecisions answererFor
+ *  reads that. A reader's pass makes a role the holder by name alone (refreshHolder), so its people still get the card. */
 export async function heldToAnswer(ctx: Ctx, row: DecisionRow): Promise<boolean> {
   if (row.holder?.kind !== "role") return false;
   const roleId = row.holder.id as Id<"org_roles">;
-  if (!row.passed_to || passGivesAnswer(row, roleId)) return true;
-  return String(await actingDelegate(ctx, row)) === String(roleId) && !!(await activeGrantFor(ctx, [roleId], row.category ?? "unknown", await grantScopes(ctx, row), Date.now()));
+  if (passGivesAnswer(row, roleId)) return true;
+  if (row.passed_to && String(await actingDelegate(ctx, row)) !== String(roleId)) return false;
+  const role = await ctx.db.get(roleId);
+  return !!role && (leadAnswersChangeCard(row, role) || !!(await answeringGrant(ctx, row, role, Date.now())));
 }

@@ -36,8 +36,8 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, passGivesAnswer, resolvedSummary, roleOnlyHears, runAsksThrough, userMayRead } from "./lib/decisionAccess";
-import { actingDelegate, activeGrantFor, grantScopes, heldToAnswer, onlyHears } from "./lib/stackAuthority";
+import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, passGivesAnswer, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { actingDelegate, activeGrantFor, answeringGrant, grantScopes, heldToAnswer, leadAnswersChangeCard, onlyHears } from "./lib/stackAuthority";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateAnswerOf, gateMirror, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
@@ -85,7 +85,7 @@ import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
-import { CARD_GATE_NODE_ID, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
@@ -2038,7 +2038,6 @@ export const recommend = mutation({
 // in that conversation. It is recorded as their answer with the session as
 // its route (answered_by.via). An agent account speaks for nobody, and a
 // session never answers a question it asked or Ships a landing (relayedShipRefusal).
-const isChangeCard = (row: DecisionRow): boolean => !!row.card || (!!row.workflow_run_id && row.gate_node_id === CARD_GATE_NODE_ID);
 
 export const SESSION_CANNOT_ANSWER_AS_PERSON =
   "A session cannot answer as a person on its own judgment. If your human explicitly told you in this conversation to answer this decision (or agreed to this choice), pass --for-human. Otherwise they answer it from the web or a plain shell; only the holder role under a grant answers on its own.";
@@ -2068,7 +2067,7 @@ async function answererFor(
     // A line run's change card: the lead on its ladder answers it when the
     // lead starts work on its own, whatever its category; the session that
     // asked it never does.
-    if (isChangeCard(row) && !roleOnlyHears(row, role._id) && (row.hops ?? []).some((h) => String(h.role_id) === String(role._id)) && roleStartsOnItsOwn(role)) {
+    if (leadAnswersChangeCard(row, role)) {
       if (String(row.conversation_id) === String(conversation._id)) return { error: "A session cannot answer its own question" };
       return { kind: "role", id: String(role._id) };
     }
@@ -2084,7 +2083,7 @@ async function answererFor(
     if (!roleStartsOnItsOwn(role)) {
       return { error: `${role.name} does not start work on its own, so it recommends rather than answers: cast decide recommend` };
     }
-    const grant = await activeGrantFor(ctx, [role._id], row.category ?? "unknown", await grantScopes(ctx, row), now);
+    const grant = await answeringGrant(ctx, row, role, now);
     if (!grant) return { error: `${role.name} no longer holds a grant for this decision; a person answers it` };
     return { kind: "role", id: String(role._id), grant_id: grant._id };
   }
