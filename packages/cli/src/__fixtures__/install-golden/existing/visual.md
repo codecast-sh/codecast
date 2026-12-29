@@ -37,9 +37,9 @@ A `cast-canvas` block is a web page of your own, drawn inline in the message at 
 
 **The form is yours to choose.** Start from what this subject looks like and how it behaves: a model to turn, a simulation to run, a working mockup, an annotated drawing, a map, a timeline, a small tool, a plain chart, or something nobody has a name for. Give it the size, the layout and the look it deserves.
 
-**It runs sandboxed.** Libraries load from jsdelivr, unpkg, cdnjs and esm.sh (`import * as THREE from "https://esm.sh/three"`), fonts from Google Fonts, and nothing else does, so put your data inline. Upload pictures with `cast image <file-or-url>`, which prints a stable URL; a local path (`/tmp/…`) never loads.
+**It runs sandboxed.** Libraries load from jsdelivr, unpkg, cdnjs and esm.sh (`import * as THREE from "https://esm.sh/three"`), fonts from Google Fonts, and nothing else does, so put your data inline. Upload pictures with `cast image <file-or-url>` for a stable URL; local paths never load.
 
-**There to use when they help:** colors that follow the reader's light or dark theme (`var(--sol-text)`, `-text-muted`, `-card`, `-bg-alt`, `-border`, `-blue/green/yellow/red/magenta/cyan/orange/violet`), tabs (`<div class="cast-tabs"><section data-tab="Label">…</section></div>`), sortable tables (`<table class="cast-table">`), tooltips (`data-tip="text"`) and Observable Plot charts (`<div class="cast-chart" data-spec='{"marks":[{"type":"barY","data":[…],"x":"label","y":"value"}]}'></div>`).
+**On hand:** colors that follow the reader's light or dark theme (`var(--sol-text)`, `-text-muted`, `-card`, `-bg-alt`, `-border`, `-blue/green/yellow/red/magenta/cyan/orange/violet`), tabs (`<div class="cast-tabs"><section data-tab="Label">…</section></div>`), sortable tables (`<table class="cast-table">`), tooltips (`data-tip="text"`) and Observable Plot charts (`<div class="cast-chart" data-spec='{"marks":[{"type":"barY","data":[…],"x":"label","y":"value"}]}'></div>`).
 
 Publish a page (`cast publish`) when the result needs its own link, live data or shared state. `cast guide visual` has the detail.
 <!-- cast @VERSION@ -->
