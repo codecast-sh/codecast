@@ -65,7 +65,7 @@ export default function LiveCanvas({ code, title, at, wide = false, closeFullscr
     else if (m.type === CANVAS_LINK_MESSAGE && typeof m.href === "string") {
       const route = canvasHrefToRoute(m.href);
       if (route) router.push(route);
-      else if (/^(https?:|mailto:|tel:)/i.test(m.href)) window.open(m.href, "_blank", "noopener,noreferrer");
+      else if (/^(https?:|mailto:|tel:|\/(?![/\\]))/i.test(m.href)) window.open(m.href, "_blank", "noopener,noreferrer");
     } else if (m.type === CANVAS_FOCUS_MESSAGE && m.pressed === false && document.activeElement === frame) {
       frame.blur();
       if (lastFocus.current?.isConnected) lastFocus.current.focus({ preventScroll: true });

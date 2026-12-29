@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { buildCanvasRuntime } from "../../scripts/build-canvas-runtime.mjs";
 import { buildLiveCanvas } from "../../../shared/render/liveCanvas";
+import { canvasHrefToRoute } from "../canvasLinks";
 import { isLiveCanvas } from "../../../shared/render/isLiveCanvas";
 
 const build = (code: string) => buildLiveCanvas(code, { tokens: { "sol-blue": "#123456" }, theme: "dark", imageOrigins: ["https://pictures.test"] });
@@ -15,7 +16,11 @@ test("a canvas is live once its script is whole, or when an element carries a ha
   expect(isLiveCanvas("<script>1</script><script type=module>let a")).toBe(false);
   expect(isLiveCanvas("<div></div><script>1</script>")).toBe(true);
   expect(isLiveCanvas("<script>x='<script>'+1</script>")).toBe(true);
-  expect(isLiveCanvas('<button onclick="go()">go</button>')).toBe(true);
+  for (const tag of ['<button onclick="go()">', "<button onclick='go()'>", "<button value=1 onclick=this.value++>", '<button title="a > b" onclick=go()>', '<button title="x"onclick=go()>', "<svg/onload=go()>"]) expect([tag, isLiveCanvas(tag)]).toEqual([tag, true]);
+  const start = performance.now();
+  for (const hostile of ["<a " + "onx=1 ".repeat(50_000), '<a "' + '<a ""'.repeat(50_000), "<a" + " ".repeat(200_000)]) expect(isLiveCanvas(hostile)).toBe(false);
+  expect(performance.now() - start).toBeLessThan(2_000);
+  for (const text of ['<p title="set online = yes">x</p>', "<p data-tip='turn onto = x'>x</p>", "<p>one = 1, on = 2</p>", "<button onclick=go("]) expect([text, isLiveCanvas(text)]).toEqual([text, false]);
 });
 
 test("a whole HTML page gets a document of its own, with its own margins, once it is complete", () => {
@@ -97,6 +102,41 @@ test("the runtime takes away WebRTC and child frames, and reports a pressed link
   w.document.querySelector("#l").click();
   expect(said).toContainEqual({ type: "codecast:canvas-link", href: "https://codecast.sh/tasks/ct-1" });
   dom.window.close();
+});
+
+/** Presses each link in a canvas and passes what its runtime says through the outer page's own script. */
+async function pressed(hrefs: string[], { alone, active = true }: { alone: boolean; active?: boolean }): Promise<string[]> {
+  const outer = build(hrefs.map((h) => `<a href="${h}">x</a>`).join("") + "<script>1</script>");
+  const said: unknown[] = [];
+  const dom = new JSDOM(frameOf(outer).getAttribute("srcdoc")!.replace(/<meta http-equiv[^>]*>/, ""), {
+    runScripts: "dangerously", url: "https://canvas.test",
+    beforeParse(w: any) { w.ResizeObserver = class { observe() {} }; w.postMessage = (m: unknown) => said.push(m); },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  for (const a of dom.window.document.querySelectorAll("a")) a.click();
+  dom.window.close();
+
+  const out: string[] = [];
+  const inner = {};
+  const self: any = {};
+  self.parent = alone ? self : { postMessage: (m: any) => out.push(m.href) };
+  let hear: (e: unknown) => void = () => {};
+  new Function("window", "innerWidth", "innerHeight", "addEventListener", "document", "navigator", "location", new JSDOM(outer).window.document.querySelector("body > script")!.textContent!)(
+    self, 400, 400, (type: string, fn: typeof hear) => { if (type === "message") hear = fn; },
+    { querySelector: () => ({ contentWindow: inner }) }, { userActivation: { isActive: active } }, { set href(to: string) { out.push(to); } },
+  );
+  for (const data of said as any[]) if (data?.type === "codecast:canvas-link") hear({ source: inner, data });
+  return out;
+}
+
+test("a pressed link gets out of the canvas, a path in codecast too, and nothing else does", async () => {
+  const links = ["/tasks/ct-42", "https://codecast.sh/tasks/ct-42", "mailto:alex@acme.dev", "//evil.test/x", "javascript:alert(1)", "tasks/ct-42"];
+  const web = await pressed(links, { alone: false });
+  expect(web).toEqual(["/tasks/ct-42", "https://codecast.sh/tasks/ct-42", "mailto:alex@acme.dev"]);
+  expect(web.slice(0, 2).map(canvasHrefToRoute)).toEqual(["/tasks/ct-42", "/tasks/ct-42"]);
+  // The phone's web view, which hands every address on to the app.
+  expect(await pressed(links, { alone: true })).toEqual(["https://codecast.sh/tasks/ct-42", "https://codecast.sh/tasks/ct-42", "mailto:alex@acme.dev"]);
+  expect(await pressed(links, { alone: false, active: false })).toEqual([]);
 });
 
 test("the committed runtime is built from its sources (bun packages/web/scripts/build-canvas-runtime.mjs)", async () => {
