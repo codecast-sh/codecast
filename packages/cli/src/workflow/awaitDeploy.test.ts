@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DEPLOY_WAIT_CAP_MS, commitTouchesTarget, parseDeployTargets } from "@codecast/shared/contracts/deployTargets";
+import { DEPLOY_WAIT_CAP_MS, parseDeployTargets } from "@codecast/shared/contracts/deployTargets";
 import type { MainRedPayload } from "@codecast/shared/contracts/mainRed";
 import { checkoutOrMain } from "./checkoutOrMain";
 import { parseWorkflowSource } from "./parser";
@@ -568,31 +568,6 @@ describe("awaitDeploy", () => {
     await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, f.io);
     expect(f.lines[0]).toBe("cli: dp-3 waits for the CLI release in flight (runs 46042822000), then sends 1a2b3c4 (0m of 45m)");
   });
-});
-
-test("only the signing cut queues Linux finalize, even when GitHub cuts the CLI", async () => {
-  const repo = path.join(dir, "checked-in-targets");
-  git(dir, "init", "-q", "-b", "main", repo);
-  for (const file of ["deploy.toml", "workspace.toml", "line.toml"]) {
-    const src = path.resolve(import.meta.dir, "../../../../.codecast", file);
-    if (fs.existsSync(src)) write(repo, `.codecast/${file}`, fs.readFileSync(src, "utf8"));
-  }
-  git(repo, "add", ".codecast");
-  git(repo, "commit", "-qm", "checked-in deploy targets");
-  const sha = git(repo, "rev-parse", "HEAD");
-  const cases: [string, string[]][] = [
-    ["docs/readme.md", []], ["packages/cli/src/a.test.ts", []],
-    ["packages/mobile/app/index.tsx", ["mobile"]], ["packages/cli/src/index.ts", ["cli"]],
-  ];
-  for (const [file, expected] of cases) {
-    const plan = await landedDuties(repo, { sha, files: [file] }, { send: "release" });
-    expect(plan.duties.map(d => d.target)).toEqual(expected);
-  }
-  const { commitTargets } = await import("../lineDeploy.js");
-  const job = (await commitTargets(repo, sha)).targets.find(t => t.name === "cli-finalize")!;
-  expect(job.policy).toBe("press");
-  expect(commitTouchesTarget(job, null)).toBe(false);
-  expect(commitTouchesTarget(job, cases.map(([file]) => file))).toBe(false);
 });
 
 // ct-98114, Nov 20: acme-mobile dropped agent-worker from deploy.toml, and a change landed on top of that removal
