@@ -102,10 +102,12 @@ export const recordStaffRun = internalMutation({
       const links = Array.isArray(input?.links) ? input.links.map((l) => (l as { id?: unknown } | null)?.id ?? null) : null;
       parsed = { team_id: input?.team_id ?? null, by: input?.by ?? null, ids: links ?? input?.ids ?? null };
     }
-    // A row's stored hash stays out as well: the count is what is kept.
+    // A row's stored hash stays out as well: the count is what is kept. Calls
+    // of one size then read alike, so each gets a random value of its own, or
+    // the repeat window would drop the second one.
     if (/(^|\/)apiTokens(?:\.[jt]s)?:\w+ByHash$/.test(args.fn)) {
       const input = parsed as { count?: unknown; confirm?: unknown } | null;
-      parsed = { count: typeof input?.count === "number" ? input.count : null, confirm: input?.confirm === true };
+      parsed = { count: typeof input?.count === "number" ? input.count : null, confirm: input?.confirm === true, run: crypto.randomUUID() };
     }
     return recordStaffRead(ctx, { actor: args.actor, fn: args.fn, args: parsed });
   },
