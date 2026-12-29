@@ -168,15 +168,19 @@ test("legacy cleanup logs who ran what and the count, without public storage add
   expect(written[0].detail).toContain('"dryRun":false');
 });
 
-test("a call by stored hash logs the call and the count, never a hash", async () => {
+test("each call by stored hash logs a row of its own with the count, never a hash", async () => {
   const { t } = await setup();
   const hash = "0".repeat(63) + "1";
   const args = { actor: "staff", fn: "apiTokens:endByHash" };
-  for (const args_json of [JSON.stringify({ count: 2, confirm: true }), JSON.stringify({ token_hashes: [hash], count: hash }), "broken " + hash]) {
-    await t.mutation(internal.accessLog.recordStaffRun, { ...args, args_json });
+  // The same call twice in a row: two rows.
+  const same = JSON.stringify({ count: 2, confirm: true });
+  for (const args_json of [same, same, JSON.stringify({ token_hashes: [hash], count: hash, run: hash }), "broken " + hash]) {
+    expect(await t.mutation(internal.accessLog.recordStaffRun, { ...args, args_json })).toBe(1);
   }
   const written = await rows(t);
-  expect(written.length).toBeGreaterThan(0);
+  expect(written).toHaveLength(4);
   expect(JSON.stringify(written)).not.toContain(hash);
-  expect(written[0].detail).toBe('apiTokens:endByHash {"count":2,"confirm":true}');
+  const logged = written.map((r: any) => JSON.parse(r.detail.replace("apiTokens:endByHash ", "")));
+  expect(logged.map(({ count, confirm }: any) => [count, confirm])).toEqual([[2, true], [2, true], [null, false], [null, false]]);
+  expect(new Set(logged.map((l: any) => l.run)).size).toBe(4);
 });
