@@ -15,20 +15,20 @@
 // What happened after (DP5) is derived at read: the carried problems'
 // findings after the deploy went live, and the error groups that started or
 // came back in its window.
-
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireUserOrToken } from "./lib/auth";
 import { changeEntity, changesOfDeployFor, changeWords } from "./lib/changeNotice";
-import { linkReaderFor, resolveWorkspaceKey, workspaceGrantsAccess, type LinkReader } from "./lib/access";
+import { linkReaderFor, resolveWorkspaceKey, runsForWorkspace, workspaceGrantsAccess, type LinkReader } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
 import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
 import { closeCut, fileCutFailure, sendDeadline, sweepCut } from "./lib/deployFinalize";
 import { watchFromLive } from "./lib/deployWatch";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
+import { mayReportDeploy } from "./lib/deployReporter";
 import { carriedIds, carriedTasks, holdsCarried, withTaskNames } from "./lib/carriedWork";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, projectsSharingRoot, readableProjectFor } from "./lib/deployProjects";
@@ -66,14 +66,12 @@ import {
   waitingMerges,
   type DeployMerge,
 } from "@codecast/shared/contracts/deploys";
-
 /** A line deploy older than this, still waiting for its marker, no longer takes one. */
 const OPEN_DEPLOY_MAX_AGE_MS = DAY;
 export const NOTE_MAX = 2000;
 /** The source a json live reader's marker carries (deployTargets.recordLiveRead): a report of what the target runs. */
 export const LIVE_READER_SOURCE = "live reader";
 const COMMITS_MAX = 200;
-
 /** Whether a deploy is in a project's scope: its own project, else its repository's projects, else (a workspace-wide source) every project. */
 function inScope(d: Pick<Doc<"deploys">, "project_id" | "repository">, projectId: string | null, repositories: ReadonlySet<string> | null): boolean {
   if (d.project_id) return !projectId || String(d.project_id) === projectId;
@@ -131,7 +129,6 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   const adds = diffRan ? capNames(m.adds) : undefined;
   const drops = diffRan ? capNames(m.drops) : undefined;
   const machine = m.machine?.slice(0, NAME_MAX);
-
   const named = m.deploy ? recent.find((d) => d.short_id === m.deploy!.toLowerCase()) ?? (await deployByRef(ctx, m.deploy)) : null;
   const ownNamed = named && named.workspace === m.workspace && named.target === target ? named : null;
   // A workflow run's marker never lands on a deploy another run carries: two runs of one sha are two deploys.
@@ -207,7 +204,6 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     if (Object.keys(patch).length) await ctx.db.patch(failedBefore._id, { ...patch, updated_at: now });
     return failedBefore.short_id;
   }
-
   if (open) {
     if (await carriedAt(ctx, open, m.sha, sameSha)) return open.superseded_by!;
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
@@ -449,7 +445,6 @@ async function askForDeploy(
   if (open) throw new Error(`${open.short_id} is already going out (${open.status}); wait for it to finish`);
   if (!waiting.length) throw new Error("No shipped fix is waiting to go out (cast line deploy shows how far production is behind main)");
   if (!opts.here && (!profile.device_id || !profile.root)) throw new Error("No machine publishes this flow's profile, so nothing can run its deploy path");
-
   const carries = waiting.map((m) => ({
     ...carriedIds(m),
     ...(runIdOf(m.run_id) ? { run_id: runIdOf(m.run_id) } : {}),
@@ -488,7 +483,7 @@ async function askForDeploy(
     // A person's press runs on their own machine; the role's runs on the
     // machine of whoever published the profile, the checkout the path lives in.
     const runner = asker.kind === "person" ? asker.userId : (profile.publisher_user_id as Id<"users">);
-    if (!(await workspaceGrantsAccess(ctx, runner, workspace))) throw new Error("The machine that publishes this flow belongs to someone who left the team: publish the flow from a member's machine");
+    if (!(await runsForWorkspace(ctx, runner, workspace))) throw new Error("The machine that publishes this flow belongs to someone who left the team: publish the flow from a member's machine");
     try {
       await enqueueConfigCommand(ctx, runner, "line_deploy", JSON.stringify({ deploy: shortId, root: profile.root }), profile.device_id, opts.requestId);
     } catch (err) {
@@ -497,13 +492,78 @@ async function askForDeploy(
   }
   return { _id: String(id), short_id: shortId, carries: waiting.length };
 }
-
-/** Compatibility for already scheduled calls; target-based automatic deploys own shipping. */
+/** The role a profile's `[line.deploy] role` names, in the project's team (DP4). */
+async function deployRoleOf(ctx: any, project: Doc<"projects">): Promise<Doc<"org_roles"> | null> {
+  const deploy: any = (project as any).line_profile?.deploy;
+  const handle = deploy?.trigger === "role" ? normalizeRoleHandle(deploy.role) : null;
+  if (!handle) return null;
+  return await liveRoleByHandle(ctx, project.team_id ? { team_id: project.team_id } : { scope_user_id: project.user_id }, handle);
+}
+/** What the role trigger reads on a project's stage: the role, whether it may deploy now, and why not. */
+export type DeployAuto = { role: string; role_id: string | null; allowed: boolean; reason: string | null; used: number; limit: number | null };
+async function deployAutoOf(ctx: any, project: Doc<"projects">, now: number): Promise<DeployAuto | null> {
+  const deploy: any = (project as any).line_profile?.deploy;
+  if (deploy?.trigger !== "role") return null;
+  const role = await deployRoleOf(ctx, project);
+  if (!role) return { role: normalizeRoleHandle(deploy.role) ?? "", role_id: null, allowed: false, reason: `no role @${normalizeRoleHandle(deploy.role)} in this team`, used: 0, limit: null };
+  const a: DeployAllowance = deployAllowance(role, now);
+  return { role: role.handle, role_id: String(role._id), allowed: a.allowed, reason: a.reason, used: a.used, limit: a.limit };
+}
+export type AutoDeployResult = { asked: Array<{ project_id: string; deploy: string; role: string }>; waiting: Array<{ project_id: string; why: string }> };
+/**
+ * The role trigger (DP4). For every project whose profile names
+ * `trigger = "role"`, the role asks for a deploy when fixes wait, nothing is
+ * going out, the newest waiting fix has settled (DEPLOY_SETTLE_MS) and its
+ * deploy grant has room today. The ask counts against the grant's daily
+ * limit and is told to the role in one line. A project the role cannot
+ * deploy is reported with why and asks nobody.
+ */
+export async function autoDeployCore(ctx: any, now = Date.now()): Promise<AutoDeployResult> {
+  const out: AutoDeployResult = { asked: [], waiting: [] };
+  // Only a role holding a deploy grant can deploy, so the pass starts from those few and reads their teams' projects.
+  const granted: Doc<"org_roles">[] = (await ctx.db.query("org_roles").collect()).filter((r: any) => r.status === "active" && deployGrantOf(r, now));
+  const projects: Doc<"projects">[] = [];
+  for (const team of new Set(granted.map((r) => r.team_id).filter(Boolean).map(String))) {
+    const rows = await ctx.db.query("projects").withIndex("by_team_id", (q: any) => q.eq("team_id", team)).collect();
+    projects.push(...rows.filter((p: any) => p.line_profile?.deploy?.trigger === "role" && p.line_profile?.deploy?.command));
+  }
+  for (const project of projects) {
+    const projectId = String(project._id);
+    const role = await deployRoleOf(ctx, project);
+    if (!role) { out.waiting.push({ project_id: projectId, why: "no such role" }); continue; }
+    const allowance = deployAllowance(role, now);
+    const workspace = await resolveWorkspaceKey(ctx, project);
+    const { waiting, open } = await waitingFor(ctx, project, workspace, now);
+    if (open || !waiting.length) continue;
+    if (!allowance.allowed) { out.waiting.push({ project_id: projectId, why: allowance.reason ?? "not allowed" }); continue; }
+    const newest = Math.max(...waiting.map((m) => m.at));
+    if (now - newest < DEPLOY_SETTLE_MS) { out.waiting.push({ project_id: projectId, why: "settling" }); continue; }
+    // A failed deploy came back to the line as a problem: the role sends again once a newer fix lands (or a person presses Deploy).
+    const last = (await workspaceDeploys(ctx, workspace, 20)).find((d) => inScope(d, projectId, null) && d.source === "line");
+    if (last?.status === "failed" && newest <= last.created_at) { out.waiting.push({ project_id: projectId, why: `${last.short_id} failed; waiting for a new fix` }); continue; }
+    let asked;
+    try {
+      asked = await askForDeploy(ctx, project, { kind: "role", role }, { now });
+    } catch (err) {
+      out.waiting.push({ project_id: projectId, why: err instanceof Error ? err.message : String(err) });
+      continue;
+    }
+    const counters = countersFor(role, now);
+    const used = (counters.deploys ?? 0) + 1;
+    await ctx.db.patch(role._id, { counters: { ...counters, deploys: used }, updated_at: now });
+    const target = normalizeDeployTarget((project as any).line_profile.deploy.target) ?? "deploy";
+    await tellRole(ctx, role._id, {
+      content: `[flow] I asked for ${asked.short_id}: ${asked.carries} shipped fix${asked.carries === 1 ? "" : "es"} of ${project.title ?? "the flow"} going out to ${target}, deploy ${used} of ${allowance.limit} today. Its steps run as the line's deploy stations; a step that fails comes back as a problem on the line.`,
+      client_id: `line-deploy:${asked.short_id}`,
+    });
+    out.asked.push({ project_id: projectId, deploy: asked.short_id, role: role.handle });
+  }
+  return out;
+}
 export const autoDeploy = internalMutation({
   args: {},
   handler: async () => ({ asked: [], waiting: [] }),
 });
-
 export const request = mutation({
   args: {
     project_id: v.string(),
@@ -517,7 +577,6 @@ export const request = mutation({
     return await requestDeployCore(ctx, userId, args.project_id, { teamId: args.team_id, here: args.here, cli: !!args.api_token, repository: args.repository, api_token: args.api_token });
   },
 });
-
 /** The deploy path's report: started (running, with its run's url), done (live, with the sha it put out) or failed.
  *  With no status, the runner's exit (lib/deployExitReport.ts); every older CLI sends a status. */
 export const report = mutation({
@@ -554,6 +613,7 @@ export const report = mutation({
     const userId = await requireUserOrToken(ctx, args.api_token);
     const d = await deployByRef(ctx, args.deploy);
     if (!d || !(await workspaceGrantsAccess(ctx, userId, d.workspace))) throw new Error(`No deploy ${args.deploy} you can read`);
+    if (!(await mayReportDeploy(ctx, userId, d))) throw new Error(`${d.short_id} is sent by someone else: only its sender, its machine's owner or a team admin reports on it`);
     // A CLI that does not wait for waits_for would run the rollback's command at once, and the deploy before it could
     // then go live after the rollback: its first report is refused while that deploy can still push.
     if (args.status === "running" && d.status === "requested" && d.action === "rollback" && d.waits_for && !args.waits_honored) {

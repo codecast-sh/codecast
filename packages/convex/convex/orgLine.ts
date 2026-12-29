@@ -20,7 +20,7 @@ import { planQueuedResumes, resumePlanned } from "./orgLineResumes";
 import { verifyApiToken } from "./apiTokens";
 import { lineSlugOf } from "./orgRoles";
 import { flowsOf, isLineRunSlug, lineRouteFor, liveFlowOn, workspaceFlows } from "./workflows";
-import { seatPlace } from "./lib/seatPlace";
+import { seatPlace, seatRunnerStands } from "./lib/seatPlace";
 import { knowsChanges } from "./lib/runChange";
 import { deviceWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns } from "./lib/linePlacement";
 import { askOfFlow, claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineTakes, seatOf, type LineLoad, type LineLoads, type RunAsk, type RunPlace } from "./lib/lineLoad";
@@ -36,7 +36,7 @@ import { asksAmong, type LineAsk } from "./lib/lineAsks";
 import { byStartOrder, startValue } from "./lib/linePriority";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { accessJudgeFor, canAccessTask } from "./lib/access";
-import { flowBySlug } from "./lib/flowOwner";
+import { flowsBySlug } from "./lib/flowOwner";
 import { trialProjectOf } from "./lineTrial";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
@@ -289,29 +289,36 @@ export async function startLineRun(ctx: Ctx, role: any, task: any, now = Date.no
 }
 
 /** The workflows row a role's run of `slug` on `task` takes, for the person its seat runs as; `waiting` when its team's
- *  live flow routes the task nowhere yet. */
-export async function flowOfStart(ctx: Ctx, seatId: Id<"users">, slug: string, task?: any): Promise<{ workflow: any; waiting?: string }> {
+ *  live flow routes the task nowhere yet, `clash` when that person has two flows of the name. It never throws: the sweep
+ *  reads every role's in one pass, and one person's flows must not stop the others'. */
+export async function flowOfStart(ctx: Ctx, seatId: Id<"users">, slug: string, task?: any): Promise<{ workflow: any; waiting?: string; clash?: string }> {
   // A line run on a problem takes its live flow's family member, else the version that serves its scenario (workflows.lineRouteFor).
   const route = isLineRunSlug(slug) ? await lineRouteFor(ctx, seatId, task) : null;
   if (route?.waiting) return { workflow: null, waiting: route.waiting };
-  return { workflow: route?.workflow ?? await flowBySlug(ctx, seatId, slug) };
+  if (route?.workflow) return { workflow: route.workflow };
+  const own = await flowsBySlug(ctx, seatId, slug);
+  if (own.length > 1) return { workflow: null, clash: `its runner has more than one flow named ${slug}, and one needs another name` };
+  return { workflow: own[0] ?? null };
 }
 
 /** The flow a role's run of `slug` (its own line by default) on `task` takes. With no task, the one its workspace's
  *  problems take when none of its versions serves their source. */
-async function roleFlow(ctx: Ctx, role: any, task?: any, slug: string = lineSlugOf(role)): Promise<any> {
+async function roleFlow(ctx: Ctx, role: any, task?: any, slug: string = lineSlugOf(role)): Promise<{ workflow: any; clash?: string }> {
   const { runner } = await seatOf(ctx, role);
-  return (await flowOfStart(ctx, runner as Id<"users">, slug, task ?? (role.team_id ? { workspace: `team:${role.team_id}` } : null))).workflow;
+  return await flowOfStart(ctx, runner as Id<"users">, slug, task ?? (role.team_id ? { workspace: `team:${role.team_id}` } : null));
 }
 
 /** What that run asks of its machines: its flow's repository and the agents its stations start (lineLoad.askOfFlow). */
-export const askOfStart = async (ctx: Ctx, role: any, task?: any, slug?: string): Promise<RunAsk> => askOfFlow(ctx, await roleFlow(ctx, role, task, slug));
+export const askOfStart = async (ctx: Ctx, role: any, task?: any, slug?: string): Promise<RunAsk> => {
+  const { workflow, clash } = await roleFlow(ctx, role, task, slug);
+  return clash ? { clash } : askOfFlow(ctx, workflow);
+};
 
 /** Everything a role's problems can ask, each once: its own flow's, and each flow's that serves a source. */
 async function startAsks(ctx: Ctx, role: any): Promise<RunAsk[]> {
   const slug = lineSlugOf(role);
   const asks = new Map<string, RunAsk>();
-  const add = (ask: RunAsk) => asks.set(`${ask.repository ?? ""}|${ask.needs?.join(",") ?? ""}`, ask);
+  const add = (ask: RunAsk) => asks.set(`${ask.repository ?? ""}|${ask.needs?.join(",") ?? ""}|${ask.clash ?? ""}`, ask);
   add(await askOfStart(ctx, role));
   if (!isLineRunSlug(slug)) return [...asks.values()];
   const { runner } = await seatOf(ctx, role);
@@ -362,7 +369,8 @@ export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?
   // A run placed on a machine of the team's pool runs as that machine's account (its daemon drives it, its sessions
   // bill there); the seat's person owns it, so its cards and its hands' filing stay theirs.
   const hostId: Id<"users"> = (o.place?.user as Id<"users"> | undefined) ?? seatId;
-  const { workflow, waiting } = await flowOfStart(ctx, seatId, slug, task);
+  const { workflow, waiting, clash } = await flowOfStart(ctx, seatId, slug, task);
+  if (clash) throw new ConvexError(`${task?.short_id ?? slug} waits: ${clash}`);
   if (waiting) throw new ConvexError(`${task?.short_id ?? "this problem"} waits: ${waiting} in its team's live flow`);
   // Every caller admits the run first, which gives it a machine or keeps it waiting.
   if (!o.place && !(await ownMachineTakes(ctx, role, now, flowRepository(workflow)))) throw new ConvexError(`${workflow.name} runs in ${flowRepository(workflow)}, and no machine offering it was picked for this run`);
@@ -525,9 +533,12 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
   if (!(await linesRunIn(ctx, role, new Map()))) return null;
   // A role whose line names a retired flow starts nothing; its lead sets a new line (performSetLine refuses a retired one).
   if (retiredFlowLine(lineSlugOf(role))) return null;
+  if (!(await seatRunnerStands(ctx, role, (await seatOf(ctx, role)).runner))) return null;
   const task = await ctx.db.get(p.task_id);
   if (!task || task.status !== "open" || task.workflow_run_id || task.ephemeral) return null;
-  const repository = flowRepository(await roleFlow(ctx, role, task));
+  const { workflow, clash } = await roleFlow(ctx, role, task);
+  if (clash) return null;
+  const repository = flowRepository(workflow);
   if (p.place ? !(await slotStillFree(ctx, role, p.place, repository)) : !(await ownMachineTakes(ctx, role, now, repository))) return null;
   const runId = String(await startLineRun(ctx, role, task, now, p.place));
   if (flow) await ctx.db.patch(flow._id, { counters: { day: utcDay(now), hands: flowHands(flow, now) + 1 } });

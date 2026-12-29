@@ -24,6 +24,7 @@ import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@c
 import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere, nameTwins, otherShortIdMatches } from "./conversationSessionLookup";
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
+import { SEAT_RUNNER_LEFT, seatRunnerStands } from "./lib/seatPlace";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
 import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
@@ -678,15 +679,17 @@ export async function enqueuePendingMessage(
 }
 
 // A role and the standing session that hears for it, or null when the role
-// cannot be reached: retired, no live session, or its workspace has the org
-// feature off (nothing shows the role, so nothing runs under its name).
+// cannot be reached: retired, no live session, a session on the machine of
+// someone who left its team, or its workspace has the org feature off (nothing
+// shows the role, so nothing runs under its name).
 export async function reachableRole(ctx: any, roleId: Id<"org_roles">): Promise<{ role: any; standing: any } | null> {
   const role = await ctx.db.get(roleId);
   if (!role || role.status === "retired" || !role.anchor_id) return null;
   if (!(await workspaceHasFeature(ctx, { team_id: role.team_id, user_id: role.scope_user_id }, "org"))) return null;
   const anchor = await ctx.db.get(role.anchor_id);
   const standing = anchor?.conversation_id && anchor.status !== "decommissioned" ? await ctx.db.get(anchor.conversation_id) : null;
-  return standing ? { role, standing } : null;
+  if (!standing || !(await seatRunnerStands(ctx, role, standing.user_id))) return null;
+  return { role, standing };
 }
 
 // A line into a role's standing session (docs/architecture/org-staffing.md
@@ -1078,6 +1081,11 @@ export async function performSessionSend(
   }
   if (target.ended_at) {
     throw new Error(`Session ${await distinctShortRef(ctx, target)} has ended; the message was not sent`);
+  }
+  // A team role's standing session on the machine of someone who left the team hears nothing from it.
+  if (target.standing_role_id && String(target.user_id) !== String(authUserId)) {
+    const seat = await ctx.db.get(target.standing_role_id);
+    if (seat && !(await seatRunnerStands(ctx, seat, target.user_id))) throw new Error(`Not sent. ${SEAT_RUNNER_LEFT}`);
   }
   // Only the parent's own tools reach a session inside its process; a line
   // from another session would land in the parent's pane, or start a second
