@@ -37,7 +37,7 @@ function captionFromAlt(alt?: string): string | undefined {
 
 /** A third-party image or video held back until the viewer asks for it:
  *  nothing is fetched from that host before the click. */
-function RemoteMediaGate({ src, kind, onLoad }: { src: string; kind: "image" | "video"; onLoad: () => void }) {
+export function RemoteMediaGate({ src, kind, onLoad }: { src: string; kind: "image" | "video"; onLoad: () => void }) {
   return (
     <span
       className="my-2 flex max-w-md flex-col gap-1.5 rounded-lg border border-dashed border-[color-mix(in_srgb,var(--sol-border)_50%,transparent)] bg-sol-bg-alt p-3 text-xs"
