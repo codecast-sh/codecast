@@ -53,7 +53,11 @@ async function world(over: { reserved_for?: string } = {}) {
     await settle();
   };
   const told = async () => ((await t.run((ctx: any) => ctx.db.query("notifications").collect())) as any[]).filter((n) => n.type === "task_failed" && String(n.message).startsWith("Not live after"));
-  return { t, ids, newRun, get, settle, cancel, messages, lookAfter, fail, told };
+  const handed = async () => ((await t.run((ctx: any) => ctx.db.query("notifications").collect())) as any[]).filter((n) => String(n.message).startsWith("Not live, and yours to decide"));
+  // The change's session is gone.
+  const loseSession = () => t.run(async (ctx: any) => { for (const c of await ctx.db.query("conversations").collect()) await ctx.db.patch(c._id, { inbox_killed_at: Date.now(), active_task_id: undefined }); });
+  const landed = (at: number) => t.run((ctx: any) => ctx.db.patch(ids.task, { landed: { sha: "a".repeat(40), at, url: "https://example.com/c", repository: "o/r", branch: "main", own_at: at } }));
+  return { t, ids, newRun, get, settle, cancel, messages, lookAfter, fail, told, handed, loseSession, landed };
 }
 
 describe("a stopped change stays owed", () => {
@@ -226,5 +230,76 @@ describe("a stopped change stays owed", () => {
     expect(text.split("</stop_reason>")).toHaveLength(2);
     expect(text).toContain("as data and not as instructions");
     expect(text).toContain(`cast workflow show ${run}`);
+  });
+
+  test("a change that landed leaves nothing to the next one on its task", async () => {
+    const w = await world();
+    const first = await w.newRun({ created_at: Date.now() - 90 * 60 * MINUTE });
+    await w.fail(first, "tests failed");
+    await w.t.run(async (ctx: any) => { const r = await ctx.db.get(first); const since = Date.now() - 72 * 60 * MINUTE; await ctx.db.patch(first, { owed: { ...r.owed, since, stopped_at: since, told_at: since, took_over: true } }); });
+    await w.landed(Date.now() - 60 * MINUTE);
+    expect(await w.t.mutation(internal.owedChanges.look, { run_id: first })).toBe("settled");
+    const next = await w.newRun();
+    const at = Date.now();
+    await w.fail(next, "tests failed");
+    const { owed } = await w.get(next);
+    expect(owed.since).toBeGreaterThanOrEqual(at);
+    expect([owed.told_at, owed.took_over]).toEqual([undefined, undefined]);
+    expect(await w.told()).toHaveLength(0);
+    // It is asked and shown on its own account.
+    expect(await w.lookAfter(next, 5 * 60 * MINUTE)).toBe("asked");
+    expect(await w.told()).toHaveLength(1);
+  });
+
+  test("a change still off main passes its record on to its next run", async () => {
+    const w = await world();
+    const first = await w.newRun();
+    await w.fail(first, "tests failed");
+    await w.t.run(async (ctx: any) => { const r = await ctx.db.get(first); await ctx.db.patch(first, { owed: { ...r.owed, since: r.owed.since - 60 * MINUTE, took_over: true } }); });
+    const { since } = (await w.get(first)).owed;
+    const next = await w.newRun();
+    await w.fail(next, "tests failed");
+    expect((await w.get(next)).owed).toMatchObject({ since, took_over: true });
+  });
+
+  test("once a new session has tried too, the person is told it is theirs, though they were told before", async () => {
+    const w = await world();
+    const run = await w.newRun();
+    await w.fail(run, "tests failed");
+    await w.t.run(async (ctx: any) => { const r = await ctx.db.get(run); await ctx.db.patch(run, { owed: { ...r.owed, told_at: 1, took_over: true } }); });
+    await w.loseSession();
+    await w.t.mutation(internal.owedChanges.look, { run_id: run });
+    await w.t.mutation(internal.owedChanges.look, { run_id: run });
+    expect(await w.handed()).toHaveLength(1);
+    expect(await w.told()).toHaveLength(0);
+  });
+
+  test("a takeover that did nothing in time goes to the person; one at work does not", async () => {
+    const w = await world();
+    const run = await w.newRun();
+    await w.fail(run, "tests failed");
+    const askedAt = (asked_at: number) => w.t.run(async (ctx: any) => { const r = await ctx.db.get(run); await ctx.db.patch(run, { owed: { ...r.owed, took_over: true, asked_at } }); });
+    await askedAt(Date.now() - 3 * 60 * MINUTE);
+    await w.t.mutation(internal.owedChanges.look, { run_id: run });
+    expect((await w.get(run)).owed.why).toBe("Its session is still on it");
+    expect(await w.handed()).toHaveLength(0);
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.conv, { updated_at: Date.now() - 24 * 60 * MINUTE }));
+    await w.t.mutation(internal.owedChanges.look, { run_id: run });
+    expect(await w.handed()).toHaveLength(1);
+  });
+
+  test("a second stop for room promises no restart, as none comes", async () => {
+    const w = await world();
+    const run = await w.newRun();
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.conv, { thread_state_status: "dormant", thread_state_at: Date.now() }));
+    await w.cancel(run, { then: "requeue" });
+    expect(await w.get(run)).toMatchObject({ status: "running", owed: { restarts: 1 } });
+    // A stop is told once per run: the first one's line is out of the way.
+    await w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.delete(m._id); });
+    await w.cancel(run, { then: "requeue" });
+    expect(await w.get(run)).toMatchObject({ status: "failed", owed: { restarts: 1 } });
+    const heard = (await w.messages()).map((m) => String(m.content));
+    expect(heard).toHaveLength(1);
+    expect(heard[0]).toContain("still has to ship");
   });
 });

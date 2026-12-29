@@ -84,11 +84,14 @@ export const note = internalMutation({
     const run: Run | null = await ctx.db.get(args.run_id);
     if (!run || !(await isOwed(ctx, run))) return false;
     const now = Date.now();
-    // The change's record goes on from its run's last stop, else from the run before, unless that one went live: since
-    // when it is owed, whether the person knows, and whether a new session already took it over.
-    const before = (await changeRunsOf(ctx, run.task_id!))[1];
-    const had = run.owed ?? (before?.status === "failed" ? before.owed : undefined);
-    await ctx.db.patch(run._id, { owed: { since: had?.since ?? now, stopped_at: now, step: "session" as OwedStep, why: "Its run stopped", restarts: run.owed?.restarts ?? 0, ...(had?.took_over ? { took_over: true } : {}), ...(had?.told_at ? { told_at: had.told_at } : {}) }, owed_look_at: now });
+    // The change's record goes on from its run's last stop, else from the run before: since when it is owed, whether the
+    // person knows, and whether a new session already took it over. Once that change landed, this is another one, whose
+    // record starts now.
+    const runs = await changeRunsOf(ctx, run.task_id!);
+    const last = run.owed ?? (runs[1]?.status === "failed" ? runs[1].owed : undefined);
+    const landed = Math.max(ownLandedAt((await ctx.db.get(run.task_id!))!), ...runs.map((r) => r.merge?.at ?? 0));
+    const had = last && landed <= last.since ? last : undefined;
+    await ctx.db.patch(run._id, { owed: { since: had?.since ?? now, stopped_at: now, step: "session" as OwedStep, why: "Its run stopped", restarts: (run.owed && had?.restarts) ?? 0, ...(had?.took_over ? { took_over: true } : {}), ...(had?.told_at ? { told_at: had.told_at } : {}) }, owed_look_at: now });
     await ctx.scheduler.runAfter(0, internal.owedChanges.look, { run_id: run._id });
     return true;
   },
@@ -157,12 +160,22 @@ export const look = internalMutation({
     const machineId = await runMachine(ctx, run);
     const device: Doc<"devices"> | null = machineId ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", machineId)).first() : null;
     const sample = machineId ? (await listResourceSnapshots(ctx, run.user_id)).find((r: any) => r.device_id === machineId)?.snapshot?.sample : null;
-    const move = nextOwedMove({
+    let move = nextOwedMove({
       now, since: run.owed.stopped_at, then: (run.cancel_then as CancelThen | undefined) ?? null, restarts: run.owed.restarts, blockers,
       machine: noRestartOn(device as any, sample as any, now), machine_gone: !device, session: !!session, asked_at: run.owed.asked_at, took_over: run.owed.took_over,
     });
 
-    await tellIfDue("why" in move ? move.why : "It restarts now");
+    // A session at work on the task, or parked until its account's limit resets, is neither replaced nor given up on.
+    const givesUp = move.do === "take_over" || (move.do === "wait" && move.decides);
+    if (givesUp && session && ((await isSessionWorking(ctx, session, now)) || session.pending_api_error_kind === "limit")) {
+      move = { do: "wait", step: "session", why: "Its session is still on it" };
+    }
+    if (move.do === "wait" && move.decides) {
+      if (!run.owed.handed_at) {
+        await notifyAsker(ctx, run, task, `Not live, and yours to decide: ${task.title}. ${move.why.replace(/: a person decides$/, "")}, so nothing starts it again by itself.`);
+        said.handed_at = said.told_at = now;
+      }
+    } else await tellIfDue("why" in move ? move.why : "It restarts now");
 
     if (move.do === "wait") {
       await later({ ...said, step: move.step, why: move.why });
@@ -195,11 +208,6 @@ export const look = internalMutation({
       await later({ ...said, asked_at: now, step: "session", why: sent ? "Its session was asked to ship it again" : "Its session could not be reached" });
       return "asked";
     }
-    // A session at work on the task, or parked until its account's limit resets, is not replaced.
-    if (session && ((await isSessionWorking(ctx, session, now)) || session.pending_api_error_kind === "limit")) {
-      await later({ ...said, step: "session", why: "Its session is still on it" });
-      return "session";
-    }
     const { conversationId } = await spawnSessionForTask(ctx, run.user_id, task, {
       initial_message: [
         `Take over shipping ${task.short_id}. A person sent this change to ship, its run stopped, and ${session ? "its session did not take it up again" : "its session is gone"}.`,
@@ -215,11 +223,15 @@ export const look = internalMutation({
 
 /** Tell the person who asked, once, that their change is still not live. */
 async function tellPerson(ctx: any, run: Run, task: Task, why: string, now: number): Promise<void> {
+  const hours = Math.round((now - run.owed!.since) / 3_600_000);
+  await notifyAsker(ctx, run, task, `Not live after ${hours} hours: ${task.title}. ${why}.`);
+}
+
+async function notifyAsker(ctx: any, run: Run, task: Task, message: string): Promise<void> {
   const user = await askerOf(ctx, run, task);
   if (!user) return;
-  const hours = Math.round((now - run.owed!.since) / 3_600_000);
   await ctx.runMutation(internal.notificationRouter.emit, {
     event_type: "task_failed", direct_recipient_id: user._id, entity_type: "task", entity_id: String(task._id), actor_name: "Codecast",
-    message: `Not live after ${hours} hours: ${task.title}. ${why}.`,
+    message,
   });
 }

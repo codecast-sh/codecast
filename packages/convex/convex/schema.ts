@@ -8951,11 +8951,12 @@ export default defineSchema({
     // What whoever cancelled the run said happens to its change (lib/owedRules CancelThen).
     cancel_then: v.optional(v.union(v.literal("requeue"), v.literal("replaced"), v.literal("unsaid"), v.literal("person"))),
     // A failed change run whose change is still owed (owedChanges.ts): since when, when it last stopped, what it waits
-    // for in words, how often it restarted itself, when a session was asked or took over, when the person was told.
+    // for in words, how often it restarted itself, when a session was asked or took over, when the person was told it is
+    // not live, and when, at this stop, that it is theirs to decide.
     // Looked at again at `owed_look_at`, which is set only while it is owed.
     owed: v.optional(v.object({
       since: v.number(), stopped_at: v.number(), step: v.union(v.literal("restart"), v.literal("blocked"), v.literal("session"), v.literal("takeover")),
-      why: v.string(), restarts: v.number(), asked_at: v.optional(v.number()), took_over: v.optional(v.boolean()), told_at: v.optional(v.number()),
+      why: v.string(), restarts: v.number(), asked_at: v.optional(v.number()), took_over: v.optional(v.boolean()), told_at: v.optional(v.number()), handed_at: v.optional(v.number()),
     })),
     owed_look_at: v.optional(v.number()),
   })

@@ -1328,7 +1328,7 @@ does one thing:
 | The task has an open blocker | It waits and names the blocker |
 | `cast workflow cancel --then requeue` | It restarts once, on the machine that holds its work, and waits for that machine as long as it takes |
 | Its machine died, or a shared incident holds it | It is left to `machineDeaths.ts` or `flowStops.ts`, until no try of theirs is coming |
-| Anything else | Its session is asked after 15 minutes; if it does nothing for two hours, or is gone, one new session takes over |
+| Anything else | Its session is asked after 15 minutes; if it does nothing for two hours, or is gone, one new session takes over; when that one is gone or did nothing either, the person who asked is told it is theirs to decide |
 
 After four hours the person who asked is told once, unless a blocker holds it.
 `--then replaced` and a person's own cancel owe nothing. From main a change

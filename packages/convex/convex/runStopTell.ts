@@ -7,6 +7,7 @@ import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./functions";
 import { LIVE_RUN_STATUSES, runParksSpawner } from "./lib/parkedWake";
+import { restartsItself } from "./lib/owedRules";
 import { runWorkflowOf } from "./lib/runGraph";
 import { runNameOf, spawnerToTell, tellSpawner } from "./lib/runSpawnerTell";
 
@@ -34,7 +35,7 @@ async function whatIsLeft(ctx: any, run: Doc<"workflow_runs">): Promise<string> 
   const owed = (run.cancel_then === "requeue" || run.cancel_then === "unsaid") && run.task_id && !run.merge
     && sourceTakesSessionChange((await runWorkflowOf(ctx, run) as { source?: string } | null)?.source);
   if (!owed) return "Nothing more is waiting on this session for it.";
-  return run.cancel_then === "requeue"
+  return restartsItself({ then: run.cancel_then, restarts: run.owed?.restarts })
     ? "It starts again by itself on the same machine once that can take it."
     : "Its change still has to ship: start it again when what stopped it is settled.";
 }

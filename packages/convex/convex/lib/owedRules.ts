@@ -21,6 +21,9 @@ export const PERSON_AFTER_MS = 4 * HOUR;
 /** What the session that cancels a run says happens to its change (`cast workflow cancel --then`). */
 export type CancelThen = "requeue" | "replaced" | "unsaid" | "person";
 
+/** Whether a stopped run starts again by itself: only one stopped for room, and once per cause. */
+export const restartsItself = (f: { then?: CancelThen | null; restarts?: number }): boolean => f.then === "requeue" && !f.restarts;
+
 /** What an owed change waits for, as its record keeps it. */
 export type OwedStep = "restart" | "blocked" | "session" | "takeover";
 
@@ -63,7 +66,8 @@ export type OwedFacts = {
 
 export type OwedMove =
   | { do: "restart" }
-  | { do: "wait"; step: OwedStep; why: string }
+  /** `decides`: nothing starts after this by itself, so the person who asked is told it is theirs. */
+  | { do: "wait"; step: OwedStep; why: string; decides?: true }
   | { do: "ask"; why: string }
   | { do: "take_over"; why: string };
 
@@ -71,14 +75,14 @@ export type OwedMove =
  * One look at an owed change. A blocker on its task comes first: it is the one way to hold a change, and nothing starts
  * under it. Only a cancel that said "requeue" restarts by itself, once per cause, on the machine that holds its work, and
  * waits for that machine as long as it takes. Everything else goes to the change's session, once; when there is none, or
- * it did nothing in time, one new session takes over. After that a person knows (personIsDue) and nothing more starts.
+ * it did nothing in time, one new session takes over. When that one is gone or did nothing in time too, a person decides.
  */
 export function nextOwedMove(f: OwedFacts): OwedMove {
   if (f.blockers.length) return { do: "wait", step: "blocked", why: `Waits for ${f.blockers.join(", ")}` };
   // One new session per change, however many runs it takes: after that a person decides.
-  const takeOver = (why: string): OwedMove => (f.took_over ? { do: "wait", step: "takeover", why: `${why}, and a new session already tried: a person decides` } : { do: "take_over", why });
+  const takeOver = (why: string): OwedMove => (f.took_over ? { do: "wait", step: "takeover", why: `${why}, and a new session already tried: a person decides`, decides: true } : { do: "take_over", why });
   if (f.asked_at === undefined) {
-    const requeue = f.then === "requeue" && f.restarts === 0;
+    const requeue = restartsItself(f);
     if (requeue && !f.machine) return { do: "restart" };
     if (requeue && !f.machine_gone) return { do: "wait", step: "restart", why: `Restarts by itself once it can: ${f.machine}` };
     const why = requeue ? `It cannot restart where it ran: ${f.machine}` : "Its run stopped";
@@ -86,7 +90,7 @@ export function nextOwedMove(f: OwedFacts): OwedMove {
     if (f.now - f.since < ASK_AFTER_MS) return { do: "wait", step: "session", why: `${why}, and its session has it` };
     return { do: "ask", why };
   }
-  if (!f.took_over && f.now - f.asked_at >= SESSION_WAIT_MS) return takeOver("Its session did not ship it again");
+  if (f.now - f.asked_at >= SESSION_WAIT_MS) return takeOver("Its session did not ship it again");
   return { do: "wait", step: f.took_over ? "takeover" : "session", why: f.took_over ? "A new session has it" : "Its session was asked to ship it again" };
 }
 

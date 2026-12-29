@@ -30,8 +30,9 @@ describe("nextOwedMove", () => {
   test("no session, or one that did nothing for two hours: one new session, never a second", () => {
     expect(nextOwedMove(facts({ session: false })).do).toBe("take_over");
     expect(nextOwedMove(facts({ asked_at: NOW - SESSION_WAIT_MS })).do).toBe("take_over");
-    expect(nextOwedMove(facts({ asked_at: NOW - SESSION_WAIT_MS, took_over: true })).do).toBe("wait");
-    expect(nextOwedMove(facts({ session: false, took_over: true }))).toMatchObject({ do: "wait", step: "takeover" });
+    expect(nextOwedMove(facts({ asked_at: NOW - SESSION_WAIT_MS, took_over: true }))).toMatchObject({ do: "wait", step: "takeover", decides: true });
+    expect(nextOwedMove(facts({ asked_at: NOW - 1000, took_over: true }))).toEqual({ do: "wait", step: "takeover", why: "A new session has it" });
+    expect(nextOwedMove(facts({ session: false, took_over: true }))).toMatchObject({ do: "wait", step: "takeover", decides: true });
   });
 });
 
