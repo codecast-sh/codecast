@@ -27,13 +27,24 @@ for arg in "${@:2}"; do
         exit 1
     fi
 done
-[ -n "${CAST_SHIP_TIP:-}" ] && CAST_DEPLOY_LEASED=1
+# CAST_DEPLOY_HOLDERS is the processes this deploy holds its turn through: the one
+# that took it, and this one, which on a Mac becomes the relay of the job below.
+if [ -n "${CAST_SHIP_TIP:-}" ] || [ "${CAST_DEPLOY_LEASED:-}" = "1" ]; then
+    CAST_DEPLOY_LEASED=1
+    CAST_DEPLOY_HOLDERS="${CAST_DEPLOY_HOLDERS:-$PPID $$}"
+else
+    CAST_DEPLOY_LEASED=""
+    CAST_DEPLOY_HOLDERS=""
+fi
 [ -n "$DRY_RUN" ] && CAST_DEPLOY_LEASED=1
 if [ "${DEPLOY_NO_LEASE:-}" = "1" ]; then
     echo "warning: DEPLOY_NO_LEASE is set: a landing or a deploy on another machine may run beside this one" >&2
     CAST_DEPLOY_LEASED=1
 fi
-REPOSITORY="$("$ROOT/scripts/convex-base-remote.sh" --repository)"
+if ! REPOSITORY="$("$ROOT/scripts/convex-base-remote.sh" --repository)"; then
+    echo "REFUSING to deploy: the address of the remote this tree is judged against cannot be read, so whether to wait in codecast's line cannot be told. Nothing was pushed." >&2
+    exit 1
+fi
 if [ -z "${CAST_DEPLOY_LEASED:-}" ] && [ -n "$REPOSITORY" ]; then
     if ! command -v cast >/dev/null 2>&1; then
         echo "REFUSING to deploy: cast is not on PATH, so this deploy cannot wait its turn behind the landings and deploys of other machines. Nothing was pushed." >&2
@@ -49,7 +60,7 @@ fi
 # CAST_LAUNCHD_LABEL set, which skips this step.
 if [ "$(uname)" = "Darwin" ] && [ -z "${CAST_LAUNCHD_LABEL:-}" ] && [ -z "${DEPLOY_NO_INTERACTIVE:-}" ]; then
     # The job starts with a bare environment, so what Land's CI passed (below) and the turn held go along by name.
-    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- /usr/bin/env "CAST_LANDING_CI_SHA=${CAST_LANDING_CI_SHA:-}" "CAST_DEPLOY_LEASED=${CAST_DEPLOY_LEASED:-}" "$PWD/deploy.sh" "$@"
+    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- /usr/bin/env "CAST_LANDING_CI_SHA=${CAST_LANDING_CI_SHA:-}" "CAST_DEPLOY_LEASED=${CAST_DEPLOY_LEASED:-}" "CAST_DEPLOY_HOLDERS=${CAST_DEPLOY_HOLDERS:-}" "$PWD/deploy.sh" "$@"
 fi
 
 # One deploy at a time per checkout. A push ships the tree as it was bundled,
@@ -180,33 +191,41 @@ case "$ROOT" in */.codecast/worktrees/merge-scratch-*) CODEGEN=(--codegen disabl
 
 # A deploy told to stop (its turn lost, or cancelled) must not leave the push
 # finishing behind it, beside whoever has the turn next. Bash alone would die
-# and leave its children, so the signal ends the whole push before this script
-# does. The push stays in this process group, which Land ends as one.
-push_tree() {
-    local child
-    for child in $(pgrep -P "$1" 2>/dev/null || true); do push_tree "$child"; done
-    echo "$1"
+# and leave its children. So the push runs in a process group of its own (set -m),
+# and the signal ends that group whole, however deep its processes go, with
+# nothing to look up that could fail, and at once: every moment it gets to finish
+# in is one beside the next holder. A script killed outright runs no trap, nor does
+# a process that held its turn: a watch inside the group sees either gone and ends
+# the group within a fifth of a second.
+held() {
+    local pid
+    for pid in "$$" ${CAST_DEPLOY_HOLDERS:-}; do kill -0 "$pid" 2>/dev/null || return 1; done
 }
 stop_push() {
     trap '' TERM INT HUP
-    local pids tries=0
     if [ -n "$PUSHING" ] && [ -n "${!:-}" ]; then
-        pids="$(push_tree "$!")"
-        # shellcheck disable=SC2086
-        kill -TERM $pids 2>/dev/null || true
-        # shellcheck disable=SC2086
-        while [ "$tries" -lt 50 ] && kill -0 $pids 2>/dev/null; do sleep 0.1; tries=$((tries + 1)); done
-        # shellcheck disable=SC2086
-        kill -KILL $pids 2>/dev/null || true
+        kill -KILL -- "-$!" 2>/dev/null || true
     fi
     echo "deploy stopped by a signal; the push was ended with it" >&2
     exit "$1"
 }
 run_push() {
     local code=0
+    if ! held; then
+        echo "REFUSING to deploy: the process that held this deploy's turn is gone. Nothing was pushed." >&2
+        exit 1
+    fi
     PUSHING=1
-    "$@" <&0 &
+    set -m
+    # No terminal on stdin: a group in the background is stopped the moment it reads one or changes its settings.
+    (
+        (while held; do sleep 0.2; done; kill -KILL 0) >/dev/null 2>&1 &
+        exec "$@"
+    ) </dev/null &
+    set +m
     wait "$!" || code=$?
+    # The watch goes with the push it watched.
+    kill -KILL -- "-$!" 2>/dev/null || true
     PUSHING=""
     trap - TERM INT HUP
     return "$code"
