@@ -334,6 +334,9 @@ export type JoinOpts = {
    *  the team, its record kept to the people in it. Only a join that opens an
    *  empty room starts a huddle, so it means nothing anywhere else. */
   private?: boolean;
+  /** The person asked to leave the call they are on for this room (a face card
+   *  naming a teammate elsewhere), so the host does not hold them to it. */
+  switchRoom?: boolean;
 };
 
 /**
@@ -1572,10 +1575,10 @@ export async function admitKnock(roomKey: string, userId: string): Promise<void>
  * `runVoiceCommand` hands the ones it does not own here). The same functions
  * the remote would have run, minus the forwarding they begin with.
  *
- * A deliberate join for a room OTHER than the one this host is already
- * talking in does what the remote's own join used to do when a huddle lived
- * in another window: it raises the huddle rather than switching rooms under
- * the person mid-sentence.
+ * A deliberate join for another room, while the person is in a call they
+ * joined on purpose, raises that call rather than switching rooms under them,
+ * unless the press said to switch (`switchRoom`). A listening seat is nobody's
+ * choice and holds nobody back.
  */
 export async function runCallCommand(cmd: string, args: unknown[]): Promise<void> {
   const a = args as any[];
@@ -1584,8 +1587,8 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
       const roomKey = String(a[0]);
       const opts = (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts;
       const call = useInboxStore.getState().call;
-      const busy = call.roomKey && call.roomKey !== roomKey && (call.phase === "connected" || call.phase === "connecting");
-      if (opts.intent === "deliberate" && busy && !opts.walkieJoin) {
+      const busy = isDeliberateRoom(call.roomKey) && call.roomKey !== roomKey && (call.phase === "connected" || call.phase === "connecting");
+      if (opts.intent === "deliberate" && busy && !opts.walkieJoin && !opts.switchRoom) {
         await showCallPanel();
         return;
       }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { getDesktopWindowRole, hasVoiceHost, isRoomAnnouncer, isVoiceHost, sendVoiceCommand, voiceHostElsewhere } from "../desktop";
 import { applyVoiceMirror, getWalkieStatus, observeWalkie, onHostExpand, refreshWalkie, runVoiceCommand, startBurst, walkieCallState } from "../calls/walkie";
 import { runCallCommand } from "../calls/callManager";
+import { beginSeat, endSeat } from "../calls/deliberateRoom";
 import { bindPrewarmConvex, prewarmBelongsHere, prewarmRoom, prewarmedRoomKey, releasePrewarm } from "../calls/roomPrewarm";
 import { expandCall, focusExistingHuddle } from "../calls/huddleWindow";
 import { deriveFaceRow, faceRowInputFrom, faceRowInputSig } from "../faces/faceRow";
@@ -323,15 +324,37 @@ describe("the host carrying a command out", () => {
     await expect(runCallCommand("nonsense", [])).resolves.toBeUndefined();
   });
 
-  it("a deliberate join for another room while talking raises the huddle instead of switching rooms", async () => {
-    // What a remote's own join did when a huddle lived in another window: the
-    // person is mid-sentence, and a click on a second room must not tear the
-    // first one down under them.
-    const s = shell({ host: true });
+  // The end to end half, rooms and walkie included, is joinSwitch.test.ts.
+  const seat = (deliberate: boolean) => {
+    beginSeat("dm:a:b", deliberate);
     useInboxStore.getState().setCallState({ roomKey: "dm:a:b", phase: "connected", muted: false });
+  };
+  afterEach(() => endSeat("dm:a:b"));
+
+  it("a plain join for another room during a call joined on purpose raises that call instead of switching rooms", async () => {
+    // The person is mid-sentence, and a click on a second room must not tear
+    // the first one down under them.
+    const s = shell({ host: true });
+    seat(true);
     await runCallCommand("joinCall", ["dm:c:d", { intent: "deliberate" }]);
     expect(s.shown).toBe(1);
     expect(useInboxStore.getState().call.roomKey).toBe("dm:a:b");
+  });
+
+  it("a join that says to switch rooms leaves that call", async () => {
+    const s = shell({ host: true });
+    seat(true);
+    await runCallCommand("joinCall", ["dm:c:d", { intent: "deliberate", switchRoom: true }]);
+    expect(s.shown).toBe(0);
+    expect(useInboxStore.getState().call.roomKey).toBe("dm:c:d");
+  });
+
+  it("a seat taken only to hear a teammate's burst lets a join elsewhere through", async () => {
+    const s = shell({ host: true });
+    seat(false);
+    await runCallCommand("joinCall", ["dm:c:d", { intent: "deliberate" }]);
+    expect(s.shown).toBe(0);
+    expect(useInboxStore.getState().call.roomKey).toBe("dm:c:d");
   });
 });
 
