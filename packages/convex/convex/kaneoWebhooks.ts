@@ -29,7 +29,7 @@ import { canStoreCredentials, encryptConnectionSecret, TOKEN_CONNECTIONS_NOT_CON
 import { webhookSecretPlace } from "./lib/sealedPlaces";
 import { orKeyServiceError } from "./lib/keyService";
 
-/** The events that can change something we sync. Others (due dates, reminders) are skipped without a read. */
+/** The events that can change something we sync or show (S13, S14). Others (reminders) are skipped without a read. */
 const HANDLED_EVENTS = new Set([
   "task.created",
   "task.status_changed",
@@ -38,6 +38,7 @@ const HANDLED_EVENTS = new Set([
   "task.description_changed",
   "task.assignee_changed",
   "task.unassigned",
+  "task.due_date_changed",
   "task.comment_created",
   "task.deleted",
   "task.moved",

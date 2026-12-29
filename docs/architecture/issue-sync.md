@@ -631,8 +631,9 @@ reconcile (S6) stays the safety net every 15 minutes for a delivery that never
 arrived. The two inbound entry points per provider (`onLinearEvent`,
 `onGithubIssue`) stay where they are: each reads its own webhook event table.
 
-A new tracker is its adapter file, a line in `lib/issueProviders/index.ts`, and
-its id in `issueProviderValidator`.
+A new tracker is its adapter file, a line in `lib/issueProviders/index.ts`, its id in
+`issueProviderValidator`, and its fields (S14): `fields`, `fieldClock` and the
+description in `shared/contracts/trackerFields`.
 
 ## S13. Kaneo
 
@@ -800,7 +801,7 @@ workspace the key sees and the projects in it, minus archived ones.
   maps to it, with in_review falling back to in_progress and backlog and open to
   each other. A status with no column leaves the remote status alone.
 - Priority maps `no-priority` to none. The assignee maps by member email.
-- Labels are not synced, and neither are subtasks and due dates.
+- Labels are not synced, and neither are subtasks. The due date and start date are read and shown (S14), never written back.
 - A task has no stable public URL, and a link built from the address would show
   the address to everyone who reads the task. `external.url` is empty.
 
@@ -840,7 +841,7 @@ source is touched (`external.source_id` equals the source), and a delivery never
 rewrites `source_id`. A delete event for a task that still reads fine deletes
 nothing. The apply passes no event kind: the diff names the kind, so an echo or a
 replay that changes nothing fires nothing, and a new comment fires a comment
-event. Events with nothing we sync (due dates) are skipped. The 15 minute
+event. Events with nothing we sync are skipped, and `task.due_date_changed` is read for the due date (S14). The 15 minute
 reconcile stays the safety net.
 
 Deliveries are coalesced per source and task. The first delivery for a task reads
@@ -871,3 +872,80 @@ twice.
 **Errors.** Every message that leaves the adapter goes through the scrub: the
 key, the header values and the address never reach `last_error`, a log line or a
 client.
+
+## S14. Each tracker's own fields
+
+A tracker has fields a codecast task does not: a milestone, a cycle, an estimate, a
+due date. They are read and shown, never written back (editing is later work). The
+fields codecast already syncs (title, description, status, priority, assignee,
+labels) are not described again.
+
+**S14.1 Description.** `shared/contracts/trackerFields` holds, per provider, a list of
+`TrackerFieldSpec` (key, label, one of five types: text, number, date, choice,
+link, and `editable: false`). Each adapter exposes it as `fields`. GitHub: milestone
+(link), issue type (choice). Linear: cycle, project milestone (choice), estimate
+(number), project (link), due date (date). Kaneo: start date, due date (date). GitHub's
+linked pull requests are not in the REST or webhook issue payload, and reading them
+takes one more request per issue, so they are not read. A new tracker adds its
+description and its adapter, and no screen.
+
+**S14.2 Values.** The normalizer puts them on `NormalizedIssue.fields`, per field key
+a value, `null` (the tracker says it is empty) or no key (the read does not carry
+it). Merging into the held row: a value replaces, `null` clears, no key keeps. A value
+this build cannot read (an unparseable date, an empty name) says nothing, so it
+neither sets nor clears. Text is capped at 200 characters (never in the
+middle of an emoji, which Convex would refuse), links at 500 and
+http(s) only, at most 16 fields. Sources of the shapes: GitHub's REST description
+(`issue.milestone`, `issue.type`, the same keys in the `issues` webhook), Linear's
+GraphQL schema (`Issue.cycle`, `estimate`, `project`, `projectMilestone`, `dueDate`; the
+`IssueWebhookPayload` carries the same, with the `cycleId`-style ids beside them),
+Kaneo's task row (`startDate`, `dueDate`; `GET /task/{id}`, the board, and the
+`task.due_date_changed` event, and there is no start-date event, so that field fills on a reconcile or any other read). A Linear
+webhook that sends only an id, with no object, says nothing. One that sends
+`cycleId: null` with no `cycle` key clears.
+
+**S14.3 Storage.** One row per task in `task_tracker_fields` (`task_id`, `fields`,
+`remote_updated_at`), never on `tasks` or `tasks.external`. It is read through the task's
+own access rule (`taskMining.webTrackerFields` for the apps, `tasks.get` for the CLI,
+both `canAccessTask`), and deleted with the task: `adminDeleteTask` and the team
+deletion plan. Account deletion never deletes tasks. A row is written only when a
+value changed or its time moved (S14.4), so a reconcile that finds the same issue again writes nothing. Stored
+values carry their own type, and a client draws one only when its key and type are in
+its own copy of the description (`shownTrackerFields`), so an older client skips a field
+a newer server sends.
+
+**S14.4 Order.** The row's `remote_updated_at` is the newest event applied (S3): an
+older event never overwrites a newer value. A newer read of the same values moves
+the row's time only on a provider clock (`fieldClock: "provider"`, GitHub and Linear),
+where an older replay that differs must then lose. For the same reason a clear that
+finds no row leaves an empty one there: without it the clear's time is lost, and an
+older event writes the value back. Kaneo's `remote_updated_at` is the
+read time (`fieldClock: "read"`), so a read of an unchanged task writes nothing at all.
+The price: a replayed older Kaneo event that differs, after a quiet newer read of the
+same values, is not caught. The 15 minute reconcile corrects it. A comment-only
+stand-in and a deleted issue never write fields.
+
+**S14.5 Existing tasks.** Tasks synced before this get their fields without a manual
+backfill. After a source's normal reconcile, `reconcileSources` starts one read of the
+whole source for its fields alone when `fields_read` is older than `FIELDS_VERSION`
+(`readTrackerFields`, lib/trackerFields). The read never goes through `applyRemote`, so
+it starts no agent, writes no feed row, fires no trigger and changes nothing else of a
+task, and it asks for no comments. It writes only tasks this source holds
+(`external.source_id`). It holds a lease (`fields_reading_at`), taken as it starts and
+renewed by each run, so two never run at once, and stamps the version when it ends. A
+read killed on its way renews nothing, and a reconcile starts it again after three
+hours. A run that fails tries its own pages again, later each time. After eight
+failures, or when the source is paused, it gives the lease back and a later reconcile
+starts over. It is bounded by the usual hop limit, and tasks past that fill in when they
+next change. An import fills the fields on its way and stamps too. Bump
+`FIELDS_VERSION` when an adapter learns a field.
+
+**S14.6 Screens.** The task page (web, and the inline panel through the same component)
+and the phone's task screen draw the held fields as rows, one renderer per type, only
+those with a value. A link opens the tracker's page in a new tab, or on the phone in
+the outside browser. The row reaches the screen through the store like a task's
+comments: a `trackerFields` detail collection fed by `taskMining.webTrackerFields`,
+pinned while the task is open and capped, so the page paints without it and a failed
+read leaves the page whole. The status shows `external.state_name`, the tracker's own
+name for it. `cast task show` prints the fields from `tracker_fields` on the task the
+server returns: an older server sends none and an older CLI ignores them.
