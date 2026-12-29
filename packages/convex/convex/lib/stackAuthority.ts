@@ -36,15 +36,33 @@ export async function grantScopes(ctx: Ctx, row: Stacked): Promise<string[]> {
   return out;
 }
 
+function grantIsLive(g: Doc<"decision_grants">, now: number): boolean {
+  return !g.revoked_at && g.expires_at > now;
+}
+
+// The first live grant among these roles for (category, one of the scopes).
+export async function activeGrantFor(ctx: Ctx, roleIds: Id<"org_roles">[], category: string, scopeKeys: string[], now: number): Promise<Doc<"decision_grants"> | null> {
+  for (const roleId of roleIds) {
+    const rows: Doc<"decision_grants">[] = await ctx.db
+      .query("decision_grants")
+      .withIndex("by_role", (q: any) => q.eq("role_id", roleId).eq("category", category))
+      .collect();
+    const hit = rows.find((g) => grantIsLive(g, now) && scopeKeys.includes(g.scope_key));
+    if (hit) return hit;
+  }
+  return null;
+}
+
 /** Whether a role on the card may only recommend: a reader brought it there, and no holder's stack put it in charge since. */
 export async function onlyHears(ctx: Ctx, row: DecisionRow, roleId: Id<"org_roles">): Promise<boolean> {
   return roleOnlyHears(row, roleId) && String(await actingDelegate(ctx, row)) !== String(roleId);
 }
 
 /** Whether the card is with a role that may answer it, so no person needs it in their queue. A reader's pass makes a role
- *  the holder by name alone (refreshHolder). */
+ *  the holder by name alone (refreshHolder), and a stack's delegate answers only while its grant for the category lives. */
 export async function heldToAnswer(ctx: Ctx, row: DecisionRow): Promise<boolean> {
   if (row.holder?.kind !== "role") return false;
   const roleId = row.holder.id as Id<"org_roles">;
-  return !row.passed_to || passGivesAnswer(row, roleId) || String(await actingDelegate(ctx, row)) === String(roleId);
+  if (!row.passed_to || passGivesAnswer(row, roleId)) return true;
+  return String(await actingDelegate(ctx, row)) === String(roleId) && !!(await activeGrantFor(ctx, [roleId], row.category ?? "unknown", await grantScopes(ctx, row), Date.now()));
 }

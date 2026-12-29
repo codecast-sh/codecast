@@ -9,6 +9,8 @@ import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
 import { conversationOfSessionRef } from "../conversationSessionLookup";
 import { answerLabel } from "./decisionVerdict";
 import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer";
+import { verdictOfOption } from "@codecast/shared/contracts/changeCard";
+import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
 
 type DecisionRow = Doc<"session_decisions">;
 type Ctx = { db: any };
@@ -140,8 +142,13 @@ export function askedAgain(row: Handed, people: Id<"users">[]): Partial<Pick<Dec
   return { asked_user_ids: people, passed_to: { ...row.passed_to, from: people, by_holder: handedByHolder(row) } };
 }
 
+// Whether an option or a gate's edge ships, by its route or its words, a leading key ("[S] Ship") left out: the stricter
+// reading of each, since an answer that reads as anything else is let through.
+const ships = (o: { label?: unknown; route?: string } | undefined): boolean =>
+  shipOption(o) || optionIsShip(o?.label) || verdictOfOption(o?.label === undefined ? undefined : String(o.label)) === "ship";
+
 type Shippable = Pick<DecisionRow, "options" | "workflow_run_id" | "card">;
-export const canShip = (row: Shippable): boolean => !!row.workflow_run_id || !!row.card || row.options.some((o) => shipOption(o) || optionIsShip(o.label));
+export const canShip = (row: Shippable): boolean => !!row.workflow_run_id || !!row.card || row.options.some(ships);
 
 /** The people who may group a card into a stack: its own people and the account that asked it. Whether the stack may then answer it is its owner's standing (lib/stackAuthority). */
 export const stackableBy = (row: Handed & Shippable): Id<"users">[] => [...(canShip(row) ? answerOwners(row) : row.asked_user_ids ?? []), row.user_id];
@@ -162,34 +169,38 @@ export function roleOnlyHears(row: Handed & Shippable & Pick<DecisionRow, "hops"
 }
 
 /**
- * Whether this person has the card to give: one whose Ship it takes, the account a role holding it runs as, or an admin
- * of its team, who shares its cards out (decisionShareOut).
+ * Whether this person has the card to give: one whose Ship it takes, or an admin of its team, who shares its cards out
+ * (decisionShareOut). The account a role runs as may move a card the role holds, which gives nobody a Ship: a role's
+ * answer is the role's, never its host's.
  */
-export async function mayHandOn(ctx: Ctx, userId: Id<"users">, row: Handed & Pick<DecisionRow, "holder">, teamId: Id<"teams"> | undefined): Promise<boolean> {
+export async function mayHandOn(ctx: Ctx, userId: Id<"users">, row: Handed, teamId: Id<"teams"> | undefined): Promise<boolean> {
   if (answerOwners(row).some((id) => String(id) === String(userId))) return true;
-  if (teamId && (await isTeamAdmin(ctx as any, userId, teamId))) return true;
-  if (row.holder?.kind !== "role" || (row.passed_to && !handedByHolder(row))) return false;
-  const role = await ctx.db.get(row.holder.id as Id<"org_roles">);
-  return !!role && String(role.host_user_id) === String(userId);
+  return !!teamId && (await isTeamAdmin(ctx as any, userId, teamId));
 }
+
+// What the key S means where no edge is known by it: the run's graph is not pinned, or no run is at hand.
+const SHIP_EDGE = [{ key: "S", label: "Ship" }];
 
 /**
  * Whether an answer to a run's gate card is a merge yes from someone outside the card's owner set
  * (answerOwners). Such a yes is no answer to the gate: the run goes back to its presenting station, which
  * asks the right people again (sessionDecisions settleGateRun). A role or policy answering under a grant is the
- * owners' own delegation, so only a person's answer is read here.
+ * owners' own delegation, so only a person's answer is read here. `gate` is what the run would go by: the words it is
+ * handed and its edges. A reader with no run at hand goes by the words typed with no option picked.
  */
 export function approvalOutsideOwners(
   row: Handed & Pick<DecisionRow, "options">,
-  verdict: { status: string; answer_index?: number },
+  verdict: { status: string; answer_index?: number; answer_text?: string },
   by: { kind: string; user_id?: Id<"users"> },
+  gate?: { response: string; edges: ReadonlyArray<{ key: string; label: string }> },
 ): boolean {
   if (verdict.status !== "answered" || by.kind !== "user" || !by.user_id) return false;
-  const chosen = row.options[verdict.answer_index ?? -1]; // a Ship by its route or its words: the stricter reading
-  if (!shipOption(chosen) && !optionIsShip(chosen?.label)) return false;
+  const typed = verdict.answer_index === undefined ? verdict.answer_text ?? "" : "";
+  const edge = matchGateChoice(gate?.response ?? (namesGateKey(typed) ? typed : ""), [...(gate?.edges ?? []), ...SHIP_EDGE]);
+  if (!ships(row.options[verdict.answer_index ?? -1]) && !ships(edge)) return false;
   return !answerOwners(row).some((id) => String(id) === String(by.user_id));
 }
 
 /** The same of a card already answered, for a reader that comes to it later. */
-export const shippedByOutsider = (card: DecisionRow): boolean =>
-  card.answered_by?.kind === "user" && approvalOutsideOwners(card, card, { kind: "user", user_id: card.answered_by.id as Id<"users"> });
+export const shippedByOutsider = (card: DecisionRow, gate?: Parameters<typeof approvalOutsideOwners>[3]): boolean =>
+  card.answered_by?.kind === "user" && approvalOutsideOwners(card, card, { kind: "user", user_id: card.answered_by.id as Id<"users"> }, gate);

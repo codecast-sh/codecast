@@ -37,9 +37,9 @@ import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, passGivesAnswer, resolvedSummary, roleOnlyHears, runAsksThrough, userMayRead } from "./lib/decisionAccess";
-import { actingDelegate, grantScopes, heldToAnswer, onlyHears } from "./lib/stackAuthority";
+import { actingDelegate, activeGrantFor, grantScopes, heldToAnswer, onlyHears } from "./lib/stackAuthority";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
-import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
+import { gateAnswerOf, gateMirror, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
@@ -546,23 +546,6 @@ export function scopeKeysFor(role: Doc<"org_roles"> | null, task: any | null, st
   return Array.from(new Set(keys));
 }
 
-export function grantIsLive(g: Doc<"decision_grants">, now: number): boolean {
-  return !g.revoked_at && g.expires_at > now;
-}
-
-// The first live grant among these roles for (category, one of the scopes).
-export async function activeGrantFor(ctx: Ctx, roleIds: Id<"org_roles">[], category: string, scopeKeys: string[], now: number): Promise<Doc<"decision_grants"> | null> {
-  for (const roleId of roleIds) {
-    const rows: Doc<"decision_grants">[] = await ctx.db
-      .query("decision_grants")
-      .withIndex("by_role", (q: any) => q.eq("role_id", roleId).eq("category", category))
-      .collect();
-    const hit = rows.find((g) => grantIsLive(g, now) && scopeKeys.includes(g.scope_key));
-    if (hit) return hit;
-  }
-  return null;
-}
-
 // Who may answer (D2): the people, unless a ladder role (or the stack's
 // delegate) holds a live grant for the category in one of the scopes. A human
 // only category never resolves to a role.
@@ -892,7 +875,8 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
   }
   // A merge yes from outside the card's owner set answers nothing: the run goes back to its presenter, who asks the
   // right people again, as for a card taken back (runner.ts pollGate).
-  if (approvalOutsideOwners(row, verdict, by)) {
+  const gate = gateAnswerOf(verdict, answerLabel(row, verdict), run.gate_choices ?? [], (await pinnedGateChoices(ctx, run)) ?? []);
+  if (approvalOutsideOwners(row, verdict, by, gate)) {
     await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: GATE_PRESENT_AGAIN, updated_at: now });
     await ctx.db.patch(row._id, { gate_routed_at: now }); // spent: no later pass of the gate takes it up (standingCard)
     return true;
@@ -901,9 +885,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
   // approves (lib/ciApproval.ts); an outside yes, bounced above, records none.
   const ciEdit = ciEditStamp(run);
   if (ciEdit) await ctx.db.patch(row._id, { ci_edit: ciEdit });
-  const key: string | undefined = verdict.answer_index !== undefined ? run.gate_choices?.[verdict.answer_index]?.key : undefined;
-  const response = gateResponseOf(key, verdict.answer_text, answerLabel(row, verdict), verdict.answer_index !== undefined);
-  await ctx.db.patch(run._id, { gate_response: response, status: "running", updated_at: now });
+  await ctx.db.patch(run._id, { gate_response: gate.response, status: "running", updated_at: now });
   return true;
 }
 
