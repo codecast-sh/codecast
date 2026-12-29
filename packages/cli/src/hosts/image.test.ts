@@ -104,3 +104,10 @@ test("EC2 reports memory in MiB for the requested instance type only", () => {
   expect(instanceTypeInfo(opts, "r8g.2xlarge", describe)).toEqual({ arm: true, memoryGb: 64 });
   expect(instanceTypeInfo(opts, "unknown.large", describe).memoryGb).toBeUndefined();
 });
+
+test("the clone reset drops the source's snapshot chains in every repo, while the daemon is stopped", () => {
+  const script = (Bun as any).YAML.parse(cloneResetUserData("ubuntu").replace(/^#cloud-config\n/, "")).bootcmd[0][5] as string;
+  const at = script.indexOf("refs/codecast/wip-head/ refs/codecast/wip-replaced/");
+  expect(at).toBeGreaterThan(script.indexOf("systemctl stop codecast-daemon"));
+  expect(script.slice(script.lastIndexOf("for r in", at), at)).toStartWith("for r in /home/ubuntu/work/*/ /home/ubuntu/src/*/; do su - ubuntu -c");
+});
