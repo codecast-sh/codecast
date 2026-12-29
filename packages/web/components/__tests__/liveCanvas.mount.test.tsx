@@ -3,7 +3,7 @@
 import { afterAll, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
@@ -162,4 +162,48 @@ test("a canvas takes the colours of the theme it stands in, and a change reaches
   expect(same).toBe(frame);
   expect(same!.getAttribute("srcdoc")).toBe(doc);
   await t.close();
+});
+
+test("an address a canvas asks for is only shown; the reader stays until they choose it", async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  let path = "";
+  const Where = () => { path = useLocation().pathname; return null; };
+  await act(async () => {
+    root.render(<MemoryRouter initialEntries={["/inbox"]}><Where /><ThemeContext.Provider value={{ theme: "dark", visualStyle: "classic" } as any}><HtmlSnippet live code={'<input type="range" id="links"><script>1</script>'} /></ThemeContext.Provider></MemoryRouter>);
+  });
+  for (let i = 0; i < 100 && !host.querySelector("iframe"); i++) await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  const frame = host.querySelector("iframe")!;
+  const tabs: string[] = [];
+  dom.window.open = ((url: string) => { tabs.push(url); return null; }) as any;
+  // What the relay passes on, whether a link was pressed or a script asked while a slider moved.
+  const ask = (href: string) => act(async () => { window.dispatchEvent(new dom.window.MessageEvent("message", { data: { type: "codecast:canvas-link", href }, source: frame.contentWindow as any })); });
+  const bar = () => host.querySelector("[data-canvas-link]");
+  const now = performance.now;
+  const choose = async (title: string, after = 1_000) => { performance.now = () => now.call(performance) + after; await act(async () => { bar()!.querySelector<HTMLElement>(`[title="${title}"]`)!.click(); }); performance.now = now; };
+
+  await ask("https://codecast.sh@evil.test/tasks/ct-42");
+  expect([path, tabs]).toEqual(["/inbox", []]);
+  expect([...bar()!.querySelectorAll("button span span")].map((s) => s.textContent)).toEqual(["evil.test", "/tasks/ct-42"]);
+  expect(lifted.at(-1)).toBe(bar()!);
+  await choose("Open", 0);
+  expect([path, tabs]).toEqual(["/inbox", []]);
+  await choose("Close");
+  expect(bar()).toBeNull();
+
+  for (const bad of ["javascript:alert(1)", "data:text/html,x", "file:///etc/hosts", "http://"]) await ask(bad);
+  expect(bar()).toBeNull();
+
+  await ask("https://example.com/a?b=1");
+  await choose("Open");
+  expect(tabs).toEqual(["https://example.com/a?b=1"]);
+  await ask("/tasks/ct-42");
+  expect(bar()!.textContent).toBe("codecast.sh/tasks/ct-42");
+  expect(path).toBe("/inbox");
+  await choose("Open");
+  expect(path).toBe("/tasks/ct-42");
+  expect(tabs).toHaveLength(1);
+  await act(async () => { root.unmount(); });
+  host.remove();
 });

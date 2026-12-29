@@ -49,7 +49,7 @@ Conversations sync across your team, so a canvas is something other people see w
 
 - **Its code runs in a sealed box.** A canvas can't read your codecast, your sign-in or anything else in your browser, and it can't type, click or open a page on your behalf.
 - **Nothing phones home.** A canvas can load well-known drawing libraries and fonts, and images uploaded to codecast. Every other address is blocked, so it can't track who opened it or send anything out.
-- **It stays in its box.** A canvas can't restyle the app around it, and links in it open in a new tab (links to codecast's own sessions and tasks open in the app).
+- **It stays in its box.** A canvas can't restyle the app around it, and links in it open in a new tab (links to codecast's own sessions and tasks open in the app). When a canvas runs a script, codecast first shows you the address, and it opens once you press it.
 
 ## Canvas or page?
 

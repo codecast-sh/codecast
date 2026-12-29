@@ -9,8 +9,10 @@ import { canvasHrefToRoute } from "../lib/canvasLinks";
 import type { PageHeight } from "../lib/pageFramePool";
 import { getTrustedImageOrigins } from "../lib/trustedImageOrigins";
 import { buildLiveCanvas, CANVAS_FOCUS_MESSAGE, CANVAS_LINK_MESSAGE } from "../../shared/render/liveCanvas";
+import { canvasLinkShown } from "../../shared/render/canvasLink";
 import { PAGE_ESCAPE_MESSAGE, PAGE_HEIGHT_MESSAGE } from "../../shared/render/pageTheme";
 import { MessageIdentity } from "../lib/conversationBlockContexts";
+import { CanvasLinkBar, type AskedLink } from "./CanvasLinkBar";
 import { PooledFrame } from "./PooledFrame";
 
 const FIRST_HEIGHT = 420;
@@ -57,17 +59,27 @@ export default function LiveCanvas({ code, title, at, wide = false, closeFullscr
     setHeight(next);
   }, [code, full]);
 
+  const [asked, setAsked] = useState<AskedLink | null>(null);
+  const open = (href: string) => {
+    setAsked(null);
+    const route = canvasHrefToRoute(href);
+    if (route) router.push(route);
+    else window.open(href, "_blank", "noopener,noreferrer");
+  };
+
   useEventListener("message", (e: MessageEvent) => {
     const frame = frameRef.current;
     if (!frame || e.source !== frame.contentWindow || !e.data || typeof e.data !== "object") return;
     const m = e.data as { type?: unknown; height?: unknown; href?: unknown; pressed?: unknown };
     if (m.type === PAGE_HEIGHT_MESSAGE && typeof m.height === "number") take({ height: m.height, preferred: null });
     else if (m.type === PAGE_ESCAPE_MESSAGE) closeFullscreen?.();
-    // The frame's outer page, which is ours, passes a link on only for a press inside it.
-    else if (m.type === CANVAS_LINK_MESSAGE && typeof m.href === "string") {
-      const route = canvasHrefToRoute(m.href);
-      if (route) router.push(route);
-      else if (/^(https?:|mailto:|tel:|\/(?![/\\]))/i.test(m.href)) window.open(m.href, "_blank", "noopener,noreferrer");
+    // Only shown: the canvas's script picks the address, and any press in it lets it ask.
+    else if (m.type === CANVAS_LINK_MESSAGE && typeof m.href === "string" && URL.canParse(m.href, window.location.origin)) {
+      const { href } = new URL(m.href, window.location.origin);
+      if (!canvasLinkShown(href)) return;
+      const box = frame.getBoundingClientRect();
+      const at = { href, at: performance.now(), center: box.left + box.width / 2, bottom: Math.max(0, window.innerHeight - box.bottom) + 12 };
+      setAsked((was) => (was?.href === href ? was : at));
     } else if (m.type === CANVAS_FOCUS_MESSAGE && m.pressed === false && document.activeElement === frame) {
       frame.blur();
       if (lastFocus.current?.isConnected) lastFocus.current.focus({ preventScroll: true });
@@ -94,6 +106,7 @@ export default function LiveCanvas({ code, title, at, wide = false, closeFullscr
         <div style={full ? { height: `max(${fullHeight}px, 100%)`, maxWidth: wide ? undefined : "64rem", margin: "0 auto" } : { height: "100%" }}>
           {doc && <PooledFrame key={doc} content={{ srcDoc: doc }} poolKey={poolKey} title={title ?? "Canvas"} frameRef={frameRef} onLoad={onLoad} onHeight={take} />}
         </div>
+        {asked && <CanvasLinkBar asked={asked} onOpen={open} onClose={() => setAsked(null)} />}
       </div>
     </div>
   );

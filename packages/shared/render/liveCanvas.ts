@@ -25,7 +25,7 @@ import { CANVAS_CHARTS_SOURCE, CANVAS_RUNTIME_SOURCE } from "./liveCanvasRuntime
 import { injectPageTheme, PAGE_ESCAPE_MESSAGE, PAGE_HEIGHT_MESSAGE, type PageThemeTokens } from "./pageTheme";
 import { defuseShadowTemplates } from "./shadowTemplates";
 
-/** A link pressed inside a canvas: codecast opens it, since the frame cannot. */
+/** An address a canvas asks codecast to open, since the frame cannot. Codecast shows it first (canvasLink.ts). */
 export const CANVAS_LINK_MESSAGE = "codecast:canvas-link";
 
 /** codecast asks whether a press put the focus in the canvas; the outer page answers with the same type and `pressed`. */
@@ -71,7 +71,8 @@ export function liveCanvasPolicy(imageOrigins: readonly string[]): string {
 
 // The outer document's script. The browser counts it as activated only by a
 // press inside this frame, never by typing in the app around it, so it is what
-// vouches for a pressed link and for focus moving in. A path ("/tasks/ct-42") is
+// vouches for focus moving in, and keeps a canvas nobody touched from asking for
+// a link. A path ("/tasks/ct-42") is
 // an address in codecast; alone in the phone's web view, where a path has
 // nothing to start from, it goes out in full. Height: a canvas laid out in vh grows each time its frame
 // does, without end. The runtime says when that is so, and the frame grows no
