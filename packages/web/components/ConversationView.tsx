@@ -94,6 +94,7 @@ import { AnchorHeaderFact } from "./anchor/AnchorHeaderPill";
 import { SessionCallPill } from "./calls/SessionCallPill";
 import { useSqueezeToFit } from "../hooks/useSqueezeToFit";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
+import { useT } from "../hooks/useI18n";
 import { BackControl } from "./nav/BackControl";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "./ui/dropdown-menu";
 import { ConversationHeaderBar, ConversationHeaderTitle } from "./conversation/ConversationHeaderBar";
@@ -3792,6 +3793,7 @@ const ConversationViewInner = (
   const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canFinish, requestDone, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
   const knownPrIds = useKnownPullRequestIds(codeRepository, messages as any, pullRequests, linkedPullRequests, transcriptOutcomes);
   const { globalToolResultMap, globalImageMap, globalFileMap, filePathBase, filePathCtx } = useToolResultMaps({ conversation, codeRepository, pullRequestIds: knownPrIds, foreign: !effectiveIsOwner || guest });
+  const t = useT();
   const cleanChatOffered = canSetCleanChat(conversation, isOwner && !guest);
   const toggleCleanChat = () => { if (conversation?._id) useInboxStore.getState().setSessionCleanChat(String(conversation._id), !cleanChatOn); };
   usePaletteSessionCommands(conversation?._id, [
@@ -3812,7 +3814,7 @@ const ConversationViewInner = (
     { key: "view_tmux", label: "Copy tmux attach command", icon: PaletteCopy, available: !!managedSession?.tmux_session, run: copyTmuxAttach },
     { key: "view_ask", label: "Ask this session…", icon: PaletteAsk, shortcutAction: "conv.ask", available: !guest, run: openAskPanel },
     { key: "view_search", label: "Search in conversation", icon: PaletteSearch, run: () => { setIsLocalSearchOpen(true); setLocalSearchQuery(""); setTimeout(() => localSearchInputRef.current?.focus(), 0); } },
-    { key: "view_clean_chat", label: cleanChatOn ? "Turn off clean chat" : "Turn on clean chat", icon: PaletteChat, available: cleanChatOffered, run: toggleCleanChat },
+    { key: "view_clean_chat", label: cleanChatOn ? t("Turn off clean chat") : t("Turn on clean chat"), icon: PaletteChat, available: cleanChatOffered, run: toggleCleanChat },
     { key: "view_thinking", label: showThinking ? "Hide thinking" : "Show thinking", icon: PaletteEye, shortcutAction: "conv.toggleThinking", available: hasAnyThinking, run: () => setShowThinking(s => !s) },
     { key: "view_context", label: showSessionContext ? "Hide schedule and plan" : "Show schedule and plan", icon: PaletteEye, available: minimalStyle, run: () => updateUI({ show_session_context: !showSessionContext }) },
     { key: "view_sticky", label: stickyDisabled ? "Enable sticky headers" : "Disable sticky headers", icon: PalettePin, run: () => { updateUI({ sticky_headers_disabled: !stickyDisabled }); setStickyMsgVisible(false); setActiveStickyMsg(null); } },
@@ -4852,8 +4854,8 @@ const ConversationViewInner = (
                 {!guest && <SessionNotifyIndicator conversation={conversation as any} />}
                 {/* Rows are hidden while clean chat is on, so the way back is on the page. */}
                 {cleanChatOn && (
-                  <ShortcutTooltip label="Clean chat is on: show everything" side="bottom">
-                    <button type="button" data-cc-keep data-clean-chat aria-pressed aria-label="Clean chat" onClick={toggleCleanChat} className="p-1 rounded text-sol-cyan hover:bg-sol-bg-alt transition-colors">
+                  <ShortcutTooltip label={t("Clean chat is on: show everything")} side="bottom">
+                    <button type="button" data-cc-keep data-clean-chat aria-pressed aria-label={t("Clean chat")} onClick={toggleCleanChat} className="p-1 rounded text-sol-cyan hover:bg-sol-bg-alt transition-colors">
                       <MessageCircle className="w-3.5 h-3.5" />
                     </button>
                   </ShortcutTooltip>
@@ -4966,7 +4968,7 @@ const ConversationViewInner = (
                     )}
                     {cleanChatOffered && (
                       <DropdownMenuCheckboxItem checked={cleanChatOn} onCheckedChange={toggleCleanChat} data-session-clean-chat>
-                        Clean chat
+                        {t("Clean chat")}
                       </DropdownMenuCheckboxItem>
                     )}
                     <DropdownMenuSub>

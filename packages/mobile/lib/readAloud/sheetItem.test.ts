@@ -2,6 +2,7 @@
 // message with nothing to say, and where this binary cannot play a clip; Stop
 // while that message is the one playing.
 import { beforeEach, expect, mock, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 
 let currentUser: Record<string, unknown> | null = { _id: 'u' };
 let messages: Record<string, unknown[]> = {};
@@ -21,6 +22,7 @@ mock.module('./player', () => ({
 mock.module('../popups', () => ({ appAlert: (t: string) => void alerts.push(t) }));
 
 const { readAloudSheetItem } = await import('./sheetItem');
+const { buildCleanThread, readAloudSourceOf } = await import('@codecast/web/lib/cleanThread');
 const args = { conversationId: 'c', messageId: 'm', content: 'All done. See [docs](https://example.com/a/b/c).' };
 
 beforeEach(() => {
@@ -88,4 +90,35 @@ test('a read started under a fork\'s temporary id still finds its reply once the
   item.onPress();
   const drift = (started[0] as { drift: () => unknown }).drift;
   expect(drift()).not.toBeNull();
+});
+
+// The server reads the stored message by its id, so a clean chat's row is read
+// only when the words on it are that message's own.
+function cleanReply(reply: Record<string, unknown>) {
+  const msg = { _id: 'm', role: 'assistant', timestamp: 2, ...reply } as { _id: string; content?: string };
+  const timeline = [{ _id: 'u', role: 'user', content: 'How is it going?', timestamp: 1 }, msg].map((data: any) => ({ type: 'message' as const, data, timestamp: data.timestamp }));
+  const row = buildCleanThread({ timeline, userKindOf: () => undefined, resultOf: () => undefined }).rows.get('m');
+  return { row, item: readAloudSheetItem({ conversationId: 'c', messageId: 'm', content: readAloudSourceOf(msg, row) }) };
+}
+
+test('a clean chat row that shows cast say words has no row, with or without a working note stored', () => {
+  const tool_calls = [{ id: 't1', name: 'Bash', input: JSON.stringify({ command: 'cast say "The badge counts stashed rows."' }) }];
+  for (const content of ['working note', undefined]) {
+    const { row, item } = cleanReply({ content, tool_calls });
+    expect(row?.text).toBe('The badge counts stashed rows.');
+    expect(item).toBeNull();
+  }
+});
+
+test("a clean chat row that falls back to the agent's reply reads that reply", () => {
+  const { row, item } = cleanReply({ content: 'All done. The tests pass.' });
+  expect(row?.text).toBe('All done. The tests pass.');
+  item!.onPress();
+  expect(started).toMatchObject([{ messageId: 'm', text: 'All done. The tests pass.' }]);
+});
+
+test('the transcript hands the menu what is stored, never the text a clean row draws', () => {
+  const screen = readFileSync(new URL('../../app/session/[id].tsx', import.meta.url), 'utf8');
+  expect(screen).toContain('messageId: message._id, content: storedContent })');
+  expect(screen).toMatch(/const storedContent = readAloudSourceOf\(item, cleanRow\);[\s\S]{0,200}cleanChatMessage\(/);
 });
