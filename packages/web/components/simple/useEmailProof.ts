@@ -12,6 +12,7 @@ import { humanizeConvexError } from "@codecast/shared/contracts";
 
 /** How many digits the mailed code has (lib/emailProof). */
 export const EMAIL_PROOF_DIGITS = 6;
+export const EMAIL_PROOF_NOTICE = "Confirming signs you out on other devices and disconnects the CLI, connected agents and your paired phone. You’ll stay signed in here.";
 
 export function useEmailProof(conversationId: string | undefined) {
   const confirm = useMutation(api.assistant.entry.confirmEmailProof);

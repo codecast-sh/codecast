@@ -20,6 +20,7 @@
 // returns the failed check to its client and lets the mutation commit.
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { getAuthSessionId } from "@convex-dev/auth/server";
 import { ConvexError } from "convex/values";
 import { internal } from "../_generated/api";
 import { bumpWindow } from "../ipRateLimit";
@@ -95,7 +96,8 @@ export async function redeemEmailCode(ctx: MutationCtx, user: Doc<"users">, emai
 export async function confirmEmailCode(ctx: MutationCtx, user: Doc<"users">, code: string): Promise<CodeCheck> {
   const check = await redeemEmailCode(ctx, user, user.email, code);
   if (check.ok && user.emailVerificationTime == null) {
-    await endUnprovenAccess(ctx, user);
+    // Only the signed-in session that submitted the code proved mailbox access.
+    await endUnprovenAccess(ctx, user, await getAuthSessionId(ctx));
     await ctx.db.patch(user._id, { emailVerificationTime: Date.now() });
   }
   return check;

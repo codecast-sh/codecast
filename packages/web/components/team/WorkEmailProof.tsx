@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { humanizeConvexError } from "@codecast/shared/contracts";
+import { EMAIL_PROOF_NOTICE } from "../simple/useEmailProof";
 import { useT } from "../../hooks/useI18n";
 
 /**
@@ -42,6 +43,7 @@ export function WorkEmailProof({ domain }: { domain: string }) {
     <>
       {sent ? (
         <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); check(); }}>
+          <span className="basis-full text-sm text-sol-text-muted">{t(EMAIL_PROOF_NOTICE)}</span>
           <span className="text-sm text-sol-text">{t("Enter the code we emailed you")}</span>
           <input
             value={code}

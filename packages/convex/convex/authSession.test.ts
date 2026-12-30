@@ -114,6 +114,11 @@ describe("proving the address for the first time", () => {
     const { t, first, signIn } = await world();
     const { _id } = await me(first);
     const other = (await signIn({ email: EMAIL, password: PASSWORD, flow: "signIn" }))!;
+    await t.run((ctx) => ctx.db.insert("teams", {
+      name: "Example", discoverable_domain: "example.test", invite_code: "EXAMPLE1", created_at: 1,
+    }));
+    const teams = () => first.query(api.teamDiscovery.teamsForMyDomain, {});
+    expect((await teams())?.needs_proof).toBe(true);
     const issue = () => t.run(async (ctx) => {
       await ctx.db.insert("work_email_codes", {
         user_id: _id, email: EMAIL, code_hash: await sha256Hex("123456"), attempts: 0, expires_at: Date.now() + 60_000,
@@ -126,7 +131,8 @@ describe("proving the address for the first time", () => {
     expect(await left(t)).toEqual({ api_tokens: 1, mcp_grants: 1, phone_links: 1 });
     expect(await first.mutation(confirm, { code: "123456" })).toEqual({ proven: true });
     expect(await left(t)).toEqual({ api_tokens: 0, mcp_grants: 0, phone_links: 0 });
-    expect(await me(first)).toBeNull();
+    expect((await me(first))._id).toBe(_id);
+    expect((await teams())?.teams.map((team) => team.name)).toEqual(["Example"]);
     expect(await me(other)).toBeNull();
     const later = (await signIn({ email: EMAIL, password: PASSWORD, flow: "signIn" }))!;
     await handOut(t, _id);
