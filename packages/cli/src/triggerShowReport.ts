@@ -1,4 +1,4 @@
-// How `cast trigger show` and `cast trigger ls` give a trigger's last report. The report can hold names and quoted words, which would then
+// How `cast trigger show`, `ls` and `log` give a trigger's last report. The report can hold names and quoted words, which would then
 // stand in whatever thread ran the command, so by default show says only how long it is and when it was written;
 // --report prints the text. A failed run's text is its report too (the server writes it to the same field).
 import { MONTHS, wallClock } from "@codecast/shared/time";
@@ -28,6 +28,13 @@ export function showReportLines(row: { last_run_summary?: unknown; last_run_at?:
   const size = reportSize(row);
   if (!size) return [];
   return withReport ? [`            ${row.last_run_summary}`] : [`  report    ${size}; --report prints it`];
+}
+
+/** What `cast trigger log` prints for the report: the text with --report, else one line saying its size. */
+export function logReportLines(row: { last_run_summary?: unknown; last_run_at?: unknown }, withReport: boolean): string[] {
+  const size = reportSize(row);
+  if (!size) return [];
+  return [withReport ? String(row.last_run_summary) : `Report: ${size}; --report prints it`];
 }
 
 /** The report line under one row of `ls --long`, unstyled: its first 80 characters with --report, else its size. */
