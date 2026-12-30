@@ -124,7 +124,8 @@ describe("a resumed run's worktree", () => {
       await quiet(async () => { await expect(restore()).rejects.toThrow(/exit 9|code 9|status 9/); });
       expect(tries()).toBe(2);
       install("true");
-      expect(await restore()).toBe("restored");
+      // The first attempt had git make the tree, so this one finds it: its setup runs again, and it is no copy made here.
+      expect(await restore()).toBe("present");
       expect(tries()).toBe(3);
       expect(readState(repoRoot, NAME)?.state).toBe("ready");
       expect(fs.readFileSync(path.join(tree(), "left.txt"), "utf8")).toBe("mine\n");
@@ -326,6 +327,33 @@ describe("a resumed run's worktree", () => {
     expect(fs.existsSync(runTree())).toBe(false);
     expect(await at("build", ["start"])).toBe("completed");
     expect(seen("deploy")).toBe("tree");
+  });
+
+  test("a resume whose tree's setup does not finish runs none of its refreshed commands there, and stops at the station that uses it", async () => {
+    const graph = parseWorkflowSource(`digraph line {
+      start [shape=Mdiamond]
+      inside [shape=parallelogram, refresh=true, script="mkdir -p $run_dir && echo $worktree > $run_dir/inside.txt"]
+      beside [shape=parallelogram, refresh=true, script="mkdir -p $run_dir && echo ran > $run_dir/beside.txt"]
+      push [shape=parallelogram, script="echo $worktree > $run_dir/push.txt"]
+      exit [shape=Msquare]
+      build [label="Build", backend=session, agent=claude, prompt="build it", isolated=true]
+      start -> build -> inside -> beside -> push -> exit
+    }`);
+    git(repoRoot, "branch", "--no-track", `codecast/${RUN}`, "HEAD");
+    fs.mkdirSync(process.env.CODECAST_DIR!, { recursive: true });
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), JSON.stringify({ hold: { host: "kept for now" } }));
+    fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
+    const install = (command: string) => fs.writeFileSync(path.join(repoRoot, ".codecast", "workspace.toml"), `[setup]\ninstall = ["${command}"]\n`);
+    const left = (name: string) => fs.existsSync(path.join(lineRunDir(repoRoot, RUN), `${name}.txt`));
+    const resume = () => runQuietly(graph, { resume: { status: "running", current_node_id: "push", node_statuses: ["start", "build", "inside", "beside"].map((id, i) => done(id, i + 1)) } });
+    install("exit 9");
+    const error = console.error;
+    console.error = () => {};
+    try { expect(await resume()).toBe("failed"); } finally { console.error = error; }
+    expect(["inside", "beside", "push"].map(left)).toEqual([false, true, false]);
+    install("true");
+    expect(await resume()).toBe("completed");
+    expect(["inside", "beside", "push"].map(left)).toEqual([true, true, true]);
   });
 
   test("only stations that work in the run's tree use it: isolated, the subject's, a script or prompt naming $worktree, a fan-out to one", () => {
