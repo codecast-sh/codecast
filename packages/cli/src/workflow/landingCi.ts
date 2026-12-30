@@ -219,8 +219,8 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   const decided = () => settled;
   const confirmBlame = async () => {
     if (settled || !blamed()) return;
-    await Promise.all(probes.map(async (p, i) => {
-      if (p.state !== "unjudged" || i < greenLength(probes)) return;
+    const open = [...probes.entries()].filter(([i, p]) => p.state === "unjudged" && i >= greenLength(probes));
+    if (open.length) await Promise.all(open.map(async ([i, p]) => {
       const r: Show = await a.post("/cli/ci/show", { repository, sha: p.sha }).catch(() => ({}));
       const request = landingRequest(r);
       if (passed(r, gate.name ?? null) || (request?.status === "completed" && request.conclusion === "success")) probes[i] = { ...p, state: "passed", show: r };
