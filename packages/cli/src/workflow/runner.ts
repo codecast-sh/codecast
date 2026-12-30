@@ -1037,9 +1037,9 @@ async function waitOnStation(
     }
     // A parked hand (limit, throttle, dropped connection) resumes on its own: wait. A limit or throttle also stops
     // the node's clock (18 limit-parked hands hit their timeout, 2026-10-24); other parks keep it, so they still end.
-    if (limited.over(parkedOn)) { context["subject_limited"] = "1"; return "failure"; }
-    if (await relay?.goesOn(parkedOn, row.agent_type ?? node.agent ?? "claude")) console.log(`  ${shortId} is out of usage: it goes on as the other agent`);
-    if (parkedOn && CONTINUE_BANNER_KINDS.includes(parkedOn)) {
+    if (limited.over(parkedOn)) { context["subject_limited"] = parkedOn!; return "failure"; }
+    if (await relay?.goesOn(parkedOn, row.agent_type ?? node.agent ?? "claude")) console.log(`  ${shortId} is parked on ${parkedOn}: it goes on as the other agent`);
+    if (parkedOn && (CONTINUE_BANNER_KINDS.includes(parkedOn) || limited.waits || relay?.waits)) {
       const quota = parkedOn === "limit" || parkedOn === "throttle";
       if (lastState !== `parked:${parkedOn}`) console.log(`${c.dim}  ${shortId}: parked on ${parkedOn}, waiting for it to resume${quota ? "; the node's clock stops until it does" : ""}${c.reset}`);
       lastState = `parked:${parkedOn}`;

@@ -1,37 +1,45 @@
 // A run's subject that is out of usage may be back in days: on 2026-12-29 ten changes waited hours at Fix findings for
 // sessions out until Jan 4. Past a grace the run does the station itself, in its own worktree, and tells the session.
+// A login that no longer works is the same to the run: on 2026-12-30 a session answered each brief with "OAuth token
+// revoked", each answer counted as a fix, and two changes spent their five rounds and six CI runs on one unchanged commit.
 import type { NodeOutcome } from "./types.js";
 import { runWorktreePath, type Subject } from "./subjectStation.js";
 
 /** How long the subject may sit out of usage before the run does the station: an account switch takes minutes. */
 export const SUBJECT_LIMIT_MS = 10 * 60_000;
 
-/** The subject read out of usage, poll after poll; `over` once it has for `limitMs` (never, when none is given). */
+/** What a session is parked on when it cannot work under the account it has: out of usage, or a login that fails. */
+const OUT: Record<string, string> = { limit: "out of usage", auth: "signed out" };
+
+/** The subject read unable to work, poll after poll; `over` once it has for `limitMs` (never, when none is given). */
 export class LimitWatch {
   private since = 0;
   constructor(private readonly limitMs: number | undefined) {}
   over(parkedOn: string | null): boolean {
-    if (parkedOn !== "limit" || this.limitMs === undefined) { this.since = 0; return false; }
+    if (!parkedOn || !OUT[parkedOn] || this.limitMs === undefined) { this.since = 0; return false; }
     return Date.now() - (this.since ||= Date.now()) >= this.limitMs;
   }
+  /** Its last read found it unable to work, and its time is not up: what it said is no answer to the brief. */
+  get waits(): boolean { return this.since > 0; }
 }
 
-/** After a wait that ended with `subject_limited` in the context: the station done by a hand of the run's own (`byHand`). Any other wait's outcome stands. */
+/** After a wait that ended with `subject_limited` in the context (what the subject was parked on): the station done by a hand of the run's own (`byHand`). Any other wait's outcome stands. */
 export async function takeOverIfLimited(o: {
   outcome: NodeOutcome; context: Record<string, string>; node: { id: string; label: string }; subject: Subject; cwd: string; found: string;
   tell: (body: string) => Promise<unknown>; byHand: (tree: string) => Promise<NodeOutcome>;
 }): Promise<NodeOutcome> {
   const { context, node, subject } = o;
-  if (!context["subject_limited"]) return o.outcome;
+  const out = OUT[context["subject_limited"]];
+  if (!out) return o.outcome;
   delete context["subject_limited"];
   const tree = await runWorktreePath(o.cwd, context["worktree"]);
   if (!tree) {
-    context["last_error"] = `${subject.shortId} is out of usage and the run's worktree is gone, so nobody can work on what the run found.${o.found}`;
+    context["last_error"] = `${subject.shortId} is ${out} and the run's worktree is gone, so nobody can work on what the run found.${o.found}`;
     context["station_dead"] = node.id;
     return "failure";
   }
-  console.log(`  ${subject.shortId} is out of usage: the run works on ${node.label} itself`);
-  await o.tell(`You ran out of usage, so the run is doing ${node.label} itself on its own copy of the change. Leave this change's branch alone: nothing in the brief before this is yours to do any more, and the run tells you how it ends.`);
+  console.log(`  ${subject.shortId} is ${out}: the run works on ${node.label} itself`);
+  await o.tell(`You were ${out}, so the run is doing ${node.label} itself on its own copy of the change. Leave this change's branch alone: nothing in the brief before this is yours to do any more, and the run tells you how it ends.`);
   return o.byHand(tree);
 }
 
@@ -50,26 +58,41 @@ type Relay = { conversationId: string; from?: string; id: string; limitMs?: numb
  * When the other is out of usage too it goes back after a longer wait, and so on, so the first to have room does the
  * work. A switched session waits to be told to go on, so it is. A switch refused leaves it waiting for the limit, and is
  * asked again after the same wait.
+ *
+ * A login that fails does not come back by itself, so that hand goes on as the other agent at once. An agent whose
+ * login failed is not gone back to: with both signed out nothing waits, and the station fails on the login.
  */
 export class HandRelay {
   private since = 0;
   private wait: number;
   private moves = 0;
   private unsent: Record<string, unknown> | null = null;
+  private readonly signedOut = new Set<string>();
+  private movedAt = -Infinity;
+  private movedTo: string | null = null;
+  /** The last read found a failed login right after a move: the row may still show the agent it left. */
+  waits = false;
   constructor(private readonly o: Relay) { this.wait = o.limitMs ?? HAND_LIMIT_MS; }
   /** Read each poll: true at the one that moved the hand to the other agent. */
   async goesOn(parkedOn: string | null, agent: string): Promise<boolean> {
     await this.tell();
-    if (parkedOn !== "limit") { this.since = 0; return false; }
-    if (Date.now() - (this.since ||= Date.now()) < this.wait) return false;
-    this.since = 0;
     const { conversationId, from, id, call } = this.o;
     const to = OTHER_AGENT[agent.toLowerCase()];
-    if (!to || !(await call("/cli/sessions/switch", { session: conversationId, agent_type: to }))) return false;
+    this.waits = parkedOn === "auth" && Date.now() - this.movedAt < (this.o.limitMs ?? HAND_LIMIT_MS);
+    if (this.waits) return false;
+    // Past the wait, the agent it was moved to is the one signed out, whatever the row still names.
+    if (parkedOn === "auth" && to) this.signedOut.add(OTHER_AGENT[to]).add(this.movedTo ?? OTHER_AGENT[to]);
+    else if (parkedOn !== "limit") { this.since = 0; return false; }
+    else if (Date.now() - (this.since ||= Date.now()) < this.wait) return false;
+    this.since = 0;
+    if (!to || this.signedOut.has(to) || !(await call("/cli/sessions/switch", { session: conversationId, agent_type: to }))) return false;
+    this.movedAt = Date.now();
+    this.movedTo = to;
+    this.waits = parkedOn === "auth";
     this.wait = Math.min(this.wait * 2, HAND_LIMIT_MAX_MS);
     this.unsent = {
       to: conversationId, ...(from ? { from } : {}), wake: true, client_id: `${id}:${conversationId}:${++this.moves}:${Date.now()}`,
-      body: "Your last agent ran out of usage, so you go on from here as another one. Your brief above still stands: finish it, and leave your outcome the way it asks.",
+      body: `Your last agent was ${OUT[parkedOn]}, so you go on from here as another one. Your brief above still stands: finish it, and leave your outcome the way it asks.`,
     };
     await this.tell();
     return true;
