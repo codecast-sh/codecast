@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { registerFlowCommands, type FlowDeps } from "./flowCommand";
 import { pushChangeBranch, pushRefusalOf } from "./workflow/placedChange";
 import { deviceId } from "./remote/device";
-import { checkFlowStart } from "./flowStartChecks";
+import { askAnywhere, checkFlowStart } from "./flowStartChecks";
 import { parseWorkflowSource } from "./workflow/parser";
 import { lineRunsRoot } from "./workflow/runDirs";
 import { claimCheckoutRun } from "./workflow/checkoutRunHold";
@@ -367,4 +367,19 @@ describe("a run placed on another machine", () => {
   test("goes on when the server would place it", async () => {
     expect((await start(repo(), { project_path: "/src/b" })).unchecked.join()).toContain("Linux B's own checkout");
   });
+});
+
+// Codecast picks the machine with the graph the run starts on: a machine that lacks one of its agents is no place for
+// it, and the run then stays where it was started (runDeviceFor).
+test("the question whether any machine can take a run names the agents its graph starts", async () => {
+  const r = repo();
+  const graph = parseWorkflowSource(fs.readFileSync(path.join(r.root, ".codecast", "flows", "ship-now.cast"), "utf-8"), r.root);
+  const lands = { ...graph, takes: ["branch"], kind: "line" } as typeof graph;
+  const asked: any[] = [];
+  const cliPost = async (_route: string, body: any) => { asked.push(body); return { refusal: "no machine" }; };
+  expect(await askAnywhere(lands, r.root, "github.com/a/b", { cliPost })).toEqual({ refusal: "no machine" });
+  expect(asked[0]).toMatchObject({ place_device: "any", place_origin: "github.com/a/b" });
+  expect(asked[0].nodes.some((n: any) => n.type === "agent" || n.type === "prompt")).toBe(true);
+  expect(await askAnywhere({ ...graph, takes: [], kind: undefined, shipped: undefined } as typeof graph, r.root, "github.com/a/b", { cliPost })).toBeNull();
+  expect(asked).toHaveLength(1);
 });

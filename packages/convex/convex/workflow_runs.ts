@@ -49,6 +49,7 @@ import { notStarted } from "./lineRefusal";
 import { flowAgents } from "./lib/linePlacement";
 import { flowRepository } from "./lib/flowRoute";
 import { askedCheckout, flowNamed, placeNamedRun, unfitFor } from "./runPlacement";
+import { ANY_MACHINE, anywhereRow, bindStart, movedOff, moveStart } from "./lib/anyMachine";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
 import { navPromptField } from "./userMessagesFilter";
@@ -997,7 +998,8 @@ export const createFromCli = mutation({
     await retainSessionCreator(ctx, primary_conversation_id, userId, host);
     // A placed run names its machine from the start, so the pool counts it there before a runner claims it.
     if (place) await ctx.db.patch(run_id, { runner_device: place.device });
-    else if (chosen) await ctx.db.patch(run_id, { runner_device: chosen.device, ...(args.placed_change ? { placed_change: args.placed_change } : {}) });
+    else if (chosen) await ctx.db.patch(run_id, { runner_device: chosen.device, ...(args.placed_change ? { placed_change: args.placed_change } : {}),
+      ...(args.place_device === ANY_MACHINE ? { anywhere: anywhereRow(args.place_origin!, needs) } : {}) });
     const runnerDevice = place?.device ?? chosen?.device;
     if (args.detach) await queueRunOnDaemon(ctx, host, run_id, { device: runnerDevice ?? args.run_on_device, ...(version ? { slug: version.slug } : {}), now });
     // The session the run speaks as, resolved here when the caller had none,
@@ -1272,7 +1274,7 @@ export const updateProgress = mutation({
     // LE14: each station's own hash in that graph (parser.graphNodeHashes).
     graph_nodes: v.optional(v.array(v.object({ id: v.string(), h: v.string() }))),
     // The machine driving the run (runResume.ts) and the session its change came from, sent when a runner takes it.
-    runner_device: v.optional(v.string()), subject_conversation_id: v.optional(v.string()), branch: v.optional(v.string()),
+    runner_device: v.optional(v.string()), subject_conversation_id: v.optional(v.string()), branch: v.optional(v.string()), binds: v.optional(v.boolean()), // binds: lib/anyMachine bindStart
     // What a call node cost (learning-loop.md LL1, LL10).
     cost_usd: v.optional(v.number()),
     // How many times the run has entered the node (its limit is the graph's max_visits).
@@ -1287,10 +1289,13 @@ export const updateProgress = mutation({
 
     const run = await ctx.db.get(args.run_id);
     if (!run || run.user_id !== auth.userId) return { error: "Not found" };
-    const over = runOver(run);
+    const over = runOver(run) ?? movedOff(run, args.runner_device);
     if (over) return over;
 
     const now = Date.now();
+    // Its machine could not start it: another one does, and nothing has failed.
+    if (args.run_status === "failed" && args.node_id === "start" && (await moveStart(ctx, run, now, { queue: (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }) }))) return { ok: true };
+    if (args.binds) return await bindStart(ctx, run, args.runner_device, now);
     // A runner that loaded another version of its own graph moves the run's pin onto it (lib/runGraph.ts).
     const repin = args.graph_hash ? await repinToReported(ctx, run, args.graph_hash) : {};
     if (args.graph_hash) await recordRoutineRunGraph(ctx, { ...run, ...repin }, args.graph_hash, now);
@@ -1814,6 +1819,7 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
     .filter((r: any) => now - r.updated_at > STRANDED_PENDING_MS);
   const failed: string[] = [];
   for (const run of stale) {
+    if (await moveStart(ctx, run, now, { silent: true, queue: (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }) })) continue;
     // The run's command is queued with the run, so it executed after the run was created, or after the resume that
     // put it back to pending as a new attempt (resumeRunAt): a command its first launch took does not count again.
     const commands = await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at);

@@ -1,3 +1,5 @@
+import { runDeviceFor } from "./placedChange.js";
+import { spawnSync } from "node:child_process";
 // cast flow run --device (ct-98920): which machine a run goes to, and how its
 // change gets there. Real git: an origin, the asking machine's clone and the
 // run machine's clone; the run machine's `cast ws` is a stand-in that makes a
@@ -337,5 +339,30 @@ describe("a change placed on another machine", () => {
     const change: FrozenChange = { source: "branch", base: "x", tip: "x", branch: "nowhere", worktree: "w", paths: [], shared: [], held: [], pushed: true };
     await expect(preparePlacedChange(box, path.join(sandbox, "rd"), change, fakeCast(sandbox))).rejects.toThrow(/Could not fetch nowhere from origin/);
     await expect(preparePlacedChange("/no/such/checkout", path.join(sandbox, "rd"), change, fakeCast(sandbox))).rejects.toThrow(/not on this machine/);
+  });
+});
+
+describe("a run nobody named a machine for", () => {
+  const repo = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "any-")); spawnSync("git", ["init", "-q", d]); spawnSync("git", ["-C", d, "remote", "add", "origin", ORIGIN]); return d; };
+  const place = (config: any, explicit: string | undefined, foreground: boolean, answer: unknown) => {
+    const asked: any[] = [];
+    return runDeviceFor(explicit, config, repo(), foreground, async () => [], async (ask) => { asked.push(ask); if (answer instanceof Error) throw answer; return answer; }).then((to) => ({ to, asked }));
+  };
+
+  test("goes to a machine codecast picks, when one can take it", async () => {
+    const { to, asked } = await place(undefined, undefined, false, { project_path: "/src/x" });
+    expect(to).toMatchObject({ device_id: "any" });
+    expect(asked).toEqual(["github.com/codecast-sh/codecast"]);
+  });
+
+  test("runs here when none can, or the server cannot say", async () => {
+    expect((await place(undefined, undefined, false, { refusal: "no machine" })).to).toBeNull();
+    expect((await place(undefined, undefined, false, new Error("down"))).to).toBeNull();
+  });
+
+  test("stays here, unasked, when told to: in the foreground, by --device or by the setting", async () => {
+    for (const [config, explicit, foreground] of [[undefined, undefined, true], [undefined, "here", false], [{ device: "here" }, undefined, false], [{ devices: { "codecast-sh/codecast": "here" } }, undefined, false]] as const) {
+      expect(await place(config, explicit, foreground, { project_path: "/src/x" })).toEqual({ to: null, asked: [] });
+    }
   });
 });

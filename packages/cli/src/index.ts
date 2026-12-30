@@ -22164,9 +22164,10 @@ workflow
     // A run placed on another machine (ct-98920): the server maps this folder to that machine's checkout of its origin.
     let placeOn: { device_id: string; name: string } | null = null;
     // The same words as `cast flow run --device`: "here" keeps the run on this machine.
-    const { flowDeviceChoice } = await import("./workflow/placedChange.js");
+    const { flowDeviceChoice, ANY_MACHINE } = await import("./workflow/placedChange.js");
     const named = options.device ? flowDeviceChoice(String(options.device), undefined, null) : null;
-    if (named) {
+    if (named?.name === ANY_MACHINE) placeOn = { device_id: ANY_MACHINE, name: "codecast's machines" };
+    else if (named) {
       if (!options.detach) { console.error("--device hands the run to that machine's daemon: pass --detach too"); process.exit(1); }
       const { resolveOwnDevice } = await import("./workflow/placedChange.js");
       const target = await resolveOwnDevice(named.name);
@@ -22250,7 +22251,7 @@ workflow
           ...(noSubject ? { no_subject: true } : {}),
           ...(options.force ? { force: true } : {}),
           ...(options.detach ? { detach: true, run_on_device: deviceId() } : {}),
-          ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).originOf(projectPath) ?? undefined, ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
+          ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).placeOrigin(projectPath, placeOn.device_id), ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
         });
         if (createResult?.queued) { // the role's machines are full: nothing starts here, and the problem waits in the line's queue
           console.log(options.json ? JSON.stringify({ run_id: null, task: runOpts.taskId ?? null, queued: createResult.queued }) : createResult.queued);
@@ -22351,6 +22352,9 @@ workflow
       // Bounded like `cast flow run`'s: a worktree acquire that never returns stops with what it was doing (ct-112040).
       const { acquireWithin } = await import("./flowAcquire.js");
       const castRun = (args: string[], cwd: string) => acquireWithin(args, cwd);
+      // Said before the work: a start that then goes silent moves to another machine, and this one hears it here.
+      const bound = await cliPost("/cli/workflow-runs/progress", { run_id: runId, runner_device: deviceId(), binds: true, current_node_id: "start" }).catch(() => null);
+      if (bound?.ended) { console.error(`Run ${runId}: ${bound.ended.reason}.`); process.exit(1); }
       try {
         const { runHandsVia } = await import("./lineTrialBranch.js");
         const hands = runHandsVia((route, body) => cliPost(route, body, { throwOnError: true }));
@@ -22362,7 +22366,7 @@ workflow
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         console.error(why);
-        await cliPost("/cli/workflow-runs/progress", { run_id: runId, current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: why.slice(0, 1500) }).catch(() => {});
+        await cliPost("/cli/workflow-runs/progress", { run_id: runId, runner_device: deviceId(), current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: why.slice(0, 1500) }).catch(() => {});
         process.exit(1);
       }
     }
@@ -22387,7 +22391,7 @@ workflow
         const diskFull = diskFullFailReason(projectPath, error, run.task_short_id);
         const why = diskFull ?? error;
         console.error(why);
-        await post("/cli/workflow-runs/progress", { run_id: runId, current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: why.slice(0, 1500) }).catch(() => {});
+        await post("/cli/workflow-runs/progress", { run_id: runId, runner_device: deviceId(), current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: why.slice(0, 1500) }).catch(() => {});
         if (diskFull) console.error((await requeueAfterDiskFull(post, run.task_short_id)).text);
         process.exit(1);
       }

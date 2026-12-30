@@ -45,6 +45,29 @@ const holds = (tree: string, dir: string) => {
   return rel !== ".." && !rel.startsWith(`..${path.sep}`);
 };
 
+/** The server's own answer to a placement, by the rule it places the run with (convex runPlacement.ts), for the agents this graph starts. */
+async function askPlacement(starts: WorkflowGraph, reviewId: string | undefined, role: { review_backend?: string | null } | null | undefined, on: { place_device: string; place_origin?: string }, cliPost: FlowDeps["cliPost"]) {
+  const { graphToPushPayload } = await import("./workflow/runner.js");
+  const { nodes, serves } = graphToPushPayload(starts);
+  return cliPost("/cli/workflow-runs/placement", {
+    ...on,
+    asker: (await import("./remote/device.js")).deviceId(),
+    workflow_name: starts.name,
+    // A role's own review backend takes its review station, as `cast workflow run` gives it.
+    nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent })),
+    ...(serves ? { serves: true } : {}),
+  }, { throwOnError: true });
+}
+
+/** Whether any machine codecast may pick can carry this graph (runDeviceFor's `anywhere`); null for a flow that lands nothing, which stays here. */
+export async function askAnywhere(graph: WorkflowGraph, top: string, origin: string, deps: Pick<FlowDeps, "cliPost" | "ownRole">) {
+  if (!(await import("./workflow/originBranch.js")).landsBranch(graph)) return null;
+  const { factsFor, reviewNodeOf, runGraph } = await import("./workflow/startFacts.js");
+  const starts = runGraph(graph, factsFor(graph, top));
+  const reviewId = reviewNodeOf(starts);
+  return askPlacement(starts, reviewId, reviewId ? await deps.ownRole?.().catch(() => null) : null, { place_device: "any", place_origin: origin }, deps.cliPost);
+}
+
 /** Throw why this run would not start, having changed nothing; else what a start would do and what is left unchecked. */
 export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost" | "ownRole">): Promise<StartOutlook> {
   const will: string[] = [];
@@ -74,19 +97,10 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   if (refusedRole) throw new Error(refusedRole);
   if (s.task && s.taskNamed && !(await deps.cliPost("/cli/work/get", { short_id: s.task }))) throw new Error(`Task not found: ${s.task}`);
 
-  if (s.placedOn) {
-    // The server's own answer, by the rule it places the run with (convex runPlacement.ts).
-    const { graphToPushPayload } = await import("./workflow/runner.js");
+  // Codecast's own choice (ANY_MACHINE) was this same question, asked with this graph a moment ago.
+  if (s.placedOn && s.placedOn.device_id !== "any") {
     const { originOf } = await import("./workflow/placedChange.js");
-    const { nodes, serves } = graphToPushPayload(starts);
-    const place = await deps.cliPost("/cli/workflow-runs/placement", {
-      place_device: s.placedOn.device_id,
-      place_origin: originOf(s.top) ?? undefined,
-      workflow_name: starts.name,
-      // A role's own review backend takes its review station, as `cast workflow run` gives it.
-      nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent })),
-      ...(serves ? { serves: true } : {}),
-    });
+    const place = await askPlacement(starts, reviewId, role, { place_device: s.placedOn.device_id, place_origin: originOf(s.top) ?? undefined }, deps.cliPost);
     if (place?.refusal) throw new Error(`✗ The run cannot start on ${s.placedOn.name}: ${place.refusal}`);
   }
 

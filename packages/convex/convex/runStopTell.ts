@@ -153,6 +153,7 @@ async function failedWords(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks
   const ships = runShipsChange({ workflow_name: run.workflow_name, takes_change: sourceTakesSessionChange(wf?.source) });
   const next = !ships ? "Find out why before deciding whether it should run again."
     : run.merge?.sha ? "The change is on the default branch; what comes after that did not finish. Do not ship it again: finish or check the rest."
+    : unstarted && run.anywhere ? `The change was not shipped: ${run.anywhere.tried.length + 1} of codecast's machines could not start it. If the report is about the change, fix that. A full disk or a held folder is codecast's to repair, not yours: wait half an hour, then start the change once more with \`cast flow run ${run.workflow_name || "change"}${task?.short_id ? ` --task ${task.short_id}` : ""}\`, without picking a machine. If that fails the same way, stop and tell your person.`
     : unstarted ? `The change was not shipped. Once what stopped it is dealt with, start it again with \`cast flow run ${run.workflow_name || "change"}${task?.short_id ? ` --task ${task.short_id}` : ""}\`.`
     : "No landing is recorded for the change. Read the report, and check whether the default branch already has the change before you start it again.";
   const owed = task && !run.org_role_id && !run.merge && sourceTakesSessionChange(wf?.source)
