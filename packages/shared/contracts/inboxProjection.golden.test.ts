@@ -183,6 +183,7 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   51: "fb4411d0e118d188",
   // v52 (ct-122138): stops codecast continues by itself. No older fixture moved.
   52: "fb4411d0e118d188",
+  53: "fb4411d0e118d188",
 };
 
 type Expected = {
