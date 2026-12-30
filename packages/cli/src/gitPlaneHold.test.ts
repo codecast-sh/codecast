@@ -212,6 +212,8 @@ describe("a held machine", () => {
   test("starts none of git's clean-up, and writes no git setting", async () => {
     // A repository whose own settings would pack its loose objects right after a fetch.
     git(machine, "config", "gc.auto", "1");
+    // Newer git (CI's 2.56) repacks geometrically instead: it does not read gc.auto's number, and waits for 6700 loose objects.
+    git(machine, "config", "maintenance.geometric-repack.auto", "-1");
     git(machine, "config", "gc.autoDetach", "false");
     const loose = () => Number(/^count: (\d+)/m.exec(git(machine, "count-objects", "-v"))![1]);
     // git judges the loose objects by the ones in objects/17 alone.

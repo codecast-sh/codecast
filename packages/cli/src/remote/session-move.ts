@@ -36,7 +36,7 @@ import { claudeProjectDirName } from "../projectPathResolver.js";
 import { FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
 import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
-import { addHeld, blobHere, heldBackShell, heldElsewhere, heldIndexShell, heldOnTheWay, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
+import { addHeld, blobHere, heldBackShell, heldElsewhere, heldOnTheWay, retreeShell, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { sshSocketOption, sshSocketPath } from "./sshSocket.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
@@ -537,17 +537,6 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
     `git update-ref ${LANDED_REF} ${shq(sent)}`,
   ].join(" && ");
   return { commit, apply };
-}
-
-/**
- * Shell that takes a checkout's work tree from tree `from` to tree `to`
- * through a throwaway index refreshed against the disk, so read-tree refuses
- * any file that is no longer what `from` says instead of overwriting it, and
- * leaves every file the two trees agree on alone. `held`: files the disk has
- * otherwise than `from`, and how. The real index stays as it is.
- */
-function retreeShell(from: string, to: string, held: readonly HeldFile[] = []): string {
-  return `t=$(mktemp -d) && (export GIT_INDEX_FILE="$t/index"; git read-tree ${shq(from)} && ${heldIndexShell(held, from)} && f=$(git write-tree --missing-ok) && { git update-index -q --refresh >/dev/null; git read-tree -m -u "$f" ${shq(to)}; }); s=$?; rm -rf "$t"; [ $s = 0 ]`;
 }
 
 /** The held files (snapshotFiles.ts) of a host checkout, which no snapshot brings home: those that differ here, and those that do not. */

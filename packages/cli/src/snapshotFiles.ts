@@ -175,10 +175,21 @@ export async function heldOnTheWay(cwd: string, way: { at: string; start: string
 }
 
 /** Shell that gives the index in use `files` as they are on disk; `id` is any object id of the repository. */
-export function heldIndexShell(files: readonly HeldFile[], id: string): string {
+function heldIndexShell(files: readonly HeldFile[], id: string): string {
   if (!files.length) return ":";
   const lines = files.map((c) => shellQuote(`${c.now === "-" ? "0" : c.mode} ${c.now === "-" ? "0".repeat(id.length) : c.now}\t${c.path}`));
   return `printf '%s\\0' ${lines.join(" ")} | git update-index -z --index-info`;
+}
+
+/**
+ * Shell that takes a checkout's work tree from tree `from` to tree `to`
+ * through a throwaway index refreshed against the disk, so read-tree refuses
+ * any file that is no longer what `from` says instead of overwriting it, and
+ * leaves every file the two trees agree on alone. `held`: files the disk has
+ * otherwise than `from`, and how. The real index stays as it is.
+ */
+export function retreeShell(from: string, to: string, held: readonly HeldFile[] = []): string {
+  return `t=$(mktemp -d) && (export GIT_INDEX_FILE="$t/index"; git read-tree ${shellQuote(from)} && ${heldIndexShell(held, from)} && f=$(git write-tree --missing-ok) && { git update-index -q --refresh >/dev/null; git read-tree -m -u "$f" ${shellQuote(to)}; }); s=$?; rm -rf "$t"; [ $s = 0 ]`;
 }
 
 /** Adds to `left`, as absolute paths, the files a snapshot of `root` held back and no setup copy (`copied`) brought either. */
