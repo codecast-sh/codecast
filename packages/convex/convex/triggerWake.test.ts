@@ -95,7 +95,7 @@ describe("a message brings back what the stop took", () => {
     const s = await session();
     const t = await s.trigger();
     await byRun(s);
-    for (const park of [{ hold: true }, { queue: true }]) {
+    for (const park of [{ hold: true }, { until_stopped: true }]) {
       await s.t.run(async (ctx) => { await enqueuePendingMessage(ctx as any, (await ctx.db.get(s.id)) as any, s.user, { content: "for later", human: true, ...park } as any); });
     }
     expect((await s.get(t)).status).toBe("completed");
