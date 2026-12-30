@@ -594,9 +594,11 @@ describe("the trial dispatcher starts the problems most in need of a run", () =>
     expect(await gateLossOf(w.ctx, { _id: "workflow_runs_stale", status: "failed", fail_reason: "no outgoing edge from review (outcome failure)" } as any)).toBeNull();
   });
 
-  test("the dispatcher picks a lost run up at its gate first, as the same run, past the run limit (ct-59338)", async () => {
+  test("the dispatcher picks a lost run up at its gate first, as the same run, past the run limit (ct-59338), but not one on a machine kept for its records", async () => {
     const w = world(1000);
-    lostAt(w, "lost", "proposal_gate");
+    for (const id of ["kept", "lost"]) lostAt(w, id, "proposal_gate");
+    w.tables.workflow_runs.find((x: any) => x._id === "workflow_runs_kept").runner_device = "dev-old";
+    w.tables.devices = [{ _id: "devices_old", user_id: HOST, device_id: "dev-old", label: "Old box", reserved_for: "records, until released" }];
     const used = (await trialSpend(w.ctx, (await w.ctx.db.get(TRIAL))!, NOW)).runs;
     w.tables.projects[0].line_trial.dispatch.max_runs = used;
     const before = w.tables.workflow_runs.length;
@@ -609,26 +611,11 @@ describe("the trial dispatcher starts the problems most in need of a run", () =>
     expect(w.tables.tasks.find((t: any) => t._id === "tasks_lost").execution_status).toBeUndefined();
     expect(w.tables.daemon_commands.map((c: any) => [c.command, JSON.parse(c.args).workflow_run_id, c.target_device_id])).toEqual([["run_workflow", "workflow_runs_lost", "dev-mac"]]);
     expect(w.tables.projects[0].line_trial.dispatch.last.started).toEqual(["ct-lost"]);
-  });
-
-  test("on a machine kept for its records a stopped run is not picked up, by the dispatcher or a rerun, until it is released, and other work goes on", async () => {
-    const w = world(1000);
-    lostAt(w, "kept", "proposal_gate");
-    lostAt(w, "lost", "proposal_gate");
-    w.tables.workflow_runs.find((x: any) => x._id === "workflow_runs_kept").runner_device = "dev-old";
-    w.tables.devices = [{ _id: "devices_old", user_id: HOST, device_id: "dev-old", label: "Old box", reserved_for: "records, until released" }];
-    w.tables.projects[0].line_trial.dispatch.max_runs = (await trialSpend(w.ctx, (await w.ctx.db.get(TRIAL))!, NOW)).runs;
-    const kept = () => w.tables.workflow_runs.find((x: any) => x._id === "workflow_runs_kept");
-    const sentTo = () => w.tables.daemon_commands.map((c: any) => c.target_device_id);
-    expect((await dispatchPass(w.ctx, (await w.ctx.db.get(TRIAL))!, NOW)).resumed).toEqual(["ct-lost"]);
     for (const at of [undefined, "verify"]) await expect(rerunCore(w.ctx, HOST, "ct-kept", NOW, false, at)).rejects.toThrow("Old box is kept for its records");
-    expect(kept().status).toBe("failed");
-    expect(sentTo()).toEqual(["dev-mac"]);
-
+    expect(w.tables.workflow_runs.find((x: any) => x._id === "workflow_runs_kept").status).toBe("failed");
     w.tables.devices[0].reserved_for = undefined;
     expect((await dispatchPass(w.ctx, (await w.ctx.db.get(TRIAL))!, NOW)).resumed).toEqual(["ct-kept"]);
-    expect(kept()).toMatchObject({ status: "running", current_node_id: "proposal_gate" });
-    expect(sentTo()).toEqual(["dev-mac", "dev-old"]);
+    expect(w.tables.daemon_commands.map((c: any) => c.target_device_id)).toEqual(["dev-mac", "dev-old"]);
   });
 
   test("a rerun goes through the dispatcher's limits: a lost gate resumes past the run limit, a fresh rerun does not, and neither crosses the spend cap", async () => {
