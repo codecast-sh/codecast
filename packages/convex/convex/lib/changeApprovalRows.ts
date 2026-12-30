@@ -351,7 +351,7 @@ export async function approvalCardRefusal(
  * reports no landing commit.
  */
 async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Promise<boolean> {
-  return !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of && subagentName(n.id) === PRESENTER_SUBAGENT);
+  return !!run.change_id || !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of && subagentName(n.id) === PRESENTER_SUBAGENT);
 }
 
 /** A Ship that merges, given with an api token and no session named: nothing says a person pressed it. */

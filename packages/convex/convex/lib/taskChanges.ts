@@ -8,7 +8,7 @@ import { liveRunsOfTask } from "./changeTasks";
 import type { CodeChange } from "./codeChangeRead";
 import { shipCovers } from "./shipCover";
 import { REVIEWED, reviewsOnce, runWorkflowOf } from "./runGraph";
-import { byPerson, cardsOfChange, isShipAnswer, shipCards } from "./taskVerdicts";
+import { personVerdict, cardsOfChange, isShipAnswer, shipCards } from "./taskVerdicts";
 import { changeStands, ownChangesOfTask } from "./unlandedChange";
 
 type Ctx = { db: any; runMutation?: any; scheduler?: any };
@@ -31,7 +31,7 @@ async function lastMoved(ctx: Ctx, task: Task, is: (move: Doc<"task_history">) =
 /** A person's Ship that covers what landed: the change's newest answer, when the run that landed it did so on that person's word or the Ship covers the landed commit or the branch head it brought. */
 async function shippedByPerson(ctx: Ctx, change: CodeChange, run: Run | undefined): Promise<boolean> {
   if (!run) return false;
-  const card = shipCards(await cardsOfChange(ctx, run, ["answered", "dismissed"])).find(byPerson);
+  const card = shipCards(await cardsOfChange(ctx, run, ["answered", "dismissed"])).find((d) => personVerdict(run, d));
   if (!card || !isShipAnswer(card)) return false;
   // Land's own last question found it covered, before the rebase that gave the commit its landed sha.
   if (run.merge?.authorized) return true;
