@@ -49,7 +49,8 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
   if (opts.check) return { run_id: run._id, task: task?.short_id ?? null, resumed_at: node, queued: false, from_start };
   // --queue: the line's sweep resumes it once its own machine has a free run slot, ahead of new starts (orgLine.planSweep).
   if (opts.queue) {
-    await ctx.db.patch(run._id, { resume_queued: { at: node, ...(opts.currentFlow ? { current_flow: true } : {}), by: userId, since: now }, updated_at: now });
+    // The sweep reads the machine off the run; one no runner claimed had it only from its command or its last station.
+    await ctx.db.patch(run._id, { runner_device: machine, resume_queued: { at: node, ...(opts.currentFlow ? { current_flow: true } : {}), by: userId, since: now }, updated_at: now });
     return { run_id: run._id, task: task?.short_id ?? null, resumed_at: node, queued: true, from_start };
   }
   await resumeRunAt(ctx, userId, run, node, now, { newAttempt: true });
@@ -58,8 +59,8 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
 
 /**
  * A queued resume (resumeFailedRunCore's `queue`), carried out by the line's sweep once the run's machine has a free
- * slot; on a machine kept for its records it stays queued. It no longer applies to a run that moved since (resumed some other way, or its problem closed): the queue is
- * cleared and nothing starts. A current flow that lost the station also clears it, and the run stays failed.
+ * slot; on a machine kept for its records it stays queued. It no longer applies to a run that moved since (resumed
+ * some other way, or its problem closed): the queue is cleared and nothing starts. A current flow that lost the station also clears it, and the run stays failed.
  */
 export async function resumeQueuedRun(ctx: Ctx, runId: Id<"workflow_runs">, now = Date.now()): Promise<string | null> {
   const run: Doc<"workflow_runs"> | null = await ctx.db.get(runId);

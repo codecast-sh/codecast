@@ -41,6 +41,7 @@ import { proposalOptions, sameCode, sameFile, validateProposalCard, whereParts, 
 export { sameCode };
 import { validateJudgeFixCard, type JudgeFixCard } from "@codecast/shared/contracts/judgeFix";
 import { isJudgeProblem, JUDGE_CASE_SOURCE } from "@codecast/shared/contracts/judgeReview";
+import { keptForRecords } from "./lib/runMachine";
 import { cancelCore, createRunCore, isLiveRunStatus, openDecisionOf, queueRunOnDaemon, resumeRunAt, stationSession, type GateChoice } from "./workflow_runs";
 import { adoptedCategory } from "./lib/decisionCategory";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, refreshHolder, routeFor, routeToRole, syncDecisionInbox, tellHearingRole, userMayRead, withdrawClosedProblemAsks, withdrawCore } from "./sessionDecisions";
@@ -1748,7 +1749,10 @@ async function endOrphaned(ctx: Ctx, orphaned: Array<{ task: Doc<"tasks">; run: 
 export async function dispatchPass(ctx: Ctx, project: Doc<"projects">, now: number, dry = false) {
   const dispatch = project.line_trial?.dispatch;
   if (!dispatch) throw new Error(`${project.title} does not dispatch: cast flow trial dispatch on --project "${project.title}" --cap <usd>`);
-  const { due, running, like, lost, orphaned } = await dueProblems(ctx, project);
+  const { due, running, like, lost: died, orphaned } = await dueProblems(ctx, project);
+  // A run whose machine is kept for its records waits there (resumeRunAt refuses it) and takes no other's place.
+  const lost: typeof died = [];
+  for (const l of died) if (!(await keptForRecords(ctx, l.run.user_id, l.run.runner_device!))) lost.push(l);
   const ended = dry ? orphaned.map((o) => o.task.short_id) : await endOrphaned(ctx, orphaned, now);
   const devices = Object.values(like).flatMap((r) => (r?.runner_device ? [r.runner_device] : []));
   const { spend, perRun, room, runsLeft, quota, quotaHold: waitQuota } = await trialRoom(ctx, project, now, running, devices);

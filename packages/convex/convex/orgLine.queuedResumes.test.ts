@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
+import { resumeFailedRunCore } from "./failedRunResume";
 import { resumePlanned, sweepCore } from "./orgLine";
 
 const T0 = Date.now();
@@ -76,5 +77,30 @@ describe("queued resumes in the line's sweep", () => {
     await reserve("Union line");
     await t.run((ctx: any) => sweepCore(ctx, T0 + 1_000));
     for (const id of [ids.noSlot, ids.slotted]) resumed(await get(id));
+  });
+
+  test("a run no runner claimed, known only by the command sent to its machine, waits there too and starts again once it is released", async () => {
+    const { t, ids, get } = await world();
+    const { me, run } = await t.run(async (ctx: any) => {
+      const slotted = await ctx.db.get(ids.slotted);
+      const me = slotted.user_id;
+      const host = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "host");
+      await ctx.db.patch(host._id, { reserved_for: "records, until released" });
+      const run = await ctx.db.insert("workflow_runs", { user_id: me, workspace: slotted.workspace, team_id: slotted.team_id, status: "failed", fail_reason: "No runner started it", node_statuses: [], project_path: "/code/app", created_at: T0, updated_at: T0 });
+      await ctx.db.insert("daemon_commands", { user_id: me, command: "run_workflow", args: JSON.stringify({ workflow_run_id: run }), target_device_id: "host", created_at: T0, executed_at: T0 + 1 });
+      return { me, run };
+    });
+    expect(await t.run((ctx: any) => resumeFailedRunCore(ctx, me, run, "ci", { queue: true }, T0 + 2))).toMatchObject({ queued: true });
+    await t.run((ctx: any) => sweepCore(ctx, T0 + 3));
+    expect(await get(run)).toMatchObject({ status: "failed", resume_queued: { at: "ci" } });
+
+    await t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { reserved_for: undefined }); });
+    // One run a pass on each machine, oldest first: the run queued before it, then this one.
+    await t.run((ctx: any) => sweepCore(ctx, T0 + 4));
+    const res = await t.run((ctx: any) => sweepCore(ctx, T0 + 5));
+    expect((res.resumed ?? []).map((r: any) => r.run_id)).toEqual([String(run)]);
+    const after = await get(run);
+    expect(after).toMatchObject({ status: "pending", runner_device: "host" });
+    expect(after.resume_queued).toBeUndefined();
   });
 });
