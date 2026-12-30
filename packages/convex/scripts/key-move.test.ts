@@ -154,7 +154,7 @@ test("vault-key-move makes its reads and its move, recorded, and no other call",
   }
   const MOVE = { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: "vault-key-move", CODECAST_PROD_YES: "sd-7" } };
   for (const args of [
-    ["connectionKeyRotation:replace", "{}"], ["connectionKeyRotation:run", '{"dry":false}', "--push"], ["connectionKeyRotation:run", "--push"],
+    ["connectionKeyRotation:replace", "{}"], ["connectionKeyRotation:run", '{"dry":false}', "--watch"], ["connectionKeyRotation:run", "--watch"],
     ["refreshSecrets:forget", "{}"], ["data", "refresh_secrets"], ["endSessions:run"], ["endSessions:run", '{"dry":false}'], ["users:listUsers", "{}"],
     ["env", "list"], ["env", "get", "JWT_PRIVATE_KEY"], ["env", "set", "VAULT_KEY_SOURCE", "kms"], ["env", "remove", "JWT_PRIVATE_KEY"],
     ["key-move"], ["key-move", "list"], ["key-move", "send", "here"], ["key-move", "retire", "JWKS"], ["key-move", "replace", "JWT_PRIVATE_KEY", "/a", "/b"], ["key-move", "--local", "state"],
