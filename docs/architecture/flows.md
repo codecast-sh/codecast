@@ -663,8 +663,9 @@ Codecast's `change` does so beside the review (`direct_ci`), so a round takes
 the longer of the two, and no check needs room on the run's machine. Land takes
 that pass when the default branch has not moved, the usual case, and asks CI
 for the new tree when it has. A change that has come to conflict with the
-default branch goes back to the session and keeps its place in line for four
-hours, so the rebased change does not start again at the back. One red run sends the round to the session,
+default branch, or that CI finds red at its turn or in a batch ahead of it,
+goes back to the session and keeps its place in line for four hours, so the
+fixed change does not start again at the back. One red run sends the round to the session,
 except where the default branch's own run fails the same tests; no verdict
 holds nothing, since Land asks the pool itself, unless the gate is off, when
 the run stops.

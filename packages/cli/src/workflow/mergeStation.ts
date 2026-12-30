@@ -227,10 +227,10 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   };
   const holder = leaseHolder(`${pr === null ? `${LANDING_HOLDER}${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`);
   // Landed or red while this run was not in line (an earlier visit that kept its place, a Land that pushed and died).
-  // The place an earlier visit kept is given up first: no one behind it waits on a run that is done.
+  // The place an earlier visit kept is given up first, or parked for the fix of a red one: no one behind waits on it.
   const before = line?.check(true);
   if (before) {
-    if (kept && args.repository) await args.post("/cli/repo-lease", { repository: args.repository, op: "release", token: kept, holder, run_id: args.runId }).catch(() => {});
+    if (kept && args.repository) keepPlaceIn(tokenFile, await args.post("/cli/repo-lease", { repository: args.repository, op: "red" in before ? "park" : "release", token: kept, holder, run_id: args.runId }).then((r) => (r?.parked ? { token: kept } : null), () => null));
     line?.cleanup();
     return await settle(before);
   }
@@ -250,6 +250,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       }
       line?.cleanup();
       const decided = err instanceof LeftLine ? line?.outcome() : null;
+      if (err instanceof LeftLine) keepPlaceIn(tokenFile, err.kept);
       if (decided) return await settle(decided);
       if (!leaseAccessRefused(err, args.repository) && !leaseRouteMissing(err)) {
         offSignals();
@@ -261,14 +262,12 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     if (!unleased) {
       line?.cleanup();
       const late = line?.waited() ? line.check(true) : null;
-      if (late) { await lease.release(); return await settle(late); }
+      if (late) { "red" in late ? keepPlaceIn(tokenFile, await lease.park()) : await lease.release(); return await settle(late); }
       const now = conflict();
       if (now) {
         // The session rebases it and the run comes back to Land: in the place it had, not behind everyone who came since.
-        const place = await lease.park();
-        if (place) keepPlaceIn(tokenFile, place);
-        offSignals();
-        return { code: 1, line: now };
+        keepPlaceIn(tokenFile, await lease.park());
+        offSignals(); return { code: 1, line: now };
       }
     }
   }
@@ -279,7 +278,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   try { unlock = await takeMergeLock(args.cwd, log); } catch (err) { await lease.release(); offSignals(); throw err; }
   // The steps that went out and the tree each deployed: a failure after one sends them again from main.
   const deployed = new Map<string, { step: ShipDeployStep; tip: string }>();
-  let tree: ScratchTree | null = null, stray = false; // stray: what a killed step started still runs
+  let tree: ScratchTree | null = null, stray = false, back = false; // stray: what a killed step started still runs; back: the change is fixed or rebased, and comes again in its place
   const leaseHeld = () => lease.assertHeld();
   const lostLease = (before: string, during = false) => stepWatch.lostLine(args.repository, before, during);
   try {
@@ -317,6 +316,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     // Under the lease (taken back if it lapsed), each such step goes out again from main; otherwise the line says
     // exactly what is deployed.
     const fail = async (code: 1 | 2 | 3 | 4 | 7, line: string): Promise<MergeStationResult> => {
+      back = code === 1 || code === 3 || code === 7;
       if (!deployed.size) return { code, line };
       const out = [...deployed.values()];
       const where = out.map((d) => `${d.step.target ?? d.step.name} is deployed at ${short(d.tip)}`).join(", ");
@@ -570,7 +570,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     return await recordLanded(args, afterLease, landedUrl, mine, outcomes, { from: pr === null ? landedOnto : `${landed.sha}^` },
       batchPass(exec, at, { tip, onto: landedOnto, runId: args.runId, task: process.env.task_id }, carried, landed.sha));
   } finally {
-    if (!stray) await lease.release();
+    if (!stray) { back ? keepPlaceIn(tokenFile, await lease.park()) : await lease.release(); }
     offSignals();
     if (tree && !stray) await tree.release();
     unlock();

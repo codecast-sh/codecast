@@ -163,6 +163,7 @@ describe("cast ship land waiting in line", () => {
       const brief = "CI (acme-ci) failed on a batch of 3 at 0123456789; this change was the first red.\n\ntest-cli\n  src/sum.test.ts:3  adds";
       let takes = 0;
       s.answers["/cli/repo-lease"] = (body) => {
+        if (body.op === "park") return { parked: true, until: Date.now() + 600_000 };
         if (body.op !== "take") return body.op === "release" ? { released: true } : held();
         if (++takes === 3) redMarker(s, holderStacks(s), brief);
         return inLine;
@@ -172,7 +173,28 @@ describe("cast ship land waiting in line", () => {
       expect(s.originMain()).toBe(main);
       expect(onOrigin(s, `refs/heads/land-red/${RUN}`)).toBe("");
       expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
-      expect(s.posts.filter((p) => p.path === "/cli/repo-lease").at(-1)!.body.op).toBe("release");
+      // Its place is parked, and the fixed change asks again as the same waiter.
+      const asks = () => s.posts.filter((p) => p.path === "/cli/repo-lease").map((p) => p.body);
+      expect(asks().map((b) => b.op)).toEqual(["take", "take", "take", "park"]);
+      s.answers["/cli/repo-lease"] = (body) => (body.op === "release" ? { released: true } : held());
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(new Set(asks().map((b) => b.token)).size).toBe(1);
+    } finally { s.done(); }
+  }, T);
+
+  test("found red between two visits: the place the first one kept is parked, not given up", async () => {
+    const s = setup();
+    try {
+      s.answers["/cli/repo-lease"] = (body) => (body.op === "park" ? { parked: true, until: Date.now() + 600_000 } : inLine);
+      const asks = () => s.posts.filter((p) => p.path === "/cli/repo-lease").map((p) => p.body);
+      const brief = "CI is red on it: fix it";
+      const next = s.branch("later.txt", "new\n");
+      expect((await s.land(next, { ...fast, leaseLineMs: 0 })).code).toBe(4);
+      const token = asks().at(-1)!.token;
+      redMarker(s, next, brief);
+      expect((await s.land(next, fast)).code).toBe(7);
+      expect(asks().at(-1)).toMatchObject({ op: "park", token });
+      expect(readFileSync(join(s.runDir, "merge-lease-token"), "utf-8")).toBe(token);
     } finally { s.done(); }
   }, T);
 
