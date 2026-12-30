@@ -9,20 +9,13 @@ import { useDesktopWindowRole } from "../../hooks/useDesktopWindowRole";
 import { showCallPanel, voiceHostElsewhere } from "../../lib/desktop";
 import { JOIN_MEDIA } from "../../lib/calls/joinPrefs";
 import { huddleInOtherWindow } from "../../lib/calls/huddleWindow";
-import { getWalkieStatus, inOwnCall, walkieCallState } from "../../lib/calls/walkie";
+import { getWalkieStatus, onOwnCall, walkieCallState } from "../../lib/calls/walkie";
 
 /** The call this window holds (the host's, mirrored), or null. Read beside
  *  the face row, which wakes on every change of the call plane. */
 const callHereOf = (): string | null => {
   const call = walkieCallState();
   return call.phase === "idle" ? null : call.roomKey ?? null;
-};
-
-/** Whether that is a call of the viewer's own: not a seat the walkie took to
- *  play a burst (Join is how they step in), nor a join that failed. */
-const onOwnCall = (): boolean => {
-  const call = walkieCallState();
-  return call.phase !== "error" && inOwnCall(getWalkieStatus(), call);
 };
 
 export interface MemberHuddle {
@@ -81,6 +74,7 @@ export function useMemberHuddle(
   // another device (the phone) is still one to join from here.
   const callHere = useFaceRowSelect(callHereOf);
   const ownCall = useFaceRowSelect(onOwnCall);
+  const sendingTo = useFaceRowSelect(() => getWalkieStatus().sending?.roomKey ?? null);
   const ownRoomLive = !!ownRoom && room?.roomKey === ownRoom;
 
   // With a voice host the host holds every call and its room is mirrored
@@ -89,7 +83,7 @@ export function useMemberHuddle(
   const callKnown = voiceHostElsewhere() || !!callHere;
   return useMemo(() => {
     const gesture = memberHuddleGesture({
-      elsewhere, callHere, callKnown, ownCall, ownRoom, ownRoomLive, myCall, addTo,
+      elsewhere, callHere, callKnown, ownCall, sendingTo, ownRoom, ownRoomLive, myCall, addTo,
       inRoomKey, lockedRoomKey, knocked, displayName,
     });
     const act = gesture.act;
@@ -106,7 +100,7 @@ export function useMemberHuddle(
     };
     const { act: _act, ...rest } = gesture;
     return { ...rest, go };
-  }, [inRoomKey, lockedRoomKey, knocked, displayName, viewerId, memberId, elsewhere, addTo, ownRoom, ownRoomLive, myCall, callHere, callKnown, ownCall]);
+  }, [inRoomKey, lockedRoomKey, knocked, displayName, viewerId, memberId, elsewhere, addTo, ownRoom, ownRoomLive, myCall, callHere, callKnown, ownCall, sendingTo]);
 }
 
 export type MemberHuddleAct =
@@ -140,6 +134,8 @@ export function memberHuddleGesture(f: {
   callKnown: boolean;
   /** `callHere` is a call I am on, not a burst's seat or a failed join. */
   ownCall: boolean;
+  /** A switch also ends a voice message being recorded in another room. */
+  sendingTo?: string | null;
   ownRoom: string | null;
   ownRoomLive: boolean;
   myCall: string | null;
@@ -167,10 +163,11 @@ export function memberHuddleGesture(f: {
     if (f.ownCall && f.callHere === f.inRoomKey) {
       return { label: "In huddle", title: `You are in this huddle with ${f.displayName}`, waiting: true, act: { kind: "none" } };
     }
-    const switchRoom = !!f.callHere && f.callHere !== f.inRoomKey;
+    const speakingElsewhere = !!f.sendingTo && f.sendingTo !== f.inRoomKey;
+    const switchRoom = speakingElsewhere || (f.ownCall && !!f.callHere && f.callHere !== f.inRoomKey);
     const act: MemberHuddleAct = { kind: "join", roomKey: f.inRoomKey, ...(switchRoom ? { switchRoom } : {}) };
-    return switchRoom && f.ownCall
-      ? { label: "Switch huddle", title: `Leave your call and join theirs ${JOIN_MEDIA}`, waiting: false, act }
+    return switchRoom
+      ? { label: "Switch huddle", title: speakingElsewhere ? `End your voice message and join the huddle ${JOIN_MEDIA}` : `Leave your call and join theirs ${JOIN_MEDIA}`, waiting: false, act }
       : { label: "Join huddle", title: `Join the huddle ${JOIN_MEDIA}`, waiting: false, act };
   }
   // "Knocked" is a state, not a gesture: the knock is already at the door and

@@ -87,6 +87,10 @@ describe("memberHuddleGesture", () => {
     expect(leaving.title).toContain("Leave your call");
     const hearing = memberHuddleGesture({ ...base, callHere: DM, callKnown: true, inRoomKey: HUDDLE });
     expect(hearing.label).toBe("Join huddle");
+    expect(hearing.act).toEqual({ kind: "join", roomKey: HUDDLE });
+    const speaking = memberHuddleGesture({ ...base, sendingTo: DM, callHere: DM, callKnown: true, inRoomKey: HUDDLE });
+    expect(speaking.label).toBe("Switch huddle");
+    expect(speaking.act).toEqual({ kind: "join", roomKey: HUDDLE, switchRoom: true });
     const own = memberHuddleGesture({ ...base, ownRoom: DM, ownRoomLive: true });
     for (const g of [leaving, hearing, own]) {
       expect(g.title).toContain("mic and camera");
