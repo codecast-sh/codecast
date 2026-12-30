@@ -6,7 +6,8 @@ import { internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
-import { handRoleTriggersToRunner } from "./lib/agentTaskRows";
+import { liveTasksOf, seatTasksOf } from "./lib/agentTaskReads";
+import { handRoleTriggersToRunner, patchTasks } from "./lib/agentTaskRows";
 import { HEAD_OF_PEOPLE_JOB } from "@codecast/shared/contracts/headOfPeoplePrompt";
 import { defaultAvatarFor, isAvatarKey } from "@codecast/shared/contracts/orgAvatars";
 import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
@@ -727,7 +728,7 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
   // What the org log needs to put this back (org-staffing.md S21), read
   // before the writes below change it: the routines that are live on the
   // seat, and the open tasks the role holds.
-  const liveRoutines: any[] = standing ? (await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", standing._id)).collect()).filter((t: any) => !["cancelled", "completed", "failed"].includes(t.status)) : [];
+  const liveRoutines: any[] = standing ? await liveTasksOf(ctx, standing._id) : [];
   const heldTasks: any[] = (await ctx.db.query("tasks").withIndex("by_assignee_updated", (q: any) => q.eq("assignee", String(role._id))).collect()).filter((t: any) => t.status !== "done" && t.status !== "dropped");
   if (standing) {
     cancelledTriggers += await cancelTasksOriginatingFrom(ctx, standing._id, now, keepStanding ? (t) => t.title === roleRoutineFor(role).title || String(t.role_id ?? "") === String(role._id) : undefined);
@@ -1918,15 +1919,13 @@ async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: a
     ...(String(t.target_conversation_id ?? "") === from ? { target_conversation_id: to._id } : {}),
     ...(String(t.created_by_conversation_id ?? "") === from ? { created_by_conversation_id: to._id } : {}),
   });
-  const inline: any[] = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", fromId)).collect();
+  const inline = await seatTasksOf(ctx, fromId, role._id);
+  const spawned = await liveTasksOf(ctx, fromId, "created_by_conversation_id");
+  const moving = new Map([...inline.filter((t) => isLiveTrigger(t) || (String(t.role_id ?? "") === String(role._id) && t.status !== "cancelled")), ...spawned].map((t) => [String(t._id), t]));
+  await patchTasks(ctx, [...moving.values()].map((task) => ({ task, patch: repoint(task) })));
   for (const trigger of inline) {
-    const rolesOwn = String(trigger.role_id ?? "") === String(role._id) && trigger.status !== "cancelled";
-    if (!isLiveTrigger(trigger) && !rolesOwn) continue;
-    await patchTask(ctx, trigger, repoint(trigger));
-    if (rolesOwn && faultStopped(trigger)) await applyReactivate(ctx, (await ctx.db.get(trigger._id))!);
+    if (String(trigger.role_id ?? "") === String(role._id) && faultStopped(trigger)) await applyReactivate(ctx, (await ctx.db.get(trigger._id))!);
   }
-  const spawned: any[] = await ctx.db.query("agent_tasks").withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", fromId)).collect();
-  for (const trigger of spawned) if (isLiveTrigger(trigger)) await patchTask(ctx, trigger, repoint(trigger));
 
   const queued = (await queuedTurnsOf(ctx, fromId)).filter((row) => !isBootstrapPrompt(row.content));
   if (!queued.length) return;

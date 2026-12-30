@@ -181,17 +181,14 @@ export function workerParksLead(c: any): boolean {
  *  instead), and is scheduled or running. A failed or flagged run does not
  *  disarm it: that run's report already woke the session. */
 async function hasArmedSpawnTrigger(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
-  const created: Doc<"agent_tasks">[] = await ctx.db
-    .query("agent_tasks")
-    .withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", convId))
-    .order("desc")
-    .take(SPAWN_TRIGGER_SCAN);
-  return created.some(isArmedSpawnTrigger);
+  for (const status of ARMED_TRIGGER_STATUSES) {
+    const trigger = await ctx.db.query("agent_tasks")
+      .withIndex("by_creator_status_origin", (q: any) => q.eq("created_by_conversation_id", convId).eq("status", status).eq("originating_conversation_id", undefined))
+      .first();
+    if (trigger) return true;
+  }
+  return false;
 }
-/** How many of the triggers a session created the "spawn" stamp reads, newest
- *  first: the history only grows, and one past it surfaces the session (the
- *  2h claim window), never hides it. */
-const SPAWN_TRIGGER_SCAN = 100;
 const isArmedSpawnTrigger = (t: any): boolean =>
   !!t?.created_by_conversation_id && !t.originating_conversation_id && (ARMED_TRIGGER_STATUSES as readonly string[]).includes(t.status);
 
@@ -312,6 +309,15 @@ const runMoved = (a: any, b: any) => RUN_FIELDS.some((f) => !same(a?.[f], b?.[f]
 const closedFlipped = (a: any, b: any) => isTerminalTaskStatus(a?.status) !== isTerminalTaskStatus(b?.status);
 const blockersMoved = (a: any, b: any) => !same(a?.blocked_by, b?.blocked_by) || !same(a?.waits, b?.waits);
 
+const triggerWakeBatch = Symbol("triggerWakeBatch");
+
+// A bulk trigger move is atomic. Refresh each creator from the final rows,
+// rather than rereading its remaining triggers after every individual move.
+export async function withTriggerWakeBatch(db: any, write: () => Promise<void>): Promise<void> {
+  if (db[triggerWakeBatch]) await db[triggerWakeBatch](write);
+  else await write();
+}
+
 /**
  * The db a mutation sees, with parked_wake_kind following the writes it
  * derives from. Reads go through the raw db; the stamp is written through
@@ -333,6 +339,14 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
   }
   const restampIds = async (ids: (Id<"conversations"> | undefined)[]) =>
     restamp(await Promise.all(ids.filter(Boolean).map((id) => rawDb.get(id))));
+
+  let triggerBatchDepth = 0;
+  const triggerCreators = new Set<Id<"conversations">>();
+  async function triggerChanged(ids: (Id<"conversations"> | undefined)[]) {
+    if (triggerBatchDepth) {
+      for (const id of ids) if (id) triggerCreators.add(id);
+    } else await restampIds(ids);
+  }
 
   // Sessions whose active task is `taskId`. Review sessions included: the
   // fact is about any session's active task.
@@ -393,6 +407,18 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
 
   return {
     ...db,
+    async [triggerWakeBatch](write: () => Promise<void>) {
+      triggerBatchDepth++;
+      try {
+        await write();
+      } finally {
+        if (--triggerBatchDepth === 0) {
+          const ids = [...triggerCreators];
+          triggerCreators.clear();
+          await restampIds(ids);
+        }
+      }
+    },
     get: (...args: any[]) => db.get(...args),
     query: (...args: any[]) => db.query(...args),
     normalizeId: (...args: any[]) => db.normalizeId(...args),
@@ -424,7 +450,7 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       else if (priorityField) {
         if (PRIORITY_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([before.session_id, after.session_id]);
       } else if (triggerField) {
-        if (isArmedSpawnTrigger(before) !== isArmedSpawnTrigger(after) || !same(before.created_by_conversation_id, after.created_by_conversation_id)) await restampIds([before.created_by_conversation_id, after.created_by_conversation_id]);
+        if (isArmedSpawnTrigger(before) !== isArmedSpawnTrigger(after) || !same(before.created_by_conversation_id, after.created_by_conversation_id)) await triggerChanged([before.created_by_conversation_id, after.created_by_conversation_id]);
       } else {
         if (workerParksLead(before) !== workerParksLead(after)) await restampIds([after.parent_conversation_id]);
         if (CONV_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([id]);

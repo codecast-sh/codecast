@@ -8,6 +8,7 @@
 
 import { applyPause, applyResume, applyTaskUpdate } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
+import { seatTasksOf } from "./lib/agentTaskReads";
 import type { Id } from "./_generated/dataModel";
 import { rolePeopleIdsOf } from "./orgPeople";
 import { ROLE_AGENDA_EVERY_MS, ROLE_AGENDA_PROMPT, ROLE_AGENDA_TITLE, isLiveTrigger, nextMorningAt } from "./lib/orgRoutine";
@@ -18,7 +19,7 @@ type Ctx = { db: any; scheduler?: any };
  *  rule its routine uses: found by title and this role's id, so an earlier
  *  role's dead trigger in the same session is not this role's. */
 export async function findRoleAgenda(ctx: Ctx, role: { _id: any }, standing: { _id: any }): Promise<any | null> {
-  const rows: any[] = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", standing._id)).collect();
+  const rows = await seatTasksOf(ctx, standing._id, role._id);
   const mine = rows.filter((t) => t.title === ROLE_AGENDA_TITLE && (isLiveTrigger(t) || String(t.role_id ?? "") === String(role._id)));
   return mine.find((t) => t.status === "scheduled" || t.status === "running") ?? mine.find((t) => t.status === "paused") ?? mine[0] ?? null;
 }
