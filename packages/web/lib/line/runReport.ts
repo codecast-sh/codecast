@@ -10,7 +10,9 @@ import { CARD_GATE_NODE_ID, isLineRun, passedUnansweredCard, type LineRunEnd } f
 import { threadStateHeadline, threadStateResult } from "@codecast/shared/contracts";
 import { choiceWords, closedAtStep, isLiveRun, runEnd } from "@codecast/shared/contracts/causeHistory";
 import { LINE_PHASES, phaseOfStation, type LinePhaseKey } from "@codecast/shared/contracts/linePhases";
-import { HAND_KILLED, HELD_UNCHANGED } from "@codecast/shared/contracts/lineWords";
+import { HAND_KILLED, HELD_UNCHANGED, machineDeathOf } from "@codecast/shared/contracts/lineWords";
+import { verdictStation } from "@codecast/shared/contracts/shipRun";
+import { fixedFindings } from "@codecast/shared/changeLifecycle";
 import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
 import type { LeasePlace } from "@codecast/shared/contracts/leasePlace";
 import { runNodeLine, runNodeRows, scriptLine, type RunNodeRow } from "../workflowRun";
@@ -49,6 +51,13 @@ export type ReportRun = {
   waiting_on_session?: { node_id?: string; conversation_id?: string; since?: number; note?: string; blocked?: boolean } | null;
   card_billed_usd?: number;
   card_list_usd?: number;
+  /** The change this run is an attempt at, when it has a record the reader may see. */
+  change_id?: string | null;
+  change_short_id?: string | null;
+  change_title?: string | null;
+  /** What the round's CI and its reviewer said, as the run itself recorded them. */
+  ci_verdict?: { green: boolean; at?: number } | null;
+  review_verdict?: { verdict: string; at?: number } | null;
   graph_hash?: string;
   /** Each station's own hash in that graph (runner graphNodeHashes), so two versions say which stations changed. */
   graph_nodes?: Array<{ id: string; h: string }>;
@@ -124,6 +133,8 @@ const RUNNER_STOP = /\brunner was stopped \((SIG[A-Z]+)\)(?: at (\S+))?/;
  *  Rows from before it said "<station> is waiting on a person" for this too. */
 export const KILLED_ASKING = /^(\S+) stopped: its session was killed while it waited on a person$/;
 const interrupted = (run: Pick<ReportRun, "status" | "fail_reason">) => run.status === "failed" && RUNNER_STOP.test(run.fail_reason ?? "");
+/** A person stopped the run (convex cancelCore, which fails the station it was at): that station gave no verdict. */
+const cancelled = (run: Pick<ReportRun, "status" | "fail_reason">) => run.status === "failed" && /^Cancelled by user\b/.test(run.fail_reason ?? "");
 
 // ── a station's result, in one line ──────────────────────────────────────────
 
@@ -158,6 +169,11 @@ const WORDS: Record<string, { done: string; failed?: string; live?: string }> = 
   ship: { done: "Merged", failed: "Not merged", live: "Merging" },
   merge: { done: "Merged", failed: "Merge refused" },
   watch: { done: "Started the watch" },
+  ci: { done: "Passed", failed: "Failed" },
+  check: { done: "Passed", failed: "Failed" },
+  retest: { done: "Passed", failed: "Failed" },
+  brief: { done: "Fixed", failed: "Not fixed", live: "Fixing what came back" },
+  wait_main: { done: "Main is green", failed: "Main stayed red", live: "Waiting for CI to pass on main" },
 };
 
 /** Words for an outcome a station reported, by station; a bare outcome
@@ -381,6 +397,8 @@ export function runSpendCap(run: Pick<ReportRun, "node_statuses" | "updated_at">
 
 /** A step's result when the run ended while it was under way: it never finished, so it neither passed nor decided. */
 export const INTERRUPTED_WORDS = "Interrupted before it finished";
+/** The station a person stopped the run at. */
+const STOPPED_WORDS = "Stopped before it finished";
 
 /** The handoff a station's words name ("Handed off blocked: …"), when its session ended by handing the problem back. */
 export const handoffOfWords = (words: string | null | undefined): string | null =>
@@ -487,7 +505,9 @@ export const stationWords = (id: string): string | null => DOES[id] ?? null;
  *  folded line, and the phase reads by its answer. */
 const ROUTINE = new Set(["card_draft", "card_write", "card"]);
 
-const REVIEW_WORDS: Record<string, string> = { approve: "Review approved", changes: "Review asked for changes", reject: "Review rejected the change" };
+const REVIEW_WORDS: Record<string, string> = { approve: "Review approved", ship: "Review approved", changes: "Review asked for changes", reject: "Review rejected the change", rejected: "Review rejected the change" };
+/** What this visit of a station came to, by the run's own verdict: one recorded before the visit began is an earlier round's. */
+const ofVisit = <V extends { at?: number }>(v: V | null | undefined, row: Pick<RunNodeRow, "started_at">): V | null => (v && (v.at == null || row.started_at == null || v.at >= row.started_at) ? v : null);
 
 /** "[S] Ship :: Land the change" → "Ship". */
 export { choiceWords };
@@ -522,7 +542,8 @@ export const ROUTE_WORDS = "Route taken";
 export type ReportStep = { id: string; label: string; state: StepState; result: string; note?: string; href?: string; hrefTitle?: string; at?: number; visits?: number; asks?: number; lease?: LeasePlace };
 
 /** `answeredBy` names who answered the run's last gate ("Ashot Petrosian"). */
-export type PathOpts = { answeredBy?: string | null };
+/** `askOpen`: false once what the session asked a person is answered, though the run has not heard it yet. */
+export type PathOpts = { answeredBy?: string | null; askOpen?: boolean };
 
 /** A gate's answer, naming what an approval covered ("Ashot Petrosian approved building this fix"). */
 function answeredWords(gateId: string, answer: string, who: string | null | undefined): string {
@@ -574,25 +595,35 @@ function stepOf(row: RunNodeRow, run: ReportRun, task?: ReportTask | null, opts:
   const closed = closedGate(run);
   // A run that has ended has no step under way: a step it left mid-way was cut
   // off, and the station it was cut off at was interrupted, not judged.
-  const cutOff = !isLiveRun(run) && (row.status === "running" || (row.current && row.status === "pending") || (row.id === run.current_node_id && interrupted(run)));
+  const cutOff = !isLiveRun(run) && (row.status === "running" || (row.current && row.status === "pending") || (row.id === run.current_node_id && (interrupted(run) || (row.status === "failed" && (cancelled(run) || (!isLineRun(run) && !!machineDeathOf(run.fail_reason)))))));
+  const gives = verdictStation(row.id);
+  const verdict = gives === "review" ? ofVisit(run.review_verdict, row)?.verdict ?? task?.review_verdict?.verdict ?? null : null;
+  // A check that ran to its end and came out red finished its work, and the change did not pass it; so did a review that sent it back.
+  const turnedBack = gives === "ci" ? ofVisit(run.ci_verdict, row)?.green === false : !isLineRun(run) && !!verdict && /^(changes|reject(ed)?)$/.test(verdict);
   // A gate the runner closed with the answer's key is answered, not failed;
   // one whose question was taken back asked as designed and reads neutral.
   // A station that reported and was then failed only because the line had no
   // edge for its report did its job: the run's outcome says where it stopped.
   const report = gate || row.status === "running" ? null : reportOf(row);
   const strandedReport = !!report && !report.asked && row.status === "failed" && new RegExp(`^no outgoing edge from ${row.id}\\b`).test(run.fail_reason ?? "");
+  // The session it was sent back to asked a person: nothing works on the step until they answer.
+  const asks = !gate && run.status === "running" && !!run.waiting_on_session?.blocked && opts.askOpen !== false;
   const state: StepState = strandedReport ? "done"
     : gate && answer ? "done"
     : gate && (closed || cutOff) && run.gate_node_id === row.id ? "noted"
     : cutOff || (row.id === "ship" && row.status === "failed" && closed) ? "noted"
-    : row.current && run.status === "paused" ? "waiting"
+    : row.current && (run.status === "paused" || asks) ? "waiting"
     : row.status === "running" || row.current ? "live"
-    : row.status === "failed" ? "failed" : "done";
-  const words = WORDS[row.id];
+    // Findings the run went on to fix, in a flow that reviews once: what the review said, and no failure left standing.
+    : row.status !== "failed" && gives === "review" && turnedBack && verdict === "changes" && fixedFindings(run) ? "noted"
+    : row.status === "failed" || turnedBack ? "failed" : "done";
+  const words = WORDS[row.id] ?? (gives ? WORDS[gives] : undefined);
   // A line's script station reads as one sentence, never its raw output.
   const own = READ_SCRIPTS.has(row.id) && isLineRun(run) ? scriptSentence(row) : scriptLine(runNodeLine(row));
   // What happened to the station when it reported nothing the line routes on.
-  const end = gate || row.status === "running" ? null : stationEnd(row, run);
+  const ending = gate || row.status === "running" ? null : stationEnd(row, run);
+  // A change's own copy of its run names no session for any station: that is not one that never opened.
+  const end = ending?.kind === "never_started" && !isLineRun(run) && !run.node_statuses?.some((n) => n.session || n.session_id) ? null : ending;
   // The card's own decision names the gate it answered.
   const decision = gate && run.gate_node_id === row.id ? run.gate_decision_short_id : undefined;
   const result = gate
@@ -600,13 +631,15 @@ function stepOf(row: RunNodeRow, run: ReportRun, task?: ReportTask | null, opts:
       // A card taken back while the run went on: nobody approved what followed.
       ? row.id === CARD_GATE_NODE_ID && shippedUnapproved(run) ? `Card ${closed} with no answer; the run went on without an approval` : `Asked; the ${row.id === CARD_GATE_NODE_ID ? "card" : "question"} was ${closed}`
       : "Asked")
-    : state === "noted" && cutOff ? INTERRUPTED_WORDS
+    : state === "noted" && cutOff ? cancelled(run) ? STOPPED_WORDS : INTERRUPTED_WORDS
     // A ship that never ran because the card was taken back is no failure of the ship.
     // A ship that ran and refused says what it did, in the words the decision's "Then" reads (landWords).
     : row.id === "ship" && row.status === "failed" && closed ? (row.result_preview ? landWithoutYesWords({ node_id: row.id, status: row.status, result_preview: row.result_preview }) : `Skipped: the decision was ${closed}`)
-    : row.id === "review" && task?.review_verdict && state !== "live"
-      ? REVIEW_WORDS[task.review_verdict.verdict] ?? "Reviewed"
-      : (report?.asked ? report.line : null) ?? end?.step ?? reportedWords(row, report) ?? own ?? (state === "failed" ? words?.failed ?? "Failed" : state === "live" ? words?.live ?? "Running" : state === "waiting" ? "Waiting" : words?.done ?? "Done");
+    : verdict && state !== "live"
+      ? REVIEW_WORDS[verdict] ?? "Reviewed"
+      : (report?.asked ? report.line : null) ?? end?.step ?? reportedWords(row, report) ?? own ?? (state === "failed" ? words?.failed ?? "Failed" : state === "live" ? words?.live ?? "Running" : state === "waiting" ? asks ? "Waiting for an answer" : "Waiting"
+        // Only a verdict says approved: a review whose own is not recorded was a review and no more.
+        : gives === "review" && !isLineRun(run) ? "Reviewed" : words?.done ?? "Done");
   const sid = row.session?._id ?? row.session?.session_id ?? row.session_id;
   // A ship that exited clean and merged nothing (the line's merge step is off) did not land: what it printed decides,
   // never its exit code.
@@ -691,7 +724,8 @@ export function landingStep(steps: ReadonlyArray<ReportStep>, label: string): Re
   const mergedBy = steps.find((s) => s.state === "noted" && /^Merged (by hand|outside the run)/.test(s.result));
   if (mergedBy) return { ...base, state: "done", result: mergedBy.result, ...(mergedBy.note ? { note: mergedBy.note } : {}), ...link(mergedBy) };
   const noted = steps.find((s) => s.state === "noted");
-  if (noted) return { ...base, state: "noted", result: NOT_LANDED.test(noted.result) ? noted.result : `Not merged: ${lowerFirst(noted.result)}`, ...(noted.note ? { note: noted.note } : {}), ...link(noted) };
+  // A landing cut off part way may have reached main: only what cut it is known.
+  if (noted) return { ...base, state: "noted", result: NOT_LANDED.test(noted.result) || noted.result === INTERRUPTED_WORDS ? noted.result : `Not merged: ${lowerFirst(noted.result)}`, ...(noted.note ? { note: noted.note } : {}), ...link(noted) };
   return { ...base, state: "done", result: "Merged", ...(by("watch") ? { note: lowerFirst(WATCH_WORDS) } : {}), ...link(merge ?? by("ship")) };
 }
 

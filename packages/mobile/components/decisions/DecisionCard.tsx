@@ -8,7 +8,7 @@
 import { RUN_OPTION, SKIP_OPTION, approveNeedsPresence, fallbackLine } from '@codecast/shared/contracts/commandRun';
 import { approvalButtonLabel } from '@codecast/shared/contracts/assistant';
 import { useCallback, useRef } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import Feather from '@expo/vector-icons/Feather';
@@ -93,7 +93,8 @@ function useDecisionRow(ref: string): { row: SessionDecisionItem | undefined; wo
   return { row, words: decisionWords(row?.context_md, detail?.doc?.content), forMe: openToViewer(row, askedIds, meId) };
 }
 
-export function DecisionCard({ decisionRef, docked = false }: { decisionRef: string; docked?: boolean }) {
+/** `question`: what the screen that shows it already knows it asks, drawn until the card itself is read. */
+export function DecisionCard({ decisionRef, docked = false, question }: { decisionRef: string; docked?: boolean; question?: string | null }) {
   const Theme = useTheme();
   const router = useRouter();
   const now = useCoarseNow(60_000);
@@ -112,7 +113,8 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   if (!row) {
     return (
       <View style={styles.card}>
-        <Text style={styles.muted}>{`Loading ${decisionRef}…`}</Text>
+        {question ? <Text style={styles.question}>{question}</Text> : null}
+        <ActivityIndicator size="small" color={Theme.textMuted} style={{ alignSelf: 'flex-start' }} accessibilityLabel={question ? 'Loading' : 'Loading a decision'} testID="decision-loading" />
       </View>
     );
   }

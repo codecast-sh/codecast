@@ -64,6 +64,7 @@ import {
   slackEventMessage,
   isMirrorableMessage,
   systemNoticeLine,
+  slackEntityUrl,
 } from "./lib/slackText";
 import {
   APP_REMOVED_ERROR,
@@ -3008,12 +3009,7 @@ function outboundResolver(handleToSlack: Record<string, string>) {
   const base = webBaseUrl();
   return {
     handleToSlackUser: (handle: string) => handleToSlack[handle] ?? null,
-    entityUrl: (id: string) => {
-      if (id.startsWith("ct-")) return `${base}/tasks/${id}`;
-      if (id.startsWith("pl-")) return `${base}/plans/${id}`;
-      if (id.startsWith("tr-")) return `${base}/triggers/${id}`;
-      return null;
-    },
+    entityUrl: (id: string) => slackEntityUrl(id, base),
   };
 }
 

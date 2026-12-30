@@ -7,29 +7,21 @@ import { fetchLocalSessions, fetchPathsExist, useDirListing, useDirSearch, type 
 import { resolveCustomPath, splitDirQuery, type DiskDir } from "../../../lib/utils";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { Button } from "../../../components/ui/button";
 import { Switch } from "../../../components/ui/switch";
 import { Fragment, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CLOUD_SESSION_SOURCES, cloudSessionSyncSettings, type CloudSessionSource } from "@codecast/shared/contracts";
 import {
-  GitBranch, Folder, FolderGit2, Search, AlertTriangle, RefreshCw, Terminal,
+  GitBranch, Folder, FolderGit2, Search, RefreshCw, Terminal,
 } from "lucide-react";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from "../../../components/ui/dialog";
 import { TeamIcon } from "../../../components/TeamIcon";
 import { SettingsPanel, SettingsRow, SettingsSection } from "../../../components/settings/ui";
 import { TeamVisibilityControl } from "../../../components/settings/TeamVisibilityControl";
 import Link from "next/link";
 import { SharePanel, ShareTrigger, type ShareChoice, type ShareCurrent } from "../../../components/settings/SharePanel";
 import { SharingAgentCard } from "../../../components/settings/SharingAgentCard";
+import { UnsyncDialog, type PendingUnsync } from "../../../components/settings/UnsyncDialog";
 import { NotListedFolders } from "../../../components/settings/NotListedFolders";
 import { foldDiskDirs, worktreeLine } from "../../../lib/notListedFolders";
 import { CloudAgentSyncConnect, CloudAgentSyncNote } from "../../../components/cloudAgents";
@@ -149,13 +141,7 @@ export default function SyncPage() {
   const [adding, setAdding] = useState(false);
   const [isUnsyncing, setIsUnsyncing] = useState(false);
   const unsyncingRef = useRef(false);
-  const [pendingUnsync, setPendingUnsync] = useState<{
-    path: string;
-    /** Every checkout the action applies to; `path` names the row. */
-    paths: string[];
-    sessionCount: number;
-    action: "unsync" | "remove_team";
-  } | null>(null);
+  const [pendingUnsync, setPendingUnsync] = useState<PendingUnsync | null>(null);
   // The row whose sharing panel is open under it; one at a time.
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [isSharing, setIsSharing] = useState(false);
@@ -445,7 +431,9 @@ export default function SyncPage() {
       setTimeout(() => setLocalTick((n) => n + 1), 45_000);
     } else {
       if (row.session_count > 0) {
-        setPendingUnsync({ path: row.path, paths, sessionCount: row.session_count, action: "unsync" });
+        const shared = getTeamForRow(row);
+        const stay = shared && !shared.isDefault && !shared.inherited && row.repository ? { teamId: String(shared.team._id), repository: row.repository } : null;
+        setPendingUnsync({ path: row.path, paths, sessionCount: row.session_count, stay });
         return;
       }
       await writeSyncChange({ unsync: paths });
@@ -455,12 +443,12 @@ export default function SyncPage() {
 
   const executeUnsync = async (deleteConversations: boolean) => {
     if (!pendingUnsync || unsyncingRef.current) return;
-    const { paths, action } = pendingUnsync;
+    const { paths } = pendingUnsync;
 
     unsyncingRef.current = true;
     setIsUnsyncing(true);
     try {
-      if (action === "unsync") await writeSyncChange({ unsync: paths });
+      await writeSyncChange({ unsync: paths });
       for (const path of paths) {
         const existingMapping = mappingsByPath.get(path);
         if (existingMapping) {
@@ -470,7 +458,7 @@ export default function SyncPage() {
             const next = await deleteConversationsForPath({ path_prefix: path });
             hasMore = next?.hasMore;
           }
-        } else if (action === "unsync" && deleteConversations) {
+        } else if (deleteConversations) {
           let hasMore = true;
           while (hasMore) {
             const next = await deleteConversationsForPath({ path_prefix: path });
@@ -856,7 +844,7 @@ export default function SyncPage() {
                           key={`${project.path}|${JSON.stringify(current)}`}
                           name={rowName(project)}
                           paths={rowPaths(project)}
-                          isRepository={!!project.repository}
+                          repository={project.repository}
                           local={local && impact.sessions === 0 ? local.times : undefined}
                           syncsOnShare={!synced}
                           projects={recentProjects}
@@ -921,49 +909,7 @@ export default function SyncPage() {
         </div>
       </SettingsSection>
 
-      <Dialog open={!!pendingUnsync} onOpenChange={(open) => !open && setPendingUnsync(null)}>
-        <DialogContent className="bg-sol-bg border-sol-border sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-sol-text">
-              <AlertTriangle className="h-5 w-5 text-sol-yellow" />
-              Remove sync for {pendingUnsync ? getProjectName(pendingUnsync.path) : ""}?
-            </DialogTitle>
-            <DialogDescription className="text-sol-text-muted">
-              This has {pendingUnsync?.sessionCount} synced conversation{pendingUnsync?.sessionCount !== 1 ? "s" : ""}.
-              You can keep them on the server or delete them permanently.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2 py-2">
-            <div className="break-all rounded-md bg-sol-bg-alt px-3 py-2 font-mono text-xs text-sol-text-muted">
-              {pendingUnsync?.path}
-            </div>
-          </div>
-          <DialogFooter className="min-w-0 flex-wrap gap-2 sm:space-x-0">
-            <Button
-              variant="outline"
-              onClick={() => setPendingUnsync(null)}
-              disabled={isUnsyncing}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => executeUnsync(false)}
-              className="border-sol-cyan text-sol-cyan hover:bg-sol-cyan/10"
-              disabled={isUnsyncing}
-            >
-              {isUnsyncing ? "Removing..." : "Keep conversations"}
-            </Button>
-            <Button
-              variant="red"
-              onClick={() => executeUnsync(true)}
-              disabled={isUnsyncing}
-            >
-              {isUnsyncing ? "Deleting..." : "Delete conversations"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <UnsyncDialog pending={pendingUnsync} busy={isUnsyncing} onUnsync={executeUnsync} onClose={() => setPendingUnsync(null)} />
     </SettingsPanel>
   );
 }

@@ -19,6 +19,7 @@
 import { fitWebhookPayload } from "./lib/webhookPayload";
 import { noteDeletedOnGithub, wasDeletedOnGithub } from "./lib/githubDeletedComments";
 import { recordLanded, releaseHeld } from "./lib/taskLanded";
+import { recordBranchHead, recordPushLanded } from "./lib/codeChangeLanded";
 import { tasksOnBranch } from "./lib/unlandedChange";
 import { v } from "convex/values";
 import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
@@ -62,7 +63,7 @@ import {
   shortSha,
 } from "./lib/gitRefs";
 import { committedSessionIds } from "./lib/prSessions";
-import { withPrParts } from "./lib/prParts";
+import { prsForSha } from "./lib/prParts";
 import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnded";
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
@@ -164,38 +165,8 @@ import { installationTokenForPR } from "./lib/prAppAccess";
 import type { MappedPull } from "./githubApi";
 import { openedPullNow } from "./lib/openedPull";
 import { makePermanent } from "./lib/accessKeys";
+import { changeForPull } from "./lib/codeChangePull";
 export { resolveTeamForRepository };
-
-/**
- * The pull requests a check or a commit status belongs to.
- *
- * GitHub names the pull requests on a check_run when it can, but leaves the
- * list empty for forks and for checks on a branch with no PR yet. head_sha is
- * the fallback, and a sha that matches nothing simply has no PR to update.
- */
-async function prsForSha(
-  ctx: { db: any },
-  repository: string,
-  prRefs: Array<{ number: number }> | undefined,
-  headSha: string | undefined,
-): Promise<Doc<"pull_requests">[]> {
-  const found: Doc<"pull_requests">[] = [];
-  for (const ref of prRefs ?? []) {
-    const pr = await prByNumber(ctx, repository, ref.number);
-    if (pr) found.push(pr);
-  }
-  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks"])));
-  if (found.length) return await withChecks(found);
-  if (!headSha) return [];
-
-  // By head, not by scanning the repository's open PRs: CI on a base branch
-  // names no PR, and a busy repository sends hundreds of those per commit.
-  const atHead: Doc<"pull_requests">[] = await ctx.db
-    .query("pull_requests")
-    .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
-    .collect();
-  return await withChecks(atHead.filter((pr) => pr.state === "open"));
-}
 
 /** The triggering event recorded for a check suite, if its workflow_run reached us. */
 async function checkSuiteEvent(ctx: any, repository: string, suiteId: string | undefined): Promise<string | undefined> {
@@ -367,6 +338,7 @@ export const processPROpenedEvent = internalAction({
       repository: repositoryFullName,
       pr_number: prNumber,
       head_ref: pull.head_ref ?? pr.head.ref,
+      head_repository: pr.head?.repo?.full_name ? normalizeRepository(pr.head.repo.full_name) : undefined,
       base_ref: pull.base_ref,
       default_branch: repository.default_branch,
       github_pr_id: pull.id,
@@ -453,6 +425,7 @@ async function hearPull(ctx: any, event: Doc<"github_webhook_events">, payload: 
     body: p.body === undefined ? undefined : p.body ?? "",
     head_ref: p.head?.ref,
     base_ref: p.base?.ref,
+    head_repository: p.head?.repo?.full_name ? normalizeRepository(p.head.repo.full_name) : undefined,
     ...(headKnown ? {} : { head_sha: p.head?.sha, base_sha: p.base?.sha, draft: p.draft, requested_reviewers: p.requested_reviewers?.map((r: any) => r.login) }),
     ...authorFromPayloadUser(p.user),
     ...prMetadataFrom(p),
@@ -464,7 +437,7 @@ async function hearPull(ctx: any, event: Doc<"github_webhook_events">, payload: 
   // Read off the text as it stands, also for old news: a sync from GitHub brings a text and links no tasks.
   const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, now.title, now.body, now.head_ref);
   if (links.task_ids.length) fields.task_ids = links.task_ids;
-  return { ...news, headKnown, links, fields };
+  return { ...news, headKnown, links, fields, authorId };
 }
 
 /** The tasks a pull request no longer names, let go. */
@@ -717,7 +690,7 @@ export const processPRMetaEvent = internalMutation({
 
     const action = event.action ?? "";
     // Older than what we hold: the row stays as it is, and what happened is still told where it holds.
-    const { links, fields: patch, ...news } = await hearPull(ctx, event, payload, existing);
+    const { links, fields: patch, authorId, ...news } = await hearPull(ctx, event, payload, existing);
     const ended = action === "reopened" && (existing.state === "merged" || (news.old && news.state !== "open"));
     if (action === "reopened" && !ended) {
       patch.state = "open";
@@ -731,6 +704,8 @@ export const processPRMetaEvent = internalMutation({
       await releaseDropped(ctx, existing, pr);
       return { success: true, reason: "It has ended since" };
     }
+    // Opened before this workspace followed the repository, it may have no code change yet.
+    if (action === "reopened") await changeForPull(ctx, pr, authorId ?? null, { default_branch: payload.repository?.default_branch });
     await scheduleApprovalPost(ctx, pr.repository, pr.number);
 
     const kind =
@@ -1621,6 +1596,7 @@ export const processPushEvent = internalMutation({
     if (repository && ref.startsWith("refs/tags/")) {
       return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), lateMadeAt(pushedAt, arrivedAt) ?? arrivedAt);
     }
+    if (repository) await recordBranchHead(ctx, { ref, after: payload.after, commits: commits.length, repository, at: pushedAt });
     if (!repository || commits.length === 0) {
       return { success: true, reason: "No commits in push event", commits_created: 0 };
     }
@@ -1642,7 +1618,7 @@ export const processPushEvent = internalMutation({
 
     let created = 0;
     let firstConversation: Id<"conversations"> | undefined;
-    const onMain: Id<"commits">[] = [];
+    const onMain: Id<"commits">[] = [], landed: Array<{ sha: string; message: string; branch?: string }> = [];
     const place = branch === payload.repository?.default_branch ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt;
     // Who put these commits on the default branch: GitHub authenticates the pusher, never the author.
     const pushedBy = branch === payload.repository?.default_branch ? pusher : undefined;
@@ -1717,6 +1693,7 @@ export const processPushEvent = internalMutation({
       // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
       if (branch === payload.repository?.default_branch) {
         const landing = [...(existing?.task_ids ?? []), ...links.task_ids, ...(await tasksOnBranch(ctx, existing?.branch, repository))];
+        landed.push({ sha, message, branch: existing?.branch });
         await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: landedBy(place, arrivedAt) });
       }
 
@@ -1746,6 +1723,8 @@ export const processPushEvent = internalMutation({
 
     // Main's order, for each target's waiting queue (deploys.md DP12).
     if (onMain.length) await stampMainOrder(ctx, onMain, place);
+    // Each change those commits carry has landed (changes.md CH9).
+    if (landed.length) await recordPushLanded(ctx, { repository, team_id: teamId, into: branch, before: payload.before, at: pushedAt, commits: landed });
 
     await recordExternalEvent(ctx, {
       source: "github",
@@ -1903,6 +1882,7 @@ export const matchPRToConversation = internalMutation({
     repository: v.string(),
     pr_number: v.number(),
     head_ref: v.string(),
+    head_repository: v.optional(v.string()),
     base_ref: v.optional(v.string()),
     default_branch: v.optional(v.string()),
     github_pr_id: v.number(),
@@ -1974,6 +1954,7 @@ export const matchPRToConversation = internalMutation({
       ...args.ended,
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
+      head_repository: args.head_repository,
       base_ref: args.base_ref,
       head_sha: args.head_sha,
       draft: args.draft,
@@ -2015,6 +1996,7 @@ export const matchPRToConversation = internalMutation({
     const result = await patchPullRequest(ctx, prId, { ...(newer ? {} : { base_sha: args.base_sha, updated_at: args.updated_at, ...(args.head_sha ? { head_sha: args.head_sha } : {}) }), ...(offMain ? { merged_off_main: true } : {}) });
     const pr = result!.pr;
     const open = pr.state === "open";
+    await changeForPull(ctx, pr, authorId ?? null, { default_branch: args.default_branch });
 
     if (pr.shepherd_conversation_id && pr.shepherd_enabled) {
       await ensureShepherdTask(ctx, pr);

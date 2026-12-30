@@ -1195,6 +1195,13 @@ prose reads as the state its run is in. A quiet session is judged by what it
 waits for, and one with nothing recorded is "Can't tell". A decision whose
 readers still have its card names nobody, since it has reached nobody.
 
+A change has one card (changes.md CH4): its newest run's, else its open pull
+request's, else its record's row, with its title, its page and the shared
+lifecycle's track and word when a record holds it. A run or a pull request with
+no record keeps its own steps. A run of a change that is on main or closed draws
+nothing. An open change nobody moved in a week folds into Quiet with the
+stopped and idle runs, and `lib/deploys/shippingChanges.ts` decides all of it.
+
 Three reads feed it, because they change at different speeds and live in
 different places:
 

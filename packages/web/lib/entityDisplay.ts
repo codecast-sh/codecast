@@ -13,6 +13,7 @@ import { useCallPlaces } from "../hooks/useSyncCalls";
 import { callTitle } from "./calls/roomLabels";
 import { useFlowReference } from "../hooks/useFlowObject";
 import { usePriorityDetail, useSyncPriorityDetail } from "../hooks/usePriorityDetail";
+import { useCodeChange } from "../hooks/useCodeChanges";
 import { teamMembersOf } from "./activeTeam";
 
 
@@ -68,6 +69,7 @@ export const TYPE_LABEL: Record<EntityType, string> = {
   secret: "Secret",
   flow: "Flow",
   priority: "Priority",
+  change: "Change",
 };
 
 
@@ -141,6 +143,8 @@ export type EntityResolution = {
   /** The title this client holds for a session named by its short id, while
    *  the server says which session that is. `entity` stays empty until then. */
   pendingTitle?: string;
+  /** A change's read did not come (a server without the function): nothing more is on its way. */
+  failed?: boolean;
   status: string | undefined;
   /** What the reference is CALLED — title, else short id, else type name. */
   label: string;
@@ -274,15 +278,21 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
   const priorityRefused = type === "priority" && priorityFeed.refused;
   const priority = type === "priority" ? (priorityRefused ? null : priorityRow ?? (priorityFeed.ready ? null : undefined)) : undefined;
 
+  // A code change (`chg-N`) is store-fed the same way (hooks/useCodeChanges): one codeChanges.get, which the pill, its
+  // card and its page share, into the record and its detail. One the server refuses reads as no access.
+  const codeChangeRead = useCodeChange(live && type === "change" ? rawId : null);
+  const codeChange = type === "change" ? (codeChangeRead.refused ? null : codeChangeRead.change ?? (codeChangeRead.ready ? null : undefined)) : undefined;
+
   // A live answer first, then the row a collection holds (its own feed keeps
   // it fresh), then the answer kept from an earlier visit.
   const served = fixtures ? fixture?.entity ?? null
     : type === "proposal" ? proposal
     : type === "priority" ? priority
+    : type === "change" ? codeChange
     : type === "flow" ? flow
     : read ? (answer.live ? answer.data : seed ?? answer.data)
     : undefined;
-  const entity: any = fixtures ? served : isRepoObject ? repoObject.entity ?? seed : priorityRefused ? null : served ?? seed;
+  const entity: any = fixtures ? served : isRepoObject ? repoObject.entity ?? seed : priorityRefused || codeChangeRead.refused ? null : served ?? seed;
   // An untitled call is named by where it happened ("Huddle in <session>"),
   // by the same rule the Calls list and its page use (callTitle).
   const callRow = type === "call" && entity?.room_key ? entity : null;
@@ -336,8 +346,8 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
   // of a proposal keeps its number, so the page opens with it in focus.
   // A project and a role open by their `pj-…` and `or-N` too, and a person
   // by handle (personRefOf), so one object never opens as two tabs.
-  const routeId = isRepoObject && type ? repoObjectRefOf(type, entity, 40) ?? rawId : callRef ? callRefId(entity?._id ?? callRef.call, callRef.turns, callRef.at_ms) : changeRef ? proposalChangeRefId(entity?.short_id ?? changeRef.proposal, changeRef.seq) : replayRef ? rawId.toLowerCase() : type === "person" ? (entity?._id ? personRefOf(entity) : rawId) : ((type === "initiative" || type === "project" || type === "role" || type === "proposal" || type === "decision" || type === "source" || type === "replay" || type === "issue" || type === "metric" || type === "deploy" || type === "flow" || type === "priority") && entity?.short_id) || (entity?._id ?? rawId);
+  const routeId = isRepoObject && type ? repoObjectRefOf(type, entity, 40) ?? rawId : callRef ? callRefId(entity?._id ?? callRef.call, callRef.turns, callRef.at_ms) : changeRef ? proposalChangeRefId(entity?.short_id ?? changeRef.proposal, changeRef.seq) : replayRef ? rawId.toLowerCase() : type === "person" ? (entity?._id ? personRefOf(entity) : rawId) : ((type === "initiative" || type === "project" || type === "role" || type === "proposal" || type === "decision" || type === "source" || type === "replay" || type === "issue" || type === "metric" || type === "deploy" || type === "flow" || type === "priority" || type === "change") && entity?.short_id) || (entity?._id ?? rawId);
   const href = (type === "session" ? sharedSessionHref(entity) : null) ?? entityRoute(type ?? "session", routeId) ?? "#";
 
-  return { rawId, type, entity, served: fixtures ? true : isRepoObject ? repoObject.ready : read ? answer.data !== undefined : served !== undefined, denied: !fixtures && !isRepoObject && served === null, pendingTitle, status: entity?.status, label, fullLabel, shortLabel, href, changeSeq: changeRef?.seq };
+  return { rawId, type, entity, served: fixtures ? true : isRepoObject ? repoObject.ready : read ? answer.data !== undefined : served !== undefined, denied: !fixtures && !isRepoObject && served === null, failed: type === "change" && !!codeChangeRead.error, pendingTitle, status: entity?.status, label, fullLabel, shortLabel, href, changeSeq: changeRef?.seq };
 }

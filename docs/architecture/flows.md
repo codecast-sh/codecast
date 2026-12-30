@@ -43,7 +43,7 @@ the change.
 | whole flow | a flow that takes a change all the way to done | a flow whose graph says `kind="line"`, or the shipped `line` |
 | segment | a flow that does one part of the path, such as check, eval, review, decide or ship, or prove then implement | a flow whose graph says `kind="segment"` |
 | pool | every graph a team can run: shipped, the repo's, and the team's pushed ones | `cast flow ls`, the flow list on /flows |
-| change | what runs through a flow: a task's branch, a session's own edits, a branch, a pull request | the run's bound task, `$branch`, `$worktree` |
+| change | what runs through a flow: a session's own edits, a branch, a pull request, a shared checkout's pass (changes.md) | the change's record, `chg-N`: `$change_id`, `$branch`, `$worktree` |
 
 Every flow is run, versioned, gated and drawn the same way (the-line.md).
 Nothing here adds an engine, a decision rail or an evidence model. Identifiers
@@ -258,18 +258,24 @@ it. The map groups an expanded segment's stations under the segment's name.
 the workspace's default flow (below, `defaultFlowOf`), says which, and `cast
 flow ls` marks it, so instructions that say `cast flow run` outlive a rename:
 
-| Flag | The change | Bound task |
-|---|---|---|
-| `--task ct-N` | the task's branch (`line-<task>`, or the one an earlier run of it left); with none, from inside a session, that session's own edits | that task |
-| `--session [id]` (the default from inside a session) | the session's own edits | the session's bound task while it is open, else a new task titled for the session and bound to it, so a second run finds the same task, branch and worktree |
-| `--branch <name>` | that branch | a new task titled for the branch |
-| `--pr <n>` | the pull request's head branch | the task linked to the pull request, else a new one |
-| `--checkout` | everything uncommitted in the shared checkout, a commit per session that wrote it | a new task titled for the pass |
+| Flag | What runs | Its change (changes.md CH7) | Its task |
+|---|---|---|---|
+| `--change chg-N` | that change's branch, or its session's edits frozen again; a landed change resumes its deploy | that change | the one it is linked to, if any |
+| `--session [id]` (the default from inside a session) | the session's own edits | the session's open change in this repository when no run of it is live, else a new one | the task the session is bound to, while it is open and in the session's workspace, else none |
+| `--branch <name>` | that branch | the change that has it, else a new one; a dropped change's branch is refused | none, unless `--task` names it |
+| `--pr <n>` | the pull request's head branch | the change on its head branch, else a new one | none, unless `--task` names it |
+| `--checkout` | everything uncommitted in the shared checkout, a commit per session that wrote it | the checkout's open pass, else a new one | none |
+| `--task ct-N` | with one of the above, that; alone, the branch of the task's one open change (or `line-<task>`); with none, from inside a session, that session's own edits | as the row it is used with, linked to the task | that task |
+
+A second run on the same change finds the same branch and worktree. A flow that
+does not say `takes="change,branch"` may name `$task_id` in its own text, so when
+its change has no task one is made to carry the run, marked as a carrier and kept
+out of task lists (changes.md CH8).
 
 A session's own edits in a shared checkout are frozen the way `cast ship
 checkout` freezes them (ship-checkout.md, `freezeAndAttribute`): every changed
 file the session wrote since that file's last commit becomes one commit on
-`codecast/<flow>-<task>`, and nothing in the shared tree, its index or HEAD
+`codecast/<flow>-<chg-N>`, and nothing in the shared tree, its index or HEAD
 moves. The upstream branch is fetched once per freeze, before the preview
 (60 seconds at most, never prompting; a failed fetch reads upstream as last
 fetched), so the stale-copy guard reads upstream as it is now. The commit is
@@ -284,8 +290,8 @@ paths), which Ship's rebase meets again and routes to the session, or an
 reason; `cast flow run` prints it in one line. A session's change that would
 carry an unlanded commit the session did not write (another session's, or one
 no session's trailer names) does not start: `cast flow run` names each such
-commit and stops, since Land would ship them unreviewed under this change's
-task, unless `--carry-unpushed` says to carry them (`othersCarriedRefusal` in
+commit and stops, since Land would ship them unreviewed as part of this
+change, unless `--carry-unpushed` says to carry them (`othersCarriedRefusal` in
 `workflow/unpushedCommits.ts`). A checkout already holding
 upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
@@ -316,7 +322,7 @@ they replay onto it and are still uncommitted. Credential files stay out. The wo
 same name), and `$run_dir/change.json` records the change; the runner reads it
 before the first station (`frozenChangeContext`), so `$branch` and `$worktree`
 are set from the start, for a detached daemon run too. A rerun on the same
-task moves the branch and resets that worktree to it, and refuses when the
+change moves the branch and resets that worktree to it, and refuses when the
 worktree holds uncommitted work of its own.
 
 A checkout's change (`--checkout`, what `cast ship checkout` starts when
@@ -373,9 +379,11 @@ When a run starts, `cast flow run` names the flow's stages (PR → CI + Review �
 Merge → Deploy → Live for the library change flow), the same path the picker
 and the run card show, from one planner (shared `contracts/flowStagePlan.ts`).
 
-Every run binds to a task because the run's evidence, its gate decisions and
-its status already key on one (the-line.md L3, L6). The task is the record of
-the change; the session that made it stays linked to it.
+Every run binds to its change, which holds the run's identity: its approvals,
+its review, its notes and its landing (changes.md CH8 to CH11). The change is
+linked to a task when someone asked for the work in one, and to the sessions
+that wrote it. A line run binds to its problem's task instead (the-line.md L3,
+L6), since it grounds, plans and proves that problem.
 
 ### The session is the run's subject
 
@@ -727,7 +735,9 @@ branch onto origin's default branch and runs the ship command; with none, Land
 stops and says to set one, since no pull request may land it. A rebase that
 conflicts goes to the session to resolve, and a ship command that exits 7 (CI
 red on the change rebased onto the default branch, so nothing landed) goes to
-it with the command's brief. There is no pull request and no Merge.
+it with the command's brief. One that exits 8 found no review that covers the
+commit it would land (changes.md CH10): nothing landed, and the change goes back
+to its reviewer. There is no pull request and no Merge.
 
 The start is decided before anything runs (`runGraph`, read by `cast
 workflow run`, the runner, `cast flow ls`, the pipeline and the Ship picker's

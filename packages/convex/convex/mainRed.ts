@@ -23,7 +23,7 @@ import { internalAction, internalMutation, internalQuery, query } from "./functi
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
-import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
+import { computeWorkspaceKey, parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 import { conversationFromSessionTrailer, normalizeRepository } from "./lib/gitRefs";
 import { isFailedConclusion } from "./lib/ciRunRead";
 import { announce, brief, linkScope, runThatMerged } from "./lib/mainRedBrief";
@@ -719,7 +719,12 @@ async function raiseRed(ctx: any, h: Doc<"main_ci_runs">, jobs: JobRef[], failin
   const commit = await commitBySha(ctx, h.repository, c.culprit_sha);
   const session = commit ? await conversationFromSessionTrailer(ctx, commit.message, linkScope(h)) : undefined;
   const run = await runThatMerged(ctx, h.workspace, c.culprit_sha, commit?.main_at ?? commit?.timestamp ?? h.at);
-  const taskId = run?.task_id ?? commit?.task_ids?.[0];
+  // The change that merge landed, where its workspace is the one the red is told in; its writer hears when the commit names no session.
+  const merged: Doc<"code_changes"> | null = run?.change_id ? await ctx.db.get(run.change_id) : null;
+  const change = merged?.workspace === h.workspace ? merged : null;
+  const writer: Doc<"conversations"> | null = !session && change?.writer_conversation_id ? await ctx.db.get(change.writer_conversation_id) : null;
+  const told = session ?? (writer && computeWorkspaceKey({ user_id: writer.user_id }, writer) === h.workspace ? writer._id : undefined);
+  const taskId = run?.task_id ?? change?.task_id ?? commit?.task_ids?.[0];
   const task = taskId ? await ctx.db.get(taskId) : null;
   const payload: MainRedPayload = {
     repo: h.repository,
@@ -729,9 +734,10 @@ async function raiseRed(ctx: any, h: Doc<"main_ci_runs">, jobs: JobRef[], failin
     candidates: c.candidates.slice(-CANDIDATES_KEPT),
     culprit_subject: commit ? commit.message.split("\n")[0].slice(0, 200) : null,
     culprit_author: commit ? commit.author_login ?? commit.author_name : null,
-    culprit_session: session ? String(session).slice(0, 7) : null,
+    culprit_session: told ? String(told).slice(0, 7) : null,
     culprit_run: run ? String(run._id) : null,
     culprit_task: task?.short_id ?? null,
+    ...(change ? { culprit_change: change.short_id } : {}),
     red_shas: [h.sha],
     first_red_at: h.at,
     ci_run_url: h.url ?? null,

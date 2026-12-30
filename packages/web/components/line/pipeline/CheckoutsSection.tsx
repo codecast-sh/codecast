@@ -11,14 +11,14 @@
 // its change through the repo's change flow (the same message RunThroughFlow
 // sends from a session's header), in one click; what started follows the press.
 // It confirms first only where the flow asks the person on every run, the
-// checkout is a risk to ship from, or several runs would start at once.
+// checkout is a risk to ship from, several runs would start at once, or a
+// session has several changes to pick from (CheckoutShip names each one's).
 import { memo, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useCheckouts, useSyncCheckouts } from "../../../hooks/useSyncCheckouts";
 import { teamWorkspaceKey } from "../../../lib/workspaceScope";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useInboxStore } from "../../../store/inboxStore";
-import { SwitchReview } from "../../consequential/ConsequentialSwitch";
 import { shipLedgerFor } from "../../consequential/shipLedger";
 import { PRESS_WAIT_MS, runThroughMessage } from "../../../lib/line/flowMessages";
 import { approvalOf, shipConfirms } from "../../../lib/ship/approval";
@@ -27,11 +27,13 @@ import { trackOf } from "../../../lib/line/pipelineView";
 import { checkoutsPage, checkoutsSummary, filesByFolder, stuckCheckouts, type CheckoutSessionView, type CheckoutView } from "../../../lib/line/checkoutsModel";
 import type { Pipeline } from "../../../lib/line/pipelineTypes";
 import { toldOf } from "@codecast/shared/contracts/checkouts";
+import { CheckoutShip, type Shipping, type ShippingChanges } from "./CheckoutShip";
 import { PipelineDrawer } from "./PipelineDrawer";
 import { PipelineTrack } from "./PipelineTrack";
 
 type TitleRow = { title?: string | null };
-type Shipping = { label: string; sessions: CheckoutSessionView[]; from: string | null };
+type Shipped = Pick<Shipping, "label" | "sessions"> & { change: { short_id: string; title: string } | null };
+const pressKey = (sh: Shipping) => sh.sessions.map((s) => s.conversationId).join(",");
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
@@ -66,9 +68,11 @@ export const CheckoutsSection = memo(function CheckoutsSection({ pipeline, teamI
   // The confirm draws the change lane as the page does, read-only, from the stations on (the session is where it comes from).
   const lane = useMemo(() => trackOf(pipelineModel(pipeline), "change").filter((it) => !(it.type === "pill" && it.id === null)), [pipeline]);
   const laneLabels = useMemo(() => new Map(lane.flatMap((it) => (it.type === "fork" ? it.branches : [it])).filter((p) => p.id).map((p) => [p.id!, p.label])), [lane]);
-  const [shipping, setShipping] = useState<Shipping | null>(null);
+  const labelOf = (id: string) => laneLabels.get(id);
+  // The presses not sent yet, each finding out which change its sessions ship: a second one waits on nobody's first.
+  const [shipping, setShipping] = useState<ReadonlyArray<Shipping>>([]);
   // The ledger of a ship that went in one click: what started, shown after the press instead of before it.
-  const [shipped, setShipped] = useState<Shipping | null>(null);
+  const [shipped, setShipped] = useState<Shipped | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const all = [...page.needs, ...page.ready, ...page.machines.flatMap((m) => [...m.live, ...m.stale.checkouts])];
   const stuckIds = useMemo(() => new Set(stuckCheckouts(rows).map((r) => r._id)), [rows]);
@@ -81,26 +85,24 @@ export const CheckoutsSection = memo(function CheckoutsSection({ pipeline, teamI
   // and its buttons say it is starting. A session that starts its run is working, so it leaves the finished list; one
   // that does not is free to ask again after a minute.
   const [sent, setSent] = useState<ReadonlySet<string>>(() => new Set());
-  const isSent = (s: CheckoutSessionView) => !!s.conversationId && sent.has(s.conversationId);
-  const send = (sh: Shipping) => {
-    const ids = sh.sessions.map((s) => s.conversationId).filter((id): id is string => !!id && !sent.has(id));
+  const pressed = new Set(shipping.flatMap((sh) => sh.sessions.map((s) => s.conversationId)));
+  const isSent = (s: CheckoutSessionView) => !!s.conversationId && (sent.has(s.conversationId) || pressed.has(s.conversationId));
+  const drop = (sh: Shipping) => setShipping((prev) => prev.filter((x) => x !== sh));
+  const send = (sh: Shipping, changes: ShippingChanges, reviewed: boolean) => {
+    drop(sh);
+    const ids = [...changes.keys()].filter((id) => !sent.has(id));
     if (!ids.length) return;
-    for (const id of ids) useInboxStore.getState().sendMessage(id, runThroughMessage(flow));
+    for (const id of ids) useInboxStore.getState().sendMessage(id, runThroughMessage(flow, changes.get(id)?.short_id));
+    if (!reviewed) setShipped({ label: sh.label, sessions: sh.sessions, change: changes.get(ids[0]!) ?? null });
     setSent((prev) => new Set([...prev, ...ids]));
     setTimeout(() => setSent((prev) => new Set([...prev].filter((id) => !ids.includes(id)))), PRESS_WAIT_MS);
   };
-  const go = (sh: Shipping) => {
-    sh = { ...sh, sessions: sh.sessions.filter((s) => !isSent(s)) };
-    if (!sh.sessions.length) return;
-    if (shipConfirms(approvalOf(flow), { from: sh.from, runs: sh.sessions.length })) return setShipping(sh);
-    send(sh);
-    setShipped(sh);
+  const go = (sh: Omit<Shipping, "confirm">, confirm = false) => {
+    const sessions = sh.sessions.filter((s) => !!s.conversationId && !isSent(s));
+    if (!sessions.length) return;
+    setShipping((prev) => [...prev, { ...sh, sessions, confirm: confirm || shipConfirms(approvalOf(flow), { from: sh.from, runs: sessions.length }) }]);
   };
   const shipAll = (c: CheckoutView) => go({ label: c.finished.length === 1 ? c.finished[0].title : `${plural(c.finished.length, "finished session")} in ${c.folder}`, sessions: c.finished, from: fromWords(c) });
-  const ship = () => {
-    if (shipping) send(shipping);
-    setShipping(null);
-  };
 
   return (
     <section className="ck" id="checkouts" aria-label="Checkouts" data-pipeline-checkouts>
@@ -139,7 +141,7 @@ export const CheckoutsSection = memo(function CheckoutsSection({ pipeline, teamI
                 <span className="ck-group-name">Ready to ship · {readySessions.length}</span>
                 <span className="ck-ready-where">{plural(page.ready.length, "checkout")}</span>
                 <button type="button" className="pv-btn ck-primary" data-checkout-ship-all
-                  onClick={(e) => { e.preventDefault(); setShipping({ label: `${plural(readySessions.length, "finished session")} in ${plural(page.ready.length, "checkout")}`, sessions: readySessions, from: null }); }}>
+                  onClick={(e) => { e.preventDefault(); go({ label: `${plural(readySessions.length, "finished session")} in ${plural(page.ready.length, "checkout")}`, sessions: readySessions, from: null }, true); }}>
                   Ship all
                 </button>
               </summary>
@@ -171,12 +173,12 @@ export const CheckoutsSection = memo(function CheckoutsSection({ pipeline, teamI
           <CheckoutDetails c={open} now={now} isSent={isSent} onShip={(s) => go({ label: s.title, sessions: [s], from: fromWords(open) })} />
         </PipelineDrawer>
       ) : null}
-      {shipped ? <ShippedNote ledger={shipLedgerFor(flow, shipped.label, shipped.sessions.length, { drawn: true, labelOf: (id) => laneLabels.get(id) })} onClose={() => setShipped(null)} /> : null}
-      {shipping ? (
-        <SwitchReview ledger={shipLedgerFor(flow, shipping.label, shipping.sessions.length, { drawn: true, from: shipping.from, labelOf: (id) => laneLabels.get(id) })} onClose={() => setShipping(null)} onConfirm={ship}>
+      {shipped ? <ShippedNote ledger={shipLedgerFor(flow, shipped.label, shipped.sessions.length, { drawn: true, labelOf, change: shipped.change })} onClose={() => setShipped(null)} /> : null}
+      {shipping.map((sh) => (
+        <CheckoutShip key={pressKey(sh)} flow={flow} shipping={sh} labelOf={labelOf} onClose={() => drop(sh)} onSend={(changes, reviewed) => send(sh, changes, reviewed)}>
           <div className="ck-confirm-lane lw-widget" data-ship-lane><PipelineTrack items={lane} small /></div>
-        </SwitchReview>
-      ) : null}
+        </CheckoutShip>
+      ))}
     </section>
   );
 });

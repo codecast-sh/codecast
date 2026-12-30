@@ -86,7 +86,7 @@ export function handAnswers(node: WorkflowNode, graph: WorkflowGraph, context: R
   // that then died or was stopped has answered all the same. Null when it could not be read.
   const answeredOnTask = async (id: string): Promise<boolean | null> => {
     if (answersByHandoff && await handedOff(options)) return true;
-    return !!node.reviewer && await leftVerdict((route, body) => cliCall(options, route, body), options.taskId, verdictSince(), id);
+    return !!node.reviewer && await leftVerdict((route, body) => cliCall(options, route, body), options, verdictSince(), id);
   };
   // The same, or the outcome it pinned. `after` is the pin a presenter left last visit, which is no answer to this one.
   const leftOutcome = async (id: string, after?: number | null): Promise<boolean | null> => {

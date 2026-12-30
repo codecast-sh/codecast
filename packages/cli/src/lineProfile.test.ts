@@ -255,7 +255,7 @@ describe("line profile (LP2)", () => {
   });
 
   test("a station's command env carries the run values a profile command names, and nothing else", () => {
-    expect(lineCommandEnv({ task_id: "ct-1", run_dir: "/r", task_title: "x", "red.json": "{}" })).toEqual({ task_id: "ct-1", run_dir: "/r" });
+    expect(lineCommandEnv({ task_id: "ct-1", change_id: "", run_ref: "ct-1", run_dir: "/r", task_title: "x", "red.json": "{}" })).toEqual({ task_id: "ct-1", change_id: "", run_ref: "ct-1", run_dir: "/r" });
   });
 });
 

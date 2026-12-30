@@ -16,6 +16,7 @@ mock.module('@/components/settings/SettingsUI', () => ({
   SettingsScroll: 'Scroll', SettingsGroup: 'Group', NavRow: 'NavRow', ToggleRow: 'ToggleRow', settingsStyles: {},
 }));
 mock.module('@/lib/popups', () => ({ appAlert: () => { throw Error('Unexpected unpair'); } }));
+mock.module('@/components/session/HideSession', () => ({ HideSession: 'HideSession' }));
 mock.module('@/lib/undoBar', () => ({ showNotice: () => {} }));
 mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false }));
 mock.module('@codecast/web/lib/dispatchBinding', () => ({ wasDispatchFailureReported: () => false }));

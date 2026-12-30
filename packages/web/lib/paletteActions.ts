@@ -9,14 +9,14 @@ import { canMoveSessionToMachine, sessionMoveVerbs } from "./sessionControl";
 import { sessionVerbAccess } from "./sessionVerbAccess";
 import { isSessionKilled, isSessionSetAside } from "./sessionRetirement";
 import { isTriggerEditable } from "./triggerEditable";
-import { isOrgObjectKind, objectHref, personRefOf } from "./entityLinks";
+import { entityRoute, isOrgObjectKind, objectHref, personRefOf } from "./entityLinks";
 
 /** The entities a route or a collection names (paletteTarget). */
 export type PaletteEntityType = "session" | "task" | "doc" | "plan" | "project" | "trigger";
 /** Plus the company's objects the palette opens on the Org screen: a goal, a
  *  role, and a "person", a teammate, whose row is a PalettePerson built where
  *  the palette drills into them (CommandPalette), never read from a collection. */
-export type PaletteTargetType = PaletteEntityType | "initiative" | "role" | "person" | "decision";
+export type PaletteTargetType = PaletteEntityType | "initiative" | "role" | "person" | "decision" | "change";
 
 /** A teammate as a palette target: the roster member plus the facts its
  *  verbs branch on, read live while the palette is drilled into them. */
@@ -46,6 +46,7 @@ export function paletteObjectPath(type: PaletteTargetType, target: any): string 
   if (type === "person") return objectHref("person", personRefOf({ _id: target._id, github_username: target.member?.github_username ?? target.github_username }));
   if (isOrgObjectKind(type)) return objectHref(type, target.short_id || target._id);
   if (type === "decision") return `/decisions/${target.short_id || target._id}`;
+  if (type === "change") return entityRoute("change", target.short_id || target._id)!;
   const route = { session: "conversation", task: "tasks", doc: "docs", plan: "plans", trigger: "triggers" }[type];
   return `/${route}/${target._id}`;
 }
@@ -179,8 +180,8 @@ export function paletteActions(type: PaletteTargetType | null, targets: any[], u
     row("create_task", "Add task to plan…", Plus, "t"),
     ...common,
   ];
-  // A goal and a role open their sheet; their verbs live there.
-  if (type === "initiative" || type === "role") return common;
+  // A goal and a role open their sheet, a change its page; their verbs live there.
+  if (type === "initiative" || type === "role" || type === "change") return common;
   if (type === "project") return [
     row("project_board", "Open the board", FolderKanban, "b"),
     row("project_status", "Change status…", CircleDot, "s"),

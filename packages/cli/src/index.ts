@@ -18,7 +18,6 @@ import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { osUserName, scrubAgentEnv } from "./agentEnv.js";
 import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MARKER, ORCH_SKILL_REL } from "./codecastOwned.js";
-import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
 import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, listAssigneeFilter, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
@@ -18248,31 +18247,13 @@ work
     console.log(`${c.green}ok${c.reset} Verdict ${c.bold}${verdict}${c.reset} on ${c.cyan}${shortId}${c.reset} → ${body.status}`);
     // Findings written in the line grammar (reviewFindings.ts) become
     // review_comments rows on the task; a deferred one is a promise.
-    const { parseFindings } = await import("./reviewFindings.js");
-    const { findings } = parseFindings(options.note);
-    if (findings.length > 0) {
+    const { fileFindings, findingLines, parseFindings } = await import("./reviewFindings.js");
+    if (parseFindings(options.note).findings.length > 0) {
       const task = await cliPost("/cli/work/get", { short_id: shortId }).catch(() => null);
-      const taskId = task?.task?._id ?? task?._id ?? task?.id;
-      const gitRoot = (() => { try { return execSync("git rev-parse --show-toplevel", { cwd: getRealCwd(), stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return getRealCwd(); } })();
-      // The verdict above is already recorded: a finding that fails is
-      // reported on its own line and never turns the command into a failure.
-      const failed: string[] = [];
-      for (const f of findings) {
-        const add = (session: boolean) => cliPost("/cli/review/add", { git_root: gitRoot, file_path: f.file_path, line_number: f.line_number, line_end: f.line_end, content: `[${f.severity}] ${f.content}`, severity: f.severity, task_id: taskId, ...(session ? { conversation_id: body.conversation_id } : {}), author_kind: "agent", disposition: f.disposition, owner: f.owner, due_at: f.due_at }, { throwOnError: true });
-        try {
-          // A server from before it resolved session ids takes only a
-          // conversation id; the finding is filed without the session there.
-          await add(true).catch((err: Error) => { if (isOlderBackendRefusal(err, "conversation_id")) return add(false); throw err; });
-        } catch (err) {
-          failed.push(`${f.file_path}${f.line_number ? `:${f.line_number}` : ""}: ${(err as Error).message}`);
-        }
-      }
-      const filed = findings.length - failed.length;
-      console.log(`${c.dim}${filed}/${findings.length} findings recorded on ${shortId}${c.reset}`);
-      if (failed.length) {
-        console.error(`${c.yellow}note${c.reset} verdict recorded; ${failed.length} finding${failed.length === 1 ? "" : "s"} not filed:`);
-        for (const line of failed) console.error(`  ${line}`);
-      }
+      const filed = await fileFindings((route, b) => cliPost(route, b, { throwOnError: true }), options.note, { task_id: task?.task?._id ?? task?._id ?? task?.id, conversation_id: body.conversation_id, cwd: getRealCwd() });
+      const { said, warned } = findingLines(filed, shortId);
+      console.log(`${c.dim}${said}${c.reset}`);
+      if (warned.length) console.error(`${c.yellow}note${c.reset} ${warned.join("\n")}`);
     }
     await warnIfThreadStateStale();
   });
@@ -22156,6 +22137,8 @@ workflow
   .option("--detach", "Hand the run to a daemon and return at once with its id: this machine's, or for a problem whose role's line has a pool of machines, the one with the most free slots (with none free, the problem waits in the line's queue)")
   .option("--json", "With --detach: print {run_id, task} as JSON")
   .option("--device <name>", "With --detach: hand the whole run to this machine of yours (id, label or hostname), in its checkout of this repository; refused when it is offline")
+  .option("--change-id <chg-N>", "Bind the run to a change (injects its context); the server puts it on the change's own task, if it has one")
+  .addOption(new Option("--change-facts <json>", "What cast flow run knows of that change: its branch, repository and pull request").hideHelp())
   .addOption(new Option("--change <file>", "With --device: the frozen change (JSON) that machine fetches and freezes before the run starts (cast flow run writes it)").hideHelp())
   .option("--no-subject", "No session is behind the run: its hands spawn under none, and its gates ask the project lead's session, else the run's own log")
   .addOption(new Option("--spawner <session>", "The session behind the run, named by the cast flow run that started it").hideHelp())
@@ -22201,9 +22184,9 @@ workflow
     }
     // Asked only of a run typed by hand: one `cast flow run` started has decided this already, where it was decided.
     const personalMod = await import("./flowPersonal.js");
-    const handedOff = typeof options.personalEstablished === "string" && personalMod.takePersonalHandoff(options.personalEstablished, process.cwd(), taskRef ?? undefined);
+    const handedOff = typeof options.personalEstablished === "string" && personalMod.takePersonalHandoff(options.personalEstablished, process.cwd(), options.changeId ?? taskRef ?? undefined);
     const personalRefused = handedOff ? null : await personalMod.workflowRunRefusal(resolved, {
-      post: (route, body) => cliPost(route, body, { throwOnError: true }), task: taskRef ?? undefined, pulseIds: [callingSession(), detectCurrentSessionId()], where: groupDeps().flow.directoryWorkspace });
+      post: (route, body) => cliPost(route, body, { throwOnError: true }), task: taskRef ?? undefined, change: options.changeId, pulseIds: [callingSession(), detectCurrentSessionId()], where: groupDeps().flow.directoryWorkspace });
     if (personalRefused) { console.error(`✗ ${personalRefused}`); process.exit(1); }
     const source = resolved.source;
     const { graph, reviewId } = (await import("./workflow/startFacts.js")).startGraphOrExit(source, resolved.dir, process.cwd());
@@ -22273,6 +22256,13 @@ workflow
       if (!runOpts.goalOverride) runOpts.goalOverride = task.title;
     }
 
+    if (options.changeId) {
+      const change = await cliPost("/cli/code-changes/get", { change: options.changeId });
+      runOpts.changeId = change.short_id;
+      runOpts.branch = change.branch;
+      if (!runOpts.goalOverride) runOpts.goalOverride = change.title;
+    }
+
     if (options.plan) {
       const plan = await cliPost("/cli/plans/get", { short_id: options.plan });
       if (!plan) { console.error(`Plan not found: ${options.plan}`); process.exit(1); }
@@ -22297,6 +22287,7 @@ workflow
       // the-line.md L8 node fidelity: the one serializer carries definition,
       // reviewer, timeout, temperature, doc and category per node.
       const { graphToPushPayload, runRegistrationIsFatal } = await import("./workflow/runner.js");
+      const { createRun, readFacts } = await import("./workflow/runCreate.js");
       const { nodes, edges, stack, serves } = graphToPushPayload(graph);
       // A graph read from a file in a checkout says where it lives, so the
       // app can edit and try its steps on this machine (line-workspace.md LW4).
@@ -22311,7 +22302,7 @@ workflow
         });
         const workflowId = pushResult?.id;
 
-        const createResult = await cliPost("/cli/workflow-runs/create", {
+        const created = await createRun(cliPost, {
           workflow_name: graph.name,
           workflow_goal: graph.goal,
           workflow_id: workflowId,
@@ -22328,9 +22319,12 @@ workflow
           ...(options.force ? { force: true } : {}),
           ...(options.detach ? { detach: true, run_on_device: deviceId() } : {}),
           ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).placeOrigin(projectPath, placeOn.device_id), ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
-        });
+        }, { change: runOpts.changeId, facts: readFacts(options.changeFacts) });
+        const createResult = created.result;
+        runOpts.changeId = created.changeId;
+        runOpts.taskId ??= created.taskId;
         if (createResult?.queued) { // the role's machines are full: nothing starts here, and the problem waits in the line's queue
-          console.log(options.json ? JSON.stringify({ run_id: null, task: runOpts.taskId ?? null, queued: createResult.queued }) : createResult.queued);
+          console.log(options.json ? JSON.stringify({ run_id: null, change: runOpts.changeId ?? null, task: runOpts.taskId ?? null, queued: createResult.queued }) : createResult.queued);
           return;
         }
         if (createResult?.run_id) {
@@ -22342,7 +22336,7 @@ workflow
           runOpts.spawnerSession ??= createResult.spawner_conversation_id || undefined;
         }
       } catch (err: any) {
-        if (runRegistrationIsFatal({ detach: options.detach, taskId: runOpts.taskId, planId: runOpts.planId })) {
+        if (runRegistrationIsFatal({ detach: options.detach, taskId: runOpts.taskId, planId: runOpts.planId, changeId: runOpts.changeId })) {
           console.error(`Failed to register workflow run: ${err.message}`);
           process.exit(1);
         }
@@ -22353,8 +22347,8 @@ workflow
     if (options.detach) {
       // The daemon executes it (`cast workflow run-daemon`); nothing runs here.
       if (!runOpts.runId) { console.error("--detach needs a registered run: sign in, and leave out --dry-run"); process.exit(1); }
-      if (options.json) console.log(JSON.stringify({ run_id: runOpts.runId, task: runOpts.taskId ?? null, ...(runOpts.runnerDevice ? { runner_device: runOpts.runnerDevice } : {}), ...(placeOn && runOpts.runnerPath ? { project_path: runOpts.runnerPath } : {}) }));
-      else console.log(`Run ${runOpts.runId} handed to ${placeOn ? `${runOpts.runnerDeviceName ?? placeOn.name}, in ${runOpts.runnerPath ?? "its checkout"}` : runOpts.runnerDevice ? `the line's machine ${runOpts.runnerDevice}` : "this machine's daemon"}${runOpts.taskId ? ` for ${runOpts.taskId}` : ""}`);
+      if (options.json) console.log(JSON.stringify({ run_id: runOpts.runId, change: runOpts.changeId ?? null, task: runOpts.taskId ?? null, ...(runOpts.runnerDevice ? { runner_device: runOpts.runnerDevice } : {}), ...(placeOn && runOpts.runnerPath ? { project_path: runOpts.runnerPath } : {}) }));
+      else console.log(`Run ${runOpts.runId} handed to ${placeOn ? `${runOpts.runnerDeviceName ?? placeOn.name}, in ${runOpts.runnerPath ?? "its checkout"}` : runOpts.runnerDevice ? `the line's machine ${runOpts.runnerDevice}` : "this machine's daemon"}${runOpts.changeId ?? runOpts.taskId ? ` for ${runOpts.changeId ?? runOpts.taskId}` : ""}`);
       return;
     }
 
@@ -22401,7 +22395,7 @@ workflow
       // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
       const refused = resumeRefused(run, deviceId(), blocked.why);
       if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
-      if (refused && blocked.note && run.task_short_id) await cliPost("/cli/work/comment", { short_id: run.task_short_id, comment_type: "note", text: blocked.note, conversation_id: run.primary_conversation_id }).catch(() => {});
+      if (refused && blocked.note) await (await import("./workflow/runChange.js")).sayOnRun((route, body) => cliPost(route, body, { throwOnError: true }).catch(() => null), { runId, changeId: run.change_short_id, taskId: run.task_short_id }, { kind: "note", text: blocked.note, from: run.primary_conversation_id });
       process.exit(1);
     }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
@@ -22424,7 +22418,7 @@ workflow
     // origin, and its worktree and change.json are made in this machine's checkout before the runner reads them.
     if (!resume && run.placed_change) {
       const { preparePlacedChange } = await import("./workflow/placedChange.js");
-      const { lineRunDir } = await import("./workflow/runner.js");
+      const { lineRunDir } = await import("./workflow/runNames.js");
       // Bounded like `cast flow run`'s: a worktree acquire that never returns stops with what it was doing (ct-112040).
       const { acquireWithin } = await import("./flowAcquire.js");
       const castRun = (args: string[], cwd: string) => acquireWithin(args, cwd);
@@ -22437,7 +22431,7 @@ workflow
         // No task: this run is the task's live one. The checkout is the caller, so only run trees are ever released here.
         const { claimRunBranchVia } = await import("./workflow/runBranch.js");
         const claim = (branch: string) => claimRunBranchVia(projectPath, run.placed_change.worktree, branch, { rewrites: false, cwd: projectPath }, (route, body) => cliPost(route, body));
-        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { task: run.task_short_id ?? undefined, hands, claim });
+        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { ref: run.change_short_id ?? run.task_short_id ?? undefined, hands, claim });
         console.log(`On ${change.branch} at ${change.tip.slice(0, 10)}, fetched from origin into worktree ${change.worktree}`);
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
@@ -22480,6 +22474,9 @@ workflow
       goalOverride: run.goal_override,
       cwd: projectPath,
       taskId: run.task_short_id,
+      changeId: run.change_short_id,
+      branch: run.branch,
+      worktree: run.placed_change?.worktree,
       planId: run.plan_short_id,
       spawnerSession: run.spawner_conversation_id || undefined,
       runSession: run.primary_conversation_id || undefined,
@@ -22514,35 +22511,38 @@ workflow
 // /routines Runs tab and the task page read (workflow_runs.listRuns, L8).
 workflow
   .command("runs")
-  .description("List workflow runs, newest first: age, status, workflow, task, current node, gate decision, and a failed run's reason. One run in full: cast workflow show <ct-N>; stop one: cast workflow cancel <ct-N>")
+  .description("List workflow runs, newest first: age, status, workflow, task, current node, gate decision, and a failed run's reason. One run in full: cast workflow show <chg-N or ct-N>; stop one: cast workflow cancel <chg-N or ct-N>")
   .option("--task <ct-N>", "Runs bound to one task")
+  .option("--change <chg-N>", "Runs of one change")
   .option("--plan <pl-N>", "Runs bound to one plan")
   .option("--status <status>", "pending | running | paused | completed | failed (a cancelled run is failed)", choiceOption(["pending", "running", "paused", "completed", "failed"]))
   .option("-n, --limit <n>", "Rows to print (at most 200)", countOption, 50)
   .option("-l, --long", "Add each run's machine and run id")
-  .option("--team <name|id>", "Team workspace (default: the active workspace; ignored with --task or --plan)")
+  .option("--team <name|id>", "Team workspace (default: the active workspace; ignored with --task, --change or --plan)")
   .option("--sessions", "With --json: each station's session too (its report and handoff); large")
-  .option("--wait [status|station]", "With --task or --plan: block until its latest run moves (status or station changes), or reaches this status or station; prints the row, exits 0, or 1 if the run finished elsewhere")
+  .option("--wait [status|station]", "With --task, --change or --plan: block until its latest run moves (status or station changes), or reaches this status or station; prints the row, exits 0, or 1 if the run finished elsewhere")
   .option("--timeout <duration>", "With --wait: give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--json", "Machine-readable output: an array of run rows (_id, status, fail_reason, runner_device, task_short_id, current_node_id, gate_decision_short_id, node_statuses [{node_id, status, outcome, session_id, started_at, completed_at}], created_at, updated_at)")
   .action(async (options: any) => {
     const body: Record<string, any> = { limit: options.limit };
     if (options.task) body.task_id = options.task;
+    if (options.change) body.change_id = options.change;
     if (options.plan) body.plan_id = options.plan;
+    const bound = options.task ?? options.change ?? options.plan;
     if (options.status) body.status = options.status;
-    if (!options.task && !options.plan) Object.assign(body, workspaceArgs(await readWorkspace(options.team)));
+    if (!bound) Object.assign(body, workspaceArgs(await readWorkspace(options.team)));
     const { fetchRuns } = await import("./workflow/runsCli.js");
     const runs = await fetchRuns({ getCliEndpoint, detectCurrentSessionId }, body, { sessions: options.sessions }).catch((e: Error) => {
       console.error(`Error: ${e.message}`);
       process.exit(1);
     });
     if (options.wait !== undefined) {
-      if (!options.task && !options.plan) {
-        console.error("Error: --wait follows one run: pass --task <ct-N> or --plan <pl-N>");
+      if (!bound) {
+        console.error("Error: --wait follows one run: pass --task <ct-N>, --change <chg-N> or --plan <pl-N>");
         process.exit(1);
       }
       if (runs.length === 0) {
-        console.error(`Error: ${options.task ?? options.plan} has no run${options.status ? ` with status ${options.status}` : ""}`);
+        console.error(`Error: ${bound} has no run${options.status ? ` with status ${options.status}` : ""}`);
         process.exit(1);
       }
       const { waitTimeout } = await import("./sessionsUntil.js");
@@ -22573,7 +22573,7 @@ workflow
 
 workflow
   .command("show <run>")
-  .description("One run in full: its status, fail reason, machine, gate, and each station with its session, time and outcome. <run> is the task (ct-N) or plan (pl-N) it is bound to, or a run id")
+  .description("One run in full: its status, fail reason, machine, gate, and each station with its session, time and outcome. <run> is the change (chg-N), task (ct-N) or plan (pl-N) it is bound to, or a run id")
   .option("--sessions", "With --json: each station's session too (its report and handoff)")
   .option("--json", "Machine-readable output (the run row)")
   .action(async (ref: string, options: { sessions?: boolean; json?: boolean }) => {
@@ -22582,22 +22582,22 @@ workflow
 
 workflow
   .command("cancel <run>")
-  .description("Stop a run: it ends as failed (\"Cancelled by user\"), its open decision is withdrawn, its station sessions stop, and its task says so. <run> is the task (ct-N) or plan (pl-N) it is bound to, or a run id. A change's run is stopped by the session whose change it carries, or by a person")
+  .description("Stop a run: it ends as failed (\"Cancelled by user\"), its open decision is withdrawn, its station sessions stop, and its change or task says so. <run> is the change (chg-N), task (ct-N) or plan (pl-N) it is bound to, or a run id. A change's run is stopped by the session whose change it carries, or by a person")
   .option("--reason <words>", "Why it stops (superseded by a newer run, stuck at a station, started on the wrong change, the change dropped): kept on the run with the session that stopped it")
   .option("--then <next>", "What happens to its change: requeue (stopped for room; it waits for the machine it ran on and starts again there by itself, one time, when that can take it) or replaced (another change carries it). Without it the change stays owed and its session is told to ship it. To hold a change instead, record what it waits for: cast task dep <ct-N> --blocked-by <ref>")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: { json?: boolean; reason?: string; then?: string }) => (await import("./workflow/runsCli.js")).cancelRun({ getCliEndpoint, detectCurrentSessionId }, ref, options));
 
 workflow
-  .command("reask <task>")
-  .description("Ask a line run's decision again on the stations as they are now: the run picks up at the station that presents the decision (the one its gate names as asker), which posts its own question, and the old decision is withdrawn. For a run waiting on a decision, or one that failed while standing at it. Run it on the machine that holds the run")
+  .command("reask <run>")
+  .description("Ask a line run's decision again on the stations as they are now: the run picks up at the station that presents the decision (the one its gate names as asker), which posts its own question, and the old decision is withdrawn. For a run waiting on a decision, or one that failed while standing at it. <run> is its change (chg-N) or task (ct-N). Run it on the machine that holds the run")
   .option("--at <node>", "Pick the run up at this station instead (needed when the gate it waits at is gone from the graph and no one gate took its place under a renamed step)")
   .option("--run <id>", "Ask this run of the problem's again rather than its newest (the app's Re-ask names the run it checked)")
   .option("--json", "Machine-readable output")
   .action(async (task: string, options: { at?: string; run?: string; json?: boolean }) => {
     const fail = (message: string): never => { console.error(message); process.exit(2); };
     // Named, the run is that one of the problem's (the server checked it is the problem's current run); else its newest.
-    const listed = await cliPost("/cli/workflow-runs/list", { task_id: task, limit: options.run ? 20 : 1 });
+    const listed = await cliPost("/cli/workflow-runs/list", { ...(await import("./workflow/runsCli.js")).runFilter(task), limit: options.run ? 20 : 1 });
     const runs: any[] = Array.isArray(listed?.runs) ? listed.runs : [];
     const row = options.run ? runs.find((r) => r._id === options.run) : runs[0];
     if (!row) fail(options.run ? `${task} has no run ${options.run}` : `${task} has no run`);
@@ -22613,16 +22613,16 @@ workflow
   });
 
 workflow
-  .command("resume <task>")
-  .description("Try a failed line run again from a station of its graph, on its own branch, once what failed it is fixed; an approved run whose merge was left to a person resumes the same way, at its merge station. A resume is a new attempt: each station's visits count again. A trial problem resumes with cast line trial rerun <task> --at <station>. To stop a run instead: cast workflow cancel <task>")
-  .requiredOption("--at <station>", "The station to resume at, by id or label (verify, to check and evaluate the branch again; cast workflow show <task> lists them)")
+  .command("resume <run>")
+  .description("Try a failed line run again from a station of its graph, on its own branch, once what failed it is fixed; an approved run whose merge was left to a person resumes the same way, at its merge station. A resume is a new attempt: each station's visits count again. A trial problem resumes with cast line trial rerun <task> --at <station>. <run> is its change (chg-N) or task (ct-N). To stop a run instead: cast workflow cancel <run>")
+  .requiredOption("--at <station>", "The station to resume at, by id or label (verify, to check and evaluate the branch again; cast workflow show <run> lists them)")
   .option("--onto-main", "First put the run's branch on the default branch as the remote has it, by the graph's rebase (a conflict resumes at the station the graph sends it to, where a hand resolves it). Run it on the machine that holds the run")
   .option("--current-flow", "Move the run onto its flow's current version first (a library flow's current version, else the newest push from the checkout the run's version came from): a run reads the version it started on, so a fix saved since reaches it only this way")
   .option("--queue", "Wait for a free run slot on the run's own machine: the line's sweep resumes it there before it starts new problems")
   .option("--json", "Machine-readable output")
   .action(async (task: string, options: { at: string; ontoMain?: boolean; currentFlow?: boolean; queue?: boolean; json?: boolean }) => {
     const fail = (message: string): never => { console.error(message); process.exit(2); };
-    const listed = await cliPost("/cli/workflow-runs/list", { task_id: task, limit: 1 });
+    const listed = await cliPost("/cli/workflow-runs/list", { ...(await import("./workflow/runsCli.js")).runFilter(task), limit: 1 });
     const row = Array.isArray(listed?.runs) ? listed.runs[0] : null;
     if (!row) fail(`${task} has no run`);
     // The server's refusals first (a closed or trial problem, a run that is not failed), so nothing is rebased for a run that will not move.

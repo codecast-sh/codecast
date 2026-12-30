@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { InvalidArgumentError } from "commander";
-import { countOption, countOrDateOption, nonNegativeCountOption, searchWindow, stateOption, unknownActionError, withSessionIdHint, SESSION_ID_HINT } from "./argChecks";
+import { countOption, countOrDateOption, idKindOf, nonNegativeCountOption, searchWindow, stateOption, unknownActionError, withSessionIdHint, wrongKindIdError, SESSION_ID_HINT } from "./argChecks";
 
 describe("countOption", () => {
   test("takes a whole number of 1 or more", () => {
@@ -76,5 +76,13 @@ describe("withSessionIdHint", () => {
   // `cast read jx77txf 1:2` printed a bare "Error: Access denied".
   test("says why access is denied and what to do", () => {
     expect(withSessionIdHint("Access denied")).toContain("private to its owner, or in a team you are not a member of");
+  });
+});
+
+describe("the kind a short id names", () => {
+  test("a change is told apart from a task and from prose", () => {
+    expect(idKindOf("CHG-7")).toBe("change");
+    expect(idKindOf("chg-over")).toBeNull();
+    expect(wrongKindIdError("chg-7", { kind: "task", example: "ct-12", find: "cast task ls lists them" })).toBe("chg-7 is a change, not a task. Task ids look like ct-12; cast task ls lists them.");
   });
 });

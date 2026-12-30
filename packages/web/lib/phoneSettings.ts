@@ -10,6 +10,7 @@
 // with it instead of waiting for myPhone to recompute.
 import type { MyPhone } from "../store/phoneSettingsSlice";
 import { formatHandle } from "@codecast/convex/convex/lib/phoneHandle";
+import { sessionWorkspaceOf } from "./sessionWorkspace";
 
 export { formatHandle };
 
@@ -79,6 +80,15 @@ export function makeAgentPrivate(store: FixStore, conversationId: string, block:
   const visible = block === "team_visible" || (!!row && !(row.is_private && row.team_visibility === "private"));
   if (visible) store.setPrivacy(conversationId, true);
   if (shared) store.setShareLink(conversationId, null);
+}
+
+/**
+ * Whether making the agent private takes its conversation away from a team: then the changes it made with the team
+ * stay there, and are listed before the press (HideFromTeamReview, the phone's HideSession).
+ */
+export function agentLeavesTeam(store: Pick<FixStore, "conversations" | "sessions">, conversationId: string, block: AgentBlock | null): boolean {
+  const row = store.conversations[conversationId] ?? store.sessions[conversationId];
+  return block === "team_visible" || (!!row && sessionWorkspaceOf(row) !== null);
 }
 
 /** The six digits as they are easiest to read off a screen and type: 123 456. */

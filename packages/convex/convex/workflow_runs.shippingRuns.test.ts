@@ -289,6 +289,20 @@ describe("why a run waits", () => {
     expect((await read(ids.ana))[0].ask).toBeNull();
   });
 
+  test("a task that went to its owner's own workspace tells the team's readers nothing, its blockers and its verdict included", async () => {
+    const { t, ids, run, task, readAll } = await setup();
+    const held = await task(1);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("tasks", { short_id: "ct-11", title: "Fire Ben", status: "open", workspace: `user:${ids.ana}`, user_id: ids.ana, created_at: NOW, updated_at: NOW } as any);
+      await ctx.db.patch(held, { workspace: `user:${ids.ana}`, team_id: undefined, blocked_by: ["ct-11"], waits: [{ kind: "time", at: NOW + DAY, created_at: NOW, note: "After Ben is told" }], review_verdict: { verdict: "approve", at: NOW } } as any);
+    });
+    await run({ task: held, spawner: ids.open });
+    const all = await readAll(ids.ben);
+    expect(all.runs[0]).toMatchObject({ task_short_id: null, task_title: null, holds: [], review: null });
+    expect(all.shippers[0].task_short_id).toBeNull();
+    for (const hidden of ["Fire Ben", "After Ben", "ct-11", "ct-1", "Task 1"]) expect(JSON.stringify(all)).not.toContain(hidden);
+  });
+
   test("a decision its task is held for shows who can answer it, and only its id to a viewer who may not read it", async () => {
     const { t, ids, run, task, read } = await setup();
     const held = await task(1);

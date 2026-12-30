@@ -12,8 +12,7 @@ import { askingSessionName, decisionHref, gateRunLabel, ladderRecommendation, ru
 import { optionPageSlugs } from "../../lib/decisionQueue";
 import { useSyncWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
-import { useOpenSessionAfterTalk } from "../../hooks/useOpenSessionAfterTalk";
-import { isOwnWordsTalk } from "../../lib/decisionAnswer";
+import { useAnswerDecision } from "../../hooks/useAnswerDecision";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { isHumanOnlyCategory } from "@codecast/convex/convex/lib/decisionCategory";
@@ -81,21 +80,12 @@ export function DecisionCompactCard({
     // The attached document: the host keeps it for every open decision (useSyncOpenDecisionDetails).
     (st) => (st as any).decisionDetails?.[decision._id]?.doc?.content as string | undefined,
   ]);
-  const answerDecision = useInboxStore((st) => st.answerDecision);
-  const adoptDecision = useInboxStore((st) => st.adoptDecision);
   const jumpToAsk = useJumpToDecisionAsk(decision.conversation_id, decision._id, decision.question);
-  const openAfterTalk = useOpenSessionAfterTalk();
   const session = s.sessions[decision.conversation_id];
   const task = decision.task_id ? s.tasks[decision.task_id] : undefined;
   const stack = decision.stack_id ? s.decisionStacks[decision.stack_id] : undefined;
   const now = useCoarseNow(30_000);
-  // A row outside the viewer's queue (asked of somebody else, read by id)
-  // becomes a store row first: the answer is a patch on a row that exists.
-  const onAnswer = useCallback((input: DecisionAnswerInput) => {
-    adoptDecision(decision._id);
-    answerDecision(decision._id, input);
-    if (isOwnWordsTalk(decision, input)) openAfterTalk(decision.conversation_id);
-  }, [adoptDecision, answerDecision, decision, openAfterTalk]);
+  const onAnswer = useAnswerDecision(decision);
   const onDismiss = useCallback(() => onAnswer({ dismiss: true }), [onAnswer]);
 
   return (

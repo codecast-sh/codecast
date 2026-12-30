@@ -19,6 +19,7 @@ import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wak
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { checksOnHead } from "./lib/checkEntries";
 import { checksHeardOf, headNews, knownSince, noteNews, pullNews } from "./lib/githubNews";
+import { settleOnPull } from "./lib/codeChangePull";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
 import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
@@ -115,6 +116,8 @@ export async function patchPullRequest(
   if (after.state === "merged" || after.state === "closed") {
     await closeOutShepherd(ctx, after, after.state);
   }
+  // One that closed holds its change's task no longer, and one that came back does (changes.md CH8).
+  if (after.state !== before.state) await settleOnPull(ctx, after);
   // Tasks waiting on this PR settle in a transaction of their own, from every
   // path that moves it (webhook, refresh, reconcile): task-graph.md TG2.
   if (after.waiting_task_ids?.length && (after.state !== before.state || after.checks_state !== before.checks_state)) {

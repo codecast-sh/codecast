@@ -119,7 +119,7 @@ export const recentForTeam = query({
         sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title: c.title, user_id: c.user_id, priority: c.priority, task_short_ids });
       }
       const taskIds = [...new Set([
-        ...d.carries.map((c) => String(c.task_id)),
+        ...d.carries.flatMap((c) => (c.task_id ? [String(c.task_id)] : [])),
         ...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)),
         ...(shipRun?.task_id ? [String(shipRun.task_id)] : []),
       ])];

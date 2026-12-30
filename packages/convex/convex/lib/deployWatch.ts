@@ -1,4 +1,5 @@
 import type { Doc } from "../_generated/dataModel";
+import { carriedTasks } from "./carriedWork";
 
 /**
  * A fix is in production only once its deploy is live, so its watch (LE12)
@@ -8,8 +9,8 @@ import type { Doc } from "../_generated/dataModel";
  */
 export async function watchFromLive(ctx: any, d: Doc<"deploys">, live: number, until: number, only?: ReadonlySet<string>, dry = false): Promise<Array<{ task: string; watch_from: number | null; watch_until: number | null }>> {
   const moved: Array<{ task: string; watch_from: number | null; watch_until: number | null }> = [];
-  for (const c of d.carries) {
-    const task = await ctx.db.get(c.task_id);
+  for (const id of carriedTasks(d.carries)) {
+    const task = await ctx.db.get(id);
     if (!task || task.status !== "done" || (only && !only.has(task.short_id))) continue;
     if ((task.watch_until ?? 0) >= until) continue;
     moved.push({ task: task.short_id, watch_from: task.watch_from ?? null, watch_until: task.watch_until ?? null });

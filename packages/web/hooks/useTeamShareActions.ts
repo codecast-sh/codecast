@@ -7,17 +7,23 @@ import { useCallback } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import { gestureToast } from "../store/undoStack";
 
-/** The hide write for a caller outside React render (a context menu item). */
+/** The hide write, once its review is passed (components/HideFromTeamReview). */
 export function hideFromTeam(conversationId: string) {
   gestureToast("Hidden from the team", () => useInboxStore.getState().setPrivacy(conversationId, true));
 }
 
+/** Where a session moves: a team, or null for Personal. */
+export type WorkspaceMove = { teamId: string | null; name: string };
+
+export function moveSession(conversationId: string, to: WorkspaceMove) {
+  gestureToast(`Moved to ${to.name}`, () => useInboxStore.getState().moveSessionToWorkspace(conversationId, to.teamId));
+}
+
 export function useTeamShareActions(conversationId: string) {
   const setTeamVisibility = useInboxStore((s) => s.setTeamVisibility);
-  const setPrivate = useCallback(() => hideFromTeam(conversationId), [conversationId]);
   const shareWithTeam = useCallback((mode: "summary" | "full") => {
     gestureToast(mode === "full" ? "Sharing full conversation with team" : "Sharing summary with team", () =>
       setTeamVisibility(conversationId, mode));
   }, [conversationId, setTeamVisibility]);
-  return { setPrivate, shareWithTeam };
+  return { shareWithTeam };
 }

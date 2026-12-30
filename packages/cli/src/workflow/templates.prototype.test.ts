@@ -12,6 +12,7 @@ import { expandScriptVars, parseGateEdgeLabel } from "./runner";
 import { lineCommandEnv, lineProfileVars, parseLineProfileText, resolveLineProfile } from "../lineProfile";
 import { BUILTIN_WORKFLOW_TEMPLATES, LINE_TEMPLATE_FILES, resolveWorkflowSource } from "./templates";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
+import { runRefVars } from "./runChange";
 isolateCodecastDirEachTest("cast-wf-proto-");
 
 const TEMPLATE_DIR = path.join(import.meta.dir, "templates");
@@ -46,7 +47,7 @@ describe("prototype.cast template", () => {
       expect(prompt).toMatch(/cast state --status done|cast task handoff/);
       expect(prompt).not.toContain("—");
     }
-    const known = new Set(["task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(EMPTY_VARS)]);
+    const known = new Set(["task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS)]);
     const texts = [...graph.nodes.values()].flatMap((n) => [n.prompt, n.script, n.doc, n.card]).filter(Boolean) as string[];
     const unknown = new Set<string>();
     for (const text of texts) {

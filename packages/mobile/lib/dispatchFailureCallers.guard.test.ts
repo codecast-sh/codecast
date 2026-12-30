@@ -34,6 +34,7 @@ const NOT_A_STORE_WRITE: Record<string, [number, string]> = {
   "components/calls/GuestDoor.tsx": [2, "the guest link's own mutations"],
   "components/chat/chatUpload.ts": [2, "the camera and the file picker"],
   "components/decisions/DecisionCard.tsx": [1, "the passkey check before an approval"],
+  "components/pr/PullActs.tsx": [1, "merging and reviewing are Convex actions that write to GitHub"],
   "components/projects/ProjectIconSheet.tsx": [1, "the photo library and the upload"],
   "components/session/NewSessionSheet.tsx": [1, "the create threw before it reached the store (watchSessionCreate has the rest)"],
   "components/settings/PhonePage.tsx": [1, "copying the number or pairing text to the clipboard"],

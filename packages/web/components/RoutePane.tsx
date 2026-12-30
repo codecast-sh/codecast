@@ -33,8 +33,11 @@ const Conversation = lazyPage("@/app/conversation/[id]/page", () => import("@/ap
 const ConversationDiff = lazyPage("@/app/conversation/[id]/diff/page", () => import("@/app/conversation/[id]/diff/page"));
 const Inbox = lazyPage("@/app/inbox/page", () => import("@/app/inbox/page"));
 const Feed = lazyPage("@/app/feed/page", () => import("@/app/feed/page"));
-// What the team shipped and why, one day as an edition (changes-page.md).
+// Every code change, grouped by where it stands (docs/architecture/changes.md CH13).
 const Changes = lazyPage("@/app/changes/page", () => import("@/app/changes/page"));
+const ChangeObject = lazyPage("@/app/changes/[id]/page", () => import("@/app/changes/[id]/page"));
+// What the team shipped and why, one day as an edition (changes-page.md).
+const Edition = lazyPage("@/app/edition/page", () => import("@/app/edition/page"));
 const Deploys = lazyPage("@/app/deploys/page", () => import("@/app/deploys/page"));
 // One day of what each person typed into sessions, a column each.
 const Prompts = lazyPage("@/app/prompts/page", () => import("@/app/prompts/page"));
@@ -187,6 +190,8 @@ const ROUTES: RouteEntry[] = [
   { pattern: /^\/inbox$/, paramNames: [], component: Inbox },
   { pattern: /^\/feed$/, paramNames: [], component: Feed },
   { pattern: /^\/changes$/, paramNames: [], component: Changes },
+  { pattern: /^\/changes\/([^/]+)$/, paramNames: ["id"], component: ChangeObject },
+  { pattern: /^\/edition$/, paramNames: [], component: Edition },
   { pattern: /^\/deploys$/, paramNames: [], component: Deploys },
   { pattern: /^\/prompts$/, paramNames: [], component: Prompts },
   { pattern: /^\/mods$/, paramNames: [], component: Mods },

@@ -14,6 +14,7 @@ import {
   AGENT_BLOCK_LABEL,
   agentRowLabel,
   agentFixable,
+  agentLeavesTeam,
   formatHandle,
   liveAgentBlock,
   makeAgentPrivate,
@@ -21,6 +22,7 @@ import {
   smsLink,
   stoppedPairingText,
 } from "../../lib/phoneSettings";
+import { HideFromTeamReview } from "../HideFromTeamReview";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsBadge, SettingsCallout, SettingsRow, SettingsSection } from "./ui";
@@ -135,7 +137,9 @@ function Paired({ opted_out, onClose, replace }: { replace: () => void; opted_ou
   const conv = phone.agent_id ? (s.conversations[phone.agent_id] ?? s.sessions[phone.agent_id]) : null;
   const block = liveAgentBlock(phone, conv as any);
   const setKind = (key: (typeof KINDS)[number]["key"], on: boolean) => settle(useInboxStore.getState().setPhoneTextKinds({ [key]: on }));
-  const fix = () => makeAgentPrivate(useInboxStore.getState() as any, phone.agent_id!, block);
+  const [hiding, setHiding] = useState(false);
+  const makePrivate = () => makeAgentPrivate(useInboxStore.getState() as any, phone.agent_id!, block);
+  const fix = () => (agentLeavesTeam(useInboxStore.getState() as any, phone.agent_id!, block) ? setHiding(true) : makePrivate());
   const open = () => {
     const st = useInboxStore.getState();
     onClose?.();
@@ -180,6 +184,7 @@ function Paired({ opted_out, onClose, replace }: { replace: () => void; opted_ou
           </Button>
         )}
       </SettingsRow>
+      {hiding && phone.agent_id ? <HideFromTeamReview conversationId={phone.agent_id} act={makePrivate} onClose={() => setHiding(false)} /> : null}
     </>
   );
 }

@@ -21,6 +21,7 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireUserOrToken } from "./lib/auth";
+import { changeEntity, changesOfDeployFor, changeWords } from "./lib/changeNotice";
 import { linkReaderFor, resolveWorkspaceKey, workspaceGrantsAccess, type LinkReader } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
@@ -28,6 +29,7 @@ import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
 import { closeCut, fileCutFailure, sendDeadline, sweepCut } from "./lib/deployFinalize";
 import { watchFromLive } from "./lib/deployWatch";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
+import { carriedIds, carriedTasks, holdsCarried, withTaskNames } from "./lib/carriedWork";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, projectsSharingRoot, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
@@ -91,11 +93,11 @@ async function waitingFor(ctx: any, project: Doc<"projects">, workspace: string,
   const [merges, deploys] = await Promise.all([workspaceMerges(ctx, workspace, now), workspaceDeploys(ctx, workspace)]);
   const mine = deploys.filter((d) => inScope(d, projectId, null));
   const live = mine.filter(isLiveDeploy).map(deployRowOf);
-  // What an open deploy is sending, by run and by problem (a landed fix has no run).
-  const sending = new Set(mine.filter((d) => OPEN.has(d.status)).flatMap((d) => d.carries.flatMap((c) => [String(c.task_id), ...(c.run_id ? [String(c.run_id)] : [])])));
+  // What an open deploy is sending: a landed fix has no run, so by its change or its problem too.
+  const sending = mine.filter((d) => OPEN.has(d.status)).flatMap((d) => d.carries);
   // One deploy ships one checkout: every project whose line publishes from the same root waits on it (Union's eight lines, one repo).
   const shipped = await projectsSharingRoot(ctx, project, workspace);
-  const waiting = waitingMerges(merges.filter((m) => !!m.project_id && shipped.has(m.project_id)), live).filter((m) => !sending.has(m.run_id) && !sending.has(m.task_id));
+  const waiting = waitingMerges(merges.filter((m) => !!m.project_id && shipped.has(m.project_id)), live).filter((m) => !holdsCarried(sending, m));
   const open = mine.find((d) => OPEN.has(d.status)) ?? null;
   return { waiting, open };
 }
@@ -288,8 +290,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   const id = await ctx.db.insert("deploys", base);
   const row = (await ctx.db.get(id))!;
   if (status === "live") {
-    const held = new Set(row.carries.map((c: Doc<"deploys">["carries"][number]) => String(c.task_id)));
-    const carries = (await carriesForMarker(ctx, row, now)).filter((c) => !held.has(String(c.task_id)));
+    const carries = (await carriesForMarker(ctx, row, now)).filter((c) => !holdsCarried(row.carries, c));
     if (carries.length) await ctx.db.patch(id, { carries: [...row.carries, ...carries] });
   }
   await stampEvent(ctx, m.event_id, shortId);
@@ -364,12 +365,12 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     if (d.trigger === "schedule") {
       const why = deployNoteHeadline(d.note);
       const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `${d.no_runner ? "Nothing ran" : "It sent nothing"}, so an automatic pass sends it again within the hour`;
+      // The change, when it is all the deploy carried; with several, the deploy listing them.
+      const { only, any } = await changesOfDeployFor(ctx, d.started_by.user_id, d);
       await emitNotification(ctx, {
         event_type: "auto_deploy_failed",
-        entity_type: "deploy",
-        entity_id: d.short_id,
-        link: `/deploys?deploy=${d.short_id}`,
-        message: `${d.short_id}, the automatic deploy of ${d.target}${sha}, failed${why ? `: ${why}` : ""}. ${next}.`,
+        ...(only ? changeEntity(only) : { entity_type: "deploy" as const, entity_id: d.short_id, link: `/deploys?deploy=${d.short_id}${any ? "&show=changes" : ""}` }),
+        message: `${only ? `${changeWords(only)} did not go out: ` : ""}${d.short_id}, the automatic deploy of ${d.target}${sha}, failed${why ? `: ${why}` : ""}. ${next}.`,
         recipient_ids: [d.started_by.user_id],
       });
     }
@@ -406,15 +407,13 @@ export const stage = query({
     const now = Date.now();
     const { waiting, open } = await waitingFor(ctx, project, workspace, now);
     const links = linkReaderFor(ctx, userId);
-    const tasks = new Map<string, any>();
-    for (const m of waiting) tasks.set(m.task_id, await links.row("tasks", m.task_id));
     const profile: any = project.line_profile ?? null;
     return {
       project: { _id: String(project._id), short_id: project.short_id ?? null, title: project.title ?? null },
       deploy: profile?.deploy ?? null,
       device_id: profile?.device_id ?? null,
       root: profile?.root ?? null,
-      waiting: waiting.map((m) => ({ ...m, task_short_id: tasks.get(m.task_id)?.short_id ?? null, task_title: tasks.get(m.task_id)?.title ?? null })),
+      waiting: await withTaskNames(links, waiting),
       open: open ? await shapeView(ctx, open, links) : null,
       auto: await deployAutoOf(ctx, project, now),
       production: await targetBehind(ctx, workspace, profile?.deploy?.target),
@@ -460,7 +459,7 @@ async function askForDeploy(
   if (!opts.here && (!profile.device_id || !profile.root)) throw new Error("No machine publishes this flow's profile, so nothing can run its deploy path");
 
   const carries = waiting.map((m) => ({
-    task_id: m.task_id as Id<"tasks">,
+    ...carriedIds(m),
     ...(runIdOf(m.run_id) ? { run_id: runIdOf(m.run_id) } : {}),
     ...(m.decision_id ? { decision_id: m.decision_id as Id<"session_decisions"> } : {}),
     merge_sha: m.sha,

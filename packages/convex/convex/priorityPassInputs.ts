@@ -242,7 +242,10 @@ export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">,
   for (const row of rail) if (row.entity_type === "task" && by(row)) ids.add(String(row.entity_id));
   const filed = await ctx.db.query("tasks").withIndex("by_created_from_conversation", (q: any) => q.eq("created_from_conversation", conv._id)).take(TASKS_PER_SESSION);
   for (const t of filed) if (by(t)) ids.add(String(t._id));
-  for (const run of runs ?? (await startedRuns(ctx, conv, asOf))) if (run.task_id) ids.add(String(run.task_id));
+  for (const run of runs ?? (await startedRuns(ctx, conv, asOf))) {
+    const task = run.task_id ?? (run.change_id && ((await ctx.db.get(run.change_id)) as Doc<"code_changes"> | null)?.task_id);
+    if (task) ids.add(String(task));
+  }
   if (conv.active_task_id && asOf === undefined) ids.add(String(conv.active_task_id));
   const out: PassTask[] = [];
   for (const raw of ids) {

@@ -1,0 +1,230 @@
+/* /changes/chg-N (docs/architecture/changes.md CH12): one change's page. The tones are the lifecycle's (changes.css), and
+   every size, color and radius is the theme's. The column is a container, so a narrow pane lays out as a phone does. */
+.cho { container-type: inline-size; color: var(--sol-text); font-size: var(--fs-ui); }
+.cho-col { width: 100%; max-width: 860px; margin: 0 auto; padding: 16px 20px 40px; }
+.cho-body { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.cho :is(a, button, summary):focus-visible { outline: 2px solid color-mix(in srgb, var(--sol-blue) 60%, transparent); outline-offset: 2px; border-radius: 4px; }
+
+/* What carries a tone: the now, the track, a target's word. */
+:is(.cho-now, .cho-track, .cho-word) { --chg: var(--sol-text-muted); --chg-ink: color-mix(in srgb, var(--chg) 76%, var(--sol-text)); }
+:is(.cho-now, .cho-track, .cho-word)[data-tone="yellow"] { --chg: var(--sol-yellow); }
+:is(.cho-now, .cho-track, .cho-word)[data-tone="blue"] { --chg: var(--sol-blue); }
+:is(.cho-now, .cho-track, .cho-word)[data-tone="orange"] { --chg: var(--sol-orange); }
+:is(.cho-now, .cho-track, .cho-word)[data-tone="red"] { --chg: var(--sol-red); }
+:is(.cho-now, .cho-track, .cho-word)[data-tone="green"] { --chg: var(--sol-green); }
+:is(.cho-now, .cho-track, .cho-word)[data-tone="dim"] { --chg: var(--sol-text-dim); }
+
+/* The top line, in Classic. */
+.cho-top { display: flex; align-items: center; gap: 12px; min-height: 32px; margin-bottom: 14px; }
+.cho-back { display: inline-flex; align-items: center; gap: 4px; color: var(--sol-text-dim); font-size: var(--fs-meta); text-decoration: none; }
+.cho-back:hover { color: var(--sol-text); }
+.cho-back svg { width: 14px; height: 14px; }
+.cho-kind { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.cho-kind b { font-weight: 600; }
+.cho-tools { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.cho-id, .cho code { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--fs-meta); white-space: nowrap; }
+
+/* The head. */
+.cho-head { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* What waits on the reader stands between the two; with nothing there, the summary sits right under the head. */
+.cho-head + [data-change-about] { margin-top: -10px; }
+.cho-title-row { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
+.cho-title-row > :first-child { flex: 1 1 auto; }
+.cho-title { margin: 0; font-size: 22px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; overflow-wrap: anywhere; text-wrap: pretty; }
+.cho-now-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.cho-now { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--sol-text-muted); }
+.cho-now b { font-size: var(--fs-read); font-weight: 650; color: var(--chg-ink); }
+.cho-now[data-tone="muted"] b { color: var(--sol-text); }
+.cho-now svg { width: 15px; height: 15px; color: var(--chg-ink); }
+.cho-now time { color: var(--sol-text-dim); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+.cho-since { display: inline-flex; gap: 6px; color: var(--sol-text-dim); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+.cho-since > * + *::before { content: "·"; margin-right: 6px; }
+.cho-later { min-width: 0; color: var(--sol-text-dim); overflow-wrap: anywhere; }
+.cho-act { flex: none; margin-left: auto; }
+.cho-act:empty { display: none; }
+.cho-glyph { color: var(--sol-cyan); }
+.cho-added { color: var(--sol-green); }
+.cho-gone { color: var(--sol-red); }
+.cho-drop { color: var(--sol-text-dim); }
+.cho-drop:hover { color: var(--sol-red); }
+.cho-drop-note:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--sol-blue) 50%, transparent); }
+.cho-head .chr-note { margin: 0; max-width: 72ch; color: var(--sol-text-muted); overflow-wrap: anywhere; }
+.cho-facts .chr-where, .cho-facts .chr-task { font-size: inherit; }
+.cho-facts .chr-where a { color: inherit; text-decoration: none; }
+.cho-facts .chr-where a:hover { color: var(--sol-text); text-decoration: underline; text-underline-offset: 2px; }
+.cho-task { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+
+/* Words edited where they stand. The pencil follows the last word and takes no room of its own: it shows as the words or
+   it are reached for, by pointer or by key. A touch screen has neither, so there the facts' own Edit brings them out. */
+.cho-editable { display: block; min-width: 0; }
+.cho-editable:not([data-multiline]) :is(.cho-words, .cho-title), .cho-editable[data-multiline] :is(.cho-words, .cho-prose, .cho-prose > p:last-child) { display: inline; }
+.cho-icon { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 6px; color: var(--sol-text-dim); transition: opacity 120ms ease, background-color 120ms ease; }
+.cho-editable > .cho-icon { margin: -4px -30px -4px 6px; vertical-align: middle; }
+.cho-quiet.cho-touch-edit { display: none; }
+@media (hover: hover) {
+  .cho-editable:has(> .cho-icon) { width: fit-content; max-width: 100%; padding-right: 30px; }
+  .cho-reveal { opacity: 0; }
+  :is(.cho-editable, .cho-task):hover .cho-reveal, .cho-reveal:focus-visible { opacity: 1; }
+}
+@media (hover: none) {
+  .cho-quiet.cho-touch-edit { display: inline-flex; }
+  .cho-body:not([data-editing]) :is(.cho-reveal, .cho-reveal-touch) { display: none; }
+  .cho-editable > .cho-icon { margin: -10px 0; }
+}
+.cho-icon:hover { color: var(--sol-text); background: var(--sol-bg-alt); }
+.cho-icon svg, .cho-quiet svg { width: 13px; height: 13px; }
+.cho-quiet { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; color: var(--sol-text-dim); font-size: var(--fs-meta); }
+.cho-quiet:hover { color: var(--sol-text); }
+.cho-edit { width: 100%; padding: 4px 8px; margin: -5px -9px; resize: vertical; color: var(--sol-text); background: var(--sol-bg); border: 1px solid var(--sol-border); border-radius: 6px; outline: none; }
+.cho-edit:focus { border-color: color-mix(in srgb, var(--sol-blue) 60%, transparent); }
+.cho-edit[aria-invalid] { border-color: var(--sol-red); }
+
+/* What waits on the reader. */
+.cho-waits { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--sol-blue) 34%, transparent); background: color-mix(in srgb, var(--sol-blue) 5%, transparent); min-width: 0; }
+.cho-question { margin: 0; font-size: var(--fs-read); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.cho-question a { color: inherit; text-decoration: none; }
+.cho-question a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.cho-card { margin: 6px 0; }
+.cho-ask { min-width: 0; font-weight: 550; overflow-wrap: anywhere; }
+
+/* Sections, and their rows. */
+.cho-section { min-width: 0; }
+.cho-h, .cho-h3 { display: flex; align-items: baseline; gap: 10px; margin: 0 0 8px; font-size: var(--fs-ui); font-weight: 600; color: var(--sol-text); }
+.cho-h3 { margin: 4px 0; font-size: var(--fs-meta); color: var(--sol-text-muted); }
+.cho-aside { display: inline-flex; flex: none; align-items: baseline; gap: 8px; margin-left: auto; color: var(--sol-text-dim); font-size: var(--fs-meta); font-weight: 400; font-variant-numeric: tabular-nums; }
+.cho-list, .cho-notes, .cho-findings, .cho-paths { list-style: none; margin: 0; padding: 0; }
+.cho-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 28px; text-align: left; }
+.cho-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cho-dim { color: var(--sol-text-dim); }
+.cho-line, .cho-note-line { margin: 0; color: var(--sol-text-muted); overflow-wrap: anywhere; }
+.cho :is(.cho-row, .cho-facts, .cho-later, .cho-finding-head, .cho-sent) a { color: inherit; text-decoration: none; }
+.cho :is(.cho-row, .cho-facts, .cho-later, .cho-finding-head, .cho-sent) a:hover { color: var(--sol-text); text-decoration: underline; text-underline-offset: 2px; }
+.cho-link { display: inline-flex; align-items: center; gap: 2px; min-height: 24px; color: var(--sol-text-muted); font-size: var(--fs-meta); text-decoration: none; }
+.cho-link:hover { color: var(--sol-text); text-decoration: underline; }
+.cho-link svg { width: 12px; height: 12px; }
+.cho-chevron { width: 13px; height: 13px; flex: none; color: var(--sol-text-dim); transition: transform 120ms ease; }
+[aria-expanded="true"] > .cho-chevron { transform: rotate(90deg); }
+.cho-count { align-items: center; gap: 2px; }
+.cho-paths { padding: 0 0 8px 16px; color: var(--sol-text-muted); }
+.cho-paths li { overflow-wrap: anywhere; }
+.cho-paths code { white-space: normal; }
+.cho-dot { width: 6px; height: 6px; flex: none; border-radius: 999px; background: var(--sol-text-dim); }
+.cho-dot[data-state="working"] { background: var(--sol-yellow); }
+.cho-dot[data-state="unseen"] { background: transparent; box-shadow: inset 0 0 0 1.25px var(--sol-text-dim); }
+.cho-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; color: var(--sol-text-muted); font-size: var(--fs-meta); }
+.cho-fact { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.cho-fact svg { width: 13px; height: 13px; flex: none; }
+.cho-writer { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.cho-writer-mark { position: relative; display: inline-grid; flex: none; }
+.cho-writer-mark .cho-dot { position: absolute; right: -2px; bottom: -2px; box-shadow: 0 0 0 1.5px var(--sol-bg); }
+.cho-summary { max-width: 72ch; font-size: var(--fs-body); line-height: 1.55; }
+.cho-prose { min-width: 0; color: var(--sol-text); overflow-wrap: anywhere; }
+.cho-prose :is(p, ul, ol):first-child { margin-top: 0; }
+.cho-prose :is(p, ul, ol):last-child { margin-bottom: 0; }
+
+/* The track: five stages side by side, a press where there is something to open, the open one's detail across the whole width under them. */
+.cho-track { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: 10px; }
+.cho-stage { grid-row: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; align-items: center; gap: 2px 4px; min-width: 0; padding: 0 0 8px; text-align: left; color: var(--sol-text-muted); }
+.cho-bar { display: block; grid-column: 1 / -1; height: 5px; margin-bottom: 5px; border-radius: 2px; background: var(--bar); box-shadow: inset 0 0 0 1.25px var(--bar-edge); }
+.cho-stage:first-child .cho-bar { border-radius: 4px 2px 2px 4px; }
+.cho-stage[data-stage="live"] .cho-bar { border-radius: 2px 4px 4px 2px; }
+/* A stage's fill and outline, which its open panel's stretch of the narrow rail takes too. */
+.cho-stage, .cho-panel { --bar: color-mix(in srgb, var(--sol-text-dim) 26%, transparent); --bar-edge: transparent; }
+:is(.cho-stage[data-state="done"], .cho-stage[data-state="done"] + .cho-panel) { --bar: color-mix(in srgb, var(--sol-text-muted) 70%, transparent); }
+:is(.cho-stage[data-state="skipped"], .cho-stage[data-state="skipped"] + .cho-panel) { --bar: repeating-linear-gradient(var(--bar-run, 90deg), color-mix(in srgb, var(--sol-text-dim) 40%, transparent) 0 3px, transparent 3px 6px); }
+:is(.cho-stage[data-state="unknown"], .cho-stage[data-state="unknown"] + .cho-panel) { --bar: transparent; --bar-edge: color-mix(in srgb, var(--sol-text-dim) 60%, transparent); }
+:is(.cho-stage[data-now], .cho-stage[data-now] + .cho-panel) { --bar: var(--chg); --bar-edge: transparent; }
+:is(.cho-stage[data-now]:is([data-state="waiting"], [data-state="idle"]), .cho-stage[data-now]:is([data-state="waiting"], [data-state="idle"]) + .cho-panel) { --bar: transparent; --bar-edge: var(--chg); }
+.cho-track[data-tone="green"] :is(.cho-stage[data-state="done"], .cho-stage[data-state="done"] + .cho-panel) { --bar: var(--sol-green); }
+.cho-stage-name { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.cho-stage-name b { font-weight: 550; }
+.cho-stage-glyph { width: 13px; height: 13px; flex: none; }
+.cho-stage[data-now] { color: var(--sol-text); }
+.cho-stage[data-now] .cho-stage-glyph { color: var(--chg-ink); }
+.cho-stage[data-now] b { font-weight: 650; }
+.cho-stage[data-state="idle"], .cho-stage[data-state="skipped"] { color: var(--sol-text-dim); }
+.cho-stage[data-press]:hover, .cho-stage[aria-expanded="true"] { color: var(--sol-text); }
+.cho-stage-chevron { width: 13px; height: 13px; flex: none; color: var(--sol-text-dim); transition: transform 120ms ease; }
+.cho-stage[aria-expanded="true"] .cho-stage-chevron { transform: rotate(180deg); }
+.cho-stage-short { grid-column: 1 / -1; font-size: var(--fs-meta); color: var(--sol-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cho-panel { grid-column: 1 / -1; grid-row: 2; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 12px 14px; border-radius: 8px; background: color-mix(in srgb, var(--sol-text) 3.5%, transparent); }
+.cho-fact-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: 26px; color: var(--sol-text-muted); }
+.cho-fact-row > svg, .cho-fact-row > .cho-dot { flex: none; color: var(--sol-text-dim); }
+.cho-fact-row > svg { width: 13px; height: 13px; }
+.cho-fact-row > .cho-dot { margin: 0 3.5px; }
+.cho-fact-row[data-state="done"] > svg { color: var(--sol-green); }
+.cho-fact-row[data-state="failed"] { color: var(--sol-text); }
+.cho-fact-row[data-state="failed"] > svg { color: var(--sol-red); }
+.cho-fact-row a { color: inherit; text-decoration: none; }
+.cho-fact-row a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.cho-target { font-weight: 550; }
+.cho-word { color: var(--chg-ink); font-weight: 550; }
+.cho-notes, .cho-findings { display: flex; flex-direction: column; gap: 12px; }
+.cho-finding-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; min-width: 0; margin-bottom: 2px; color: var(--sol-text-dim); font-size: var(--fs-meta); }
+.cho-finding-head b { color: var(--sol-text); font-weight: 600; }
+.cho-verdict { display: inline-flex; align-items: baseline; gap: 6px; color: var(--sol-text); font-weight: 600; }
+.cho-verdict svg { align-self: center; width: 13px; height: 13px; color: var(--sol-green); }
+.cho-verdict[data-state="back"] svg { color: var(--sol-orange); }
+.cho-finding-head a:has(code) { min-width: 0; }
+.cho-finding-head code { white-space: normal; overflow-wrap: anywhere; }
+[data-note-kind="blocker"] .cho-finding-head b { color: color-mix(in srgb, var(--sol-red) 76%, var(--sol-text)); }
+.cho-findings > li:not([data-change-finding="open"]) .cho-prose { color: var(--sol-text-muted); }
+
+/* The panel pads its checks already. */
+[data-change-checks] .px-5.py-4 { padding: 4px 0 0; }
+
+/* The code. */
+.cho-files { border-bottom: 1px solid color-mix(in srgb, var(--sol-border) 30%, transparent); }
+.cho-files > div > button { padding-inline: 4px; }
+.cho-group + .cho-group { margin-top: 14px; }
+.cho-group h3 { margin: 0 0 4px; font-size: var(--fs-meta); font-weight: 600; color: var(--sol-text-muted); }
+
+/* The one reply box. */
+.cho-reply { display: flex; align-items: flex-end; gap: 8px; padding: 6px 8px 6px 12px; border: 1px solid var(--sol-border); border-radius: 10px; background: var(--sol-card, var(--sol-bg)); }
+.cho-reply:focus-within { border-color: color-mix(in srgb, var(--sol-blue) 50%, transparent); }
+.cho-reply textarea { flex: 1; min-width: 0; min-height: 28px; max-height: 160px; field-sizing: content; padding: 4px 0; resize: none; background: transparent; outline: none; font-size: var(--fs-body); line-height: 20px; color: var(--sol-text); }
+.cho-reply textarea::placeholder { color: var(--sol-text-dim); }
+.cho-sent { align-self: center; color: var(--sol-text-dim); font-size: var(--fs-meta); }
+.cho-shared { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 8px; color: var(--sol-text-dim); font-size: var(--fs-meta); }
+.cho-shared b { color: var(--sol-text); font-weight: 600; overflow-wrap: anywhere; }
+.cho-shared p { margin: 0; max-height: 8em; overflow-y: auto; overflow-wrap: anywhere; }
+
+/* The page still being read, in the shape it takes. */
+.cho-cold { display: flex; flex-direction: column; gap: 10px; padding-top: 2px; }
+.cho-cold-track { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 18px 0 40px; }
+
+/* A narrow pane or a phone: the stages stand one over the other, each opening under itself. */
+@container (max-width: 34rem) {
+  .cho-title { font-size: var(--fs-title); }
+  .cho-track { display: flex; flex-direction: column; }
+  .cho-stage { display: grid; grid-template-columns: 5px auto minmax(0, 1fr) 13px; gap: 0 10px; align-items: center; min-height: 40px; padding: 0; }
+  .cho-bar { grid-column: 1; width: 5px; height: 100%; min-height: 40px; margin: 0; border-radius: 0; }
+  .cho-stage:first-child .cho-bar { border-radius: 3px 3px 0 0; }
+  .cho-stage[data-stage="live"] .cho-bar { border-radius: 0 0 3px 3px; }
+  .cho-stage-name { grid-column: 2; }
+  .cho-stage-short { grid-column: 3; grid-row: 1; text-align: right; }
+  .cho-stage-chevron { grid-column: 4; grid-row: 1; }
+  .cho-panel { position: relative; margin: 4px 0 8px 15px; }
+  /* The rail runs on past an open stage's panel. */
+  .cho-track { --bar-run: 180deg; }
+  .cho-panel::before { content: ""; position: absolute; top: -4px; bottom: -8px; left: -15px; width: 5px; background: var(--bar); box-shadow: inset 1.25px 0 var(--bar-edge), inset -1.25px 0 var(--bar-edge), inset 0 -1.25px var(--bar-edge); }
+  .cho-stage[aria-expanded="true"] .cho-bar { border-bottom-left-radius: 0; border-bottom-right-radius: 0; box-shadow: inset 1.25px 0 var(--bar-edge), inset -1.25px 0 var(--bar-edge), inset 0 1.25px var(--bar-edge); }
+  .cho-stage[data-stage="live"] + .cho-panel { margin-bottom: 0; }
+  .cho-stage[data-stage="live"] + .cho-panel::before { bottom: 0; border-radius: 0 0 3px 3px; }
+  /* What it is, where it stands, then what to do about it. */
+  .cho-title-row { display: contents; }
+  .cho-now-row { order: 1; }
+  .cho-head .chr-note { order: 2; }
+  .cho-act { order: 3; align-self: flex-start; margin: 6px 0 0; }
+  .cho-row { flex-wrap: wrap; }
+  .cho-cut { flex: 1 1 8rem; }
+}
+@media (pointer: coarse) {
+  .cho-icon { width: 44px; height: 44px; margin: -10px 0; }
+  .cho-quiet, .cho-row, .cho-back, .cho-link { min-height: 44px; }
+  .cho-stage { min-height: 48px; }
+  .cho-act :is(a, button), .cho-aside button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cho-chevron, .cho-stage-chevron, .cho-icon { transition: none; }
+}

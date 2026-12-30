@@ -82,7 +82,7 @@ function sourceFiles(dir: string): string[] {
 }
 
 // A secret's satellite tables live in secretValuesSchema.ts and the org's in orgSchema.ts, and stay covered.
-const TABLES = workspaceKeyedTables(["schema.ts", "secretValuesSchema.ts", "orgSchema.ts"].map((f) => readFileSync(join(DIR, f), "utf8")).join("\n"));
+const TABLES = workspaceKeyedTables(["schema.ts", "secretValuesSchema.ts", "orgSchema.ts", "codeChangesSchema.ts"].map((f) => readFileSync(join(DIR, f), "utf8")).join("\n"));
 const READS = sourceFiles(DIR)
   .map((path) => relative(DIR, path))
   .filter((file) => !EXEMPT_FILES.has(file))

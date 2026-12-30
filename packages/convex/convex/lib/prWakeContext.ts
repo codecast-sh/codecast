@@ -6,6 +6,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { isTaskLinkable } from "./gitRefs";
 import { outstandingThreads } from "./prOutstanding";
 import { shepherdOwner } from "./prWakeAuthor";
+import { tasksOfPull } from "./changeTasks";
 
 type PR = Doc<"pull_requests">;
 type Ctx = { db: any };
@@ -44,7 +45,7 @@ export async function gatherWakeContext(ctx: Ctx, pr: PR, unreadAt?: number) {
   // Only tasks the PR's team or its shepherd's owner may link reach the prompt.
   const owner = await shepherdOwner(ctx, pr);
   const tasks: Array<{ short_id: string; title: string }> = [];
-  for (const taskId of pr.task_ids ?? []) {
+  for (const taskId of await tasksOfPull(ctx, pr)) {
     const task = await ctx.db.get(taskId);
     if (task && (await isTaskLinkable(ctx as any, task, { userId: owner?.userId as Id<"users"> | undefined, teamId: pr.team_id }))) tasks.push({ short_id: task.short_id, title: task.title });
   }

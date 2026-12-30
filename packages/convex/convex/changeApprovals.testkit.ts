@@ -105,6 +105,7 @@ export function actionCtx(db: any, permissions: Record<string, string> = { statu
       const name = getFunctionName(ref);
       const mod: any = await import("./changeApprovals");
       if (name === "changeApprovals:settle") return mod.settle._handler(mutCtx, args);
+      if (name.startsWith("changeMerges:")) return (await import("./changeMerges") as any)[name.slice("changeMerges:".length)]._handler(mutCtx, args);
       if (name === "changeApprovals:noteUnposted") return mod.noteUnposted._handler(mutCtx, args);
       if (name === "changeApprovals:claimAutomaticReview") return mod.claimAutomaticReview._handler(mutCtx, args);
       if (name.startsWith("modelCalls:")) return (await import("./modelCalls") as any)[name.slice("modelCalls:".length)]._handler(mutCtx, args);

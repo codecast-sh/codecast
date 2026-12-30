@@ -26,6 +26,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { LINE_DEPLOY_GRAPH } from "@codecast/shared/contracts/lineDeploy";
 import { runWorkflowOf } from "./runGraph";
+import { carriedIds, holdsCarried } from "./carriedWork";
 import { NOTE_MAX, onDeployStatus, recordDeployMarker } from "../deploys";
 import { findDeployTeam } from "../changesDeploy";
 import { commitBySha } from "../deployTargetsState";
@@ -140,16 +141,20 @@ export function runDeploySha(run: Run): string | null {
   return null;
 }
 
-/** The session that shipped a run's change: the one that pressed Ship, else the one its task came from, else the run's own. */
+/** The session that shipped a run's change: the one whose change it is, for a run with a record of one, else the one that pressed Ship, else the change's writer, else the one its task came from, else the run's own. */
 export async function runShipperConversation(ctx: Ctx, run: Doc<"workflow_runs"> | null): Promise<Id<"conversations"> | null> {
   if (!run) return null;
+  if (run.change_id && run.subject_conversation_id) return run.subject_conversation_id;
   if (run.spawner_conversation_id && !run.spawner_stand_in) return run.spawner_conversation_id;
+  const change: Doc<"code_changes"> | null = run.change_id ? await ctx.db.get(run.change_id) : null;
+  if (change?.writer_conversation_id) return change.writer_conversation_id;
   const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
   return task?.created_from_conversation ?? run.primary_conversation_id ?? run.spawner_conversation_id ?? null;
 }
 
 /** The GitHub repository (`owner/name`) the run's sessions work in. */
 async function runRepository(ctx: Ctx, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null): Promise<string | null> {
+  if (run.change_id && run.repository) return run.repository;
   for (const id of [task?.created_from_conversation, run.primary_conversation_id, run.spawner_conversation_id]) {
     if (!id) continue;
     const c: Doc<"conversations"> | null = await ctx.db.get(id);
@@ -183,13 +188,14 @@ export async function recordRunDeploy(ctx: Ctx, run: Doc<"workflow_runs">, opts:
   const end = runDeployEnd(run, label);
   // A resumed run that ended without a deploy this time leaves the one it recorded.
   if ("skip" in end) return had ? { already: had.short_id } : { skipped: end.skip };
+  const change: Doc<"code_changes"> | null = run.change_id ? await ctx.db.get(run.change_id) : null;
   const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
   const sha = runDeploySha(run);
   const shipper = await runShipperConversation(ctx, run);
   // Cut as recordDeployMarker stores it, so a second look compares like with like.
   const note = end.note?.slice(-NOTE_MAX);
-  const runCarry = run.task_id && end.status === "live"
-    ? { task_id: run.task_id, run_id: run._id, ...(run.merge ? { merge_sha: run.merge.sha, merged_at: run.merge.at, ...(run.merge.pr_url ? { pr_url: run.merge.pr_url } : {}) } : {}), how: "sent" as const }
+  const runCarry = (run.change_id || run.task_id) && end.status === "live"
+    ? { ...carriedIds(run), run_id: run._id, ...(run.merge ? { merge_sha: run.merge.sha, merged_at: run.merge.at, ...(run.merge.pr_url ? { pr_url: run.merge.pr_url } : {}) } : {}), how: "sent" as const }
     : null;
 
   if (had) {
@@ -202,9 +208,9 @@ export async function recordRunDeploy(ctx: Ctx, run: Doc<"workflow_runs">, opts:
     if (opts.dry) return { updated: want.status, deploy: had.short_id };
     const at = run.updated_at ?? Date.now();
     const moved = had.status !== want.status || (had.sha ?? null) !== want.sha;
-    const subject = moved && had.repository && want.sha ? await subjectOf(ctx, had.repository, want.sha, task, wf) : null;
-    // The run's task joins what the deploy already carries; nothing it carried is dropped.
-    const carries = runCarry && !had.carries.some((c) => String(c.task_id) === String(runCarry.task_id)) ? [...had.carries, runCarry] : had.carries;
+    const subject = moved && had.repository && want.sha ? await subjectOf(ctx, had.repository, want.sha, task ?? change, wf) : null;
+    // The run's change joins what the deploy already carries; nothing it carried is dropped.
+    const carries = runCarry && !holdsCarried(had.carries, runCarry) ? [...had.carries, runCarry] : had.carries;
     await ctx.db.patch(had._id, {
       status: want.status,
       sha: want.sha ?? undefined,
@@ -227,7 +233,7 @@ export async function recordRunDeploy(ctx: Ctx, run: Doc<"workflow_runs">, opts:
   if (opts.dry) return { recorded: end.status, deploy: null };
 
   const user: Doc<"users"> | null = await ctx.db.get(run.user_id);
-  const subject = sha ? await subjectOf(ctx, repository, sha, task, wf) : null;
+  const subject = sha ? await subjectOf(ctx, repository, sha, task ?? change, wf) : null;
   const deploy = await recordDeployMarker(ctx, {
     workspace: run.workspace,
     target: RUN_DEPLOY_TARGET,
@@ -253,10 +259,10 @@ function withLine(note: string | undefined, whole: string): string {
   return (note ? `${note}\n${line}` : line).slice(-NOTE_MAX);
 }
 
-/** The commit's own subject when main's commits know it, else the task's title, else the flow's. */
-async function subjectOf(ctx: Ctx, repository: string, sha: string, task: Doc<"tasks"> | null, wf: Doc<"workflows"> | null): Promise<string> {
+/** The commit's own subject when main's commits know it, else the task's or the change's title, else the flow's. */
+async function subjectOf(ctx: Ctx, repository: string, sha: string, work: { title?: string } | null, wf: Doc<"workflows"> | null): Promise<string> {
   const commit = await commitBySha(ctx, repository, sha);
-  return commit?.message.split("\n")[0]?.trim() || task?.title || `${wf?.label ?? wf?.name ?? "flow"} run`;
+  return commit?.message.split("\n")[0]?.trim() || work?.title || `${wf?.label ?? wf?.name ?? "flow"} run`;
 }
 
 const commitRow = (sha: string, subject: string, shipper: Id<"conversations"> | null, taskId: Id<"tasks"> | undefined) =>

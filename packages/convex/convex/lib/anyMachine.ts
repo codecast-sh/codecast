@@ -4,6 +4,7 @@
 // 2026-12-29 four changes stopped on a full disk, a kept folder and a branch held elsewhere, each on the machine that
 // happened to start them, while others stood free.
 import { flowRepositoryOf } from "@codecast/shared/contracts";
+import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
 import { missingAgentOn, takesNoRounds } from "./linePlacement";
 import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
@@ -20,7 +21,8 @@ const FAILED_START_MS = 60 * 60_000;
 const READING_MS = 10 * 60_000;
 
 type Ctx = { db: any };
-type Ask = { origin?: string | null; needs: readonly string[]; tried?: readonly string[]; now: number };
+/** `change`: the run has a change, which only a machine whose cast knows changes may be handed (changes.md CH7). */
+type Ask = { origin?: string | null; needs: readonly string[]; tried?: readonly string[]; change?: boolean; now: number };
 type Station = { node_id: string; status: string };
 
 /** What a machine hears that still reports on a run which moved off it, so its runner stops: one drives the run. */
@@ -68,7 +70,7 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
   for (const d of devices) {
     if (!d.is_remote || d.reserved_for || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs)) continue;
     const place = placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now });
-    if ("refusal" in place || compareVersions(d.cli_version || d.version, ANY_MACHINE_MIN_CLI) < 0) continue;
+    if ("refusal" in place || compareVersions(d.cli_version || d.version, ANY_MACHINE_MIN_CLI) < 0 || (o.change && compareVersions(d.cli_version || "0.0.0", CHANGE_MIN_CLI) < 0)) continue;
     fit.push({ place, rank: await reluctance(ctx, d, o.now) });
   }
   fit.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2]);
@@ -89,7 +91,7 @@ export async function moveStart(ctx: Ctx, run: any, now: number, o: { queue: (de
   const orders = waiting.filter((c) => c.command === "run_workflow" && c.args?.includes(String(run._id)));
   const untaken = orders.length > 0 && orders.every((c) => !c.claimed_device && !c.claimed_at);
   if (o.silent && !untaken && run.anywhere.bound !== run.runner_device) return false;
-  const place = await placeAnywhere(ctx, run.user_id, { origin: run.anywhere.origin, needs: run.anywhere.needs, tried, now });
+  const place = await placeAnywhere(ctx, run.user_id, { origin: run.anywhere.origin, needs: run.anywhere.needs, tried, change: !!run.change_id, now });
   if ("refusal" in place) return false;
   const failed = run.runner_device ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", run.runner_device)).first() : null;
   if (failed) await ctx.db.patch(failed._id, { start_failed_at: now });

@@ -1636,7 +1636,8 @@ export const mentionSearch = query({
           .order("desc")
           .take(perType * 5);
       }
-      tasks = teamId ? await readable("tasks", tasks) : personalOnly(tasks);
+      // A task that only carries a change's run is not one to name: the change is.
+      tasks = (teamId ? await readable("tasks", tasks) : personalOnly(tasks)).filter((t) => !t.carrier_of);
       for (const task of tasks.sort(byUpdated).slice(0, perType)) {
         results.push({
           id: String(task._id),

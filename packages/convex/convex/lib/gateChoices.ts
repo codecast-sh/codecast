@@ -6,6 +6,7 @@
 // tighten the close note"), else by verdict; one that names no edge carries
 // no key, and its label routes as text.
 import { taggedVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
+import { rowsOfWork } from "./changeKey";
 import { isPriorityCard } from "./priorityCardAccess";
 import type { Doc } from "../_generated/dataModel";
 import { OWN_WORDS_LEAD, gateEdgeChoices, namesGateKey } from "@codecast/shared/contracts/gateReply";
@@ -144,8 +145,11 @@ export async function gateKeptOn(ctx: { db: any }, run: Doc<"workflow_runs">, no
   if (run.status === "paused" || !gate || node === gate) return null;
   if (!(run.node_statuses ?? []).some((n) => n.node_id === gate && n.status === "completed")) return null;
   if (run.gate_decision_id) return (await ctx.db.get(run.gate_decision_id))?.status === "answered" ? {} : null;
-  if (!run.task_id || !run.gate_choices?.length) return null;
-  const cards = (await ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", run.task_id)).collect())
+  if (!run.gate_choices?.length) return null;
+  const cards = (await rowsOfWork<Doc<"session_decisions">>(run, {
+    change: (id) => ctx.db.query("session_decisions").withIndex("by_change", (q: any) => q.eq("change_id", id)).collect(),
+    task: (id) => ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", id)).collect(),
+  }))
     .filter((d: any) => String(d.workflow_run_id ?? "") === String(run._id) && d.gate_node_id === gate && d.status !== "withdrawn" && d.status !== "dismissed" && d.status !== "suggested");
   const card = cards.sort((a: any, b: any) => b.created_at - a.created_at)[0];
   if (!card || card.status !== "answered" || !card.gate_routed_at) return null;

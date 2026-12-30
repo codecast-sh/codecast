@@ -7,7 +7,7 @@
 // from it (the by_active_task index), so a task never stores a second copy that
 // could disagree with the binding.
 
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { HEARTBEAT_ALIVE_MS } from "../inboxFilters";
 import { isHandoffComment } from "./runAgentSessions";
 import { linkFromTask } from "./priorityLinks";
@@ -35,6 +35,18 @@ export async function boundSessionsOf(ctx: { db: any }, task: any): Promise<any[
 }
 
 type TaskComment = { conversation_id?: Id<"conversations">; comment_type: string; text: string; created_at: number };
+
+// A thread is read newest first until its newest handoff.
+const HANDOFF_SCAN = 500;
+/** The task's newest handoff comment, or null. */
+export async function newestHandoff(ctx: { db: any }, taskId: Id<"tasks">): Promise<Doc<"task_comments"> | null> {
+  let read = 0;
+  for await (const c of ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", taskId)).order("desc")) {
+    if (isHandoffComment(c)) return c;
+    if (++read >= HANDOFF_SCAN) break;
+  }
+  return null;
+}
 
 /** Sessions that handed `task` off (a HANDOFF_COMMENT review comment among `comments`), newest handoff first, each
  *  once. A session reviewing the task is none of them. */

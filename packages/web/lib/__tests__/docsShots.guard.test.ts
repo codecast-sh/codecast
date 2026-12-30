@@ -10,7 +10,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const WEB = join(import.meta.dir, "..", "..");
-const SKIP_DIRS = new Set(["node_modules", "dist", "dist-ssr", "dist-perf", "public", "docs-shots", "scripts", "e2e", "test-helpers", "__tests__"]);
+const SKIP_DIRS = new Set(["node_modules", "dist", "dist-ssr", "dist-perf", "public", "docs-shots", "dist-gallery", "preview", "scripts", "e2e", "test-helpers", "__tests__"]);
 const SKIP_PREFIXES = ["lib/acmeWorld/", "lib/docsShots/"];
 
 function sources(dir: string, out: string[] = []): string[] {

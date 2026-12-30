@@ -44,7 +44,7 @@ test("a variant that only extends a library flow takes what the library flow tak
   const variant = `digraph change {\n  graph [extends="change"]\n  local_ci [before="pr", label="Local CI", shape=parallelogram, script="bun run ci"]\n}`;
   expect(sourceTakesSessionChange(variant)).toBe(true);
   expect(flowRunAttr(variant, "kind")).toBe("line");
-  expect(flowRunAttr(variant, "takes")).toBe("task,branch");
+  expect(flowRunAttr(variant, "takes")).toBe("change,branch");
   // A name with `.cast` is a file beside the variant to the parser, never the library's flow.
   expect(sourceTakesSessionChange(`digraph change { graph [extends="change.cast"] }`)).toBe(false);
   // The variant's own attribute wins; `serves` and `extends` stay the file's own.

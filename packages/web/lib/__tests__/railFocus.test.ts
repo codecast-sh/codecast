@@ -31,7 +31,7 @@ describe("who gets it", () => {
 
 describe("what it folds", () => {
   test("the team and fleet pages go to More", () => {
-    for (const path of ["/threads", "/feed", "/goals", "/projects", "/projects/abc", "/org", "/repo", "/files", "/vault", "/pages", "/changes", "/triggers", "/flows"]) expect(focusHidesPage(path)).toBe(true);
+    for (const path of ["/threads", "/feed", "/goals", "/projects", "/projects/abc", "/org", "/repo", "/files", "/vault", "/pages", "/changes", "/edition", "/triggers", "/flows"]) expect(focusHidesPage(path)).toBe(true);
   });
 
   test("the inbox, tasks and docs stay", () => {

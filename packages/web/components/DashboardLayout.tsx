@@ -68,6 +68,7 @@ import { useSyncUserRepoIcons } from "../hooks/useSyncUserRepoIcons";
 import { useSyncProjectRepoLinks } from "../hooks/useSyncProjectRepoLinks";
 import { useSyncAnchors } from "../hooks/useSyncAnchors";
 import { useSyncTeamExternalEvents } from "../hooks/useSyncExternalEvents";
+import { useSyncCodeChanges } from "../hooks/useCodeChanges";
 import { useSyncIssueSyncSources } from "../hooks/useSyncIssueSyncSources";
 import { useAdoptTimezone } from "../hooks/useAdoptTimezone";
 import { useSyncAgentDefinitions } from "../hooks/useSyncAgentDefinitions";
@@ -452,6 +453,8 @@ function HostFeeders() {
   // The team's git activity: the team feed reads it, and so does any page that
   // wants recent events without opening a scope of its own.
   useSyncTeamExternalEvents();
+  // The workspace's code changes, chg-N: the changes list, the boards and every pill's first paint read them.
+  useSyncCodeChanges();
   // Imported Linear/GitHub containers. Small, workspace-wide and read by the
   // integrations panel and any project surface that shows where its tasks
   // came from — one subscription rather than one per opened card.
@@ -777,8 +780,9 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
   const isOnModPage = pathname?.startsWith("/m/") ?? false;
   const isOnModObjectsPage = pathname?.startsWith("/objects/") ?? false;
   const isOnModObjectPage = pathname?.startsWith("/o/") ?? false;
-  // The daily edition sets its own 1180px column (changes-page.md 4).
+  // The list of changes and the daily edition each set their own column.
   const isOnChangesPage = pathname === "/changes";
+  const isOnEditionPage = pathname === "/edition";
   const isOnDeploysPage = pathname === "/deploys";
   // Prompts: a column per person, each its own scroll region.
   const isOnPromptsPage = pathname === "/prompts";
@@ -789,7 +793,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
   // isFullWidthRoute folds in the self-contained full-bleed pages (sessions,
   // admin) so the non-tab path matches the tab shell; the inbox check stays
   // explicit because it is source-aware, not just path-based.
-  const isFullWidthPage = isOnConversationPage || isOnCommitPage || isOnPRPage || isOnInboxPage || isOnTasksPage || isOnWorkflowsPage || isOnRoutinesPage || isOnTriggersPage || isOnSchedulesPage || isOnPlansPage || isOnGoalsPage || isOnCallsPage || isOnDocsPage || isOnCapabilitiesPage || isOnFilesPage || isOnVaultPage || isOnProjectsPage || isOnWindowsPage || isOnCrosstalkPage || isOnSessionMapPage || isOnRepoPage || isOnOrgPage || isOnChangesPage || isOnDeploysPage || isOnPromptsPage || isOnModPage || isOnModObjectsPage || isOnModObjectPage || isFullWidthRoute(pathname ?? "");
+  const isFullWidthPage = isOnConversationPage || isOnCommitPage || isOnPRPage || isOnInboxPage || isOnTasksPage || isOnWorkflowsPage || isOnRoutinesPage || isOnTriggersPage || isOnSchedulesPage || isOnPlansPage || isOnGoalsPage || isOnCallsPage || isOnDocsPage || isOnCapabilitiesPage || isOnFilesPage || isOnVaultPage || isOnProjectsPage || isOnWindowsPage || isOnCrosstalkPage || isOnSessionMapPage || isOnRepoPage || isOnOrgPage || isOnChangesPage || isOnEditionPage || isOnDeploysPage || isOnPromptsPage || isOnModPage || isOnModObjectsPage || isOnModObjectPage || isFullWidthRoute(pathname ?? "");
 
   // The rail is ONLY ever the session list — a conversation never renders
   // inside it (clicking a session promotes it to the stage instead; see

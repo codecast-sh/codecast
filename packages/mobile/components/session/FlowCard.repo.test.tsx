@@ -14,13 +14,15 @@ mock.module('react-native', () => ({
 mock.module('expo-router', () => ({ useRouter: () => ({ push: (r: string) => pushed.push(r) }) }));
 mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
-mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.3, useTheme: () => new Proxy({}, { get: () => '#000' }) }));
+mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.3, useTheme: () => new Proxy({}, { get: () => '#000' }), themedStyles: (f: (t: unknown) => unknown) => f(new Proxy({}, { get: () => '#000' })) }));
 mock.module('@/constants/fonts', () => ({ codeFont: {} }));
+mock.module('@expo/vector-icons/FontAwesome', () => ({ default: host('FontAwesome') }));
+mock.module('@/components/marks', () => ({ EntityKindIcon: host('Kind') }));
 mock.module('@/components/CodeRuns', () => ({ CodeRuns: host('CodeRuns') }));
 mock.module('@/components/CastDiff', () => ({ CastDiff: host('CastDiff') }));
 mock.module('@/components/decisions/DecisionCard', () => ({ DecisionCard: host('DecisionCard') }));
-mock.module('@/lib/linkRoutes', () => ({ mobileRouteForUrl: () => null }));
-mock.module('@/lib/links', () => ({ openAppRoute: () => {} }));
+mock.module('@/lib/linkRoutes', () => ({ mobileRouteForUrl: (u: string) => (u.startsWith('/changes/') ? u.replace('/changes/', '/change/') : null) }));
+mock.module('@/lib/links', () => ({ openAppRoute: (_r: unknown, to: string) => { pushed.push(to); } }));
 mock.module('./ResumeAtAction', () => ({ ResumeAtAction: host('ResumeAtAction') }));
 const sync = { ...(await import('@codecast/web/hooks/useSyncCollection')) };
 mock.module('@codecast/web/hooks/useSyncCollection', () => ({ ...sync, useSyncCollection: () => ({ ready: true }) }));
@@ -92,4 +94,17 @@ test("a run's page opens the flow that run ran, and no page for one the workspac
   expect(await link(SITE, flow('change@codecast'))).toBe(`/flow/${encodeURIComponent('change@codecast')}`);
   expect(await link(UM, flow('change', UM))).toBe(`/flow/${encodeURIComponent(`change@${UM}`)}`);
   expect(await link('acme/none', flow('change'))).toBeNull();
+});
+
+test('the card of a run that ships a change names it and opens it, in place of its task', async () => {
+  const run = { _id: 'r9', workflow_name: 'change', workflow_slug: 'change', repository: SITE, status: 'running', current_node_id: 'ci', node_statuses: [], created_at: 1, workspace: 'team:t1', task_short_id: 'ct-7' };
+  const show = async (row: Record<string, unknown>) => { useInboxStore.setState({ workflowRuns: { r9: row } } as any); return mount(<cards.FlowRunCard runId="r9" />); };
+  const { root, words } = await show({ ...run, change_short_id: 'chg-1', change_title: 'Say why it stopped' });
+  expect(words).toContain('Say why it stopped');
+  expect(words).not.toContain('ct-7');
+  root.findByProps({ testID: 'flow-card-change' }).props.onPress();
+  expect(pushed).toEqual(['/change/chg-1']);
+  const before = await show(run);
+  expect(before.words).toContain('ct-7');
+  expect(before.root.findAllByProps({ testID: 'flow-card-change' })).toHaveLength(0);
 });

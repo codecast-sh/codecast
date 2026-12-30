@@ -55,6 +55,7 @@ function mount() {
   return {
     rows: () => rows().map((n) => [words(n), n.props.accessibilityState?.selected]),
     said: () => rows().map((n) => n.props.accessibilityLabel),
+    field: () => r.root.findAll((n) => (n.type as unknown) === 'TextInput')[0]!,
     press: (label: string) => TestRenderer.act(() => { rows().find((n) => words(n) === label)!.props.onPress(); }),
   };
 }
@@ -97,6 +98,11 @@ describe('a sheet that picks several', () => {
     expect(mount().said()).toEqual(['GitHub (4)', undefined]);
   });
 
+  test('a menu row reads its words and their detail, never its icon', () => {
+    popups.showActionSheet('Change', [{ label: 'Drop', icon: 'trash-2', onPress: () => {} }, { label: 'Merge', detail: 'main', icon: 'git-merge', onPress: () => {} }]);
+    expect(mount().said().slice(0, 2)).toEqual(['Drop', 'Merge, main']);
+  });
+
   test('an ordinary sheet goes with the tap and offers Cancel', () => {
     let ran = 0;
     popups.showActionSheet('Sort By', [{ label: 'Priority', onPress: () => { ran += 1; } }]);
@@ -131,5 +137,28 @@ describe('a sheet that picks several', () => {
     const s = mount();
     expect(s.rows().map(([label]) => label)).toEqual(['Priority', 'Cancel']);
     expect((popups.usePopups.getState().queue[0] as { subscribe?: unknown }).subscribe).toBeUndefined();
+  });
+});
+
+describe('Return in a prompt', () => {
+  const ask = (o: object) => {
+    const sent: string[] = [];
+    popups.appPrompt('Why', { confirm: 'Go', onSubmit: (t: string) => { sent.push(t); }, ...o } as never);
+    const s = mount();
+    TestRenderer.act(() => { s.field().props.onChangeText('because'); });
+    TestRenderer.act(() => { s.field().props.onSubmitEditing(); });
+    return { sent, up: s.rows().length > 0, press: s.press };
+  };
+
+  test('sends the words it asked for', () => {
+    const p = ask({});
+    expect([p.sent, p.up]).toEqual([['because'], false]);
+  });
+
+  test('never drops a change: the reason may be left out, and the button is what acts', () => {
+    const p = ask({ optional: true, destructive: true });
+    expect([p.sent, p.up]).toEqual([[], true]);
+    p.press('Go');
+    expect(p.sent).toEqual(['because']);
   });
 });

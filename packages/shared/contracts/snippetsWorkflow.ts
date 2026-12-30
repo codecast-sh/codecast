@@ -14,10 +14,10 @@ export const WORKFLOW_SNIPPET = `
 Workflows are DOT graphs with loops, conditions and approval gates, bound to a task or plan (\`cast workflow run flow.cast --task ct-N\`). Flows are the team's library of them: whole flows that take a change to done, and segments (check, review, eval, decide, ship). Run a library flow that fits; extend one and fill its slots when a step needs this change's own work; write a whole flow only when nothing fits.
 
 \`\`\`bash
-cast flow ls                        # the library, the workspace's default flow marked
-cast flow run                       # this session's own edits through the default flow
-cast flow run change                # or through a library flow by name
-cast flow run - <<'EOF' … EOF       # a flow written here (extends a backbone, or whole)
+cast flow ls                    # the library, the workspace's default flow marked
+cast flow run --summary "<why>"  # this session's edits, default flow
+cast flow run change            # or through a library flow by name
+cast flow run - <<'EOF' … EOF   # a flow written here (extends a backbone, or whole)
 \`\`\`
 
 To add a check to the project's pipeline or tweak a station's prompt (Review's, say), run \`cast flow edit\` (\`cast flow edit change add lint --after pr --fix brief --run "bun run lint"\`), never a rewrite of the flow file.
@@ -32,10 +32,10 @@ export const WORKFLOW_REFERENCE = `
 cast workflow run flow.cast --task ct-N     # or --plan pl-N; the dashboard shows progress and gate buttons
 cast workflow list                          # available templates
 cast workflow push                          # push a workflow to the web UI
-cast workflow runs [--task ct-N|--plan pl-N] # status, task, current node, gate, a failed run's reason (-l: machine, run id)
-cast workflow show ct-N                     # one run: each station's status, time, outcome and session
-cast workflow cancel ct-N --reason "<why>"  # stop a run; the why (superseded, stuck, wrong change, dropped) stays on it
-cast workflow resume ct-N --at verify       # a failed run again from a station (id or label)
+cast workflow runs [--change chg-N|--task ct-N|--plan pl-N] # status, change or task, current node, gate, a failed run's reason (-l: machine, run id)
+cast workflow show chg-N                    # one run, by its change or task (ct-N): each station's status, time, outcome and session
+cast workflow cancel chg-N --reason "<why>" # stop a run; the why (superseded, stuck, wrong change, dropped) stays on it
+cast workflow resume chg-N --at verify      # a failed run again from a station (id or label)
 cast role line @handle [--set <slug>]       # read or set the workflow a role's tasks run on (default: line)
 cast flow profile                           # this repo's flow: commands, finders, limits, where each value comes from
 cast flow set <key> <value> | unset <key>   # edit .codecast/line.toml in place: checked, then published to the app
@@ -58,12 +58,12 @@ digraph my_flow {
 }
 \`\`\`
 
-A node with \`flow="<slug>"\` runs that segment in place: its steps join the graph under the node's name, its plain ends go on by the node's own edges, and \`<node>.exit\` in their conditions names which end it reached. A segment's stop ends the run in its words, unless the node routes \`outcome = failure\`. A flow says what it is on its graph line (\`graph [kind="segment", label="Review", description="...", takes="task,branch"]\`). The \`label\` is the flow's name wherever a person meets it, on the chip beside its sessions and decisions and on its runs: one or two plain words a teammate would say, such as "Change" or "Review", with what it does in \`description\`. A graph that declares a kind joins the pool, and the repo's own flows live in \`.codecast/flows/<slug>.cast\`.
+A node with \`flow="<slug>"\` runs that segment in place: its steps join the graph under the node's name, its plain ends go on by the node's own edges, and \`<node>.exit\` in their conditions names which end it reached. A segment's stop ends the run in its words, unless the node routes \`outcome = failure\`. A flow says what it is on its graph line (\`graph [kind="segment", label="Review", description="...", takes="task,branch"]\`). \`takes="change,branch"\` says it can run a change that no task asked for: its scripts, prompts and commands then name the work \`$run_ref\` (the change, else the task) and say things with \`cast flow note\`, never \`$task_id\`. The \`label\` is the flow's name wherever a person meets it, on the chip beside its sessions and decisions and on its runs: one or two plain words a teammate would say, such as "Change" or "Review", with what it does in \`description\`. A graph that declares a kind joins the pool, and the repo's own flows live in \`.codecast/flows/<slug>.cast\`.
 
 \`\`\`bash
 cast flow show <flow>               # its steps, who does each, where each sends the work, and its slots
 cast flow validate <flow|file|->    # read it with its segments and slots expanded and name what is missing
-cast flow run [flow] --task ct-N    # a task's change (or --branch, --pr); no flow: the workspace's default; no change: this session's own edits
+cast flow run [flow] --task ct-N    # a task's change (or --change chg-N, --branch, --pr); --title and --summary say what it is; no flow: the workspace's default; no change: this session's own edits
 cast flow import <wf_id>            # a Workflow-tool run becomes a flow: your draft until you make it general, then cast flow publish
 cast flow publish <flow>            # a repo flow into the team's pool, on the Line page's Flows view
 \`\`\`

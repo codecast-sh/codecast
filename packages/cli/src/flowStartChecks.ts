@@ -18,6 +18,10 @@ export type FlowStart = {
   pr?: boolean;
   /** The task the run binds to; undefined for one the start makes. */
   task?: string;
+  /** The name an earlier run here gave this change's branch and worktree (runNames.ts earlierRunName). */
+  runName?: string | null;
+  /** The flow takes a change, which the start asks the server for next: whose live run holds it is that answer's. */
+  recorded?: boolean;
   /** `task` was named by the caller, so nothing has read it yet. */
   taskNamed?: boolean;
   /** A session's change, as read. */
@@ -110,16 +114,16 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
     if (held) throw new Error(held);
   }
 
-  const { runSlug } = await import("./workflow/runner.js");
+  const { runSlug } = await import("./workflow/runNames.js");
   const { checkRunBranchVia, earlierRunTree, uncommitted } = await import("./workflow/runBranch.js");
-  // A task not made yet has no branch or tree of its own.
-  const worktree = s.task ? runSlug(s.graph, { task_id: s.task }, "run") : null;
+  // A change or task not made yet has no branch or tree of its own.
+  const worktree = s.runName ?? (s.task ? runSlug(s.graph, { task_id: s.task }, "run") : null);
   const onto = s.branch ?? (worktree ? `codecast/${worktree}` : null);
   const hasChange = !!(s.branch || s.preview || s.checkoutGitDir);
   // The worktree an earlier run of this change made, which this run takes over (a placed run's is on its own machine).
   const tree = worktree ? await workspaceTree(s.top, worktree) : null;
   const takesOver = tree && hasChange && !s.placedOn ? tree : null;
-  const holder = onto ? await checkRunBranchVia(s.top, worktree, onto, { task: s.task, rewrites: !s.branch, runsOwn: takesOver?.path }, deps.cliPost) : null;
+  const holder = onto ? await checkRunBranchVia(s.top, worktree, onto, { task: s.task, byChange: s.recorded, rewrites: !s.branch, runsOwn: takesOver?.path }, deps.cliPost) : null;
   // The start takes that worktree over only from the checkout it was made from (`cast ws acquire` looks in no other), and
   // from inside it would detach it, or find this very command at work there: either way it would refuse, partway.
   if (takesOver) {
@@ -171,7 +175,7 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
       if (aside.busy.length) unchecked.push(`whether what runs in the earlier run's worktree ${earlier} stops: ${aside.busy.slice(0, 5).join(", ")}`);
     }
   }
-  if (!s.task) unchecked.push("whether a task can be made for the change");
+  if (!s.task) unchecked.push(s.recorded ? "whether the server records the change, and a task where the run needs one" : "whether a task can be made for the change");
   if (!s.branch && hasChange) unchecked.push("whether the change can be committed onto its branch");
   if (hasChange) unchecked.push("whether the run's worktree can be made and its setup passes");
   unchecked.push("whether the server takes the run (its machine's room, the team's live flow)");

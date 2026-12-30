@@ -562,7 +562,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { key: 'r', action: 'threads.reply', when: 'threads', description: 'Reply — focus the composer' },
   { key: 'o', action: 'threads.openIn', when: 'threads', description: 'Open the task, room or page' },
   { key: 'shift+i', action: 'threads.markAllRead', when: 'threads', description: 'Mark every thread in the view read' },
-  // The Changes edition (components/changes, spec 6.1). The page activates
+  // The daily edition (components/changes, spec 6.1). The page activates
   // the context while it is the active pane and its handlers decline
   // otherwise. Escape fires from the filter field too, so it can clear it.
   { key: 't', action: 'changes.today', when: 'changes', noRepeat: true, description: 'Back to today' },

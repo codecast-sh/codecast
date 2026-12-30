@@ -4,11 +4,12 @@
 // that never reports, a deploy that failed) also records a fingerprint, keyed
 // by the repository and the breakage the exit names (`shared="main_red"`), and
 // files a flowstop signal, held while it is the only change
-// stopped that way. Once held or attached stops come from two runs on two
-// different open tasks, each its task's newest run and stopped within a day,
-// their cause is an incident: it goes to the workspace's @release, or where it
-// has none to the role lib/orgAccess machineryRole names, every run it
-// holds is marked with it, and each run's task waits on it. Ground and the line
+// stopped that way. Once held or attached stops come from runs of two
+// different open changes (two tasks, for runs with no change), each its
+// change's newest run and stopped within a day, their cause is an incident: it
+// goes to the workspace's @release, or where it has none to the role
+// lib/orgAccess machineryRole names, every run it holds is marked with it, and
+// each run's task, when it has one, waits on it. Ground and the line
 // leave it alone (holdsFlowStop). When it closes, each of those runs still
 // stopped by it, and not replaced by a newer run of its task, resumes at its
 // station: queued where a line carries out the queue, else at once on its
@@ -29,7 +30,10 @@ import { siteUrl } from "./lib/siteUrl";
 import { runWorkflowOf } from "./lib/runGraph";
 import { openUpstream, taskByRef } from "./lib/taskGraph";
 import { commitSignal, heldSignals, moveProblemSignals, normalizeSignal, openCauseOfHeld } from "./signals";
-import { addDepCore, handTask, insertTaskComment } from "./tasks";
+import { addDepCore, handTask } from "./tasks";
+import { worksOf } from "./lib/changeKey";
+import { standsForChange } from "./lib/changeGate";
+import { noteOnRun, runRefOf } from "./lib/runNotes";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { runMachine } from "./lib/runMachine";
 import { resumeFailedRunCore } from "./failedRunResume";
@@ -185,7 +189,7 @@ export async function recordRunStop(ctx: any, runId: Id<"workflow_runs">, now: n
   // from the breakage's name alone: it reaches @release's session (tasks.announceAssignment), where neither stop
   // text (station output) nor the flow file's labels may.
   const heldSince = now - LIVE_STOP_MS;
-  const changes = filed.task_id ? 0 : (await stopsOfTasks(ctx, await heldSignals(ctx, db.workspaceKey, fingerprint, heldSince), now)).tasks.size;
+  const changes = filed.task_id ? 0 : (await stopsOfWorks(ctx, await heldSignals(ctx, db.workspaceKey, fingerprint, heldSince), now)).works;
   const title = `${breakage && BREAKAGE_NAME.test(breakage) ? breakage : "A shared stop"} on ${changes} changes`;
   const causeId = filed.task_id ?? (changes >= 2 ? await openCauseOfHeld(ctx, db, signal, now, { title, heldSince }) : null);
   if (causeId) await openIncidentIfShared(ctx, causeId, now);
@@ -211,13 +215,19 @@ export async function standsForTask(ctx: any, run: Doc<"workflow_runs">, workspa
   return String(newest?._id) === String(run._id);
 }
 
+/** Whether a run still speaks for its work: its change, which names the one run that ships it (changes.md CH10), else its task. */
+export async function standsForRun(ctx: any, run: Doc<"workflow_runs">, workspace?: string): Promise<boolean> {
+  if (!run.change_id) return standsForTask(ctx, run, workspace);
+  return (workspace === undefined || run.workspace === workspace) && standsForChange(ctx, run);
+}
+
 /**
  * The runs some flowstop signals are about that are still stopped by them
- * (failed, last stop under that signal's key, standing for an open task), and
- * their tasks. A run counts only while its stop is live (LIVE_STOP_MS), or
+ * (failed, last stop under that signal's key, standing for an open change),
+ * and how many changes they are of. A run counts only while its stop is live (LIVE_STOP_MS), or
  * once `causeId` already holds it: an incident keeps the runs it marked.
  */
-async function stopsOfTasks(ctx: any, rows: Doc<"signals">[], now: number, causeId?: Id<"tasks">): Promise<{ runs: Doc<"workflow_runs">[]; tasks: Set<string> }> {
+async function stopsOfWorks(ctx: any, rows: Doc<"signals">[], now: number, causeId?: Id<"tasks">): Promise<{ runs: Doc<"workflow_runs">[]; works: number }> {
   const runs = new Map<string, Doc<"workflow_runs">>();
   for (const row of rows) {
     if (row.source !== FLOW_STOP_SOURCE) continue;
@@ -229,29 +239,30 @@ async function stopsOfTasks(ctx: any, rows: Doc<"signals">[], now: number, cause
     if (causeId && String(run.task_id) === String(causeId)) continue;
     const held =!!causeId && String(run.incident_task_id ?? "") === String(causeId);
     if (!held && now - run.updated_at > LIVE_STOP_MS) continue;
-    if (await standsForTask(ctx, run, row.workspace)) runs.set(String(id), run);
+    if (await standsForRun(ctx, run, row.workspace)) runs.set(String(id), run);
   }
-  return { runs: [...runs.values()], tasks: new Set([...runs.values()].map((r) => String(r.task_id))) };
+  return { runs: [...runs.values()], works: worksOf([...runs.values()]) };
 }
 
 /**
- * A cause holding stops of two or more runs on different tasks is an
- * incident: assigned to the workspace's @release when it has one and nobody
- * holds it yet, and each run it holds marked with it and its task blocked by
- * it. One run stopping twice, or two runs of one task, is not an incident.
+ * A cause holding stops of runs of two or more changes is an incident:
+ * assigned to the workspace's @release when it has one and nobody holds it
+ * yet, and each run it holds marked with it and its task, when it has one,
+ * blocked by it. One run stopping twice, or two runs of one change, is not an
+ * incident.
  * Every write is skipped when already made, so a repeat changes nothing.
  */
 export async function openIncidentIfShared(ctx: any, causeId: Id<"tasks">, now: number): Promise<boolean> {
   const cause: Doc<"tasks"> | null = await ctx.db.get(causeId);
   if (!cause || isTerminalTaskStatus(cause.status)) return false;
   const rows: Doc<"signals">[] = await ctx.db.query("signals").withIndex("by_task", (q: any) => q.eq("task_id", cause._id)).order("desc").take(CAUSE_SIGNALS_READ);
-  const { runs, tasks } = await stopsOfTasks(ctx, rows, now, causeId);
-  if (tasks.size < 2) return false;
+  const { runs, works } = await stopsOfWorks(ctx, rows, now, causeId);
+  if (works < 2) return false;
   if (!cause.assignee) {
     // Routing, so the team the cause flows to (team_id), never its access key.
     const release = await machineryRole(ctx, cause.team_id ? { team_id: cause.team_id } : { scope_user_id: cause.user_id });
     // Handed by the cause's owner, the system's own act, not by whichever run happened to read first.
-    if (release) await handTask(ctx, cause, String(release._id), cause.user_id, `The same stop on ${tasks.size} changes`, now);
+    if (release) await handTask(ctx, cause, String(release._id), cause.user_id, `The same stop on ${works} changes`, now);
   }
   // One run's edge never fails the stop (or the close) that got here. A task the cause already waits on (the fix
   // @release set it blocked by, stopping at the same exit) is the incident's own work, like the cause itself: never
@@ -260,7 +271,7 @@ export async function openIncidentIfShared(ctx: any, causeId: Id<"tasks">, now: 
   const upstream = ws ? await openUpstream(ctx, cause, ws).catch(() => null) : null;
   for (const run of runs) {
     if (String(run.incident_task_id ?? "") === String(causeId)) continue;
-    const task: Doc<"tasks"> | null = await ctx.db.get(run.task_id!);
+    const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
     if (task && upstream?.has(task.short_id)) continue;
     await ctx.db.patch(run._id, { incident_task_id: causeId });
     if (!task || !upstream || isTerminalTaskStatus(task.status)) continue;
@@ -360,24 +371,15 @@ async function cannotGoOn(ctx: { db: any }, run: Doc<"workflow_runs">, queued: b
   return null;
 }
 
-/** The task's newest comments read to see whether a note is already there. */
-const NOTES_READ = 30;
-
-/** A note on the run's task, unless it already says exactly that: an incident can close, reopen and close again. */
-async function noteOnce(ctx: any, taskId: Id<"tasks">, text: string): Promise<void> {
-  const recent: Doc<"task_comments">[] = await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", taskId)).order("desc").take(NOTES_READ);
-  if (!recent.some((c) => c.text === text)) await insertTaskComment(ctx, taskId, { author: "codecast", text, comment_type: "note" });
-}
-
 /**
  * One run a closed incident stopped, resumed at its station: queued for a
  * line's run where a line carries out the queue, else at once on its machine,
  * as `cast workflow resume --at` does. Read again here, since the run may have
  * moved since the close: a run resumed, completed (a later deploy took its
  * change live), queued since, stopped since by something else, or replaced by
- * a newer run of its task is left as it is, as is one that cannot be resumed
+ * a newer run of its change is left as it is, as is one that cannot be resumed
  * from here (a trial's, its task closed). One that cannot go on (cannotGoOn:
- * its machine away, its pull request closed) stays failed too, and its task says why: on
+ * its machine away, its pull request closed) stays failed too, and its change and its task say why: on
  * Dec 2 ct-104339's run was resumed for a closed pull request in a deleted
  * checkout, and read running for 29 hours with nothing working on it.
  */
@@ -387,12 +389,12 @@ export const resumeIncidentRun = internalMutation({
     const run: Doc<"workflow_runs"> | null = await ctx.db.get(args.run_id);
     const cause: Doc<"tasks"> | null = await ctx.db.get(args.cause_id);
     if (!run || !cause || run.resume_queued || !run.stop_station || String(run.incident_task_id ?? "") !== String(cause._id) || !stoppedBy(run, cause)) return false;
-    if (!(await standsForTask(ctx, run))) return false;
-    const task: Doc<"tasks"> = (await ctx.db.get(run.task_id!))!;
+    if (!(await standsForRun(ctx, run))) return false;
     const queue = await lineResumes(ctx, run);
-    const stuck = await cannotGoOn(ctx, run, queue, `cast workflow resume ${task.short_id} --at ${run.stop_station}`, Date.now());
+    const stuck = await cannotGoOn(ctx, run, queue, `cast workflow resume ${await runRefOf(ctx, run)} --at ${run.stop_station}`, Date.now());
     if (stuck) {
-      await noteOnce(ctx, task._id, `Not resumed when ${cause.short_id} closed: ${stuck.why}. The run stays failed. ${stuck.next}`);
+      // An incident can close, reopen and close again.
+      await noteOnRun(ctx, run, { kind: "note", author: "codecast", once: true, copy: true, text: `Not resumed when ${cause.short_id} closed: ${stuck.why}. The run stays failed. ${stuck.next}` });
       return false;
     }
     try {
@@ -412,7 +414,7 @@ export type FlowStopIncident = {
   title: string;
   status: string;
   assignee: string | null;
-  runs: Array<{ run_id: Id<"workflow_runs">; task_short_id: string | null; station: string | null; stopped_at: number }>;
+  runs: Array<{ run_id: Id<"workflow_runs">; task_short_id: string | null; change_short_id?: string | null; station: string | null; stopped_at: number }>;
 };
 
 /**
@@ -438,9 +440,9 @@ export async function openFlowStopIncidents(ctx: any, workspace: string): Promis
     const marked: Doc<"workflow_runs">[] = await ctx.db.query("workflow_runs").withIndex("by_incident_status", (q: any) => q.eq("incident_task_id", cause._id).eq("status", "failed")).take(INCIDENT_RUNS_READ);
     const runs: FlowStopIncident["runs"] = [];
     for (const r of marked) {
-      if (!stoppedBy(r, cause) || !(await standsForTask(ctx, r))) continue;
-      const task: Doc<"tasks"> | null = await ctx.db.get(r.task_id!);
-      runs.push({ run_id: r._id, task_short_id: task?.short_id ?? null, station: r.stop_station ?? null, stopped_at: r.updated_at });
+      if (!stoppedBy(r, cause) || !(await standsForRun(ctx, r))) continue;
+      const task: Doc<"tasks"> | null = r.task_id ? await ctx.db.get(r.task_id) : null;
+      runs.push({ run_id: r._id, task_short_id: task?.short_id ?? null, change_short_id: (r.change_id && (await ctx.db.get(r.change_id))?.short_id) ?? null, station: r.stop_station ?? null, stopped_at: r.updated_at });
     }
     if (!runs.length) continue;
     out.push({ task_id: cause._id, short_id: cause.short_id, title: cause.title, status: cause.status, assignee: cause.assignee ?? null, runs });

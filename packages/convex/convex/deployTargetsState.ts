@@ -11,11 +11,14 @@ import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySessio
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts/deploys";
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
+import { commitBySha, targetDeploys } from "./lib/commitOnMain";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { ownDevice } from "./lib/ownDevice";
 import { linkReaderFor, type LinkReader } from "./lib/access";
 import { sessionPriorityReader, type SessionPriority } from "./lib/sessionPriority";
 import { deployNoteHeadline, type DeployTargetBehind } from "@codecast/shared/contracts/lineDeploy";
+
+export { commitBySha, targetDeploys };
 
 const DAY = 86_400_000;
 /** Commits on main read for one target's queue. */
@@ -26,19 +29,6 @@ const QUEUE_SHOWN = 50;
 const HISTORY = 12;
 
 // ── the waiting queue and each target's state ────────────────────────────────
-
-export async function commitBySha(ctx: any, repository: string, sha: string): Promise<Doc<"commits"> | null> {
-  const s = sha.toLowerCase();
-  if (s.length === 40) {
-    const rows: Doc<"commits">[] = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", s)).take(10);
-    return rows.find((c) => c.repository === repository) ?? null;
-  }
-  // A short sha (a source's marker names a release by its first 9 characters): the commit it is a prefix of.
-  if (!/^[0-9a-f]{7,39}$/.test(s)) return null;
-  const rows: Doc<"commits">[] = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.gte("sha", s).lt("sha", `${s}~`)).take(20);
-  const mine = rows.filter((c) => c.repository === repository && c.sha.startsWith(s));
-  return mine.find((c) => c.main_at != null) ?? mine[0] ?? null;
-}
 
 /** A commit's place in main's order (commits.main_at), in its repository when named, else in whichever repository put it on main. */
 export async function mainAtOf(ctx: any, repository: string | null | undefined, sha: string): Promise<number | null> {
@@ -238,7 +228,7 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title });
   }
   const tasks = [];
-  for (const id of new Set([...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)), ...d.carries.map((c) => String(c.task_id))])) {
+  for (const id of new Set([...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)), ...d.carries.flatMap((c) => (c.task_id ? [String(c.task_id)] : []))])) {
     if (!caches.task.has(id)) caches.task.set(id, await ctx.db.get(id as Id<"tasks">));
     const t = caches.task.get(id);
     if (t && (!reader || (await reader.may("tasks", t)))) tasks.push({ task_id: id, short_id: t.short_id ?? null, title: t.title ?? null });
@@ -273,14 +263,6 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     live_at: d.live_at ?? null,
     finished_at: d.finished_at ?? null,
   };
-}
-
-export async function targetDeploys(ctx: any, workspace: string, target: string, take = 60): Promise<Doc<"deploys">[]> {
-  return await ctx.db
-    .query("deploys")
-    .withIndex("by_workspace_target_created", (q: any) => q.eq("workspace", workspace).eq("target", target))
-    .order("desc")
-    .take(take);
 }
 
 /** Deploys read for the ones that took a push out before it was heard. */

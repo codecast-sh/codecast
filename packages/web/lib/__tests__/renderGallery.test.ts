@@ -159,7 +159,15 @@ describe("render gallery", () => {
     const shared = new Set(["summary", "handoff", "context", "ask"]);
     expect(cardCategories.filter((c) => !shared.has(c) && !ran.has(c))).toEqual([]);
     // The dedicated cards: a session addressed by send/read, chat, decide, state.
-    for (const c of ["send", "read", "chat", "decide", "state"]) expect(ran.has(c), c).toBe(true);
+    for (const c of ["send", "read", "chat", "decide", "state", "change"]) expect(ran.has(c), c).toBe(true);
+  });
+
+  test("runs every verb of cast change, each on a change the gallery holds", () => {
+    const cli = read("cli/src/changeCommand.ts");
+    const verbs = [...cli.matchAll(/\.command\("(\w+)/g)].map((m) => m[1]).filter((v) => v !== "change");
+    expect(verbs.length).toBeGreaterThan(5);
+    const ran = casts.filter((c) => c!.category === "change").map((c) => c!.subcommand);
+    expect(verbs.filter((v) => !ran.includes(v))).toEqual([]);
   });
 
   test("shows every system subtype either app draws", () => {

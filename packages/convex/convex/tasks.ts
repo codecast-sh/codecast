@@ -29,7 +29,7 @@ import { assertDependencyEdges, offFrontierReason, openBlockersOf, orderFrontier
 import { patchDepMirror, writeEdges } from "./lib/taskEdges";
 import { addWaitsAtCreate, cliCaller, pendingReleases, tellReleased } from "./taskWaits";
 import { commentReaches, executionHintArgs, executionHintPatch, isEphemeralTask } from "./lib/taskExecution";
-import { bySystem, byUser, recordTaskChange, type TaskChangeBy } from "./lib/taskHistory";
+import { bySystem, byUser, recordTaskChange, taskMoves, type TaskChangeBy } from "./lib/taskHistory";
 import { afterDuplicateCleared, afterStatusEdges, foundDuringForCreate, redirectDependents, requireLiveReplacement, taskLinksOf } from "./taskLinks";
 import {
   MAX_TASK_DEPTH,
@@ -1106,7 +1106,7 @@ async function rollUpParentStart(ctx: any, task: any, newStatus: string | undefi
 // push, which is what keeps provider and codecast from echoing at each other
 // (S4.1).
 
-async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">) {
+export async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">) {
   if (!task?.external) return;
   await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId });
 }
@@ -2429,17 +2429,6 @@ export const update = mutation({
     // Did the parent actually change? (Reparent/detach need history + plan reconcile.)
     const parentChanged = "parent_id" in updates && String(updates.parent_id ?? "") !== String(task.parent_id ?? "");
 
-    // Record history for changed fields
-    const trackFields: [string, any, any][] = [];
-    if (nextStatus && nextStatus !== task.status) trackFields.push(["status", task.status, nextStatus]);
-    if (args.priority && args.priority !== task.priority) trackFields.push(["priority", task.priority, args.priority]);
-    if (args.title && args.title !== task.title) trackFields.push(["title", task.title, args.title]);
-    if ("assignee" in updates && updates.assignee !== task.assignee) trackFields.push(["assignee", task.assignee || "", updates.assignee || ""]);
-    if (parentChanged) trackFields.push(["parent", task.parent_id ?? "", updates.parent_id ?? ""]);
-    if (args.review_verdict) trackFields.push(["review_verdict", task.review_verdict?.verdict ?? "", args.review_verdict]);
-    if (args.labels) trackFields.push(["labels", task.labels, args.labels]);
-    if (args.blocked_by) trackFields.push(["blocked_by", prevDeps.blocked_by, args.blocked_by]);
-
     // A new edge on either side must stay in the workspace and not close a
     // loop (TG4). Edges join tasks by their stored access key, as addDep and
     // readiness judge them, never by the team the task is routed to (a team
@@ -2456,9 +2445,15 @@ export const update = mutation({
     // bot user; a hand keeps its host.
     const actor = await resolveActor(ctx, auth.userId, conv);
     const changedBy: TaskChangeBy = { user_id: actor.user_id, actor_type: actor.kind === "role" ? "agent" : "user", conversation_id: linkedConvId };
-    await recordTaskChange(ctx, task._id, changedBy, trackFields, now);
+    await recordTaskChange(ctx, task._id, changedBy, taskMoves(task, {
+      status: nextStatus || undefined, priority: args.priority || undefined, title: args.title || undefined, labels: args.labels, blocked_by: args.blocked_by,
+      review_verdict: args.review_verdict,
+      ...("assignee" in updates ? { assignee: updates.assignee ?? "" } : {}), ...(parentChanged ? { parent: updates.parent_id ?? "" } : {}),
+    }), now);
 
     await patchTask(ctx, task, updates);
+    // A run's verdict is on the run, whichever command its reviewer filed it with (changes.md CH11).
+    if (args.review_verdict && conv && task.workflow_run_id && (await ctx.db.get(task.workflow_run_id))?.change_id) await ctx.runMutation(internal.orgLineMerge.taskVerdict, { run_id: task.workflow_run_id, user_id: auth.userId, session_id: String(conv._id), verdict: args.review_verdict, note: args.review_note });
     if (priorityNote) await insertTaskComment(ctx, task._id, { author: actor.name || "unknown", text: priorityNote, comment_type: "note", conversation_id: conv?._id }, auth.userId);
     await schedulePushKeptTask(ctx, task, updates);
     if (hold) await noteMovedPastHold(ctx, task, hold, nextStatus ?? task.status, actor.name || "unknown", auth.userId);
@@ -3914,19 +3909,12 @@ export async function updateTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
   const hold = await holdingDecisionFor(ctx, task, nextStatus, statusWrite.statusId);
 
   const resolvedAssignee = updates.assignee || args.assignee;
-  // Record history for changed fields
-  const trackFields: [string, any, any][] = [];
-  if (nextStatus && nextStatus !== task.status) trackFields.push(["status", task.status, nextStatus]);
-  if (args.priority && args.priority !== task.priority) trackFields.push(["priority", task.priority, args.priority]);
-  if (args.title && args.title !== task.title) trackFields.push(["title", task.title, args.title]);
-  if (args.assignee !== undefined && resolvedAssignee !== task.assignee) trackFields.push(["assignee", task.assignee || "", resolvedAssignee || ""]);
-  if (updates.review_verdict) trackFields.push(["review_verdict", task.review_verdict?.verdict ?? "", updates.review_verdict.verdict]);
-  if (args.execution_status !== undefined && args.execution_status !== (task.execution_status || "")) trackFields.push(["execution_status", task.execution_status || "", args.execution_status || ""]);
   const parentChanged = "parent_id" in updates && String(updates.parent_id ?? "") !== String(task.parent_id ?? "");
-  if (parentChanged) trackFields.push(["parent", task.parent_id ?? "", updates.parent_id ?? ""]);
-  if (args.labels) trackFields.push(["labels", task.labels, args.labels]);
-
-  await recordTaskChange(ctx, task._id, byUser(userId), trackFields, now);
+  await recordTaskChange(ctx, task._id, byUser(userId), taskMoves(task, {
+    status: nextStatus || undefined, priority: args.priority || undefined, title: args.title || undefined, labels: args.labels,
+    review_verdict: updates.review_verdict?.verdict, execution_status: args.execution_status,
+    ...(args.assignee !== undefined ? { assignee: resolvedAssignee ?? "" } : {}), ...(parentChanged ? { parent: updates.parent_id ?? "" } : {}),
+  }), now);
 
   await patchTask(ctx, task, updates);
   await schedulePushKeptTask(ctx, task, updates);

@@ -19,6 +19,8 @@ const found: Record<string, [string, Make]> = {
   "a fork": ["fork", insert("conversations", (w, c) => ({ forked_from: c, user_id: w.me, session_id: "fork" }))],
   "a restored copy": ["fork", insert("conversations", (w, c) => ({ restored_from_conversation_id: String(c), user_id: w.me, session_id: "restored" }))],
   "a commit": ["commit", insert("commits", (_w, c) => ({ conversation_id: c }))],
+  "a part of a code change": ["commit", insert("code_change_writers", (_w, c) => ({ conversation_id: c }))],
+  "a code change it ships": ["workflow", insert("code_changes", (_w, c) => ({ writer_conversation_id: c }))],
   "a task link": ["task", insert("entity_conversations", (w, c) => ({ conversation_id: c, entity_type: "task", user_id: w.me }))],
   "a plan link": ["plan", insert("entity_conversations", (w, c) => ({ conversation_id: c, entity_type: "plan", user_id: w.me }))],
   "a finished schedule it made": ["task", insert("agent_tasks", (w, c) => ({ originating_conversation_id: c, user_id: w.me, status: "completed" }))],
@@ -175,6 +177,6 @@ describe("what the write paths do at once", () => {
 describe("the list of traces", () => {
   test("every trace the sweep is meant to find by index has a test above, and the rest say where they are caught", () => {
     const indexed = Object.entries(TEMPORARY_TRACES).filter(([, t]) => t.index).map(([table]) => table);
-    expect(indexed.sort()).toEqual(["agent_tasks", "chat_messages", "collab_grants", "commits", "conversation_read_grants", "conversations", "docs", "entity_conversations", "artifacts", "event_groups", "session_decisions", "pending_messages", "plans", "projects", "pull_request_sessions", "pull_requests", "session_guests", "session_owners", "session_team_owners", "tasks", "workflow_runs"].sort());
+    expect(indexed.sort()).toEqual(["agent_tasks", "chat_messages", "code_change_writers", "code_changes", "collab_grants", "commits", "conversation_read_grants", "conversations", "docs", "entity_conversations", "artifacts", "event_groups", "session_decisions", "pending_messages", "plans", "projects", "pull_request_sessions", "pull_requests", "session_guests", "session_owners", "session_team_owners", "tasks", "workflow_runs"].sort());
   });
 });

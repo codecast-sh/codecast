@@ -195,7 +195,8 @@ export function teamRowOfView(v: DeployView & { after?: TeamDeployRow["after"] }
     sessions: sessions.map((conversation_id) => ({ conversation_id })),
     ...(v.steps ? { steps: v.steps.map(({ id, status }) => ({ id, status })) } : {}),
     commit_rows: v.commits.map((c) => ({ sha: c.sha, subject: c.subject, ...(c.author ? { author: c.author } : {}), ...(c.conversation_id ? { conversation_id: String(c.conversation_id) } : {}) })),
-    tasks: v.carries.map((c) => ({ short_id: c.task_short_id, title: c.task_title })),
+    // A carried change with no task is no task: the Changes view finds it by its commits (changeRows.ts).
+    tasks: v.carries.flatMap((c) => (c.task_short_id ? [{ short_id: c.task_short_id, title: c.task_title }] : [])),
     // How the push got there, as a list row carries it: the names stay on the view.
     dirty: v.dirty ?? null,
     machine: v.machine ?? null,

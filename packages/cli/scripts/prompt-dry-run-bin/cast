@@ -191,6 +191,8 @@ is_read() {
     pr) case "${2:-}" in ls|show|events|threads) return 0 ;; *) return 1 ;; esac ;;
     # A person's priorities, listed, opened or charted; every other verb writes, and `run` starts a paid pass.
     priorities) case "${2:-}" in ls|show|history) return 0 ;; *) return 1 ;; esac ;;
+    # A code change read; create, link, edit, drop and note write.
+    change) case "${2:-}" in ls|show) return 0 ;; *) return 1 ;; esac ;;
     # Team chat's reads; marking read is its own verb (/cli/chat/mark-read).
     chat) case "${2:-}" in read|thread|channels|ls|search) return 0 ;; *) return 1 ;; esac ;;
     # show, ls, kit (the report page kit: its guide, or a page written as

@@ -313,6 +313,8 @@ export function notificationRoute(
   if (entityType === "deploy") return `/deploys?deploy=${encodeURIComponent(entityId)}`;
   // A priority by its short id: its page (one passed to you).
   if (entityType === "priority") return `/priorities/${encodeURIComponent(entityId)}`;
+  // A code change by its short id: its page.
+  if (entityType === "change") return `/changes/${encodeURIComponent(entityId)}`;
   // A role's page opens on its Scope tab, where a person who reports to it
   // reads their goals with what moved and what stalled.
   if (entityType === "org_role") return `/org/${entityId}`;

@@ -6,9 +6,11 @@
 // updating whenever anything in that loop changed.
 import { browserPathLabel, isBrowserRoutePath } from "./browserPane";
 import { isConvexId, orgObjectOfRef } from "@codecast/shared/entities";
+import { changeRefOf } from "@codecast/shared/contracts/codeChange";
 import { orgRefOfPath } from "../components/org/company/sheetStack";
 import { conversationIdFromPath, directConversationId, shareTokenInPath } from "./desktopHandoff";
 import { changesDayLabel } from "./changesDay";
+import { editionHref } from "./changesEdition";
 import { modTabLabel, objectTabLabel } from "./mods/label";
 import { weekMonday } from "@codecast/shared/changes";
 import { codecastEvalsPaths } from "../components/evals/evalsPaths";
@@ -68,6 +70,11 @@ export function pathLabel(path: string): string {
   if (clean.startsWith("/docs/")) return "Doc";
   if (clean.startsWith("/plans/")) return "Plan";
   if (clean.startsWith("/priorities/") && clean.split("/")[2]) return "Priority";
+  // A code change titles by the handle people quote (`Change chg-7`).
+  if (clean.startsWith("/changes/") && clean.split("/")[2]) {
+    const ref = changeRefOf(clean.split("/")[2]);
+    return ref ? `Change ${ref}` : "Change";
+  }
   // A company object on the Org screen titles by its kind and the handle
   // people quote (`Goal in-2`, `Role or-7`, `@samvit`); tabTitle upgrades it
   // to the object's name from the store. A project's is not readable, so it
@@ -92,25 +99,27 @@ export function pathLabel(path: string): string {
       if (op && /^op-\d+$/i.test(op)) return `Proposal ${op.toLowerCase()}`;
     } catch {}
   }
-  // A Changes tab names the edition it shows: a week by its Monday ("Changes,
-  // week of Mon 28 Sep"), which outranks the day a week URL keeps for the
-  // return to day mode, else a day ("Changes, Fri 2 Oct"). With neither in
-  // the query it is today's, and the bare name says so.
   if (clean === "/mods") return "Mods";
   if (clean === "/agent-features") return "Agent features";
   if (clean.startsWith("/m/")) return modTabLabel(clean);
   if (clean.startsWith("/objects/") || clean.startsWith("/o/")) return objectTabLabel(clean);
-  if (clean === "/changes") {
+  // An edition tab names the edition it shows: a week by its Monday ("Daily
+  // edition, week of Mon 28 Sep"), which outranks the day a week URL keeps for
+  // the return to day mode, else a day ("Daily edition, Fri 2 Oct"). With
+  // neither in the query it is today's, and the bare name says so. An old
+  // /changes link to it titles the same until it forwards.
+  if (clean === "/edition" || editionHref(path)) {
     try {
       const q = new URLSearchParams(path.split("#")[0].split("?")[1] ?? "");
       const w = q.get("w");
       const monday = w ? weekMonday(w) : null;
-      if (monday) return `Changes, week of ${changesDayLabel(monday)}`;
+      if (monday) return `Daily edition, week of ${changesDayLabel(monday)}`;
       const day = changesDayLabel(q.get("d"));
-      if (day) return `Changes, ${day}`;
+      if (day) return `Daily edition, ${day}`;
     } catch {}
-    return "Changes";
+    return "Daily edition";
   }
+  if (clean === "/changes") return "Changes";
   if (clean === "/prompts") {
     const day = changesDayLabel(new URLSearchParams(path.split("#")[0].split("?")[1] ?? "").get("d"));
     return day ? `Prompts, ${day}` : "Prompts";

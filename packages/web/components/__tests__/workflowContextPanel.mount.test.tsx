@@ -98,7 +98,7 @@ describe("WorkflowContextPanel", () => {
       expect(container.textContent).not.toContain("squash-rebase");
       expect(container.textContent).not.toContain("Open the run");
       // The aggregate header still says where the run is.
-      expect(container.textContent).toContain("polish");
+      expect(container.textContent).toContain("Polish");
     } finally {
       unmount();
     }
@@ -110,7 +110,7 @@ describe("WorkflowContextPanel", () => {
       await act(() => { container.querySelector("button")!.click(); });
       expect(container.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
       expect(container.textContent).toContain("squash-rebase");
-      expect(container.textContent).toContain("polish");
+      expect(container.textContent).toContain("Polish");
       expect(container.textContent).toContain("Open the run");
       expect(container.querySelector(`a[href="/workflows/runs/${RUN_ID}"]`)).not.toBeNull();
     } finally {

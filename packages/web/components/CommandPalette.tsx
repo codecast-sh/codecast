@@ -46,6 +46,7 @@ import { deviceDisplayName, deviceWakesOnUse, rosterDeviceOf, type Device } from
 import { useBulkMoveSessions, useMoveTargets } from "../hooks/useBulkMoveSessions";
 import { useInboxSelection } from "../lib/inboxSelection";
 import { useVaultStore } from "../store/vaultStore";
+import { PaletteChanges } from "./changes/PaletteChanges";
 import { PaletteSecrets } from "./secrets/PaletteSecrets";
 import { filesHref, isFilesPath } from "../lib/vault/vaultHref";
 import { openFiles } from "../lib/filesPane";
@@ -1753,13 +1754,13 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const chatOn = useTeamFeature("chat");
   const callsOn = useCallsAvailable();
   const orgOn = useWorkspaceFeature("org");
-  const changesOn = useTeamFeature("changes");
+  const editionOn = useTeamFeature("changes");
   // Modern lists the rail's pages under the rail's names (lib/navPagesModern),
   // Flows among them where the workspace has it, as the Modern rail does.
   const modernStyle = useIsModernStyle();
   const flowsOn = useWorkspaceFeature("line");
   const prioritiesOn = useAnyWorkspaceFeature("priorities");
-  const featuresOn: Partial<Record<TeamFeatureKey, boolean>> = { chat: chatOn, calls: callsOn, org: orgOn, changes: changesOn, line: modernStyle && flowsOn, priorities: prioritiesOn };
+  const featuresOn: Partial<Record<TeamFeatureKey, boolean>> = { chat: chatOn, calls: callsOn, org: orgOn, changes: editionOn, line: modernStyle && flowsOn, priorities: prioritiesOn };
   const featureOn = (f: TeamFeatureKey | undefined) => !f || featuresOn[f];
 
   // "Recently Visited" — the unified recents rail (sessions, chip views,
@@ -3142,7 +3143,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 e.preventDefault();
                 const store = useInboxStore.getState();
                 // A role has no collection of its own: its row is the stub below, by its short id.
-                const collection = ({ session: store.sessions, task: store.tasks, doc: store.docs, plan: store.plans, project: store.projects, trigger: store.agentTasks, initiative: store.initiatives } as Partial<Record<PaletteTargetType, Record<string, any>>>)[type];
+                const collection = ({ session: store.sessions, task: store.tasks, doc: store.docs, plan: store.plans, project: store.projects, trigger: store.agentTasks, initiative: store.initiatives, change: store.codeChanges } as Partial<Record<PaletteTargetType, Record<string, any>>>)[type];
                 const row = collection?.[id] || (type === "session" ? recentSessions.find(row => row._id === id) : undefined) || { _id: id, title: selected?.dataset.paletteTitle, short_id: selected?.dataset.paletteShortId };
                 setDrilled({ type, row, query: typed }); setQuery(""); return;
               }
@@ -3425,6 +3426,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             ))}
           </CommandPrimitive.Group>
         )}
+
+        {!picking && <PaletteChanges query={rankQuery} groupClass={groupClass} itemClass={itemClass} onOpen={navigate} />}
 
         {!picking && <PaletteSecrets query={rankQuery} groupClass={groupClass} itemClass={itemClass} onOpen={navigate} onClose={closePalette} />}
 

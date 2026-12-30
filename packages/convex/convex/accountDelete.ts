@@ -135,6 +135,24 @@ async function deletePrePairingTexts(ctx: MutationCtx, userId: Id<"users">, budg
   return budget;
 }
 
+/** The changes in the person's own workspace, each with its writers and notes. A team's changes stay with the team, as its tasks do. */
+async function deleteOwnChanges(ctx: MutationCtx, userId: Id<"users">, budget: number): Promise<number> {
+  while (budget > 0) {
+    const change = await ctx.db.query("code_changes").withIndex("by_workspace_updated", (q) => q.eq("workspace", `user:${userId}`)).first();
+    if (!change) break;
+    for (const table of ["code_change_writers", "change_notes"] as const) {
+      const rows = budget > 0 ? await ctx.db.query(table).withIndex("by_change", (q) => q.eq("change_id", change._id)).take(budget) : [];
+      for (const row of rows) await ctx.db.delete(row._id);
+      budget -= rows.length;
+    }
+    // Its own row goes last, so a pass that ran out finds what is left of it again.
+    if (budget <= 0) break;
+    await ctx.db.delete(change._id);
+    budget--;
+  }
+  return budget;
+}
+
 /** One budgeted pass over the account. Returns true when rows remain. */
 export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): Promise<boolean> {
   let budget = await deleteOwned(ctx, userId, FIRST, PASS_BUDGET);
@@ -176,6 +194,9 @@ export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): P
   if (budget <= 0) return true;
 
   budget = await deleteOwned(ctx, userId, AFTER_CONVERSATIONS, budget);
+  if (budget <= 0) return true;
+
+  budget = await deleteOwnChanges(ctx, userId, budget);
   if (budget <= 0) return true;
 
   await forgetNoticeAccount(ctx, userId);

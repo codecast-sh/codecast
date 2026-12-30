@@ -114,6 +114,7 @@ dist-ssr/
 
 # Private production bundles built for CPU profiling (hundreds of MB)
 packages/web/dist-perf/
+packages/web/dist-gallery/
 
 # Social posting tooling (private ops, keys and account workflow)
 scripts/publora.mjs

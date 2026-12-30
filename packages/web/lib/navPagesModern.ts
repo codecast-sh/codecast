@@ -5,7 +5,7 @@
 //
 // Built from NAV_PAGES rather than beside it: a page keeps the words that
 // find it, its shortcut and whether it waits for typing, and the rows that
-// are a view of a page (an Ops tab, a Changes edition, a Settings section)
+// are a view of a page (an Ops tab, a day of the edition, a Settings section)
 // follow their page. Only what Modern changes is written here.
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import type { NavPage } from "./navPages";

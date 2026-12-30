@@ -9,6 +9,7 @@
 import { callPartDeepHref } from '@codecast/shared/contracts';
 import { closedPictureToken } from '@codecast/shared/contracts/closedPictures';
 import { entityRoute, flowSlugOf, isOrgObjectKind, orgObjectOfRef, parseProposalChangeRef, parseEntityUrl, parseMessageRefUrl, parseRepoObjectId, parseSharedEntityUrl, parseSharePath, sharePath, isAppHost, type EntityType } from '@codecast/shared/entities';
+import { editionHref } from '@codecast/web/lib/changesEdition';
 import { laneRedirectTarget, pageAliasTarget } from '@codecast/web/lib/laneRedirect';
 import { DECISION_SET_PARAM, decisionSetHref, parseDecisionSet } from '@codecast/web/lib/decisions/decisionSet';
 import { settingsPathFor } from '@codecast/web/lib/settingsSections';
@@ -92,6 +93,9 @@ export const MOBILE_ENTITY_ROUTE: Partial<Record<EntityType, string>> = {
   // A priority (`pri-N`) has a screen of its own (app/priority); the web's
   // /priorities list is a page (PAGE_ROUTES), not one priority.
   priority: '/priority',
+  // A code change (`chg-N`) has a screen of its own (app/change); /changes is
+  // the list, and an old link to the daily edition is neither.
+  change: '/change',
 };
 
 /** The mobile route for an object id, or null when that type has no screen.
@@ -117,7 +121,7 @@ export function mobileEntityRoute(type: EntityType, id: string): string | null {
     const slug = flowSlugOf(/^flow:/i.test(id) ? id : `flow:${id}`);
     return slug ? `${base}/${encodeURIComponent(slug)}` : null;
   }
-  if (type === 'priority') return `${base}/${id.toLowerCase()}`;
+  if (type === 'priority' || type === 'change') return `${base}/${id.toLowerCase()}`;
   if (type === 'proposal') {
     const change = parseProposalChangeRef(id);
     return change ? `${base}/${change.proposal}?focus=${change.seq}` : `${base}/${id.toLowerCase()}`;
@@ -270,6 +274,13 @@ export function mobileRouteForUrl(url: string): string | null {
   if (/^\/decisions\/?$/.test(path)) {
     const set = parseDecisionSet(queryParam(url, DECISION_SET_PARAM));
     if (set.length) return decisionSetHref(set[0], set);
+  }
+  // The daily edition has no phone screen: an old /changes link to a day of it is not the list of changes.
+  if (editionHref(url)) return null;
+  // The list of changes keeps the filters its address names (web lib/changes/listGroups LIST_PARAMS).
+  if (/^\/changes\/?$/.test(path)) {
+    const named = (url.split('#')[0].split('?')[1] ?? '').split('&').filter((p) => /^(mine|repo|task)=./.test(p));
+    return named.length ? `/changes?${named.join('&')}` : '/changes';
   }
   const page = PAGE_ROUTES[path.length > 1 ? path.replace(/\/+$/, '') : path];
   if (page) return page;

@@ -66,6 +66,7 @@ const ALLOWED = new Map<string, string>([
   ["components/org/ProposalAuthorPill.tsx", "short_id LOOKUP of the one proposal a pill names"],
   ["components/org/OrgChart.tsx", "short_id LOOKUP of the one proposal an address names"],
   ["hooks/useSyncSecrets.ts", "drops the cached activity and versions of every secret now locked to the viewer, in any workspace; renders nothing"],
+  ["lib/ship/shipNow.ts", "runs indexed by the change they carry, read per session already on screen (useSessionShipState)"],
   ["hooks/useSessionShipState.ts", "runs indexed by the session they ship, read per session already on screen (deploys go through workspaceRows)"],
 ]);
 
@@ -169,6 +170,10 @@ const ROWS_ALLOWED = new Map<string, string>([
   ["components/ops/opsShellHooks.ts", "short_id LOOKUP of the one issue, replay, watch or source an address names"],
   ["components/org/scope/RoleOffer.tsx", "where: inWorkspace"],
   ["components/repo/RepositoryLinks.tsx", "the events of one repository"],
+  ["hooks/useCodeChanges.ts", "the changes of one task, by the record's own link, and of one session, by the ids the server answered"],
+  ["hooks/useTaskChangeView.ts", "id LOOKUP of the change a carrier task names, and of those its own runs name"],
+  ["hooks/useChangeOfCode.ts", "LOOKUP by the pull request or commit a page already shows; the viewer's workspace speaks first"],
+  ["hooks/useChangesOf.ts", "the runs of the changes useCodeChanges already read from the workspace, by change id"],
   ["hooks/useSyncPrompts.ts", "where names the team"],
   ["hooks/useSyncChanges.ts", "every where names the team"],
   ["hooks/useSyncExternalEvents.ts", "useExternalEvents: the reader; each caller's where names its entity or the active team"],

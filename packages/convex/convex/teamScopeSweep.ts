@@ -59,6 +59,7 @@ export const sweepPage = internalMutation({
     let stale = 0;
     const movedTasks: Id<"tasks">[] = [];
     for (const row of page.page as any[]) {
+      if (row.carrier_of) continue; // in its change's workspace, which never moves (changes.md CH8)
       const conv = args.table === "artifacts" ? null : await convOf(linkedConversationId(row));
       const expected = args.table === "artifacts" ? await pageWorkspace(ctx, row, convCache) : currentWorkspaceKey(row, conv);
       // A document limited to its owner is no drift, and the key kept for its return is what its people had:

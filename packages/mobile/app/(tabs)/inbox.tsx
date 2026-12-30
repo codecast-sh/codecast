@@ -66,6 +66,7 @@ import { hostedStopsSig, splitHostedStops } from '@codecast/web/lib/hostedNotice
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { workspaceSheetItems } from '@/lib/workspaceSheet';
 import { ConnectAccount } from '@/components/auth/ConnectAccount';
+import { HideSession, type WorkspaceMove } from '@/components/session/HideSession';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
 
 // A thrown Convex query error (e.g. searchConversations timing out on a
@@ -317,6 +318,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     });
   }, []);
 
+  // A session moved out of a team: the changes the team keeps are listed before it goes.
+  const [leaving, setLeaving] = useState<{ id: string; title: string; to: WorkspaceMove } | null>(null);
   const handleSessionLongPress = useCallback((session: InboxSession) => {
     const favoriteLabel = session.is_favorite ? 'Unfavorite' : 'Favorite';
     const toggleFavorite = () => useInboxStore.getState().toggleFavorite(session._id);
@@ -331,7 +334,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       { label: favoriteLabel, icon: 'star', onPress: toggleFavorite },
       { label: 'Mark unread', icon: 'circle', onPress: markUnread },
       { label: 'Label…', icon: 'tag', onPress: () => openLabelPicker(session) },
-      ...workspaceSheetItems(session),
+      ...workspaceSheetItems(session, (s, to) => setLeaving({ id: s._id, title: sessionTitle(s), to })),
       { label: isDimmed(session) ? 'Undim' : 'Dim until something happens', icon: 'sun', onPress: () => store.dimSession(session._id) },
       ...(offersDone(session) ? [{ label: 'Done', detail: 'Stop work and keep the transcript', icon: 'x' as const, onPress: kill }] : []),
     ]);
@@ -677,6 +680,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   return (
     <InboxRowEnvProvider viewableOwners>
     <SafeAreaView style={styles.container} edges={panel ? ['top', 'bottom', 'left'] : ['top']}>
+      {leaving ? <HideSession key={`${leaving.id} ${leaving.to.teamId}`} conversationId={leaving.id} title={leaving.title} move={leaving.to} onClose={() => setLeaving(null)} /> : null}
       <RNView style={styles.header}>
         {/* The ☰ opens the app menu. In a conversation's panel the menu sits
             behind the tabs, so it leaves for the inbox tab with it open. */}

@@ -5,6 +5,7 @@
 // big import cycle (ct-92432).
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { publicChangeWords } from "@codecast/shared/contracts/codeChange";
 import { isConversationOwner } from "../privacy";
 import { isLimitedToOwner } from "./docLimit";
 import { makePermanent } from "./accessKeys";
@@ -15,7 +16,7 @@ export const SHARE_TOKEN_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0
 
 export type ShareTable =
   | "conversations" | "docs" | "plans" | "tasks" | "transcripts" | "projects" | "initiatives"
-  | "session_decisions" | "decision_stacks" | "agent_tasks" | "workflow_runs" | "weekly_cards";
+  | "session_decisions" | "decision_stacks" | "agent_tasks" | "workflow_runs" | "weekly_cards" | "code_changes";
 
 /** Point `row`'s share token at `token` (null clears it) and record who did
  *  it. A token already serving another row of the table is refused, so one
@@ -41,6 +42,8 @@ export async function writeShareToken(
   // which any free UUID may be) starts with the transcript alone and video is
   // always a fresh choice.
   const dropVideo = table === "transcripts" ? { share_video_token: undefined, share_video_through: undefined } : {};
+  // A change's link shows the words its confirm showed, whatever its record is called later (lib/codeChangeShared).
+  const words = table === "code_changes" ? { shared_words: token === null ? undefined : publicChangeWords(row as any) } : {};
   const audit = async (kind: "share_link_minted" | "share_link_revoked", shareToken: string) => {
     if (!by) throw new Error("A share link change needs the person who made it");
     await recordAuthorityEvent(ctx, {
@@ -52,7 +55,7 @@ export async function writeShareToken(
   };
   if (token === null) {
     if (row.share_token) {
-      await ctx.db.patch(row._id, { share_token: undefined, ...dropVideo } as any);
+      await ctx.db.patch(row._id, { share_token: undefined, ...dropVideo, ...words } as any);
       await audit("share_link_revoked", row.share_token);
       return "revoked";
     }
@@ -66,7 +69,7 @@ export async function writeShareToken(
     .withIndex("by_share_token", (q: any) => q.eq("share_token", token))
     .first();
   if (taken) throw new Error("Invalid share token");
-  await ctx.db.patch(row._id, { share_token: token, ...dropVideo } as any);
+  await ctx.db.patch(row._id, { share_token: token, ...dropVideo, ...words } as any);
   // A link anyone can open ends a temporary session's being temporary (nothing may point at a deleted session).
   if (table === "conversations") await makePermanent(ctx, row._id, "share");
   await audit("share_link_minted", token);

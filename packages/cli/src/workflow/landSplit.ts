@@ -17,6 +17,7 @@ import * as path from "node:path";
 import { undoneChanges, type Exec } from "../lineMerge.js";
 import { failingJobs, failureLabels, greenLength, landingCi, ownPass, readGate, redBrief, shareFailure, type Gate, type LandingCiArgs, type Probe, type Show, type Split } from "./landingCi";
 import { batchMates, batchNames, forgetMates, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
+import { noteCommand } from "./runNoteCmd";
 import { quickJudge, type QuickRed, type QuickStep } from "./quickTests";
 
 type Kept = { top: string; stacked: StackedMate[]; names: string };
@@ -77,6 +78,8 @@ function poolHold(o: { runDir: string; requeue: () => void }, line: string): { c
 export async function judgeLanding(o: {
   batching: boolean; gate: Gate | null; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string | null | undefined;
   exec: Exec; at: string; into: string; onto: string; tip: string; unmarked?: string; runId: string; task?: string;
+  /** Runs the last question before the push held back this turn: they stay out of the batch. */
+  refused?: ReadonlySet<string>;
   log: (line: string) => void; ci?: Pick<LandingCiArgs, "sleep" | "now" | "budgetMs">; runDir: string; requeue: () => void;
   step: QuickStep;
 }): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
@@ -143,9 +146,9 @@ function marker(exec: Exec, at: string, commit: string, brief: string): { sha: s
   }
 }
 
-/** The holder's own change is red: the brief is its task's blocker, and its session's next turn (exit 7). */
+/** The holder's own change is red: the brief is a blocker on it, and its session's next turn (exit 7). */
 function redAlone(o: { exec: Exec; at: string; task?: string }, brief: string): { code: 7; line: string } {
-  if (o.task) o.exec("cast", ["task", "comment", o.task, brief, "-t", "blocker"], o.at);
+  if (o.task) o.exec("cast", noteCommand(o.task, brief, "blocker"), o.at);
   return { code: 7, line: brief };
 }
 
@@ -202,7 +205,7 @@ export async function blameBatch(o: {
   const made = marker(o.exec, o.at, culprit.commit, brief);
   const pushed = "sha" in made ? o.exec("git", [...GIT_PUSH, "-q", "--no-verify", "--force", "origin", `${made.sha}:refs/heads/${redBranch(culprit.mate.run)}`], o.at) : null;
   if (!pushed || pushed.status !== 0) o.log(`${runName(culprit.mate.run, culprit.mate.task)} made the batch red, but its brief could not be left on ${redBranch(culprit.mate.run)} (${"failed" in made ? made.failed : tail(pushed!.stderr)}); its own turn runs CI on it again`);
-  if (culprit.mate.task) o.exec("cast", ["task", "comment", culprit.mate.task, brief, "-t", "blocker"], o.at);
+  if (culprit.mate.task) o.exec("cast", noteCommand(culprit.mate.task, brief, "blocker"), o.at);
   o.log(`${runName(culprit.mate.run, culprit.mate.task)} is the first red in the batch, ${runOf(first)}; ${below} land, and the landings after it keep their places`);
   return kept;
 }

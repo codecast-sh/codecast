@@ -3,8 +3,9 @@
 
 import type { Doc, Id } from "./_generated/dataModel";
 import { LINE_DEPLOY_STEP_LABELS } from "@codecast/shared/contracts/lineDeploy";
-import type { LinkReader } from "./lib/access";
+import { readersMayRead, type LinkReader } from "./lib/access";
 import { summarizeAfter, type DeployAfter, type DeployAfterError, type DeployAfterProblem, type DeployView } from "@codecast/shared/contracts/deploys";
+import { carriedTasks } from "./lib/carriedWork";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** The after window of a deploy with no later one on its target is capped here. */
@@ -16,24 +17,34 @@ const GROUPS_SCAN = 600;
 
 const isLiveDeploy = (d: Doc<"deploys">) => d.status === "live";
 
-/** `links`: whoever the deploy is read for. A task it carries is named only when they may read it. */
+/** `links`: whoever the deploy is read for. A task it carries is named, by its id too, only when they may read it. */
 export async function shapeView(ctx: any, d: Doc<"deploys">, links: LinkReader): Promise<DeployView> {
   const carries = [];
   for (const c of d.carries) {
-    const task = await links.row("tasks", c.task_id);
+    const task = c.task_id ? await links.row("tasks", c.task_id) : null;
+    const change = c.change_id ? await ctx.db.get(c.change_id) : null;
     const decision = c.decision_id ? await ctx.db.get(c.decision_id) : null;
     carries.push({
-      task_id: String(c.task_id),
+      ...(c.change_id ? { change_id: String(c.change_id) } : {}),
+      ...(task ? { task_id: String(c.task_id) } : {}),
       ...(c.run_id ? { run_id: String(c.run_id) } : {}),
       ...(c.decision_id ? { decision_id: String(c.decision_id) } : {}),
       ...(c.merge_sha ? { merge_sha: c.merge_sha } : {}),
       ...(c.merged_at ? { merged_at: c.merged_at } : {}),
       ...(c.pr_url ? { pr_url: c.pr_url } : {}),
       how: c.how,
-      task_short_id: task?.short_id ?? null,
-      task_title: task?.title ?? null,
+      task_short_id: task?.short_id || null,
+      task_title: task?.title || null,
       decision_short_id: decision?.short_id ?? null,
+      // Named only to the deploy's own readers: a change kept in another workspace stays unnamed.
+      ...(change && change.workspace === d.workspace ? { change_short_id: change.short_id, change_title: change.title } : {}),
     });
+  }
+  const commits = [];
+  for (const { task_ids, ...c } of d.commits ?? []) {
+    const named = [];
+    for (const id of task_ids ?? []) if (await links.row("tasks", id)) named.push(String(id));
+    commits.push({ ...c, ...(named.length ? { task_ids: named } : {}) });
   }
   return {
     _id: String(d._id),
@@ -55,7 +66,7 @@ export async function shapeView(ctx: any, d: Doc<"deploys">, links: LinkReader):
     previous_sha: d.previous_sha ?? null,
     version: d.version ?? null,
     url: d.url ?? null,
-    commits: d.commits ?? [],
+    commits,
     carries,
     note: d.note ?? null,
     ...(d.no_runner ? { no_runner: true } : {}),
@@ -87,7 +98,8 @@ export async function deployStepsOf(ctx: any, runId: Id<"workflow_runs">): Promi
 /**
  * What happened after each live deploy: per carried problem its findings in
  * the window and whether one reopened it, and the error groups that started
- * or came back in the window. `deploys` newest first, all on one workspace.
+ * or came back in the window. `deploys` newest first, all on one workspace,
+ * whose readers hear nothing of a problem they may not read.
  */
 export async function afterFor(ctx: any, workspace: string, deploys: Doc<"deploys">[], now: number): Promise<Map<string, DeployAfter>> {
   const out = new Map<string, DeployAfter>();
@@ -105,16 +117,18 @@ export async function afterFor(ctx: any, workspace: string, deploys: Doc<"deploy
     const next = live.slice(i + 1).find((n) => n.target === d.target);
     const to = next ? next.live_at ?? next.created_at : Math.min(now, from + AFTER_MAX_MS);
     const problems: DeployAfterProblem[] = [];
-    for (const c of d.carries) {
+    for (const task of carriedTasks(d.carries)) {
+      const row = await ctx.db.get(task);
+      if (row && !(await readersMayRead(ctx, workspace, row))) continue;
       const signals = await ctx.db
         .query("signals")
-        .withIndex("by_task", (q: any) => q.eq("task_id", c.task_id).gte("created_at", from))
+        .withIndex("by_task", (q: any) => q.eq("task_id", task).gte("created_at", from))
         .take(200);
       // A fix is judged over the week after it went live (the line's watch), whatever deploys came next.
       const fixTo = Math.min(now, from + FIX_WATCH_MS);
       const inWindow = signals.filter((s: any) => !s.retired && (s.observed_at ?? s.created_at) >= from && (s.observed_at ?? s.created_at) < fixTo);
       const times = inWindow.map((s: any) => s.observed_at ?? s.created_at).sort((a: number, b: number) => a - b);
-      problems.push({ task_id: String(c.task_id), findings: inWindow.length, reopened: inWindow.some((s: any) => s.reopened), first_at: times[0] ?? null });
+      problems.push({ task_id: String(task), findings: inWindow.length, reopened: inWindow.some((s: any) => s.reopened), first_at: times[0] ?? null });
     }
     const errors: DeployAfterError[] = [];
     for (const g of groups) {

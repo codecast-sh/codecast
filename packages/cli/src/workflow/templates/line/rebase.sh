@@ -9,7 +9,7 @@
 #           goes to watch rather than shipping it twice)
 #   exit 1: the rebase conflicted, git refused to start it (a lock, a dirty
 #           index), or the check failed on the rebased
-#           branch; what happened goes on the task and the run goes back to
+#           branch; what happened goes on the change and the run goes back to
 #           implement, or stops where the flow has no implement
 #   exit 2: no worktree here, the default branch could not be fetched, the
 #           rebased branch could not be pushed, or no machine could run the
@@ -82,7 +82,7 @@ install_since() {
 # The branch went back to where it was after the rebase's install: install for it again, so the next check there does
 # not read the new base's dependencies. Best effort: what it said is in the run's directory.
 deps_back() { [ "$installed" = 1 ] && install_since "$upstream" "$dir/rebase-install-back.log"; return 0; }
-[ "${#aside[@]}" -eq 0 ] || cast task comment $task_id "Moved ${#aside[@]} untracked file(s) that $upstream tracks out of the run's worktree, into $back, so the rebase could check $upstream out; they go back if the branch stays as it was: ${aside[*]}" -t progress > /dev/null
+[ "${#aside[@]}" -eq 0 ] || cast flow note "Moved ${#aside[@]} untracked file(s) that $upstream tracks out of the run's worktree, into $back, so the rebase could check $upstream out; they go back if the branch stays as it was: ${aside[*]}" -t progress > /dev/null
 
 # A git killed mid-write leaves an index.lock that nobody holds, and the rebase then cannot start: `cast ws free-index`
 # removes one that is stale, and the rebase runs once more. One in use stays, and the refusal is reported below.
@@ -99,7 +99,7 @@ if ! start_rebase && ! { grep -q 'index\.lock' "$dir/rebase.log" && cast ws free
     # complaint says what to fix.
     why="$(grep -m 1 -E '^(error|fatal):' "$dir/rebase.log" | sed -E 's/^(error|fatal): //')"
     [ -n "$why" ] || why="$said"
-    cast task comment $task_id "Rebasing $br onto $upstream could not start, so nothing of the change was tried and the branch is as it was. Git said: $(tr '\n' ' ' < "$dir/rebase.log") Fix that in the run's worktree $worktree; the rebase then has to run again." -t review > /dev/null
+    cast flow note "Rebasing $br onto $upstream could not start, so nothing of the change was tried and the branch is as it was. Git said: $(tr '\n' ' ' < "$dir/rebase.log") Fix that in the run's worktree $worktree; the rebase then has to run again." -t review > /dev/null
     answer false false "rebase could not start: $why"
     exit 1
   fi
@@ -113,7 +113,7 @@ if ! start_rebase && ! { grep -q 'index\.lock' "$dir/rebase.log" && cast ws free
     where="$where${where:+; }$f: $(git log --format='%h %s' "$fork..$upstream" -- "$f" | head -5 | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')"
   done
   names="${conflicted[*]}"
-  cast task comment $task_id "Rebasing $br onto $upstream conflicted${names:+ in $names}. The branch is as it was before the rebase. $upstream changed those files after the branch forked ($where), and one of those commits may already carry part or all of this change, reworked after review. Rebase onto $upstream keeping both sides: drop the branch's side of a hunk only where $upstream already holds it, and never overwrite $upstream's own edits. Say on the task what $upstream already had. Then run the check and hand off again. Git said: $said" -t review > /dev/null
+  cast flow note "Rebasing $br onto $upstream conflicted${names:+ in $names}. The branch is as it was before the rebase. $upstream changed those files after the branch forked ($where), and one of those commits may already carry part or all of this change, reworked after review. Rebase onto $upstream keeping both sides: drop the branch's side of a hunk only where $upstream already holds it, and never overwrite $upstream's own edits. Say what $upstream already had. Then run the check and hand off again. Git said: $said" -t review > /dev/null
   answer false false "rebase onto $upstream conflicted${names:+ in $names} ($where)"
   exit 1
 fi
@@ -138,7 +138,7 @@ if [ "$(git rev-list --count "$upstream..HEAD")" = 0 ]; then
   if [ -z "$landed" ] && [ -n "$tip" ] && git cherry "$upstream" "$tip" | grep -q '^+'; then
     git reset -q --keep "$was"
     restore
-    cast task comment $task_id "The run's worktree $worktree does not hold the change: it has no commit that is not already on $upstream, but $br on origin (${tip:0:10}) has commits $upstream lacks. Nothing was landed. Put the branch back in the worktree (git reset --keep origin/$br there) and run Land again." -t review > /dev/null
+    cast flow note "The run's worktree $worktree does not hold the change: it has no commit that is not already on $upstream, but $br on origin (${tip:0:10}) has commits $upstream lacks. Nothing was landed. Put the branch back in the worktree (git reset --keep origin/$br there) and run Land again." -t review > /dev/null
     answer false false "the run's worktree does not hold the change: origin/$br at ${tip:0:10} is not on $upstream"
     exit 1
   fi
@@ -151,7 +151,7 @@ if [ "$(git rev-list --count "$upstream..HEAD")" = 0 ]; then
   [ -n "$since" ] || since="$(sed -n 's/^ *"base": *"\([0-9a-f]*\)".*/\1/p' "$dir/change.json" 2>/dev/null | head -n 1)"
   [ -n "$since" ] || { [ "$fork" != "$was" ] && since="$fork"; }
   [ -n "$since" ] && cast flow landed --branch "$was" --as "$br" --base "$target" --files "$change_files" --since "$since" --out "$dir/merge.json" --run "$run_id" > /dev/null 2>&1
-  cast task comment $task_id "Already on $target${landed:+ as ${landed:0:10}}: nothing of $br is left to ship, so the flow goes on to watch." -t progress > /dev/null
+  cast flow note "Already on $target${landed:+ as ${landed:0:10}}: nothing of $br is left to ship, so the flow goes on to watch." -t progress > /dev/null
   answer true true "already on $upstream${landed:+ as ${landed:0:10}}"
   exit 0
 fi
@@ -201,7 +201,7 @@ if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
     if [ "${checked}" = 2 ]; then
       said="$(grep -v '^[[:space:]]*$' "$dir/rebase-check.log" | tail -n 1)"
       unjudged="${unjudged}; ${said}, so this worktree's dependencies are stale until an install passes"
-      cast task comment $task_id "After rebasing $br onto $upstream ${said}. The landing CI judges the change, but this worktree's installed dependencies are from the old base until an install passes." -t progress > /dev/null
+      cast flow note "After rebasing $br onto $upstream ${said}. The landing CI judges the change, but this worktree's installed dependencies are from the old base until an install passes." -t progress > /dev/null
     fi
     checked=0
     printf '%s' "$gateread" | sed -n 's/.*"repository": *"\([^"]*\)".*/\1/p' | head -n 1 > "$unchecked"
@@ -213,7 +213,7 @@ if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
     restore
     deps_back
     rm -f "$unchecked"
-    cast task comment $task_id "After rebasing $br onto $upstream no machine could run the project's check, and nothing else judges it before it lands, so ship decides on the branch as it was. The check said: ${said}" -t progress > /dev/null
+    cast flow note "After rebasing $br onto $upstream no machine could run the project's check, and nothing else judges it before it lands, so ship decides on the branch as it was. The check said: ${said}" -t progress > /dev/null
     answer false false "no machine could run the check on the branch rebased onto $upstream: ${said}"
     exit 2
   elif [ "${checked}" != 0 ]; then
@@ -221,11 +221,15 @@ if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
     git reset -q --keep "$was"
     restore
     deps_back
-    cast task comment $task_id "After rebasing $br onto $upstream the project's check fails, so the change no longer fits the default branch as it is now. The branch is as it was before the rebase. Rebase it, make the check pass, and hand off again. The check said:
+    cast flow note "After rebasing $br onto $upstream the project's check fails, so the change no longer fits the default branch as it is now. The branch is as it was before the rebase. Rebase it, make the check pass, and hand off again. The check said:
 $said" -t review > /dev/null
     answer true false "the check fails on the branch rebased onto $upstream"
     exit 1
   fi
+  # The review of the branch before the rebase covers it after, once the run holds the link; a report that fails costs
+  # the change one more review.
+  head="$(git rev-parse HEAD)"
+  [ "$head" = "$was" ] || cast flow record-rebase --from "$was" --to "$head" > /dev/null
   # The branch on the remote is the one the ship command lands; it follows the rebase. A push the remote
   # refuses (the lease, the network, credentials) leaves the remote unrebased: ship then decides on the
   # branch as it is, knowingly, and the worktree goes back to match it.

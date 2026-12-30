@@ -27,6 +27,7 @@ import { userMayRead } from "./sessionDecisions";
 import { canReadStack } from "./decisionStacks";
 import { canViewTask } from "./agentTasks";
 import { canReadRun } from "./workflow_runs";
+import { canReadChange } from "./lib/codeChangeRead";
 import { CALL_LINK_REFUSED_WORDS, isRecRoomKey, RECORDING_LINK_REFUSED_WORDS } from "@codecast/shared/contracts";
 import { publicPersonLabel } from "./lib/personLabel";
 import { publicTaskComments } from "./lib/commentAuthors";
@@ -105,6 +106,8 @@ const SHARE_KINDS = {
   stack: { table: "decision_stacks", canManage: (ctx: any, u: Id<"users">, row: any) => canReadStack(ctx, u, row) },
   trigger: { table: "agent_tasks", canManage: (ctx: any, u: Id<"users">, row: any) => canViewTask(ctx, u, row) },
   run: { table: "workflow_runs", canManage: (ctx: any, u: Id<"users">, row: any) => canReadRun(ctx, u, row) },
+  // Its public view is codeChanges.getShared, beside the page it is a part of.
+  change: { table: "code_changes", canManage: (ctx: any, u: Id<"users">, row: any) => canReadChange(ctx, u, row) },
   // A weekly card is its owner's alone, and only while the card is allowed to them (weeklyCardAllowed).
   card: {
     table: "weekly_cards",

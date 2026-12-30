@@ -249,3 +249,8 @@
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 70%, transparent);
 }
+
+/* The box for an answer in the person's own words is as tall as what it holds, its placeholder included: on a phone the
+   placeholder takes two lines or three. */
+[data-own-words] textarea { field-sizing: content; min-height: calc(1lh + 14px); }
+[data-own-words] textarea[rows="2"] { min-height: calc(2lh + 14px); }

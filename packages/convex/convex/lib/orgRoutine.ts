@@ -235,6 +235,6 @@ export function roleHandoffPrompt(receivers: HandoffReceiverSpec[], reason: "ret
 // ── Merge report (the-line.md L12) ──────────────────────────────────────────
 // The line's merge step records each merge on the role's standing session so
 // the role reports it to the person it reports to in its own words.
-export function mergeReportLine(args: { task_short_id: string; task_title: string; branch: string; sha: string; into: string; used: number; limit: number }): string {
-  return `The flow merged ${args.task_short_id} (${args.task_title}) from ${args.branch} into ${args.into} at ${args.sha.slice(0, 10)}: merge ${args.used} of ${args.limit} today. Report it in one line to the person you report to, with the task's id, and end the turn.`;
+export function mergeReportLine(args: { short_id: string | null; title: string; branch: string; sha: string; into: string; used: number; limit: number }): string {
+  return `The flow merged ${args.short_id ? `${args.short_id} (${args.title})` : "a change"} from ${args.branch} into ${args.into} at ${args.sha.slice(0, 10)}: merge ${args.used} of ${args.limit} today. Report it in one line to the person you report to, with ${args.short_id ? "its id" : "the commit"}, and end the turn.`;
 }

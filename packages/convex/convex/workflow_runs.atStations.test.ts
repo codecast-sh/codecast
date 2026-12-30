@@ -69,6 +69,13 @@ describe("workflow_runs.listRunsAtStations", () => {
     expect("task_short_id" in bare).toBe(false);
   });
 
+  test("a task that went to its owner's own workspace is not named to the team that reads the run", async () => {
+    const { t, ids, run, read } = await setup();
+    await run();
+    await t.run((ctx) => ctx.db.patch(ids.task, { workspace: `user:${ids.owner}` } as any));
+    expect((await read({ tasks: true })).runs[0].task_short_id).toBeNull();
+  });
+
   test("stops before a query's read limit and says the answer is not whole", async () => {
     const { run, read } = await setup();
     const preview = "x".repeat(1024 * 1024);

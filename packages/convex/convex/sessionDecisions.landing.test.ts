@@ -120,3 +120,18 @@ describe("--for-human on a landing card", () => {
     expect(question).toMatchObject(relayed(0));
   });
 });
+
+test("an answered card that names only a task has it looked at again only when the task has a change", async () => {
+  const looked = async (changes: any[]) => {
+    const w = world("driver");
+    w.tables.code_changes = changes;
+    await w.card({ session: "sess-ask" });
+    expect((await answerCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", answer_index: 0 })).error).toBeUndefined();
+    // What codeChangesSweep.settle is scheduled with, and nothing else is.
+    return w.scheduled.map((j) => j.args).filter((a) => !!a && Object.keys(a).join() === "task_id");
+  };
+  const change = { _id: "code_changes_1", short_id: "chg-1", task_id: "tasks_t1" };
+  expect(await looked([])).toEqual([]);
+  expect(await looked([{ ...change, task_id: "tasks_other" }])).toEqual([]);
+  expect(await looked([change])).toEqual([{ task_id: "tasks_t1" }]);
+});

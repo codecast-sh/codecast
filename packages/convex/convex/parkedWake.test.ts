@@ -563,6 +563,15 @@ describe("a run stopped on the server wakes the session parked on it", () => {
     await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: other });
     expect((await pending(s)).map((m: any) => m.client_id)).toEqual([`run:${other}:end:stopped`]);
   });
+
+  test("a run stopped while another of its task goes on tells nothing", async () => {
+    const s = await setup();
+    await token(s);
+    const task_id = await s.t.run(async (ctx: any) => ctx.db.insert("tasks", { user_id: s.user, workspace: `user:${s.user}`, short_id: "ct-8", title: "The work", status: "in_progress", task_type: "task", priority: "medium", source: "agent", created_at: NOW, updated_at: NOW }));
+    await s.run({ task_id });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: await s.run({ task_id }) });
+    expect(await pending(s)).toEqual([]);
+  });
 });
 
 // A run that fails with nobody told: its runner never got going, or died before it could say so (runStopTell.tellFailed).

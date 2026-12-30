@@ -64,7 +64,7 @@ export async function runsWaitingOnAPerson(ctx: Ctx, runner: string): Promise<Se
 
 /**
  * Whether a line run uses a machine slot: a role's run (a cause's, or a judge
- * diagnosis with no task) or any run with a task, unless it is parked. A run
+ * diagnosis with no task) or any run with a task or a change, unless it is parked. A run
  * at a blocking decision is parked (`waiting`, runsWaitingOnAPerson), and so
  * is one whose task holds an open wait (a time, a PR, a decision:
  * task-graph.md TG2): its hand sleeps until the wait clears, like a run at a
@@ -73,7 +73,7 @@ export async function runsWaitingOnAPerson(ctx: Ctx, runner: string): Promise<Se
  * a slot again once it moves on.
  */
 export async function holdsSlot(ctx: Ctx, run: any, waiting: Set<string>): Promise<boolean> {
-  if (!(run.org_role_id || run.task_id) || waiting.has(String(run._id))) return false;
+  if (!(run.org_role_id || run.task_id || run.change_id) || waiting.has(String(run._id))) return false;
   if (await parkedAtStation(ctx, run)) return false;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   return !task?.waiting_since;

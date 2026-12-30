@@ -37,7 +37,7 @@ export function ShipTrack({ track, steps, state, word }: {
 
 /** Where a stopped change stands, in its own words: folded to three lines until the reader asks for the rest (a stopped
  *  run's reason can be a whole review). Measured, not guessed: a short one shows whole with no toggle. */
-function Detail({ text }: { text: string }) {
+export function Detail({ text }: { text: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);

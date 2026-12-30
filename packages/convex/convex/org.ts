@@ -1184,7 +1184,9 @@ export async function computeScopeFeed(
       for (const r of legacy) if (!r.workspace) candidates.push(r);
     }
     for (const r of candidates) {
-      const short = (r.task_id && taskShortIds.get(r.task_id.toString())) || (r.plan_id && planShortIds.get(r.plan_id.toString()));
+      // A run that names no task is its change's task's (docs/architecture/changes.md CH11).
+      const of = r.task_id ?? (r.change_id ? (await ctx.db.get(r.change_id))?.task_id : undefined);
+      const short = (of && taskShortIds.get(of.toString())) || (r.plan_id && planShortIds.get(r.plan_id.toString()));
       if (!short) continue;
       runById.set(r._id.toString(), r);
       runShortId.set(r._id.toString(), short);

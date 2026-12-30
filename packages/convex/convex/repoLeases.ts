@@ -331,8 +331,9 @@ async function leaseWorkspace(ctx: any, userId: Id<"users">, repository: string,
     const run = id ? await ctx.db.get(id) : null;
     if (!run || !(await workspaceGrantsAccess(ctx, userId, run.workspace))) throw new Error(`No run ${args.run_id} you can lease a repository for.`);
     if (!(await worksOn(ctx, userId, repository, run))) throw new Error(`Run ${args.run_id} cannot lease ${repository}: neither its workspace nor any of your teams works on it.`);
-    // A run whose task is labelled as the fix for red main goes ahead of the line: every deploy waits on main's green.
-    const task = run.task_id ? await ctx.db.get(run.task_id) : null;
+    // A run whose task, or whose change's task, is labelled as the fix for red main goes ahead of the line: every deploy waits on main's green.
+    const fixes = run.task_id ?? (run.change_id && (await ctx.db.get(run.change_id))?.task_id);
+    const task = fixes ? await ctx.db.get(fixes) : null;
     const urgent = !!task?.labels?.includes(RED_MAIN_LABEL);
     return { workspace: run.workspace, ...(run.team_id ? { teamId: run.team_id } : {}), ...(urgent ? { urgent } : {}) };
   }

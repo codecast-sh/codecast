@@ -21,6 +21,15 @@ export async function runMachine(ctx: Ctx, run: any): Promise<string | undefined
   return (conv as any)?.owner_device_id ?? undefined;
 }
 
+/** The machine a run is on or on its way to: also the one its command waits for, which reads the run before the command is marked done. */
+export async function machineToRun(ctx: Ctx, run: any): Promise<string | undefined> {
+  const at = await runMachine(ctx, run);
+  if (at) return at;
+  const waiting = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", run.user_id).eq("executed_at", undefined)).order("desc").take(100);
+  const sent = waiting.find((c: any) => c.command === "run_workflow" && c.args?.includes(`"${run._id}"`));
+  return sent?.claimed_device ?? sent?.target_device_id;
+}
+
 /**
  * Why a stopped run is not started again on `machine`, or null when it may be: the machine is kept for its records
  * (isRecordsReservation). A failed run holds nothing going on there, so taking it up again is new work.

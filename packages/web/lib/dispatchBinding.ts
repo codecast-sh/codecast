@@ -12,6 +12,7 @@ import { isChatRoomRefusal, releaseHeldAnswer, useInboxStore } from "../store/in
 import { isPermanentDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { isAckSettledLockKey } from "../store/ackSettledLocks";
+import { CODE_CHANGE_ACTIONS } from "../store/codeChangesSlice";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { offerRollbackToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
@@ -58,12 +59,12 @@ export function newDispatchAckState(): DispatchAckState {
 
 /**
  * The locks this write's acknowledgement settles. An owners change, a priority
- * control and a model preference operation settle all of theirs. A decision's answer, which the server
+ * control, a code change edit and a model preference operation settle all of theirs. A decision's answer, which the server
  * drops when it comes late, is known by its locks, whichever action gave it:
  * the decision's own page, Ship on a change card, Apply or Keep on a proposal.
  */
 function locksSettledByAck(action: string, locks: ReadonlyArray<{ key: string; lock: string }> = []): string[] {
-  const all = action === "applySessionOwners" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action);
+  const all = action === "applySessionOwners" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action) || CODE_CHANGE_ACTIONS.has(action);
   // createSession paints a priority's orchestrator (its other locks are its own): the server may have seated none.
   const settles = (key: string) => key.startsWith("sessionDecisions:") || (action === "createSession" && key.startsWith("priorities:"));
   return locks.filter((l) => all || (settles(l.key) && isAckSettledLockKey(l.key))).map((l) => l.lock);

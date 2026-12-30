@@ -291,6 +291,18 @@ export async function workspaceGrantsAccess(
   return await isTeamMember(ctx, userId, ws.teamId);
 }
 
+/**
+ * Whether everyone who reads rows of `key` may be told of another row: the two are in one workspace, or `key` is one
+ * person's and they read the other too. For a row that names another: a task may move after a run or a deploy named it,
+ * and those keep the readers they had (docs/architecture/changes.md CH14).
+ */
+export async function readersMayRead(ctx: AccessCtx, key: WorkspaceKey, record: any): Promise<boolean> {
+  const its = await resolveWorkspaceKey(ctx, record);
+  if (its === key) return true;
+  const ws = parseWorkspaceKey(key);
+  return ws?.type === "personal" && (await workspaceGrantsAccess(ctx, ws.userId, its));
+}
+
 // A temporary session that something outside it now points at becomes
 // permanent: nothing may ever point at a deleted session. These live in this
 // leaf so the write paths that leave such a trace (a commit trailer, a share,

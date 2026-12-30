@@ -49,8 +49,16 @@ import { canAccessConversation } from "./lib/access";
 import { requireInstallationRevoker } from "./githubApp";
 import { patchPullRequest } from "./prShepherd";
 import { listOpenPRs } from "./prBaseSweep";
-import { coveredHeads, runAttempt } from "./orgLineMerge";
-import { approvalContext, askerOf, changeJudgedFiles, gateOf, isCam, isReleaseCaptain, landingApprovals, mayReadGate, preBuildYes } from "./lib/changeApprovalRows";
+import { coversHead, runAttempt } from "./orgLineMerge";
+import { approvalContext, askerOf, changeJudgedFiles, gateOf, givenOn, isCam, isReleaseCaptain, landingApprovals, mayReadGate, preBuildYes } from "./lib/changeApprovalRows";
+import { pullBranch } from "./lib/changeBranch";
+import { holderOf, mayLand } from "./lib/changeGate";
+import { changeOpen, changeRefusal, isDropped, liveRunOfChange, requireChange } from "./lib/codeChangeRead";
+import { resolveChangeCore } from "./lib/codeChangeWrite";
+import { prByNumber } from "./lib/gitRefs";
+import { mergeAsked } from "./lib/mergeAsked";
+import { changesOfSession } from "./lib/pressedChange";
+import { shipsChange } from "./lib/runGraph";
 import { askReviewForMechanism, cardPeople, cardStale, postApprovalCard, withdrawApprovalCard, type CardReason } from "./lib/changeApprovalCards";
 import { automaticOutcome, automaticReviewFor, claimHead, countedWithoutRun, type Claim } from "./lib/automaticReviewHold";
 import { automaticReviewValidator } from "./lib/automaticReviewValidator";
@@ -65,6 +73,8 @@ const DESCRIPTION_MAX = 140;
 
 export type ApprovalFacts =
   | { opted: false }
+  /** Why it may not land at all, in words (lib/changeGate mayLand): whatever approved it, and nobody is asked. */
+  | { opted: true; barred: string }
   | { opted: true; unreadable: string; card?: { who: string; ref: string } | null; held?: string; needs?: { review: string; held?: string } }
   | {
       opted: true;
@@ -115,6 +125,7 @@ function pathList(paths: string[], room: number): string {
  */
 export function decide(f: ApprovalFacts): ApprovalVerdict | null {
   if (!f.opted) return null;
+  if ("barred" in f) return { state: "pending", description: fit(f.barred) };
   const approved = (c: { who: string; ref: string }): ApprovalVerdict => ({ state: "success", description: fit(`approved by ${c.who} (${c.ref})`) });
   // A hold outranks any approval of the change, a whole-diff one included: only clearing it releases the pull request.
   const heldWaits = (): ApprovalVerdict => ({ state: "pending", description: fit(`needs a review by ${f.needs?.held ?? f.needs?.review ?? "a person"}: ${f.held}`) });
@@ -152,7 +163,7 @@ export function decide(f: ApprovalFacts): ApprovalVerdict | null {
  * waits for the automatic review's answer. A review that can no longer answer is a person's card.
  */
 export function cardReason(f: ApprovalFacts): CardReason | null {
-  if (!f.opted) return null;
+  if (!f.opted || "barred" in f) return null;
   // A hold is asked on its own card (to.held, never the author) whatever else is true.
   if ("unreadable" in f) return f.held ? "held" : f.card ? null : "unreadable";
   if (f.captain_revert) return null;
@@ -260,7 +271,7 @@ export const evaluateLanding = internalAction({
 /**
  * The landing an evaluation reads: the run's current landing sha in this repository, the title its card shows (the
  * task's, else the flow's), and the first sha when the landing has moved off it, or null when there is nothing to land
- * any more (the run finished or failed, or its merge landed that sha).
+ * any more (the run finished, or failed with its change still open to another try, or its merge landed that sha).
  */
 export const landingOf = internalQuery({
   args: { repository: v.string(), run_id: v.id("workflow_runs") },
@@ -268,7 +279,9 @@ export const landingOf = internalQuery({
     const run: any = await ctx.db.get(args.run_id);
     const landing = run?.landing;
     if (!landing || normalizeRepository(landing.repository) !== normalizeRepository(args.repository)) return null;
-    if (run.status === "completed" || run.status === "failed" || run.merge?.sha === landing.sha) return null;
+    if (run.status === "completed" || run.merge?.sha === landing.sha) return null;
+    // One a Drop stopped still says so on its commit, which an earlier approval may have cleared.
+    if (run.status === "failed" && !(await barredFrom(ctx, run, { head_sha: landing.sha }))) return null;
     return { sha: landing.sha, title: await landingTitle(ctx, run), ...(landing.first_sha !== landing.sha ? { first_sha: landing.first_sha } : {}) };
   },
 });
@@ -290,6 +303,9 @@ export const sweepLandings = internalQuery({
 });
 
 async function landingTitle(ctx: { db: any }, run: any): Promise<string> {
+  // The change's own title, since a task can hold several.
+  const change = run.change_id ? await ctx.db.get(run.change_id) : null;
+  if (change?.title) return String(change.title);
   const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task?.title) return String(task.title);
   const workflow: any = run.workflow_id ? await ctx.db.get(run.workflow_id) : null;
@@ -375,8 +391,32 @@ export function mechanismOf(run: any, head: string): boolean | null {
   if (!r || r.attempt !== attempt || typeof r.mechanism !== "boolean") return null;
   const station = (run.node_statuses ?? []).find((n: any) => n.node_id === r.node_id);
   if (!station || station.status !== "completed" || !station.session_id || (station.started_at ?? 0) < attempt) return null;
-  if (!coveredHeads(run, attempt, r.head_sha).has(head)) return null;
+  if (!coversHead(run, attempt, r.head_sha, head)) return null;
   return r.mechanism;
+}
+
+/**
+ * Why nothing of a run or a pull request may land, as its status says it, or null while it may: its branch was a dropped
+ * change's, or the run behind it is refused at every door (mayLand). It stands on GitHub, where the repository's people
+ * read it, so a change that is one person's alone is not named.
+ */
+export async function barredFrom(ctx: any, run: Doc<"workflow_runs"> | null, at: { head_sha?: string; pull?: { repository: string; number: number } }): Promise<string | null> {
+  const pull = at.pull ? await prByNumber(ctx, at.pull.repository, at.pull.number) : null;
+  const branch = pull && pullBranch(pull, new Set());
+  const holder = branch ? await holderOf(ctx, pull!.repository, branch) : null;
+  if (holder && isDropped(holder)) return `${holder.workspace.startsWith("team:") ? holder.short_id : "its change"} was dropped`;
+  if (!run || !(run.change_id || (await shipsChange(ctx, run)))) return null;
+  const refused = await mayLand(ctx, run, at.head_sha);
+  return refused && !run.workspace?.startsWith("team:") ? refused.replace(/\bchg-\d+\b/g, "its change") : refused;
+}
+
+/**
+ * The press a landing run nobody's press started stands on: one an earlier run of its task took and never tied, since it
+ * stopped before it pushed a landing. A press for a change is the next run's alone (changes.md CH10).
+ */
+async function untiedPress(ctx: any, run: Doc<"workflow_runs">): Promise<Doc<"change_approvals"> | null> {
+  if (run.change_id) return null;
+  return (await landingApprovals(ctx, run)).filter((a) => a.source === "ship_press" && a.judged_key === undefined && !a.revoked_at).sort((a, b) => b.created_at - a.created_at)[0] ?? null;
 }
 
 /**
@@ -436,17 +476,14 @@ export const settle = internalMutation({
     // first commit's: a rebase record is the runner's claim, never checked here (orgLineMerge.recordStationRebaseCore),
     // so a claimed link to a different diff binds nothing and a person is asked again.
     const firstHead = (head: string) => (landing
-      ? head === run.landing.first_sha || (args.first_key !== undefined && args.first_key === args.key && coveredHeads(run, runAttempt(run), run.landing.first_sha).has(head))
+      ? head === run.landing.first_sha || (args.first_key !== undefined && args.first_key === args.key && coversHead(run, runAttempt(run), run.landing.first_sha, head))
       : run?.pr?.first_head_sha === head);
 
-    if (run && key !== undefined) {
-      // A landing run no press started stands on one an earlier run of its task claimed and never tied (it stopped
-      // before it pushed a landing).
-      const press: any = run.pressed_approval_id ? await ctx.db.get(run.pressed_approval_id)
-        : landing ? (await landingApprovals(ctx, run)).filter((a) => a.source === "ship_press" && a.judged_key === undefined && !a.revoked_at).sort((a, b) => b.created_at - a.created_at)[0] ?? null
-        : null;
+    const barred = await barredFrom(ctx, run, { head_sha: args.head_sha, ...(landing ? {} : { pull: { repository, number: args.pr_number! } }) });
+    if (run && key !== undefined && !barred) {
+      const press: any = run.pressed_approval_id ? await ctx.db.get(run.pressed_approval_id) : landing ? await untiedPress(ctx, run) : null;
       if (press && !press.revoked_at && press.judged_key === undefined && firstHead(args.head_sha) && judged.every((p) => press.files.includes(p))) {
-        await ctx.db.patch(press._id, { ...byPr, judged_key: key, head_sha: args.head_sha, ...(run.task_id ? { task_id: run.task_id } : {}) });
+        await ctx.db.patch(press._id, { ...byPr, judged_key: key, head_sha: args.head_sha, ...givenOn(run) });
       }
     }
 
@@ -455,12 +492,12 @@ export const settle = internalMutation({
     const engineers = args.people?.engineers ?? gate.engineers ?? [];
     const camAsked = !!run && isCam(await askerOf(ctx, run));
     const engineerYes = camAsked ? await preBuildYes(ctx, run, engineers) : null;
-    if (engineerYes && key !== undefined && firstHead(args.head_sha)) {
+    if (engineerYes && key !== undefined && !barred && firstHead(args.head_sha)) {
       const tied = await ctx.db.query("change_approvals").withIndex("by_run", (q) => q.eq("workflow_run_id", run._id)).collect();
       if (!tied.some((a) => a.source === "engineer_yes" && String(a.decision_id) === String(engineerYes.decision_id))) {
         await ctx.db.insert("change_approvals", {
           repository, ...byPr, judged_key: key, files: judged, user_id: engineerYes.user_id, source: "engineer_yes",
-          workflow_run_id: run._id, ...(run.task_id ? { task_id: run.task_id } : {}), decision_id: engineerYes.decision_id, head_sha: args.head_sha, created_at: Date.now(),
+          workflow_run_id: run._id, ...givenOn(run), decision_id: engineerYes.decision_id, head_sha: args.head_sha, created_at: Date.now(),
         });
       }
     }
@@ -472,12 +509,12 @@ export const settle = internalMutation({
     // Whole keys are namespaced (`whole:`, `head:`) apart from judged-diff keys: when every changed file is judged the two
     // patch ids are equal, and a yes to the judged files must never read as a yes to the change whole.
     const wholeKey = args.whole_key ? `whole:${args.whole_key}` : `head:${args.head_sha}`;
-    // A landing's approvals are its run's and its task's other runs' (lib/changeApprovalRows landingApprovals); a pull
-    // request's, its number's.
-    const keyed = async (k: string | undefined): Promise<Doc<"change_approvals">[]> => (k === undefined ? [] : (landing
-      ? await landingApprovals(ctx, run, k)
-      : await ctx.db.query("change_approvals").withIndex("by_pr_key", (q) => q.eq("repository", repository).eq("pr_number", args.pr_number).eq("judged_key", k)).collect()
-    ).filter((a) => !a.revoked_at).sort((a, b) => b.created_at - a.created_at));
+    // A landing's approvals are its run's and its change's other runs' (lib/changeApprovalRows landingApprovals); a pull
+    // request's, its number's, given on the change its run ships.
+    const onPull = async (k: string): Promise<Doc<"change_approvals">[]> =>
+      (await ctx.db.query("change_approvals").withIndex("by_pr_key", (q) => q.eq("repository", repository).eq("pr_number", args.pr_number).eq("judged_key", k)).collect())
+        .filter((a) => !run || String(a.change_id ?? "") === String(run.change_id ?? ""));
+    const keyed = async (k: string | undefined): Promise<Doc<"change_approvals">[]> => (k === undefined ? [] : landing ? await landingApprovals(ctx, run, k) : await onPull(k)).filter((a) => !a.revoked_at).sort((a, b) => b.created_at - a.created_at);
     // With no run behind the pull request, only codecast's own approval card counts (lib/automaticReviewHold.ts).
     const countable = async (rows: Doc<"change_approvals">[]) => (run ? rows : countedWithoutRun(ctx, repository, args.pr_number!, rows));
     const approvals = await countable(await keyed(key));
@@ -525,7 +562,7 @@ export const settle = internalMutation({
     // A reviewer records its answer only while its run is pending or running (orgLineMerge.recordReviewVerdictCore).
     const runState = !run ? (auto ? "ended" : false) : run.status === "pending" || run.status === "running" ? "live" : "ended";
 
-    const facts: ApprovalFacts = args.unreadable !== undefined
+    const facts: ApprovalFacts = barred ? { opted: true, barred } : args.unreadable !== undefined
       ? { opted: true, unreadable: args.unreadable, card, ...(held ? { held } : {}), needs }
       : {
           opted: true, judged, ...(captainRevert ? { captain_revert: true } : {}), run: runState, mechanism, card, press, needs,
@@ -541,7 +578,7 @@ export const settle = internalMutation({
     const reason: CardReason | null = cardReason(facts);
     // A card about the judged files binds to their diff; any other reads the change whole.
     const cardKey = reason === "judged" && key !== undefined ? key : wholeKey;
-    const stale = cardStale(beforeKey, { diffs: reason ? [cardKey] : [key, wholeKey].filter((k): k is string => !!k), reason, success: verdict.state === "success" });
+    const stale = (!!barred && !!beforeKey) || cardStale(beforeKey, { diffs: reason ? [cardKey] : [key, wholeKey].filter((k): k is string => !!k), reason, success: verdict.state === "success" });
     if (stale && before?.card_id) await withdrawApprovalCard(ctx, before.card_id, now, `${landing ? "The landing's" : "The pull request's"} judged diff or what it waits on changed; a new card asks if anything is needed.`);
     const posted = reason ? await postApprovalCard(ctx, {
       repository, ...byPr, head_sha: args.head_sha, key: cardKey, judged, reason, to: to[reason], run, pr,
@@ -633,13 +670,13 @@ export const mergeAsApp = internalAction({
     }
     const refused = appMergeRefusal(pr, standing.merge_state);
     if (refused) return { merged: false, error: refused };
-    const result: any = await ctx.runAction(internal.githubApi.mergePullRequest, {
+    const result = await mergeAsked(ctx, { repository, pr_number: args.pr_number, head_sha: args.expected_head_sha }, () => ctx.runAction(internal.githubApi.mergePullRequest, {
       repository, pr_number: args.pr_number, method: args.method ?? "squash", github_access_token: out.token,
       expected_head_sha: args.expected_head_sha, delete_branch: args.delete_branch, head_ref: args.head_ref,
       ...(args.commit_title !== undefined ? { commit_title: args.commit_title } : {}),
       ...(args.commit_message !== undefined ? { commit_message: args.commit_message } : {}),
-    });
-    return { merged: !!result.merged, sha: result.sha, branch_deleted: result.branch_deleted };
+    }));
+    return { merged: !!result.merged, sha: result.sha, branch_deleted: result.branch_deleted, ...(result.error ? { error: result.error } : {}) };
   },
 });
 
@@ -652,12 +689,37 @@ async function personFor(ctx: any, apiToken?: string): Promise<Id<"users">> {
 }
 
 /**
+ * The change a press is for (changes.md CH10): the one the person named; else the one open change of the session that is not
+ * shipping; else one made for its next start. With several, or when none can be made (changes are not recorded yet, a
+ * teammate's session), the press names none, as an older client's does, and only a run with no change takes it.
+ */
+async function changePressed(ctx: any, userId: Id<"users">, conv: Doc<"conversations">, repository: string, named: string | undefined, now: number): Promise<Id<"code_changes"> | undefined> {
+  if (named) {
+    const change = await requireChange(ctx, userId, named);
+    if (!changeOpen(change)) throw changeRefusal("CONFLICT", `${change.short_id} ${change.landed_at ? "has landed" : "was dropped"}`);
+    if (change.repository !== normalizeRepository(repository)) throw changeRefusal("CONFLICT", `${change.short_id} is in another repository`);
+    if (await liveRunOfChange(ctx, change)) throw changeRefusal("CONFLICT", `${change.short_id} is already shipping`);
+    return change._id;
+  }
+  const could: Doc<"code_changes">[] = [];
+  for (const change of await changesOfSession(ctx, userId, conv._id, repository)) if (!(await liveRunOfChange(ctx, change))) could.push(change);
+  if (could.length) return could.length === 1 ? could[0]!._id : undefined;
+  try {
+    return (await resolveChangeCore(ctx, userId, { source: "session", conversation_id: String(conv._id) }, now)).change_id as Id<"code_changes">;
+  } catch (error) {
+    if (!(error as any)?.data?.message) throw error;
+    return undefined;
+  }
+}
+
+/**
  * A person pressed Ship in codecast on a confirm that listed `files`, the session's judged files, beside the button.
  * The press waits for the run it asks for (lib/changeApprovalRows.claimPress) and is tied to the judged diff of the
- * first head that run pushes, when every judged path there is among these files.
+ * first head that run pushes, when every judged path there is among these files. It names the change it was given on
+ * (changePressed).
  */
 export const recordPress = mutation({
-  args: { conversation_id: v.id("conversations"), files: v.array(v.string()) },
+  args: { conversation_id: v.id("conversations"), files: v.array(v.string()), change: v.optional(v.string()) },
   handler: async (ctx, args): Promise<Id<"change_approvals"> | null> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
@@ -667,13 +729,16 @@ export const recordPress = mutation({
     if (!conversation || !(await canAccessConversation(ctx as any, userId, conversation as any))) throw new Error("Not found");
     const repository = repositoryKeyOfRemote((conversation as any).git_remote_url);
     if (!repository || !(await gateOf(ctx, repository))) return null;
+    const now = Date.now();
+    const change_id = await changePressed(ctx, userId, conversation as Doc<"conversations">, repository, args.change, now);
     return await ctx.db.insert("change_approvals", {
       repository: normalizeRepository(repository),
+      ...(change_id ? { change_id } : {}),
       files: [...new Set(args.files)].slice(0, 500),
       user_id: userId,
       source: "ship_press",
       conversation_id: args.conversation_id,
-      created_at: Date.now(),
+      created_at: now,
     });
   },
 });

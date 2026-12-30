@@ -67,9 +67,9 @@ const CATEGORY: Record<string, { icon: FeatherName; tone: Tone }> = {
 
 const STATUS_VERBS = new Set(['start', 'done', 'drop', 'pause', 'activate', 'bind', 'unbind']);
 const LIST_VERBS = new Set(['ls', 'list']);
-// Tasks and plans a command named or made; a list's output names dozens, so
+// Tasks, plans and code changes a command named or made; a list's output names dozens, so
 // output is read only for commands that make or change one.
-const ENTITY_RE = /\b(?:ct|pl)-[a-z0-9]+\b/gi;
+const ENTITY_RE = /\b(?:ct|pl|chg)-[a-z0-9]+\b/gi;
 const WRITES_ENTITY = new Set(['create', 'add', 'start', 'done', 'drop', 'update', 'edit', 'comment']);
 const SESSION_ID_RE = /^jx[a-z0-9]{5,}$/i;
 

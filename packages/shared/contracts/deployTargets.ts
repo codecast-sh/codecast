@@ -580,6 +580,10 @@ export type ShippingRun = {
   task_id: string | null;
   task_short_id: string | null;
   task_title: string | null;
+  /** The change it carries (changes.md), its words null when it is in another workspace than the run. */
+  change_id?: string;
+  change_short_id?: string | null;
+  change_title?: string | null;
   workflow_slug: string | null;
   workflow_label: string | null;
   current_node_id: string | null;
@@ -634,6 +638,7 @@ export type ShippingRun = {
 export type ShippingShipper = {
   run_id: string;
   task_short_id: string | null;
+  change_id?: string;
   merged_sha: string | null;
   spawner_conversation_id: string | null;
   user_id: string | null;

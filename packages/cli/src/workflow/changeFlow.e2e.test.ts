@@ -403,8 +403,8 @@ describe("a change that edits CI", () => {
     const w = world({ ci: [CI_CHANGED], review: [SHIP], gate: "S", merge: ["merged"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
-    expect(w.calls()).toContain("task comment");
-    expect(w.calls().indexOf("flow merge")).toBeGreaterThan(w.calls().indexOf("task comment"));
+    expect(w.calls()).toContain("flow note");
+    expect(w.calls().indexOf("flow merge")).toBeGreaterThan(w.calls().indexOf("flow note"));
     expect(s.briefs()).toEqual([]);
   }, 120_000);
 
@@ -457,7 +457,7 @@ describe("a change that edits CI", () => {
     expect(await run(w)).toBe("completed");
     expect(s.briefs()).toHaveLength(1);
     expect(s.briefs()[0]).toContain("CI is red: 1 failure this change causes");
-    expect(w.calls()).not.toContain("task comment");
+    expect(w.calls()).not.toContain("flow note");
   }, 120_000);
 });
 

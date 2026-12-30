@@ -27,10 +27,13 @@ const PILL =
 export function CommitLinks({
   repository,
   joins,
+  change = null,
   className,
 }: {
   repository: string;
   joins: CommitJoins;
+  /** `chg-N` of the change it landed as, on a page that shows one commit: the pill keeps the change live, so a list leaves it out. */
+  change?: string | null;
   className?: string;
 }) {
   const sessionId = joins.session?._id ?? joins.conversation_id ?? null;
@@ -39,10 +42,11 @@ export function CommitLinks({
   const tasks: NonNullable<CommitJoins["tasks"]> =
     joins.tasks ?? (joins.task_ids ?? []).map((_id) => ({ _id }));
   const prNumber = joins.pr_number ?? null;
-  if (!sessionId && tasks.length === 0 && prNumber === null) return null;
+  if (!change && !sessionId && tasks.length === 0 && prNumber === null) return null;
 
   return (
     <div className={`flex items-center gap-1 flex-wrap text-meta ${className ?? ""}`}>
+      {change && <EntityIdPill shortId={change} type="change" />}
       {sessionId && (joins.session?.href === null ? (
         <span className={PILL} title="This session is not public">
           <Lock className="w-2.5 h-2.5 shrink-0 text-sol-text-dim" />

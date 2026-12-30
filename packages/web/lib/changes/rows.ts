@@ -14,6 +14,9 @@ export type ChangeLinks = {
 
 export type ChangeRow = {
   key: string;
+  /** The change as an object, when it has a record: `chg-N` and what it changes. */
+  short_id?: string;
+  title?: string;
   lifecycle: Lifecycle;
   links?: ChangeLinks;
   writers?: ReadonlyArray<{ title: string | null; state: string; href?: string | null }>;
@@ -42,6 +45,7 @@ export function changeAction(c: RepoChange): ChangeLinks["action"] {
 export function changeRowOf(c: RepoChange): ChangeRow {
   return {
     key: c.key,
+    ...(c.record ? { short_id: c.record.short_id, title: c.record.title } : {}),
     lifecycle: c.lifecycle,
     links: {
       href: c.links.href,
@@ -75,20 +79,20 @@ export const PARKED_AFTER_MS = 3 * 24 * 60 * 60_000;
 /** Within a group, failures before a person's turn, then the newest first. */
 const TONE_RANK: Record<ChangeTone, number> = { red: 0, blue: 1, orange: 2, yellow: 3, muted: 4, green: 5, dim: 6 };
 
-/** A rollback is nobody's work in progress: it waits on a person to fix forward or ship again. */
-export const groupTone = (l: Lifecycle): ChangeTone => (l.now.stage === "live" && l.now.state === "back" ? "red" : l.now.tone);
+/** A rollback is nobody's work in progress: it waits on a person to fix forward or ship again. A change someone reverted is over. */
+export const groupTone = (l: Lifecycle): ChangeTone => (l.now.action === "revert" ? "dim" : l.now.stage === "live" && l.now.state === "back" ? "red" : l.now.tone);
 
-/**
- * Whether a change is parked at `now`: nothing is moving it (not shipped, or pushed and not checked), or it is not yet on
- * main, not in motion, nobody's turn, and nobody's work touched it in PARKED_AFTER_MS (or ever, as far as anything
- * reports). A landed change is never parked: where it stands in production always matters.
- */
 /** The edge a row in Needs you wears: red for a failure or a rollback, blue for a person's turn. */
 export function attentionTone(r: ChangeRow) {
   const g = groupTone(r.lifecycle);
   return g === "red" || g === "blue" ? g : undefined;
 }
 
+/**
+ * Whether a change is parked at `now`: nothing is moving it (not shipped, or pushed and not checked), or it is not yet on
+ * main, not in motion, nobody's turn, and nobody's work touched it in PARKED_AFTER_MS (or ever, as far as anything
+ * reports). A landed change is never parked: where it stands in production always matters.
+ */
 export function isParked(r: ChangeRow, now: number): boolean {
   const n = r.lifecycle.now;
   // A person's turn and a failure wait on someone: their age is the reason to look, never a reason to fold them away.

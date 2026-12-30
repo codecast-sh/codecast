@@ -412,14 +412,18 @@ export async function reaskOnRunMachineCore(ctx: any, userId: Id<"users">, taskR
   if (run?.runner_device && !(await ownDevice(ctx, userId, run.runner_device))) throw new ConvexError("That machine is not yours: only its owner can ask the run again");
   if (!run || run.status !== "paused" || !run.gate_node_id) throw new ConvexError(`${task.short_id}'s run is not waiting at a decision`);
   if (!run.runner_device) throw new ConvexError(`${task.short_id}'s run names no machine`);
-  const command = trial ? "line_trial_reask" as const : "run_reask" as const;
+  return queueReask(ctx, userId, run, task.short_id, trial ? "line_trial_reask" : "run_reask");
+}
+
+/** Hand the ask to the run's machine. `ref`: the problem, or the change, the machine finds the run by; an ask already waiting there is answered with. */
+async function queueReask(ctx: any, userId: Id<"users">, run: Doc<"workflow_runs">, ref: string, command: "line_trial_reask" | "run_reask") {
   // The run it checked rides along, so the machine asks that run and no newer one the problem has since.
-  const args = JSON.stringify({ task: task.short_id, ...(trial ? {} : { run: String(run._id) }), ...(run.project_path ? { project_path: run.project_path } : {}) });
+  const args = JSON.stringify({ task: ref, ...(command === "run_reask" ? { run: String(run._id) } : {}), ...(run.project_path ? { project_path: run.project_path } : {}) });
   const queued: Doc<"daemon_commands">[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined)).collect();
   const waiting = queued.find((c) => c.command === command && c.args === args);
-  if (waiting) return { task: task.short_id, command_id: String(waiting._id), queued: true as const };
-  const commandId = await enqueueConfigCommand(ctx, userId, command, args, run.runner_device);
-  return { task: task.short_id, command_id: String(commandId), queued: false as const };
+  if (waiting) return { task: ref, command_id: String(waiting._id), queued: true as const };
+  const commandId = await enqueueConfigCommand(ctx, userId, command, args, run.runner_device!);
+  return { task: ref, command_id: String(commandId), queued: false as const };
 }
 
 /** Re-ask from a decision's own page: the decision's run, through the problem it works. */
@@ -430,6 +434,15 @@ export async function reaskDecisionCore(ctx: any, userId: Id<"users">, decisionI
   if (!decision || !run || !(await canReadRun(ctx, userId, run)) || !(await ownsRun(ctx, userId, run))) throw new ConvexError("Only the run's owner asks its decision again");
   if (decision.status !== "pending") throw new ConvexError("This decision is not one a run waits on");
   if (String(run.gate_decision_id ?? "") !== String(decision._id)) throw new ConvexError("Its run no longer waits on this decision");
+  // A change's run is asked by itself: its task may have other changes, each with a run of its own, or there may be none.
+  const change = run.change_id ? await ctx.db.get(run.change_id) : null;
+  if (change) {
+    if (run.runner_device && !(await ownDevice(ctx, userId, run.runner_device))) throw new ConvexError("That machine is not yours: only its owner can ask the run again");
+    if (run.status !== "paused" || !run.gate_node_id) throw new ConvexError(`${change.short_id}'s run is not waiting at a decision`);
+    if (!run.runner_device) throw new ConvexError(`${change.short_id}'s run names no machine`);
+    const of: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+    return queueReask(ctx, userId, run, of?.short_id ?? change.short_id, "run_reask");
+  }
   // The machine asks the problem's newest run (`cast workflow reask <task>`): only while that is this decision's.
   const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (!task) throw new ConvexError("Its run works no problem to ask again");

@@ -85,6 +85,7 @@ import { sessionFlowTables } from "./sessionFlowsSchema";
 import { priorityFocusValidator, priorityTables } from "./prioritiesSchema";
 import { folderMoveFields, folderTables } from "./foldersSchema";
 import { landedChangeTables } from "./landedChangesSchema";
+import { codeChangeTables } from "./codeChangesSchema";
 import { slackTables } from "./slackSchema";
 import { channelTables } from "./channelsSchema";
 import { callRoomTables } from "./callRoomSchema";
@@ -203,6 +204,7 @@ export default defineSchema({
   ...sessionFlowTables,
   ...priorityTables,
   ...landedChangeTables,
+  ...codeChangeTables,
   ...slackTables,
   ...channelTables,
   ...passkeyTables,
@@ -3758,6 +3760,8 @@ export default defineSchema({
     ),
     ...pullRequestAuthorFields,
     head_ref: v.optional(v.string()),
+    // The repository the head branch is in, a fork's own when it comes from one: a change is found by its branch only in its own repository.
+    head_repository: v.optional(v.string()),
     base_ref: v.optional(v.string()),
     linked_session_ids: v.array(v.id("conversations")),
     pr_comment_posted: v.optional(v.boolean()),
@@ -3893,6 +3897,7 @@ export default defineSchema({
     conversation_id: v.optional(v.id("conversations")),
     workflow_run_id: v.optional(v.id("workflow_runs")),
     task_id: v.optional(v.id("tasks")),
+    change_id: v.optional(v.id("code_changes")),
     decision_id: v.optional(v.id("session_decisions")),
     head_sha: v.optional(v.string()),
     revoked_at: v.optional(v.number()),
@@ -3904,6 +3909,8 @@ export default defineSchema({
     .index("by_run_key", ["workflow_run_id", "judged_key"])
     // And the task's: another run of the same task (one that stopped, then ran again) carries its approval of the same diff.
     .index("by_task_key", ["task_id", "judged_key"])
+    // The change's own (changes.md CH10): an approval holds for the change it was given on.
+    .index("by_change_key", ["change_id", "judged_key"])
     .index("by_conversation", ["conversation_id", "created_at"]),
 
   // A change guide a model wrote for a pull request whose author wrote none
@@ -4052,6 +4059,7 @@ export default defineSchema({
     parent_id: v.optional(v.id("review_comments")),
     conversation_id: v.optional(v.id("conversations")),
     task_id: v.optional(v.id("tasks")),
+    change_id: v.optional(v.id("code_changes")),
     plan_id: v.optional(v.id("plans")),
     doc_id: v.optional(v.id("docs")),
     author_kind: v.optional(v.union(v.literal("user"), v.literal("agent"), v.literal("github"))),
@@ -4185,6 +4193,7 @@ export default defineSchema({
     .index("by_review", ["review_id"])
     .index("by_author_git_root", ["author_user_id", "git_root"])
     .index("by_pull_request", ["pull_request_id"])
+    .index("by_change", ["change_id"])
     .index("by_github_comment_id", ["github_comment_id"])
     .index("by_repository_file", ["repository", "file_path"])
     .index("by_sent_conversation_answered", ["sent_to_conversation_id", "answered_at"])
@@ -4343,7 +4352,9 @@ export default defineSchema({
     commits: v.optional(v.array(v.object({ sha: v.string(), subject: v.string(), author: v.optional(v.string()), conversation_id: v.optional(v.id("conversations")), task_ids: v.optional(v.array(v.id("tasks"))) }))),
     // The fixes it carried (contracts/deploys DeployCarry).
     carries: v.array(v.object({
-      task_id: v.id("tasks"),
+      // One of the two names the work (changes.md CH9): the change, else the task of a run from before changes.
+      change_id: v.optional(v.id("code_changes")),
+      task_id: v.optional(v.id("tasks")),
       run_id: v.optional(v.id("workflow_runs")),
       decision_id: v.optional(v.id("session_decisions")),
       merge_sha: v.optional(v.string()),
@@ -5185,35 +5196,8 @@ export default defineSchema({
     actor_avatar: v.optional(v.string()),
     comment_id: v.optional(v.union(v.id("comments"), v.id("review_comments"))),
     conversation_id: v.optional(v.id("conversations")),
-    entity_type: v.optional(v.union(
-      v.literal("task"),
-      v.literal("doc"),
-      v.literal("plan"),
-      v.literal("conversation"),
-      v.literal("artifact"),
-      v.literal("chat_channel"),
-      v.literal("device"),
-      // A place in a repository (`owner/repo@sha` or `owner/repo#12`): a code
-      // comment named the recipient.
-      v.literal("code"),
-      // A role (its short id): the goal stall notice opens the role's page,
-      // where the person reads their goals with what moved and what stalled.
-      v.literal("org_role"),
-      // A team: a join request or approval opens its settings.
-      v.literal("team"),
-      // A machine by daemon device id: the overload alert opens its offload review.
-      v.literal("machine"),
-      // A passkey added or removed: opens Settings > Accounts.
-      v.literal("passkey"),
-      // A weekly card by its week key: opens /week on that week.
-      v.literal("weekly_card"),
-      // A metric watch by its short id: opens /ops/metrics/mw-N.
-      v.literal("metric_watch"),
-      // A deploy by its short id: opens /deploys?deploy=dp-N.
-      v.literal("deploy"),
-      // A priority by its short id: opens /priorities/pri-N.
-      v.literal("priority")
-    )),
+    // What it opens; the literals say what each id names (lib/notificationTypes.ts).
+    entity_type: v.optional(ENTITY_TYPE),
     entity_id: v.optional(v.string()),
     // The exact chat message a chat notification points at. entity_id names the
     // channel; this names the row inside it, so the bell, the toast and the phone
@@ -5641,6 +5625,9 @@ export default defineSchema({
     // The task this decision blocks or informs, and the station (task status
     // category or team status id) the task is held at.
     task_id: v.optional(v.id("tasks")),
+    // The change a run asked it about (changes.md CH10), and the commit it showed: what a Ship on it covers (lib/shipCover.ts).
+    change_id: v.optional(v.id("code_changes")),
+    shown_head: v.optional(v.string()),
     station: v.optional(v.string()),
     // Tasks with a wait on this decision (task-graph.md TG2), so answering,
     // dismissing or reopening it finds them. Added by lib/waitWrite.writeWaits,
@@ -5760,6 +5747,7 @@ export default defineSchema({
     // Global recency scan for the email digest sweep: recent pending decisions.
     .index("by_status_created", ["status", "created_at"])
     .index("by_task", ["task_id", "status"])
+    .index("by_change", ["change_id", "status"])
     .index("by_holder_status", ["holder_key", "status"])
     .index("by_short_id", ["short_id"])
     .index("by_doc", ["doc_id"]) // the decisions a document is attached to (docLimits.ts)
@@ -7046,6 +7034,8 @@ export default defineSchema({
     project_id: v.optional(v.id("projects")),
     parent_id: v.optional(v.id("tasks")),
     plan_id: v.optional(v.id("plans")),
+    // Made only because a run needed a task (changes.md CH8): the change it carries.
+    carrier_of: v.optional(v.id("code_changes")),
     // Client-minted idempotency key for optimistic creates: webCreate returns
     // the existing row for a repeat key, so a retried/replayed create (timeout
     // after commit, lost ack) never inserts a second task.
@@ -7355,6 +7345,7 @@ export default defineSchema({
     // Sparse: tasks filed under a plan. Powers the org scope feed (docs/
     // architecture/scopes-and-feed.md F2) reading a plan's tasks directly.
     .index("by_plan_id", ["plan_id"])
+    .index("by_carrier_of", ["carrier_of"])
     .index("by_parent_id", ["parent_id"])
     .index("by_share_token", ["share_token"])
     .index("by_short_id", ["short_id"])
@@ -7858,6 +7849,7 @@ export default defineSchema({
     // bound to a task, or by cast task handoff --page.
     task_id: v.optional(v.id("tasks")),
     plan_id: v.optional(v.id("plans")),
+    change_id: v.optional(v.id("code_changes")),
     station: v.optional(v.string()),
     // The current version's installed-app manifest, parsed from the "app"
     // block of its declaration (docs/architecture/installed-apps.md). Absent:
@@ -7880,6 +7872,7 @@ export default defineSchema({
     .index("by_user_path", ["user_id", "source_path"])
     .index("by_task", ["task_id"])
     .index("by_plan", ["plan_id"])
+    .index("by_change", ["change_id"])
     .index("by_session_conversation", ["session_conversation_id"]),
 
   // Superseded artifact versions: on republish the previous blob is snapshotted
@@ -9004,6 +8997,10 @@ export default defineSchema({
     workflow_id: v.optional(v.id("workflows")),
     task_id: v.optional(v.id("tasks")),
     plan_id: v.optional(v.id("plans")),
+    // The change it ships, from its creation or never (changes.md CH7).
+    change_id: v.optional(v.id("code_changes")),
+    // When the last question before its push was answered yes: a Drop waits while it is live (changes.md CH10).
+    landing_asked_at: v.optional(v.number()),
     status: v.union(v.literal("pending"), v.literal("running"), v.literal("paused"), v.literal("completed"), v.literal("failed")),
     current_node_id: v.optional(v.string()),
     node_statuses: v.array(v.object({
@@ -9094,7 +9091,7 @@ export default defineSchema({
     // The run's own graph cleared it to land with no card (orgLineMerge.clearForMerge): when, the script station that
     // wrote it and its words, the runner's account, and the attempt (runAttempt). Valid only in that attempt; every
     // resume, reask and land-again drops it.
-    merge_cleared: v.optional(v.object({ at: v.number(), node_id: v.string(), why: v.string(), by: v.id("users"), attempt: v.number() })),
+    merge_cleared: v.optional(v.object({ at: v.number(), node_id: v.string(), why: v.string(), by: v.id("users"), attempt: v.number(), head_sha: v.optional(v.string()) })),
     // Where the run stands in its repository's lease line (repoLeases.ts): holding it since `since`, or `position` in
     // line (the holder 1st) since it joined. Written from the run's own takes only when it changes; cleared when the
     // run leaves the line. The run page and the phone read it from the synced row, never from repoLeases.runPlace.
@@ -9106,7 +9103,7 @@ export default defineSchema({
     ci_verdict: v.optional(v.object({ node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()), ci_files: v.optional(v.array(v.string())), at: v.number(), attempt: v.number() })),
     // The reviewer's verdict as its own session reported it (orgLineMerge.recordReviewVerdict): on which head, in which round.
     // `mechanism`: the reviewer's answer to whether the change is a mechanism (UL5); absent is not said.
-    review_verdict: v.optional(v.object({ node_id: v.string(), verdict: v.string(), head_sha: v.string(), round: v.optional(v.string()), mechanism: v.optional(v.boolean()), at: v.number(), attempt: v.number() })),
+    review_verdict: v.optional(v.object({ node_id: v.string(), verdict: v.string(), head_sha: v.string(), round: v.optional(v.string()), mechanism: v.optional(v.boolean()), at: v.number(), attempt: v.number(), note_id: v.optional(v.id("change_notes")) })),
     // The pull request the run's PR station opened (orgLineMerge.recordRunPr) and the first head it pushed: a Ship
     // press is tied to the judged diff at that head (changeApprovals.ts).
     pr: v.optional(v.object({ repository: v.string(), number: v.number(), first_head_sha: v.string(), head_sha: v.string(), at: v.number() })),
@@ -9187,6 +9184,11 @@ export default defineSchema({
     // A daemon's sweep for its own live runs whose runner is gone.
     .index("by_runner_device_status", ["runner_device", "status"])
     .index("by_branch", ["branch"])
+    // The live runs of a repository's branch, in any workspace (changes.md CH10), and a change's own runs.
+    .index("by_repository_branch_status", ["repository", "branch", "status"])
+    .index("by_change", ["change_id"])
+    // A task's live runs, without the ended ones.
+    .index("by_task_status", ["task_id", "status"])
     .index("by_user_id", ["user_id"])
     // One person's live runs (sessionMigrations.movabilityFacts), without reading everyone's.
     .index("by_user_status", ["user_id", "status"])

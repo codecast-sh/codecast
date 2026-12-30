@@ -503,3 +503,13 @@ describe("which runs a live deploy reads", () => {
     expect(liveExitOf(other as any, "deploy")).toBeNull();
   });
 });
+
+test("a run whose change has no task completes at Live too, and the change's writer hears it", async () => {
+  const { t, mark, drain } = await world();
+  t.code_changes = [{ _id: "change_1", short_id: "chg-1", user_id: ME, workspace: WS, title: "the fix", writer_conversation_id: "conv_subject", current_run: "run_a", landed_at: NOW - 40_000, landed_sha: sha(1), started_at: 1, created_at: 1, updated_at: 1 }];
+  Object.assign(run(t, "run_a"), { task_id: undefined, change_id: "change_1" });
+  await mark("cli", 2, "live");
+  expect(await drain()).toEqual(["run_a"]);
+  expect(run(t, "run_a").status).toBe("completed");
+  expect(told(t, "conv_subject").map((m) => m.content.includes("The Ship run on chg-1 is over: Live"))).toEqual([true]);
+});

@@ -266,7 +266,7 @@ describe("resumeFailedRunCore (cast workflow resume)", () => {
     const waiting = await failed({ status: "paused", gate_node_id: "decide" });
     await expect(resumeFailedRunCore(waiting.ctx, HOST, RUN, "verify")).rejects.toThrow("cast workflow reask");
     const closed = await failed({}, { status: "done" });
-    await expect(resumeFailedRunCore(closed.ctx, HOST, RUN, "verify")).rejects.toThrow("closed problem");
+    await expect(resumeFailedRunCore(closed.ctx, HOST, RUN, "verify")).rejects.toThrow("ct-9 is done, so this run is not resumed");
     const trial = await failed({}, { project_id: "projects_trial" });
     await expect(resumeFailedRunCore(trial.ctx, HOST, RUN, "verify")).rejects.toThrow("cast flow trial rerun ct-9 --at <station>");
     const blank = await failed();

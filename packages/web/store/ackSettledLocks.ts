@@ -6,7 +6,8 @@ export const DECISION_ANSWER_FIELDS: readonly string[] = ["status", "answer_inde
 // the inbox row's stamps), and every field a priority control paints
 // (prioritiesSlice: a move's places on the owner's other rows, which the
 // server computes over rows this window may not hold, and done stamps on the
-// server's clock), and a decision's answer (store answerDecisionDraft, whichever
+// server's clock), every field a code change edit paints (codeChangesSlice: its
+// words as the server trims them, and stamps on the server's clock), and a decision's answer (store answerDecisionDraft, whichever
 // action gave it): the server
 // drops an answer that comes late, after the decision settled on another rail
 // (convex guardClientResolution), so its answer on record is the truth, never
@@ -32,6 +33,7 @@ export const ACK_SETTLED_LOCK_FIELDS: Readonly<Record<string, readonly string[] 
   // An adopt's parent link and stamp too: the server's adopted_at is its own clock.
   sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at"],
   priorities: "every",
+  codeChanges: "every",
   currentUser: ["model_preferences"],
   sessionDecisions: DECISION_ANSWER_FIELDS,
 };
