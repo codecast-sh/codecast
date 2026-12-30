@@ -6,7 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { keptForRecords, runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
+import { resumeRunMachine, runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { tellAskerRefused } from "./decisionReaders";
@@ -1860,9 +1860,7 @@ export async function resumeRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
  * a run still going on (its decision asked again) goes on there.
  */
 export async function resumeRunAt(ctx: Ctx, _by: Id<"users">, run: Doc<"workflow_runs">, node: string, now: number, opts: { newAttempt?: boolean } = {}): Promise<{ from_start: boolean }> {
-  const machine = await runMachine(ctx, run);
-  const kept = machine && !isLiveRunStatus(run.status) ? await keptForRecords(ctx, run.user_id, machine) : null;
-  if (kept) throw new ConvexError(kept);
+  const machine = await resumeRunMachine(ctx, run, !isLiveRunStatus(run.status));
   const fromStart = !tookPastStart(run);
   const at = fromStart ? { status: "pending" as const, current_node_id: undefined } : { status: "running" as const, current_node_id: node };
   // A station the run stood at when its runner stopped reads running until a runner reports it again; one the run no
@@ -1900,10 +1898,7 @@ export async function reaskRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wor
     : undefined;
   const gate = run.status === "paused" ? run.gate_node_id : failedAt?.id;
   if (!gate) throw new ConvexError(`The run is ${run.status}${run.current_node_id ? ` at ${run.current_node_id}` : ""}: it is not waiting on a decision, and did not end at one`);
-  const machine = await runMachine(ctx, run);
-  if (!machine) throw new ConvexError("The run names no machine to pick it up");
-  const kept = failedAt ? await keptForRecords(ctx, run.user_id, machine) : null; // as resumeRunAt says, also when only checked
-  if (kept) throw new ConvexError(kept);
+  await resumeRunMachine(ctx, run, Boolean(failedAt), true);
   const asked = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
   const node = opts.at?.trim() || opts.asker?.trim() || (failedAt ? run.current_node_id! : gate);
   // `check`: every refusal above, and nothing written, so the CLI stops the old runner only for a run that will move.
