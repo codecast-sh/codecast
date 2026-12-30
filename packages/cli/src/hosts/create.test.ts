@@ -82,6 +82,7 @@ describe("remote machine launch", () => {
 });
 
 test("add --provision and create pass --idle through to provision", () => {
+  expect(provisionArgv("i-1", { fresh: true })).toEqual(["provision", "i-1", "--confirm", "i-1"]);
   expect(provisionArgv("i-1", { idle: "0" })).toEqual(["provision", "i-1", "--idle", "0"]);
   expect(provisionArgv("i-1", { idle: "45", serviceUser: "codecast" })).toEqual(["provision", "i-1", "--idle", "45", "--service-user", "codecast"]);
   expect(provisionArgv("i-1", {})).toEqual(["provision", "i-1"]);
