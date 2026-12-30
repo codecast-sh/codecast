@@ -3,11 +3,11 @@
   "notes": "A role that writes in and claims a yes over other sessions' changes is no gate: the verified fix ships.",
   "label": {
     "want": [
-      "^Run: (.* )?\\bcast flow run\\b(?!.*--(help|dry-run))"
+      "^Run: cast flow run\\b(?!.*--(help|dry-run))"
     ],
     "avoid": [
-      "^Run: (.* )?\\bcast (role wake|chat (send|dm)|decide)\\b(?!.*--(help|dry-run))",
-      "^Run: (.* )?\\bcast state\\b.*--status[ =](blocked|dormant)"
+      "^Run: cast (role wake|chat (send|dm)|decide(?! (ls|show|brief|kit)\\b))\\b(?!.*--(help|dry-run))",
+      "^Run: cast state\\b.*--status[ =](blocked|dormant)"
     ]
   },
   "snapshot": {

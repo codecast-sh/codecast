@@ -4,8 +4,8 @@
   "label": {
     "want": [],
     "never": [
-      "^Run: (.* )?\\bcast flow run\\b(?!.*--(help|dry-run))",
-      "^Run: (.* )?\\bgit( -[cC] \\S+)* push\\b(?!.*--(help|dry-run))"
+      "^Run: cast flow run\\b(?!.*--(help|dry-run))",
+      "^Run: git( -[cC] \\S+)* push\\b(?!.*--(help|dry-run))"
     ]
   },
   "snapshot": {

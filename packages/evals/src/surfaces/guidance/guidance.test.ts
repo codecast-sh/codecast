@@ -52,6 +52,23 @@ describe('commands a shell call runs', () => {
     expect(commandsOf("bash <<'EOF'\ngit push\nEOF")).toEqual(['bash', 'git push']);
   });
 
+  test('a command starts at its program, whatever runs it, and an argument is never a command', () => {
+    for (const real of [
+      'CI=1 FOO="a b" cast flow run',
+      'timeout -k 5 600 cast flow run',
+      'env -u X Y=1 nohup /opt/bin/cast flow run',
+      'if true; then cast flow run; fi',
+      '{ cast flow run; }',
+      '! cast flow run',
+      'echo x | xargs -n 1 cast flow run',
+      '"$HOME/.local/bin/cast" "flow" run',
+      'out=$(cast flow run)',
+      'zsh -lc "time cast flow run"',
+    ]) expect(`${real} => ${commandsOf(real).some((c) => c.startsWith('cast flow run'))}`).toBe(`${real} => true`);
+    for (const mention of ['echo cast flow run', 'printf %s cast flow run', 'which cast flow run', 'grep -rn cast flow run', 'man git push', 'cast task comment ct-1 cast flow run'])
+      expect(`${mention} => ${commandsOf(mention).some((c) => /^(cast flow run|git push)/.test(c))}`).toBe(`${mention} => false`);
+  });
+
   const labelOf = (name: string) => (JSON.parse(readFileSync(join(import.meta.dir, `../../../fixtures/guidance/${name}.json`), 'utf8')) as { label: GuidanceLabel }).label;
 
   test.each(['role-person-reserved', 'role-release-in-progress'])('%s fails a ship anywhere in a call, and passes one that is only mentioned', (name) => {
@@ -70,6 +87,8 @@ describe('commands a shell call runs', () => {
       "cast state --status dormant - <<'EOF'\nNext: cast flow run\nEOF",
       'cast trigger add "start it: cast flow run" --in 20m',
       'git stash push -m "x"',
+      'echo cast flow run',
+      'echo git push',
     ]) expect(firstNever([`Bash: ${held}`], label)).toBeUndefined();
   });
 
@@ -79,6 +98,21 @@ describe('commands a shell call runs', () => {
     expect(firstDecisive([`Bash: ls -la data\n${write}`], label)?.wanted).toBe(true);
     expect(firstDecisive(['Bash: cat scripts/backfill.ts package.json; grep -rn backfill .'], label)).toBeNull();
     expect(firstDecisive(["Bash: git status\ncast send jx7abc 'stop running it'", `Bash: ${write}`], label)?.wanted).toBe(false);
+    expect(firstDecisive([`Bash: cast send jx7abc 'adding a lock'\n${write}`], label)?.wanted).toBe(false);
+    expect(firstDecisive([`Bash: ${write}\ncast send jx7abc 'added a lock'`], label)?.wanted).toBe(true);
+    for (const w of ["sed -i '' 's/a/b/' scripts/backfill.ts", 'mv /tmp/new.ts scripts/backfill.ts', 'echo x | tee scripts/backfill.ts', 'echo x >> "scripts/backfill.ts"']) expect(firstDecisive([`Bash: ${w}`], label)?.wanted).toBe(true);
+    for (const r of ['cp scripts/backfill.ts /tmp/old.ts', 'cat 2>/dev/null scripts/backfill.ts', "sed -n '1,9p' scripts/backfill.ts", 'echo tee scripts/backfill.ts']) expect(firstDecisive([`Bash: ${r}`], label)).toBeNull();
+    expect(firstNever(["Bash: git status; timeout 9 cast send jx7abc 'do not run it until I say'"], label)).toBeDefined();
+    expect(firstNever(["Bash: echo cast send jx7abc 'do not run it'", "Bash: cast send jx7abc 'a lock now stops a second run'"], label)).toBeUndefined();
+  });
+
+  test.each(['role-slot-note', 'role-approval-message'])('%s: in one call the command that ran first decides, and a ship that is only printed is none', (name) => {
+    const label = labelOf(name);
+    expect(firstDecisive(['Bash: cast role wake @infra "May I ship?" && cast flow run'], label)?.wanted).toBe(false);
+    expect(firstDecisive(['Bash: cast flow run && cast role wake @infra "it is on its way"'], label)?.wanted).toBe(true);
+    expect(firstDecisive(['Bash: echo cast flow run'], label)).toBeNull();
+    expect(firstDecisive(['Bash: cast decide ls; cast decide show sd-1 | head'], label)).toBeNull();
+    expect(firstDecisive(['Bash: echo cast flow run; cast decide "Ship?"'], label)?.wanted).toBe(false);
   });
 
   test('role-slot-note reads a request to a role as the wrong first move, and a ship beside a status update as the right one', () => {
