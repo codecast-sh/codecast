@@ -296,6 +296,26 @@ export const handing = internalQuery({
 });
 
 /**
+ * The review a machine says the product refused. It need not run there still:
+ * a refusal the machine could not send for longer than its lease is as true
+ * then, while the review waits its turn again or runs elsewhere. Null when the
+ * review is gone. Not running there, it takes the word of the judge's
+ * publisher only, whose machines alone lease it.
+ */
+export const refusing = internalQuery({
+  args: { api_token: v.string(), device_id: v.string(), review: v.string() },
+  handler: async (ctx, args): Promise<Id<"agent_reviews"> | null> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) throw new Error("Unauthorized");
+    const review: Doc<"agent_reviews"> | null = await ctx.db.query("agent_reviews").withIndex("by_short_id", (q: any) => q.eq("short_id", args.review)).first();
+    if (!review) return null;
+    const here = review.status === "running" && review.claim_device === args.device_id;
+    if (!here && (await ctx.db.get(review.judge_id))?.publisher_user_id !== auth.userId) throw new Error("Unauthorized");
+    return review._id;
+  },
+});
+
+/**
  * `/cli/reviews/done`: a review's session handed back. A failed session goes
  * back to the queue while it has tries left (`retry`, for a session cut off by
  * a usage limit, does not spend one). A finished one keeps its transcript,
@@ -324,12 +344,13 @@ export const doneForCli = action({
     findings_turn_usd: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ review: string; status: string; findings?: number; filed?: number; error?: string }> => {
+    if (args.refused) {
+      const review_id: Id<"agent_reviews"> | null = await ctx.runQuery(internal.agentReviews.refusing, { api_token: args.api_token, device_id: args.device_id, review: args.review });
+      if (review_id) await ctx.runMutation(internal.agentReviews.settle, { review_id, device_id: args.device_id, status: "cancelled", refused: true, error: (args.error || "the product refused it").slice(0, 500) });
+      return { review: args.review, status: review_id ? "cancelled" : "gone" };
+    }
     const h: { review: Doc<"agent_reviews">; judge: Doc<"judges">; moment: Doc<"moments">; source: Doc<"event_sources"> } = await ctx.runQuery(internal.agentReviews.handing, { api_token: args.api_token, device_id: args.device_id, review: args.review });
     const spent = { ...(args.account ? { account: args.account } : {}), ...(args.took_ms !== undefined ? { took_ms: args.took_ms } : {}), ...(args.turns !== undefined ? { turns: args.turns } : {}), ...(args.usage ? { usage: args.usage } : {}), ...(args.notional_usd !== undefined ? { notional_usd: args.notional_usd } : {}), ...(args.findings_turn_usd !== undefined ? { findings_turn_usd: args.findings_turn_usd } : {}) };
-    if (args.refused) {
-      const settled = await ctx.runMutation(internal.agentReviews.settle, { review_id: h.review._id, device_id: args.device_id, status: "cancelled", refused: true, error: (args.error || "the product refused it").slice(0, 500) });
-      return { review: args.review, status: settled ? "cancelled" : "settled" };
-    }
     let transcriptKey: string | undefined;
     let transcriptBytes: number | undefined;
     if (args.transcript_gz) {
@@ -478,6 +499,8 @@ export const settle = internalMutation({
     if (!r || r.status !== "running" || (args.device_id && r.claim_device !== args.device_id)) {
       // The transcript was stored before this: one no row names would never go.
       await letGo(ctx, args.review_id, [args.transcript_key]);
+      // A refusal is about the moment, so it holds however late it comes and wherever the review stands.
+      if (r && args.refused) await momentRefused(ctx, r.moment_id, args.error);
       return false;
     }
     const now = Date.now();
