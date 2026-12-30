@@ -270,6 +270,33 @@ describe("whether the transcript ends at the message the server held last", () =
     for (const [name, rows] of after) expect(ends("claude", text(first, held) + rows), name).toBe(false);
   });
 
+  test("Claude: a prompt queued before it and never delivered says no, wherever it stands in the file", () => {
+    const enqueue = (content: unknown, n = 1) => ({ type: "queue-operation", operation: "enqueue", timestamp: at(n), content });
+    const dequeue = { type: "queue-operation", operation: "dequeue", timestamp: at(1) };
+    const said = (content: string, uuid = "q") => ({ type: "user", uuid, timestamp: at(1), message: { role: "user", content } });
+    const attached = (prompt: string) => ({ type: "attachment", uuid: "q", timestamp: at(1), attachment: { type: "queued_command", prompt } });
+    const cases: [string, unknown[], boolean][] = [
+      ["queued while the reply was written", [first, enqueue("next"), held], false],
+      ["taken out of the queue, and delivered nowhere", [first, enqueue("next"), { ...enqueue("next"), operation: "remove" }, held], false],
+      ["dequeued, and delivered nowhere", [first, enqueue("next"), dequeue, held], false],
+      ["delivered as a turn of its own", [first, enqueue("next"), dequeue, said("next"), held], true],
+      ["delivered in the middle of a turn", [first, enqueue("next"), { ...enqueue("next"), operation: "remove" }, attached("next"), held], true],
+      ["the same words queued twice and delivered once", [first, enqueue("next"), enqueue("next"), said("next"), held], false],
+      ["the same words said before it was queued", [first, said("next"), enqueue("next"), held], false],
+      ["other words that hold it", [first, enqueue("next"), said("next, please"), held], false],
+      ["delivered in a row the server is never sent", [first, enqueue("next"), { ...said("next"), isMeta: true }, held], false],
+      ["words that cannot be read", [first, enqueue([{ type: "text", text: "next" }]), held], false],
+    ];
+    for (const [name, rows, whole] of cases) expect(ends("claude", text(...rows)), name).toBe(whole);
+    // Behind the tail that is read for the rest: the padding is a reply longer than that window.
+    const long = { ...held, uuid: "long", timestamp: at(1), message: { role: "assistant", content: "x".repeat(TAIL_BYTES + 1000) } };
+    expect(ends("claude", text(first, enqueue("next"), long, held))).toBe(false);
+    expect(ends("claude", text(first, enqueue("next"), said("next"), long, held))).toBe(true);
+    expect(ends("claude", text(first, long, held))).toBe(true);
+    // A torn row that names the queue: what it queued is not known.
+    expect(ends("claude", text(first) + '{"type":"queue-operation","operation":"enq\n' + text(long, held))).toBe(false);
+  });
+
   test("Claude: a transcript without the message says no, and so does a file that is not there", () => {
     expect(ends("claude", text(first))).toBe(false);
     expect(ends("claude", "{}\n")).toBe(false);
