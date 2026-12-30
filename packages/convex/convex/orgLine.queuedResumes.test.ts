@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { sweepCore } from "./orgLine";
+import { resumePlanned, sweepCore } from "./orgLine";
 
 const T0 = Date.now();
 
@@ -58,5 +58,23 @@ describe("queued resumes in the line's sweep", () => {
     const again = await t.run((ctx: any) => sweepCore(ctx, T0 + 1_000));
     expect((again.resumed ?? []).map((r: any) => r.run_id)).toContain(String(ids.offSlotted));
     resumed(await get(ids.offSlotted));
+  });
+
+  test("on a machine kept for its records nothing resumes, a person's run or a line's, until it is released", async () => {
+    const { t, ids, get } = await world();
+    const reserve = (reserved_for: string | undefined) => t.run(async (ctx: any) => {
+      for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { reserved_for });
+    });
+    await reserve("records, until released");
+    const kept = await t.run((ctx: any) => sweepCore(ctx, T0));
+    expect(kept.resumed ?? []).toEqual([]);
+    for (const id of [ids.noSlot, ids.slotted]) expect(await get(id)).toMatchObject({ status: "failed", resume_queued: { at: "ci" } });
+    // The resume planned before the machine was reserved is checked again when it is carried out.
+    expect(await t.run((ctx: any) => resumePlanned(ctx, String(ids.noSlot), T0))).toBeNull();
+    expect(await get(ids.noSlot)).toMatchObject({ status: "failed", resume_queued: { at: "ci" } });
+
+    await reserve("Union line");
+    await t.run((ctx: any) => sweepCore(ctx, T0 + 1_000));
+    for (const id of [ids.noSlot, ids.slotted]) resumed(await get(id));
   });
 });

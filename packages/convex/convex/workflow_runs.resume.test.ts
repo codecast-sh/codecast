@@ -193,6 +193,21 @@ describe("resumeFailedRunCore (cast workflow resume)", () => {
     expect(none.tables.workflow_runs[0].status).toBe("failed");
   });
 
+  test("on a machine kept for its records a failed run is refused, checked or not, and may only be queued", async () => {
+    const { ctx, tables } = await failed();
+    tables.devices = [{ _id: "devices_mini", user_id: HOST, device_id: "dev-mini", label: "Mini", reserved_for: "records, until released" }];
+    for (const opts of [{}, { check: true }]) await expect(resumeFailedRunCore(ctx, HOST, RUN, "verify", opts, NOW + 1)).rejects.toThrow("Mini is kept for its records");
+    expect(tables.workflow_runs[0].status).toBe("failed");
+    expect(commandArgs(tables)).toEqual([]);
+    expect(await resumeFailedRunCore(ctx, HOST, RUN, "verify", { queue: true }, NOW + 1)).toMatchObject({ queued: true });
+    expect(await resumeQueuedRun(ctx, RUN, NOW + 2)).toBeNull();
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", resume_queued: { at: "verify" } });
+    expect(commandArgs(tables)).toEqual([]);
+    tables.devices[0].reserved_for = "Union line";
+    expect(await resumeQueuedRun(ctx, RUN, NOW + 3)).toBe(RUN);
+    expect(commandArgs(tables)).toHaveLength(1);
+  });
+
   test("queued, a resume is recorded for the line's sweep and starts nothing yet", async () => {
     const { ctx, tables } = await failed();
     expect(await resumeFailedRunCore(ctx, HOST, RUN, "verify", { queue: true }, NOW + 1)).toMatchObject({ resumed_at: "verify", queued: true });
