@@ -28,7 +28,8 @@ import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFl
 import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries, SETUP_COPY_FALLBACK } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
-import { copiesTo, homeRefused, KEYS_STAY, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { copiesTo, hasKeys, homeRefused, KEYS_HELD, KEYS_STAY, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { CLEAR_KEYS } from "./keysClear.py.js";
 import { RENEW_RECEIVER } from "./renewOnly.py.js";
 import { deviceId as localDeviceId, deviceLabel } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
@@ -776,18 +777,18 @@ export interface ProviderKeysPushOutcome {
 
 /**
  * Copy the provider-key store blob to a remote host. `blob` is the exact serialized
- * store (from writeProviderKeyStore), `{}` once its last key was removed; null, for
- * a store that is gone here for good, removes the remote file. Async (mirrors the
- * credential push) with a hard 60s kill so a wedged ssh can't leak.
+ * store (from writeProviderKeyStore). One without keys, and null for a store that is
+ * gone here for good, remove the remote file, unless the machine's never-touch list
+ * holds it. Async (mirrors the credential push) with a hard 60s kill so a wedged ssh can't leak.
  */
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {
   if (renewsAtMost(host)) return blob === null ? leftOut(host, KEYS_STAY) : renewed(await renewAsync(host, "keys", blob));
-  // No local keys → remove the remote store so "cleared here" means "cleared there".
-  const argv = blob === null
-    ? [...sshBase(host), sshDestination(host), "rm -f ~/.codecast/provider-keys.json"]
-    : providerKeysPushArgs(host);
+  const clears = !hasKeys(blob);
+  const argv = clears ? [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}${CLEAR_KEYS}`] : providerKeysPushArgs(host);
+  let stdout = "";
   await new Promise<void>((resolve, reject) => {
-    const child = spawn("ssh", argv, { stdio: ["pipe", "ignore", "pipe"] });
+    const child = spawn("ssh", argv, { stdio: ["pipe", "pipe", "pipe"] });
+    child.stdout.on("data", (d) => { stdout += d; });
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("provider-key push timed out")); }, 60_000);
     let stderr = "";
     child.stderr?.on("data", (d) => { stderr += d; });
@@ -797,10 +798,10 @@ export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: stri
       if (code === 0) resolve();
       else reject(new Error(code === SHARED_HOST_REFUSED_STATUS ? SHARED_HOST_REFUSAL : `ssh exited ${code}: ${stderr.slice(0, 200)}`));
     });
-    if (blob !== null) { child.stdin.write(blob); }
+    if (!clears) child.stdin.write(blob);
     child.stdin.end();
   });
-  return { pushed: true };
+  return clears && /^held$/m.test(stdout) ? { pushed: true, said: KEYS_HELD } : { pushed: true };
 }
 
 // --------------------------------------------------------------------------

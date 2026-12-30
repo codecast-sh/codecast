@@ -13,7 +13,8 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { agentAuthHostKey, isMissing } from "./agentAuth.js";
-import { copiesTo, registeredId } from "./recordsHost.js";
+import { credentialPushHosts, readHosts } from "../browser/cloudHost.js";
+import { copiesTo, hasKeys, registeredId } from "./recordsHost.js";
 import { copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, readPushableCredentialAsync, type RemoteHost } from "./session-move.js";
 
 export const RENEWAL_RETRY_MS = 30 * 60_000;
@@ -56,8 +57,10 @@ export class LoginRounds {
   private keysRunning = false;
   private keysHash: string | null = null;
   private keysUnread: string | null = null;
-  /** Machines whose last round of keys was a renewal: of which store, and when to try again if it failed. */
-  private keysOwed = new Map<string, { hash: string; retryAt?: number }>();
+  /** Machines whose keys were only renewed, or stayed by their never-touch list (`held`): of which store, and when to try again. */
+  private keysOwed = new Map<string, { hash: string; retryAt?: number; held?: true }>();
+  /** Machines cleared since this laptop has no keys. One that was asleep is not in it, and is cleared once it wakes. */
+  private keysCleared = new Set<string>();
   private whys = new Map<string, string>();
   private failures = new Map<string, string>();
 
@@ -141,7 +144,8 @@ export class LoginRounds {
 
   /**
    * With `onlyIfChanged` and an unchanged store, only a machine the last round merely renewed is looked at: it gets
-   * the whole store once it takes everything, and a failed renewal is tried again when its wait is over. A store that
+   * the whole store once it takes everything, and a failed renewal is tried again when its wait is over. While there
+   * are no keys here, each machine not cleared yet is too. A store that
    * cannot be read says nothing about the keys, so its round asks no host and changes nothing.
    */
   async keys(reason: string, opts: { onlyIfChanged?: boolean } = {}): Promise<void> {
@@ -158,25 +162,28 @@ export class LoginRounds {
         return;
       }
       if (blob === null && !this.deps.keysGone()) return;
-      const hash = blob === null ? "∅" : sha(blob), changed = hash !== this.keysHash;
-      if (opts.onlyIfChanged && !changed && !this.keysOwed.size) return; // in step, the common case
+      const hash = blob === null ? "∅" : sha(blob), changed = hash !== this.keysHash, clears = !hasKeys(blob);
+      if (!clears) this.keysCleared.clear();
+      const uncleared = () => clears && credentialPushHosts(readHosts()).some((h) => !this.keysCleared.has(h.id));
+      if (opts.onlyIfChanged && !changed && !this.keysOwed.size && !uncleared()) return; // in step, the common case
       const hosts = await this.deps.hosts();
       if (!hosts.length) return;
       const now = (this.deps.now ?? Date.now)();
       const pushed: string[] = [];
       for (const host of hosts) {
         const renewal = this.renewalsOnly(host), id = machine(host), owed = this.keysOwed.get(id);
-        const due = !owed ? changed : !renewal || owed.hash !== hash || now >= (owed.retryAt ?? Infinity);
+        const due = !owed ? (clears ? !this.keysCleared.has(id) : changed) : (!renewal && !owed.held) || owed.hash !== hash || now >= (owed.retryAt ?? Infinity);
         if (opts.onlyIfChanged && !due) continue;
         try {
           const res = await copyProviderKeysToRemoteAsync(host, blob);
           if (res.said) {
-            this.keysOwed.set(id, { hash });
+            this.keysOwed.set(id, renewal ? { hash } : { hash, held: true, retryAt: now + RENEWAL_RETRY_MS });
             this.failures.delete(`provider keys ${id}`);
-            if (changed || owed?.retryAt) this.deps.log(`[REMOTE-KEYS] ${agentAuthHostKey(host)}: ${res.said} (${reason})`);
+            if (changed || !owed || (renewal && owed.retryAt)) this.deps.log(`[REMOTE-KEYS] ${agentAuthHostKey(host)}: ${res.said} (${reason})`);
           } else {
             this.keysOwed.delete(id);
-            if (changed || owed) pushed.push(agentAuthHostKey(host));
+            if (changed || owed || (clears && !this.keysCleared.has(id))) pushed.push(agentAuthHostKey(host));
+            if (clears) this.keysCleared.add(id);
           }
         } catch (err) {
           if (!renewal) throw err;
@@ -185,7 +192,7 @@ export class LoginRounds {
         }
       }
       this.keysHash = hash;
-      if (pushed.length) this.deps.log(`[REMOTE-KEYS] pushed provider keys to ${pushed.join(", ")} (${reason}${blob === null ? ", cleared" : ""})`);
+      if (pushed.length) this.deps.log(`[REMOTE-KEYS] pushed provider keys to ${pushed.join(", ")} (${reason}${clears ? ", cleared" : ""})`);
     } catch (err) {
       this.deps.log(`[REMOTE-KEYS] provider-key push failed (${reason}): ${reasonOf(err)}`);
     } finally {

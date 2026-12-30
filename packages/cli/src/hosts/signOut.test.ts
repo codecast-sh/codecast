@@ -54,6 +54,17 @@ test("it names the machines, and only a yes at a terminal removes the login", as
   expect([...loginsGoneForGood(state)]).toEqual([PI]);
 });
 
+test("for the provider keys it says that a machine's whole store goes", async () => {
+  const store = path.join(state, "provider-keys.json");
+  fs.writeFileSync(store, "{}");
+  look();
+  fs.rmSync(store);
+  look();
+  const said = (await run(true, false, "provider-keys")).lines[0];
+  expect(said).toContain("keys set on that machine itself too");
+  expect(said).not.toContain("Only the copy");
+});
+
 test("with no machine that would lose it, it asks nothing; an unknown login is named", async () => {
   fs.rmSync(auth());
   look();

@@ -149,3 +149,10 @@ export function renewalOutcome(host: RemoteHost, kind: RenewalKind, r: AgentAuth
 
 /** What a push of no keys at all does on such a machine: nothing, and it is not dialed. */
 export const KEYS_STAY = "no provider keys here, and the ones there stay";
+export const KEYS_HELD = "provider keys kept: the host keeps its records (its never-touch list, cast ws hold), so a push deletes nothing there";
+
+/** Whether a key store's text holds a key. None at all (null) and an emptied one clear the store on the hosts. */
+export function hasKeys(blob: string | null): blob is string {
+  if (blob === null) return false;
+  try { return Object.keys(JSON.parse(blob)).length > 0; } catch { return true; }
+}
