@@ -54,6 +54,16 @@ async function sessionLives(ctx${ts ? ": any" : ""}, userId${ts ? ": string" : "
 // The check as it was first shipped, in a tree installed then.
 const EXISTS = /\n\/\*\* codecastSession: whether the session a token was made for still exists\. \*\/\nasync function sessionLives\([^]*?\n}\n/;
 
+// A tree installed with the tool-only patch already delegates isAuthenticated
+// to getAuthUserId. Replace only that exact earlier check, then apply ours.
+const TOOL_CHECK = `    // codecastToolSession: a tool's token counts only while its session stands.
+    if (identity.codecast_tool !== undefined) {
+        const session = ctx.db ? await ctx.db.get(sessionId) : await ctx.runQuery("verification:toolSessionOpen", { session_id: sessionId });
+        if (!session || session.expirationTime <= Date.now())
+            return null;
+    }
+`;
+
 const index = (ts) => {
   const i = ts ? "  " : "    ";
   const head = ts ? "export async function getAuthUserId(ctx: { auth: Auth }) {" : "export async function getAuthUserId(ctx) {";
@@ -68,6 +78,10 @@ const index = (ts) => {
   ]);
   return (src) => {
     if (src.includes(OWNER)) return src;
+    if (!ts && src.includes(TOOL_CHECK)) {
+      src = src.replace(split("userId, sessionId").replace("    return userId;", TOOL_CHECK + "    return userId;"), split("userId"))
+        .replace(ident[1], ident[0]);
+    }
     if (!src.includes(SENTINEL)) return fresh(src);
     const call = "sessionLives(ctx, sessionId))) {";
     if (!EXISTS.test(src) || !src.includes(call)) throw new Error("[convex-auth-session] the earlier session check is not as it was shipped; install @convex-dev/auth again");

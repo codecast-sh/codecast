@@ -99,12 +99,10 @@ export const sendPushNotification = internalAction({
     if (utf8ByteLength(wire) > wireLimit) {
       throw new Error(`Refusing an Expo push message over ${wireLimit} UTF-8 bytes`);
     }
-
     try {
       const response = relay
         ? await fetch(relay.sendUrl, { method: 'POST', headers: pushRelayHeaders(relay), body: JSON.stringify({ messages: [message] }) })
         : await fetch('https://exp.host/--/api/v2/push/send', { method: 'POST', headers: expoPushHeaders(), body: wire });
-
       const responseData = await response.json();
       // The relay refused the request itself (token, budget, input): no ticket to read.
       if (relay && !response.ok) {
@@ -187,17 +185,14 @@ export const notifyTeamSessionStart = internalMutation({
     if (conversation.started_at && Date.now() - conversation.started_at > STALE_MS) {
       return;
     }
-
     const readLevel = await teamReadLevel(ctx, conversation);
     if (readLevel === "none") {
       return;
     }
-
     const user = await ctx.db.get(args.user_id);
     if (!user) {
       return;
     }
-
     const memberships = await ctx.db
       .query("team_memberships")
       .withIndex("by_team_id", (q: any) => q.eq("team_id", conversation.team_id))
@@ -208,7 +203,6 @@ export const notifyTeamSessionStart = internalMutation({
         .map((m: any) => ctx.db.get(m.user_id))
     );
     const teamMembers = memberUsers.filter((u: any): u is NonNullable<typeof u> => u !== null);
-
     const actorName = personNameFor(user, null);
     let body = conversation.title || conversation.project_path?.split("/").pop() || "New session";
     // The first prompt is content: it names an untitled session only for a
@@ -223,10 +217,8 @@ export const notifyTeamSessionStart = internalMutation({
         body = firstMsg.content.slice(0, 200);
       }
     }
-
     const THROTTLE_MS = 15 * 60 * 1000;
     const now = Date.now();
-
     for (const member of teamMembers) {
       if ((await sessionNotifyLevel(ctx, member, conversation)) === "muted") {
         continue;
@@ -234,7 +226,6 @@ export const notifyTeamSessionStart = internalMutation({
       if (member.notification_preferences?.team_session_start === false) {
         continue;
       }
-
       const notifId = await ctx.db.insert("notifications", {
         recipient_user_id: member._id,
         type: "team_session_start",
@@ -244,7 +235,6 @@ export const notifyTeamSessionStart = internalMutation({
         read: false,
         created_at: now,
       });
-
       if (member.push_token && member.notifications_enabled) {
         const recentNotifs = await ctx.db
           .query("notifications")
@@ -258,7 +248,6 @@ export const notifyTeamSessionStart = internalMutation({
             n.actor_user_id?.toString() === args.user_id.toString() &&
             n.conversation_id?.toString() !== args.conversation_id.toString()
         );
-
         if (!alreadyPushed) {
           await enqueuePush(ctx, {
             user: member,
@@ -300,7 +289,6 @@ export const create = internalMutation({
     if (!recipient) {
       throw new Error("Recipient not found");
     }
-
     const prefs = recipient.notification_preferences;
     if (args.type === "mention" && prefs && !prefs.mention) {
       return null;
@@ -310,7 +298,6 @@ export const create = internalMutation({
     if (args.actor_user_id && recipient.muted_members?.includes(args.actor_user_id)) {
       return null;
     }
-
     const notificationId = await ctx.db.insert("notifications", {
       recipient_user_id: args.recipient_user_id,
       type: args.type,
@@ -323,7 +310,6 @@ export const create = internalMutation({
       read: false,
       created_at: Date.now(),
     });
-
     return notificationId;
   },
 });
@@ -369,13 +355,11 @@ export const list = query({
     if (!userId) {
       return [];
     }
-
     const notifications = await ctx.db
       .query("notifications")
       .withIndex("by_recipient_created", (q) => q.eq("recipient_user_id", userId))
       .order("desc")
       .take(50);
-
     const enriched = await Promise.all(
       notifications.map(async (notification) => {
         const actor = notification.actor_user_id
@@ -417,7 +401,6 @@ export const list = query({
         };
       })
     );
-
     return enriched;
   },
 });
@@ -438,14 +421,12 @@ export const getUnreadCount = query({
     if (!userId) {
       return 0;
     }
-
     const unreadNotifications = await ctx.db
       .query("notifications")
       .withIndex("by_recipient_read", (q) =>
         q.eq("recipient_user_id", userId).eq("read", false)
       )
       .collect();
-
     return unreadNotifications.length;
   },
 });
@@ -459,16 +440,13 @@ export const markAsRead = mutation({
     if (!userId) {
       throw new Error("Not authenticated");
     }
-
     const notification = await ctx.db.get(args.notificationId);
     if (!notification) {
       throw new Error("Notification not found");
     }
-
     if (notification.recipient_user_id !== userId) {
       throw new Error("Unauthorized");
     }
-
     await ctx.db.patch(args.notificationId, { read: true });
   },
 });

@@ -16444,7 +16444,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
         : t,
     );
   }),
-
   stageFocusLeaf: action(function (this: Draft, leafId: string) {
     const tab = this.tabs.find((t: AppTab) => t.id === this.activeTabId);
     if (!tab?.layout || tab.focusedLeafId === leafId) return;

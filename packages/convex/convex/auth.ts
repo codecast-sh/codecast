@@ -191,7 +191,9 @@ export const store = internalMutationGeneric({
     const tokens: StoredTokens | null | undefined = args.type === "refreshSession" ? result : result?.tokens;
     if (!tokens?.refreshToken) return result;
     const session = await ctx.db.get(tokens.refreshToken.split("|")[1]);
-    const made: StoredTokens = { token: tokens.token, refreshToken: await withSecret(ctx, tokens.refreshToken), subject: `${session.userId}|${session._id}` };
+    const made: StoredTokens = { token: tokens.token, refreshToken: await withSecret(ctx, tokens.refreshToken), subject: `${session.userId}|${session._id}`,
+      ...(session.made_by ? { tool: session.made_by.kind, ends_at: session.expirationTime } : {}),
+    };
     return args.type === "refreshSession" ? made : { ...result, tokens: made };
   },
 });
