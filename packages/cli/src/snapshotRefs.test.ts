@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,12 +6,19 @@ import path from "node:path";
 import { SENT_REFS } from "./remote/leaveBehind.js";
 import { refsFingerprint } from "./repoMirror.js";
 import { HEAD_REF_PREFIX, REPLACED_REF_PREFIX, fetchWipRef, holdExistingHeads } from "./snapshotRefs.js";
+import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
 import { CHAIN_DEPTH_CAP, createTurnSnapshot, listChain, snapshotStateDir, snapshotToPush } from "./treeSnapshot.js";
 import { pushWipSnapshot, wipRef } from "./wipSnapshot.js";
 
 // Real git per test, several commands each: past the 5s default on a loaded machine.
 setDefaultTimeout(180_000);
 
+let state: IsolatedCodecastDir;
+beforeEach(() => {
+  state = isolateCodecastDir();
+  ownReservationIs(null); // not held: wipKeep.test.ts has the held side
+});
 const tmps: string[] = [];
 function tmpdir(name: string): string {
   const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `snaprefs-${name}-`)));
@@ -19,6 +26,7 @@ function tmpdir(name: string): string {
   return d;
 }
 afterEach(() => {
+  state.restore();
   while (tmps.length) {
     try { fs.rmSync(tmps.pop()!, { recursive: true, force: true }); } catch {}
   }

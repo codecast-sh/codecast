@@ -152,7 +152,7 @@ import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js
 import { createTurnSnapshot, snapshotToPush, type TurnSnapshot } from "./treeSnapshot.js";
 import { holdExistingHeads } from "./snapshotRefs.js";
 import { hashPath } from "./hash.js";
-import { originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
+import { heldFromFetching, originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { GitPlaneReporter } from "./gitPlaneReport.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
@@ -22507,7 +22507,14 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         return;
       }
       // An earlier snapshot holding a file that is ignored now must not go out behind this one.
-      const snap = await snapshotToPush(t.cwd, taken, { remote, refused: (why) => holdBack(t.cwd, label, why) });
+      // Ride whichever identity the git-plane sweep proved works for this
+      // repo (the device fallback key on access-granted remote machines).
+      const env = gitEnvFor((await repoRootFor(t.cwd)) ?? t.cwd);
+      const snap = await snapshotToPush(t.cwd, taken, { remote, env, refused: (why, unanswered) => {
+        // A remote that did not answer is not asked again every pass: each question can take 30 s.
+        if (unanswered) log(`[WIP] not pushing ${label}, next try in ${wipPushBackoff.fail(t.cwd) / 60_000} min: ${why}`);
+        else holdBack(t.cwd, label, why);
+      } });
       if (!snap) return;
       if (snap.sha !== taken.sha) {
         log(`[WIP] ${label}: new snapshot chain, an earlier one held a file snapshots leave out or git now ignores (or git could not tell)`);
@@ -22530,11 +22537,10 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         remote,
         conversationIds: t.sessions.map((s) => s.conversationId),
         sha: snap.sha,
-        // Ride whichever identity the git-plane sweep proved works for this
-        // repo (the device fallback key on access-granted remote machines).
-        env: gitEnvFor((await repoRootFor(t.cwd)) ?? t.cwd),
+        env,
       });
       if (res.ok) {
+        if (res.aside) log(`[WIP] ${label}: the snapshot went out under a kept name, ${res.aside}`);
         lastPushedWip.set(t.cwd, { tree: snap.tree, sha: snap.sha });
         wipPushBackoff.clear(t.cwd);
         pushed++;
@@ -22627,7 +22633,7 @@ async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
     },
   );
   latestGitPlane = states;
-  const bad = states.filter((s) => !s.origin_ok || s.fetch_ok === false);
+  const bad = states.filter((s) => !heldFromFetching(s.root) && (!s.origin_ok || s.fetch_ok === false));
   if (bad.length) {
     log(`[GITPLANE] ${states.length} repos, ${bad.length} unhealthy: ${bad.map((s) => `${path.basename(s.root)}(${!s.origin_ok ? "origin" : s.needs_access ? "needs-access" : "fetch"})`).join(", ")}`);
   }
@@ -31797,6 +31803,7 @@ async function main(): Promise<void> {
   // finished, so a resume or a kill it was holding is offered to us now instead
   // of after the two minute grace window.
   void releaseStrandedCommandClaims(config).catch(() => {});
+  void import("./run/runRepos.js").then((m) => m.settleRunRepos()).catch(() => {});
 
   // Register this device EARLY + on its own interval, so device presence never
   // depends on the rest of (potentially slow/headless-stalling) init. Logs the

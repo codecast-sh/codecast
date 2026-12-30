@@ -1,7 +1,8 @@
 /** Throwaway repositories for the worktree clean-up tests, removed after each test. */
-import { afterEach } from "bun:test";
+import { afterEach, beforeEach } from "bun:test";
 import { execFileSync } from "../proc";
 import { isolateCodecastDirEachTest } from "./codecastDir";
+import { ownReservationIs } from "./ownReservation";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,9 +10,10 @@ import * as path from "node:path";
 const made: string[] = [];
 export const removeAfterTest = (dir: string): void => { made.push(dir); };
 
-/** Give each test its own codecast folder (the git capability cache is a host file), and remove what it made. Call once per test file. */
+/** Give each test its own codecast folder (the git capability cache is a host file) on a machine read as not reserved, and remove what it made. Call once per test file. */
 export function useWorktreeRepos(): void {
   isolateCodecastDirEachTest("wtgc-home-");
+  beforeEach(() => ownReservationIs(null));
   afterEach(() => { for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 }
 

@@ -1,7 +1,8 @@
 /**
  * The first prune after a hold: the names origin dropped while the machine kept them are stored under
  * refs/codecast/gone before git removes them, and their commits stay on this machine, unpushed. Throwaway repositories,
- * an origin reached over ext:: so it counts as a real remote.
+ * an origin reached over ext:: so it counts as a real remote. No fetch may prune now (gitFetch.ts `pruning`), so these
+ * allow it, and the last group shows what goes on while it is off.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -10,6 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { resetGitPlaneState, sweepGitPlane, type GitPlaneDeps } from "./gitPlane.js";
+import { fetchRemote, pruning } from "./gitFetch.js";
 import { probeWorktree } from "./worktreeGc.js";
 import { deviceId } from "./remote/device.js";
 import { buildRepoMirror } from "./repoMirror.js";
@@ -28,6 +30,7 @@ const gitOr = (cwd: string, ...args: string[]) => { try { return git(cwd, ...arg
 let dir: string, state: IsolatedCodecastDir, origin: string, work: string;
 let clock = Date.now();
 beforeEach(() => {
+  pruning.allowed = true;
   state = isolateCodecastDir();
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gitplane-gone-")));
   resetGitPlaneState();
@@ -43,6 +46,7 @@ beforeEach(() => {
   clock += 2 * RESERVATION_READ_EVERY_MS;
 });
 afterEach(() => {
+  pruning.allowed = false;
   fs.rmSync(dir, { recursive: true, force: true });
   state.restore();
 });
@@ -427,4 +431,56 @@ test("two callers at once share one question, and the second goes on only with i
   await Promise.all([first, second]);
   expect(asked).toBe(1);
   expect(seenBySecond).toMatchObject({ known: true, reservedFor: "records, until further notice" });
+});
+
+describe("while no fetch may prune", () => {
+  beforeEach(async () => { pruning.allowed = false; await notReserved(); });
+
+  test("a caller that asks to prune does not, and the names of a hold are saved all the same", async () => {
+    const m = machine();
+    const sha = await heldThrough(m);
+    await sweep([m]);
+    expect(gone(m)).toEqual([`${GONE_REFS}feat/${sha.slice(0, 12)} ${sha}`]);
+    expect(stamp(m)).toBe(true);
+    expect(await fetchRemote(m, ["origin", "--quiet"], { prune: true })).toMatchObject({ ok: true });
+    expect(remoteNames(m)).toEqual(["origin/feat", "origin/main"]);
+  });
+
+  test("the first prune afterwards saves first, on a machine never held too, and the next one is an ordinary one", async () => {
+    const m = machine();
+    const sha = branch("feat");
+    await sweep([m]);
+    drop("feat");
+    await sweep([m]);
+    expect(remoteNames(m)).toEqual(["origin/feat", "origin/main"]);
+    expect(fs.existsSync(holdSeenFile())).toBe(false);
+    pruning.allowed = true;
+    await Bun.sleep(5); // the note is of this very moment, and a save must be later
+    await sweep([m]);
+    expect(gone(m)).toEqual([`${GONE_REFS}feat/${sha.slice(0, 12)} ${sha}`]);
+    expect(remoteNames(m)).toEqual(["origin/main"]);
+    branch("later");
+    await sweep([m]);
+    drop("later");
+    await sweep([m]);
+    expect(remoteNames(m)).toEqual(["origin/main"]);
+    expect(gone(m)).toHaveLength(1);
+  });
+
+  test("a note of it that cannot be read means the names are saved again", async () => {
+    const m = machine();
+    fs.mkdirSync(path.join(m, ".git", "codecast"), { recursive: true });
+    fs.writeFileSync(path.join(m, ".git", "codecast", "gone-kept.json"), "{ not json");
+    pruning.allowed = true;
+    let asked = 0;
+    const plan = await planPrune(m, path.join(m, ".git"), { log: () => {}, branches: async () => { asked++; return new Set(["main"]); } });
+    expect([asked, plan.prune]).toEqual([1, true]);
+  });
+
+  test("a hold set while origin is asked stores nothing", async () => {
+    const m = machine();
+    await heldThrough(m);
+    const plan = await planPrune(m, path.join(m, ".git"), { log: () => {}, stop: async () => "held", branches: async () => new Set(["main"]) });
+    expect([plan.saved, plan.prune, gone(m), stamp(m)]).toEqual([false, false, [], false]);
+  });
 });

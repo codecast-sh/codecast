@@ -45,6 +45,7 @@ import {
 } from "./wipSnapshot.js";
 import { holdHead, keepReplacedTip, readHead, writeHead, type ChainHead } from "./snapshotRefs.js";
 import { heldInCommits, indexChanges, isHeldPath, putBackHeld } from "./snapshotFiles.js";
+import { mainIsHere, remotesNowFetched } from "./remoteNow.js";
 import { keyedSerial } from "./invalidateSync.js";
 
 export const CHAIN_DEPTH_CAP = 400;
@@ -348,10 +349,20 @@ export async function createTurnSnapshot(
  *
  * Null, with the reason to `refused`, when a commit the push would bring along
  * and `remote` lacks (any remote, when none is named) adds or changes a held
- * file: no new chain leaves that commit behind. So too when git cannot tell.
+ * file: no new chain leaves that commit behind. So too when git cannot tell,
+ * or when the remote does not say what it has now, with `unanswered` set: a
+ * bookmark here can name a branch it deleted (remoteNow.ts). `env` is what the
+ * push will run with, so a remote only the device's own key reaches answers.
  */
-export async function snapshotToPush(cwd: string, snap: TurnSnapshot, opts: { remote?: string; refused?: (why: string) => void } = {}): Promise<TurnSnapshot | null> {
-  const held = await heldInCommits(cwd, snap.base, [opts.remote ? `--remotes=${opts.remote}` : "--remotes"]);
+export async function snapshotToPush(cwd: string, snap: TurnSnapshot, opts: { remote?: string; env?: NodeJS.ProcessEnv; refused?: (why: string, unanswered?: boolean) => void } = {}): Promise<TurnSnapshot | null> {
+  const heldBeyond = (tips: readonly string[]) => heldInCommits(cwd, snap.base, tips);
+  // Origin's default branch not fetched yet would make its own history read as commits it lacks.
+  const now = await remotesNowFetched(cwd, async (n) => mainIsHere(n) || !(await heldBeyond(n.tips))?.length, { remotes: opts.remote ? [opts.remote] : undefined, env: opts.env });
+  if ("failed" in now) {
+    opts.refused?.(now.failed, true);
+    return null;
+  }
+  const held = await heldBeyond(now.tips);
   if (!held || held.length) {
     opts.refused?.(held ? `commits the remote lacks hold ${held.slice(0, 5).join(", ")}${held.length > 5 ? ` and ${held.length - 5} more` : ""}` : "git could not say what the commits the remote lacks hold");
     return null;
