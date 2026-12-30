@@ -16,7 +16,11 @@ export async function endCallSeats(ctx: { db: any; scheduler: any }, userId: Id<
     await ctx.db.delete(seat._id);
     rooms.add(seat.room_key);
   }
-  for (const room_key of rooms) await ctx.scheduler.runAfter(0, internal.callMediaGrants.putOutMember, { room_key, user_id: userId, tail: 0 });
+  for (const room_key of rooms) await scheduleMediaRemoval(ctx, userId, room_key);
+}
+
+export async function scheduleMediaRemoval(ctx: { scheduler: any }, userId: Id<"users">, room_key: string): Promise<void> {
+  await ctx.scheduler.runAfter(0, internal.callMediaGrants.putOutMember, { room_key, user_id: userId, tail: 0 });
 }
 
 /** The person's own seat in a room, or null. One whose person may no longer be there (`stands`: callRooms.seatStands,

@@ -9,6 +9,7 @@
 import { tombstoneOrdinaryDelete } from "./deletedSessions";
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./conversationRows";
 import { addCount, deleteStored, type PurgeNode } from "./purgeTree";
+import { scheduleMediaRemoval } from "./callSeatEnd";
 import { clearHeldCopies } from "./heldCopies";
 import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns";
 import { deleteShareFrames } from "./shareFrameRows";
@@ -337,6 +338,9 @@ function plans() {
     byTeam("vault_closings", "by_team"),
     byTeam("directory_team_mappings", "by_team_id"),
     byTeam("call_members", "by_team"),
+    byTeam("call_media_grants", "by_team", {
+      before: (ctx, grant) => scheduleMediaRemoval(ctx, grant.user_id, grant.room_key),
+    }),
     byTeam("device_shares", "by_team"),
     byTeam("team_hosts", "by_team", { children: [under("team_host_members", "by_host", "host_id")] }),
     byTeam("account_shares", "by_team"),
