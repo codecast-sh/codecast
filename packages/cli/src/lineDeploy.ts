@@ -383,7 +383,8 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   // the cause line of what reached here. The log stays under it.
   const own = note?.split("\n").map((l) => l.trim().match(/^exited \d+: (.+)$/)?.[1]).filter(Boolean).pop();
   const cause = own ?? deployCauseLine(note);
-  const exited = (code: number) => !!note?.split("\n").some((l) => l.trim().startsWith(`exited ${code}:`));
+  // A step that printed nothing leaves the bare `exited N`, with no cause.
+  const exited = (code: number) => !!note?.split("\n").some((l) => l.trim() === `exited ${code}` || l.trim().startsWith(`exited ${code}:`));
   // No GitHub runner took the deploy's run: it tried nothing, so its commit is sent again and nothing is filed.
   const noRunner = step === "live" && exited(LIVE_NO_RUNNER);
   // Its own path says somebody stopped it before anything rolled out: no failure, and nothing for the line to fix.
