@@ -53,9 +53,9 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     fs.rmSync(tmpDir, { recursive: true });
   });
 
-  const run = (grace = 60_000) => runWorkflow(parseWorkflowSource(`digraph change {
+  const run = (grace = 60_000, attrs = "") => runWorkflow(parseWorkflowSource(`digraph change {
     start [shape=Mdiamond]
-    review [label="Review", backend=session, agent=claude, reviewer=true, prompt="review it"]
+    review [label="Review", backend=session, agent=claude, reviewer=true, prompt="review it"${attrs}]
     shipped [shape=Msquare]
     unreviewed [shape=Msquare, stop="No verdict: $review.output"]
     start -> review
@@ -73,6 +73,11 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     expect(asks()).toHaveLength(1);
     expect(asks()[0]!.body).toMatchObject({ to: "conv_rev", from: "conv_run", wake: true });
     expect(asks()[0]!.body.body).toContain("you have left no verdict");
+  }, 30000);
+
+  test("at a station with one brief it is not asked: the run goes the flow's own way for no verdict", async () => {
+    expect(await run(60_000, ", one_brief=true")).toBe("failed");
+    expect(asks()).toHaveLength(0);
   }, 30000);
 
   test("one that takes the ask and settles again with no verdict goes the flow's own way, without waiting out the grace", async () => {
