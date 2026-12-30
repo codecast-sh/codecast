@@ -8,8 +8,7 @@
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internalQuery } from "./functions";
-import { resolveWorkspaceKeyBatch } from "./data";
-import { linkedConversationId } from "./lib/accessKeys";
+import { rowsOfWorkspace } from "./data";
 import { workspaceKey } from "./lib/access";
 import { commitAreaPrefixes, type ActivityCommit } from "./lib/orgActivity";
 import { ANALYSIS_CAPS, ANALYSIS_WINDOW_MS, LANDING_WINDOW_MS } from "./lib/orgAnalysisCaps";
@@ -34,7 +33,8 @@ export const MAX_PAGES = 100;
 export type InputRead =
   | { table: "projects" }
   | { table: "docs" }
-  | { table: "plans"; status?: string; since: number }
+  /** By status, or the newest of any; `changed` takes those changed since, newest change first. */
+  | { table: "plans"; status?: string; changed?: boolean; since: number }
   | { table: "tasks"; status?: string; since?: number }
   | { table: "decisions"; since: number }
   | { table: "calls"; since: number }
@@ -60,6 +60,9 @@ function slimPlan(p: any, since: number) {
     decision_log: decision_log.filter((e: any) => (e.timestamp ?? 0) >= since),
   };
 }
+
+/** Health's fields, and the parent: a plan's progress counts top level tasks. */
+const taskRowOf = (t: any) => ({ ...slimHealthTask(t), ...(t.parent_id ? { parent_id: t.parent_id } : {}) });
 
 function slimProject(p: any) {
   const { line_profile: _profile, line_trial: _trial, instructions: _instructions, ...rest } = p;
@@ -105,6 +108,13 @@ async function isSaidCall(ctx: Ctx, userId: Id<"users">, t: any): Promise<boolea
   if (!t.summary && !(t.action_items ?? []).length && !(t.participants ?? []).length) return false;
   return canReadCall(ctx as any, userId, t);
 }
+/** A said call read by its id, null when the caller may no longer read it:
+ *  the id came from an earlier query, and the call may have been unshared or
+ *  moved to another team since. Every read of a call's words goes through here. */
+export async function saidCallById(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, id: Id<"transcripts">): Promise<any | null> {
+  const t = await ctx.db.get(id);
+  return t && String(t.team_id ?? "") === String(teamId) && (await isSaidCall(ctx, userId, t)) ? t : null;
+}
 
 /** One page of one read. A work item is kept by its access key, never by team_id. */
 export async function readInputPage(ctx: Ctx, owner: InputOwner, read: InputRead, cursor: string | null): Promise<InputPage> {
@@ -120,7 +130,8 @@ export async function readInputPage(ctx: Ctx, owner: InputOwner, read: InputRead
       query = indexed(read.table, `by_${side}_id`, byOwner);
       break;
     case "plans":
-      query = read.status ? indexed("plans", `by_${side}_status`, (q) => byOwner(q).eq("status", read.status)) : indexed("plans", `by_${side}_id`, byOwner);
+      if (read.changed) query = teamId ? indexed("plans", "by_team_updated", (q) => byOwner(q).gte("updated_at", read.since)) : indexed("plans", "by_workspace_updated", (q) => q.eq("workspace", workspaceKey({ type: "personal", userId })).gte("updated_at", read.since));
+      else query = read.status ? indexed("plans", `by_${side}_status`, (q) => byOwner(q).eq("status", read.status)) : indexed("plans", `by_${side}_id`, byOwner);
       break;
     case "tasks":
       query = read.status ? indexed("tasks", `by_${side}_status`, (q) => byOwner(q).eq("status", read.status)) : indexed("tasks", `by_${side}_updated`, (q) => byOwner(q).gte("updated_at", read.since));
@@ -143,20 +154,13 @@ export async function readInputPage(ctx: Ctx, owner: InputOwner, read: InputRead
 
   let rows: any[] = page.page;
   if (read.table === "projects" || read.table === "docs" || read.table === "plans" || read.table === "tasks") {
-    const key = workspaceKey(teamId ? { type: "team", teamId } : { type: "personal", userId });
-    // Only a row from before the key was stored needs its session read.
-    const convs = new Map<string, any>();
-    for (const r of rows) {
-      const cid = r.workspace ? undefined : linkedConversationId(r);
-      if (cid && !convs.has(cid)) convs.set(cid, await ctx.db.get(cid as any));
-    }
-    rows = rows.filter((r) => resolveWorkspaceKeyBatch(r, convs) === key);
+    rows = await rowsOfWorkspace(ctx, owner, rows);
   }
   switch (read.table) {
     case "projects": rows = rows.map(slimProject); break;
     case "docs": rows = rows.map((d) => ({ _id: d._id, doc_type: d.doc_type, archived_at: d.archived_at })); break;
     case "plans": rows = rows.map((p) => slimPlan(p, read.since)); break;
-    case "tasks": rows = rows.filter(isActiveTask).map(slimHealthTask); break;
+    case "tasks": rows = rows.filter(isActiveTask).map(taskRowOf); break;
     case "decisions": rows = rows.map((d) => ({ conversation_id: d.conversation_id, answered_by: d.answered_by })); break;
     case "calls": rows = rows.map((c) => ({ started_by: c.started_by, recorded_people: c.recorded_people })); break;
     case "said_calls": {
@@ -241,15 +245,20 @@ export class GapLog implements InputGaps {
   }
 }
 
-/** The work items every reading shares. A null table was not read. */
-export type WorkRows = { projects: any[] | null; plans: any[] | null; open_plans: any[] | null; docs: any[] | null; work: WorkTasks | null; truncated: { projects: boolean; plans: boolean; tasks: boolean; docs: boolean } };
+/** The work items every reading shares. A null table was not read.
+ *  `scope_plans` are the plans the roles' clocks run on: every one in hand and
+ *  those changed in the window. `changes_read_since` is how far back every
+ *  changed task and plan was read: the window's start, or later when a cap
+ *  stopped the read. */
+export type WorkRows = { projects: any[] | null; plans: any[] | null; open_plans: any[] | null; docs: any[] | null; work: WorkTasks | null; scope_plans: any[] | null; changes_read_since: number | null; truncated: { projects: boolean; plans: boolean; tasks: boolean; docs: boolean } };
 export async function readWorkRows(page: PageReader, now: number, gaps: GapLog): Promise<WorkRows> {
   const since = now - ANALYSIS_WINDOW_MS;
-  const [projects, plans, active, draft, docs, recent, ...open] = await Promise.all([
+  const [projects, plans, active, draft, changed, docs, recent, ...open] = await Promise.all([
     gaps.pages(page, "projects", { table: "projects" }, ANALYSIS_CAPS.projects),
     gaps.pages(page, "newest plans", { table: "plans", since }, ANALYSIS_CAPS.plans),
     gaps.pages(page, "active plans", { table: "plans", status: "active", since }, ANALYSIS_CAPS.open_plans),
     gaps.pages(page, "draft plans", { table: "plans", status: "draft", since }, ANALYSIS_CAPS.open_plans),
+    gaps.pages(page, "plans changed in the window", { table: "plans", changed: true, since }, ANALYSIS_CAPS.open_plans),
     gaps.pages(page, "docs", { table: "docs" }, ANALYSIS_CAPS.docs),
     gaps.pages(page, "tasks changed in the window", { table: "tasks", since }, ANALYSIS_CAPS.tasks),
     ...WORK_STATUSES.map((status) => gaps.pages(page, `${status} tasks`, { table: "tasks", status }, ANALYSIS_CAPS.tasks)),
@@ -266,11 +275,33 @@ export async function readWorkRows(page: PageReader, now: number, gaps: GapLog):
   // stale list, so no run could close them (2026-09-21).
   const plansById = new Map<string, any>();
   for (const r of [active, draft, plans]) for (const p of r?.rows ?? []) if (!plansById.has(String(p._id))) plansById.set(String(p._id), p);
+  const openPlans = active && draft && plans ? Array.from(plansById.values()) : null;
+  // Both reads come newest change first, so one that stopped has every change after its last row.
+  const reachOf = (r: { rows: any[]; more: boolean }) => (r.more ? r.rows.at(-1)?.updated_at ?? now : since);
   return {
     projects: projects?.rows ?? null, plans: plans?.rows ?? null, docs: docs?.rows ?? null, work,
-    open_plans: active && draft && plans ? Array.from(plansById.values()) : null,
+    open_plans: openPlans,
+    scope_plans: openPlans && changed ? [...openPlans, ...changed.rows.filter((p) => !plansById.has(String(p._id)))] : null,
+    changes_read_since: recent && changed ? Math.max(reachOf(recent), reachOf(changed)) : null,
     truncated: { projects: !!projects?.more, plans: !!plans?.more, tasks: !!work?.any_truncated, docs: !!docs?.more },
   };
+}
+
+/** Work items asked for by id. */
+export type ScopeIds = { projects: string[]; plans: string[]; tasks: string[] };
+export type ScopeRows = { projects: string[]; plans: any[]; tasks: any[] };
+const scopePlanOf = (p: any) => ({ _id: p._id, project_id: p.project_id, updated_at: p.updated_at, _creationTime: p._creationTime });
+/** The items of this workspace among those ids, and the plan each task found hangs under. */
+export async function readScopeRows(ctx: Ctx, owner: InputOwner, ids: ScopeIds): Promise<ScopeRows> {
+  const read = async (table: string, wanted: string[]): Promise<any[]> => {
+    const known = wanted.map((id) => ctx.db.normalizeId(table, id)).filter(Boolean);
+    return rowsOfWorkspace(ctx, owner, (await Promise.all(known.map((id) => ctx.db.get(id)))).filter(Boolean));
+  };
+  const projects = await read("projects", ids.projects);
+  const tasks = (await read("tasks", ids.tasks)).filter(isActiveTask);
+  const under = tasks.filter((t) => !t.project_id && t.plan_id).map((t) => String(t.plan_id));
+  const plans = await read("plans", Array.from(new Set([...ids.plans, ...under])));
+  return { projects: projects.map((p) => String(p._id)), plans: plans.map(scopePlanOf), tasks: tasks.map(taskRowOf) };
 }
 
 /** Each repository's commits, read once over the landing's three months: the
@@ -286,7 +317,8 @@ export async function readRepoCommits(page: PageReader, repos: string[], now: nu
     if (got.more) out.landing_truncated = true;
     const inWindow = got.rows.filter((c) => c.timestamp >= windowStart);
     const kept = inWindow.slice(0, ANALYSIS_CAPS.activity_commits_per_repo);
-    if (inWindow.length > kept.length) gaps.cut.push({ section: `activity of ${repos[i]} (30 days of commits)`, read: kept.length, left_out: inWindow.length - kept.length });
+    // A read that stopped inside the window leaves out more than it saw: no count then.
+    if (inWindow.length > kept.length) gaps.cut.push({ section: `activity of ${repos[i]} (30 days of commits)`, read: kept.length, ...(got.more && inWindow.length === got.rows.length ? {} : { left_out: inWindow.length - kept.length }) });
     out.recent?.push(...kept);
   });
   return out;

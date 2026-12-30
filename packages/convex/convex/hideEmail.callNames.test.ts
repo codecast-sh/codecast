@@ -76,7 +76,7 @@ async function reads(s: Awaited<ReturnType<typeof seed>>) {
   const found: any[] = await viewer.query(api.transcripts.webSearchCalls, { q: "needle" });
   const said: any = await w.t.run(async (c: any) => {
     const { rows } = await readAllPages(pagesInProcess(c, { userId: w.max, teamId: w.team }), { table: "said_calls", since: 0 }, 40);
-    return readSaid(c, w.team, rows.map((r) => r._id), [], []);
+    return readSaid(c, w.max, w.team, rows.map((r) => r._id), [], []);
   });
   const names = (rows: any[], key = "speaker_name") => rows.map((r) => r[key]);
   return {

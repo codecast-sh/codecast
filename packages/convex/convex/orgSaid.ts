@@ -8,6 +8,7 @@ import type { VendorGate } from "./lib/vendorGuard";
 import { pickStatedGoals, type AskModel, type GoalCandidate, type StatedGoals } from "./lib/statedGoals";
 import { ANALYSIS_CAPS, ANALYSIS_WINDOW_MS } from "./lib/orgAnalysisCaps";
 import { callNames } from "./lib/callSpeakers";
+import { saidCallById } from "./orgInputPages";
 import type { ProjectRef } from "./orgInit";
 import type { InputCut } from "@codecast/shared/contracts/orgInputGaps";
 
@@ -131,13 +132,12 @@ const segmentsOf = async (ctx: Ctx, t: any, take: number) => {
     text: x.text ?? "",
   }));
 };
-const callOf = (ctx: Ctx, id: Id<"transcripts">): Promise<any> => ctx.db.get(id);
 /** `callIds` are the window's calls the caller may read, newest first (orgInputPages, said_calls). */
-export async function readSaid(ctx: Ctx, teamId: Id<"teams">, callIds: Id<"transcripts">[], chatRead: Array<{ channel: any; msgs: any[] }>, projects: ProjectRef[]): Promise<Said> {
+export async function readSaid(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, callIds: Id<"transcripts">[], chatRead: Array<{ channel: any; msgs: any[] }>, projects: ProjectRef[]): Promise<Said> {
   const calls: SaidCall[] = [];
   let unsummarised = 0;
   for (const id of callIds) {
-    const t = await callOf(ctx, id);
+    const t = await saidCallById(ctx, userId, teamId, id);
     if (!t) continue;
     const call: SaidCall = { id: t.short_id ?? null, title: t.title ?? null, started_at: t.started_at, ended_at: t.ended_at ?? null, participants: (await callNames(ctx, t, [])).people().map((p) => p.name), summary: t.summary ? String(t.summary).slice(0, ANALYSIS_CAPS.call_summary_chars) : null, summary_status: t.summary_status ?? null, action_items: (t.action_items ?? []).slice(0, ANALYSIS_CAPS.call_action_items).map((a: any) => String(a).slice(0, 200)) };
     // A huddle with people in it and no summary (too short for one, or the
@@ -245,7 +245,7 @@ export async function readGoalSource(ctx: Ctx, userId: Id<"users">, teamId: Id<"
     let capped = false;
     for (const id of source.calls) {
       if (segmentsLeft <= 0) { capped = true; break; }
-      const t = await callOf(ctx, id);
+      const t = await saidCallById(ctx, userId, teamId, id);
       if (!t) continue;
       const take = Math.min(ANALYSIS_CAPS.goal_segments_per_call, segmentsLeft);
       const segments = await segmentsOf(ctx, t, take);
