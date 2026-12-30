@@ -78,7 +78,7 @@ import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet, pauseReleases, releasingLaptop } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { jobLagMs } from "./lib/optionalWork";
-import { accountStays, keptLabels, noteKept, recordsMachines } from "./lib/recordsHold";
+import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines } from "./lib/recordsHold";
 import { refusesResume } from "./pendingMessageWrites";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, releaseInFlight, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
