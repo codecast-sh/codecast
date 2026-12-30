@@ -14,7 +14,7 @@
 // - The in-app browser (openInAppBrowser, lib/links), the system share sheet
 //   (lib/shareLink) and the document viewer (lib/fileViewerConfig): drawn by the
 //   system over the whole screen, so the function that opens each calls
-//   stopReadAloudForCover.
+//   stopReadAloudForCover, or raiseReadAloudCover, which also counts it.
 //
 // A screen pushed over the conversation (every route is in the root stack, the
 // full-screen modals among them) blurs it: ReadAloudRuntime stops the voice of
@@ -25,8 +25,8 @@
 //
 // A cover also counts while it is up (readAloudCovered): a new reply is not read
 // aloud under one, since nothing in reach could stop it. The hook counts
-// itself, and a cover with no hook is held with coverWhile for as long as the
-// system view is open.
+// itself, and a cover with no hook is held with coverWhile or
+// raiseReadAloudCover for as long as the system view is open.
 import { useEffect } from 'react';
 
 /** One for each conversation screen that is mounted, the newest last: screens stack, and the one under it is bound again when the top one goes. */
@@ -72,12 +72,22 @@ export function coverWhile(closed: Promise<unknown>): void {
   closed.then(down, down);
 }
 
+/** A cover comes up now: the voice stops, and none starts by itself until the function this returns is called. */
+export function raiseReadAloudCover(): () => void {
+  stopReadAloudForCover();
+  moveCovers(1);
+  let up = true;
+  return () => {
+    if (!up) return;
+    up = false;
+    moveCovers(-1);
+  };
+}
+
 /** While `covered` is true, the voice is stopped: it stops as the cover comes up, and a reply that finishes under it is not read. */
 export function useReadAloudCover(covered: boolean): void {
   useEffect(() => {
     if (!covered) return;
-    stopReadAloudForCover();
-    moveCovers(1);
-    return () => moveCovers(-1);
+    return raiseReadAloudCover();
   }, [covered]);
 }
