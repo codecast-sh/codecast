@@ -10,7 +10,7 @@ import { resolveScope } from "./org";
 import { capsFor, countersFor, roleHandsToday, utcDay, withHandsToday } from "./lib/orgCaps";
 import { flowAdmits, flowHands, liveFlowFor, planLiveFlow } from "./liveFlows";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
-import { recordHandStart } from "./spawn";
+import { recordHandStart } from "./lib/roleStart";
 import { ownersModelOn } from "./sessionOwners";
 import { retainSessionCreator } from "./sessionLaunch";
 import { insertTaskComment, moveTaskStatus } from "./tasks";

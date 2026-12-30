@@ -3,7 +3,7 @@ import { makeFakeDb } from "./testDb";
 import { backfillRoleStartedPage } from "./lib/roleStartedBackfill";
 
 // ownerMigrations:backfillRoleStarted on main-shaped data: sessions a role
-// started before spawn.recordHandStart stamped `role_started` are stamped by
+// started before lib/roleStart.recordHandStart stamped `role_started` are stamped by
 // the rule a new spawn reads (shared actsForRole on the session that started
 // it); a person's own session filed under the role, and what it started, are
 // left alone. It only stamps: owner rows never move.

@@ -733,6 +733,7 @@ import type * as lib_roleInitiatives from "../lib/roleInitiatives.js";
 import type * as lib_roleLadder from "../lib/roleLadder.js";
 import type * as lib_roleRouteUp from "../lib/roleRouteUp.js";
 import type * as lib_roleSeats from "../lib/roleSeats.js";
+import type * as lib_roleStart from "../lib/roleStart.js";
 import type * as lib_roleStartedBackfill from "../lib/roleStartedBackfill.js";
 import type * as lib_rowAsks from "../lib/rowAsks.js";
 import type * as lib_rowByRef from "../lib/rowByRef.js";
@@ -2050,6 +2051,7 @@ declare const fullApi: ApiFromModules<{
   "lib/roleLadder": typeof lib_roleLadder;
   "lib/roleRouteUp": typeof lib_roleRouteUp;
   "lib/roleSeats": typeof lib_roleSeats;
+  "lib/roleStart": typeof lib_roleStart;
   "lib/roleStartedBackfill": typeof lib_roleStartedBackfill;
   "lib/rowAsks": typeof lib_rowAsks;
   "lib/rowByRef": typeof lib_rowByRef;

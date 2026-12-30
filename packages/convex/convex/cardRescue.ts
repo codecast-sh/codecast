@@ -33,7 +33,8 @@ import { killConversation } from "./conversations";
 import { findingsText, notPassedText, releaseToPeople } from "./decisionReaders";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueuePendingMessage, reachableRole } from "./pendingMessages";
-import { gateStart, recordStart, roleOfStart, spawnSessionCore, startRefusal } from "./spawn";
+import { gateStart, recordStart, roleOfStart, startRefusal } from "./lib/roleStart";
+import { spawnSessionCore } from "./spawn";
 import { createTaskAs, insertTaskComment } from "./tasks";
 
 type Card = Doc<"session_decisions">;

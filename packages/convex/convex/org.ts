@@ -542,7 +542,7 @@ export const sessionsUnder = query({
 // starts a hand, and the hand renders under that message as a card. The card
 // is a render of rows that already exist: a hand is a conversation whose
 // `spawned_by_conversation_id` is the standing session and whose
-// `org_role_id` is set (spawn.ts recordHandStart). The web places each hand
+// `org_role_id` is set (lib/roleStart.ts recordHandStart). The web places each hand
 // under the wake whose turn started it by `started_at`, so the rows come with
 // that and with the same live state the org tree paints. Capped: a standing
 // session that has started more hands than this keeps only the newest, and

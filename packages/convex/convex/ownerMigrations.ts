@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import { backfillRoleStartedPage, releaseBindingHoldsPage } from "./lib/roleStartedBackfill";
 import { ownPeerByItsSpawnersHuman, peerOwnerFromSpawner } from "./sessionOwners";
 
-// Stamp `role_started` on sessions a role started before spawn.recordHandStart
+// Stamp `role_started` on sessions a role started before lib/roleStart.recordHandStart
 // wrote it, so the owner rule gives them no implicit starter. A session is the
 // role's start when the session that started it acts for the role (shared
 // actsForRole, the rule a new spawn reads): the role's standing session, or a
