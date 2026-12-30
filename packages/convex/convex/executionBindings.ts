@@ -421,6 +421,13 @@ export async function allocateFencedDeliveryMetadata(
   };
 }
 
+/** A parked delivery another message has taken the place of: it is over, and the next one is first. */
+export async function cancelParkedDelivery(ctx: DbCtx, message: any): Promise<void> {
+  await ctx.db.patch(message._id, { delivery_status: "cancelled-by-supersession" as const, status: "cancelled" as const });
+  const head = await executionHead(ctx, message.conversation_id);
+  if (head) await advanceNonterminalHead(ctx, head, Date.now());
+}
+
 export function isFencedPendingMessage(message: any): boolean {
   return message?.delivery_protocol_version !== undefined;
 }
@@ -1595,6 +1602,8 @@ export async function claimNextDeliveryInDb(
     }
     return { state: "empty" as const };
   }
+  // Parked for a machine kept for its records (lib/recordsHold.ts). It keeps its place, and nothing passes it.
+  if (message.status === "held") return { state: "empty" as const };
   if (message.conversation_sequence !== head.next_nonterminal_sequence) {
     fail(
       "DELIVERY_SEQUENCE_HEAD_MISMATCH",
@@ -2278,7 +2287,7 @@ export async function cancelFencedDeliveriesOnKill(
   // collectOldLegacyPendingMessages). Capped for the same reason — the caller
   // schedules a continuation for anything left over.
   const messages: any[] = [];
-  for (const status of ["pending", "injected", "failed", "undeliverable"] as const) {
+  for (const status of ["pending", "held", "injected", "failed", "undeliverable"] as const) {
     if (messages.length >= limit) break;
     const query = ctx.db.query("pending_messages");
     const rows = await (maxKillGeneration === undefined

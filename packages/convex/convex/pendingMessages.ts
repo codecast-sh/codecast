@@ -40,10 +40,11 @@ import {
 import {
   allocateFencedDeliveryMetadata,
   cancelFencedDeliveriesOnKill,
+  cancelParkedDelivery,
   isFencedPendingMessage,
   legacyConversationAcceptsDaemonWork,
 } from "./executionBindings";
-import { requestRemoteWake } from "./cloudWake";
+import { isRecoveryContinue, requestRemoteWake } from "./cloudWake";
 import { clearPaneRefused } from "./lib/paneRefusal";
 import { bringNestedThreadToInbox } from "./inboxFilters";
 import { hostedInputWaits } from "./assistant/input";
@@ -566,10 +567,15 @@ export async function enqueuePendingMessage(
   // session goes on with it.
   const deferred: any[] = await ctx.db.query("pending_messages")
     .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "held")).collect();
-  for (const row of deferred) if (!row.queued) await ctx.db.patch(row._id, { status: row.recovery ? "cancelled" : "pending" });
+  for (const row of deferred) {
+    if (row.queued) continue;
+    if (!isRecoveryContinue(row)) await ctx.db.patch(row._id, { status: "pending" });
+    else if (isFencedPendingMessage(row)) await cancelParkedDelivery(ctx, row);
+    else await ctx.db.patch(row._id, { status: "cancelled" });
+  }
 
   // Work for a cloud host that is asleep: ask a local daemon to boot it.
-  if (!isConversationSafetyBlocked(conversation)) await requestRemoteWake(ctx, conversation);
+  if (!isConversationSafetyBlocked(conversation)) await requestRemoteWake(ctx, conversation, isRecoveryContinue(fields));
 
   // A hosted conversation has no daemon to poll for this row: wake its turn
   // engine, which consumes the pending rows itself. A turn already running

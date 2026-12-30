@@ -3196,6 +3196,9 @@ export default defineSchema({
     // Never set for a local device — nothing can wake
     // a closed laptop.
     wake_requested_at: v.optional(v.number()),
+    // Only recovery asked for that wake (cloudWake.requestDeviceWake), so a machine that becomes one kept for its records
+    // takes it back (lib/recordsHold.ts). Says nothing without an outstanding wake.
+    wake_for_recovery: v.optional(v.boolean()),
     cloud_wake: v.optional(v.object({
       request_at: v.number(),
       attempt: v.number(),

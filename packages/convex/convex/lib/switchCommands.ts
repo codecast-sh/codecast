@@ -305,6 +305,7 @@ export async function insertSwitchCommands(
           conversation_ids: paced.map((c) => c._id),
           index: 0,
           ...(opts.continueClientIds ? { client_ids: opts.continueClientIds } : {}),
+          ...(opts.only ? { only: opts.only } : {}),
         },
       );
     }
