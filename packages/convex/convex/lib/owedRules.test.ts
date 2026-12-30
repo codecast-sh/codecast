@@ -38,6 +38,18 @@ describe("nextOwedMove", () => {
     expect(nextOwedMove(facts({ asked_at: NOW - 1000, took_over: true }))).toEqual({ do: "wait", step: "takeover", why: "A new session has it" });
     expect(nextOwedMove(facts({ session: false, took_over: true }))).toMatchObject({ do: "wait", step: "takeover", decides: true });
   });
+  test("a stop for the length of the line alone goes back in line once, when nobody took it up, before any new session or person", () => {
+    const long = { waited_out: true };
+    // Its session is asked first, as after any stop.
+    expect(nextOwedMove(facts(long)).do).toBe("ask");
+    for (const alone of [{ session: false }, { out_of_usage: true }, { asked_at: NOW - SESSION_WAIT_MS }, { asked_at: NOW - 1000, out_of_usage: true, took_over: true }]) {
+      expect(nextOwedMove(facts({ ...long, ...alone }))).toEqual({ do: "restart" });
+      expect(nextOwedMove(facts({ ...long, ...alone, machine: "Worker 7 is offline" }))).toMatchObject({ do: "wait", step: "restart" });
+      const other = nextOwedMove(facts(alone));
+      expect(nextOwedMove(facts({ ...long, ...alone, restarts: 1 }))).toEqual(other);
+      expect(nextOwedMove(facts({ ...long, ...alone, machine: "gone", machine_gone: true }))).toEqual(other);
+    }
+  });
 });
 
 describe("noRestartOn", () => {

@@ -64,6 +64,8 @@ export type OwedFacts = {
   took_over?: boolean;
   /** The session that has it cannot run for longer than it is given (outOfUsage). */
   out_of_usage?: boolean;
+  /** It stopped only because the landing line was long (waitedOut). */
+  waited_out?: boolean;
 };
 
 /**
@@ -95,7 +97,12 @@ export type OwedMove =
 export function nextOwedMove(f: OwedFacts): OwedMove {
   if (f.blockers.length) return { do: "wait", step: "blocked", why: `Waits for ${f.blockers.join(", ")}` };
   // One new session per change, however many runs it takes: after that a person decides.
-  const takeOver = (why: string): OwedMove => (f.took_over ? { do: "wait", step: "takeover", why: `${why}, and a new session already tried: a person decides`, decides: true } : { do: "take_over", why });
+  const takeOver = (why: string): OwedMove => {
+    // Asking for its turn again takes no session: one started for it could be out of usage too (ct-119501, 2026-12-30).
+    if (f.waited_out && !f.restarts && !f.machine) return { do: "restart" };
+    if (f.waited_out && !f.restarts && !f.machine_gone) return { do: "wait", step: "restart", why: `Goes back in the landing line by itself once it can: ${f.machine}` };
+    return f.took_over ? { do: "wait", step: "takeover", why: `${why}, and a new session already tried: a person decides`, decides: true } : { do: "take_over", why };
+  };
   if (f.asked_at === undefined) {
     const requeue = restartsItself(f);
     if (requeue && !f.machine) return { do: "restart" };
@@ -109,6 +116,13 @@ export function nextOwedMove(f: OwedFacts): OwedMove {
   if (f.out_of_usage) return takeOver("Its session is out of usage");
   if (f.now - f.asked_at >= SESSION_WAIT_MS) return takeOver("Its session did not ship it again");
   return { do: "wait", step: f.took_over ? "takeover" : "session", why: f.took_over ? "A new session has it" : "Its session was told to ship it again" };
+}
+
+/** The station a run goes on from when all that stopped it was the length of the landing line: the one that waited there
+ *  (land__ship before land__in_line). Null for any other stop. */
+export function waitedOut(run: { current_node_id?: string | null }, graph: { edges?: Array<{ from: string; to: string }> } | null | undefined): string | null {
+  const at = run.current_node_id;
+  return at?.split("__").pop() === "in_line" ? graph?.edges?.find((e) => e.to === at)?.from ?? null : null;
 }
 
 /** Whether the person who asked for the change should hear now: stopped long enough, not told yet, and held by nothing. */

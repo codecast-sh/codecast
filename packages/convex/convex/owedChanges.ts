@@ -27,7 +27,7 @@ import { runMachine } from "./lib/runMachine";
 import { runWorkflowOf } from "./lib/runGraph";
 import { listResourceSnapshots } from "./lib/startQueue";
 import { changeStands, ownLandedAt } from "./lib/unlandedChange";
-import { givenUp, LOOK_AGAIN_MS, nextOwedMove, noRestartOn, outOfUsage, personIsDue, restartsItself, type CancelThen, type OwedStep } from "./lib/owedRules";
+import { givenUp, LOOK_AGAIN_MS, nextOwedMove, noRestartOn, outOfUsage, personIsDue, restartsItself, waitedOut, type CancelThen, type OwedStep } from "./lib/owedRules";
 import { parkResets } from "./lib/spendCaps";
 import { changeRunsOf, fencedReport, liveBeside, sessionsBehind, tellStop } from "./runStopTell";
 import { canLaunchTaskSession, insertTaskComment, spawnSessionForTask } from "./tasks";
@@ -187,13 +187,15 @@ export const look = internalMutation({
     const device: Doc<"devices"> | null = machineId ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", machineId)).first() : null;
     const sample = machineId ? (await listResourceSnapshots(ctx, run.user_id)).find((r: any) => r.device_id === machineId)?.snapshot?.sample : null;
     const isOutOfUsage = usageReader(ctx, now);
+    const lineStation = waitedOut(run, (await runWorkflowOf(ctx, run)) as any);
     let move = nextOwedMove({
+      waited_out: !!lineStation,
       now, since: run.owed.stopped_at, then: (run.cancel_then as CancelThen | undefined) ?? null, restarts: run.owed.restarts, blockers,
       machine: noRestartOn(device as any, sample as any, now), machine_gone: !device, session: !!session, asked_at: run.owed.asked_at, took_over: run.owed.took_over,
       out_of_usage: !!holder && (await isOutOfUsage(holder)),
     });
 
-    if (move.do === "take_over" || (move.do === "wait" && move.decides)) {
+    if (move.do === "take_over" || (move.do === "restart" && lineStation) || (move.do === "wait" && move.decides)) {
       // Whoever may hold the change now, not only the session that was told of the stop: the one bound to the task can be
       // another, or one that may not hear of the run. At work on it, or parked at a limit that ends soon, it keeps it.
       const holders = [holder, await changeSessionOf(ctx, task, [])];
@@ -218,7 +220,7 @@ export const look = internalMutation({
       return move.step;
     }
     if (move.do === "restart") {
-      const station = resumeStationOf({ kind: "no_start", station: null }, run, (await runWorkflowOf(ctx, run)) as any) ?? "start";
+      const station = lineStation ?? resumeStationOf({ kind: "no_start", station: null }, run, (await runWorkflowOf(ctx, run)) as any) ?? "start";
       try {
         await resumeFailedRunCore(ctx, run.user_id, run._id, station);
       } catch (e) {
@@ -229,7 +231,7 @@ export const look = internalMutation({
         return "refused";
       }
       await ctx.db.patch(run._id, { owed: { ...run.owed, ...said, restarts: run.owed.restarts + 1, step: "restart", why: "Restarted by itself" }, owed_look_at: undefined });
-      await insertTaskComment(ctx, task._id, { author: AUTHOR, comment_type: "note", text: "The run was stopped to make room and has started again by itself, on the same machine and commit." });
+      await insertTaskComment(ctx, task._id, { author: AUTHOR, comment_type: "note", text: lineStation ? "The run stopped only because the landing line was long, and nobody took it up. It asks for its turn again by itself." : "The run was stopped to make room and has started again by itself, on the same machine and commit." });
       return "restarted";
     }
     if (move.do === "ask") {

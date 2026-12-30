@@ -529,6 +529,31 @@ describe("a stopped change stays owed", () => {
     }
   });
 
+  test("a change the line was too long for asks for its turn again by itself when its sessions are out of usage, at the station that waited", async () => {
+    for (const took_over of [false, true]) {
+      const w = await world();
+      const run = await w.newRun({ current_node_id: "land__in_line" });
+      await w.t.run((ctx: any) => ctx.db.patch(w.ids.change, {
+        nodes: [{ id: "start", type: "start", label: "Start" }, { id: "land__ship", type: "command", label: "Land" }, { id: "land__in_line", type: "command", label: "Still in line" }, { id: "exit", type: "exit", label: "Exit" }],
+        edges: [{ from: "start", to: "land__ship" }, { from: "land__ship", to: "land__in_line" }, { from: "land__ship", to: "exit" }],
+      }));
+      await w.fail(run, "Land waited its turns in line");
+      const now = Date.now();
+      await w.t.run(async (ctx: any) => {
+        const r = await ctx.db.get(run);
+        await ctx.db.patch(run, { owed: { ...r.owed, asked: w.ids.conv, asked_at: now - 20 * MINUTE, ...(took_over ? { took_over } : {}) } });
+        await ctx.db.patch(w.ids.conv, { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now - 20 * MINUTE, limit_resets: [now + 7 * 24 * 60 * MINUTE] });
+      });
+      const sessions = async () => (await w.t.run((ctx: any) => ctx.db.query("conversations").collect())).length;
+      const before = await sessions();
+      expect(await w.lookAfter(run, 20 * MINUTE)).toBe("restarted");
+      const after = await w.get(run);
+      expect(after.status).not.toBe("failed");
+      expect(after).toMatchObject({ current_node_id: "land__ship", owed: { restarts: 1 } });
+      expect([await sessions(), (await w.handed()).length]).toEqual([before, 0]);
+    }
+  });
+
   test("a change a person stopped leaves nothing to a later send, nor to a resume of the stopped run", async () => {
     for (const how of ["send", "resume"]) {
       const w = await world();
