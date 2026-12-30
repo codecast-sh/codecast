@@ -171,22 +171,24 @@ describe("matcher", () => {
     expect(redactKnownValues("opaque-Pw-7731xyz")).toBe("opaque-Pw-7731xyz");
   });
 
-  test("200 KB message with 500 known values stays under 20 ms", () => {
+  test("a 200 KB message costs about as much with 500 known values as with one", () => {
     const rand = (n: number) => Array.from({ length: n }, () => "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 56)]).join("");
     const known = Array.from({ length: 500 }, (_, i) => ({ value: `${rand(11 + (i % 40))}7`, name: `V${i}` }));
     const m = buildMatcher(known);
     const filler = "const result = await fetch(url, { headers }); // ordinary transcript text\n";
     let text = "";
     while (text.length < 200_000) text += filler + (Math.random() < 0.05 ? known[Math.floor(Math.random() * 500)].value : "");
-    redactWithMatcher(text, m); // warm up
-    const runs: number[] = [];
-    for (let i = 0; i < 10; i++) {
+    const one = buildMatcher(known.slice(0, 1));
+    const took = (matcher: typeof m) => {
       const t0 = performance.now();
-      redactWithMatcher(text, m);
-      runs.push(performance.now() - t0);
-    }
-    // The fastest run is the matcher's own cost; the others also count waits for a busy machine's processor.
-    expect(Math.min(...runs)).toBeLessThan(20);
+      redactWithMatcher(text, matcher);
+      return performance.now() - t0;
+    };
+    took(m), took(one); // warm up
+    // In turns, so a busy machine slows both; the fastest of each is its own cost. About 1 time, and about 470 when each
+    // value is searched for on its own (2026-12-30). A fixed limit in ms failed on a loaded CI machine.
+    const pairs = Array.from({ length: 10 }, () => [took(m), took(one)]);
+    expect(Math.min(...pairs.map(([all]) => all)) / Math.min(...pairs.map(([, single]) => single))).toBeLessThan(10);
     const out = redactWithMatcher(text, m);
     for (const { value } of known) expect(out.includes(value)).toBe(false);
   });
