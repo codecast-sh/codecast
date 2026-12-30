@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { computeOrgHealth } from "./orgHealth";
+import { activitySince } from "./priorityPassInputs";
 import { sweepGoalStalls } from "./orgGoals";
 import { beginAreaHandoff } from "./orgHandoff";
 import { routerRoster } from "./orgRoute";
@@ -182,17 +183,64 @@ describe("limiting a brief its role's session would lose", () => {
 });
 
 describe("what was copied out of the brief", () => {
-  test("the state line, its trail under another account and the goals on the role row go with the limit; the state line returns", async () => {
+  /** The session's earlier state lines as a pass over its runner's work reads them. */
+  const trail = (w: World, who: Who) => w.t.run(async (ctx) => (await activitySince(ctx as any, w.ids[who], 0, Date.now())).pins.map((p) => p.text));
+
+  test("the state line, its trail under another account and the goals on the role row go with the limit, and all return", async () => {
     const w = await world({ sessionRunsAs: "member" });
-    await w.t.run(async (ctx) => { for (const [i, user_id] of [w.ids.member, w.ids.owner].entries()) await ctx.db.insert("thread_state_events", { conversation_id: w.ids.standing, user_id, at: i + 1, text: `old ${SECRET}`, status: "working" } as any); });
-    const was = (await w.get(w.ids.standing)).thread_state_status;
+    const lines = [["member", `old ${SECRET}`], ["owner", `old ${SECRET}`], ["member", "Waiting on Dana for the invoice"], ["member", "Release 4 shipped"]] as const;
+    await w.t.run(async (ctx) => { for (const [i, [who, text]] of lines.entries()) await ctx.db.insert("thread_state_events", { conversation_id: w.ids.standing, user_id: w.ids[who], at: i + 1, text, status: "working" } as any); });
+    await w.patch(w.ids.standing, { idle_summary: `Paints the ${SECRET}` });
+    const stored = () => w.t.run(async (ctx) => ({ rows: await ctx.db.query("thread_state_events").collect(), role: await ctx.db.get(w.ids.role), session: await ctx.db.get(w.ids.standing) }));
+    const before = await stored();
+    const was = await trail(w, "member");
+    expect(was).toEqual([`old ${SECRET}`, "Waiting on Dana for the invoice", "Release 4 shipped"]);
+
     await w.limit("owner", w.ids.brief, { confirm: true });
-    expect(await w.get(w.ids.standing)).toMatchObject({ thread_state: LIMITED_BRIEF_STATE, thread_state_status: was });
+    expect(await w.get(w.ids.standing)).toMatchObject({ thread_state: LIMITED_BRIEF_STATE, thread_state_status: before.session!.thread_state_status });
+    expect((await w.get(w.ids.standing)).idle_summary).toBeUndefined();
     expect((await w.get(w.ids.role)).goal_first_seen).toBeUndefined();
-    const trail = await w.t.run(async (ctx) => (await ctx.db.query("thread_state_events").collect()).filter((e) => says(e.text)).map((e) => e.user_id));
-    expect(trail).toEqual([w.ids.owner]);
+    expect(await trail(w, "member")).toEqual(was.map(() => LIMITED_BRIEF_STATE));
+    expect(await trail(w, "owner")).toEqual([`old ${SECRET}`]);
+    // Nothing stored was written over.
+    expect((await stored()).rows).toEqual(before.rows);
+    // A line pinned since is the session's own to show.
+    await w.t.run(async (ctx) => { await ctx.db.insert("thread_state_events", { conversation_id: w.ids.standing, user_id: w.ids.member, at: Date.now() + 1, text: "Sanding", status: "working" } as any); });
+    await Bun.sleep(3);
+    expect((await trail(w, "member")).at(-1)).toBe("Sanding");
+
     await w.limit("owner", w.ids.brief, { off: true });
-    expect(String((await w.get(w.ids.standing)).thread_state)).toMatch(new RegExp(`^Harbor: ${SECRET} is on course`));
+    const after = await stored();
+    expect(await trail(w, "member")).toEqual([...was, "Sanding"]);
+    expect(after.role!.goal_first_seen).toEqual(before.role!.goal_first_seen);
+    expect(after.session).toMatchObject({ thread_state: before.session!.thread_state, idle_summary: `Paints the ${SECRET}` });
+    expect(await w.t.run((ctx) => ctx.db.query("limited_briefs").collect())).toEqual([]);
+  });
+
+  test("a state the session had pinned itself comes back word for word, and goal dates seen meanwhile stay", async () => {
+    const w = await world({ sessionRunsAs: "member" });
+    const [key, first] = Object.entries((await w.get(w.ids.role)).goal_first_seen as Record<string, number>)[0];
+    await w.patch(w.ids.standing, { thread_state: "Waiting on Dana\nNext: the invoice", idle_summary: "Waits", message_count: 1 });
+    await w.limit("owner", w.ids.brief, { confirm: true });
+    expect((await w.get(w.ids.standing)).thread_state).toBe(LIMITED_BRIEF_STATE);
+    await w.patch(w.ids.role, { goal_first_seen: { [key]: first + 9, other: 5 } });
+    await w.patch(w.ids.standing, { message_count: 2 });
+    await w.limit("owner", w.ids.brief, { off: true });
+    const session = await w.get(w.ids.standing);
+    expect(session.thread_state).toBe("Waiting on Dana\nNext: the invoice");
+    // What a model said of it before the newer message is out of date.
+    expect(session.idle_summary).toBeUndefined();
+    expect((await w.get(w.ids.role)).goal_first_seen).toEqual({ [key]: first, other: 5 });
+  });
+
+  test("the trail stays closed when the role runs from another brief meanwhile, and opens with the first one", async () => {
+    const w = await world({ sessionRunsAs: "member" });
+    await w.t.run(async (ctx) => { await ctx.db.insert("thread_state_events", { conversation_id: w.ids.standing, user_id: w.ids.member, at: 1, text: `old ${SECRET}`, status: "working" } as any); });
+    await w.limit("owner", w.ids.brief, { confirm: true });
+    await w.patch(w.ids.role, { brief_doc_id: w.ids.note });
+    expect(await trail(w, "member")).toEqual([LIMITED_BRIEF_STATE]);
+    await w.limit("owner", w.ids.brief, { off: true });
+    expect(await trail(w, "member")).toEqual([`old ${SECRET}`]);
   });
 
   test("words the session pinned itself meanwhile stay when it is opened", async () => {

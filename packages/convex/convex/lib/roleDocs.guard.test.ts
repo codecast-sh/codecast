@@ -35,4 +35,12 @@ describe("a role's brief and charter have one reader", () => {
   test("the helper itself reads it, so the guard is not passing on nothing", () => {
     expect(readFileSync(join(ROOT, HELPER), "utf8")).toMatch(/role\.brief_doc_id : role\.charter_doc_id;\n\s*const doc = id \? await ctx\.db\.get\(id\)/);
   });
+
+  test("a module that takes the words of earlier state lines asks whether a limit closed them", () => {
+    // These read no words: the writer compares what the newest row serves, one drops old rows, one counts moments.
+    const wordless = ["lib/threadStateWrite.ts", "priorityClassifierEval.ts", "threadStateEvents.ts"];
+    const reading = sources(ROOT).filter((f) => /query\("thread_state_events"\)/.test(readFileSync(f, "utf8"))).map((f) => relative(ROOT, f)).sort();
+    expect(reading.filter((f) => !wordless.includes(f))).toEqual(["priorityClassifier.ts", "priorityPassInputs.ts"]);
+    for (const f of reading) if (!wordless.includes(f)) expect(readFileSync(join(ROOT, f), "utf8")).toContain("pinsAsRead(ctx)");
+  });
 });
