@@ -713,6 +713,11 @@ export const sendMessageToSession = mutation({
     if (args.origin && isHostedAgentType(conversation.agent_type)) {
       throw new Error("Only the server sends machine input to a hosted conversation");
     }
+    // A queued message starts its session again, killed or not. A daemon sends the continues an account switch owes
+    // minutes to hours later, as memory frees (cli switchContinues.ts), and a session killed meanwhile stays killed.
+    // Decided here, in the transaction that would queue it: a kill that comes after cancels what is queued
+    // (cancelQueuedMessagesOnKill), and every daemon version obeys it. Null reads as taken, so the daemon drops its entry.
+    if (conversation.inbox_killed_at && isRecoveryContinueClientId(args.client_id)) return null;
     // A daemon's crash revive is an automatic continue like the server's own,
     // held to the recovery mode the person chose. Checked here so every daemon
     // version obeys it.

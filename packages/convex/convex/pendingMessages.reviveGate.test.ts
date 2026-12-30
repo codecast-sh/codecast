@@ -33,7 +33,9 @@ async function setup(recovery: { cc_auto_continue?: boolean }) {
   const send = (client_id: string) =>
     t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: conv, content: "continue", client_id, api_token: TOKEN });
   const queued = () => t.run((ctx) => ctx.db.query("pending_messages").collect());
-  return { conv, send, queued };
+  const kill = async () => { const at = Date.now(); await t.run((ctx) => ctx.db.patch(conv, { inbox_killed_at: at })); return at; };
+  const killedAt = async () => (await t.run((ctx) => ctx.db.get(conv)))?.inbox_killed_at;
+  return { conv, send, queued, kill, killedAt };
 }
 
 describe("crash revives follow the recovery mode", () => {
@@ -53,5 +55,26 @@ describe("crash revives follow the recovery mode", () => {
     const { send, queued } = await setup({});
     expect(await send("typed-by-hand")).not.toBeNull();
     expect(await queued()).toHaveLength(1);
+  });
+});
+
+describe("an automatic continue never starts a killed session", () => {
+  const AUTOMATIC = (conv: string) => [`acct-switch-cmd1-${conv}`, `auto-switch-continue-${conv}-29`, reviveClientId(conv, Date.now())];
+
+  test("one a daemon still held when the session was killed queues nothing, and the kill stands", async () => {
+    const { conv, send, queued, kill, killedAt } = await setup({ cc_auto_continue: true });
+    const at = await kill();
+    for (const id of AUTOMATIC(conv)) expect(await send(id)).toBeNull();
+    expect(await queued()).toHaveLength(0);
+    expect(await killedAt()).toBe(at);
+  });
+
+  test("a session nobody killed gets it, and so does a killed one a person writes to", async () => {
+    const live = await setup({ cc_auto_continue: true });
+    expect(await live.send(AUTOMATIC(live.conv)[0]!)).not.toBeNull();
+    const killed = await setup({ cc_auto_continue: true });
+    await killed.kill();
+    expect(await killed.send("typed-by-hand")).not.toBeNull();
+    expect(await killed.queued()).toHaveLength(1);
   });
 });
