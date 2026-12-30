@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
-import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { recordDeployMarker } from "./deploys";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
 import { cancelForPause, mayDispatchCore, nextCore, readRun, recordRun, send, settle, sweepCore } from "./deployDispatch";
-import { recordWorkflowRunDeploy } from "./deployTargetsCi";
 import { endingOf, liftEndedPauses, remindCore, rollback } from "./deployRollback";
 import { grant as grantPause, lift as liftPause, pause as pausePause, status as pauseStatus } from "./deployPause";
 import { dispatch } from "./dispatch";
