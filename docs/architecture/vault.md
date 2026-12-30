@@ -319,16 +319,6 @@ in `--allowed`:
 packages/convex/scripts/vault-kms-check.sh who --profile <admin> --account <12 digits> --host <instance id> --allowed <administrators>
 ```
 
-**The mail key.** `RESEND_API_KEY` has to be a key with Sending access, since codecast only
-sends. One with Full access can also read back sent mail, sign-in codes included. The function
-`mailKey:kind` says which it is. It asks Resend for a domain that does not exist, which lists
-nothing. `sending` is right. On `full`, make a key at Resend with Sending access for codecast's
-domain alone, put it in a file of its own with mode 600, and replace it:
-`key-move replace RESEND_API_KEY <file> <save-to>`. That refuses a key that can do more than
-send, sends one mail with it to Resend's own test address, saves the old key, and asks
-`mailKey:kind` again. Delete the old key at Resend 35 minutes later. On `unclear`, read the key's
-permission on Resend's own page. Undo: `key-move restore`, until the old key is deleted.
-
 **What stays.** The other settings are still in the database: webhook secrets, OAuth
 client secrets, and the keys of the storage, call, mail and model providers.
 
@@ -414,6 +404,17 @@ every step, and nobody is signed out before the last step.
    somebody confirmed: ask again until 15 minutes have passed. **Go no further until both
    have passed**: without them nothing shows that the address counts, or that anybody would
    hear of it. Then delete the file.
+
+   **The mail key,** only now: it is the first key in use that these steps delete, and
+   `key-move replace` cannot see whether the two checks above passed. `RESEND_API_KEY` has to be a
+   key with Sending access, since codecast only sends. One with Full access can also read back sent
+   mail, sign-in codes included. The function `mailKey:kind` says which it is. It asks Resend for a
+   domain that does not exist, which lists nothing. `sending` is right. On `full`, make a key at
+   Resend with Sending access for codecast's domain alone, put it in a file of its own with mode
+   600, and replace it: `key-move replace RESEND_API_KEY <file> <save-to>`. That refuses a key that
+   can do more than send, sends one mail with it to Resend's own test address, saves the old key,
+   and asks `mailKey:kind` again. Delete the old key at Resend 35 minutes later. On `unclear`, read
+   the key's permission on Resend's own page. Undo: `key-move restore`, until the old key is deleted.
 6. Run `connectionKeyRotation:check` and note `unreadable`. Then
    `key-move switch VAULT_KEY_SOURCE`. New values are sealed under KMS from here. Save a test
    secret in the Vault, reveal it, and delete it. Wait 35 minutes. Undo: `key-move back`,
