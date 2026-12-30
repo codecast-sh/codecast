@@ -130,6 +130,44 @@ describe("a run's hand out of usage goes on as whichever agent has room", () => 
     expect(await knowing({ codex: true, claude_code: null }, 30, "claude_code")).toEqual([[5, "codex"]]);
   });
 
+  // Parked at its limit until a word reaches it once its own account has reset, as a hand is with recovery off.
+  const staying = async (own: (minute: number) => boolean | null, resets: number, minutes: number) => {
+    const w = { switches: 0, told: [] as Array<[number, string]>, worksAt: null as number | null };
+    let minute = 0;
+    const relay = new HandRelay({
+      conversationId: "conv_hand", id: "run:r:review:limit",
+      rooms: async () => ({ own: own(minute), other: false }),
+      call: async (route, body) => {
+        if (route === "/cli/sessions/switch") w.switches++;
+        else { w.told.push([minute, String(body.body)]); if (minute >= resets) w.worksAt ??= minute; }
+        return { ok: true };
+      },
+    });
+    for (; minute <= minutes && w.worksAt === null; minute++) {
+      setSystemTime(new Date(T0 + minute * MIN));
+      await relay.goesOn("limit", "claude_code");
+    }
+    return w;
+  };
+
+  test("the other stays spent and its own gets room back: it is not switched, and is told to go on", async () => {
+    const w = await staying((m) => m >= 120, 120, 2880);
+    expect(w.switches).toBe(0);
+    expect(w.told).toHaveLength(1); // no word while its own was known to be spent
+    expect(w.worksAt).toBeGreaterThanOrEqual(120);
+    expect(w.worksAt).toBeLessThanOrEqual(126);
+    expect(w.told[0]![1]).toContain("may have room again");
+    expect(w.told[0]![1]).not.toContain("another one");
+  });
+
+  test("the other spent and its own unknown: it is told to go on after a wait that grows to an hour", async () => {
+    const w = await staying(() => null, 1440, 2880);
+    expect(w.switches).toBe(0);
+    expect(w.worksAt).toBeLessThanOrEqual(1440 + 61);
+    expect(w.told.slice(0, 3).map(([m]) => m)).toEqual([5, 16, 37]);
+    expect(w.told.length).toBeLessThan(30);
+  });
+
   test("its own agent known to be spent and the other to have room: it moves at once", async () => {
     expect(await knowing({ codex: false, claude_code: true }, 30)).toEqual([[0, "claude_code"]]);
   });
