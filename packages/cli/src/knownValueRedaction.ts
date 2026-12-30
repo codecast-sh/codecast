@@ -327,7 +327,7 @@ export class KnownValueStore {
   // What the start before this one knew (EnvFolderList), of folders no
   // session has named since. Each file counts once it was read.
   private remembered = new Map<string, string[]>();
-  private unread = new Set<string>(); // those not read since, also once a session named them
+  private known: string[] = []; // all of its folders, also once a session named them
   private recalled: Promise<void> = Promise.resolve();
   private list: EnvFolderList;
   // The reads of one folder or file, off the loop.
@@ -479,8 +479,7 @@ export class KnownValueStore {
     for (const cwd of folders ?? []) this.trackCwd(cwd);
     const open = folders
       ? folders.flatMap((cwd) => this.cwds.get(cwd) ?? []).filter((dir) => !this.isReady(dir))
-      : [...this.unread].filter((dir) => !(this.envFiles.get(dir) ?? this.remembered.get(dir) ?? []).every((file) => this.parsed.isRead(file)));
-    if (!folders) this.unread = new Set(open);
+      : this.known.filter((dir) => !(this.envFiles.get(dir) ?? this.remembered.get(dir) ?? []).every((file) => this.parsed.isRead(file)));
     for (const dir of open) this.readOwn(dir).catch(() => {});
     return !this.buildFailed && !open.length;
   }
@@ -696,7 +695,7 @@ export class KnownValueStore {
   start(intervalMs = 60_000): void {
     this.stopped = false;
     this.remembered = this.list.read();
-    this.unread = new Set(this.remembered.keys());
+    this.known = [...this.remembered.keys()];
     this.rebuild();
     this.recalled = inTime(this.recall(), this.timings.answerMs).catch(() => {});
     this.settling = this.settleVault();

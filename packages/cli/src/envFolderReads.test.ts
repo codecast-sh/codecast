@@ -236,13 +236,20 @@ describe("a file whose read fails", () => {
     expect(sync.mock.calls.filter(([p]) => String(p) === file)).toHaveLength(1);
   });
 
-  test("keeps the values it had", async () => {
+  test("keeps the values it had, and its folder is not ready until the changed file was read", async () => {
     const { dir, file, value } = it.folder();
     await store.folderReady(dir);
-    it.intercept(fs, "readFileSync", (p) => { if (p === file) throw errorOf("EIO"); });
-    fs.appendFileSync(file, "PORT=1\n");
+    let broken = true;
+    const refuse = (p: string) => { if (p === file && broken) throw errorOf("EIO"); };
+    it.intercept(fs, "readFileSync", refuse);
+    it.intercept(fs.promises, "readFile", refuse);
+    fs.appendFileSync(file, "OTHER_PASSWORD=made-up-later-45mz08\n");
     await store.rebuildSoon();
     expect(isHidden(value)).toBe(true);
-    await store.folderReady(dir);
+    expect(await failure(store.folderReady(dir))).toBeInstanceOf(FolderNotReadableError);
+    broken = false;
+    await pollUntil(async () => (await failure(store.folderReady(dir))) === null, "the folder is ready");
+    expect(isHidden(value)).toBe(true);
+    expect(redactKnownValues("made-up-later-45mz08")).toBe(hiddenAs("OTHER_PASSWORD"));
   });
 });

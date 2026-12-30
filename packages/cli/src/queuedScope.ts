@@ -21,7 +21,10 @@ import { FolderNotReadableError } from "./knownValueMatcher.js";
 import { folderReady, valuesInForce, whenEnvFoldersRecalled } from "./knownValueRedaction.js";
 import { foldersOf, growingUuids, type RetryOperation, type RetryQueue } from "./retryQueue.js";
 import { transcriptScopeRefusal, wasLaunched } from "./syncScope.js";
+import { linesBefore } from "./transcriptLookBack.js";
 import { readTranscriptIngest } from "./workers/ingestClient.js";
+import { recordedFolders } from "./workers/ingestMetadata.js";
+import { INGEST_MAX_BYTES } from "./workers/ingestTypes.js";
 
 export interface PassScope {
   folder: string | null;
@@ -50,10 +53,10 @@ export function notePassScope(sessionId: string, folder: string | null, launched
   keepNewest(passes, sessionId, { folder, launched });
 }
 
-/** The folders a session's transcript names, on top of those it named before. Answers whether these are all of them. */
-function notePassFolders(sessionId: string, folders: Iterable<string>, fromStart: boolean): boolean {
+/** The folders a session's transcript names, on top of those it named before. Answers with all noted so far. */
+function notePassFolders(sessionId: string, folders: Iterable<string>, fromStart: boolean): { folders: Set<string>; whole: boolean } {
   const before = named.get(sessionId);
-  return keepNewest(named, sessionId, { folders: new Set([...before?.folders ?? [], ...folders]), whole: fromStart || !!before?.whole }).whole;
+  return keepNewest(named, sessionId, { folders: new Set([...before?.folders ?? [], ...folders]), whole: fromStart || !!before?.whole });
 }
 
 /** Test seam: no pass has run yet, as after a restart. */
@@ -242,6 +245,13 @@ const realClock: Clock = {
 /** Said to TranscriptWaits.read by a pass that finds the session's folder in what it read, and then asks foldersReady itself. */
 export const NAMED_AFTER = "named after the read";
 
+/** The folders a transcript's lines before `offset` name for the session. Read in small pieces, so the loop goes on between them. */
+async function foldersBefore(file: string, offset: number): Promise<string[]> {
+  const found = new Map<string, string>();
+  await linesBefore(file, offset, (line) => { recordedFolders(line, found); return false; }, INGEST_MAX_BYTES);
+  return [...found.values()];
+}
+
 /** Each session's wait for its folders, from the first pass that waits to the one that gets through. One of a second or more is told once at each end. */
 export class TranscriptWaits {
   private waits = new Map<string, { since: number; said: boolean; timer: { stop: () => void } }>();
@@ -266,27 +276,37 @@ export class TranscriptWaits {
   }
 
   /**
-   * Resolves once every folder's .env files are in force; throws a
-   * FolderNotReadableError when one's are not. Without a folder those are the
-   * files of each one the last start knew, as for a queued write. A session read
-   * on from its middle may have named one of them before: it waits for this
-   * start's first read of them, which ends after 5 seconds at the latest.
+   * Resolves once the .env files of every folder the session named are in force;
+   * throws a FolderNotReadableError when one's are not. Without a folder those
+   * are the files of each one the last start knew, as for a queued write. A
+   * session read on from its middle may have named one of them before. While one
+   * of them cannot be read, `earlier` looks up which are the session's, so that
+   * a drive that never answers holds only the sessions that worked on it.
    */
-  async foldersReady(sessionId: string, folders: Array<string | null | undefined>, fromStart = false): Promise<void> {
-    const own = new Set(folders.filter((folder): folder is string => !!folder && path.isAbsolute(folder)));
-    const whole = notePassFolders(sessionId, own, fromStart);
-    await Promise.all([...own].map((folder) => folderReady(folder, () => this.begin(sessionId))));
-    if (folders.includes(NAMED_AFTER) || (whole && own.size)) return;
+  async foldersReady(sessionId: string, folders: Array<string | null | undefined>, fromStart = false, earlier?: () => Promise<string[]>): Promise<void> {
+    const own = folders.filter((folder): folder is string => !!folder && path.isAbsolute(folder));
+    let noted = notePassFolders(sessionId, own, fromStart);
+    const ready = () => Promise.all([...noted.folders].map((folder) => folderReady(folder, () => this.begin(sessionId))));
+    await ready();
+    if (folders.includes(NAMED_AFTER) || (noted.whole && noted.folders.size)) return;
     await whenEnvFoldersRecalled();
-    if (own.size || valuesInForce(null)) return;
+    if (valuesInForce(null)) return;
     this.begin(sessionId);
+    const before = noted.whole ? null : await earlier?.().catch(() => null); // unknown: it waits for all
+    if (before) {
+      noted = notePassFolders(sessionId, before.filter((folder) => path.isAbsolute(folder)), true);
+      await ready();
+      if (noted.folders.size) return;
+    }
     throw new FolderNotReadableError();
   }
 
   /** readTranscriptIngest, and then foldersReady for each folder the result holds and those `named` by the pass. */
   async read(job: Parameters<typeof readTranscriptIngest>[0], ...named: Array<string | null | undefined>): ReturnType<typeof readTranscriptIngest> {
     const ingest = await readTranscriptIngest(job);
-    await this.foldersReady(job.sessionId, [ingest.metadata.cwd, ...ingest.metadata.cwds ?? [], ...named], job.offset === 0);
+    // Cursor's database holds no folder: the pass looks it up anew each time.
+    const whole = job.offset === 0 || job.client === "cursorDb";
+    await this.foldersReady(job.sessionId, [ingest.metadata.cwd, ...ingest.metadata.cwds ?? [], ...named], whole, () => foldersBefore(job.file, job.offset));
     return ingest;
   }
 }
