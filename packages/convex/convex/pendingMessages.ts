@@ -27,6 +27,7 @@ import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversati
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { SEAT_RUNNER_LEFT, seatRunnerStands } from "./lib/seatPlace";
+import { briefedByRun, leads, sentToEarlierSeat, successorSeatOf } from "./lib/roleSeats";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
 import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
@@ -379,6 +380,9 @@ export async function enqueuePendingMessage(
     // The sender's own conversation, so the cron can notify the sending session if this message
     // can't be delivered. Only meaningful for cross-user (team) sends; omitted for self-sends.
     from_conversation_id?: Id<"conversations">;
+    // The earlier role seat this was sent to, when `conversation` is the one
+    // that took over from it (successorSeatOf).
+    moved_from_conversation_id?: Id<"conversations">;
     // "scheduler" = machine-initiated (the daemon's task scheduler firing a
     // `cast trigger` injection). Every human send — web composer, cast send,
     // team send — leaves this unset.
@@ -575,6 +579,7 @@ export async function enqueuePendingMessage(
     // The daemon polls by owner; for a self-send this is the sender, for a team send the teammate.
     ownerUserId: conversation.user_id,
     fromConversationId: fields.from_conversation_id,
+    movedFromConversationId: fields.moved_from_conversation_id,
     content: fields.content,
     imageStorageId: fields.image_storage_id,
     imageStorageIds: fields.image_storage_ids,
@@ -1039,12 +1044,16 @@ export async function performSessionSend(
   // standing session behind `cast role wake`); it skips the `to` lookup.
   // `name`: what a send from no session reads as (the daemon's checkout sweep); a session or another person names itself.
   // `token_id`: the API token the sender came through, for the audit of a send that claims the session.
-  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string; automated?: boolean }
+  // `exact`: to the session it names, even when that is an earlier seat of a role (successorSeatOf).
+  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; exact?: boolean; wake?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string; automated?: boolean }
 ): Promise<{
   // null when the send waits as a suggestion for the owner (suggestion_id).
   message_id: Id<"pending_messages"> | null;
   suggestion_id?: Id<"guest_suggestions">;
   to_short_id: string;
+  // The id it was sent to, when that is an earlier seat of a role and
+  // to_short_id is the role's current one (successorSeatOf).
+  sent_to_short_id?: string;
   from_short_id: string;
   cross_user: boolean;
   target_live: boolean;
@@ -1080,8 +1089,19 @@ export async function performSessionSend(
   const ownSender = fromRef ? await findConversationByAnyRef(ctx, fromRef, authUserId) : null;
   // A role's standing session (named by handle, or resolved by `cast role wake`)
   // is never held as killed or idle below.
-  const { target, role: roleTarget, shared } = args.target ? { target: args.target, role: true, shared: undefined } : await resolveSendTarget(ctx, authUserId, args.to, ownSender, args.wake);
+  const { target: named, role: namedRole, shared } = args.target ? { target: args.target, role: true, shared: undefined } : await resolveSendTarget(ctx, authUserId, args.to, ownSender, args.wake);
   if (shared) throw new Error(`Not sent. ${shared}`);
+  // An agent's send to a role's earlier seat goes to its current one. Access
+  // was decided on the session it named; the seat itself may still write to
+  // its predecessor. A run watches the session it briefs, so its brief must
+  // land there (`exact`), whether it speaks as its own log or as the ordinary
+  // session that started it.
+  const successor = named && ownSender && !args.target && !args.direct && !args.raw && !args.exact && !isWorkflowRunLog(ownSender)
+    ? await successorSeatOf(ctx, named) : null;
+  const forwarded = !!successor && String(successor._id) !== String(ownSender._id) && !(await briefedByRun(ctx, ownSender, named));
+  const target = forwarded ? successor : named;
+  const roleTarget = namedRole || forwarded;
+  const sentTo = forwarded ? await distinctShortRef(ctx, named) : undefined;
   if (!target) {
     throw new Error(`No session found for "${args.to}" (you can only message your own sessions, sessions shared with your team, sessions whose owner granted you send access, or a session that messaged yours)`);
   }
@@ -1212,9 +1232,8 @@ export async function performSessionSend(
   // (wake: false); older CLIs and relays send as before.
   if (args.wake === false && senderConversation && !args.raw && !args.direct && !roleTarget) {
     const cost = wakeCost({ ...target, ...wakeFieldsOf(target) }, Date.now());
-    const ownWorker = [target.spawned_by_conversation_id, target.parent_conversation_id]
-      .some((id) => id != null && String(id) === String(senderConversation._id));
-    if (cost.killed && !ownWorker) {
+    const spawnedIt = target.spawned_by_conversation_id != null && String(target.spawned_by_conversation_id) === String(senderConversation._id);
+    if (cost.killed && !spawnedIt && !(await leads(ctx, senderConversation, target))) {
       throw new Error(killedSendMessage(await distinctShortRef(ctx, target), cost));
     }
   }
@@ -1239,21 +1258,22 @@ export async function performSessionSend(
   const human = !fromRef && !args.raw && !args.automated;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
-    parentReport: senderConversation && !args.raw && !args.direct && String(senderConversation.parent_conversation_id) === String(target._id)
+    parentReport: senderConversation && !args.raw && !args.direct && await leads(ctx, target, senderConversation)
       ? { worker: senderConversation._id, request: senderConversation.worker_request_id, done: args.intent === "done" }
       : undefined,
     parentRequest: !!senderConversation && !args.raw && !args.direct && (args.intent ?? "request") === "request" &&
-      target.is_subagent === true && String(target.parent_conversation_id) === String(senderConversation._id),
+      target.is_subagent === true && await leads(ctx, senderConversation, target),
     content: args.raw
       ? body
       : args.direct
       ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? "a teammate", body))
-      : formatSessionMessage(fromShortId, body, { name: fromName, intent: args.intent }),
+      : formatSessionMessage(fromShortId, sentTo ? `${body}\n\n${sentToEarlierSeat(sentTo)}` : body, { name: fromName, intent: args.intent }),
     image_storage_ids: args.image_storage_ids?.length ? args.image_storage_ids : undefined,
     client_id: args.client_id,
     // The failure-feedback channel: the stuck-message cron tells this session when the send sits
     // undelivered (planStuckSendNotify decides which waits are worth saying).
     from_conversation_id: fromConversationId,
+    moved_from_conversation_id: forwarded ? named._id : undefined,
     actor_token_id: args.token_id,
     human,
     ...(args.direct && human && !args.token_id ? composerChannel(args.typed) : {}),
@@ -1271,6 +1291,7 @@ export async function performSessionSend(
   return {
     message_id: messageId,
     to_short_id: await distinctShortRef(ctx, target),
+    ...(sentTo ? { sent_to_short_id: sentTo } : {}),
     from_short_id: fromShortId,
     cross_user: isCrossUser,
     target_live: targetLive,
@@ -1325,6 +1346,8 @@ export const sendSessionMessage = mutation({
     // A session's send that leaves a hidden stash hidden, as a trigger's wake
     // does (enqueuePendingMessage.quiet). Ignored without a sender session.
     quiet: v.optional(v.boolean()),
+    // A flow run's send, for the very session it names (performSessionSend).
+    exact: v.optional(v.boolean()),
     // What the sender wants back (formatSessionMessage): request is the default.
     intent: v.optional(v.union(v.literal("request"), v.literal("inform"), v.literal("done"))),
   },

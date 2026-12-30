@@ -2891,7 +2891,8 @@ export default defineSchema({
     // When a daemon was last let at this row (claimPendingMessageForDaemon);
     // cleared when the row goes back to the queue.
     claimed_at: v.optional(v.number()),
-    // Where a row carried to a role's new seat was first sent (carrySeat).
+    // The earlier seat a row at a role's current one was sent to: carried over
+    // with the seat (carrySeat), or sent there since (successorSeatOf).
     moved_from_conversation_id: v.optional(v.id("conversations")),
     // Present only after a conversation crosses the fenced-execution gate.
     // Legacy columns remain as a UI/backward-compatible projection, but legacy

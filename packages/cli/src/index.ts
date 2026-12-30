@@ -9,7 +9,7 @@ import { registerDecisionsCommand } from "./decisionsCommand.js";
 import { registerSyncVerbs } from "./cloud/syncCli.js";
 import { headForward, isSeatedAnchor } from "./anchorAlias.js";
 import { planProgressLabel } from "./planProgress.js";
-import { registerSessionSendCommand, printSendResult } from "./sessionSendCommand.js";
+import { chatRedirectNotes, registerSessionSendCommand, printSendResult } from "./sessionSendCommand.js";
 import { fleetCountText, type FleetCounts } from "./fleetCounts.js";
 import { Command, Help, InvalidArgumentError, Option } from "commander";
 import { randomUUID } from "node:crypto";
@@ -15421,6 +15421,7 @@ async function sendChatLine(channelId: string, content: string, options: { threa
     for (const reason of wakes.skipped ?? []) parts.push(`skipped: ${reason}`);
     console.log(`${c.dim}  mentions: ${parts.join(" · ")}${c.reset}`);
   }
+  for (const note of chatRedirectNotes(result)) console.log(`${c.dim}  ${note}${c.reset}`);
   // The room's agents taking turns on this thread (chatRounds.ts).
   if (result.round?.floor) {
     const after = result.round.queued ? `, ${result.round.queued} after it` : "";

@@ -24,6 +24,7 @@ import { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage, formatSessionMessage } from "./pendingMessages";
+import { seatHearingOf, sentToEarlierSeat } from "./lib/roleSeats";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "./inboxFilters";
 import { titleWaitingSession } from "./lib/provisionalTitle";
 import { runningSlotOf } from "./lib/fleetSlots";
@@ -511,10 +512,14 @@ async function recordMergeBack(ctx: any, worker: any, parent: any, status: Merge
   const note = mergeBackNote({ short_id: worker.short_id ?? String(worker._id).slice(0, 7), worktree_path: worker.worktree_path }, status, outcome);
   // A parent that is gone or killed is not woken to read about its workers:
   // the message would bring back a session someone retired.
-  if (!note || !parent || parent.inbox_killed_at || parent.status === "completed") return;
-  await enqueuePendingMessage(ctx, parent, parent.user_id, {
-    content: formatSessionMessage(await distinctShortRef(ctx, worker), note),
+  // One that was a role's seat and stepped down has the current seat read it.
+  const successor = note && parent ? await seatHearingOf(ctx, parent, worker) : null;
+  const reader = successor ?? parent;
+  if (!note || !reader || reader.inbox_killed_at || reader.status === "completed") return;
+  await enqueuePendingMessage(ctx, reader, parent.user_id, {
+    content: formatSessionMessage(await distinctShortRef(ctx, worker), successor ? `${note}\n\n${sentToEarlierSeat(await distinctShortRef(ctx, parent))}` : note),
     from_conversation_id: worker._id,
+    moved_from_conversation_id: successor ? parent._id : undefined,
   });
 }
 

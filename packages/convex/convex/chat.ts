@@ -28,6 +28,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, tellRole } from "./pendingMessages";
+import { sentToEarlierSeat, successorSeatOf } from "./lib/roleSeats";
 import { endedByDone } from "./pendingMessageWrites";
 import { canOwnerOrTeamAccess, isConversationOwner, isTeamAdmin, isTeamMember } from "./privacy";
 import { activeTeamMembershipFor, makePermanentFromChat } from "./lib/access";
@@ -61,7 +62,7 @@ import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { displayName } from "./lib/displayNames";
 import { personNamer } from "./lib/personNaming";
 import { purgeUserTeam, touchThread } from "./threadReads";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { distinctShortRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { leavesNoMemory } from "./lib/searchSelf";
 // `userCanAccessAnchor` is the WAKE permission (any member of a team anchor's
 // team may spend a turn on it). It is used on the wake path and NOT on
@@ -2354,7 +2355,8 @@ export const sendMessage = mutation({
     let round: RoundResult = null;
     if (message && takesTurns) {
       try {
-        round = await onRoomLine(ctx, { channel, message, root, rows: agentMembers, byPerson: personLine });
+        const namedSeats = mentionWakes.redirected?.flatMap((r) => [r.role_id, r.conversation_id]);
+        round = await onRoomLine(ctx, { channel, message, root, rows: agentMembers, byPerson: personLine, namedSeats });
       } catch (error) {
         mentionWakes.skipped.push(
           error instanceof ConvexError ? String((error.data as any)?.code ?? "error") : "error",
@@ -3757,6 +3759,8 @@ async function anchorTurnInFlight(
 //     sessions cannot wake each other without end.
 //  4. Idempotent on the message id, like the wake — a retried send never
 //     injects the same line twice.
+//  5. A mention reply to a session that was a role's seat and stepped down
+//     goes to the current one (seatForAgentLine). A person's reply does not.
 async function maybeRelayToOriginSession(
   ctx: MutationCtx,
   opts: {
@@ -3808,7 +3812,13 @@ async function maybeRelayToOriginSession(
     conversation = (await findConversationByAnyRefWhere(ctx, root.origin_session_id, () => true)) ?? conversation;
   }
   if (!conversation) return no("session_not_found");
-  if (conversation.inbox_killed_at && (participant || root.bound_session_id === String(conversation._id) || endedByDone(conversation))) return no("session_ended");
+  if (conversation.inbox_killed_at && (participant || root.bound_session_id === String(conversation._id))) return no("session_ended");
+  const asked = conversation;
+  const seat = mentionReply ? await seatForAgentLine(ctx, opts.channel, asked, opts.message.origin_session_id) : null;
+  if (seat) conversation = seat;
+  const sentTo = seat ? await distinctShortRef(ctx, asked) : undefined;
+  // Done refuses the session that would hear this: an earlier seat's Done says nothing of the role's current one.
+  if (endedByDone(conversation)) return no("session_ended");
   // A member of a room that takes turns hears this thread through its round.
   const roomRows = await channelAgentRows(ctx, opts.channel._id);
   if (roomTakesTurns(opts.channel, roomRows) && roomRows.some((row) => String(row.conversation_id) === String(conversation._id))) {
@@ -3844,7 +3854,7 @@ async function maybeRelayToOriginSession(
     : null;
   if (mentionReply && !wakeCaps) {
     if (!opts.message.mention_folded) await patchChat(ctx, opts.message._id, { mention_folded: true });
-    return { delivered: false, skipped: "folded", session_short_id: shortId, conversation_id: conversation._id.toString() };
+    return { delivered: false, skipped: "folded", session_short_id: shortId, conversation_id: conversation._id.toString(), ...(sentTo ? { sent_to_short_id: sentTo } : {}) };
   }
   try {
     await chatRateLimit(ctx, opts.senderId, "chat.session_relay", ANCHOR_WAKE_LIMIT);
@@ -3895,8 +3905,9 @@ async function maybeRelayToOriginSession(
       // below); an answer to a mention the session made opens nothing.
       threadOpen: roomOpen || !mentionReply,
       inline: opts.inline,
-    }),
+    }) + (sentTo ? `\n\n${sentToEarlierSeat(sentTo)}` : ""),
     client_id: key,
+    moved_from_conversation_id: seat ? asked._id : undefined,
   });
   await openSessionReply(ctx, {
     channel: opts.channel,
@@ -3910,7 +3921,26 @@ async function maybeRelayToOriginSession(
     skipped: null,
     session_short_id: shortId,
     conversation_id: conversation._id.toString(),
+    ...(sentTo ? { sent_to_short_id: sentTo } : {}),
   };
+}
+
+// Where an agent's line for `conversation` goes when that is an earlier seat of
+// a role: the role's current seat, as `cast send` does (successorSeatOf). Null
+// when it goes to `conversation` itself: any other session, a line the current
+// seat wrote to its predecessor, and a seat whose person is not let into this
+// room, since the wake quotes it. A person's line is never asked about here:
+// what a person writes to a session is meant for that session.
+async function seatForAgentLine(
+  ctx: MutationCtx,
+  channel: Doc<"chat_channels">,
+  conversation: Doc<"conversations">,
+  writtenBy: string | null | undefined,
+): Promise<Doc<"conversations"> | null> {
+  const seat: Doc<"conversations"> | null = await successorSeatOf(ctx, conversation);
+  if (!seat || String(seat._id) === writtenBy) return null;
+  const letIn = String(seat.user_id) === String(conversation.user_id) || await canAccessChannel(ctx, seat.user_id, channel);
+  return letIn ? seat : null;
 }
 
 // The sessions that posted in a thread (its root and replies), newest first,
@@ -3940,6 +3970,9 @@ type RelayResult = {
   /** The canonical conversation the line was injected into when delivered,
    *  or would have been when it folded past the hourly caps. */
   conversation_id: string | null;
+  /** The session the reply was for, when that is an earlier seat of a role
+   *  and the two above name the current one. */
+  sent_to_short_id?: string;
 };
 
 export async function maybeWakeAnchor(
@@ -4224,7 +4257,12 @@ async function enforceAgentPostQuota(
   if (refusal) chatFail("RATE_LIMITED", refusal);
 }
 
-type MentionWakeResult = { roles: number; sessions: number; folded: number; skipped: string[] };
+type MentionWakeResult = {
+  roles: number; sessions: number; folded: number; skipped: string[];
+  /** Mentions of an earlier seat of a role, taken as naming its current one
+   *  (seatForAgentLine). Absent when there are none. */
+  redirected?: Array<{ named: string; to: string; conversation_id: string; role_id: string }>;
+};
 
 // Wake the roles and sessions a line named. This is the ONE exception to "an
 // agent line wakes nobody": an explicit mention is a request for that party's
@@ -4346,9 +4384,24 @@ export async function wakeMentionedParties(
     }
   }
 
-  for (const conversation of opts.sessions) {
-    if (selfSession && String(conversation._id) === selfSession) continue;
-    if (opts.members?.has(String(conversation._id))) continue;
+  const reached = new Set<string>();
+  for (const named of opts.sessions) {
+    if (selfSession && String(named._id) === selfSession) continue;
+    const seat = personLine ? null : await seatForAgentLine(ctx, opts.channel, named, selfSession);
+    const conversation = seat ?? named;
+    const namedRef = seat ? await distinctShortRef(ctx, named) : null;
+    if (seat && namedRef) {
+      (out.redirected ??= []).push({ named: namedRef, to: await distinctShortRef(ctx, seat), conversation_id: String(seat._id), role_id: String(seat.standing_role_id) });
+      // Naming the role in the same line reached its seat above.
+      if (opts.roles.some((role) => String(role._id) === String(seat.standing_role_id))) continue;
+    }
+    // Two sessions of one role are one party.
+    if (reached.has(String(conversation._id))) continue;
+    reached.add(String(conversation._id));
+    // The round of a new thread takes the seat's member (onRoomLine
+    // `namedSeats`); a reply may open none, so there the seat is woken here.
+    const inRoom = opts.members?.has(String(conversation._id)) || (!!seat && opts.members?.has(String(seat.standing_role_id)));
+    if (inRoom && !(seat && opts.root)) continue;
     const shortId = (conversation as any).short_id ?? String(conversation._id).slice(0, 7);
     if (delivered(conversation._id)) {
       if (personLine) await grantSessionRoom(ctx, opts.channel, grantTargetOf(conversation), "mention");
@@ -4360,11 +4413,12 @@ export async function wakeMentionedParties(
       out.folded++;
       continue;
     }
-    const body = quoted(`${opts.senderName} mentioned @${shortId} in #${opts.channel.name}.`, replyTail);
+    const body = quoted(`${opts.senderName} mentioned @${shortId} in #${opts.channel.name}.`, namedRef ? [...replyTail, sentToEarlierSeat(namedRef)] : replyTail);
     const where = opts.channel.kind === "dm" ? "dm" : `#${opts.channel.name}`;
     const wakeId = await enqueuePendingMessage(ctx, conversation, opts.senderId, {
       content: formatChatMention({ channel: where, thread: threadRootId, from: opts.senderName, body }),
       client_id: chatMentionClientId(opts.message._id, conversation._id),
+      moved_from_conversation_id: seat ? named._id : undefined,
     });
     out.sessions++;
     await openSessionReply(ctx, { channel: opts.channel, threadRootId, wakeId, grant: personLine ? "room" : false });
@@ -4517,11 +4571,24 @@ async function mentioningSessionIn(
     .withIndex("by_thread_created", (q: any) => q.eq("thread_root_id", root._id))
     .order("desc")
     .take(200);
+  // A mention of an earlier seat was handed to the current one, so the
+  // current one's answer to it goes back the same way.
+  const selfId = ctx.db.normalizeId("conversations", self);
+  const isSeat = !!selfId && !!(await ctx.db.get(selfId))?.standing_role_id;
+  const mine = new Map<string, boolean>([[self, true]]);
+  const namesSelf = async (id: string): Promise<boolean> => {
+    if (!mine.has(id)) {
+      const other = isSeat ? ctx.db.normalizeId("conversations", id) : null;
+      const row = other ? await ctx.db.get(other) : null;
+      mine.set(id, !!row && String((await successorSeatOf(ctx, row))?._id) === self);
+    }
+    return mine.get(id)!;
+  };
   for (const row of [...replies, root]) {
     if (row._id.toString() === message._id.toString() || row.deleted_at) continue;
     if (!row.origin_session_id || row.origin_session_id === self) continue;
-    if (mentionSessions(row.mentions as any).some((m) => m.conversation_id === self)) {
-      return row.origin_session_id;
+    for (const m of mentionSessions(row.mentions as any)) {
+      if (await namesSelf(m.conversation_id)) return row.origin_session_id;
     }
   }
   return null;

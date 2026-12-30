@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
-import { printSendResult, registerSessionSendCommand } from "./sessionSendCommand.js";
+import { chatRedirectNotes, printSendResult, registerSessionSendCommand } from "./sessionSendCommand.js";
 import { printSendStatus } from "./sessionSendStatus.js";
 
 function command(env: NodeJS.ProcessEnv = {}, response: Record<string, unknown> = {}, failure?: Error) {
@@ -197,6 +197,37 @@ describe("what a sender is told about a waiting message", () => {
     expect(plain(cli.output)).not.toContain("You'll be told");
     expect(plain(cli.output)).toContain("cast send jx7c6zk --status");
   });
+});
+
+describe("a send to a role's earlier session", () => {
+  const forwarded = { to_short_id: "jx75cga", sent_to_short_id: "jx7c6zk" };
+
+  test("says where it went and which id it was sent to", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" }, { ...forwarded, arrives: "now" });
+    await cli.run("may I read the prod keys?");
+    const out = plain(cli.output);
+    expect(out).toContain("sent to jx75cga from jx7abcd, arrives now");
+    expect(out).toContain("jx7c6zk is an earlier session of this role, so the message went to its current one: write to jx75cga from now on");
+  });
+
+  test("says so for a kept one too, and any other send says nothing of it", async () => {
+    const kept = command({ CODEX_THREAD_ID: "t" }, { ...forwarded, arrives: "when_online" });
+    await kept.run("hello");
+    expect(plain(kept.output)).toContain("jx7c6zk is an earlier session of this role");
+    const plainSend = command({ CODEX_THREAD_ID: "t" }, { arrives: "now" });
+    await plainSend.run("hello");
+    expect(plain(plainSend.output)).not.toContain("earlier session");
+  });
+});
+
+test("a chat line that named or answered a role's earlier session says so once per session", () => {
+  const redirected = [{ named: "jx7c6zk", to: "jx75cga" }];
+  const relay = { delivered: true, session_short_id: "jx75cga", sent_to_short_id: "jx7c6zk" };
+  const note = "jx7c6zk is an earlier session of its role, so the line was taken for its current one: name @jx75cga from now on";
+  expect(chatRedirectNotes({ mention_wakes: { sessions: 1, redirected } })).toEqual([note]);
+  expect(chatRedirectNotes({ session_relay: relay })).toEqual([note]);
+  expect(chatRedirectNotes({ mention_wakes: { redirected }, session_relay: relay })).toEqual([note]);
+  expect(chatRedirectNotes({ mention_wakes: { sessions: 1 }, session_relay: { delivered: true, session_short_id: "jx75cga" } })).toEqual([]);
 });
 
 test("a kept receipt with no session id to name ends without a command", () => {
