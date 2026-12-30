@@ -69,18 +69,13 @@ describe("parked_wake_kind: runs", () => {
     expect(await s.kind()).toBe("none");
   });
 
-  test("a run counts only on the spawner's own machine", async () => {
+  test("a run on another machine parks its spawner until it ends", async () => {
     const s = await setup();
     await s.write((db) => db.patch(s.conv, { owner_device_id: "laptop" }));
     const r = await s.run({ runner_device: "cloud-host" });
-    expect(await s.kind()).toBe("none");
-    await s.write((db) => db.patch(r, { runner_device: "laptop" }));
     expect(await s.kind()).toBe("run");
-    // The session moves to another machine: the run is no longer on its own.
-    await s.write((db) => db.patch(s.conv, { owner_device_id: "mac-mini" }));
+    await s.write((db) => db.patch(r, { status: "failed" }));
     expect(await s.kind()).toBe("none");
-    await s.write((db) => db.patch(r, { runner_device: undefined }));
-    expect(await s.kind()).toBe("run");
   });
 
   test("a paused run parks only while its gate's card is out", async () => {
