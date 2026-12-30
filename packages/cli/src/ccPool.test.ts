@@ -18,6 +18,7 @@ import {
 import { getProviderKeyPublicKey } from "./providerKeyCrypto.js";
 import { accountSourcePrefix, launchAccountPrefix } from "./ccAccounts.js";
 import { readPushableCredential } from "./remote/session-move.js";
+import { ACCOUNT_MARKS_FILE, reservationsByAccount, setReserved } from "./ccProfileFlags.js";
 import { installedPoolProfiles, runPoolPass, type PoolBackend, type PoolState } from "./ccPool.js";
 
 // The pool's daemon pass, holder and drawer on two sandboxed machines (one
@@ -130,6 +131,51 @@ describe("the shared account pool on two machines", () => {
     const told: PoolBackend = { ...s.drawer, state: async () => ({ ...state, copies: state.copies.map((c) => ({ ...c, own: true })) }) };
     await runPoolPass(told, cfg(drawerHome), NOW);
     expect(readProfileIndex().profiles["pool-claude4"].pool_own).toBe(true);
+  });
+
+  /** One pass on the drawer with the copy's token stored `age` ms after the first one. */
+  const renewed = async (s: ReturnType<typeof server>, age: number) => {
+    const state = (await s.drawer.state())!;
+    return runPoolPass({ ...s.drawer, state: async () => ({ ...state, copies: state.copies.map((c) => ({ ...c, token_stored_at: c.token_stored_at + age })) }) }, cfg(drawerHome), NOW);
+  };
+
+  it("a machine set up with another's marks holds that account reserved from its first copy", async () => {
+    const s = server();
+    use(holderHome);
+    setReserved(["claude4"], "reviews");
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    const marks = reservationsByAccount();
+    expect(marks).toEqual({ "claude4@x.com": "reviews" });
+    use(drawerHome);
+    fs.writeFileSync(path.join(cfg(drawerHome), ACCOUNT_MARKS_FILE), JSON.stringify(marks));
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].reserved_for).toBe("reviews");
+    // Given back by hand, it stays given back when its token is renewed.
+    setReserved(["pool-claude4"], null);
+    expect(await renewed(s, 60_000)).toEqual(["refreshed pool-claude4 (claude4@x.com, from Dev)"]);
+    expect(readProfileIndex().profiles["pool-claude4"].reserved_for).toBeUndefined();
+  });
+
+  it("a copy reserved by hand stays reserved when its token is renewed", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].reserved_for).toBeUndefined();
+    setReserved(["pool-claude4"], "Ashot's two Macs");
+    expect(await renewed(s, 60_000)).toEqual(["refreshed pool-claude4 (claude4@x.com, from Dev)"]);
+    expect(readProfileIndex().profiles["pool-claude4"].reserved_for).toBe("Ashot's two Macs");
+  });
+
+  it("marks that cannot be read keep the account off the machine", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    fs.writeFileSync(path.join(cfg(drawerHome), ACCOUNT_MARKS_FILE), "{");
+    await expect(runPoolPass(s.drawer, cfg(drawerHome), NOW)).rejects.toThrow();
+    expect(readProfileIndex().profiles["pool-claude4"]).toBeUndefined();
   });
 
   it("a pool copy carries sessions only through the fleet store, and never reaches this machine's hosts", async () => {
