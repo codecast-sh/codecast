@@ -16,7 +16,7 @@ import { canSendProductMessage } from "./pendingMessages";
 import { canReadRun } from "./lib/access";
 import { runNameOf, spawnerToTell, tellSpawner } from "./lib/runSpawnerTell";
 
-/** Whether the session waits on the run, on whatever machine it is (runParksSpawner counts only runs on the session's own). */
+/** A stopped run tells its waiting session regardless of machine or lease. */
 const awaited = (run: Doc<"workflow_runs">, spawner: Doc<"conversations">): boolean => runParksSpawner({ ...run, runner_device: undefined }, spawner);
 
 /**

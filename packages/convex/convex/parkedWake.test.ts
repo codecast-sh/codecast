@@ -57,7 +57,12 @@ async function setup() {
   /** Another live session holds `taskId`: a blocker task with a holder is an exact "blocker". */
   const hold = (taskId: any, extra: Record<string, any> = {}) =>
     t.run(async (ctx: any) => ctx.db.insert("conversations", { user_id: ids.user, agent_type: "claude_code", started_at: NOW, updated_at: NOW, status: "active", message_count: 0, active_task_id: taskId, ...extra } as any));
-  return { t, ...ids, task, run, write, kind, hold };
+  const placed = async (quietFor: number, facts: Record<string, unknown> = {}) => {
+    const conv = await t.run(async (ctx: any) => ctx.db.get(ids.conv));
+    return placeProjectableRow({ ...conv, agent_status: null, is_idle: true, message_count: 10,
+      thread_state_status: "dormant", updated_at: NOW - quietFor, ...facts }, false, NOW).bucket;
+  };
+  return { t, ...ids, task, run, write, kind, hold, placed };
 }
 
 describe("parked_wake_kind: runs", () => {
@@ -69,7 +74,28 @@ describe("parked_wake_kind: runs", () => {
     expect(await s.kind()).toBe("none");
   });
 
-  test("a run counts only on the spawner's own machine", async () => {
+  test("a remote landing parks its session only while running in the lease line", async () => {
+    const s = await setup();
+    await s.write((db) => db.patch(s.conv, { owner_device_id: "laptop" }));
+    const run = await s.run({ runner_device: "cloud-host" });
+    const place = { holds: false, position: 5, since: NOW };
+    const change = async (fields: Record<string, unknown>, expected: string) => {
+      await s.write((db) => db.patch(run, fields));
+      expect(await s.kind()).toBe(expected);
+      const facts = { agent_status: "hibernated" };
+      expect(await s.placed(3 * HOUR, facts)).toBe(expected === "run" ? "dormant" : "needs_input");
+      expect(await s.placed(3 * HOUR, { ...facts, awaiting_input: true })).toBe("needs_input");
+    };
+    await change({ lease_place: place }, "run");
+    await change({ waiting_on_session: { node_id: "fix", conversation_id: String(s.conv), since: NOW } }, "none");
+    await change({ waiting_on_session: undefined, status: "paused" }, "none");
+    await change({ status: "running", lease_place: { holds: true, since: NOW } }, "run");
+    await change({ lease_place: undefined }, "none");
+    await change({ lease_place: place }, "run");
+    await change({ status: "failed" }, "none");
+  });
+
+  test("a run without a lease counts only on the spawner's own machine", async () => {
     const s = await setup();
     await s.write((db) => db.patch(s.conv, { owner_device_id: "laptop" }));
     const r = await s.run({ runner_device: "cloud-host" });
@@ -220,12 +246,8 @@ describe("parked_wake_kind: blockers", () => {
     await s.write((db) => db.patch(s.conv, { active_task_id: held }));
     expect(await s.kind()).toBe("wait");
     // Pinned dormant with no daemon: the wait's lifetime runs out at 72h.
-    const placed = async (quietFor: number) => {
-      const conv = await s.t.run(async (ctx: any) => ctx.db.get(s.conv));
-      return placeProjectableRow({ ...conv, agent_status: null, is_idle: true, message_count: 10, thread_state_status: "dormant", updated_at: NOW - quietFor }, false, NOW).bucket;
-    };
-    expect(await placed(71 * HOUR)).toBe("dormant");
-    expect(await placed(73 * HOUR)).toBe("needs_input");
+    expect(await s.placed(71 * HOUR)).toBe("dormant");
+    expect(await s.placed(73 * HOUR)).toBe("needs_input");
     // Closing it still clears the stamp.
     await s.write((db) => db.patch(blocker, { status: "done" }));
     expect(await s.kind()).toBe("none");
@@ -234,7 +256,7 @@ describe("parked_wake_kind: blockers", () => {
     await s.write((db) => db.patch(blocker, { status: "open" }));
     expect(await s.kind()).toBe("blocker");
     // Exact, so it stays parked at 4 days.
-    expect(await placed(96 * HOUR)).toBe("dormant");
+    expect(await s.placed(96 * HOUR)).toBe("dormant");
   });
 
   // ct-B's only live holder A stops holding it: S, holding ct-A blocked by
