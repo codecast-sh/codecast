@@ -48,6 +48,21 @@ describe("a run starts in its flow's repository", () => {
     expect(tables.workflow_runs[0].org_role_id).toBe(ROLE);
   });
 
+  test("a check round still respects its destination cap after routing by the flow's repository", async () => {
+    const flow = { ...onefix, nodes: [{ id: "ci", type: "command", script: "true", machine_slot: "change_checks" }] };
+    const closed = { ...host("no-rounds", PRODUCT), settings: { change_checks_per_machine: 0 } };
+    const devices = [host("tool", TOOL), closed, host("product", PRODUCT)];
+    const swept = await seated(devices, flow);
+    await sweepCore(swept.ctx, NOW);
+    expect(placed(swept.tables)).toEqual([["product", "/code/product"]]);
+    const asked = await seated(devices, flow);
+    await byHand(asked.ctx);
+    expect(placed(asked.tables)).toEqual([["product", "/code/product"]]);
+    const waiting = await seated([host("tool", TOOL), closed], flow);
+    expect((await sweepCore(waiting.ctx, NOW)).started).toHaveLength(0);
+    expect(placed(waiting.tables)).toEqual([]);
+  });
+
   test("so does a detached run started by hand", async () => {
     const { ctx, tables } = await seated([host("tool", TOOL), host("product", PRODUCT)]);
     await byHand(ctx);
