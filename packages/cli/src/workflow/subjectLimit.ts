@@ -15,12 +15,12 @@ const OUT: Record<string, string> = { limit: "out of usage", auth: "signed out" 
 export const pinAnswers = (pin: { status?: string; at?: unknown } | null | undefined, since: number): boolean =>
   ["done", "dormant", "blocked"].includes(pin?.status ?? "") && typeof pin?.at === "number" && pin.at > since;
 
-/** The subject read unable to work, poll after poll; `over` once it has for `limitMs` (never, when none is given). */
+/** A session read stopped on one of `kinds` (unable to work under its account), poll after poll; `over` once it has been for `limitMs` (never, when none is given). */
 export class LimitWatch {
   private since = 0;
-  constructor(private readonly limitMs: number | undefined) {}
+  constructor(private readonly limitMs: number | undefined, private readonly kinds: readonly string[] = Object.keys(OUT)) {}
   over(parkedOn: string | null): boolean {
-    if (!parkedOn || !OUT[parkedOn] || this.limitMs === undefined) { this.since = 0; return false; }
+    if (!parkedOn || !this.kinds.includes(parkedOn) || this.limitMs === undefined) { this.since = 0; return false; }
     return Date.now() - (this.since ||= Date.now()) >= this.limitMs;
   }
   /** Its last read found it unable to work, and its time is not up: what it said is no answer to the brief. */
@@ -48,7 +48,7 @@ export async function takeOverIfLimited(o: {
 }
 
 /** How long a hand of the run's own may sit out of usage before it goes on as the other agent: long enough for its
- *  machine to move it to another account of the same one first. Each move doubles the wait for the next, up to the max. */
+ *  machine to move it to another account of the same one first. A one_brief hand, which nothing may wake, fails then. Each move doubles the wait for the next, up to the max. */
 export const HAND_LIMIT_MS = 5 * 60_000;
 const HAND_LIMIT_MAX_MS = 60 * 60_000;
 

@@ -53,7 +53,7 @@ import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from ".
 import { carriedFailureNote } from "./unpushedCommits.js";
 import { webBaseUrl } from "../config/readLocalConfig.js";
 import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAnswerMessage, lastSaid, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
-import { HandRelay, LimitWatch, pinAnswers, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
+import { HAND_LIMIT_MS, HandRelay, LimitWatch, pinAnswers, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
 import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
@@ -851,9 +851,9 @@ async function waitOnStation(
   // When the subject's brief reached it: only a turn after that can answer it. Read from the brief's delivery
   // (undefined until it lands; when it cannot be read, `unreadDeliveryAt`, else null).
   let briefAt: number | null | undefined = subject?.awaitDelivery ? undefined : subject?.sentAt;
-  // The transcript length at which the hand's park flag was last re-stamped (/cli/accounts/restamp-park).
-  let restampedAt = -1;
+  let restampedAt = -1; // the transcript length at which its park flag was last re-stamped (/cli/accounts/restamp-park)
   const limited = new LimitWatch(subject?.limitMs);
+  const unwoken = new LimitWatch(node.one_brief && !subject ? options.handLimitMs ?? HAND_LIMIT_MS : undefined, CONTINUE_BANNER_KINDS);
   const relay = subject || node.one_brief ? null : new HandRelay({ conversationId, from: options.runSession, id: `run:${options.runId}:${node.id}:limit`, limitMs: options.handLimitMs, call: (route, body) => cliCall(options, route, body) });
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
@@ -1037,6 +1037,10 @@ async function waitOnStation(
     // the node's clock (18 limit-parked hands hit their timeout, 2026-10-24); other parks keep it, so they still end.
     if (limited.over(parkedOn)) { context["subject_limited"] = parkedOn!; return "failure"; }
     if (await relay?.goesOn(parkedOn, row.agent_type ?? node.agent ?? "claude")) console.log(`  ${shortId} is parked on ${parkedOn}: it goes on as the other agent`);
+    // Nothing may wake a one_brief hand, so one still stopped here never resumes: what it left stands, else the station fails.
+    const left = unwoken.over(parkedOn) ? await leftOutcome(conversationId, answeredAfter) : null;
+    if (left === false) return failWith(`hand ${shortId} at ${node.id} stopped before it left an outcome (${parkedOn}), and nothing may wake it after its one brief`);
+    if (left) parkedOn = null;
     if (parkedOn && (CONTINUE_BANNER_KINDS.includes(parkedOn) || limited.waits || relay?.waits)) {
       const quota = parkedOn === "limit" || parkedOn === "throttle";
       if (lastState !== `parked:${parkedOn}`) console.log(`${c.dim}  ${shortId}: parked on ${parkedOn}, waiting for it to resume${quota ? "; the node's clock stops until it does" : ""}${c.reset}`);
@@ -1044,10 +1048,8 @@ async function waitOnStation(
       if (quota) clock.park();
       continue;
     }
-    // A live hand can read needs_input for a moment between a reply and its
-    // next tool call; one such reading ended a prove station three minutes in,
-    // with the hand still working. A live hand settles on needs_input only
-    // when two reads in a row say so. One that stopped needs no second read.
+    // A live hand can read needs_input for a moment between a reply and its next tool call (one ended a prove station
+    // three minutes in), so it settles on needs_input only when two reads in a row say so. One that stopped needs no second read.
     // A transcript still growing is a hand at work, whatever its status reads: a process restarted outside the daemon
     // posts statuses the daemon refuses (no launch token), and three Revise builds settled 15 s into their work (Oct 26).
     const grew = seenMessages >= 0 && (row.message_count ?? 0) > seenMessages;
