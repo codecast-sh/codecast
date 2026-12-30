@@ -209,7 +209,7 @@ test("with the key service away a person's mail stays connected and says why whe
 const OTHER_BEARERS: Record<string, number> = {
   // The GitHub App's token as getInstallationToken hands it out (opened), or the App's own JWT.
   "githubApp.ts": 2, "githubMissedDeliveries.ts": 1, "mainRed.ts": 1, "ciRuns.ts": 2, "ciPool.ts": 1, "deployTargets.ts": 1, "ciBackfill.ts": 1,
-  "githubIssuesApi.ts": 1, "lib/shipQueue.ts": 1, "deployDispatch.ts": 1, "lib/githubAppToken.ts": 1,
+  "githubIssuesApi.ts": 1, "lib/shipQueue.ts": 1, "deployDispatch.ts": 1, "lib/githubAppToken.ts": 2,
   // A token the provider has only just issued.
   "lib/githubInstallCallback.ts": 1, "lib/githubConnect.ts": 1, "googleOAuth.ts": 1, "oauthConnectors.ts": 1,
   // Opened by the connection's own reader (readTokenCredential, singleFlightRefresh, openModSecret).

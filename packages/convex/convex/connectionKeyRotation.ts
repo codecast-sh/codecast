@@ -17,6 +17,7 @@ import type { SecretKind } from "@codecast/shared/contracts/secrets";
 import { decryptRefreshToken, encryptRefreshToken, googleEnv, REFRESH_TOKEN_HKDF_INFO } from "./googleOAuth";
 import { KeyServiceError, newDataKey, unwrapDataKey } from "./lib/keyService";
 import { trySigning } from "./lib/signInTokens";
+import { APP_KEY_ENV, tryAppKey } from "./lib/githubAppToken";
 import { isSealed, keySource, openAsNow, openOr, sealOr, type KeyCtx, type Place } from "./lib/sealed";
 import { connectionPlace, githubInstallationPlace, githubUserPlace, googlePlace, modSecretPlace, slackBotPlace, slackUserPlace, webhookSecretPlace } from "./lib/sealedPlaces";
 import { decryptSecret, sealRowOf, secretDigestOf, secretHkdfInfo, secretPlace } from "./lib/secretCrypto";
@@ -317,21 +318,24 @@ export const check = internalAction({
 
 /**
  * Whether the key service works from here with the settings as they are, asked
- * before VAULT_KEY_SOURCE and SIGN_IN_KEY_SOURCE are switched to it: it makes a
+ * before VAULT_KEY_SOURCE, SIGN_IN_KEY_SOURCE and GITHUB_APP_KEY_SOURCE are switched to it: it makes a
  * data key, opens it again, and must refuse to open it under another
  * workspace's name; then it signs a sign-in token that ended long ago and
- * checks it against the published key. Both are thrown away.
+ * checks it against the published key. Both are thrown away. With a key for the
+ * GitHub App set, GitHub is asked whether it is this App's. `checked` names what was tried.
  */
 export const keyServiceCheck = internalAction({
   args: {},
-  handler: async (): Promise<{ ok: boolean; reason?: string }> => {
+  handler: async (): Promise<{ ok: boolean; reason?: string; checked?: string[] }> => {
     try {
       const { plain, ...key } = await newDataKey("check", "value");
       const again = await unwrapDataKey(key, "check", "value");
       if (!again || again.join() !== plain.join()) return { ok: false, reason: "a new data key did not open again" };
       if (await unwrapDataKey(key, "another-check", "value")) return { ok: false, reason: "a data key opened under another workspace's name" };
       await trySigning();
-      return { ok: true };
+      if (!process.env[APP_KEY_ENV]?.trim()) return { ok: true, checked: ["vault", "sign-in"] };
+      const reason = await tryAppKey();
+      return reason ? { ok: false, reason } : { ok: true, checked: ["vault", "sign-in", "github-app"] };
     } catch (error) {
       if (error instanceof KeyServiceError) return { ok: false, reason: `${error.code}: ${error.message}` };
       throw error;

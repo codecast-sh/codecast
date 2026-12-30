@@ -14,7 +14,7 @@
 import { decodeBase64, encodeBase64 } from "@platform/crypto/base64";
 import { DEFAULT_JWT_DURATION_MS } from "@platform/auth/convex";
 import { signInIssuer } from "./httpPaths";
-import { KeyServiceError, signRs256 } from "./keyService";
+import { jwtInput, KeyServiceError, signRs256 } from "./keyService";
 
 export const SIGN_IN_SOURCE_ENV = "SIGN_IN_KEY_SOURCE";
 export const SIGN_IN_KEY_ENV = "SIGN_IN_KMS_KEY_ARN";
@@ -36,7 +36,6 @@ export function signsWithKeyService(): boolean {
 export const signInKeySet = () => process.env[SIGN_IN_JWKS_ENV]?.trim() || '{"keys":[]}';
 
 const text = new TextEncoder();
-const part = (value: unknown) => encodeBase64(text.encode(JSON.stringify(value)), "base64url");
 
 const notPublished = () => new KeyServiceError("NotConfigured", `Signing in is not configured on this deployment: ${SIGN_IN_JWKS_ENV} does not hold the key that signs`);
 
@@ -53,7 +52,7 @@ export async function signInToken(subject: string, now = Date.now()): Promise<st
   if (!jwk) throw notPublished();
   const iat = Math.floor(now / 1000);
   const claims = { sub: subject, iat, iss: signInIssuer(site), aud: "convex", exp: iat + Math.floor(DEFAULT_JWT_DURATION_MS / 1000) };
-  const input = `${part({ alg: "RS256", typ: "JWT", kid })}.${part(claims)}`;
+  const input = jwtInput(claims, kid);
   const signature = (await signRs256(SIGN_IN_KEY_ENV, text.encode(input))) as Uint8Array<ArrayBuffer>;
   const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
   const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e }, rsa, false, ["verify"]);
