@@ -8,6 +8,7 @@
 // branch starts from origin/main. Its worktree is made before the first
 // station that uses it (runWorktree.ts usesRunTree), not here.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "./proc.js";
 import { procCwds } from "./processCwds.js";
@@ -18,8 +19,8 @@ import type { WorkflowGraph } from "./workflow/types.js";
 
 export type FreshBranch = { slug: string; branch: string; base: string; set_aside: string | null };
 
-function git(cwd: string, args: string[]): { ok: boolean; out: string; err: string } {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): { ok: boolean; out: string; err: string } {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...(env ? { env } : {}) });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
 }
 
@@ -166,6 +167,30 @@ export async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000)
 }
 
 /**
+ * A commit on `parent` of everything `git add -A` would commit in `tree`, or `parent` when that is nothing. It is staged in
+ * a copy of the tree's own index, so a file somebody staged past an ignore rule is in it, and the tree and its index stay
+ * as they are.
+ */
+function commitOfAll(tree: string, parent: string, message: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-left-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index") };
+  const need = (args: string[]) => {
+    const r = git(tree, args, env);
+    if (!r.ok) throw new Error(`What ${tree} holds uncommitted could not be kept (git ${args[0]}: ${r.err}), so nothing in it was changed`);
+    return r.out;
+  };
+  try {
+    const own = path.resolve(tree, need(["rev-parse", "--git-dir"]), "index");
+    if (fs.existsSync(own)) fs.copyFileSync(own, env.GIT_INDEX_FILE);
+    need(["add", "-A"]);
+    const all = need(["write-tree"]);
+    return all === need(["rev-parse", `${parent}^{tree}`]) ? parent : need(["commit-tree", all, "-p", parent, "-m", message]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Take `branch` out of its worktree, keeping everything on it: work left
  * uncommitted there is committed first, then the line's own worktree is
  * released (one made by hand elsewhere stays, detached). Whether there was a
@@ -189,10 +214,8 @@ export async function freeBranch(repo: string, slug: string, branch: string, tas
   await clearTree(tree, hands);
   await mayCommit?.(); // asked once nothing writes there any more
   const was = git(repo, ["rev-parse", `refs/heads/${branch}`]).out;
-  const { buildCommits, freezeWorktree } = await import("./land/commitGroups.js");
-  const frozen = await freezeWorktree(tree);
-  const committed = frozen.changes.length > 0;
-  const { tip } = committed ? await buildCommits(tree, frozen, [{ message: `Left uncommitted by an earlier run on ${task}`, paths: frozen.changes.map((c) => c.path) }]) : { tip: was };
+  const tip = commitOfAll(tree, was, `Left uncommitted by an earlier run on ${task}`);
+  const committed = tip !== was;
   const move = (to: string, from: string) => {
     const moved = git(repo, ["update-ref", `refs/heads/${branch}`, to, from]);
     if (!moved.ok) throw new Error(`Could not move ${branch} from ${from.slice(0, 10)} to ${to.slice(0, 10)}: ${moved.err}`);

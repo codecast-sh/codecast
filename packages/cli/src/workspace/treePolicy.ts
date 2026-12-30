@@ -120,6 +120,15 @@ export function heldBesidesHost(target: string): string | null {
   return policy.hold.host ? heldByPath(policy, target, false) : "this host is not held as a whole";
 }
 
+/**
+ * For work that leaves `target` standing, as a run's reset of its own earlier tree: why the list covers this tree itself,
+ * or null. A hold on the whole host alone does not count, since nothing is released or removed.
+ */
+export function heldItself(target: string): string | null {
+  const policy = readTreePolicy();
+  return "unreadable" in policy ? unreadableReason(policy.unreadable) : heldByPath(policy, target, false);
+}
+
 function heldByPath(policy: TreePolicy, target: string, ownFiles: boolean): string | null {
   if (!policy.hold.paths.length) return null;
   const at = spellings(target);
