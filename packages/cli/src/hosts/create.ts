@@ -46,9 +46,12 @@ export function checkIdleMinutes(idle: string): void {
  * The `cast hosts provision` run that `add --provision` and `create` end in.
  * --idle rides along, so a new host never starts on the 20-minute default
  * and stops itself before it can be provisioned again with the limit wanted.
+ * `fresh` is a machine this command just launched: nobody looks after it yet,
+ * and one started from an image has a cast whose settings its first boot
+ * removed, so the run answers the question about its updates (updateGuard.ts).
  */
-export function provisionArgv(id: string, o: { idle?: string; serviceUser?: string }): string[] {
-  return ["provision", id, ...(o.idle !== undefined ? ["--idle", o.idle] : []), ...(o.serviceUser ? ["--service-user", o.serviceUser] : [])];
+export function provisionArgv(id: string, o: { idle?: string; serviceUser?: string; fresh?: boolean }): string[] {
+  return ["provision", id, ...(o.idle !== undefined ? ["--idle", o.idle] : []), ...(o.serviceUser ? ["--service-user", o.serviceUser] : []), ...(o.fresh ? ["--confirm", id] : [])];
 }
 
 /** A Linux host's size when neither --type nor the repo's [host] memory_gb says otherwise: the smallest offered. */
@@ -222,6 +225,7 @@ export function registerHostCreateCommand(hosts: Command): void {
         .Reservations?.flatMap((reservation: any) => reservation.Instances ?? []) ?? [];
       if (existing.length > 1) throw new Error(`More than one machine is named ${options.name}; use cast hosts add with its instance id`);
       let instance = existing[0];
+      const fresh = !instance;
       if (instance && instance.Tags?.find((tag: { Key: string }) => tag.Key === "codecast-launch-token")?.Value !== plan.clientToken) throw new Error(`Existing machine ${options.name} has different or unverified launch settings; choose another name or register its instance id`);
       if (!instance) {
         if (typeof minimumDisk === "number" && plan.disk < minimumDisk) throw new Error(`This AMI needs at least ${minimumDisk} GiB; increase --disk before launching`);
@@ -244,6 +248,6 @@ export function registerHostCreateCommand(hosts: Command): void {
       upsertHost(host);
       console.log(`Registered ${host.id}. Resume setup with: cast hosts provision ${host.id}`);
       // The base image's desktop, grants and autologin belong to its managed login.
-      if (options.provision !== false) await hosts.parseAsync(provisionArgv(host.id, { idle: options.idle, serviceUser: fromBase && platform === "mac" ? BASE_IMAGE_LOGIN : undefined }), { from: "user" });
+      if (options.provision !== false) await hosts.parseAsync(provisionArgv(host.id, { idle: options.idle, serviceUser: fromBase && platform === "mac" ? BASE_IMAGE_LOGIN : undefined, fresh }), { from: "user" });
     });
 }
