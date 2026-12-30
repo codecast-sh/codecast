@@ -285,6 +285,18 @@ const limitLanes = (machines: LaneDevice[], kinds = ["limit"]) => blockedLanes({
   executorFor: laneExecutor(machines), loginMachineFor: loginMachine(machines, NOW), pool: [], now: NOW,
 });
 
+test("no session is continued on an account whose token was revoked", () => {
+  // Dec 30: the week had rolled over since the last reading, so the revoked account read as empty.
+  const rolled = { name: "current", email: "current@x.com", pool_share_id: "s1", setup_token: { expires_at: NOW + 1000 * H }, usage: { fetched_at: NOW - 50 * H, weekly: { percent: 100, resets_at: NOW - 10 * H } } };
+  const revoked = { ...rolled, access_refused_at: NOW - H };
+  const host = (...profiles: LaneDevice["profiles"]) => limitLanes([tried("host", 0, profiles, { auto_switch_state: undefined })], ["auth"])[0];
+  expect(host(rolled, read("other", 30, 1)).state).toBe("continue");
+  const moves = host(revoked, read("other", 30, 1));
+  expect([moves.state, moves.cannotStay, moves.accounts.map((a) => a.name)]).toEqual(["switch", true, ["other"]]);
+  const waits = host(revoked, read("other", 100, 1));
+  expect([waits.state, waits.signIn, waits.resumesOn]).toEqual(["wait", undefined, "other@x.com"]);
+});
+
 test("an account read between two machines' refusals takes the sessions of the earlier one only", () => {
   const profiles = [read("current", 100, 1), read("other", 30, 10)];
   const machines = [tried("late", 5, profiles), tried("early", 15, profiles)];
