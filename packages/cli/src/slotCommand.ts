@@ -92,7 +92,7 @@ export function registerSlotCommand(program: Command, deps: PublishDeps): void {
     .option("--json", "Print them as JSON")
     .action((o: { json?: boolean }) => runSlotLs(o));
   slot.command("first <run>")
-    .description("Put a change run first in its machine's line for a check round (change_checks), whichever machine it is on; its page says who did. <run> is its task (ct-N) or a run id")
+    .description("Put a change run first in its machine's line for a check round (change_checks), whichever machine it is on; its page says who did. For a person; an agent session is refused. <run> is its task (ct-N) or a run id")
     .option("--json", "Print the answer as JSON")
     .action(async (ref: string, o: { json?: boolean }) => (await import("./workflow/runsCli.js")).putRunFirst(deps, ref, o));
 }
