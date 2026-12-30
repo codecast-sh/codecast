@@ -13,7 +13,7 @@ import { machineMemoryProbe } from "../watcherMemory.js";
 import { stepCheckout } from "../deployAtCommit.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { makingFirst, makingWithin, materializing, NoRoomToMake } from "./materializeSlot.js";
-import { acquiredTree } from "../workflow/mergeScratch.js";
+import { landPlace } from "../workflow/landPlace.js";
 
 isolateCodecastDirEachTest("cast-materialize-");
 
@@ -97,7 +97,7 @@ describe("making a deploy's tree while change runs hold every place", () => {
     let queuedRan = false;
     const changeRun = materializing("worktree change-run-3", async () => { queuedRan = true; });
     await queued(1);
-    const tree = await acquiredTree(repo, git("rev-parse", "HEAD"));
+    const tree = await landPlace()(repo, git("rev-parse", "HEAD"));
     await tree.setup();
     expect(fs.existsSync(tree.path)).toBe(true);
     expect(queuedRan).toBe(false);
