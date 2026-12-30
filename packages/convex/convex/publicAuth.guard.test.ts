@@ -133,10 +133,10 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
   'http.ts "/cli/brief/get"': {
     proof: "the public read before it, which checks the api_token and hands back the brief to mark", runs: ["orgRoles.markBriefRead"],
   },
-  'http.ts "/cli/vault/redaction-digests"': {
+  'lib/vaultRoutes.ts "/cli/vault/redaction-digests"': {
     proof: "the api_token, checked before the values are read; only salted digests leave", runs: ["secrets.redactionPart"],
   },
-  'http.ts "/cli/vault/redaction-values"': {
+  'lib/vaultRoutes.ts "/cli/vault/redaction-values"': {
     proof: "the api_token, checked before the values are read", runs: ["secrets.redactionPart"],
   },
   'http.ts "/cli/artifacts/publish"': {
