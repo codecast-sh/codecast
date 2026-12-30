@@ -245,6 +245,23 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a push cut off after GitHub took it has landed even when another push followed it onto main", async () => {
+    const s = setup();
+    try {
+      const sends = join(s.root, "sends");
+      s.profile(`echo sent >> ${sends}`);
+      const r = await s.land(s.branch("api/route.ts", "export {}\n"), { exec: (cmd, args, cwd, env) => {
+        const ran = s.exec(cmd, args, cwd, env);
+        if (cmd !== "git" || args[0] !== "push" || !args.at(-1)?.endsWith(":refs/heads/main")) return ran;
+        s.advanceMain("other.txt", "theirs\n");
+        return { status: 1, stdout: "", stderr: "git push was stopped at its 120s limit" };
+      } });
+      expect(r.code).toBe(0);
+      expect(s.git(s.origin, "rev-parse", "main^")).toBe(r.line);
+      expect(readFileSync(sends, "utf-8")).toBe("sent\n");
+    } finally { s.done(); }
+  }, T);
+
   test("a failing before-merge step lands nothing (exit 2)", async () => {
     const s = setup();
     try {
