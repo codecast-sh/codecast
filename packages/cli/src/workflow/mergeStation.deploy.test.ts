@@ -729,4 +729,26 @@ describe("cast flow merge: one at a time, in a tree of its own", () => {
       expect(s.git(s.work, "branch", "--list", "codecast/merge-scratch-*")).toBe("");
     } finally { s.done(); }
   }, { timeout: 180_000 });
+
+  test("the real land place: a killed step runs again in the next place, and its own is put back and kept", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      s.ci(s.branch("api/route.ts", "export {}\n"));
+      const at: string[] = [];
+      const seen = join(s.root, "seen");
+      const r = await s.run({ scratch: undefined, runStep: async (_cmd, cwd, log, env, onChild) => {
+        at.push(cwd);
+        return runShell(at.length === 1 ? "echo partial > api/route.ts; echo partial > api/stray.ts; kill -TERM $$" : `cat api/*.ts > ${seen}`, cwd, log, env, onChild);
+      } });
+      expect(r.code, r.line).toBe(0);
+      expect(at.map((p) => p.split("/").pop())).toEqual(["land-place-1", "land-place-2"]);
+      expect(readFileSync(seen, "utf-8")).toBe("export {}\n");
+      const records = join(s.work, ".git", "codecast", "land-scratch");
+      for (const place of at) {
+        expect(s.git(place, "status", "--porcelain")).toBe("");
+        expect(readFileSync(join(records, `${place.split("/").pop()}.head`), "utf-8").trim()).toBe(s.git(place, "rev-parse", "HEAD"));
+      }
+    } finally { s.done(); }
+  }, { timeout: 180_000 });
 });
