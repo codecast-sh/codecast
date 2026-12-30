@@ -1012,7 +1012,9 @@ async function waitOnStation(
     const answered = subject ? handFinished(row) : (liveHandFinished(row) && (answeredAfter === undefined || await leftOutcome(conversationId, answeredAfter) === true)) || (dark && await answeredOnTask(conversationId) === true);
     // One down on an error nothing brings it back from (a login) fails with that error below, rather than wait for it.
     const beyondWaking = !subject && !!row.blocked_on && !CONTINUE_BANNER_KINDS.includes(row.blocked_on);
-    if (dark && !answered && !beyondWaking) {
+    // Nor does one out of usage: Codex's process ends on its limit, and the park below stops the clock (killed at 240m, ct-121860).
+    const spent = row.blocked_on === "limit" || row.blocked_on === "throttle";
+    if (dark && !answered && !beyondWaking && !spent) {
       if (lastState !== "dark") console.log(`${c.dim}  ${shortId}: its daemon has gone quiet, waiting for it to report again${c.reset}`);
       lastState = "dark";
       // A server that cannot say who stopped a hand reads one a person stopped the same as one that died: there only a
