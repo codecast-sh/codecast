@@ -894,7 +894,6 @@ import type * as lib_trialDecision from "../lib/trialDecision.js";
 import type * as lib_trialRunPrices from "../lib/trialRunPrices.js";
 import type * as lib_triggerInsert from "../lib/triggerInsert.js";
 import type * as lib_triggerMatch from "../lib/triggerMatch.js";
-import type * as lib_triggerMatchArgs from "../lib/triggerMatchArgs.js";
 import type * as lib_usageDaily from "../lib/usageDaily.js";
 import type * as lib_userRefs from "../lib/userRefs.js";
 import type * as lib_userSend from "../lib/userSend.js";
@@ -2223,7 +2222,6 @@ declare const fullApi: ApiFromModules<{
   "lib/trialRunPrices": typeof lib_trialRunPrices;
   "lib/triggerInsert": typeof lib_triggerInsert;
   "lib/triggerMatch": typeof lib_triggerMatch;
-  "lib/triggerMatchArgs": typeof lib_triggerMatchArgs;
   "lib/usageDaily": typeof lib_usageDaily;
   "lib/userRefs": typeof lib_userRefs;
   "lib/userSend": typeof lib_userSend;

@@ -1,11 +1,12 @@
 import { namerFor } from "./lib/personNaming";
+import { claimRefusedOnRecords, dueRefusedOnRecords } from "./lib/recordsMachine";
 import { closeReturnsOnDone, FINISHED_HISTORY_CAP, triggerStoppedByClose } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { normalizeRepository } from "./lib/gitRefs";
 import { mutation, query, internalMutation, internalAction, internalQuery, type MutationCtx } from "./functions";
 import { internal } from "./_generated/api";
-import { verifyApiToken } from "./apiTokens";
+import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Doc, Id } from "./_generated/dataModel";
 import { extractTitleJson } from "./lib/titleText";
@@ -34,8 +35,7 @@ import { ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor } from "./lib/orgRoutine";
 import { listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { canReadCall } from "./lib/callReadAccess";
-import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers } from "./lib/triggerMatch";
-import { triggerMatchArgs } from "./lib/triggerMatchArgs";
+import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers, triggerMatchArgs } from "./lib/triggerMatch";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
@@ -960,7 +960,7 @@ export const getDueTasks = query({
     run_pins: v.optional(v.boolean()), // as claimTask's
   },
   handler: async (ctx, args) => {
-    const auth = await verifyApiToken(ctx, args.api_token, false);
+    const auth = await deviceTokenCaller(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
 
     const now = Date.now();
@@ -990,7 +990,7 @@ export const getDueTasks = query({
       if (taken >= limit) continue;
       if (await cloudTriggerConversation(ctx, task)) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
-      if (projectRunsInline(task)) continue;
+      if (projectRunsInline(task) || await dueRefusedOnRecords(ctx, task, auth.boundDeviceId)) continue;
       window.set(device, taken + 1);
       (due === "tell" ? toTell : dueTasks).push(task.parked_run_session_uuid ? (await claimView(ctx, task)).row : task); // a daemon that launches from this poll reads the claim's answer
     }
@@ -1010,7 +1010,7 @@ export const claimTask = mutation({
     device_id: v.optional(v.string()), // the machine asking; an older daemon does not say
   },
   handler: async (ctx, args) => {
-    const auth = await verifyApiToken(ctx, args.api_token);
+    const auth = await deviceTokenCaller(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
 
     const task = await ctx.db.get(args.task_id);
@@ -1024,7 +1024,7 @@ export const claimTask = mutation({
     if (task.status !== "scheduled") return null;
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
-    if (projectRunsInline(task)) return null;
+    if (projectRunsInline(task) || await claimRefusedOnRecords(ctx, task, auth.boundDeviceId)) return null;
     const view = await claimView(ctx, task); if (await refusedForOldDaemon(ctx, task, args.run_pins, view)) return null;
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it

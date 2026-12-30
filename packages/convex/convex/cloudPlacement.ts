@@ -16,6 +16,7 @@ import { formatScheduledTask, isClosedSession, noRoomText, type CloudPlacementPr
  * Imports only deviceRouting, sessionRelease, the policy guard, the hold rule and the shared contracts, so
  * devices.ts / conversations.ts / dispatch.ts can all import it.
  */
+import { refuseNewWorkOn, requirePlaceable } from "./lib/recordsMachine";
 import { v } from "convex/values";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { Id } from "./_generated/dataModel";
@@ -24,7 +25,7 @@ import { distinctShortRef } from "./conversationSessionLookup";
 import { releasePreviousOwner } from "./sessionRelease";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly } from "./lib/registerOnly";
-import { leaveRefusal, requireTakeable } from "./lib/machineChange";
+import { leaveRefusal } from "./lib/machineChange";
 import {
   CLOUD_START_RUN_MS,
   cloudHostManaged,
@@ -127,9 +128,11 @@ export async function findSharedCheckoutOccupant(
 /**
  * The caller's own wake-on-use device, or a throw. Validated under the OWNER
  * (the account that runs the session): a team agent box is another user's
- * device and a bot cannot own a cloud park.
+ * device and a bot cannot own a cloud park. `conv` is the session that goes
+ * there, whose own placement asks requirePlaceable; without one the host gets a
+ * new session, refused on a machine reserved for its records.
  */
-export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, deviceId: string): Promise<any> {
+export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, deviceId: string, conv?: { _id: Id<"conversations"> }): Promise<any> {
   const device = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", ownerUserId).eq("device_id", deviceId))
@@ -138,6 +141,7 @@ export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, dev
   if (!device || !deviceWakesOnUse(device) || owner?.is_bot) {
     throw new Error("Not a cloud host you own");
   }
+  if (!conv) await refuseNewWorkOn(ctx, ownerUserId, deviceId);
   return device;
 }
 
@@ -339,7 +343,7 @@ export async function parkOnCloudHost(
   opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[]; machineDefault?: boolean } = {},
 ): Promise<Id<"daemon_commands"> | null> {
   assertNotRegisterOnly(conv);
-  await requireTakeable(ctx, conv, cloudDeviceId);
+  await requirePlaceable(ctx, conv, cloudDeviceId);
   // Every cloud park passes here (web creates, dispatch, moves, re-parks).
   await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv) }, "cloud_hosts_disabled");
   // Cloud placement never waits in the work queue (workQueue.ts): a queued
