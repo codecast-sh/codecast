@@ -31,6 +31,7 @@ import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { restoreTriggersOnMessage } from "./lib/closedTriggers";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -532,6 +533,9 @@ export async function enqueuePendingMessage(
     await ackAssignmentOnEngage(ctx, conversation._id, fromUserId);
   }
 
+  // The triggers its close stopped come back with it, and it reads which ones before this message.
+  const stoppedTriggers = await restoreTriggersOnMessage(ctx, conversation, fields, (clientId) => allocateFencedDeliveryMetadata(ctx, conversation, clientId), { held: true });
+
   // This is the sole insertion choke point for every producer. Legacy rows are
   // unchanged. Fenced rows require a caller-stable client_id, receive their
   // server sequence/epoch here, and use that same id as delivery_id end-to-end.
@@ -597,6 +601,7 @@ export async function enqueuePendingMessage(
     has_pending_messages: true,
     ...(conversation.status === "completed" ? { status: "active" } : {}),
     ...wakeHideFields(conversation, { machine: hideWake }),
+    ...stoppedTriggers,
     ...(fields.origin !== "scheduler" && !fields.quiet && conversation.inbox_snoozed_until ? { inbox_snoozed_until: undefined } : {}),
     ...(answersThreadState ? answeredThreadStateFields() : {}),
     // Only a new request from the parent renews automatic delivery. This

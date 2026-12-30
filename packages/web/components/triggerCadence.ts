@@ -5,7 +5,7 @@
 // The labels and the vocabulary they describe are shared with the CLI, so a new
 // `--on` event shows up here without a second edit. Re-exported because this
 // module is where the trigger surfaces already look for them.
-import { TRIGGER_EVENT_LABELS, triggerEventLabel, type WaitingSession } from "@codecast/shared/contracts";
+import { TRIGGER_EVENT_LABELS, triggerEventLabel, triggerStoppedByClose, type WaitingSession } from "@codecast/shared/contracts";
 export { TRIGGER_EVENT_LABELS, triggerEventLabel };
 
 /** Why a session a trigger fired for waits, in the reader's words, by the kind the run names. */
@@ -49,6 +49,12 @@ export function fmtClock(ts: number, anchor: number = Date.now()): string {
   const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   if (sameDay) return time;
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+}
+
+/** Said of a trigger its session's close stopped, never "done"; null for any other. */
+export function stoppedByCloseText(task: { status: string; canceled_on_kill_at?: number }, now?: number): string | null {
+  const at = triggerStoppedByClose(task);
+  return at === null ? null : `stopped when its session closed ${fmtClock(at, now)}`;
 }
 
 // Machine timestamps inside prose a person reads (a run summary saying
@@ -112,11 +118,12 @@ export const TASK_OVERDUE_MS = 2 * 60_000;
 // operational signal, not a countdown. Shared by every schedule row surface
 // so the wording can't drift between the dock, the rows, and the strip.
 export function taskStateLabel(
-  task: { status: string; run_at?: number },
+  task: { status: string; run_at?: number; canceled_on_kill_at?: number },
   now: number
 ): string {
   if (task.status === "paused") return "paused";
   if (task.status === "running") return "running";
+  if (triggerStoppedByClose(task)) return "stopped";
   if (task.status === "completed") return "done";
   if (task.status === "failed") return "failed";
   if (task.run_at === undefined) return "event";

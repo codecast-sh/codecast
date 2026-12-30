@@ -26,7 +26,7 @@ import { CardMarkdown, CommentRows, PlanTaskRows } from "./EntityCardRows";
 import { clipFade } from "./CollapsibleBody";
 import { useOpenLinkedSession } from "../hooks/useOpenLinkedSession";
 import { useMountEffect } from "../hooks/useMountEffect";
-import { describeTaskCadence, taskStateLabel } from "./triggerCadence";
+import { describeTaskCadence, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { AuthorAvatar, SessionSummaryBlock, DiffStat, DottedRow, TaskPeople, type DottedPart } from "./entityDisplay";
 import { taskPriorityBadge } from "../lib/taskPriority";
 import {
@@ -176,7 +176,7 @@ export function CardMetaLine({ type, entity }: { type: EntityType; entity: any }
     const failing = entity.last_run_failed || entity.last_run_needs_attention;
     const color = entity.status === "paused" ? "text-sol-yellow" : failing ? "text-sol-red" : "text-sol-orange";
     push(<span className={`whitespace-nowrap font-medium ${color}`}>{describeTaskCadence(entity)}</span>, "cadence");
-    push(<span className="whitespace-nowrap">{taskStateLabel(entity, Date.now())}</span>, "state");
+    push(<span className="whitespace-nowrap">{stoppedByCloseText(entity) ?? taskStateLabel(entity, Date.now())}</span>, "state");
   } else if (type === "pr") {
     const state = PR_STATE_META[prStateKey(entity)];
     push(<span className="whitespace-nowrap font-medium" style={{ color: accentVar(state.accent) }}>{state.label}</span>, "state");

@@ -132,7 +132,7 @@ import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { fullConversationId } from "./fullConversationId.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
-import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
+import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, triggerStoppedByClose, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
 const ORCHESTRATE_DEFAULT_MAX = 3;
@@ -16339,6 +16339,18 @@ Examples:
 
 const TRIGGER_STATUSES = ["scheduled", "running", "paused", "completed", "failed", "cancelled"];
 
+/** A trigger its session's close stopped, in the words ls, show and log use; null for any other. */
+function triggerStoppedText(t: any): string | null {
+  const at = triggerStoppedByClose(t);
+  return at ? `stopped when its session closed ${new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : null;
+}
+
+/** What a stopped trigger was waiting for, and whether it ever ran. */
+function triggerStoppedDetail(t: any): string {
+  const due = t.schedule_type === "once" && t.run_at ? `${t.run_at < Date.now() ? "was due" : "due"} ${new Date(t.run_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "";
+  return [due, t.run_count ? `${t.run_count} run${t.run_count === 1 ? "" : "s"}` : "never ran"].filter(Boolean).join(", ");
+}
+
 /** When a trigger fires next, as ls and show print it. */
 function triggerScheduleText(t: any): string {
   if (t.schedule_type === "event") return t.event_filter ? describeEventScope({ ...t.event_filter, channel_name: t.channel_name }) : "on event";
@@ -16359,6 +16371,10 @@ trigger
   .description("List triggers: armed ones (scheduled, running, paused) unless --status or --all")
   .option("-s, --status <status>", `Only this status (${TRIGGER_STATUSES.join(", ")})`, choiceOption(TRIGGER_STATUSES))
   .option("-a, --all", "Include completed, failed and cancelled triggers")
+  .option("--stopped", "Your triggers that a session's close stopped and nobody armed again, newest first: the last 7 days, or --since")
+  .option("--since <window>", "With --stopped: closes in this window (24h, 30d, 8w)")
+  .option("--until <window>", "With --stopped: only closes at least this long ago (24h, 7d)")
+  .option("--never-ran", "With --stopped: only the ones that never ran")
   .option("-q, --query <text>", "Only triggers whose title or prompt contains this text")
   .option("-l, --long", "Add each trigger's gist and its last run's summary")
   .option("--project <ref>", "The triggers feeding this project (short id, id or title substring), whoever armed them, that you may manage")
@@ -16370,9 +16386,24 @@ trigger
       process.exit(1);
     }
     const siteUrl = config.convex_url.replace(".cloud", ".site");
+    if (!options.stopped && (options.since || options.until || options.neverRan)) {
+      console.error("--since, --until and --never-ran narrow --stopped. Add --stopped.");
+      process.exit(1);
+    }
+    if (options.stopped && (options.status || options.all || options.project)) {
+      console.error("--stopped lists your own stopped triggers, so it takes no --status, --all or --project.");
+      process.exit(1);
+    }
 
     try {
       const body: any = { api_token: config.auth_token };
+      if (options.stopped) {
+        body.stopped = {
+          since: parseSinceWindow(options.since ?? "7d"),
+          ...(options.until ? { until: parseSinceWindow(options.until, "--until") } : {}),
+          ...(options.neverRan ? { never_ran: true } : {}),
+        };
+      }
       if (options.status) body.status = options.status;
       if (options.project) body.project_id = await resolveProjectId(options.project);
       body.include_finished = !!options.all; // always sent: the server reads its absence as a CLI from before the flag
@@ -16390,7 +16421,7 @@ trigger
       }
 
       if (!Array.isArray(tasks) || tasks.length === 0) {
-        console.log(fmt.muted(options.status ? `No ${options.status} triggers.` : "No triggers yet. Arm one: cast trigger add \"<prompt>\" --in 30m"));
+        console.log(fmt.muted(options.stopped ? `No trigger stopped by a close in ${options.since ?? "7d"}${options.until ? ` up to ${options.until} ago` : ""}.` : options.status ? `No ${options.status} triggers.` : "No triggers yet. Arm one: cast trigger add \"<prompt>\" --in 30m"));
         return;
       }
 
@@ -16398,7 +16429,7 @@ trigger
       // with --all or when asked for by --status.
       const query = typeof options.query === "string" ? options.query.toLowerCase() : "";
       const filtered = tasks
-        .filter((t: any) => options.all || options.status || !["completed", "failed", "cancelled"].includes(t.status))
+        .filter((t: any) => options.stopped ? triggerStoppedByClose(t) : options.all || options.status || !["completed", "failed", "cancelled"].includes(t.status))
         .filter((t: any) => !query || [t.title, t.display_title, t.prompt].some((v) => typeof v === "string" && v.toLowerCase().includes(query)));
 
       if (options.json) {
@@ -16421,17 +16452,20 @@ trigger
 
       for (const t of filtered) {
         const shortId = t.short_id || t._id.slice(-8);
-        const color = statusColorMap[t.status] || "";
-        const statusStr = `${color}${t.status.padEnd(10)}${c.reset}`;
+        const stopped = triggerStoppedText(t);
+        const color = stopped ? c.yellow : statusColorMap[t.status] || "";
+        const statusStr = `${color}${(stopped ? "stopped" : t.status).padEnd(10)}${c.reset}`;
         // Prefer the haiku-distilled name (display_title, generated
         // server-side): the stored title is usually prompt.slice(0,60).
-        console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(triggerScheduleText(t))}  ${fmt.muted(triggerRunsIn(t))}`);
+        console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(stopped ? `${stopped}, ${triggerStoppedDetail(t)}` : triggerScheduleText(t))}  ${fmt.muted(stopped && t.originating_conversation_id ? String(t.originating_conversation_id).slice(0, 7) : triggerRunsIn(t))}`);
         if (!options.long) continue;
         if (t.display_summary) console.log(`            ${fmt.muted(t.display_summary.slice(0, 100))}`);
         if (t.last_run_summary) console.log(`            ${fmt.muted(`last: ${t.last_run_summary.slice(0, 80)}`)}`);
       }
 
-      console.log(fmt.muted(`\n${filtered.length} trigger(s). cast trigger show <id> for one in full`));
+      console.log(fmt.muted(`\n${filtered.length} trigger(s). cast trigger show <id> for one in full${options.stopped ? ", cast trigger resume <id>... to arm them again" : ""}`));
+      // The server sends the newest 1000 (STOPPED_LIST_CAP).
+      if (options.stopped && tasks.length >= 1000) console.log(fmt.muted("The newest 1000 in this window. --until <window> reaches the older ones."));
     } catch (error) {
       console.error("Failed to list triggers:", error instanceof Error ? error.message : error);
       process.exit(1);
@@ -16457,8 +16491,9 @@ trigger
     }
     const shortId = t.short_id || t._id.slice(-8);
     const schedule = triggerScheduleText(t) || (t.schedule_type === "once" ? "once" : t.schedule_type);
-    console.log(`${c.cyan}${shortId}${c.reset}  ${t.status}  ${c.bold}${t.display_title?.trim() || t.title}${c.reset}`);
-    console.log(`  ${fmt.muted("when")}      ${schedule}`);
+    console.log(`${c.cyan}${shortId}${c.reset}  ${triggerStoppedText(t) ?? t.status}  ${c.bold}${t.display_title?.trim() || t.title}${c.reset}`);
+    console.log(`  ${fmt.muted("when")}      ${schedule}${triggerStoppedByClose(t) ? `${schedule ? ", " : ""}${triggerStoppedDetail(t)}` : ""}`);
+    if (triggerStoppedByClose(t)) console.log(`  ${fmt.muted("arm it")}    cast trigger resume ${shortId}`);
     const runs = t.originating_conversation_id
       ? `into ${String(t.originating_conversation_id).slice(0, 7)}${t.originating_conversation_title ? ` (${t.originating_conversation_title})` : ""}`
       : t.project_id && !t.project_spawn
@@ -16572,10 +16607,10 @@ trigger
 
 trigger
   .command("resume")
-  .description("Resume a paused trigger")
-  .argument("<id>", TRIGGER_ID_ARG)
-  .action(async (id) => {
-    await taskAction("resume", id, "Resumed");
+  .description("Resume paused triggers, or arm again ones their session's close stopped (a one-time trigger whose time has passed then runs within about a minute)")
+  .argument("<id...>", TRIGGER_ID_ARG)
+  .action(async (ids: string[]) => {
+    for (const id of ids) await taskAction("resume", id, "Resumed");
   });
 
 trigger
@@ -16818,6 +16853,7 @@ trigger
     if (options.json) {
       printJson({
         id: t.short_id ?? id,
+        stopped_by_close_at: triggerStoppedByClose(t),
         last_run_session: t.last_run_conversation_id ? String(t.last_run_conversation_id).slice(0, 7) : null,
         last_run_title: t.last_run_conversation_title ?? null,
         last_run_at: t.last_run_at ?? null,
@@ -16831,6 +16867,9 @@ trigger
       });
       return;
     }
+
+    const stopped = triggerStoppedText(t);
+    if (stopped) console.log(`${c.yellow}${stopped[0].toUpperCase()}${stopped.slice(1)}${c.reset}, ${triggerStoppedDetail(t)}. ${fmt.muted(`Arm it again: cast trigger resume ${t.short_id ?? id}`)}`);
 
     // The gate that decides whether a firing spends a session at all, and the
     // last firing it refused: a skipped run leaves no conversation to read,
@@ -16855,7 +16894,7 @@ trigger
         if (t.last_run_summary) console.log(t.last_run_summary);
       } else if (t.last_precheck_skip_at) {
         console.log(fmt.muted("No agent has run yet: the precheck has not let a firing through."));
-      } else {
+      } else if (!stopped) {
         console.log(fmt.muted("No run history yet."));
       }
       return;
@@ -16925,7 +16964,7 @@ async function taskAction(action: string, id: string, successMsg: string, extra?
     if (result.success) {
       console.log(`${c.green}ok${c.reset} ${successMsg}: ${c.cyan}${id}${c.reset}`);
     } else {
-      const needs: Record<string, string> = { pause: "a scheduled", resume: "a paused", cancel: "an armed", run: "an armed" };
+      const needs: Record<string, string> = { pause: "a scheduled", resume: "a paused or close-stopped", cancel: "an armed", run: "an armed" };
       console.error(`Could not ${action} ${id}: only ${needs[action] ?? "an armed"} trigger can be. cast trigger show ${id} says its status.`);
       process.exit(1);
     }
@@ -18998,10 +19037,10 @@ function parseDeadlineDate(text: string): number | null {
 }
 
 // "7d" / "24h" / "2w" → a timestamp that far in the past.
-function parseSinceWindow(text: string): number {
+function parseSinceWindow(text: string, flag = "--since"): number {
   const m = /^(\d+)([hdw])$/.exec(text.trim());
   if (!m) {
-    console.error(`Invalid --since "${text}": use a window like 24h, 7d or 2w`);
+    console.error(`Invalid ${flag} "${text}": use a window like 24h, 7d or 2w`);
     process.exit(1);
   }
   const unitMs = { h: 3_600_000, d: 86_400_000, w: 604_800_000 }[m[2] as "h" | "d" | "w"];

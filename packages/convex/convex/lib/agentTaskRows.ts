@@ -6,8 +6,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { armedTriggerKindFor, type ArmedTriggerKind } from "../dormancy";
-import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
-import { hostedHomeStamp } from "../assistant/routines";
+import { isHostedAgentType, runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { makePermanent } from "./accessKeys";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
@@ -47,6 +46,19 @@ export async function followArmedTrigger(ctx: TaskCtx, conversationId: Id<"conve
   const conv = await ctx.db.get(conversationId);
   if (!conv || ARMED_RANK[(conv.armed_trigger_kind ?? "none") as ArmedTriggerKind] >= ARMED_RANK[after]) return;
   await ctx.db.patch(conversationId, { armed_trigger_kind: after });
+}
+
+// The agent_tasks.hosted_home stamp for a routine whose home is `homeId`:
+// true when the home is a hosted conversation, else absent. This is the one
+// definition of "this routine's home is hosted": agentTasks writes it on every
+// row (insertTask, patchTask, backfillHostedHome), and the plan limit and the
+// dispatcher read the stamp rather than deriving it again.
+export async function hostedHomeStamp(
+  ctx: { db: any },
+  homeId: Id<"conversations"> | string | null | undefined,
+): Promise<true | undefined> {
+  const home = homeId ? await ctx.db.get(homeId) : null;
+  return home && isHostedAgentType(home.agent_type) ? true : undefined;
 }
 
 // Patch a trigger and keep its home's armed_trigger_kind in step, and its new
@@ -148,17 +160,29 @@ export function nextRecurringRun(task: Pick<Doc<"agent_tasks">, "interval_ms"> &
   return task.cadence ? nextCadenceRun(task.cadence, after) : after + (task.interval_ms ?? 0);
 }
 
+/** The first slot of a recurring trigger's cadence after `now`, counted from the
+ *  slot it was armed for, so a daily check keeps its time of day. */
+export function nextCadenceSlot(task: Pick<Doc<"agent_tasks">, "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "cadence">>, now: number): number {
+  const slot = task.cadence_slot_at ?? task.run_at ?? now;
+  if (slot > now) return slot;
+  if (task.cadence) return nextCadenceRun(task.cadence, now);
+  const interval = task.interval_ms ?? 0;
+  return interval ? slot + (Math.floor((now - slot) / interval) + 1) * interval : now;
+}
+
 // Re-arm a retired schedule. Exists for the hide-gesture affordance: killing a
 // session cancels its injecting schedules as a side effect (see
 // cancelTasksBoundToConversation), and both the "Keep schedule" toast action
 // and undo-of-hide need to reverse exactly that side effect. Also revives a
-// failed schedule. Recurring re-arms one interval out (not an immediate fire);
-// a once-task keeps its future run_at or re-arms a minute out.
+// failed schedule. Recurring re-arms one interval out (not an immediate fire),
+// or at its next regular slot when a close stopped it; a once-task keeps its
+// future run_at or re-arms a minute out.
 export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "completed" && task.status !== "failed") return false;
   await patchTask(ctx, task, {
     status: "scheduled",
     canceled_on_kill_at: undefined,
+    paused_before_kill: undefined,
     requested_run_source: undefined,
     // A revived schedule starts fresh: its first firing is not a retry of
     // the dead one (triggerFiringContinues), carries none of its message, and
@@ -175,7 +199,7 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
       task.schedule_type === "event"
         ? undefined
         : task.schedule_type === "recurring" && task.interval_ms
-          ? nextRecurringRun(task, Date.now())
+          ? (task.canceled_on_kill_at ? nextCadenceSlot(task, Date.now()) : nextRecurringRun(task, Date.now()))
           : task.run_at && task.run_at > Date.now()
             ? task.run_at
             : Date.now() + 60_000,
@@ -263,7 +287,11 @@ export async function cancelTasksBoundToConversation(
     // Stamp WHY it completed: a restore of the killed session re-arms exactly
     // the schedules this kill took down (reactivateTasksCanceledOnKill),
     // without touching schedules that ran to natural completion.
-    await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: Date.now() });
+    await patchTask(ctx, task, {
+      status: "completed",
+      canceled_on_kill_at: Date.now(),
+      paused_before_kill: task.status === "paused" ? true : undefined,
+    });
     cancelled++;
   }
   return cancelled;
@@ -365,12 +393,34 @@ export async function reactivateTasksCanceledOnKill(
   userId: Id<"users">,
   conversationId: Id<"conversations">
 ): Promise<number> {
-  let rearmed = 0;
+  const { armed, paused } = await restoreTasksCanceledOnKill(ctx, userId, conversationId);
+  return armed.length + paused.length;
+}
+
+/** What reactivateTasksCanceledOnKill does, row by row. A trigger that was
+ *  paused when the close stopped it comes back paused. With `leaveOverdue`, a
+ *  one-time trigger whose time has passed stays stopped and is returned in
+ *  `overdue`: a check that fires days late can do harm, so a restore nobody
+ *  made by hand leaves that call to the session. */
+export async function restoreTasksCanceledOnKill(
+  ctx: TaskCtx,
+  userId: Id<"users">,
+  conversationId: Id<"conversations">,
+  opts: { leaveOverdue?: boolean } = {},
+): Promise<Record<"armed" | "paused" | "overdue", Doc<"agent_tasks">[]>> {
+  const out: Record<"armed" | "paused" | "overdue", Doc<"agent_tasks">[]> = { armed: [], paused: [], overdue: [] };
   for (const task of await runnerTasksOriginatedBy(ctx, userId, conversationId)) {
     if (task.status !== "completed" || !task.canceled_on_kill_at) continue;
-    if (await applyReactivate(ctx, task)) rearmed++;
+    if (task.paused_before_kill) {
+      await patchTask(ctx, task, { status: "paused", canceled_on_kill_at: undefined, paused_before_kill: undefined });
+      out.paused.push((await ctx.db.get(task._id)) ?? task);
+    } else if (opts.leaveOverdue && task.schedule_type === "once" && (task.run_at ?? 0) <= Date.now()) {
+      out.overdue.push(task);
+    } else if (await applyReactivate(ctx, task)) {
+      out.armed.push((await ctx.db.get(task._id)) ?? task);
+    }
   }
-  return rearmed;
+  return out;
 }
 
 /** A project at rest: paused, or done. Its triggers wait with it. */

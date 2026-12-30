@@ -1,5 +1,5 @@
 import { namerFor } from "./lib/personNaming";
-import { closeReturnsOnDone, FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, FINISHED_HISTORY_CAP, triggerStoppedByClose } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { normalizeRepository } from "./lib/gitRefs";
@@ -35,10 +35,10 @@ import { performSetThreadState } from "./lib/threadStateWrite";
 import { canReadCall } from "./lib/callReadAccess";
 import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers } from "./lib/triggerMatch";
 import { triggerMatchArgs } from "./lib/triggerMatchArgs";
-import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
+import { hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { type TaskCtx, hostedHomeStamp, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
@@ -108,6 +108,11 @@ export async function applyPause(ctx: TaskCtx, task: Doc<"agent_tasks">) {
 }
 
 export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
+  // One its session's close stopped: the command the woken session is given (lib/closedTriggers.ts).
+  if (triggerStoppedByClose(task)) {
+    await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
+    return await applyReactivate(ctx, task);
+  }
   if (task.status !== "paused") return false;
   await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
   // An event trigger stays disarmed until its event: a run_at here would
@@ -687,6 +692,8 @@ type TriggerStatus = Doc<"agent_tasks">["status"];
 const ARMED_TRIGGER_STATUSES: TriggerStatus[] = ["scheduled", "running", "paused"];
 const FINISHED_TRIGGER_STATUSES: TriggerStatus[] = ["completed", "failed", "cancelled"];
 export const FINISHED_LIST_CAP = 500;
+// `cast trigger ls --stopped`: the newest this many in the span asked for.
+export const STOPPED_LIST_CAP = 1000;
 
 export const listTasks = query({
   args: {
@@ -704,10 +711,22 @@ export const listTasks = query({
     // cancelled), the newest FINISHED_LIST_CAP of each. Without it the default
     // list is the armed ones, which is all `cast trigger ls` shows.
     include_finished: v.optional(v.boolean()),
+    // `cast trigger ls --stopped`: the caller's triggers a session's close
+    // stopped in this span and nothing armed since, newest close first.
+    stopped: v.optional(v.object({ since: v.number(), until: v.optional(v.number()), never_ran: v.optional(v.boolean()) })),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+
+    if (args.stopped) {
+      const { since, until, never_ran } = args.stopped;
+      const rows = ctx.db.query("agent_tasks")
+        .withIndex("by_user_canceled_on_kill", (q) => q.eq("user_id", auth.userId).gte("canceled_on_kill_at", since).lte("canceled_on_kill_at", until ?? Date.now()))
+        .order("desc")
+        .filter((q) => q.and(q.eq(q.field("status"), "completed"), never_ran ? q.eq(q.field("run_count"), 0) : true));
+      return await withChannelNames(ctx, auth.userId, await rows.take(STOPPED_LIST_CAP));
+    }
 
     if (args.originating_conversation_id !== undefined || args.refs) {
       const found = new Map<string, Doc<"agent_tasks">>();

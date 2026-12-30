@@ -28,7 +28,8 @@ import { docLiveState, docRevision } from "../../lib/docBody";
 const ASSISTANT_WRITER = { name: "Your assistant" };
 import { applyCancel, logVerb } from "../../agentTasks";
 import { insertTask } from "../../lib/triggerInsert";
-import { hostedHomeStamp, hostedOwnerRefusal } from "../routines";
+import { hostedOwnerRefusal } from "../routines";
+import { hostedHomeStamp } from "../../lib/agentTaskRows";
 import { cadenceOf, firstCadenceRun, plainCadence } from "@platform/assistant/cadence";
 import { firstRunWords } from "@platform/assistant/rules";
 

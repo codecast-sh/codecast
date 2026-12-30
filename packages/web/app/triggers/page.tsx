@@ -18,6 +18,7 @@ import {
   eventFilterForSave,
   isChatTriggerEvent,
   isPageTriggerEvent,
+  triggerStoppedByClose,
 } from "@codecast/shared/contracts";
 import { useLaneMailAbilities } from "../../components/simple/useLaneMail";
 import { serverErrorText } from "../../lib/errorCause";
@@ -928,9 +929,12 @@ function HistoryBody({ tasks, more, now, grouping, form, setForm, deepLinkId }: 
   const [failuresOnly, setFailuresOnly] = useState(false);
   const [limit, setLimit] = useState(HISTORY_PAGE);
 
-  const succeeded = useMemo(() => tasks.filter((t) => t.status === "completed").length, [tasks]);
-  const failed = tasks.length - succeeded;
-  const rate = tasks.length ? Math.round((succeeded / tasks.length) * 100) : 0;
+  // One its session's close stopped is neither: it never got to finish.
+  const stopped = useMemo(() => tasks.filter((t) => triggerStoppedByClose(t) !== null).length, [tasks]);
+  const succeeded = useMemo(() => tasks.filter((t) => t.status === "completed").length, [tasks]) - stopped;
+  const finished = tasks.length - stopped;
+  const failed = finished - succeeded;
+  const rate = finished ? Math.round((succeeded / finished) * 100) : 0;
 
   const shown = failuresOnly ? tasks.filter((t) => t.status === "failed") : tasks;
   const visible = shown.slice(0, limit);
@@ -952,12 +956,13 @@ function HistoryBody({ tasks, more, now, grouping, form, setForm, deepLinkId }: 
           <span className="text-sol-text-dim">
             <span className="text-sol-green">{succeeded}{more} succeeded</span>
             {failed > 0 && <> · <span className="text-sol-red">{failed}{more} failed</span></>}
+            {stopped > 0 && <> · {stopped}{more} stopped by a close</>}
           </span>
           <span className="text-sol-text-muted tabular-nums">{rate}% success{more && ` in the newest ${tasks.length}`}</span>
         </div>
         <div className="h-1.5 rounded-full bg-sol-bg-alt overflow-hidden flex">
-          <div className="bg-sol-green/70 h-full transition-all" style={{ width: `${(succeeded / Math.max(tasks.length, 1)) * 100}%` }} />
-          <div className="bg-sol-red/70 h-full transition-all" style={{ width: `${(failed / Math.max(tasks.length, 1)) * 100}%` }} />
+          <div className="bg-sol-green/70 h-full transition-all" style={{ width: `${(succeeded / Math.max(finished, 1)) * 100}%` }} />
+          <div className="bg-sol-red/70 h-full transition-all" style={{ width: `${(failed / Math.max(finished, 1)) * 100}%` }} />
         </div>
       </div>
 

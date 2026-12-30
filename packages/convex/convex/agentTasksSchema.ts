@@ -203,11 +203,15 @@ export const agentTaskTables = {
     // that from a natural completion, so restoring the session can re-arm
     // exactly the schedules its kill took down. Cleared on reactivation.
     canceled_on_kill_at: v.optional(v.number()),
+    // With canceled_on_kill_at: it was paused then, so a restore brings it back paused.
+    paused_before_kill: v.optional(v.boolean()),
     // Public sharing: "anyone with the link" (publicShare.ts).
     share_token: v.optional(v.string()),
   })
     .index("by_share_token", ["share_token"])
     .index("by_user_status", ["user_id", "status"])
+    // `cast trigger ls --stopped`: what closes stopped, by when.
+    .index("by_user_canceled_on_kill", ["user_id", "canceled_on_kill_at"])
     .index("by_user_run_at", ["user_id", "run_at"])
     // A daemon's poll reads only what is due (getDueTasks).
     .index("by_user_status_run_at", ["user_id", "status", "run_at"])

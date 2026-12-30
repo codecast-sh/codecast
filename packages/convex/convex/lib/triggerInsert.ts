@@ -3,7 +3,7 @@
 // and the other writers arm triggers without loading agentTasks.ts.
 import { type TaskCtx, followArmedTrigger, projectQuiet, patchTask, scheduleProjectFire } from "./agentTaskRows";
 import { armedTriggerKindFor } from "../dormancy";
-import { type HostedRoutine, hostedRoutineRefusal, hostedOwnerRefusal, hostedHomeStamp, hostedWallCadence } from "../assistant/routines";
+import { type HostedRoutine, hostedRoutineRefusal, hostedOwnerRefusal, hostedWallCadence } from "../assistant/routines";
 import type { Doc, Id } from "../_generated/dataModel";
 import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal } from "@codecast/shared/contracts";
 import type { EventFilter } from "./eventFilterValidator";

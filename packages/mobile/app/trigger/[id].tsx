@@ -27,7 +27,7 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useTriggers, useTriggerRuns } from '@codecast/web/hooks/useSyncTriggers';
 import { ARMED_STATUSES, isTriggerTerminal, taskDisplayTitle, triggerEndWords, type TaskRow } from '@codecast/web/components/triggerTasks';
-import { describeTaskCadence, fmtClock, fmtDuration, readableTimes, triggerEventLabel } from '@codecast/web/components/triggerCadence';
+import { describeTaskCadence, fmtClock, fmtDuration, readableTimes, stoppedByCloseText, triggerEventLabel } from '@codecast/web/components/triggerCadence';
 import { triggerArmLedger, triggerRunNowLedger } from '@codecast/web/components/work/startLedgers';
 import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { useRunCost } from '@codecast/web/components/consequential/useRunCost';
@@ -281,12 +281,13 @@ export default function TriggerScreen() {
 }
 
 function statusLook(t: Trigger, Theme: ReturnType<typeof useTheme>): { label: string; color: string; icon: React.ComponentProps<typeof FontAwesome>['name'] } {
+  const stopped = stoppedByCloseText(t);
   switch (t.status) {
     case 'running': return { label: 'Running', color: Theme.green, icon: 'circle' };
     case 'scheduled': return { label: 'Scheduled', color: Theme.orange, icon: 'clock-o' };
     case 'paused': return { label: 'Paused', color: Theme.textMuted, icon: 'pause' };
     case 'failed': return { label: 'Failed', color: Theme.red, icon: 'times-circle' };
-    default: return { label: 'Done', color: Theme.textMuted, icon: 'check' };
+    default: return stopped ? { label: `S${stopped.slice(1)}`, color: Theme.textMuted, icon: 'stop' } : { label: 'Done', color: Theme.textMuted, icon: 'check' };
   }
 }
 

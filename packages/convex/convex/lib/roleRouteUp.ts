@@ -3,7 +3,7 @@
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
 import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
-import { type TaskCtx, patchTask } from "./agentTaskRows";
+import { type TaskCtx, nextCadenceSlot, patchTask } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { roleCharterOf } from "./roleCharter";
@@ -18,7 +18,6 @@ import { runnerDeviceOf } from "./runnerDevice";
 import { isSpawnedWorker } from "./workerSettleTrigger";
 import type { PendingEvent } from "./eventFilterValidator";
 import { notPriorityCard } from "./priorityCardAccess";
-import { nextCadenceRun } from "@platform/assistant/cadence";
 import { ensureRoleEventTrigger } from "./triggerInsert";
 
 export function claimRunSourceFields(task: { schedule_type?: string; requested_run_source?: string }) {
@@ -307,14 +306,8 @@ export function rearmedAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type">,
 // in. A run that outlasts its interval skips the slots it missed, and a manual
 // run ahead of the next slot leaves that slot standing.
 export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type" | "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "pending_events" | "cadence">>, now: number): Record<string, any> {
-  if (task.schedule_type === "recurring" && task.cadence) {
-    const slot = task.cadence_slot_at ?? task.run_at ?? now;
-    return { status: "scheduled", run_at: slot > now ? slot : nextCadenceRun(task.cadence, now), cadence_slot_at: undefined };
-  }
-  if (task.schedule_type === "recurring" && task.interval_ms) {
-    const slot = task.cadence_slot_at ?? task.run_at ?? now;
-    const elapsed = slot > now ? 0 : Math.floor((now - slot) / task.interval_ms) + 1;
-    return { status: "scheduled", run_at: slot + elapsed * task.interval_ms, cadence_slot_at: undefined };
+  if (task.schedule_type === "recurring" && (task.cadence || task.interval_ms)) {
+    return { status: "scheduled", run_at: nextCadenceSlot(task, now), cadence_slot_at: undefined };
   }
   // Disarmed until the next webhook, which sets run_at again. The events this
   // run was told about are spent here rather than at the claim: an inject run

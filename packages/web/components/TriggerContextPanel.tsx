@@ -20,7 +20,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { describeTaskCadence, fmtClock, fmtDuration, isTaskOverdue, readableTimes, taskStateLabel } from "./triggerCadence";
+import { describeTaskCadence, fmtClock, fmtDuration, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import {
   ARMED_STATUSES,
@@ -294,7 +294,7 @@ function StatusWord({ task, now, compact = false }: { task: TaskRow; now: number
     default:
       return (
         <span className="text-sol-text-dim">
-          done
+          {(compact ? null : stoppedByCloseText(task, now)) ?? taskStateLabel(task, now)}
           {!compact && task.last_run_at ? ` · ran ${fmtDuration(Math.max(0, now - task.last_run_at))} ago` : ""}
         </span>
       );

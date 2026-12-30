@@ -44,7 +44,7 @@ import { threadStateView } from "../lib/threadState";
 import { sessionCardTitle } from "../lib/sessionCard";
 import { getLabelColor } from "../lib/labelColors";
 import { copyToClipboard } from "../lib/utils";
-import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTimes, taskStateLabel } from "./triggerCadence";
+import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { TriggerRunList, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
 import { isTriggerEditable } from "../lib/triggerEditable";
@@ -127,6 +127,8 @@ export const SchedFireBadge = memo(function SchedFireBadge({ task, className = "
       {taskStateLabel(task, now)}
     </span>
   );
+  const stopped = stoppedByCloseText(task, now);
+  if (stopped) return <ShortcutTooltip label={stopped}>{badge}</ShortcutTooltip>;
   if (task.status !== "scheduled") return badge;
   const cadence = describeTaskCadence(task);
   return (
@@ -290,7 +292,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
           <span className="text-sol-text-dim">
             {task.status === "scheduled" && task.run_at !== undefined && task.run_at > now
               ? `no runs yet · first fires ${fmtClock(task.run_at)}`
-              : "no runs yet"}
+              : stoppedByCloseText(task, now) ?? "no runs yet"}
           </span>
         </>
       )}

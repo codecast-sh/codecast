@@ -10,6 +10,12 @@ import { roleFocusBlock } from "./rolePlaybook";
 // partial: the web feeder keeps what it lacks, and History marks its counts.
 export const FINISHED_HISTORY_CAP = 2000;
 
+/** When a session's close stopped this trigger, or null. The close leaves the row
+ *  "completed", so every surface asks here before it calls one finished. */
+export function triggerStoppedByClose(t: { status?: string; canceled_on_kill_at?: number | null }): number | null {
+  return t.status === "completed" && t.canceled_on_kill_at ? t.canceled_on_kill_at : null;
+}
+
 // Appended to a trigger run's frame when its session is stashed: the agent
 // must know nobody is watching, and that declaring its state is its only way
 // back to the person's eyes. Agent-only text; the web leaves it out of what it

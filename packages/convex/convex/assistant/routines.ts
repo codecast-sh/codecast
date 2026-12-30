@@ -7,6 +7,7 @@
 import type { Id } from "../_generated/dataModel";
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import { routineRefusal, type RoutineShape } from "@codecast/shared/contracts/assistant";
+import { hostedHomeStamp } from "../lib/agentTaskRows";
 import { walletPlan } from "../lib/wallet";
 import { cadenceAt, nextCadenceRun, type WallCadence } from "@platform/assistant/cadence";
 import { wallClockAt } from "@platform/assistant/zone";
@@ -35,19 +36,6 @@ export async function hostedOwnerRefusal(
     }
   }
   return null;
-}
-
-// The agent_tasks.hosted_home stamp for a routine whose home is `homeId`:
-// true when the home is a hosted conversation, else absent. This is the one
-// definition of "this routine's home is hosted": agentTasks writes it on every
-// row (insertTask, patchTask, backfillHostedHome), and the plan limit and the
-// dispatcher read the stamp rather than deriving it again.
-export async function hostedHomeStamp(
-  ctx: { db: any },
-  homeId: Id<"conversations"> | string | null | undefined,
-): Promise<true | undefined> {
-  const home = homeId ? await ctx.db.get(homeId) : null;
-  return home && isHostedAgentType(home.agent_type) ? true : undefined;
 }
 
 export type HostedRoutine = RoutineShape & {

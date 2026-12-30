@@ -12016,8 +12016,9 @@ async function resurfaceHiddenSession(
   // The un-kill mirror (same as the web restore path in dispatch): bring back
   // the schedules the kill canceled, stamped tasks only. Scan the runner's,
   // plus the caller's when a second-party owner is restoring.
+  // Either stamp: a session its run ended carries the kill marker alone.
   let rearmed = 0;
-  if (conv.inbox_dismissed_at) {
+  if (conv.inbox_dismissed_at || conv.inbox_killed_at) {
     rearmed = await reactivateTasksCanceledOnKill(ctx, conv.user_id, conv._id);
     if (conv.user_id.toString() !== userId.toString()) {
       rearmed += await reactivateTasksCanceledOnKill(ctx, userId, conv._id);

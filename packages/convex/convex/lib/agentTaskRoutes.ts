@@ -54,6 +54,7 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
           status: body.status,
           ...(body.project_id ? { project_id: body.project_id } : {}),
           ...(typeof body.include_finished === "boolean" ? { include_finished: body.include_finished } : {}),
+          ...(body.stopped ? { stopped: body.stopped } : {}),
           ...(typeof body.originating_conversation_id === "string" ? { originating_conversation_id: body.originating_conversation_id } : {}), ...(Array.isArray(body.refs) ? { refs: body.refs.filter((r: unknown) => typeof r === "string").slice(0, 200) } : {}),
         });
         return new Response(JSON.stringify(result), {

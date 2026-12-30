@@ -185,7 +185,12 @@ export async function reviveConversationOnDelivery(
   const conversation = await ctx.db.get(conversationId);
   if (!conversation) return false;
   const revive: Record<string, unknown> = {};
-  if (conversation.inbox_killed_at) revive.inbox_killed_at = undefined;
+  if (conversation.inbox_killed_at) {
+    revive.inbox_killed_at = undefined;
+    // This message was sent before the close, so it does not undo what the close
+    // stopped; the next one sent does (lib/closedTriggers.ts).
+    if (!conversation.triggers_stopped_at) revive.triggers_stopped_at = conversation.inbox_killed_at;
+  }
   if (conversation.inbox_dismissed_at) revive.inbox_dismissed_at = undefined;
   if (conversation.status === "completed") revive.status = "active";
   if (Object.keys(revive).length === 0) return false;

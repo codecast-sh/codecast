@@ -18,6 +18,7 @@ import {
 import { hideViewerClosesOnWake } from "./lib/viewerTriage";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
+import { restoreTriggersOnMessage } from "./lib/closedTriggers";
 import { insertRiskResendPendingMessage, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { isConversationSafetyBlocked } from "./conversationSafety";
 
@@ -2077,6 +2078,7 @@ export async function abandonAmbiguousAndResendInDb(
     now: fence.now,
   });
 
+  const stoppedTriggers = await restoreTriggersOnMessage(ctx, conversation, message, (clientId) => allocateFencedDeliveryMetadata(ctx, conversation, clientId));
   const allocation = await allocateFencedDeliveryMetadata(ctx, conversation, fence.newClientId);
   if (!allocation) fail("EXECUTION_NOT_FENCED", "risk resend lost fenced execution authority");
   const messageId = await insertRiskResendPendingMessage(ctx, {
@@ -2102,6 +2104,7 @@ export async function abandonAmbiguousAndResendInDb(
     has_pending_messages: true,
     ...(conversation.status === "completed" ? { status: "active" as const } : {}),
     ...wakeHideFields(conversation, { machine: isMachineWake(message) }),
+    ...stoppedTriggers,
   });
   if (isMachineWake(message)) await hideViewerClosesOnWake(ctx, conversation);
   return {

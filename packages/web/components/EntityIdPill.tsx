@@ -101,7 +101,7 @@ import { useOpenLinkedSession } from "../hooks/useOpenLinkedSession";
 import { REF_NTH_ATTR, REF_NAMED_ATTR, REF_SUFFIX_ATTR } from "../lib/remarkEntityIds";
 import { CALL_PART_ATTR, REF_CERTAIN_ATTR } from "../lib/remarkEntityCards";
 import { useIsEstablishedRef } from "../hooks/entityMentionScope";
-import { describeTaskCadence, taskStateLabel } from "./triggerCadence";
+import { describeTaskCadence, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { chosenOptions } from "../lib/decisionLinks";
 import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useWorkspaceFeature } from "../lib/teamFeatures";
@@ -446,7 +446,7 @@ function ReplayHoverContent({ replay, rawId }: { replay: any; rawId: string }) {
 // conversation strip use, so one trigger reads identically everywhere.
 function TriggerHoverContent({ trigger }: { trigger: any }) {
   const cadence = describeTaskCadence(trigger);
-  const state = taskStateLabel(trigger, Date.now());
+  const state = stoppedByCloseText(trigger) ?? taskStateLabel(trigger, Date.now());
   const failing = trigger.last_run_failed || trigger.last_run_needs_attention;
   const stateColor =
     trigger.status === "paused"
