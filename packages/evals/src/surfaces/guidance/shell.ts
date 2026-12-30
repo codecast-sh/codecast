@@ -28,13 +28,37 @@ function closeParen(text: string, from: number): number {
   return i;
 }
 
+/** What may stand before the program: shell keywords, assignments, redirects, and programs that run the rest of their arguments. */
+const PREFIX = new RegExp(
+  `^(?:${[
+    String.raw`(?:!|\{|if|then|elif|else|while|until|do|time|exec|command|builtin)\s+`,
+    String.raw`\w+\+?=\S*\s+`,
+    String.raw`\d*[<>]{1,2}\s*\S+\s+`,
+    String.raw`(?:\S*/)?(?:nohup|caffeinate|stdbuf|setsid)\s+(?:-\S+\s+)*`,
+    String.raw`(?:\S*/)?env\s+(?:-[uC]\s+\S+\s+|-\S+\s+)*`,
+    String.raw`(?:\S*/)?nice\s+(?:-n\s+\S+\s+|-\S+\s+)*`,
+    String.raw`(?:\S*/)?sudo\s+(?:-[ugCh]\s+\S+\s+|-\S+\s+)*`,
+    String.raw`(?:\S*/)?g?timeout\s+(?:-[sk]\s+\S+\s+|-\S+\s+)*\d\S*\s+`,
+    String.raw`(?:\S*/)?xargs\s+(?:-[nPILsEd]\s+\S+\s+|-\S+\s+)*`,
+  ].join('|')})`,
+);
+
+/** A command from its program on: what stands before it dropped, and the program by name rather than path. */
+function fromProgram(command: string): string {
+  let c = command;
+  for (let next = c.replace(PREFIX, ''); next !== c; next = c.replace(PREFIX, '')) c = next;
+  return c.replace(/^[^\s=]*\/(?=[^\s/])/, '');
+}
+
 const SHELL_STRING = /(?:^|\s)(?:\S*\/)?(?:(?:ba|z|da)?sh\s+(?:-\S+\s+)*-\w*c|eval)\s*$/;
 const SHELL_STDIN = /^\s*(?:\S*\/)?(?:ba|z|da)?sh\b/;
 
 /**
- * The commands a shell call runs, one entry each. Quoted text comes back as an
- * empty pair of quotes and a heredoc's body is left out, so a command that a
- * message, a reminder or a note only mentions is not one that ran. A string or
+ * The commands a shell call runs, in order, each from its program on
+ * (`FOO=1 timeout 60 /opt/bin/cast flow run` is `cast flow run`). Quoted text
+ * comes back as an empty pair of quotes, or as the word when it is a single
+ * plain word, and a heredoc's body is left out, so a command that a message, a
+ * reminder or a note only mentions is not one that ran. A string or
  * heredoc handed to a shell (`bash -c "…"`) is read as commands. It reads every
  * call, where splitShellCommand (permissionRules.ts) refuses the ones a rule
  * cannot judge.
@@ -44,7 +68,7 @@ export function commandsOf(text: string): string[] {
   let heredocs: { end: string; run: boolean }[] = [];
   let cur = '';
   const flush = () => {
-    if (cur.trim()) out.push(cur.trim().replace(/\s+/g, ' '));
+    if (cur.trim()) out.push(fromProgram(cur.trim().replace(/\s+/g, ' ')));
     cur = '';
   };
   for (let i = 0; i < text.length; i++) {
@@ -55,7 +79,7 @@ export function commandsOf(text: string): string[] {
     } else if (c === "'" || c === '"') {
       const q = readQuote(text, i);
       out.push(...q.ran, ...(SHELL_STRING.test(cur) ? commandsOf(q.body) : []));
-      cur += c + c;
+      cur += /^[\w./:=@%+,$~-]+$/.test(q.body) ? q.body : c + c;
       i = q.end;
     } else if (c === '#' && /(^|\s)$/.test(cur)) {
       while (i + 1 < text.length && text[i + 1] !== '\n') i++;
