@@ -292,11 +292,34 @@ export async function batchMates(o: { post: (path: string, body: Record<string, 
   const spec = (n: LandingNote) => `+refs/heads/${n.branch}:${localRef(n.run)}`;
   const fetch = (...specs: string[]) => git("fetch", "-q", "--no-write-fetch-head", "origin", ...specs).status === 0;
   const all = fetch(...named.map(spec));
+  indexPacks(o.exec, o.at, o.log);
   return named.filter((n) => {
     if ((all || fetch(spec(n))) && git("rev-parse", "-q", "--verify", localRef(n.run)).stdout.trim() === n.sha && git("merge-base", "--is-ancestor", n.sha, o.onto).status !== 0) return true;
     git("update-ref", "-d", localRef(n.run));
     return false;
   });
+}
+
+/** How many packs git may have to open one by one before they are worth an index over all of them. */
+const PACKS_UNINDEXED = 100;
+
+/**
+ * One index over every pack of the checkout, when many are not in it yet. Git's own clean-up is off on a machine that
+ * keeps its records, so each fetch leaves a pack: with 12,922 of them (2026-12-30) every git command took 0.3 s and
+ * stacking 23 mates 10 of a turn's minutes. The index took 4 s and made git six times faster. It is only added: no pack
+ * or object goes.
+ */
+export function indexPacks(exec: Exec, at: string, log: (line: string) => void, least = PACKS_UNINDEXED): void {
+  try {
+    const dir = exec("git", ["rev-parse", "--path-format=absolute", "--git-path", "objects/pack"], at).stdout.trim();
+    const since = fs.statSync(path.join(dir, "multi-pack-index"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    const packs = fs.readdirSync(dir).filter((f) => f.endsWith(".pack") && (fs.statSync(path.join(dir, f), { throwIfNoEntry: false })?.mtimeMs ?? 0) > since).length;
+    if (packs < least) return;
+    const r = exec("git", ["multi-pack-index", "write"], at);
+    log(r.status === 0 ? `indexed ${packs} git packs together` : `${packs} git packs could not be indexed together, so git stays slow here: ${tail(r.stderr)}`);
+  } catch (err) {
+    log(`the git packs could not be counted: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /** Takes away the refs batchMates fetched `mates` to. */
