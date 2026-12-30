@@ -188,7 +188,7 @@ import {
   setFavoriteWithRevision,
   toggleFavoriteWithRevision,
 } from "./favoriteViewWrites";
-import { attachSenderIdentities, conversationAuthorForAccess, formatSlugAsTitle, generateShareToken, isNonEmptyMessage, personNameForAccess, publicPersonLabel, publicPersonName, publicPreviewFields, publicTranscriptMessages } from "./lib/conversationBasics";
+import { attachSenderIdentities, conversationAuthorForAccess, formatSlugAsTitle, generateShareToken, isNonEmptyMessage, personNameForAccess, privateConversationList, publicPersonLabel, publicPersonName, publicPreviewFields, publicTranscriptMessages } from "./lib/conversationBasics";
 import { inheritLink } from "./lib/priorityLinkWrite";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { priorityOfNest } from "./lib/prioritySessionRow";
@@ -198,7 +198,6 @@ import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seat
 import { stashedAtWithRide } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
-import { privateConversationList } from "./lib/privateConversationList";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
