@@ -23,7 +23,7 @@ import { roleOfConversation } from "./lib/actor";
 import { actingPersonOf } from "./lib/userSend";
 import { canAccessTask } from "./lib/access";
 import { withStartBrief } from "./lib/startBrief";
-import { gateRoleCaps, gateStart, recordStart } from "./lib/roleStart";
+import { countHand, gateRoleCaps, gateStart, recordStart } from "./lib/roleStart";
 import { applyHandoffLink, findHandoffSource, handoffChildFields, liveSeatRole } from "./handoff";
 import { defaultDeviceFor } from "./newSessionDefaults";
 import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
