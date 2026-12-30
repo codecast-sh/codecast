@@ -163,7 +163,8 @@ import { syncPRCommits } from "./lib/prCommitsSync";
 import { installationTokenForPR } from "./lib/prAppAccess";
 import type { MappedPull } from "./githubApi";
 import { openedPullNow } from "./lib/openedPull";
-import { makePermanent, runsForWorkspace } from "./lib/accessKeys";
+import { makePermanent } from "./lib/accessKeys";
+import { prCommentToken } from "./lib/prCommentAuthor";
 export { resolveTeamForRepository };
 
 /**
@@ -2088,21 +2089,8 @@ export const postPRCommentIfNeeded = internalMutation({
       return { posted: false, reason: "Conversation not found" };
     }
 
-    // The comment goes out under this person's name with their token, on the team's pull request: only while they are on
-    // that team. A session found by its commits can be anyone's.
-    if (!(await runsForWorkspace(ctx, conversation.user_id, `team:${pr.team_id}`))) {
-      return { posted: false, reason: "The session's owner is not on this pull request's team" };
-    }
-
-    const user = await ctx.db.get(conversation.user_id);
-    const commentToken = githubTokenFor(user, "repo");
-    if (!user || !commentToken) {
-      return { posted: false, reason: "No GitHub access token available" };
-    }
-
-    if (user.pr_auto_comment_enabled === false) {
-      return { posted: false, reason: "Auto-commenting disabled in user settings" };
-    }
+    const author = await prCommentToken(ctx, pr.team_id, conversation.user_id);
+    if (!author.token) return { posted: false, reason: author.reason };
 
     const conversationUrl = `https://codecast.sh/conversation/${args.conversation_id}`;
     const commentBody = `## 🎙️ Codecast Conversation\n\n**${conversation.title || "Untitled Conversation"}**\n\nThis PR was created during a Codecast session.\n\n[View full conversation →](${conversationUrl})`;
@@ -2112,7 +2100,7 @@ export const postPRCommentIfNeeded = internalMutation({
         repository: args.repository,
         pr_number: args.pr_number,
         comment_body: commentBody,
-        github_access_token: commentToken,
+        github_access_token: author.token,
         user_id: conversation.user_id,
       });
 

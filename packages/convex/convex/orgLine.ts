@@ -273,16 +273,12 @@ export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineL
   const key = `${seat.runner}|${seat.project_path ?? ""}|${role.team_id ?? ""}|${needs?.join(",") ?? ""}`;
   const known = loads.get(key);
   if (known) return known;
-  // The seat's person left the team: its runs have no machine until the role is moved to a member's.
-  if (!(await seatRunnerStands(ctx, role, seat.runner))) {
-    const none: LineLoad = { runner: seat.runner, working: 0, cap: 0, pool: null };
-    loads.set(key, none);
-    return none;
-  }
-  const found = await rolePool(ctx, role, now, needs, passSlots(loads), seat);
-  const pool = "gap" in found ? null : found;
+  const stands = await seatRunnerStands(ctx, role, seat.runner);
+  const found = stands ? await rolePool(ctx, role, now, needs, passSlots(loads), seat) : null;
+  const pool = !found || "gap" in found ? null : found;
   let load: LineLoad;
   if (pool) load = { runner: seat.runner, cap: poolCap(pool), pool };
+  else if (!stands) load = { runner: seat.runner, working: 0, cap: 0, pool: null }; // no machine until the role moves to a member's
   else {
     // Every role seated on this runner with no pool shares the one machine: one load, read once, claimed through any of them.
     const own = `runner:${seat.runner}`;

@@ -472,10 +472,7 @@ export async function deliverToAnchor(
   const conversation = await ctx.db.get(anchor.conversation_id);
   if (!conversation) throw new Error("The workspace agent's session is missing");
   if (!(await seatRunnerStands(ctx, anchor, conversation.user_id))) throw new Error(SEAT_RUNNER_LEFT);
-  await enqueuePendingMessage(ctx, conversation, conversation.user_id, {
-    content: message,
-    client_id: clientId,
-  });
+  await enqueuePendingMessage(ctx, conversation, conversation.user_id, { content: message, client_id: clientId });
   return { conversation_id: anchor.conversation_id, woke: true };
 }
 
