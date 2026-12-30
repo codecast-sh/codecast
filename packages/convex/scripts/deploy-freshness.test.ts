@@ -65,10 +65,11 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   git(dir, "clone", "-q", join(dir, origin), work);
   git(work, "checkout", "-q", "-B", "main");
   if (typeof o.upstream === "string") git(work, "remote", "set-url", "origin", join(dir, "codecast-sh") + o.upstream);
-  for (const f of ["packages/convex/deploy.sh", "patches/convex-auth-iss-fix.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
+  for (const f of ["packages/convex/deploy.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
     mkdirSync(join(work, f, ".."), { recursive: true });
     cpSync(join(REPO, f), join(work, f));
   }
+  cpSync(join(REPO, "patches"), join(work, "patches"), { recursive: true });
   if (o.patches) writeFileSync(join(work, "patches/convex-auth-iss-fix.sh"), "exit 1\n");
   const onProd = join(dir, "on-prod");
   if (o.prod) {
