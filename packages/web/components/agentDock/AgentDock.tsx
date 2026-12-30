@@ -14,7 +14,7 @@
 //               session composer, so a message sent from the dock is the same
 //               message sent from the conversation.
 //
-// Answer, discard and kill are HELD for two seconds before they commit: the
+// Answer, Hide and Done are HELD for two seconds before they commit: the
 // card shows what is about to happen with a draining bar, and Esc takes it
 // back. A dock answers in one keystroke, which makes a wrong keystroke cheap
 // to make; the hold makes it cheap to undo, without the agent ever seeing the
@@ -58,6 +58,8 @@ import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { HOLD_MS, nextEntryId, type DockDot, type DockEntry } from "./dockModel";
 import { killWithCloseAdvice } from "../../store/undoActions";
+import { killReviewIn } from "../consequential/killReview";
+import type { SwitchLedger } from "../consequential/ConsequentialSwitch";
 import "./agentDock.css";
 import { Button } from "../ui/button";
 
@@ -271,7 +273,7 @@ function AllClear({ onClose }: { onClose: () => void }) {
   );
 }
 
-type Held = { label: string; tone: "ok" | "kill" | "quiet"; commit: () => void; picked?: number };
+type Held = { label: string; tone: "ok" | "kill" | "quiet"; /** False when it did not go through and the card stays. */ commit: () => unknown; picked?: number };
 
 function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries: DockEntry[]; onGo: (id: string | null) => void; onClose: () => void }) {
   const { session } = entry;
@@ -293,8 +295,8 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
   useWatchEffect(() => {
     if (!held) return;
     const t = setTimeout(() => {
-      held.commit();
-      onGo(after);
+      if (held.commit() === false) setHeld(null);
+      else onGo(after);
     }, HOLD_MS);
     return () => clearTimeout(t);
   }, [held, after, onGo]);
@@ -314,23 +316,39 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
     }
     hold({ label: `Answered "${opt.label}"`, tone: "ok", commit: () => decision.answer(opt.index), picked: n });
   }, [options, hold, decision, onGo, after]);
-  // Stash takes the agent out of the inbox and leaves it running (the inbox's
-  // own Stash); on a question it dismisses the question and the agent keeps
-  // waiting. Kill is the one that stops the agent.
+  // Hide takes the agent out of the inbox and leaves it working (the inbox's
+  // own Hide); on a question it dismisses the question and the agent keeps
+  // waiting. Done is the one that stops the agent.
   const discard = useCallback(() => hold({
-    label: item ? "Dismissed" : "Stashed",
+    label: item ? "Dismissed" : "Hidden",
     tone: "quiet",
     commit: () => (item ? decision.dismiss() : stashSession(entry.id)),
   }), [hold, item, decision, stashSession, entry.id]);
-  const kill = useCallback(() => hold({ label: "Agent killed", tone: "kill", commit: () => killWithCloseAdvice(entry.id) }), [hold, entry.id]);
+  // What it would lose is read again when the hold ends: a turn or a message
+  // that started meanwhile asks too, instead of being cut off unattended.
+  const [review, setReview] = useState<SwitchLedger | null>(null);
+  const reviewNow = useCallback(() => {
+    const st = useInboxStore.getState();
+    return killReviewIn(st, [st.sessions[entry.id] ?? session]);
+  }, [entry.id, session]);
+  const kill = useCallback(() => {
+    const losing = reviewNow();
+    if (losing) { setReview(losing); return; }
+    hold({ label: "Done", tone: "kill", commit: () => {
+      const since = reviewNow();
+      if (since) { setReview(since); return false; }
+      killWithCloseAdvice(entry.id);
+    } });
+  }, [hold, reviewNow, entry.id]);
+  const confirmKill = () => { setReview(null); killWithCloseAdvice(entry.id); onGo(after); };
 
   useCardKeys({
-    onClose: () => (held ? setHeld(null) : onClose()),
+    onClose: () => (held ? setHeld(null) : review ? setReview(null) : onClose()),
     onPrev: prevId ? () => onGo(prevId) : undefined,
     onNext: nextId ? () => onGo(nextId) : undefined,
-    onDigit: held ? undefined : answerAt,
-    onDiscard: held ? undefined : discard,
-    onKill: held || item ? undefined : kill,
+    onDigit: held || review ? undefined : answerAt,
+    onDiscard: held || review ? undefined : discard,
+    onKill: held || item || review ? undefined : kill,
   });
 
   const project = session.project_path ? getProjectName(session.project_path) : undefined;
@@ -402,6 +420,8 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
 
       {held ? (
         <HeldBar held={held} onUndo={() => setHeld(null)} />
+      ) : review ? (
+        <DoneReview ledger={review} onKeep={() => setReview(null)} onConfirm={confirmKill} />
       ) : (
         <div className="px-3 pb-3 pt-1.5">
           {entry.kind === "ask" ? (
@@ -423,16 +443,37 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
               Open agent
             </button>
             {!item && (
-              <button onClick={kill} title="Stop the agent and take it out of your inbox" className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-sol-red hover:bg-sol-red/15">
-                Kill agent <KeyCap size="xs" tone="glass">X</KeyCap>
+              <button onClick={kill} title="Stop work and keep the transcript" className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-sol-red hover:bg-sol-red/15">
+                Done <KeyCap size="xs" tone="glass">X</KeyCap>
               </button>
             )}
-            <button onClick={discard} title={item ? "Dismiss the question; the agent keeps waiting" : "Take it out of your inbox; the agent keeps running"} className="flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-xs font-medium text-black hover:bg-white">
-              {item ? "Dismiss" : "Stash"} <KeyCap size="xs" tone="onLight">E</KeyCap>
+            <button onClick={discard} title={item ? "Dismiss the question; the agent keeps waiting" : "Keep working in the background"} className="flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-xs font-medium text-black hover:bg-white">
+              {item ? "Dismiss" : "Hide"} <KeyCap size="xs" tone="onLight">E</KeyCap>
             </button>
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The Done review's facts and its two answers, drawn in the card: the dock's window is only as big as its card. */
+export function DoneReview({ ledger, onKeep, onConfirm }: { ledger: SwitchLedger; onKeep: () => void; onConfirm: () => void }) {
+  return (
+    <div role="alertdialog" aria-label={ledger.name} data-dock-done-review className="mx-3 mb-3 mt-1.5 rounded-xl bg-white/[0.06] px-3 py-2.5 text-[13px]">
+      <div className="font-semibold">{ledger.name}</div>
+      <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+        {ledger.rows.map((r) => (
+          <div key={r.k} className="contents">
+            <dt className="text-sol-text-dim">{r.k}</dt>
+            <dd className={`min-w-0 ${r.tone === "warn" ? "text-sol-orange" : "text-sol-text-muted"}`}>{r.v}{r.list?.length ? <span className="block truncate text-sol-text-dim">{r.list.join(", ")}</span> : null}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="mt-2.5 flex justify-end gap-1.5">
+        <button onClick={onKeep} className="rounded-full px-2.5 py-1 text-xs text-sol-text-muted hover:bg-white/10 hover:text-sol-text">{ledger.keep ?? "Keep it"}</button>
+        <button onClick={onConfirm} data-dock-done-confirm className="rounded-full bg-sol-red/20 px-2.5 py-1 text-xs font-medium text-sol-red hover:bg-sol-red/30">{ledger.confirm}</button>
+      </div>
     </div>
   );
 }

@@ -36,25 +36,26 @@ import { agentAnswersRow, commandsSession, declaredBlockHolds, isSettleVerdictCu
 import { isArmedInjectTrigger } from "@codecast/shared/contracts/armedTrigger";
 import { AFTER_CLOSE_CALL_MS, AFTER_CLOSE_MAX, closeEffect, closeFactsFrom, closeKindOf, closeSetsAside, killFacts, type AfterCloseResult, type CloseAdvice, type CloseAdviceResult, type CloseFacts } from "@codecast/shared/contracts/closeKind";
 import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
-import { action, internalQuery } from "./functions";
+import { action, internalQuery, query } from "./functions";
 import { internal } from "./_generated/api";
 import { canAccessConversation, canAccessPlan, canAccessTask, workspaceForConversation, workspaceForResource, workspacesMatch } from "./lib/access";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { getAuthenticatedUserId } from "./permissions";
 import { CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
-import { cascadeTakesDown, closeInFlightOnServer } from "./lib/closeAside";
+import { cascadeTakesDown, closeInFlightOnServer, stopLossesOnServer } from "./lib/closeAside";
 import { withInboxOwners } from "./lib/inboxOwners";
 import { classifyNamedWorkState } from "./conversations";
 import { userRestOf } from "./inboxFilters";
 import { teamFeatureOffMessage, workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { runModelCall, sessionCallBudget, type SessionCallBudget } from "./modelCalls";
 import { parseSettleVerdict, shapeSettleTail, SETTLE_TAIL_MESSAGES, type SettleTailMessage, type SettleVerdict } from "./idleSummary";
+import { isSessionOwner } from "./sessionOwners";
 
 // ── The facts the server can verify ─────────────────────────────────────────
 
 /** What Close itself settles: a question waiting on the person
  *  (needs_input), or a close that keeps what brings it back (in flight set
- *  aside, a trigger, a park, a flow run), in the Close tooltip's own words.
+ *  aside, a trigger, a park, a flow run), in plain words.
  *  Null when Close keeps nothing: it would only stop it. */
 export function adviceFromFacts(f: CloseFacts): CloseAdvice | null {
   const kind = closeKindOf(f);
@@ -148,7 +149,7 @@ export type SessionFacts = {
   pin: { text: string; status: string | null; at: number; predatesTurn: boolean } | null;
   /** The settle classifier's read of the last settle, if it still describes it. */
   settle: { verdict: string; summary: string | null } | null;
-  /** What a close keeps that brings it back, in the Close tooltip's words
+  /** What a close keeps that brings it back, in plain words
    *  ("stops it, runs its trigger out of sight, back when it's done or needs you"), or null when
    *  closing keeps nothing (adviceFromFacts gives no close). */
   closeKeeps: string | null;
@@ -403,6 +404,24 @@ export const adviseClose = action({
     if ("off" in input) return { short_id, off: input.off, message: teamFeatureOffMessage(FEATURE) };
     if ("advice" in input) return { short_id, advice: input.advice };
     return { short_id, ...(await adviceFromModel(ctx, input, ADVICE_TIMEOUT_MS, args.api_token)) };
+  },
+});
+
+// ── Before a Done in the app ────────────────────────────────────────────────
+
+/** What a Done of this session would cut off or drop now, itself first and
+ *  then the workers it takes with it. For a surface whose own row cannot say
+ *  (a session outside the inbox window). Null for one the caller does not run
+ *  or own, which it could not stop either. */
+export const stopLosses = query({
+  args: { conversation_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx);
+    const id = ctx.db.normalizeId("conversations", args.conversation_id);
+    const conv = userId && id ? await ctx.db.get(id) : null;
+    if (!conv || !userId) return null;
+    if (String(conv.user_id) !== String(userId) && !(await isSessionOwner(ctx, conv._id, userId))) return null;
+    return stopLossesOnServer(ctx, conv, Date.now());
   },
 });
 

@@ -91,7 +91,6 @@ describe("which closed rows are asked about", () => {
 });
 
 const advice = (over: Partial<PendingCloseAdvice> = {}): PendingCloseAdvice => ({
-  verb: "Closed",
   ids: ["a"],
   targets: ["a"],
   titles: { a: "Owners redesign", b: "Eval audit", c: "Stripe SDK" },
@@ -104,15 +103,11 @@ const asks = (...pairs: Array<[string, string]>): AfterCloseResult[] => pairs.ma
 describe("the card the bar becomes", () => {
   test("one Close that asked: its title, the reason, Undo and Open", () => {
     expect(closeAdviceCard(advice(), asks(["a", "Decide whether to file both follow-ups as tasks"]))).toEqual({
-      title: "Closed “Owners redesign”",
+      title: "Finished “Owners redesign”",
       ask: "Decide whether to file both follow-ups as tasks",
       triggers: undefined,
       action: { label: "Open", sessions: ["a"], open: true },
     });
-  });
-
-  test("a Kill says Killed", () => {
-    expect(closeAdviceCard(advice({ verb: "Killed" }), asks(["a", "Pick a sort order"]))?.title).toBe("Killed “Owners redesign”");
   });
 
   test("close, skip, an error and a timeout leave the receipt as it is", () => {
@@ -126,11 +121,11 @@ describe("the card the bar becomes", () => {
     expect(closeAdviceCard(advice(), asks(["zz", "Answer it"]))).toBeNull();
   });
 
-  test("bulk: Closed N sessions, K asked you something, Keep K restores only those", () => {
+  test("bulk: Finished N sessions, K asked you something, Keep K restores only those", () => {
     const bulk = advice({ ids: Array.from({ length: 14 }, (_, i) => (i < 3 ? "abc"[i]! : `x${i}`)), targets: ["a", "b", "c"] });
     const card = closeAdviceCard(bulk, [...asks(["a", "Pick one"], ["c", "Reply"]), { session: "b", verdict: "close" }]);
     expect(card).toEqual({
-      title: "Closed 14 sessions",
+      title: "Finished 14 sessions",
       ask: "2 asked you something",
       triggers: undefined,
       action: { label: "Keep 2", sessions: ["a", "c"], open: false },
@@ -141,7 +136,7 @@ describe("the card the bar becomes", () => {
     const bulk = advice({ ids: ["a", "b", "c"], targets: ["a", "b", "c"] });
     const card = closeAdviceCard(bulk, [...asks(["b", "Reopen Chrome"]), { session: "a", verdict: "close" }]);
     expect(card).toEqual({
-      title: "Closed “Eval audit” and 2 more",
+      title: "Finished “Eval audit” and 2 more",
       ask: "Reopen Chrome",
       triggers: undefined,
       action: { label: "Open", sessions: ["b"], open: true },
@@ -156,7 +151,7 @@ describe("the card the bar becomes", () => {
   });
 
   test("a Kill that also canceled triggers: the ask first, the triggers line second", () => {
-    const card = closeAdviceCard(advice({ verb: "Killed", triggers: "Also canceled trigger \"Nightly\"" }), asks(["a", "Pick a sort order"]));
+    const card = closeAdviceCard(advice({ triggers: "Also canceled trigger \"Nightly\"" }), asks(["a", "Pick a sort order"]));
     expect(card?.ask).toBe("Pick a sort order");
     expect(card?.triggers).toBe("Also canceled trigger \"Nightly\"");
   });

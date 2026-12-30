@@ -135,7 +135,7 @@ import type { WorkbenchSnapshot } from "../store/workbench";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { getLabelColor, DEFAULT_LABELS } from "../lib/labelColors";
 import { toast } from "sonner";
-import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../store/undoActions";
+import { animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../store/undoActions";
 import { gestureToast } from "../store/undoStack";
 import { counted } from "../store/undo/labels";
 
@@ -244,8 +244,7 @@ import { SNOOZE_CHOICES, snoozeAtLabel, snoozeUntil, type SnoozeKey } from "@cod
 import { SnoozeDateForm } from "./SnoozeDateForm";
 import { hoverFocus } from "../shortcuts/focusSource";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
-import { killReviewOf } from "./consequential/killReview";
-import type { TaskRow } from "./triggerTasks";
+import { killReviewIn } from "./consequential/killReview";
 import { permanentDeleteLedger, regulatedTeam, SESSION_REACHES } from "./consequential/deletionLedgers";
 import { teamMembersOf } from "../lib/activeTeam";
 import { DictationPaletteItem } from "./dictation/DictationPaletteItem";
@@ -384,7 +383,7 @@ function palettePerson(row: TeammateWhereabouts, following: boolean, session?: {
 // The undo label of a per-session palette verb run over a selection.
 const PALETTE_SESSION_VERB: Record<string, string> = {
   session_restore: "Restored",
-  session_stash: "Stashed",
+  session_stash: "Hidden",
   session_dim: "Dimmed",
   session_unsnooze: "Woke",
   session_defer: "Deferred",
@@ -392,7 +391,6 @@ const PALETTE_SESSION_VERB: Record<string, string> = {
 
 const PALETTE_REST_VERDICT: Partial<Record<string, UserRest>> = {
   session_dormant: "dormant",
-  session_done: "done",
   session_needs_input: "needs_input",
 };
 
@@ -1697,7 +1695,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // only the standalone palette window, which has no panel, feeds its own.
   const { killManyWithNotice } = useTriggerKillNotice({ feed: standalone });
   // A kill that would cut a turn off or cancel what the session waits on asks
-  // first, the same review the card menu shows (killReviewOf).
+  // first, the same review the card menu shows (killReviewIn).
   const [killReview, setKillReview] = useState<{ ids: string[]; ledger: SwitchLedger } | null>(null);
   const { user: currentUser } = useCurrentUser();
   const teamMembers = useInboxStore((s) => teamMembersOf(s).length > 0 ? teamMembersOf(s) : undefined);
@@ -2424,9 +2422,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       // A kill waits on the cards' collapse and records its own entry then
       // (one undo, one sound, one notice), so it is never wrapped in a group
       // that closes before it lands.
-      else if (actionKey === "session_close") void animatedCloseSessions(ids);
       else if (actionKey === "session_kill") {
-        const ledger = killReviewOf(targets as InboxSession[], Object.values(state.agentTasks ?? {}) as TaskRow[]);
+        const ledger = killReviewIn(state, targets as InboxSession[]);
         if (ledger) { setKillReview({ ids, ledger }); return; }
         killManyWithNotice(ids);
       }

@@ -3,7 +3,7 @@
 // the rest of the team. Those four live per person in session_viewer_triage
 // and are laid over the row each viewer reads; the conversation's own stamps
 // stay for what ends it for everyone (Done, kill). A leaf module.
-import { closeWakeFields, pinHideFields, settleHideFields, viewerStallHideFields } from "@codecast/shared/contracts";
+import { isClosedHidden, isStashHidden, closeWakeFields, pinHideFields, settleHideFields, viewerStallHideFields } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
 
 type Db = { db: any };
@@ -125,12 +125,17 @@ export async function resurfaceViewerTriageOnPin(ctx: Db, conversation: any, sta
   return patchTriageRows(ctx, conversation, (row) => pinHideFields(row, status, returnsOnDone));
 }
 
+/** Hide survives process exits and missed heartbeats. A prompt still needs an answer. */
+export function staysHiddenOnStall(row: ViewerTriage, asksPerson: boolean): boolean {
+  return !asksPerson && isStashHidden(row) && !isClosedHidden(row);
+}
+
 /** A team session that stalls (an open question, a permission prompt, a dead
  *  process) comes back for each person who hid it, a close included
  *  (viewerStallHideFields), as the row's own hide does on a stall
  *  (notifications performNeedsInputCheck). True when it brought any back. */
-export async function resurfaceViewerTriageOnStall(ctx: Db, conversation: any): Promise<boolean> {
-  return patchTriageRows(ctx, conversation, viewerStallHideFields);
+export async function resurfaceViewerTriageOnStall(ctx: Db, conversation: any, asksPerson = true): Promise<boolean> {
+  return patchTriageRows(ctx, conversation, (row) => staysHiddenOnStall(row, asksPerson) ? null : viewerStallHideFields(row));
 }
 
 /** A woken turn that ended with no pin brings a team session back for each
