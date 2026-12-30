@@ -17,8 +17,15 @@ export function tokenPushEnv(token: string): Record<string, string> {
 
 /** Push `tip` onto `into`; a refusal says why without ever printing what the token command printed. */
 export function pushDefaultBranch(exec: Exec, at: string, o: { tip: string; into: string; repository?: string | null; tokenCommand?: string | null }): Ran {
+  // Cut off at its time limit, a push can still have reached GitHub: 92ed12a242 was on main on 2026-12-30 while its
+  // landing said nothing merged and spent ten more minutes sending the backend out again. The branch itself says.
+  const sent = (push: Ran): Ran => {
+    if (push.status === 0) return push;
+    const now = exec("git", ["ls-remote", "origin", `refs/heads/${o.into}`], at);
+    return now.status === 0 && now.stdout.split(/\s/)[0] === o.tip ? { ...push, status: 0 } : push;
+  };
   const ref = `${o.tip}:refs/heads/${o.into}`;
-  if (!o.tokenCommand) return exec("git", [...GIT_PUSH, "origin", ref], at, { CODECAST_SHIP_PUSH: "1" });
+  if (!o.tokenCommand) return sent(exec("git", [...GIT_PUSH, "origin", ref], at, { CODECAST_SHIP_PUSH: "1" }));
   if (!o.repository) return { status: 2, stdout: "", stderr: "no GitHub repository is named for this checkout's origin, so there is nowhere to push with the token" };
   const minted = exec("bash", ["-c", o.tokenCommand], at);
   const token = minted.stdout.trim().split("\n").pop()?.trim() ?? "";
@@ -27,5 +34,5 @@ export function pushDefaultBranch(exec: Exec, at: string, o: { tip: string; into
     const said = minted.stderr.trim().split("\n").filter((l) => l.trim()).pop()?.trim().slice(0, 300);
     return { status: 2, stdout: "", stderr: `the push token command ${minted.status !== 0 ? `exited ${minted.status}` : "printed no token"}${said ? ` (${said})` : ""}, so nothing was pushed` };
   }
-  return exec("git", [...GIT_PUSH, `https://github.com/${o.repository}.git`, ref], at, { CODECAST_SHIP_PUSH: "1", ...tokenPushEnv(token) });
+  return sent(exec("git", [...GIT_PUSH, `https://github.com/${o.repository}.git`, ref], at, { CODECAST_SHIP_PUSH: "1", ...tokenPushEnv(token) }));
 }

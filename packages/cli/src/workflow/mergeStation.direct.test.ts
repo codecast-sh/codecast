@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { T, setup } from "./mergeStation.testkit";
 import { landExit } from "./mergeStation";
@@ -141,6 +141,29 @@ describe("cast ship land", () => {
       expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
       expect(s.git(s.work, "show", `${r.line}:other.txt`)).toBe("theirs");
       expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("new");
+    } finally { s.done(); }
+  }, T);
+
+  test("a push cut off at its time limit after GitHub took it has landed: exit 0, and nothing is sent out again", async () => {
+    // 92ed12a242, 2026-12-30: main held it, its landing said nothing merged, and the backend was deployed a second time.
+    const s = setup();
+    try {
+      const sends = join(s.root, "sends");
+      s.profile(`echo sent >> ${sends}`);
+      const head = s.branch("api/route.ts", "export {}\n");
+      const cut = (reaches: boolean): typeof s.exec => (cmd, args, cwd, env) => {
+        if (cmd !== "git" || args[0] !== "push" || !args.at(-1)?.endsWith(":refs/heads/main")) return s.exec(cmd, args, cwd, env);
+        if (reaches) s.exec(cmd, args, cwd, env);
+        return { status: 1, stdout: "", stderr: "git push was stopped at its 120s limit" };
+      };
+      const lost = await s.land(head, { exec: cut(false) });
+      expect(lost.code).toBe(2);
+      expect(lost.line).toContain("nothing merged, so backend went out again");
+      rmSync(sends);
+      const r = await s.land(head, { exec: cut(true) });
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(readFileSync(sends, "utf-8")).toBe("sent\n");
     } finally { s.done(); }
   }, T);
 
