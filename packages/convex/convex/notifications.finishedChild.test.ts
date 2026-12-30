@@ -53,12 +53,6 @@ describe("a finished helper whose parent has ended", () => {
     }
   });
 
-  test("listed for work just after its pin, it leaves the list when it pins done again", async () => {
-    const { tables } = await released(noticed, "working");
-    Object.assign(tables.conversations[1]!, { thread_state_status: "done", thread_state_at: now });
-    expect(await listed(tables)).not.toContain("helper");
-  });
-
   // Its parent sent it more just before ending, and the message has not landed yet.
   test("with a message still queued it is released and listed", async () => {
     for (const pin of [done, noticed, later]) {

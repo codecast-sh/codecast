@@ -35,6 +35,7 @@ export async function performSetThreadState(
     thread_state_at: at,
     thread_state_msg_count: conv.message_count ?? 0,
     thread_state_status: status,
+    pin_reopened_at: undefined,
     // Every write replaces the result, so a later state never carries an
     // earlier station's report.
     thread_state_result: result ?? undefined,

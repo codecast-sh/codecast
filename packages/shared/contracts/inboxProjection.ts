@@ -1303,11 +1303,8 @@ export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: numb
   return escalatedToViewer(row, viewer) && (row.wait_up_at ?? 0) >= epoch - WORKING_SET_RECENCY_MS;
 }
 
-/** The nested window's seat: a subagent the viewer runs, released from its
- *  parent (parent_released_at: a person released it, or its parent ended),
- *  that they own as its implicit starter (the server's
- *  by_user_subagent_released range). A child whose parent died with no
- *  release has no seat: its wait escalates. Nor has a finished one (finishedChild). */
+/** The nested window's seat: a subagent the viewer owns as its implicit starter, released from its parent by a person or
+ *  by its parent's end (by_user_subagent_released), until it is finished (finishedChild). An unreleased one escalates. */
 export function nestedSeat(row: WorkingSetRow, viewer: ViewerRef): boolean {
   if (!viewer || !underOwnersModel(row) || row.is_subagent !== true || row.parent_released_at == null) return false;
   if (finishedChild(row)) return false;
