@@ -25,8 +25,15 @@ grep -q 'command("judge")' packages/cli/src/ciCommand.ts 2>/dev/null || carry "C
 # The station ends at 75 minutes, which would stop the run as untested. Two changes ended so on 2026-12-29, waiting on a
 # CI job that hung: the wait ends first (checkCi.ts: an hour for a host, 7 minutes more for a run it started), and Land,
 # which asks CI itself, takes the change.
-perl -e 'alarm shift; exec @ARGV' 4260 bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
-code=$?
+# Killed from outside is no answer either: a machine short of memory killed the wait of two changes on 2026-12-30, and
+# both stopped as untested though CI had passed one. CI runs elsewhere and keeps its verdict, so it is asked again.
+ends=$(($(date +%s) + 4260))
+for try in 1 2 3; do
+  perl -e 'alarm shift; exec @ARGV' "$((ends - $(date +%s)))" bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
+  code=$?
+  case "$code" in 137|143) echo "The wait for CI was killed on this machine (exit $code)."; [ "$try" -eq 3 ] || sleep 60 ;; *) break ;; esac
+done
+case "$code" in 137|143) carry "CI's answer was not read." ;; esac
 [ "$code" -eq 142 ] && carry "CI gave no verdict within 71 minutes."
 [ "$code" -eq 3 ] && carry "CI gave no verdict on the change."
 [ "$code" -eq 0 ] && rm -f "$run_dir/rebase-unchecked"
