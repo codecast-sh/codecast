@@ -235,6 +235,10 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
   'imsgCli.ts "/cli/imsg/access"': {
     proof: "the api_token, checked by personalCli.checkCaller",
   },
+  'lib/deployPauseRoutes.ts "/cli/deploys/release-token"': {
+    proof: "releaseToken.holder: the API token's own machine must hold the running cli-finalize deploy, asked before and again after the token is made",
+    runs: ["githubApp.getInstallationForRepoInTeam"],
+  },
   "lib/httpLazyGroups.ts GITHUB_CONNECT_CALLBACK_PATH": {
     proof: "the state this server signed for the person who started the connection",
   },
