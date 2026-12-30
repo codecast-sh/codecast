@@ -48,36 +48,68 @@ export function warmGalleries(read: (id: string) => Promise<Gallery>, apply: (ro
   };
 }
 
-// Chrome partitions a prefetch link separately from a cross-site frame.
-// Navigate a frame with scripts disabled to populate the right HTTP cache
-// without starting apps or their view beacons. The server controls expiry.
-export function warmDocuments(doc: Document) {
-  const active = new Map<string, () => void>();
+// Chrome keeps frame navigations apart from ordinary fetches. Require
+// embedded CSP before navigating: the browser must block every subresource
+// or refuse the document. Sandbox alone still allows tracking pixels.
+export function warmFrame(doc: Document, url: string, signal: AbortSignal): Promise<void> | undefined {
+  const frame = doc.createElement("iframe");
+  if (!("csp" in frame)) return;
+  return new Promise(resolve => {
+    const finish = () => {
+      signal.removeEventListener("abort", finish);
+      frame.onload = frame.onerror = null;
+      frame.remove();
+      resolve();
+    };
+    signal.addEventListener("abort", finish);
+    frame.hidden = true;
+    frame.setAttribute("sandbox", "");
+    frame.setAttribute("csp", "default-src 'none'");
+    frame.referrerPolicy = "no-referrer";
+    frame.onload = frame.onerror = finish;
+    frame.src = url;
+    doc.body.appendChild(frame);
+  });
+}
+
+export function warmDocuments(request: (url: string, init: RequestInit) => Promise<Response> = fetch, doc?: Document) {
+  const active = new Set<AbortController>();
   const attempted = new Map<string, number>();
   let pending: string[] = [];
-  function pump() {
-    while (active.size < 3 && pending.length) {
-      const url = pending.shift()!;
-      const frame = doc.createElement("iframe");
-      const finish = () => {
-        clearTimeout(timer);
-        frame.onload = frame.onerror = null;
-        frame.remove();
-        active.delete(url);
-        pump();
-      };
-      const timer = setTimeout(finish, 20_000);
-      active.set(url, finish);
-      attempted.set(url, Date.now());
-      frame.hidden = true;
-      frame.setAttribute("sandbox", "");
-      frame.referrerPolicy = "no-referrer";
-      frame.src = url;
-      frame.onload = finish;
-      frame.onerror = finish;
-      doc.body.appendChild(frame);
+
+  async function load(url: string) {
+    const controller = new AbortController();
+    active.add(controller);
+    attempted.set(url, Date.now());
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const navigation = doc && warmFrame(doc, url, controller.signal);
+      if (navigation) {
+        await navigation;
+        return;
+      }
+      // Browsers without embedded CSP only download the bytes.
+      const response = await request(url, {
+        signal: controller.signal,
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        priority: "low",
+      });
+      // Drain without retaining a second copy or interpreting any markup.
+      await response.body?.pipeTo(new WritableStream());
+    } catch {
+      // Offline or aborted. The ordinary open path still works independently.
+    } finally {
+      clearTimeout(timer);
+      active.delete(controller);
+      pump();
     }
   }
+
+  function pump() {
+    while (active.size < 3 && pending.length) void load(pending.shift()!);
+  }
+
   return {
     update(urls: string[]) {
       const now = Date.now();
@@ -87,7 +119,7 @@ export function warmDocuments(doc: Document) {
     },
     stop() {
       pending = [];
-      for (const finish of active.values()) finish();
+      for (const controller of active) controller.abort();
     },
   };
 }

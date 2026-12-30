@@ -32,7 +32,7 @@ function WarmPages({ viewer }: { viewer: string }) {
       id => convex.query(api.conversationPages.list, { conversation_id: id as Id<"conversations"> }),
       row => applyCollectionFeed("conversationPages", [row]),
     );
-    const documents = warmDocuments(document);
+    const documents = warmDocuments(fetch, document);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let cancel: (() => void) | undefined;
     function refresh() {
@@ -81,6 +81,6 @@ function WarmPages({ viewer }: { viewer: string }) {
 }
 
 function PageGroup({ group }: { group: string }) {
-  usePageEmbedFeed(group.split(",").map(slug => ({ slug })));
+  usePageEmbedFeed(group.split(",").map(slug => ({ slug })), "publicOnly");
   return null;
 }
