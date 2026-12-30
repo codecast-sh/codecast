@@ -246,6 +246,9 @@ export function landedSha(exec: Exec, cwd: string, pr: string, into: string, wai
 
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 
+/** The fields of a `--raw` line, with a file missing on a side as an empty blob. */
+const rawBlobs = (line: string) => line.split(" ").map((f) => (/^0{40,}$/.test(f) ? "" : f));
+
 /** The files `landing` would set back to their content from before one of the default branch's own recent changes
  *  to them, each with the change it undoes. A commit squashed onto the default branch's head over a tree built on an
  *  older default branch carries all the work that landed in between back out, as a fast forward that every other
@@ -264,14 +267,24 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
   const git = (...args: string[]) => exec("git", args, cwd);
   // `rev:path` reads the path from the repository's top, wherever in it the step runs; a missing file reads empty.
   const blob = (rev: string, file: string) => { const r = git("rev-parse", "--verify", "-q", `${rev}:${file}`); return r.status === 0 ? r.stdout.trim() : ""; };
+  // One git command for every touched file, and one for each file's history with what it held before each change. Asked
+  // blob by blob, a batch of 24 took 1,450 of them and a loaded machine held the line ten minutes before it asked CI (2026-12-30).
+  const raw = ["--raw", "--no-abbrev", "--no-renames"];
   const setBack: Array<{ file: string; commit: string }> = [];
   const dropped: Array<{ file: string; commit: string }> = [];
   const reverted = branchReverts(git, onto, head);
-  for (const file of lines(git("diff", "--name-only", "--no-renames", onto, landing).stdout)) {
-    const mine = blob(landing, file);
-    if (mine === blob(onto, file)) continue;
-    const changes = lines(git("log", "--format=%H", "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout);
-    const at = changes.findIndex((c) => blob(`${c}^`, file) === mine);
+  const touched = git("diff", ...raw, "-z", onto, landing).stdout.split("\0");
+  for (let i = 0; i + 1 < touched.length; i += 2) {
+    const file = touched[i + 1], [, , was, mine] = rawBlobs(touched[i]);
+    if (mine === was) continue;
+    // Each change is its commit's line, then the file's own. A merge has only the first: git names no side of it, and
+    // told to (--diff-merges) it lists merges that changed nothing here too.
+    const changes: string[] = [], before: string[] = [];
+    for (const line of lines(git("log", "--format=%H", ...raw, "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout)) {
+      if (line.startsWith(":")) before[changes.length - 1] = rawBlobs(line)[2];
+      else changes.push(line);
+    }
+    const at = changes.findIndex((c, n) => (before[n] ?? blob(`${c}^`, file)) === mine);
     if (at < 0) continue;
     // Setting the file back undoes that commit and every newer change main made to it, so the branch must revert
     // each of them. The newest one it does not revert is named otherwise.
