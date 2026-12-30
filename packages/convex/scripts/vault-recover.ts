@@ -10,7 +10,7 @@
 // be among them. `--new-key-file` holds the new CONNECTION_SECRETS_KEY alone.
 // Each line written is the argument of `connectionKeyRotation:replace`, sealed:
 // no plain value, and no key, is printed or written. Runs offline.
-import { constants, privateDecrypt } from "node:crypto";
+import { constants, createPrivateKey, privateDecrypt, type KeyObject } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openWithDataKey, seal, sealedParts } from "../convex/lib/sealed";
@@ -18,13 +18,22 @@ import { openWithDataKey, seal, sealedParts } from "../convex/lib/sealed";
 type Row = Record<string, any> & { _id: string };
 export type Replacement = { table: string; id: string; field: string; expected: string; next: string };
 
+/** The recovery key's private half. A file it cannot read stops here: later, every value would be counted as lost. */
+export function readRecoveryKey(pem: string): KeyObject {
+  try {
+    return createPrivateKey(pem);
+  } catch {
+    throw new Error(/ENCRYPTED/.test(pem) ? "the recovery key is still under its passphrase: remove it first (docs/architecture/vault.md)" : "the recovery key file does not hold a private key");
+  }
+}
+
 /** Every data key a recovery copy opens, by its wrapped form. */
-export function recoverDataKeys(rows: Row[], privateKeyPem: string): Map<string, Uint8Array> {
+export function recoverDataKeys(rows: Row[], recoveryKey: KeyObject): Map<string, Uint8Array> {
   const out = new Map<string, Uint8Array>();
   for (const row of rows) {
     if (row.purpose !== "value" || !row.recovery) continue;
     try {
-      out.set(row.wrapped, new Uint8Array(privateDecrypt({ key: privateKeyPem, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, Buffer.from(row.recovery, "base64url"))));
+      out.set(row.wrapped, new Uint8Array(privateDecrypt({ key: recoveryKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, Buffer.from(row.recovery, "base64url"))));
     } catch {
       // Under another recovery key: its values are counted as lost.
     }
@@ -65,7 +74,7 @@ if (import.meta.main) {
     return value;
   };
   const dir = arg("--export");
-  const pem = readFileSync(arg("--recovery-key"), "utf8");
+  const recoveryKey = readRecoveryKey(readFileSync(arg("--recovery-key"), "utf8"));
   const newKey = readFileSync(arg("--new-key-file"), "utf8").trim();
   const out = arg("--out");
   if (newKey.length < 32) throw new Error("the new key is shorter than 32 characters");
@@ -80,7 +89,7 @@ if (import.meta.main) {
     if (table === "data_keys" || text.includes("k1.")) tables[table] = text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
   }
   if (!tables.data_keys) throw new Error("the export has no data_keys table");
-  const keys = recoverDataKeys(tables.data_keys, pem);
+  const keys = recoverDataKeys(tables.data_keys, recoveryKey);
   const { data_keys: _, ...rest } = tables;
   const { replacements, lost } = await reseal(rest, keys);
   writeFileSync(out, replacements.map((r) => JSON.stringify(r) + "\n").join(""), { mode: 0o600 });

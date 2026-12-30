@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeKms, memoryCtx, type FakeKms } from "../convex/keyService.testkit";
@@ -48,4 +48,11 @@ test("an export and the offline key bring every value back under a new key, with
   expect(await openSealed(next("v1"), vault)).toBe("the vault value");
   expect(await openSealed(next("i1"), staged)).toBe("the staged token");
   expect(kms.calls).toHaveLength(asked);
+
+  // Still under its passphrase, the file stops the run: every value would be counted as lost.
+  writeFileSync(join(dir, "locked.pem"), pair.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "a long passphrase" }));
+  const locked = Bun.spawnSync(["bun", join(import.meta.dir, "vault-recover.ts"), "--export", join(dir, "export"), "--recovery-key", join(dir, "locked.pem"), "--new-key-file", join(dir, "new"), "--out", join(dir, "none.jsonl")], { env: { PATH: process.env.PATH!, HOME: process.env.HOME! } });
+  expect(locked.exitCode).not.toBe(0);
+  expect(locked.stderr.toString()).toContain("still under its passphrase");
+  expect(existsSync(join(dir, "none.jsonl"))).toBe(false);
 }, 60_000);
