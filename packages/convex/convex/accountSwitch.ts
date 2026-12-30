@@ -41,7 +41,6 @@ import {
   autoRecoveryEnabled,
   withPersonRecovery,
   isBlockedConversation,
-  isWorkflowRunLog,
   isCurrentBlock,
   blockedAt,
   BLOCKED_WINDOW_MS,
@@ -74,7 +73,7 @@ import { awaitsManualTarget, decideSwitchAhead, MANUAL_SWITCH_FLIGHT_MS, dropLin
 import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { accountChoice, placementOf } from "./lib/accountSpread";
 import { recordLimits } from "./lib/limitEvidence";
-import { isLiveStation, parentsOf } from "./lib/liveStations";
+import { isLiveStation, onClaudeAccount, parentsOf, workerParks } from "./lib/liveStations";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { notifySwitchAsk } from "./lib/switchAsk";
 import { poolMasks, requestedLogin } from "./lib/poolLogins";
@@ -82,14 +81,13 @@ import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet, pauseReleases, releasingLaptop } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { jobLagMs } from "./lib/optionalWork";
-import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines, type RecoveryAsk } from "./lib/recordsHold";
+import { accountStays, keptLabels, keepsToBrief, keptStopped, noteKept, recordsMachines, type RecoveryAsk } from "./lib/recordsHold";
 import { refusesResume } from "./pendingMessageWrites";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { repin, usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
-import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
@@ -106,10 +104,6 @@ export { insertSwitchCommands };
 // the resumes so the provider's per-minute cap still holds.
 const MAX_REVIVE = 30;
 
-// A provider profile session runs on its provider's credentials, so its limit or
-// sign-in park says nothing about a Claude account and no account switch,
-// sign-in or notice about one concerns it. The session shows its own error.
-const onClaudeAccount = (c: Doc<"conversations">): boolean => !runsOnClaudeProfile(c);
 // A Codex profile session runs on its own profile's login, not the machine's, and
 // its limits are not metered per profile yet. Its park says nothing about the
 // machine's login, so no reset credit is spent and no continue is tried on its account.
@@ -141,6 +135,8 @@ async function listBlockedConversations(
   // Left out of all the others: their machine is kept for its records.
   kept: Doc<"conversations">[];
   keptOn: string[];
+  // Left out of all the others: held to their brief (lib/recordsHold.ts keepsToBrief). Their stop still tells about the account.
+  oneBrief: Doc<"conversations">[];
   topLevelCount: number;
   subagentCount: number;
   totalBlocked: number;
@@ -161,7 +157,8 @@ async function listBlockedConversations(
   // The incident notice (includeSafety) starts nothing, so it still tells the person about these.
   const records = includeSafety ? new Map() : await recordsMachines(ctx, userId);
   const kept = current.filter((c) => keptStopped(records, c, ask));
-  const all = kept.length ? current.filter((c) => !kept.includes(c)) : current;
+  const oneBrief = includeSafety ? [] : current.filter((c) => !kept.includes(c) && keepsToBrief(c, ask));
+  const all = kept.length || oneBrief.length ? current.filter((c) => !kept.includes(c) && !oneBrief.includes(c)) : current;
   const topLevel = all.filter((c: Doc<"conversations">) => !runsInParentProcess(c));
   const subagents = all.filter(runsInParentProcess);
   // A pass acts on so many at a time, and a machine wakes them in the order it gets them: those a person waits for lead.
@@ -175,6 +172,7 @@ async function listBlockedConversations(
     skipped: skippedBlockedWorkers(all, includeSubagents),
     kept,
     keptOn: keptLabels(records, kept),
+    oneBrief,
     topLevelCount: topLevel.length,
     subagentCount: subagents.length,
     totalBlocked: all.length,
@@ -196,53 +194,6 @@ async function listBlockedConversations(
 // skipped" until a human clicked the button the loop exists to make
 // unnecessary (2026-09-13). Only with a recovery switched on: with both off
 // the human runs the incident by hand and keeps the opt-in checkbox.
-// Limit-parked workers routed to their parents. A worker runs inside its
-// parent's process, so no message reaches it, and a worker that hit a limit
-// has already handed the error back to its parent as its result. The parent
-// is the session that can redo the work, so it takes the worker's place in
-// the recovery: its park stamp and model are the worker's, and the continue
-// a switch sends goes to it. Without this, a fleet whose only parks are
-// workers (an orchestrator waiting on a workflow) never switched at all.
-// Fleet-store machines only. The switch restarts the parent onto the store;
-// its workers share its process and the spent account it started on, so the
-// restart ends nothing that could still make a request. A Codex worker spent
-// its own Codex login's window, which says nothing about its parent's Claude
-// account, so it never routes.
-// A workflow station is the exception (isLiveStation): it is revived as
-// itself on any machine, whatever agent it runs.
-async function workerParks(
-  ctx: { db: any },
-  primary: Doc<"devices"> | undefined,
-  skipped: Doc<"conversations">[],
-  blocked: Doc<"conversations">[],
-): Promise<{ workers: Doc<"conversations">[]; parents: Doc<"conversations">[]; stations: Doc<"conversations">[] }> {
-  const fetched = await parentsOf(ctx, skipped);
-  const stations = skipped.filter((c) => c.pending_api_error_kind === "limit" && isLiveStation(c, fetched));
-  const workers: Doc<"conversations">[] = [];
-  const parents = new Map<string, Doc<"conversations"> | null>(blocked.map((c) => [c._id, null]));
-  if (!primary?.cc_accounts?.fleet_store || !autoRecoveryEnabled(primary)) return { workers, parents: [], stations };
-  for (const worker of skipped) {
-    const parentId = worker.parent_conversation_id;
-    const parent = parentId ? fetched.get(parentId) ?? null : null;
-    // A run's log has no agent to take a station's place.
-    if (worker.pending_api_error_kind !== "limit" || worker.agent_type === "codex" || !parentId || (parent && (isWorkflowRunLog(parent) || !onClaudeAccount(parent)))) continue;
-    if (!parents.has(parentId)) {
-      parents.set(parentId, parent && !runsInParentProcess(parent) && !parent.inbox_dismissed_at
-        ? {
-            ...parent,
-            pending_api_error: true,
-            pending_api_error_kind: "limit",
-            pending_api_error_at: blockedAt(worker),
-            model: worker.model ?? parent.model,
-          }
-        : null);
-    }
-    // A parent parked on its own already carries the recovery.
-    if (parents.get(parentId)) workers.push(worker);
-  }
-  return { workers, parents: [...parents.values()].filter((p): p is Doc<"conversations"> => !!p), stations };
-}
-
 async function dismissSkippedWorkersAutomatically(
   ctx: { db: any },
   primary: Doc<"devices"> | undefined,
@@ -403,8 +354,9 @@ export const requestAccountSwitch = mutation({
     const includeSubagents = args.include_subagents === true || scope !== null;
     const only = args.conversation_ids?.length === 1 ? args.conversation_ids[0] : undefined;
     const move = !!(wanted.profile || wanted.email);
+    const person = !args.api_token;
     const listed = reviveWanted
-      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null, { only, move })
+      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null, { only, move, person })
       : { blocked: [], skipped: [], kept: [], keptOn: [], topLevelCount: 0, subagentCount: 0, totalBlocked: 0 };
     const { topLevelCount, subagentCount, totalBlocked } = listed;
     // A whole-banner request can also dismiss skipped workers. It still only
@@ -484,6 +436,7 @@ export const requestAccountSwitch = mutation({
       // Different selections can use different accounts in the same gesture.
       switchFleetHosts: !selected && move,
       only,
+      person,
     });
     // A switch that no device could execute is a failure, not a quiet no-op:
     // tell the caller which machines lack the account instead of letting the
@@ -647,7 +600,7 @@ export const enqueueSwitchContinue = internalMutation({
     // A continue already waiting is the retry. One already delivered under
     // this client id comes back from the dedupe inside enqueuePendingMessage,
     // so a daemon that did enqueue and a server backup do not double.
-    // A session killed since the switch stays killed.
+    // Left alone: a session killed since the switch, or held to its brief.
     if (conv && !refusesResume(conv, clientId) && !(await hasUndeliveredContinue(ctx, conv._id))) {
       await enqueuePendingMessage(ctx, conv, args.user_id, {
         content: "continue",
@@ -1733,7 +1686,7 @@ export const autoSwitchCheck = internalMutation({
     // reads every machine, so one that has gone offline since, is kept for its
     // records or has recovery off still tells the others.
     await recordLimits(ctx, args.user_id, hostPass ? devices.filter((d) => d.device_id === args.device_id) : devices,
-      [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept], now);
+      [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept, ...listedAll.oneBrief], now);
     // Every re-check this pass books is for the same machine.
     const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };
     const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop);

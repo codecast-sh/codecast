@@ -22,6 +22,7 @@ export function putAwayRowFields(conv: Doc<"conversations">) {
     inbox_snoozed_until: conv.inbox_snoozed_until ?? null,
     inbox_stash_hidden: conv.inbox_stash_hidden ?? null,
     fire_and_forget: conv.fire_and_forget ?? null,
+    one_brief: conv.one_brief,
     inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
     inbox_killed_at: conv.inbox_killed_at ?? null,
     inbox_closed_at: conv.inbox_closed_at ?? null,
