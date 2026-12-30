@@ -80,7 +80,8 @@ describe("cast sync pull, push and status", () => {
 
   test("what only reads there goes on: a diff, and named files into a copy that exists", async () => {
     register(KEPT[0][1]);
-    for (const { answer, seen } of [ask("diff", { paths: ["a"] }), ask("push", { paths: ["a"] }, "/copy")]) {
+    for (const [op, copy] of [["diff", undefined], ["push", "/copy"]] as const) {
+      const { answer, seen } = ask(op, { paths: ["a"] }, copy);
       await expect(answer).rejects.toThrow("does not manage that cloud host");
       expect(seen.dialed).toBe(1);
     }
