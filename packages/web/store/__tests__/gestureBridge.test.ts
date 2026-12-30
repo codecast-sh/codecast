@@ -736,7 +736,7 @@ describe("gesture bridge ordering guards", () => {
     expect(state.conversations[REAL_A].inbox_stashed_at).toBe(900);
   });
 
-  it("stash clears the sender's pin state on both twins", () => {
+  it("an older bundle's stash, which names no writes, clears the pin on both twins", () => {
     seed({
       sessions: { [REAL_A]: session(REAL_A, { is_pinned: true, inbox_pinned_at: 100 } as any) },
       conversations: { [REAL_A]: { _id: REAL_A, inbox_pinned_at: 100 } },
@@ -1436,6 +1436,23 @@ describe("gesture bridge lock parity", () => {
       useInboxStore.getState().stashSession(REAL_A);
       stashedAt = useInboxStore.getState().sessions[REAL_A]!.inbox_stashed_at as number;
     });
+  });
+
+  it("a stash of a pinned row bridges no pin change, and the sibling keeps the pin", () => {
+    const pinned = () => seed({
+      sessions: { [REAL_A]: session(REAL_A, { is_pinned: true, inbox_pinned_at: 5 } as any) },
+      conversations: { [REAL_A]: { _id: REAL_A, inbox_pinned_at: 5 } },
+    });
+    pinned();
+    useInboxStore.getState().stashSession(REAL_A);
+    const msg = hub.posted[0].data as GestureMessage & { kind: "hide" };
+    expect(msg.writes?.[REAL_A]).toEqual({ inbox_stashed_at: msg.ts, inbox_stash_hidden: true });
+    pinned();
+    useInboxStore.getState().applyGestureBridge(msg);
+    const s = useInboxStore.getState();
+    expect(s.sessions[REAL_A].inbox_stashed_at).toBe(msg.ts);
+    expect(s.sessions[REAL_A].is_pinned).toBe(true);
+    expect(s.sessions[REAL_A].inbox_pinned_at).toBe(5);
   });
 
   it("a kill of a pinned row bridges the pin clear it wrote, is_pinned included", () => {

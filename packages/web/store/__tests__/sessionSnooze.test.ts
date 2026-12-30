@@ -59,6 +59,35 @@ test("snoozing and waking a parent carries its nested sessions", () => {
   expect(useInboxStore.getState().sessions[childId].inbox_snoozed_until).toBeLessThanOrEqual(Date.now());
 });
 
+test("a pin survives a snooze and a stash: set aside meanwhile, Pinned again after", () => {
+  const pinned = { ...row, is_pinned: true, inbox_pinned_at: 5 };
+  const away = { snoozed: (s: any) => s.snoozeSession(id, now + 86400_000), stashed: (s: any) => s.stashSession(id) };
+  for (const [section, gesture] of Object.entries(away)) {
+    useInboxStore.setState({ sessions: { [id]: { ...pinned } }, conversations: { [id]: { _id: id, inbox_pinned_at: 5 } }, currentUser: { _id: "me" }, pending: {}, currentSessionId: null, clientState: { ui: {} } } as any);
+    const patches: any[] = [];
+    useInboxStore.getState()._setDispatch(async (_action, _args, patch) => { patches.push(patch); }, { owner });
+    gesture(useInboxStore.getState());
+    const state = useInboxStore.getState();
+    expect(state.sessions[id].is_pinned).toBe(true);
+    expect(state.sessions[id].inbox_pinned_at).toBe(5);
+    expect(state.conversations[id].inbox_pinned_at).toBe(5);
+    expect(patches.some((patch) => "inbox_pinned_at" in (patch.conversations?.[id] ?? {}))).toBe(false);
+    const placed = placeSections(state.sessions, new Set(), new Set(), { now }) as any;
+    expect(placed[section].map((s: any) => s._id)).toEqual([id]);
+    expect(placed.pinned).toHaveLength(0);
+    // What a person's next send clears (wakeHideFields, enqueuePendingMessage).
+    const back = { ...state.sessions[id], inbox_stashed_at: null, inbox_stash_hidden: null, inbox_snoozed_until: null };
+    expect(placeSections({ [id]: back }, new Set(), new Set(), { now }).pinned.map((s) => s._id)).toEqual([id]);
+  }
+});
+
+test("a kill still clears the pin", () => {
+  useInboxStore.setState({ sessions: { [id]: { ...row, is_pinned: true, inbox_pinned_at: 5 } }, conversations: {}, currentUser: { _id: "me" }, pending: {}, currentSessionId: null, clientState: { ui: {} } } as any);
+  useInboxStore.getState().killSession(id);
+  expect(useInboxStore.getState().sessions[id].is_pinned).toBe(false);
+  expect(useInboxStore.getState().sessions[id].inbox_pinned_at).toBeNull();
+});
+
 test("triaging an expired reminder clears it so it does not resurface again", () => {
   for (const rest of ["done", "dormant"] as const) {
     useInboxStore.setState({ sessions: { [id]: { ...row, inbox_snoozed_until: now } }, conversations: {}, currentUser: { _id: "me" }, pending: {} } as any);

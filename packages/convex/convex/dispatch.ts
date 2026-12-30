@@ -509,6 +509,8 @@ export async function applyPatches(
           // A set-aside close is a hidden stash, so its machine wakes leave it
           // out until its pin brings it back (isClosedHidden).
           (finalSafe as any).inbox_stash_hidden = true;
+          // A close unpins, a stash does not: the session comes back pinned.
+          if ((finalSafe as any).inbox_pinned_at == null) delete (finalSafe as any).inbox_pinned_at;
           // inbox_closed_at stays: with no dismissed stamp it is inert (not a close),
           // and it is the cell the close's undo finds to clear this stash with.
           if ((finalSafe as any).inbox_closed_at == null) (finalSafe as any).inbox_closed_at = (finalSafe as any).inbox_stashed_at;
