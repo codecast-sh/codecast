@@ -48,7 +48,7 @@ import { admitRoleRun } from "./lib/lineLoad";
 import { notStarted } from "./lineRefusal";
 import { flowNeeds } from "./lib/linePlacement";
 import { flowRepository } from "./lib/flowRoute";
-import { askedCheckout, flowNamed, placeNamedRun, roundFirstOf, roundRefusal, unfitFor } from "./runPlacement";
+import { askedCheckout, flowNamed, placeNamedRun, roundFirstOf, assertRoundRoom, unfitFor } from "./runPlacement";
 import { ANY_MACHINE, anywhereRow, bindStart, movedOff, moveStart } from "./lib/anyMachine";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
@@ -953,7 +953,6 @@ export const createFromCli = mutation({
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
     const unfit = stays && (asker || repository) ? unfitFor(asker, { needs, lineRun, flow: workflowName, repository, checkout: repository ? await askedCheckout(ctx, asker, userId, args.project_path) : null, folder: args.project_path, now }) : null;
-
     // A detached line run on a problem whose role's runs work on a pool of
     // machines takes the sweep's admission (the-line-end-to-end.md LE6): the
     // pool machine with the most free runs, in its checkout, never the asking
@@ -966,9 +965,7 @@ export const createFromCli = mutation({
     const room = lead ? await admitRoleRun(ctx, lead, now, undefined, { needs, repository }) : null;
     // The pool takes the runner's own runs, and anyone's the asking machine cannot run.
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
-    // Bound for the asking machine, which its owner set to take no change runs: no other takes it in its place, the caller names one.
-    const noRounds = asker && !pooled ? await roundRefusal(ctx, userId, asker, { needs, now }) : null;
-    if (noRounds) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${noRounds}`);
+    await assertRoundRoom(ctx, userId, !pooled ? asker : null, { needs, now, what: taskRow?.short_id ?? workflowName });
     // The sweep starts the line's own flow, so only a line run waits in its queue; any other refuses with the reason.
     // Refused for what keeps it off the line's machines, and only then for why it needs one.
     if (unfit && (!pooled || ("waiting" in pooled && !lineRun))) throw new Error(await notStarted(ctx, { what: taskRow?.short_id ?? workflowName, task: taskRow, lead, needs, flow: workflowName, repository, unfit, now }));
@@ -1862,8 +1859,6 @@ export async function resumeRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
  * graph as it is now. A decision the run waited on is the caller's to settle after, once the run no longer waits on it.
  * A run no runner took past its start made nothing to keep, and no runner continues it (runStart.ts): it goes back to
  * pending, as a new run is, a new attempt its machine starts from the top. `from_start` says it did.
- * Every resume of a stopped run ends here, so here one on a machine kept for its records is refused, before any write;
- * a run still going on (its decision asked again) goes on there.
  */
 export async function resumeRunAt(ctx: Ctx, _by: Id<"users">, run: Doc<"workflow_runs">, node: string, now: number, opts: { newAttempt?: boolean } = {}): Promise<{ from_start: boolean }> {
   const machine = await resumeRunMachine(ctx, run, !isLiveRunStatus(run.status));
