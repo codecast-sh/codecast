@@ -116,14 +116,14 @@ ask() {
   local named p
   named="$(grep -o 'no machine could check.*' "$err" | tail -1)"
   [ -n "$named" ] && tried="$named"
-  for p in $(sed -n 's/^✓ \([A-Za-z0-9_-]*\): 0 errors.*/\1/p' "$err.out"); do
+  for p in $(sed -n 's/^✓ \([A-Za-z0-9_.-]*\): 0 errors.*/\1/p' "$err.out"); do
     [[ "$passed" == *" $p "* ]] || passed+="$p "
   done
   on_host+=" $(sed -n 's/^cast: still running on a host: //p' "$err" | tr '\n' ' ')"
   cut_short=0
   if [ "$code" -gt 128 ]; then
     cut_short=1
-    on_host+=" $(sed -n 's/.*checking \([A-Za-z0-9_ -]*\) on .*, since this machine gave it no verdict.*/\1/p' "$err" | tr '\n' ' ')"
+    on_host+=" $(sed -n 's/.*checking \([A-Za-z0-9_. -]*\) on .*, since this machine gave it no verdict.*/\1/p' "$err" | tr '\n' ' ')"
     # One killed in a queue leaves its mark behind.
     [ -z "$mark" ] || rm -f "$mark"
   fi
@@ -131,7 +131,7 @@ ask() {
   said="$(sed -n 's/^cast: unjudged: //p' "$err" | tail -1)"
   known=0
   pending=()
-  if [ -n "$said" ] && [[ "$said" =~ ^[A-Za-z0-9_\ -]+$ ]]; then
+  if [ -n "$said" ] && [[ "$said" =~ ^[A-Za-z0-9_.\ -]+$ ]]; then
     known=1
     for p in $said; do
       [[ "$passed" == *" $p "* ]] || pending+=("$p")
@@ -204,7 +204,7 @@ say_waiting() {
 say_first() {
   [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
   local now line=""
-  now="$(grep -oE 'queued: (waiting for [0-9]+ (cold build|bun check run)|[0-9]+ asks? ahead|the machine has less memory)|queued for (memory|the [0-9]+ typecheck slot|typecheck memory)|(sharing|waiting for) the [A-Za-z0-9_-]+ (bun check|typecheck pass)( already running on an earlier tree)?|starting the [A-Za-z0-9_-]+ typecheck watcher|running bun check for [A-Za-z0-9_-]+|[A-Za-z0-9_-]+ got no answer here|checking .+ on .+, since this machine gave it no verdict' "$err" | tail -1)"
+  now="$(grep -oE 'queued: (waiting for [0-9]+ (cold build|bun check run)|[0-9]+ asks? ahead|the machine has less memory)|queued for (memory|the [0-9]+ typecheck slot|typecheck memory)|(sharing|waiting for) the [A-Za-z0-9_.-]+ (bun check|typecheck pass)( already running on an earlier tree)?|starting the [A-Za-z0-9_.-]+ typecheck watcher|running bun check for [A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+ got no answer here|checking .+ on .+, since this machine gave it no verdict' "$err" | tail -1)"
   case "$now" in
     "queued: waiting"*) now=first; line="First in line, waiting for the running check to finish" ;;
     "queued for "*|"queued: the machine "*) now=first-room; line="First in line, waiting for room on this machine" ;;
