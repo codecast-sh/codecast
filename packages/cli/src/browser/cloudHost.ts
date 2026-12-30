@@ -435,6 +435,19 @@ export async function neverAcceptedSsh(host: CloudHost, address: string, reboote
 }
 
 /**
+ * How long a host may take to answer SSH. A first boot from a machine image
+ * streams its disk in from the snapshot: cloud-init finished at 140s on
+ * 2026-09-29. One already running has booted: if it does not answer within a
+ * slow handshake or two its OS is gone (AWS "impaired", 2026-10-24), and a
+ * caller with a fallback (cloud-first spawns) should not wait 6 minutes for it.
+ * Until its setup has finished, "running" may still be that first boot.
+ */
+export function sshLeashMs(host: Pick<CloudHost, "platform" | "setupUnfinished">, wasRunning: boolean): number {
+  if (wasRunning && !host.setupUnfinished) return 90_000;
+  return host.platform === "darwin" ? 25 * 60_000 : 6 * 60_000;
+}
+
+/**
  * Make a host reachable, starting it if it is asleep.
  *
  * A booted instance gets a NEW public address, so the registry is rewritten
@@ -489,13 +502,8 @@ export async function ensureUp(
     const answered = spawnSync("ssh", ["-o", sshSocketOption(socket), "-o", "ControlMaster=no", "-o", "BatchMode=yes", sshDestination({ ...host, address: dial }), "true"], { timeout: 10_000, stdio: "ignore" }).status === 0;
     if (!answered) spawnSync("ssh", ["-o", sshSocketOption(socket), "-O", "exit", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" });
   }
-  // A host's first boot from a machine image streams its disk in from the
-  // snapshot: cloud-init finished at 140s on 2026-09-29, past the old 150s.
-  // A host that was already running has booted: if it does not answer within
-  // a slow handshake or two its OS is gone (AWS "impaired", 2026-10-24), and a
-  // caller with a fallback (cloud-first spawns) should not wait 6 minutes for it.
-  const bootLeash = host.platform === "darwin" ? 25 * 60_000 : 6 * 60_000;
-  let sshDeadline = Date.now() + (wasRunning ? 90_000 : bootLeash);
+  const bootLeash = sshLeashMs(host, false);
+  let sshDeadline = Date.now() + sshLeashMs(host, wasRunning);
   let rebooted = false;
   for (;;) {
     try {
