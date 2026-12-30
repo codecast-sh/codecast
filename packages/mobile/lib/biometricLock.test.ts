@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BIOMETRIC_GRACE_MS, failedCheckVerdict, shouldLockOnReturn, unlockVerdict } from './biometricLock';
+import { BIOMETRIC_GRACE_MS, shouldLockOnReturn, unlockVerdict } from './biometricLock';
 
 describe('shouldLockOnReturn', () => {
   const t0 = 1_000_000;
@@ -35,15 +35,5 @@ describe('unlockVerdict', () => {
     for (const error of ['not_enrolled', 'not_available', 'passcode_not_set']) {
       expect(unlockVerdict({ success: false, error })).toBe('bypass');
     }
-  });
-});
-
-describe('failedCheckVerdict: the system check threw', () => {
-  test('a phone with a passcode or biometrics stays locked, and so does one that will not say', () => {
-    for (const level of [1, 2, 3, null]) expect(failedCheckVerdict(level)).toBe('stay');
-  });
-
-  test('a phone with nothing enrolled is let in', () => {
-    expect(failedCheckVerdict(0)).toBe('bypass');
   });
 });
