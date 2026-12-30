@@ -50,15 +50,13 @@ async function setup() {
     const rows: any[] = [];
     let cursor: string | null = null;
     let pages = 0;
-    let keyless: number | null = null;
     do {
       const p: any = await who.query(api.shipToLive[table], { team_id, since, cursor });
       rows.push(...p.rows);
-      if (!cursor) keyless = p.without_workspace ?? null;
       cursor = p.cursor;
       pages++;
     } while (cursor);
-    return { rows, pages, keyless };
+    return { rows, pages };
   };
   return { t, ids, run, lease, grant, deploy, as, insert, read };
 }
@@ -109,11 +107,15 @@ describe("who reads what", () => {
     for (const table of TABLES) await expect(read(as(ids.both), table, ids.a)).rejects.toThrow("No such team");
   });
 
-  test("a run without a workspace key is left out and counted, on the first page alone", async () => {
-    const { ids, run, as, insert, read } = await setup();
-    await insert("workflow_runs", run(), run({ workspace: undefined }), run({ workspace: undefined, created_at: NOW - 40 * DAY }));
-    const { rows, keyless } = await read(as(ids.one), "runs", ids.a);
-    expect([rows.length, keyless]).toEqual([1, 1]);
+  test("a run without a workspace key changes nothing in anyone's answer", async () => {
+    const { ids, run, as, insert } = await setup();
+    await insert("workflow_runs", run());
+    const answers = () => Promise.all([[ids.both, ids.a], [ids.both, ids.b], [ids.one, ids.a]].map(([who, team_id]) =>
+      as(who!).query(api.shipToLive.runs, { team_id: team_id as any, since: SINCE, cursor: null })));
+    const before = await answers();
+    expect(before.map((p) => [Object.keys(p).sort(), p.rows.length])).toEqual([1, 0, 1].map((n) => [["cursor", "rows"], n]));
+    await insert("workflow_runs", run({ workspace: undefined }), run({ workspace: undefined, user_id: ids.none, team_id: undefined, workflow_name: "private" }));
+    expect(await answers()).toEqual(before);
   });
 });
 

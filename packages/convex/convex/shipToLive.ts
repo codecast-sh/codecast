@@ -19,8 +19,6 @@ type Args = { api_token?: string; team_id: Id<"teams">; since: number; cursor?: 
 
 /** The furthest back a read goes, whatever `since` says. */
 export const WINDOW_MAX_MS = 31 * 86_400_000;
-/** The most runs without a workspace key that are counted: that many means at least that many. */
-export const KEYLESS_MAX = 200;
 /** Runs and deploys carry outputs and file lists that never leave, but are read: a page stops at this many bytes. */
 const PAGE_BYTES = 6_000_000;
 
@@ -41,19 +39,17 @@ const answer = <T, R>(page: { page: T[]; isDone: boolean; continueCursor: string
 
 /**
  * Runs created since `since`, oldest change first: a run that moves while the pages are read comes again later, and the
- * reader keeps its last copy. The first page also counts the runs of the window that carry no workspace key: nobody's
- * team can be read from them, so they are left out.
+ * reader keeps its last copy. A run without a workspace key passes nobody's access check, so nothing about it is said,
+ * not even how many there are.
  */
 export const runs = query({
   args,
   handler: async (ctx, a) => {
     const { key, since } = await scope(ctx, a);
     // updated_at starts at created_at and only moves forward, so a run created in the window is in this range.
-    const touched = (workspace: string | undefined) => ctx.db.query("workflow_runs")
-      .withIndex("by_workspace_updated", (q) => q.eq("workspace", workspace).gte("updated_at", since));
-    const page = await touched(key).paginate(pageOf(a, 300));
-    const keyless = a.cursor ? null : (await touched(undefined).take(KEYLESS_MAX)).filter((r) => r.created_at >= since).length;
-    return { ...answer(page, (r) => (r.created_at >= since ? runRow(r) : null)), without_workspace: keyless };
+    return answer(await ctx.db.query("workflow_runs")
+      .withIndex("by_workspace_updated", (q) => q.eq("workspace", key).gte("updated_at", since))
+      .paginate(pageOf(a, 300)), (r) => (r.created_at >= since ? runRow(r) : null));
   },
 });
 
