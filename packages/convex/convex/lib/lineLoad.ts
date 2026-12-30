@@ -6,7 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import { recordedRepoForFolder } from "./checkoutRepository";
 import { flowRepository } from "./flowRoute";
 import { graphOfVersion, versionToPin } from "./runGraph";
-import { findLinePool, flowAgents, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
+import { findLinePool, flowNeeds as needsOfNodes, ROUND_NEED, seatTakesNoRounds, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
 import { poolGapWords } from "./poolGap";
 import { seatPlace } from "./seatPlace";
 
@@ -37,16 +37,17 @@ export async function seatOf(ctx: Ctx, role: any): Promise<{ runner: string; pro
  *  belongs to (flowRoute.flowRepository), when it names one. */
 export type RunAsk = { needs?: readonly string[]; repository?: string };
 
-/** The agents a run of `flow` starts: the stations of the version it pins when it starts (runGraph.ts), never the row
+/** The agents and check-round place a run of `flow` needs: from the version it pins (runGraph.ts), never the row
  *  as another checkout last pushed it. Read once a read-only pass. */
 export const flowNeeds = (ctx: Ctx, flow: any): Promise<string[]> =>
-  readOnce(ctx, `flow_needs:${flow._id}`, async () => flowAgents((await graphOfVersion(ctx, await versionToPin(ctx, flow._id)))?.nodes ?? flow.nodes));
+  readOnce(ctx, `flow_needs:${flow._id}`, async () => needsOfNodes((await graphOfVersion(ctx, await versionToPin(ctx, flow._id)))?.nodes ?? flow.nodes));
 
-/** What a run of `flow` asks of its machines. A flow that names no repository asks nothing: its runs start where their
- *  role sits, as they did before flows named one. */
+/** What a run of `flow` asks of its machines. With no repository it keeps the old agent admission, but a check round
+ *  still asks for a machine that takes rounds, including when it stays where its role sits. */
 export async function askOfFlow(ctx: Ctx, flow: any): Promise<RunAsk> {
   const repository = flowRepository(flow);
-  return repository ? { repository, needs: await flowNeeds(ctx, flow) } : {};
+  const needs = flow ? await flowNeeds(ctx, flow) : [];
+  return repository ? { repository, needs } : { needs: needs.filter((n) => n === ROUND_NEED) };
 }
 
 /** The pool a role's runs take, or why it has none (linePlacement.findLinePool). */
@@ -141,6 +142,7 @@ export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineL
     const own = `runner:${seat.runner}`;
     load = loads.get(own) ?? { ...await runnerLoad(ctx, seat.runner, roles), pool: null };
     loads.set(own, load);
+    if (await seatTakesNoRounds(ctx, seat, ask.needs ?? [], now)) load = { ...load, cap: 0 };
   }
   loads.set(key, load);
   return load;
