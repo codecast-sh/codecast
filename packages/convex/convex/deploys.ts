@@ -24,7 +24,7 @@ import { changeEntity, changesOfDeployFor, changeWords } from "./lib/changeNotic
 import { linkReaderFor, resolveWorkspaceKey, runsForWorkspace, workspaceGrantsAccess, type LinkReader } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
-import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
+import { deployRan, deployRunSteps, sentOnceMoreAt, stopRunOfClosed } from "./deploySendHold";
 import { closeCut, fileCutFailure, sendDeadline, sweepCut } from "./lib/deployFinalize";
 import { watchFromLive } from "./lib/deployWatch";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
@@ -354,7 +354,7 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     // happens next (autoDeployTargetsCore holds a commit a deploy tried and failed, and sends one it never tried again).
     if (d.trigger === "schedule") {
       const why = deployNoteHeadline(d.note);
-      const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `${d.no_runner ? "Nothing ran" : "It sent nothing"}, so an automatic pass sends it again within the hour`;
+      const next = (await sentOnceMoreAt(ctx, d)) ? "Its commit passed CI, so an automatic pass sends it once more within the hour" : (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `${d.no_runner ? "Nothing ran" : "It sent nothing"}, so an automatic pass sends it again within the hour`;
       // The change, when it is all the deploy carried; with several, the deploy listing them.
       const { only, any } = await changesOfDeployFor(ctx, d.started_by.user_id, d);
       await emitNotification(ctx, {

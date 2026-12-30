@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { hostStepTimes, JOB_SETUP, slowestSteps, stepDurations } from "./cli-release-steps";
+import { failureLines, hostStepTimes, JOB_SETUP, slowestSteps, stepDurations } from "./cli-release-steps";
 
 describe("a release half's step times, from its job log", () => {
   const log = [
@@ -51,5 +51,19 @@ describe("a release half's step times, from its job log", () => {
 
   test("names the slowest first", () => {
     expect(slowestSteps(stepDurations(log), 2)).toBe("Build and sign the binaries 141s · Upload the staging objects to R2 105s");
+  });
+});
+
+describe("why a job failed, from its job log", () => {
+  const at = (l: string) => `2026-12-30T22:38:00.000Z ${l}`;
+
+  test("the lines before its first error, without times, and nothing of the clean-up after it", () => {
+    const log = [...["##[group]Run Build and sign the binaries", "building darwin-arm64", "codesign: timestamp service not available", "##[error]Process completed with exit code 1.", "##[group]Run Remove the signing keychain", "gone"].map(at), ""].join("\n");
+    expect(failureLines(log, 2)).toEqual(["codesign: timestamp service not available", "##[error]Process completed with exit code 1."]);
+    expect(failureLines(log)).not.toContain("gone");
+  });
+
+  test("a log with no error line gives its end", () => {
+    expect(failureLines(["a", "b", "c"].map(at).join("\n"), 2)).toEqual(["b", "c"]);
   });
 });

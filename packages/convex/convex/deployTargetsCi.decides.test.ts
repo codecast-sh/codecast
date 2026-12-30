@@ -91,7 +91,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(2));
   });
 
-  test("an automatic deploy is recorded as one, and its failure tells the person it ran as that its commit waits", async () => {
+  test("an automatic deploy is recorded as one, and its failure tells the person it ran as what happens to its commit", async () => {
     const { t, ctx } = await waiting("runner:union-ci");
     runner(t, 2, "success");
     const asked = (await autoDeployTargetsCore(ctx))[0].deploy!;
@@ -103,7 +103,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const told = (t.notifications ?? []).filter((n: any) => n.type === "auto_deploy_failed");
     expect(told).toHaveLength(1);
     expect(String(told[0].recipient_user_id)).toBe(String(dp.started_by.user_id));
-    expect(told[0].message).toContain(`${asked}, the automatic deploy of production at ${sha(2).slice(0, 7)}, failed: Stopped at Send: gh is not authenticated: gh auth login. production gets nothing new until a newer commit passes CI or someone deploys it.`);
+    expect(told[0].message).toContain(`${asked}, the automatic deploy of production at ${sha(2).slice(0, 7)}, failed: Stopped at Send: gh is not authenticated: gh auth login. Its commit passed CI, so an automatic pass sends it once more within the hour.`);
     expect(told[0].link).toBe(`/deploys?deploy=${asked}`);
   });
 
@@ -125,7 +125,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const dp = t.deploys.find((d) => d.short_id === first);
     expect(dp.sha).toBe(sha(2));
     Object.assign(dp, { status: "failed", sent_at: Date.now() });
-    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining(`${first} failed on ${sha(2).slice(0, 7)}`) }]);
     runner(t, 3, "success");
     const out = await autoDeployTargetsCore(ctx);
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(3));
@@ -162,7 +162,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     Object.assign(t.deploys.find((d) => d.short_id === first), { status: "failed", sent_at: Date.now() });
     await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }, { n: 5, files: ["api/e.ts"] }], NOW - 30_000);
     runner(t, 5, "failure");
-    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining(`${first} failed on ${sha(2).slice(0, 7)}`) }]);
     runner(t, 4, "success");
     const out = await autoDeployTargetsCore(ctx);
     expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);

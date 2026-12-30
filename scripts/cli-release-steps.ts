@@ -48,6 +48,17 @@ export function stepDurations(log: string): StepTime[] {
   return times;
 }
 
+/**
+ * Why a job failed: the lines up to its first `##[error]`, from its job log, without their times. The log stays on the
+ * machine that cut the release, and these lines are what everyone else gets to see. Steps that run after a failure only
+ * clean up, so what they print is left out; a log with no error line gives its own end.
+ */
+export function failureLines(log: string, count = 25): string[] {
+  const lines = log.split("\n").map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "")).filter((l) => l.trim());
+  const error = lines.findIndex((l) => l.startsWith("##[error]"));
+  return (error < 0 ? lines : lines.slice(0, error + 1)).slice(-count);
+}
+
 /** The slowest steps, longest first, as one line: "Build and sign the binaries 141s · Install dependencies 26s". */
 export function slowestSteps(steps: StepTime[], count = 5): string {
   return [...steps].sort((a, b) => b.seconds - a.seconds).slice(0, count).map((s) => `${s.step} ${Math.round(s.seconds)}s`).join(" · ");

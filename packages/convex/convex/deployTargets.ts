@@ -45,7 +45,7 @@ import { liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { checkSuiteCi, ciOf, deliveredCi, greenCommitHolding, mergePick, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
-import { lastTriedDeploy, targetSending } from "./deploySendHold";
+import { lastTriedDeploy, sentOnceMoreAt, targetSending } from "./deploySendHold";
 export { requestTargetDeployCore };
 import { noteAutoHeld } from "./deployBehind";
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
@@ -323,7 +323,7 @@ export const forDeploy = query({
  * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
  * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
  * every older one, never a newer commit that passes after it; one that failed before it dispatched anything holds
- * nothing (lastTriedDeploy). Nothing is asked while the target's own last send on its machine
+ * nothing (lastTriedDeploy), and one that failed in its send command is sent once more (sentOnceMoreAt). Nothing is asked while the target's own last send on its machine
  * has not ended (targetSending), so a target's sends never pile up.
  *
  * A target that starts at merge (`start = "merge"`) goes before its verdict: the newest waiting commit whose CI is
@@ -355,7 +355,10 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     const failedAt = last?.status !== "failed" && !last?.path_cancelled ? undefined
       : last.sha === pick.sha ? pick.at
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
-    if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} ${last!.path_cancelled ? "was cancelled" : "failed"}${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
+    const failed = failedAt !== undefined && failedAt >= pick.at && last!.sha === pick.sha ? await ctx.db.get(last!._id) : null;
+    const again = failed && (await sentOnceMoreAt(ctx, failed));
+    if (again && again > Date.now()) { out.push({ target: t.name, why: `${last!.short_id} failed on ${pick.sha.slice(0, 7)}; sent once more after ${new Date(again).toISOString().slice(11, 16)} UTC` }); continue; }
+    if (!again && failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} ${last!.path_cancelled ? "was cancelled" : "failed"}${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     if (cooling) { out.push({ target: t.name, why: cooling }); continue; }
     const sending = await targetSending(ctx, t);
     if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }

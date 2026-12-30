@@ -46,7 +46,7 @@ import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { readChainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
 import { type Chain, untilRed } from "./ci/release-ci-watch";
-import { hostStepTimes, slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
+import { failureLines, hostStepTimes, slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
 import { diskLine, diskSaid, hostWork } from "./cli-release-disk";
 import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
 import { FINALIZE_PUBLISHING, SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
@@ -298,9 +298,12 @@ try {
       ["--os", "darwin", "--unsandboxed", "--input", `version=${version}`, ...(dryRun ? ["--input", "dry_run=true"] : []), ...(source !== workflowRef || !dryRun ? ["--input", `source_commit=${source}`] : [])], cutLocalDir);
     return dryRun ? run.code.then((done) => ({ done })) : untilRed(run.code, () => ciNow(source), () => endStation(run.pid), pollSeconds * 1000);
   });
-  if (mac === "local") recordSteps("cut", [path.join(cutLocalDir, "jobs", "build.log")]);
+  const cutLog = path.join(cutLocalDir, "jobs", "build.log");
+  if (mac === "local") recordSteps("cut", [cutLog]);
   if ("red" in cut) throw new CiRed(`${redOn(source, cut.red.row)}: the cut was stopped, nothing published`);
   const cutCode = cut.done;
+  // The job log is on this Mac only: what went wrong is printed here, so the deploy and its sessions show it.
+  if (cutCode !== 0 && mac === "local" && existsSync(cutLog)) console.log(`   why the cut failed:\n${failureLines(readFileSync(cutLog, "utf-8")).map((l) => `   | ${l}`).join("\n")}`);
   if (cutCode !== 0) throw new Error(`the cut ended ${cutCode === 1 ? "red" : "infra"} (log: ${path.join(out, "cut.log")})`);
 
   const manifest = { ...JSON.parse(kept(mac, cutLocalDir, "build", "release-manifest.json")), workflow_ref: workflowRef };
