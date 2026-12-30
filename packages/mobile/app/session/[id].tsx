@@ -178,6 +178,7 @@ import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
 import { buildCleanThread, canSetCleanChat, readAloudSourceOf, sessionCleanChat } from '@codecast/web/lib/cleanThread';
 import { cleanChatMessage } from '@/lib/cleanChatRows';
+import { LOOKING_BACK_PX, useFillCleanChat } from '@/lib/useFillCleanChat';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
@@ -2890,6 +2891,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     hasMoreAbove: hookHasMoreAbove,
     isLoadingOlder: hookIsLoadingOlder,
     loadOlder: hookLoadOlder,
+    olderFailed,
     hasMoreBelow,
     targetMode,
     isLoadingNewer,
@@ -4155,6 +4157,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     loadCooldownRef.current = true;
     setTimeout(() => { loadCooldownRef.current = false; }, 500);
   }, [loadingOlder, loadOlderMessages]);
+  const { onViewportHeight, onContentHeight } = useFillCleanChat({ on: cleanChatOn && initialScrollDone, hasMoreAbove: !!hasMoreAbove, loadingOlder: !!loadingOlder, loadingNewer: !!isLoadingNewer, olderFailed, oldestId: allMessages[0]?._id, load: handleLoadOlder });
 
   const handleJumpToEnd = useCallback(() => {
     if (!id || jumpingToEnd) return;
@@ -4231,7 +4234,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const progress = scrollHeight > clientHeight ? 1 - (offset / (scrollHeight - clientHeight)) : 0;
     reportScrollProgress(progress);
 
-    if (offset > 400 && !userScrolled) {
+    if (offset > LOOKING_BACK_PX && !userScrolled) {
       setUserScrolled(true);
     } else if (isNearBottom && userScrolled) {
       setUserScrolled(false);
@@ -4881,9 +4884,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           updateCellsBatchingPeriod={50}
           onLayout={(e) => {
             flatListLayoutHeightRef.current = e.nativeEvent.layout.height;
+            onViewportHeight(e.nativeEvent.layout.height);
           }}
           onContentSizeChange={(_w, h) => {
             lastContentHeightRef.current = h;
+            onContentHeight(h);
           }}
           // The list is inverted, so its header is the foot of the transcript:
           // what a hosted conversation waits on the person for.

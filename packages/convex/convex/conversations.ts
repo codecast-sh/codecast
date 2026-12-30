@@ -10,6 +10,7 @@ import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
+import { cleanChatCarry } from "./lib/cleanChat";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
 import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
@@ -6000,7 +6001,7 @@ export const forkConversation = mutation({
       model_from_default: original.model_from_default,
       ...claudeProfileCarry(original, authUserId, original.agent_type),
       ...codexProfileCarry(original, authUserId, original.agent_type),
-      clean_chat: original.clean_chat,
+      ...cleanChatCarry(original, authUserId),
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -6342,7 +6343,7 @@ export const forkFromMessage = mutation({
       model_from_default: isAgentSwitch ? undefined : original.model_from_default,
       ...claudeProfileCarry(original, userId, daemonAgentType),
       ...codexProfileCarry(original, userId, daemonAgentType),
-      clean_chat: original.clean_chat,
+      ...cleanChatCarry(original, userId),
       started_at: now,
       updated_at: now,
       message_count: 0,
