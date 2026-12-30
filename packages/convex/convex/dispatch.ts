@@ -46,7 +46,7 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
+import { checkConversationAccess, resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
@@ -82,8 +82,7 @@ import { docTypeChangeAllowed } from "@codecast/shared/docs";
 import { startHostedConversationFor } from "./assistant/start";
 import { castMachinesEnabledFor, startOnCastMachine } from "./castMachines";
 import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesSent } from "./quoteDrafts";
-import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
-import { composerSendContent } from "./sendAttribution";
+import { canSendProductMessage, parkForAttendingOwner, personSendContent, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { composerChannel } from "./pendingMessageWrites";
 import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
@@ -101,7 +100,7 @@ import {
   canFileConversation,
 } from "./buckets";
 import { advanceLocalViewRevision, runLocalCommand } from "./localFirstCommands";
-import { withoutCommandWrites } from "./lib/reconfigureWrites";
+import { withNameMarked, withoutCommandWrites } from "./lib/reconfigureWrites";
 import { RECEIPT_OWNS_SERVER_WRITE, hasReceiptCommandId, receiptCommandId, receiptLocalResult, receiptOrLegacyCommandId, runReceiptBackedCreate, validatedCreateContinuation } from "./dispatchReceipts";
 import { deleteRecordingRun } from "./callRecordings";
 import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./sessionOwners";
@@ -244,7 +243,7 @@ export const dispatch = mutation({
       !(hasReceiptCommandId(result) && RECEIPT_OWNS_SERVER_WRITE.has(action))
     ) {
       const close = EXPLICIT_CLOSE_ACTIONS.has(action);
-      await applyPatches(ctx, userId, withoutCommandWrites(action, actionArgs, patches), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs), chosen: answerChosen(action, actionArgs) });
+      await applyPatches(ctx, userId, withNameMarked(action, actionArgs, withoutCommandWrites(action, actionArgs, patches)), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs), chosen: answerChosen(action, actionArgs) });
     }
 
     const out = sideEffect ? await sideEffect(ctx, userId, actionArgs, result) : undefined;
@@ -441,6 +440,14 @@ export async function applyPatches(
         // it silently drops and the reconcile resurrects their dismiss forever.
         if (!permitted && doc && table === "conversations") {
           permitted = await isSessionOwner(ctx, doc._id as Id<"conversations">, userId);
+        }
+        // A session's name is shared metadata: a teammate who reads it may
+        // rename it, the bar `cast rename` holds (conversations.cliRenameSession).
+        // Only the name: anything else in the patch stays the owner's.
+        if (!permitted && doc && table === "conversations" && typeof safe.title === "string" && safe.title.trim()
+          && await checkConversationAccess(ctx, userId, doc as any) === "team") {
+          for (const k of Object.keys(safe)) if (k !== "title" && k !== "title_is_custom") delete safe[k];
+          permitted = true;
         }
         if (!permitted) continue;
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;
@@ -1548,7 +1555,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const conversation = await ctx.db.get(convId as Id<"conversations">);
     if (!conversation) throw new Error("conversation_deleted");
     if (!(await canSendProductMessage(ctx, userId, conversation))) throw new Error("Unauthorized");
-    return await enqueuePendingMessage(ctx, conversation, userId, { content: await composerSendContent(ctx, conversation._id, userId, content), client_id: clientId, human: true, ...composerChannel(typed) });
+    return (await parkForAttendingOwner(ctx, conversation, userId, { content, clientId })) ?? await enqueuePendingMessage(ctx, conversation, userId, { content: await personSendContent(ctx, conversation, userId, content), client_id: clientId, human: true, ...composerChannel(typed) });
   },
   releaseQueued: async (ctx, userId, [convId]: [string]) =>
     releaseQueuedForUser(ctx, userId, convId as Id<"conversations">),
@@ -1592,8 +1599,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // delivery poll, and wakes the conversation (un-dismiss, completed→active).
     const stampQuotes = quoteClientIds && clientId ? quoteClientIds : undefined;
     const waiting = await quotesWaiting(ctx, conversation._id, stampQuotes);
-    const queued = await enqueuePendingMessage(ctx, conversation, userId, {
-      content: await withTaskBrief(ctx, conversation, await composerSendContent(ctx, conversation._id, userId, content), clientId),
+    const queued = (await parkForAttendingOwner(ctx, conversation, userId, { content, clientId, images: imageIds })) ?? await enqueuePendingMessage(ctx, conversation, userId, {
+      content: await withTaskBrief(ctx, conversation, await personSendContent(ctx, conversation, userId, content), clientId),
       image_storage_ids: imageIds?.length ? (imageIds as any) : undefined,
       client_id: clientId,
       human: true,

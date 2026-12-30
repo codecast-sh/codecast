@@ -17,12 +17,26 @@ describe("command menu action coverage", () => {
     expect(hosted).toEqual(expect.arrayContaining(["rename", "session_pin", "session_favorite", "session_delete"]));
     expect(keys("session")).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "agent_handoff", "device"]));
   });
-  test("foreign and unresolved sessions expose reading and sharing only", () => {
-    for (const user of ["other", ""]) {
-      expect(keys("session", session, user)).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
-    }
-    expect(keys("session", { ...session, user_id: undefined, authorName: "Teammate" }, "me")).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
-    expect(keys("session", { ...session, user_id: undefined, is_own: false }, "me")).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
+  test("a teammate may rename, pin and label a session, and none of its owner's verbs show", () => {
+    const reader = ["rename", "session_pin", "session_unread", "bucket", "session_notify", "session_recap", "open", "newtab", "copy", "copylink", "forward"];
+    expect(keys("session", session, "other")).toEqual(reader);
+    expect(keys("session", { ...session, user_id: undefined, authorName: "Teammate" }, "me")).toEqual(reader);
+    expect(keys("session", { ...session, user_id: undefined, is_own: false }, "me")).toEqual(reader);
+  });
+  test("a share link reader and an unresolved viewer read and share only", () => {
+    const reading = ["open", "newtab", "copy", "copylink", "forward"];
+    expect(keys("session", session, "")).toEqual(reading);
+    expect(keys("session", { ...session, access_level: "shared", is_own: false }, "other")).toEqual(reading);
+  });
+  test("a person who handed their session to a teammate still steers it", () => {
+    const handed = keys("session", { ...session, is_own: true, owner_user_id: "teammate" });
+    expect(handed).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "agent_handoff", "model", "rename", "session_pin", "session_favorite"]));
+    expect(handed).not.toContain("session_stash");
+  });
+  test("a teammate's session pinned to the sidebar offers Unpin", () => {
+    const label = (pinned: boolean) => paletteActions("session", [session], "other", true, undefined, () => pinned).find((a) => a.key === "session_pin")!.label;
+    expect(label(false)).toBe("Pin session");
+    expect(label(true)).toBe("Unpin session");
   });
   test("a cloud agent session keeps its agent and its provider's model: no switch, no model picker, fork and hand off stay", () => {
     for (const cloud of [{ agent_type: "codex", session_id: "task_e_6abc48f2" }, { agent_type: "cursor", session_id: "bc-123" }]) {

@@ -2548,6 +2548,8 @@ diffs-container {
 :is(.electron-drag-region, .titlebar-head) textarea,
 :is(.electron-drag-region, .titlebar-head) select,
 :is(.electron-drag-region, .titlebar-head) [role="button"],
+:is(.electron-drag-region, .titlebar-head) [data-title-rename],
+:is(.electron-drag-region, .titlebar-head) [data-cc-page-rename],
 :is(.electron-drag-region, .titlebar-head) [role="tab"],
 :is(.electron-drag-region, .titlebar-head) [role="combobox"],
 :is(.electron-drag-region, .titlebar-head) [role="menuitem"],

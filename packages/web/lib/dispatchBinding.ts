@@ -22,6 +22,20 @@ import { captureError } from "./analytics";
 import { featureOffMessage } from "@platform/flags";
 import { TEAM_FEATURE_CATALOG } from "./teamFeatureRule";
 
+/**
+ * The server kept a teammate's words for the session's owner, who is in it
+ * (convex pendingMessages.parkForAttendingOwner): no turn will echo this send,
+ * so its bubble leaves, and the suggestion shows where the words are. The
+ * answer comes bare, or inside the send's command receipt.
+ */
+function noteSendWaitsForOwner(args: any, res: any): void {
+  if (!(res?.suggestion_id ?? res?.result?.suggestion_id) || !Array.isArray(args)) return;
+  const [convId, , , clientId] = args;
+  if (typeof convId !== "string" || typeof clientId !== "string") return;
+  useInboxStore.getState().retireSuggestedSend(convId, clientId);
+  toast("The owner is in this session, so your message waits for them", { id: `suggested:${convId}` });
+}
+
 /** The args of one `dispatch:dispatch` mutation call. */
 export type DispatchCallArgs = {
   action: string;
@@ -76,6 +90,7 @@ export function makeDispatchBinding(
       (res) => {
         settle({ ok: true });
         if (action === "answerDecision") releaseHeldAnswer(args?.[0], true);
+        if (action === "sendMessage") noteSendWaitsForOwner(args, res);
         // The server has the write: the locks it planted settle on whatever
         // the server answers since (store settleAckedLocks).
         const settled = locksSettledByAck(action, meta?.locks);
