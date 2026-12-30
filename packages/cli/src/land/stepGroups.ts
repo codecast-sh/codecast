@@ -1,4 +1,5 @@
 import type { EventEmitter } from "node:events";
+import { constants } from "node:os";
 import { spawn, type ChildProcess } from "../proc.js";
 import { sameProcess, snapshotProcessTableAsync, type ProcRow } from "../processTable.js";
 import { watchSteps } from "./stepProgress.js";
@@ -108,7 +109,8 @@ export async function stopThenRelease(stop: (ms: number) => Promise<boolean>, re
 
 /** Run a shell command, streaming nothing, capturing the tail of its output. stderr joins stdout inside the shell, so
  *  the capture keeps the order the command wrote in (two pipes read separately race). Given `onChild`, the command runs
- *  in a process group of its own, handed over so a caller can stop the whole group (the Merge station on SIGTERM). */
+ *  in a process group of its own, handed over so a caller can stop the whole group (the Merge station on SIGTERM). One
+ *  that a signal ended exits 128 + the signal, as a shell says it. */
 export function runShell(command: string, cwd: string, log: (line: string) => void, env: Record<string, string> = {}, onChild?: (child: ChildProcess) => void): Promise<{ code: number; output: string }> {
   return new Promise((resolve) => {
     const child = spawn("/bin/bash", ["-c", `exec 2>&1\n${command}`], { cwd, env: { ...process.env, CAST_SHIP: "1", ...env }, ...(onChild ? { detached: true } : {}) });
@@ -119,7 +121,7 @@ export function runShell(command: string, cwd: string, log: (line: string) => vo
     child.stderr.on("data", take);
     const started = Date.now();
     const tick = setInterval(() => log(`  ... ${command.split(" ")[0]} still running (${Math.round((Date.now() - started) / 1000)}s)`), 60_000);
-    child.on("close", (code) => { clearInterval(tick); resolve({ code: code ?? 1, output }); });
+    child.on("close", (code, signal) => { clearInterval(tick); resolve({ code: code ?? (signal ? 128 + constants.signals[signal] : 1), output }); });
     child.on("error", (err) => { clearInterval(tick); resolve({ code: 127, output: String(err) }); });
   });
 }

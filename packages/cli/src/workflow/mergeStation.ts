@@ -486,7 +486,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         await work.setup(stale);
         if (!setUpFrom || stale) setUpFrom = top;
       }
-      for (const step of steps) {
+      const killed = new Set<ShipDeployStep>();
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
         if (!(await leaseHeld())) return await fail(2, lostLease(step.name));
         if (latest() !== onto) { log(`${into} moved before ${step.name}; onto it again`); continue rounds; }
         log(`before the merge, ${step.name}: ${step.run}`);
@@ -494,6 +496,13 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
         if (r.code !== 0) {
           if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }
+          // Killed from outside (a host's memory guard, 2026-12-30), which says nothing about the change: once more, past the same checks.
+          if ((r.code === 143 || r.code === 137) && !killed.has(step) && !stopping.signal.aborted) {
+            log(`${step.name} was killed (exit ${r.code}), not by this landing; it runs once more`);
+            killed.add(step);
+            i--;
+            continue;
+          }
           return await fail(2, `before-merge step ${step.name} failed (exit ${r.code})${names ? ` (on a batch of ${batch.length + 1} landings: ${names}; it may be another landing's)` : ""}: ${tail(r.output) || "no output"}`);
         }
         deployed.set(step.name, { step, tip: top });
