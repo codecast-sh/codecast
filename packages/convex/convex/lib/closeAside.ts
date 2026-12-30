@@ -3,7 +3,7 @@
 // server's own read of the row, so a close the client guessed wrong never cuts
 // a turn off or drops a wake. Both sides only gather facts and ask the shared
 // closeInFlightReason. Pure reads, no writes; stopReaders alone schedules.
-import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
+import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts, type StopLoss } from "@codecast/shared/contracts";
 import { cascadeTakesDownRow, goesDownWithLead, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
@@ -229,6 +229,20 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
     }
   }
   return { queued, loopFresh, inProcessRun, turnLive, awaitingInput, limitParked, openBackgroundWork, fleetQueued };
+}
+
+/** What stopping this conversation would cut off or drop, itself first and
+ *  then each child its kill takes down (cascadeHideToNestedChildren's rule),
+ *  for the review a Done shows before it stops anything. */
+export async function stopLossesOnServer(ctx: { db: any }, conv: any, now: number): Promise<StopLoss[]> {
+  const group = (await nestedGroupOf(ctx, conv)).filter((c) => !c.standing_role_id && !c.inbox_killed_at && cascadeTakesDown(c, "inbox_dismissed_at", { forceKill: true }));
+  return Promise.all([conv, ...group].map(async (c): Promise<StopLoss> => {
+    const loss = { _id: String(c._id), title: c.title ?? null };
+    if (finishedByRow(c, now)) return { ...loss, reason: null, queued: false };
+    const facts = await inFlightFactsOnServer(ctx, c, now);
+    // The queue is told apart, so it never hides the work beside it.
+    return { ...loss, reason: closeInFlightReason({ ...facts, queued: false }), queued: facts.queued };
+  }));
 }
 
 // Pure decision for the conversation hide-transition hook (exported for tests).

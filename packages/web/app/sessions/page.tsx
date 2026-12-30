@@ -2,11 +2,13 @@ import { HibernatedMarker } from "../../components/HibernatedMarker";
 import { useHibernationCommands } from "../../hooks/useHibernationCommands";
 import { fleetBucket, hibernationCandidate, hibernationResultCounts } from "../../lib/hibernation";
 import { sessionCommandOutcome } from "@codecast/shared/contracts";
-import { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { SwitchReview, type SwitchLedger } from "../../components/consequential/ConsequentialSwitch";
-import { killSessionsLedger } from "../../components/consequential/ledgers";
-import { useQuery, useMutation } from "convex/react";
+import { bulkFinishLedger } from "./bulkFinish";
+import { readStopLosses } from "../../lib/stopLosses";
+import { requestDone } from "../../lib/requestDone";
+import { useConvex, useQuery, useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../../store/inboxStore";
 import { dormantActivityOf } from "../../lib/railActivity";
@@ -359,6 +361,7 @@ export function SessionsView() {
   // conversation row — the inbox's own synced sessions collection, joined by
   // id, so no second listInboxSessions subscription duplicates the sync.
   const inboxRows = useCollectionRows<InboxSession>("sessions", { sig: triageSig });
+  const convex = useConvex();
   const pruneSession = useMutation(api.managedSessions.unregisterManagedSession);
   // Local-first: patchConversation mutates conversations[id] synchronously and
   // rides applyPatches to Convex (inbox_pinned_at/inbox_dismissed_at aren't in
@@ -375,11 +378,14 @@ export function SessionsView() {
   const modern = useIsModernStyle();
   const [expandedSession, setExpandedSession] = useState<string | null>(null);
   // The bulk kill's review (destructive, fleet-wide) is open.
-  const [bulkConfirm, setBulkConfirm] = useState(false);
+  const [bulkConfirm, setBulkConfirm] = useState<{ rows: ClassifiedSession[]; ledger: SwitchLedger } | null>(null);
+  // What the bulk kill would lose is being read; a new view drops the answer.
+  const [bulkAsking, setBulkAsking] = useState(false);
+  const bulkAsk = useRef(0);
 
   // Reset the kill-all confirm whenever the visible set changes, so a pending
   // confirm can't apply to a different list than the one the user was looking at.
-  useEffect(() => { setBulkConfirm(false); setParkConfirm(false); }, [filter, triageFilter]);
+  useEffect(() => { bulkAsk.current++; setBulkAsking(false); setBulkConfirm(null); setParkConfirm(false); }, [filter, triageFilter]);
 
   const inboxById = useMemo(() => {
     const m = new Map<string, InboxSession>();
@@ -473,17 +479,17 @@ export function SessionsView() {
     }), 2000);
   }, []);
 
-  // A kill here is the same gesture as everywhere else: the store's kill
+  // A kill here is the same gesture as everywhere else: one row's Done asks
+  // what it would lose first (SessionDoneHost), and the store's kill
   // action paints the hide, records one undo entry with its Undo toast and
   // says which triggers died with it (useTriggerKillNotice).
-  const { killWithNotice, killManyWithNotice } = useTriggerKillNotice();
+  const { killManyWithNotice } = useTriggerKillNotice();
   const handleKill = useCallback(
     (s: ClassifiedSession) => {
       if (!s.conversation_id) return;
-      markBusy(s.session_id);
-      killWithNotice(s.conversation_id);
+      requestDone([String(s.conversation_id)], { ask: true });
     },
-    [killWithNotice, markBusy]
+    []
   );
 
   // Prune removes the stale DB row for a dead session. It does not touch any
@@ -567,18 +573,6 @@ export function SessionsView() {
     !commands.some(c => c.conversation_id === row.conversation_id && !c.executed_at)).slice(0, Math.max(0, 100 - commands.filter(c => !c.executed_at).length));
   const parkResults = commands.filter(c => parkRequests.includes(c._id));
   const parkCounts = hibernationResultCounts(parkResults);
-  const bulkKillCount = bulkRows.filter((s) => s.conversation_id).length;
-  const bulkPruneCount = bulkRows.length - bulkKillCount;
-  // The shared kill review, plus the stale rows the same press prunes.
-  const bulkKillBase = killSessionsLedger({
-    total: bulkKillCount,
-    working: bulkRows.filter((s) => s.conversation_id && s.workState === "working").map((s) => s.conversation_title || s.tmux_session || s.session_id.slice(0, 12)),
-  });
-  const bulkKillLedger: SwitchLedger = bulkKillCount === 0
-    ? { name: `Prune ${count(bulkPruneCount, "stale row")}`, subject: "No process left to stop", shift: null, figures: [{ value: String(bulkPruneCount), label: "prune" }], rows: [{ k: "Pruned", v: count(bulkPruneCount, "stale row") }], confirm: `Prune ${bulkPruneCount}`, keep: "Keep them" }
-    : bulkPruneCount > 0
-      ? { ...bulkKillBase, rows: [...bulkKillBase.rows, { k: "Pruned", v: count(bulkPruneCount, "stale row") }] }
-      : bulkKillBase;
 
   // The two presses' reviews, open or not, drawn by whichever header is up.
   const reviews = {
@@ -592,16 +586,27 @@ export function SessionsView() {
         }}
       />
     ),
-    kill: bulkConfirm && bulkRows.length > 0 && (
+    kill: bulkConfirm && (
       <SwitchReview
-        ledger={bulkKillLedger}
-        onClose={() => setBulkConfirm(false)}
-        onConfirm={() => { handleBulk(bulkRows); setBulkConfirm(false); }}
+        ledger={bulkConfirm.ledger}
+        onClose={() => setBulkConfirm(null)}
+        onConfirm={() => { handleBulk(bulkConfirm.rows); setBulkConfirm(null); }}
       />
     ),
   };
   const park = () => setParkConfirm(true);
-  const kill = () => setBulkConfirm(true);
+  // The review names what every row and its workers would lose, so it opens once that is read.
+  const kill = () => {
+    if (bulkAsking) return;
+    const rows = bulkRows;
+    const asked = ++bulkAsk.current;
+    setBulkAsking(true);
+    void readStopLosses(convex, rows.flatMap((s) => (s.conversation_id ? [String(s.conversation_id)] : []))).then((losses) => {
+      if (asked !== bulkAsk.current) return;
+      setBulkAsking(false);
+      setBulkConfirm({ rows, ledger: bulkFinishLedger(useInboxStore.getState(), rows, losses) });
+    });
+  };
   // Modern: the liveness split (active, idle, hibernated, dead) is on the
   // filter buttons under the header; the header says the total.
   const header = (
@@ -615,7 +620,7 @@ export function SessionsView() {
         <Button variant="outline" size="sm" disabled={!parkCandidates.length} onClick={park} aria-haspopup="dialog" title="Request parking for your idle sessions in this view; the daemon checks safety again">Hibernate idle ({parkCandidates.length})</Button>
         {reviews.park}
         {bulkRows.length > 0 && (
-          <Button variant="red" size="sm" onClick={kill} aria-haspopup="dialog" title="Stop every session in this view and keep the transcripts">
+          <Button variant="red" size="sm" onClick={kill} disabled={bulkAsking} aria-haspopup="dialog" title="Stop every session in this view and keep the transcripts">
             Finish all {bulkRows.length}
           </Button>
         )}

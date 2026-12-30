@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TaskRow } from "@codecast/web/components/triggerTasks";
-import { killLosses, killReview, reviewedKill } from "./sessionVerbs";
+import { killLosses, killReview, offersDone, reviewedKill } from "./sessionVerbs";
 
 // The real clock: a Kill review reads the session at the moment it is pressed.
 const NOW = Date.now();
@@ -41,6 +41,21 @@ describe("what Kill asks first", () => {
   });
 });
 
+describe("what the row alone cannot say", () => {
+  test("a message just sent asks first, before the row says it is queued", () => {
+    const pending = { [ID]: [{ content: "one more thing", timestamp: Date.now() }] };
+    expect(killReview(settled, [], {}, { pending })!.message).toContain("Unsent: Messages dropped");
+  });
+
+  test("the server's word on a thin row and its workers, and a session it could not check", () => {
+    const worker = { _id: "w", title: "Worker", reason: "live" as const, queued: false };
+    const own = { _id: ID, title: "Fix the sync", reason: null, queued: false };
+    expect(killReview(settled, [], {}, { losses: { [ID]: [own] } })).toBe(null);
+    expect(killReview(settled, [], {}, { losses: { [ID]: [own, worker] } })!.message).toContain("(Worker)");
+    expect(killReview(settled, [], {}, { losses: { [ID]: null } })!.message).toContain("Not checked");
+  });
+});
+
 describe("what ending several at once would lose", () => {
   test("names the canceled triggers and the cut-off turns, and nothing when there is nothing", () => {
     const other = { ...settled, _id: "d".repeat(32), title: "Still going", is_idle: false };
@@ -65,6 +80,11 @@ describe("one reviewed Kill for every phone surface (the menu, a Stashed row)", 
     expect(k.calls).toEqual(["ask Finish session: Fix the sync?"]);
     k.confirm();
     expect(k.calls).toEqual(["ask Finish session: Fix the sync?", `hold ${ID}`]);
+  });
+
+  test("a role's own session is not stopped: the server refuses it", () => {
+    expect(offersDone({ standing_role_id: "r1" })).toBe(false);
+    expect(run({ ...settled, standing_role_id: "r1" }, []).calls).toEqual([]);
   });
 
   test("a session with nothing to lose goes straight behind the undo bar", () => {

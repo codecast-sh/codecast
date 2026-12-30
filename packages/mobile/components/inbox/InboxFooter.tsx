@@ -7,6 +7,7 @@ import { HiddenSessionRow } from '@/components/inbox/HiddenSessionRow';
 import { TriggerRows, stampTriggersSeen } from '@/components/TriggerDock';
 import { isTriggerFailing, type TriggerRow } from '@codecast/web/components/triggerTasks';
 import type { InboxSession } from '@codecast/web/store/inboxStore';
+import { offersDone } from '@/lib/sessionVerbs';
 
 /** What is out of the way, under the inbox list: the schedules, the stashed
  *  and the closed. One quiet line of counts, each opening its rows below. A
@@ -66,7 +67,7 @@ export function InboxFooter({ triggers, unreadTriggers, stashed, closed, heldKil
               variant="stashed"
               onPress={() => onOpen(s._id)}
               onRestore={() => onRestore(s._id)}
-              onKill={() => onKill(s)}
+              onKill={offersDone(s) ? () => onKill(s) : undefined}
               held={heldKillId === s._id}
             />
           ))}
