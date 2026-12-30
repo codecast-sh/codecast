@@ -17,7 +17,7 @@ const post = (w: World, changes: unknown[], over: Record<string, unknown> = {}):
   api_token: w.token("owner"), team_id: w.ids.team, title: `From ${SECRET} to ${NEW}`, summary_md: `The ${SECRET} goes.`, mode: "review", from_session: "sess-harbor", changes, ...over,
 } as any);
 const read = (w: World, who: Who, id = "op-1"): Promise<any> => w.as(who).query(api.orgProposals.get, { proposal: id });
-const list = async (w: World, who: Who): Promise<any[]> => ((await w.as(who).query(api.orgProposals.list, { team_id: w.ids.team })) as any).proposals;
+const list = async (w: World, who: Who): Promise<any[]> => ((await w.as(who).query(api.orgProposals.list, { team_id: w.ids.team, open_changes: true })) as any).proposals;
 const log = async (w: World, who: Who): Promise<any> => {
   const out: any = await w.as(who).query(api.orgChanges.list, { team_id: w.ids.team });
   return [out, ...(await Promise.all(out.entries.map((e: any) => w.as(who).query(api.orgChanges.get, { batch: e.batch }))))];

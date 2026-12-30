@@ -3,7 +3,7 @@
 // the proposal is read: every surface that shows one, or sends words from one
 // somewhere, takes it from here and names who reads it.
 import { closeOrgProposal } from "@codecast/shared/contracts/closedProposal";
-import { describeOrgChange } from "@codecast/shared/contracts/orgProposal";
+import { describeOrgChange, orgChangeDependencies } from "@codecast/shared/contracts/orgProposal";
 import type { DocViewer } from "./limitedDoc";
 import { allRolesInBoundary } from "./orgAccess";
 import { textLimitedFrom } from "./roleDocs";
@@ -71,3 +71,19 @@ export async function proposalNamesFor<B extends { proposal?: { id: any; title?:
     ask: batch.ask ? { ...batch.ask, title: words(batch.ask.title) } : undefined,
   };
 }
+
+/** A proposal's change rows as a client draws them: each with its line and what it depends on. */
+export function changeRowsForClient(rows: any[]) {
+  const depends = orgChangeDependencies(rows.filter((c) => c.status !== "removed").map((c) => ({ seq: c.seq, change: c.change })));
+  return rows.map((c) => ({ ...c, line: describeOrgChange(c.change), depends: depends[c.seq] }));
+}
+
+// A removed change (S18) is neither to decide nor decided: the page shows
+// it struck through, and "N of M decided" shrinks by it.
+export const countsOf = (all: any[]) => ({
+  total: all.filter((c) => c.status !== "removed").length,
+  decided: all.filter((c) => c.status !== "proposed" && c.status !== "removed").length,
+  applied: all.filter((c) => c.status === "applied").length,
+  failed: all.filter((c) => c.status === "failed").length,
+  skipped: all.filter((c) => c.status === "skipped").length,
+});

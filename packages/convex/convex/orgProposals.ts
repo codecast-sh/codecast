@@ -62,7 +62,7 @@ import { orgAppliedDiff } from "@codecast/shared/contracts/orgChange";
 import { humanizeConvexError } from "@codecast/shared/contracts/convexErrors";
 import { charterToEdit } from "./lib/roleCharter";
 import { roleDocLimited } from "./lib/roleDocs";
-import { changeLineFor, proposalAsReadBy, refuseClosedAccept } from "./lib/closedProposals";
+import { changeLineFor, changeRowsForClient, countsOf, proposalAsReadBy, refuseClosedAccept } from "./lib/closedProposals";
 
 // Staffing proposals (docs/architecture/org-staffing.md S4): a set of changes
 // to the chart with a rationale each, authored by an agent or a person and
@@ -356,12 +356,6 @@ async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"], readerId: I
   }
 }
 
-/** A proposal's change rows as a client draws them: each with its line and what it depends on. */
-function changeRowsForClient(rows: ChangeRow[]) {
-  const depends = orgChangeDependencies(rows.filter((c) => c.status !== "removed").map((c) => ({ seq: c.seq, change: c.change })));
-  return rows.map((c) => ({ ...c, line: describeOrgChange(c.change), depends: depends[c.seq] }));
-}
-
 export async function readProposal(ctx: Ctx, userId: Id<"users">, ref: string): Promise<any | null> {
   const proposal = await findProposal(ctx, ref);
   if (!proposal || !(await userCanAccessRole(ctx, userId, hostShape(proposal)))) return null;
@@ -392,16 +386,6 @@ async function enrichThread(ctx: Ctx, proposal: ProposalRow, readerId: Id<"users
   const title = (await linkReaderFor(ctx, readerId).may("conversations", conv)) ? conv.title ?? undefined : undefined;
   return { thread: { conversation_id: String(conv._id), short_id: conv.short_id ?? undefined, title }, thread_conversation_id: String(conv._id) };
 }
-
-// A removed change (S18) is neither to decide nor decided: the page shows
-// it struck through, and "N of M decided" shrinks by it.
-const countsOf = (all: ChangeRow[]) => ({
-  total: all.filter((c) => c.status !== "removed").length,
-  decided: all.filter((c) => c.status !== "proposed" && c.status !== "removed").length,
-  applied: all.filter((c) => c.status === "applied").length,
-  failed: all.filter((c) => c.status === "failed").length,
-  skipped: all.filter((c) => c.status === "skipped").length,
-});
 
 /** Where a proposal came from (S15), and nothing else: the queue card and
  *  the decision page name the author of a proposal they only link to, and
