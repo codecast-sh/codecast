@@ -7,7 +7,8 @@ import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
 import { daemonHeartbeat } from "./users";
 import { performRequestDeviceUpdate, requestDeviceUpdate } from "./devices";
-import { selfUpdateBeatPatch, updateRequestFor, updateStatusArg } from "./lib/deviceUpdate";
+import { selfUpdateBeatPatch, updateRequestFor } from "./lib/deviceUpdate";
+import { heartbeatUpdateStatus } from "./lib/heartbeatFields";
 
 const USER = "users_1" as any;
 const TOKEN = "laptop-token";
@@ -225,9 +226,9 @@ describe("what a beat says of trigger pins (devices.run_pins)", () => {
   });
 
   test("a run's status of an unknown shape is dropped, and a known one is cut to what the row takes", () => {
-    expect(updateStatusArg(undefined)).toBeUndefined();
-    expect(updateStatusArg({ state: "paused" })).toBeUndefined();
-    expect(updateStatusArg({ state: "failed", error: "x".repeat(600), at: "now" })).toEqual({ state: "failed", error: "x".repeat(500), at: undefined });
-    expect(updateStatusArg({ state: "installing", at: 5 })).toEqual({ state: "installing", error: undefined, at: 5 });
+    expect(heartbeatUpdateStatus(undefined)).toBeUndefined();
+    expect(heartbeatUpdateStatus({ state: "paused" })).toBeUndefined();
+    expect(heartbeatUpdateStatus({ state: "failed", error: "x".repeat(600), at: "now" })).toEqual({ state: "failed", error: "x".repeat(500), at: undefined });
+    expect(heartbeatUpdateStatus({ state: "installing", at: 5 })).toEqual({ state: "installing", error: undefined, at: 5 });
   });
 });
