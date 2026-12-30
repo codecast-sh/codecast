@@ -82,6 +82,7 @@ export type RunInput = {
   cache?: string;
   /** Every secret value the runner may hand out; each job gets only those ci.toml grants it. */
   secrets: Record<string, string>;
+  given?: ReadonlyMap<string, string>;
   executor: Executor;
   masker: Masker;
   /** Only these jobs (and what they need); the verdict is then partial and never recorded as the sha's. */
@@ -390,7 +391,7 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
   const granted: Record<string, string> = {};
   for (const name of jobSecrets(config, id)) {
     const s = config.secrets[name]!;
-    const token = s.github_app?.given && input.secrets[s.github_app.given];
+    const token = !input.executor.sandboxed && s.github_app?.given && input.given?.get(s.github_app.given);
     if (token) granted[name] = token;
     else if (s.github_app) {
       const key = input.secrets[s.github_app.key_secret];

@@ -15,6 +15,8 @@ export type FinalizeInputs = {
   dry_run: boolean;
 };
 
+export const finalizeConfig = (dryRun: boolean) => dryRun ? ".codecast/release/finalize-dry.toml" : ".codecast/release/finalize.toml";
+
 export function finalizeArgs(inputs: Omit<FinalizeInputs, "workflow_ref">): string[] {
   const { version, source_commit, artifact_manifest, uploaded_after, ci_verdict, dry_run } = inputs;
   return Object.entries({ version, source_commit, artifact_manifest, uploaded_after, wait_minutes: "30", ci_verdict,
@@ -49,10 +51,10 @@ const TAG_AND_PUBLISH_MS = 15 * 60_000;
 
 /** What the job hears when it asks for a new token before the tag. 204: go on with the one it has. */
 export function renewed(first: ReleaseToken, now: ReleaseToken): Response {
-  if (now && "token" in now) return new Response(now.token);
+  if (first && "refused" in first) return new Response(null, { status: 409 });
+  if (now) return "token" in now ? new Response(now.token) : new Response(null, { status: 409 });
   // Began on the App's key: that token is as good as it was.
-  if (!first || !("token" in first)) return new Response(null, { status: 204 });
-  if (now) return new Response(null, { status: 409 });
+  if (!first) return new Response(null, { status: 204 });
   // The server or the key service does not answer: the first token serves while it lasts long enough.
   return new Response(null, { status: first.expires_at - Date.now() > TAG_AND_PUBLISH_MS ? 204 : 503 });
 }
@@ -97,13 +99,14 @@ async function finalize(sha: string, deploy: string) {
   const inputs: FinalizeInputs = JSON.parse(data);
   if (inputs.workflow_ref !== sha) throw new Error("The cut and Linux name different workflow revisions");
   const first = await askReleaseToken(deploy);
-  const given = first && "token" in first ? first.token : undefined;
+  if (first && "refused" in first) throw new Error(first.refused || "Release token refused");
+  const given = first?.token;
   console.log(given ? "GitHub token: given by the server for this release"
-    : `GitHub token: made from the App's key in the Vault (${first && "refused" in first ? first.refused : "the server gave none"})`);
+    : "GitHub token: using the Vault fallback because the server gave no answer");
   return withPublishClaim(async () => (await phase("publishing").exited) === 0, async socket => {
     const out = join(dirname(socket), "ci");
     const job = Bun.spawn(["cast", "ci", "run", inputs.workflow_ref, "--unsandboxed", "--out", out, "--repo", process.cwd(),
-      "--workflow", ".github/workflows/finalize-cli-release.yml", "--config", join(process.cwd(), ".codecast/release/finalize.toml"),
+      "--workflow", ".github/workflows/finalize-cli-release.yml", "--config", join(process.cwd(), finalizeConfig(inputs.dry_run)),
       ...finalizeArgs(inputs), "--input", `deploy=${deploy}`, "--input", `publish_socket=${socket}`],
       { env: { ...process.env, CAST_RELEASE_TOKEN: given }, stdout: "inherit", stderr: "inherit" });
     const code = await job.exited;

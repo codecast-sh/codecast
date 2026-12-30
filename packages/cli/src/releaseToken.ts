@@ -18,7 +18,8 @@ export async function printReleaseToken(
     answer = await post("/cli/deploys/release-token", { deploy });
   } catch (error) {
     err(`No release token: ${error instanceof Error ? error.message : String(error)}`);
-    return 1;
+    const status = error instanceof Error && "status" in error ? error.status : undefined;
+    return status === 401 || status === 403 ? RELEASE_TOKEN_REFUSED : 1;
   }
   if (typeof answer?.refused === "string") {
     err(`No release token: ${answer.refused}`);

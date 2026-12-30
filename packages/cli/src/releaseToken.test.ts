@@ -1,3 +1,4 @@
+import { apiPost } from "./castApi";
 import { expect, test } from "bun:test";
 import { printReleaseToken } from "./releaseToken";
 
@@ -20,4 +21,17 @@ test("a token goes to the pipe alone", async () => {
   const r = await run(async () => ({ token: "ghs_x", expires_at: 5 }));
   expect(r).toMatchObject({ code: 0, err: "" });
   expect(JSON.parse(r.out)).toEqual({ token: "ghs_x", expires_at: 5 });
+});
+
+test("HTTP authentication and device refusals stop release, while an outage permits fallback", async () => {
+  for (const status of [401, 403, 503]) {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ error: "denied" }, { status }) });
+    try {
+      const deps = { getCliEndpoint: () => ({ siteUrl: server.url.origin, apiToken: "fixture" }), detectCurrentSessionId: () => null };
+      const result = await run(() => apiPost(deps, "/cli/deploys/release-token", { deploy: "dp-2" }, { exitOnError: false, retries: 0 }));
+      expect(result).toMatchObject({ code: status === 503 ? 1 : 3, out: "" });
+    } finally {
+      server.stop(true);
+    }
+  }
 });

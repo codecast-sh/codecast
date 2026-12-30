@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { finalizeArgs, renewed, withPublishClaim } from "./cli-release-finalize";
+import { finalizeArgs, finalizeConfig, renewed, withPublishClaim } from "./cli-release-finalize";
+
+test("the Vault fallback grants only contents, read-only for dry runs", () => {
+  const config = (dry: boolean) => Bun.TOML.parse(readFileSync(new URL("../" + finalizeConfig(dry), import.meta.url), "utf8")) as any;
+  const live = config(false), dry = config(true);
+  expect(live.repository).toBe("codecast-sh/codecast");
+  expect(live.secrets.GITHUB_TOKEN.github_app.permissions).toEqual({ contents: "write" });
+  live.secrets.GITHUB_TOKEN.github_app.permissions.contents = "read";
+  expect(dry).toEqual(live);
+});
 
 test("only workflow inputs travel from the cut and the manifest stays one argument", () => {
   const artifact_manifest = JSON.stringify({ name: "a b", version: "1.2.3" });
@@ -57,7 +66,9 @@ test("a machine refused the second token stops, and one that got no answer goes 
   expect(status(ending, null)).toBe(503);
   expect(status(lasting, null)).toBe(204);
   // It began on the App's key, whose token the server knows nothing of.
-  expect([status(null, null), status({ refused: "old server" }, { refused: "old server" })]).toEqual([204, 204]);
+  expect(status(null, null)).toBe(204);
+  expect(status(null, { refused: "expired" })).toBe(409);
+  expect(status({ refused: "moved" }, { refused: "expired" })).toBe(409);
   const got = renewed(ending, { token: "ghs_second", expires_at: 1 });
   expect([got.status, await got.text()]).toEqual([200, "ghs_second"]);
 });
@@ -113,7 +124,7 @@ test.skipIf(process.platform !== "linux")("Linux runs the newer workflow on the 
   writeFileSync(join(root, "bun"), `#!/bin/bash
 [[ "$CODECAST_NO_AUTO_UPDATE" == 1 ]] || exit 4
 [[ "$*" == *"line deploy send-phase dp-2 preparing" ]] && { echo "$INPUTS"; exit 0; }
-[[ "$*" == *"line deploy release-token dp-2" ]] && { [[ -n "$ANSWER" ]] || { echo "No release token: dp-2 is not being sent" >&2; exit 3; }; echo "$ANSWER"; exit 0; }
+[[ "$*" == *"line deploy release-token dp-2" ]] && { [[ -n "$ANSWER" ]] || exit 1; [[ "$ANSWER" != refused ]] || { echo "No release token: dp-2 is not being sent" >&2; exit 3; }; echo "$ANSWER"; exit 0; }
 [[ "$*" == *"line deploy send-phase dp-2 publishing" && "$MOVED" == no ]]
 `, { mode: 0o755 });
   writeFileSync(join(root, "cast"), `#!/bin/bash
@@ -126,14 +137,19 @@ echo "token=\${CAST_RELEASE_TOKEN:-none}"
 curl -fs --unix-socket "$socket" -X POST http://localhost/publish
 echo "published $(curl -s -w '%{http_code}' --unix-socket "$socket" -X POST http://localhost/token)"
 `, { mode: 0o755 });
-  for (const [MOVED, ANSWER] of [["no", ""], ["yes", ""], ["no", '{"token":"ghs_given","expires_at":9}']] as const) {
+  for (const [MOVED, ANSWER] of [["no", "refused"], ["no", ""], ["yes", ""], ["no", '{"token":"ghs_given","expires_at":9}']] as const) {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "cli-release-finalize.ts"), workflow], {
       cwd: root, env: { HOME: root, PATH: root + ":/usr/bin:/bin", CAST_DEPLOY_ID: "dp-2", MOVED, ANSWER, CAST_RELEASE_TOKEN: "ghs_inherited", INPUTS: JSON.stringify(inputs) },
-      stdout: "pipe", stderr: "inherit",
+      stdout: "pipe", stderr: "pipe",
     });
-    // A refused machine goes on with the App's key for now, and never with a token its environment happened to hold.
+    if (ANSWER === "refused") {
+      expect(await new Response(child.stdout).text()).toBe("");
+      expect(await new Response(child.stderr).text()).toContain("dp-2 is not being sent");
+      expect(await child.exited).toBe(1);
+      continue;
+    }
     expect((await new Response(child.stdout).text()).trim().split("\n")).toEqual([
-      ANSWER ? "GitHub token: given by the server for this release" : "GitHub token: made from the App's key in the Vault (No release token: dp-2 is not being sent)",
+      ANSWER ? "GitHub token: given by the server for this release" : "GitHub token: using the Vault fallback because the server gave no answer",
       `token=${ANSWER ? "ghs_given" : "none"}`,
       ...(MOVED === "no" ? [`published ${ANSWER ? "ghs_given200" : "204"}`] : []),
     ]);
