@@ -31,6 +31,12 @@ export async function roundRefusal(ctx: { db: any }, userId: Id<"users">, device
   return `${placeName(device)} is set to take no change runs (change_checks.per_machine is 0 there). ${takes.length ? `Machines that take them: ${takes.map(placeName).join(", ")}; name one with --device` : "None of your machines that are online takes them now"}`;
 }
 
+/** Refuse a detached start before writes when its chosen machine takes no rounds. A pooled start already checked its destination. */
+export async function assertRoundRoom(ctx: { db: any }, userId: Id<"users">, device: any, o: { needs: readonly string[]; now: number; what: string }): Promise<void> {
+  const refusal = device ? await roundRefusal(ctx, userId, device, o) : null;
+  if (refusal) throw new Error(`${o.what} did not start: ${refusal}`);
+}
+
 /** The person's own flow of that name, which a start that names no row runs. */
 export const flowNamed = async (ctx: { db: any }, userId: Id<"users">, name: string | undefined): Promise<any> =>
   (await ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect()).find((w: any) => w.name === name);

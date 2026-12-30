@@ -5,7 +5,7 @@
 // happened to start them, while others stood free.
 import { flowRepositoryOf } from "@codecast/shared/contracts";
 import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
-import { missingAgentOn } from "./linePlacement";
+import { missingAgentOn, takesNoRounds } from "./linePlacement";
 import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
 
 /** What `place_device` says for "any machine that can". */
@@ -66,7 +66,7 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const fit: Array<{ place: Extract<DevicePlace, { device: string }>; rank: [number, number, number] }> = [];
   for (const d of devices) {
-    if (!d.is_remote || d.reserved_for || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now)) continue;
+    if (!d.is_remote || d.reserved_for || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs)) continue;
     const place = placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now });
     if ("refusal" in place || compareVersions(d.cli_version || d.version, ANY_MACHINE_MIN_CLI) < 0) continue;
     fit.push({ place, rank: await reluctance(ctx, d, o.now) });

@@ -43,6 +43,21 @@ describe("a change nobody named a machine for", () => {
     expect(await w.run(run_id)).toMatchObject({ runner_device: "free", project_path: "/src/free", status: "pending" });
   });
 
+  test("automatic placement and a failed start's replacement skip machines set to no check rounds", async () => {
+    const w = await world([box("no-rounds", { settings: { change_checks_per_machine: 0 } }), box("a"), box("b")]);
+    await w.t.run((ctx) => ctx.db.insert("workflows", { user_id: w.me, slug: "change", name: "change", source: "", nodes: [{ id: "verify", type: "command", machine_slot: "change_checks" }], edges: [], created_at: 1, updated_at: 1 } as any));
+    expect(await w.t.query(api.runPlacement.check, { api_token: "t", place_device: "any", place_origin: ORIGIN, workflow_name: "change", nodes: [{ type: "command", machine_slot: "change_checks" }] })).toMatchObject({ project_path: expect.stringMatching(/^\/src\/[ab]$/) });
+    const { run_id } = (await w.start()) as any;
+    const first = (await w.run(run_id)).runner_device;
+    expect(["a", "b"]).toContain(first);
+    expect((await w.run(run_id)).anywhere.needs).toContain("slot:change_checks");
+    await w.fails(run_id, first);
+    expect((await w.run(run_id)).runner_device).toBe(first === "a" ? "b" : "a");
+    await w.fails(run_id, (await w.run(run_id)).runner_device);
+    expect(await w.run(run_id)).toMatchObject({ status: "failed" });
+    expect(await w.orders()).not.toContain("no-rounds");
+  });
+
   test("keeps the repository's name and nothing else of a remote that holds a password", async () => {
     const w = await world([box("a")]);
     const { run_id } = (await w.start({ place_origin: "https://ada:s3cr@t-word@github.com/codecast-sh/codecast.git" })) as any;
