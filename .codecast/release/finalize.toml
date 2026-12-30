@@ -14,6 +14,7 @@ CLI_RELEASE_RUNNER = "codecast"
 # and the GitHub release. The server gives the machine sending the release a token for it (packages/convex/convex/
 # releaseToken.ts), and scripts/cli-release-finalize.ts starts the run with it. Only without one is the key read and a
 # token made from it here. That way out goes, with the Vault entry, once a release has gone out on the server's token.
+# That key is one of its own, not the one the backend signs with (docs/architecture/vault.md "The GitHub App's key").
 [secrets.GITHUB_APP_PRIVATE_KEY]
 vault = "github-app-private-key"
 jobs = []
