@@ -20,6 +20,7 @@ const deps: GroupDeps = {
   resolveProjectId: async () => "p",
   readConfig: () => null,
   flow: { cliPost: async () => null, callingSession: () => undefined, subjectSession: async () => undefined, realCwd: () => process.cwd(), readWorkspace: async () => ({ kind: "personal" }), directoryWorkspace: async () => ({ ws: { kind: "personal" }, ownsDefault: false, personal: false }), writeWorkspace: async () => ({ kind: "personal" }), requireFlows: async () => {} },
+  goal: { cliPost: async () => null, tryCliPost: async () => null, resolveProjectId: async () => "p", readWorkspace: async () => ({ kind: "personal" }), writeWorkspace: async () => ({ kind: "personal" }), printJson: () => {}, formatRelativeTime: () => "", projectIcons: {} },
 };
 
 function freshProgram(): Command {
