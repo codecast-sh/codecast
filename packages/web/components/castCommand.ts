@@ -696,6 +696,11 @@ export function parseCastCommandString(rawCommand: string): ParsedCastCommand | 
   return null;
 }
 
+/** How many cast commands a raw shell command runs. The row leads with the first, and says how many ran beside it. */
+export function castCommandCount(rawCommand: string): number {
+  return splitShellSegments(unwrapShellCommand(rawCommand.trim())).filter((s) => /^cast\s+\w/.test(stripCommandPrefixes(s))).length;
+}
+
 /**
  * What a `cast say` told the person (packages/cli/src/sayCommand.ts): the
  * heredoc body, or the words of its argument with the shell quoting undone.

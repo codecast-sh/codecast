@@ -14,6 +14,7 @@ import { codeFont } from '@/constants/fonts';
 import { EntityPill } from '@/components/EntityPill';
 import { CollapsibleBody, blendOver } from '@/components/CollapsibleBody';
 import {
+  castCommandCount,
   extractCastBodyParts,
   extractChatSendArgs,
   extractDecideArgs,
@@ -28,7 +29,7 @@ import {
   type ParsedCastCommand,
 } from '@codecast/web/components/castCommand';
 import { decideOutputId } from '@codecast/web/components/conversation/classify';
-import { flowCommandTarget, pipelineCommandRepo } from '@codecast/web/lib/line/flowCommandOutput';
+import { dryRunLine, flowCommandTarget, pipelineCommandRepo } from '@codecast/web/lib/line/flowCommandOutput';
 import { editFromOutput } from '@codecast/web/lib/line/flowEditFence';
 import { FlowCard, FlowEditCard, FlowPipelineCard, FlowRunCard } from './FlowCard';
 import { stripAnsiCodes } from '@codecast/web/lib/ansi';
@@ -122,23 +123,26 @@ export function CastCommandBlock({ callId, conversationId, cast, output, isError
   const status = isError ? <RNText style={[styles.small, { color: Theme.red }]}>failed</RNText> : null;
 
   // `cast flow run|show|validate`: the run it started, live, or the flow itself (flows.md FL6), one the session
-  // wrote on stdin included. A dry run started nothing: it draws the flow over what it would run on.
+  // wrote on stdin included. A dry run started nothing: it draws the flow under one line on what it would run on.
   if (cat === 'flow') {
     const target = flowCommandTarget(subcommand, args, output, !!isError);
-    const said = target.dryRun ? stripAnsiCodes(output).trim() : '';
     // `edit` draws the edit it made (pipeline.md PL5), `pipeline` the repository's pipeline (PL6).
     const made = subcommand === 'edit' && !isError ? editFromOutput(output) : null;
     const repo = subcommand === 'pipeline' ? pipelineCommandRepo(output, !!isError) : null;
+    // One shell command can run several cast commands; the row and its card are the first one's.
+    const beside = castCommandCount(cast.raw) - 1;
+    const would = target.dryRun && !made ? dryRunLine(output) : null;
     return (
       <RNView style={styles.row}>
         <TouchableOpacity activeOpacity={0.6} onPress={() => setOpen((o) => !o)} style={styles.head}>
           <Feather name="shuffle" size={12} color={color} />
           <RNText style={[styles.label, { color }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>flow {subcommand}</RNText>
-          {target.flow && !made && !repo ? <RNText style={styles.summaryMuted} numberOfLines={1}>{target.flow}{target.dryRun ? ' · dry run' : ''}</RNText> : null}
+          {(target.flow || target.dryRun) && !made && !repo ? <RNText style={styles.summaryMuted} numberOfLines={1}>{[target.flow, target.dryRun ? 'dry run' : null].filter(Boolean).join(' · ')}</RNText> : null}
+          {beside > 0 ? <RNText style={styles.summaryMuted} accessibilityLabel={`${beside} more in this call`}>+{beside}</RNText> : null}
           {status}
         </TouchableOpacity>
+        {would ? <RNText style={styles.summaryMuted}>{would}</RNText> : null}
         {made ? <FlowEditCard edit={made.edit} diff={made.diff} dryRun={target.dryRun} /> : repo ? <FlowPipelineCard repository={repo} /> : target.runId ? <FlowRunCard runId={target.runId} /> : target.flow && !isError && (subcommand === 'show' || subcommand === 'validate' || target.dryRun) ? <FlowCard slug={target.flow} conversationId={conversationId} /> : null}
-        {said && !open && !made ? <RNText style={styles.rawOut}>{said}</RNText> : null}
         {raw}
       </RNView>
     );
