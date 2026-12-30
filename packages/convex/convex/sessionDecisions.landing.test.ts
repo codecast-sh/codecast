@@ -156,7 +156,7 @@ test("an answered card that names only a task has it looked at again only when t
     const w = world("driver");
     w.tables.code_changes = changes;
     await w.card({ session: "sess-ask" });
-    expect((await answerCore(w.ctx, { userId: HOST }, { decision_id: "sd-1", answer_index: 0 })).error).toBeUndefined();
+    expect((await answerCore(w.ctx, { userId: HOST, signed_in: true }, { decision_id: "sd-1", answer_index: 0 })).error).toBeUndefined();
     // What codeChangesSweep.settle is scheduled with, and nothing else is.
     return w.scheduled.map((j) => j.args).filter((a) => !!a && Object.keys(a).join() === "task_id");
   };

@@ -47,3 +47,50 @@ test("a change with no presenter still requires a personal Ship", async () => {
   expect(await answer({})).toContain("signed in");
   expect(await answer({ signed_in: true })).toBeNull();
 });
+
+type Word = "none" | "waiting" | "person" | "token" | "outside" | "agent" | "Revise";
+async function paired(own: Word, other: Word, newer: boolean, same: boolean) {
+  const w = await world();
+  const change = await w.change(1);
+  const old = await w.runOn(1, { change_id: change });
+  await w.run((db) => db.patch(old, { status: "failed" }));
+  const run = await w.runOn(2, { change_id: change });
+  async function card(id: typeof run, word: Word, at: number, shown: string) {
+    if (word === "none") return;
+    const by = { kind: "user", id: word === "outside" ? w.bob : w.ann,
+      ...(word === "agent" ? { agent_tab: true } : word === "token" ? { by_token: true } : {}) };
+    await w.run((db) => db.insert("session_decisions", {
+      user_id: w.ann, conversation_id: w.sessionId, session_id: "s", question: "Ship?",
+      options: [{ label: "Ship" }, { label: "Revise" }], blocking: true, created_at: at,
+      workflow_run_id: id, change_id: change, shown_head: shown,
+      ...(word === "waiting" ? { status: "pending" } :
+        { status: "answered", answer_index: word === "Revise" ? 1 : 0, answered_by: by, resolved_at: at }),
+    }));
+  }
+  await card(run, own, 5, head);
+  await card(old, other, newer ? 9 : 3, same ? head : SHA("b"));
+  return w.on(async (ctx) => shipAsked(ctx, await ctx.db.get(run), head));
+}
+
+for (const own of ["token", "outside"] as const) {
+  for (const [label, other, same] of [["Revise", "Revise", true], ["Ship of another commit", "person", false],
+    ["Ship of this commit", "person", true]] as const) {
+    test(own + " Ship followed by a person's " + label + " on another run", async () => {
+      const { refused } = await paired(own, other, true, same);
+      if (other === "Revise") expect(refused).toContain("Revise");
+      else if (!same) expect(refused).toContain("showed");
+      else expect(refused).toBeNull();
+    });
+  }
+}
+
+test("the last eligible answer must cover the landing when this run asked", async () => {
+  const words: Word[] = ["none", "waiting", "person", "token", "outside", "agent", "Revise"];
+  for (const own of words) for (const other of words) for (const newer of [false, true]) for (const same of [false, true]) {
+    const superseded = newer && (other === "person" || other === "Revise");
+    const allowed = own === "none" || (own !== "waiting" &&
+      (superseded ? other === "person" && same : own === "person"));
+    const { refused } = await paired(own, other, newer, same);
+    expect({ own, other, newer, same, allowed: refused === null }).toEqual({ own, other, newer, same, allowed });
+  }
+});

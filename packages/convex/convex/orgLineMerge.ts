@@ -184,7 +184,10 @@ async function answerOn(ctx: any, run: any, { head, merged }: Landing) {
   const own = !!card && isOwn(card);
   // The commit a merge being recorded made is not one any card showed, and the last question before the push asked this.
   const covers = card && run.change_id && !merged && isShipAnswer(card) ? await shipCovers(ctx, run, card, own, head) : { shown: null };
-  return { waiting, card, own, covers, asked: decided.some((d) => isOwn(d) && personVerdict(run, d)) ? decided.find((d) => personVerdict(run, d))! : null };
+  // A Ship on the run's own card that does not count: the run did ask a person, whatever other runs' cards say.
+  const uncounted = decided.find((d) => isOwn(d) && isShipAnswer(d) && d.answered_by?.kind === "user" && !personVerdict(run, d)) ?? null;
+  const asks = !!uncounted || decided.some((d) => isOwn(d) && personVerdict(run, d));
+  return { waiting, card, own, covers, uncounted, asked: asks ? decided.find((d) => personVerdict(run, d)) ?? null : null };
 }
 
 const uncovered = (card: any, head?: string) => `the Ship on ${cardRef(card)} showed ${card.shown_head?.slice(0, 10) ?? "no commit"}, not ${head ? head.slice(0, 10) : "what this run lands"}`;
@@ -235,10 +238,10 @@ export async function personAuthorized(ctx: any, run: any, landing: Landing = {}
  */
 export async function shipAsked(ctx: any, run: any, head?: string): Promise<{ refused: string | null; shown: Shown | null }> {
   if (!run.change_id) return { refused: null, shown: null };
-  const { waiting, asked, own, card } = await answerOn(ctx, run, { head });
+  const { waiting, asked, card, uncounted } = await answerOn(ctx, run, { head });
   if (waiting) return { refused: `its card ${cardRef(waiting)} is still waiting on a person`, shown: null };
-  if (own && isShipAnswer(card) && card.answered_by?.kind === "user" && !personVerdict(run, card)) {
-    return { refused: `its card ${cardRef(card)} needs Ship from a person it asked, in person`, shown: null };
+  if (uncounted && (!asked || card === uncounted)) {
+    return { refused: `its card ${cardRef(uncounted)} needs Ship from a person it asked, in person`, shown: null };
   }
   if (!asked) return { refused: null, shown: null };
   if (!isShipAnswer(asked)) return { refused: `a person ${verdictWords(asked)}`, shown: null };

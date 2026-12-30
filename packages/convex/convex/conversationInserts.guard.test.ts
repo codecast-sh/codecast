@@ -6,7 +6,7 @@ import { Glob } from "bun";
 import { join } from "node:path";
 
 const INSERTS: Record<string, number> = {
-  "anchors.ts": 1, "conversations.ts": 5, "dispatch.ts": 1, "registeredSessions.ts": 1, "spawn.ts": 1, "tasks.ts": 1, "users.ts": 1, "workflow_runs.ts": 2,
+  "anchors.ts": 1, "conversations.ts": 5, "dispatch.ts": 1, "registeredSessions.ts": 1, "spawn.ts": 1, "tasks.ts": 1, "users.ts": 1, "workflow_runs.ts": 1,
 };
 const VISIBILITY = /\.\.\.privacy\b|\.\.\.PRIVATE_LOCK\b|is_private: (true|isPrivate|privacy\.is_private|forkPrivacy\.is_private)\b|\.\.\.forkPrivacy\b/;
 const RULE = /resolveCreationPrivacy|resolveTeamForPath|copyPrivacy|inheritedChildPrivacy|is_private: true/;
