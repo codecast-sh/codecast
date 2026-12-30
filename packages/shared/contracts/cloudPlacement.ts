@@ -133,7 +133,7 @@ type InfrastructureProbe = { infrastructure?: boolean; is_remote?: boolean; line
 
 /** Dedicated workers, CI machines and line hosts, stay in administration, outside everyday machine choices.
  * A machine reserved for any other job stays a choice: naming it is how it takes work (isReservedDevice).
- * That holds for one kept for records too ("records: ..."): nothing here refuses it work that names it, so leaving it alone is up to people.
+ * That holds for one kept for records too ("records: ..."): no session moves there or off it (convex lib/machineChange.ts), but a new one that names it still starts there, so starting none is up to people.
  * Names never determine purpose. Existing sessions can always keep their host.
  */
 export function isInfrastructureMachine(d: InfrastructureProbe): boolean {
