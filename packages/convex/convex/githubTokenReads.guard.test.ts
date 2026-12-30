@@ -28,8 +28,9 @@ export const rawUserReads = (source: string) => source.match(RAW_USER_READ) ?? [
 // ceiling: a file found with more reads fails, and so does a file not listed.
 // githubApi: the revoked-token check compares the stored token with the one that
 // failed. users: the destructure that strips the token from the row
-// getCurrentUser returns, so no client sees it.
-const ALLOWED: Record<string, number> = { "githubApi.ts": 1, "users.ts": 1 };
+// getCurrentUser returns, so no client sees it. auth: the token GitHub hands over at
+// sign-in, taken out of the profile to be sealed before any row holds it.
+const ALLOWED: Record<string, number> = { "githubApi.ts": 1, "users.ts": 1, "auth.ts": 1 };
 
 test("every read of a user's GitHub token goes through githubTokenFor", () => {
   const found: Record<string, number> = {};

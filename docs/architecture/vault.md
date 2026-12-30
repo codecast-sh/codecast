@@ -234,8 +234,7 @@ inherit this.
 
 The master key is an AWS KMS key that never leaves AWS. The backend's
 credential for it may only make and unwrap data keys, on that one key, from the
-backend host's address, and only naming a workspace. `scripts/vault-kms-setup.sh`
-(in `packages/convex`) creates the key, that user, a CloudTrail trail and the
+backend host's address, and only naming a workspace. `packages/convex/scripts/vault-kms-setup.sh` creates the key, that user, a CloudTrail trail and the
 alarms, and prints everything first unless given `--apply`.
 
 The key belongs in an AWS account other than the one the backend host runs in,
@@ -323,7 +322,7 @@ encrypted to the recovery key of step 2, so the values can be brought back:
 1. Export the database, and take the export and the recovery key to a computer that
    is offline. Remove the passphrase with `openssl pkey -in vault-recovery.pem -out rec.pem`.
 2. Write a new `CONNECTION_SECRETS_KEY` (`openssl rand -base64 32`) to a file, and run
-   `bun scripts/vault-recover.ts --export <dir> --recovery-key rec.pem --new-key-file <file> --out replacements.jsonl`.
+   `bun packages/convex/scripts/vault-recover.ts --export <dir> --recovery-key rec.pem --new-key-file <file> --out replacements.jsonl`.
    It writes each value sealed under the new key, prints counts only, and names what is
    `lost`: a GitHub token stored at sign-in, whose owner signs in again.
 3. Set `CONNECTION_SECRETS_KEY` and `VAULT_KEY_SOURCE=env` in one request, then call
