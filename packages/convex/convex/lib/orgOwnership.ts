@@ -1,7 +1,8 @@
 // The ownership rule's readers on the server (org-staffing.md S26, S35): what
 // a task or a session is working on, as contracts/orgLead ownerOf reads it,
 // which sessions a role may take by the rule, and the hold a binding gives or
-// takes. A leaf over the db and the shared rule, so org.ts, orgInit.ts,
+// takes. It also reads the people a role keeps and its agenda eligibility.
+// A leaf over the db and the shared rule, so org.ts, orgInit.ts,
 // orgRoles.ts, tasks.ts, plans.ts and orgLine.ts all import it without
 // closing a cycle.
 
@@ -128,4 +129,65 @@ export async function holdChangeFor(ctx: Ctx, c: any): Promise<HoldChange> {
   if (!lead) return { kind: "keep", why: isBoundSession(c) ? "no lead owns its work" : "unbound" };
   if (leadRunner !== hostOf) return { kind: "keep", why: "another person's session" };
   return { kind: "file", role: lead };
+}
+
+/** A manager: a person or a role, the shape `org_roles.reports_to` uses. */
+export type OrgParty = { kind: "user"; user_id: Id<"users"> } | { kind: "role"; role_id: Id<"org_roles"> };
+
+export const partyKey = (p: OrgParty) => (p.kind === "user" ? `user:${p.user_id}` : `role:${p.role_id}`);
+
+/** Everyone a member reports to, as stored: `managers`, else the one person
+ *  a row from before it named. Keeps only managers still there: a person who
+ *  left or a retired role reads as gone, so nothing chases deletes. */
+export function managersOf(m: any, members: Set<string>, liveRoleIds: Set<string>): OrgParty[] {
+  const raw: OrgParty[] = m?.managers ?? (m?.reports_to_user_id ? [{ kind: "user", user_id: m.reports_to_user_id }] : []);
+  const seen = new Set<string>();
+  return raw.filter((p) => {
+    const k = partyKey(p);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return p.kind === "role" ? liveRoleIds.has(String(p.role_id)) : String(p.user_id) !== String(m.user_id) && members.has(String(p.user_id));
+  });
+}
+
+/** Every member of a team mapped to their managers (managersOf). A role's
+ *  own list is not read here: it holds only the people whose goals the role
+ *  keeps without them reporting to it (rolePeopleIds reads it). */
+export function managersMap(memberships: any[], liveRoleIds: Set<string>, _roles?: any[]): Map<string, OrgParty[]> {
+  const members = new Set(memberships.map((m) => String(m.user_id)));
+  return new Map(memberships.map((m) => [String(m.user_id), managersOf(m, members, liveRoleIds)]));
+}
+
+/** The people a role keeps: everyone who reports to it (their managers name
+ *  it), then everyone its own list names, whose goals it keeps without them
+ *  reporting to it. */
+export function rolePeopleIds(role: any, memberships: any[], roles: any[]): string[] {
+  const live = new Set(roles.filter((r) => r.status !== "retired").map((r) => String(r._id)));
+  const members = new Set(memberships.map((m) => String(m.user_id)));
+  const out: string[] = [];
+  for (const [uid, list] of managersMap(memberships, live, roles)) {
+    if (list.some((p) => p.kind === "role" && String(p.role_id) === String(role._id))) out.push(uid);
+  }
+  if (live.has(String(role._id))) for (const u of role.reports_user_ids ?? []) if (members.has(String(u)) && !out.includes(String(u))) out.push(String(u));
+  return out;
+}
+
+/** rolePeopleIds, read from the database: a team role's people from the
+ *  memberships, a personal role's from its own list. */
+export async function rolePeopleIdsOf(ctx: Ctx, role: any): Promise<string[]> {
+  if (!role?.team_id) return (role?.reports_user_ids ?? []).map(String);
+  const [memberships, roles] = await Promise.all([
+    ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", role.team_id)).collect(),
+    teamRolesOf(ctx, role.team_id),
+  ]);
+  return rolePeopleIds(role, memberships, roles);
+}
+
+export async function teamRolesOf(ctx: Ctx, teamId: Id<"teams">): Promise<any[]> {
+  return ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
+}
+
+/** An active role with people reporting to it has a morning agenda. */
+export async function roleAgendaWanted(ctx: Ctx, role: any): Promise<boolean> {
+  return role?.status === "active" && (await rolePeopleIdsOf(ctx, role)).length > 0;
 }

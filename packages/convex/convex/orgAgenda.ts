@@ -9,7 +9,7 @@
 import { applyPause, applyResume, applyTaskUpdate } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
 import type { Id } from "./_generated/dataModel";
-import { rolePeopleIdsOf } from "./orgPeople";
+import { roleAgendaWanted } from "./lib/orgOwnership";
 import { ROLE_AGENDA_EVERY_MS, ROLE_AGENDA_PROMPT, ROLE_AGENDA_TITLE, seatTasksOf, isLiveTrigger, nextMorningAt } from "./lib/orgRoutine";
 
 type Ctx = { db: any; scheduler?: any };
@@ -34,7 +34,7 @@ async function firstMorning(ctx: Ctx, role: { host_user_id: Id<"users"> }, now: 
  *  what was done, for the caller's own words. */
 export async function syncRoleAgenda(ctx: Ctx, role: any, standing: { _id: any; user_id: Id<"users">; project_path?: string | null } | null, now = Date.now()): Promise<"armed" | "resumed" | "paused" | "kept" | "none"> {
   if (!standing) return "none";
-  const wanted = role.status === "active" && (await rolePeopleIdsOf(ctx, role)).length > 0;
+  const wanted = await roleAgendaWanted(ctx, role);
   const found = await findRoleAgenda(ctx, role, standing);
   if (!found) {
     if (!wanted) return "none";
@@ -55,9 +55,7 @@ export async function syncRoleAgenda(ctx: Ctx, role: any, standing: { _id: any; 
   if (!isLiveTrigger(found)) return "kept";
   if (found.prompt !== ROLE_AGENDA_PROMPT) await applyTaskUpdate(ctx as any, found, { prompt: ROLE_AGENDA_PROMPT }, { userId: standing.user_id, source: "cli" });
   if (wanted && found.status === "paused" && String(found.paused_by_role_id ?? "") === String(role._id)) {
-    await applyResume(ctx as any, found);
-    await ctx.db.patch(found._id, { paused_by_role_id: undefined });
-    return "resumed";
+    return await applyResume(ctx as any, found) ? "resumed" : "kept";
   }
   if (!wanted && found.status !== "paused") {
     if (await applyPause(ctx as any, found)) await ctx.db.patch(found._id, { paused_by_role_id: role._id });
