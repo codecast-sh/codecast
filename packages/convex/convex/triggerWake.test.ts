@@ -102,6 +102,17 @@ describe("a message brings back what the stop took", () => {
     expect((await s.row()).inbox_killed_at).toBeNumber();
   });
 
+  test("a machine's queued continue for a killed session goes nowhere and arms nothing", async () => {
+    const s = await session();
+    const t = await s.trigger();
+    await byRun(s);
+    expect(await s.t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: s.id, content: "continue", client_id: "acct-switch-cmd1-c", api_token: TOKEN } as any)).toBeNull();
+    expect((await s.get(t)).status).toBe("completed");
+    expect((await s.row()).inbox_killed_at).toBeNumber();
+    await s.machine();
+    expect((await s.get(t)).status).toBe("scheduled");
+  });
+
   test("a stop with nobody writing keeps its triggers down", async () => {
     for (const stop of [byPerson, bySession, byRun]) {
       const s = await session();
