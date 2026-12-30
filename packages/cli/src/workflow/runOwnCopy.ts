@@ -8,7 +8,7 @@
  *   - every commit it stood on is on GitHub; one only this machine has keeps it
  *   - its branch stays, so whoever wants the change checked out again gets the same content
  *
- * Only a run that is over for good asks (runOver). One that failed can be resumed, and keeps its copy.
+ * Only a run that is over for good asks (runWorktree.ts runOver). One that failed can be resumed, and keeps its copy.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -56,14 +56,6 @@ export function markRunCopy(cwd: string, runId: string | undefined, copy: MadeCo
   } catch (err) {
     console.error(`${c.yellow}Could not mark worktree ${path.basename(copy.tree)} as this run's own, so it will stay: ${(err as Error).message.split("\n")[0]}${c.reset}`);
   }
-}
-
-/**
- * Whether a run is over for good, so nothing will ask for its worktree again: it reached its end, and its landing step
- * did not fail on the way there, since "Rebase and land" takes such a run up again (convex workflow_runs landAgainCore).
- */
-export function runOver(outcome: string | undefined, outcomes: Record<string, string>): boolean {
-  return outcome === "completed" && !["ship", "merge"].some((id) => outcomes[id] !== undefined && outcomes[id] !== "success");
 }
 
 /** A machine's own CI runs beside its runs, as users that cannot enter this user's home, in slices only root can fill. */

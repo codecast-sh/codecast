@@ -359,6 +359,9 @@ describe("a run's own copy stays", () => {
 });
 
 describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => {
+  // CI's jobs see only their own user's processes. One of those still keeps the copy; without one, the unseen ones do.
+  const seesAll = process.platform === "linux" && fs.existsSync("/proc/1");
+  const unlessHidden = seesAll ? { removed: true } : { removed: false, why: "the processes of this machine cannot be read" };
   // Which services a machine runs differs, so all that cannot be read are passed over here, except in the last test.
   const act = (c: Copy, passOver = (_: { name: string }) => true) => removeOwnCopy(c.record, "run-1", [LISTED], { machine: () => LISTED, reservedFor: () => null, passOver });
   for (const how of ["its folder", "an open file", "a loaded file"]) {
@@ -372,7 +375,7 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
       const ended = new Promise((done) => p.on("exit", done));
       if (p.stdout) await new Promise((done) => p.stdout!.once("data", done));
       try { await expectStays(c, "a process has it open", () => act(c)); } finally { p.kill(); await ended; }
-      expect(await act(c)).toMatchObject({ removed: true });
+      expect(await act(c)).toMatchObject(unlessHidden);
     }, 30_000);
   }
 
@@ -385,13 +388,13 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
     try {
       await pollUntil(() => / Z /.test(fs.readFileSync(`/proc/${pid}/stat`, "utf-8")), "the process to end");
       const asked: string[] = [];
-      expect(await act(c, ({ name }) => { asked.push(name); return true; })).toMatchObject({ removed: true });
+      expect(await act(c, ({ name }) => { asked.push(name); return true; })).toMatchObject(unlessHidden);
       expect(asked).not.toContain("own-copy-ended");
       expect(fs.existsSync(`/proc/${pid}`)).toBe(true);
     } finally { p.kill(); }
   }, 30_000);
 
-  test("a process that cannot be read and is not on the list", async () => {
+  test.skipIf(!seesAll)("a process that cannot be read and is not on the list", async () => {
     const c = setup();
     let hidden = false;
     try { fs.readlinkSync("/proc/1/cwd"); } catch { hidden = true; }

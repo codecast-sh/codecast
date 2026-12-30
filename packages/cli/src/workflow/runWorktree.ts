@@ -127,6 +127,14 @@ async function stopTreeWatchers(tree: string): Promise<void> {
 }
 
 /**
+ * Whether a run is over for good, so nothing will ask for its worktree again: it reached its end, and its landing step
+ * did not fail on the way there, since "Rebase and land" takes such a run up again (convex workflow_runs landAgainCore).
+ */
+export function runOver(outcome: string | undefined, outcomes: Record<string, string>): boolean {
+  return outcome === "completed" && !["ship", "merge"].some((id) => outcomes[id] !== undefined && outcomes[id] !== "success");
+}
+
+/**
  * A run that ended takes its checkout with it: it made the tree, so it
  * removes it, and with it the tree's port slot. Whatever the tree holds
  * uncommitted is first committed onto the run's own branch

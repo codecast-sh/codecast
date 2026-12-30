@@ -57,8 +57,7 @@ import { HandRelay, LimitWatch, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./su
 import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
-import { runOver } from "./runOwnCopy.js";
-import { freeRunPreview, releaseEndedRunTree, restoreRunTree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
+import { freeRunPreview, releaseEndedRunTree, restoreRunTree, runOver, stopRunBrowser, usesRunTree } from "./runWorktree.js";
 
 // ─── Node handlers ────────────────────────────────────────
 
@@ -2343,10 +2342,9 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
     ? startSubjectParker((route, body) => cliCall(options, route, body), subject, options.subjectParkMs ?? SUBJECT_PARK_MS, (line) => console.log(`${c.dim}  ${line}${c.reset}`))
     : undefined;
   // The run's state as driveRun leaves it, so its end can release the worktree it made.
-  const ran: { state?: WorkflowRunState; outcomes?: Record<string, NodeOutcome> } = {};
-  let outcome: WorkflowRunOutcome | undefined;
+  const ran: { state?: WorkflowRunState; outcomes?: Record<string, NodeOutcome>; outcome?: WorkflowRunOutcome } = {};
   try {
-    return outcome = await driveRun(graph, options, cwd, initialContext, startNode, hash, graphNodeHashes, parker, ran);
+    return ran.outcome = await driveRun(graph, options, cwd, initialContext, startNode, hash, graphNodeHashes, parker, ran);
   } catch (err) {
     if (!(err instanceof RunEndedOnServer)) throw err;
     // Nothing is reported: the run's end, its task and its hands were settled when it ended.
@@ -2360,12 +2358,7 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
     claim?.release();
     // Whatever ended the run (it completed, failed, or was cancelled on the server), its
     // worktree goes once main holds all of it; its branch stays (runWorktree.ts).
-    if (ran.state && !options.dryRun) {
-      await releaseEndedRunTree(cwd, ran.state.context, {
-        over: runOver(outcome, ran.outcomes ?? {}),
-        tell: async (text) => { if (options.taskId) await runComment(options, "note", text); },
-      });
-    }
+    if (ran.state && !options.dryRun) await releaseEndedRunTree(cwd, ran.state.context, { over: runOver(ran.outcome, ran.outcomes ?? {}), tell: async (text) => { if (options.taskId) await runComment(options, "note", text); } });
   }
 }
 
@@ -2427,8 +2420,7 @@ async function driveRun(
   ran.state = state;
 
   // Per-run outcome record for goal gate checking (all completed nodes)
-  const nodeOutcomes: Record<string, NodeOutcome> = {};
-  ran.outcomes = nodeOutcomes;
+  const nodeOutcomes: Record<string, NodeOutcome> = (ran.outcomes = {});
 
   if (resumeAt) {
     // What the run learned before stays; what every run reads fresh (the

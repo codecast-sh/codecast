@@ -8,8 +8,8 @@ import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
 import { acquireWorkspace } from "../workspace/lifecycle";
 import { madeTree } from "../workspace/madeTree";
-import { madeCopy, markRunCopy, mayPassOverForRun, removeRunCopy, RUN_COPY_MACHINES, runCopyRecord, runOver } from "./runOwnCopy";
-import { releaseEndedRunTree, restoreRunTree } from "./runWorktree";
+import { madeCopy, markRunCopy, mayPassOverForRun, removeRunCopy, RUN_COPY_MACHINES, runCopyRecord } from "./runOwnCopy";
+import { releaseEndedRunTree, restoreRunTree, runOver } from "./runWorktree";
 
 setDefaultTimeout(60_000);
 const LISTED = "ef88ddfcedb6c683";
