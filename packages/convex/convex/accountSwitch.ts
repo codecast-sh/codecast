@@ -83,7 +83,7 @@ import { recoveryFleet, pauseReleases, releasingLaptop } from "./lib/hostRecover
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { jobLagMs } from "./lib/optionalWork";
 import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines, type RecoveryAsk } from "./lib/recordsHold";
-import { refusesResume } from "./lib/resumeSends";
+import { refusesResume } from "./pendingMessageWrites";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
