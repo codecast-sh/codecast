@@ -182,3 +182,9 @@ export function wrongKindIdError(input: string, wanted: { kind: string; example:
   const Kind = wanted.kind[0]!.toUpperCase() + wanted.kind.slice(1);
   return `${head} ${Kind} ids look like ${wanted.example}; ${wanted.find}.`;
 }
+
+/** Commander's collector for an option that may be given more than once. */
+export function collectRepeatable(value: string, previous: string[] | undefined): string[] { return [...(previous ?? []), value]; }
+
+/** 'none' on the command line clears a value. */
+export const NONE = (v: string | undefined) => typeof v === "string" && v.trim().toLowerCase() === "none";

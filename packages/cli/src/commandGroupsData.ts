@@ -103,6 +103,12 @@ the same command with --approval sd-N.`,
     load: () => import("./replayCommand.js").then((m) => m.registerReplayCommand),
   },
   {
+    token: "goal",
+    aliases: ["initiative", "in"],
+    description: "Manage goals (what the company is trying to reach, carried by projects, with an owner and a health); one session's own goal is cast loop",
+    load: () => import("./goalCommand.js").then((m) => m.registerGoalCommand),
+  },
+  {
     token: "metrics",
     description: `Metrics: watched numbers that alert when they cross a line, and HogQL passthrough
 
