@@ -59,7 +59,7 @@ describe("250 landings waiting before main's commit and the lease holder's landi
     });
   }
 
-  test("asked for one, the holder's landing is it; asked for more than 200, the answer still stops at 200 and says so", async () => {
+  test("asked for one, the holder's landing is it; asked for more than wait, everything is shown and nothing is said to be hidden", async () => {
     const w = await world();
     await w.queue(250);
     await w.main(MAIN, 5000);
@@ -67,9 +67,8 @@ describe("250 landings waiting before main's commit and the lease holder's landi
     await w.hold();
     expect(await w.shown(1)).toEqual([HELD]);
     const answer = await w.pending(300);
-    expect(answer.leases).toHaveLength(200);
-    expect(answer.leases[1].sha).toBe(MAIN);
-    expect(answer.waiting.more).toBe(true);
+    expect(answer.leases.map((l: any) => l.sha)).toEqual([HELD, MAIN, ...Array.from({ length: 250 }, (_, i) => shaN(i + 1))]);
+    expect([answer.more, answer.waiting.more]).toEqual([false, false]);
   });
 
   test("more than one read holds: the count says at least, and both still stand in the answer", async () => {
@@ -82,6 +81,11 @@ describe("250 landings waiting before main's commit and the lease holder's landi
     expect(answer.leases.map((l: any) => l.sha)).toEqual([HELD, MAIN, shaN(1)]);
     expect(answer.waiting.landing.at_least).toBe(true);
     expect(answer.waiting.landing.count).toBeGreaterThanOrEqual(500);
+    expect(answer.more).toBe(true);
+    // A list longer than the usual read reads as far as it was asked for.
+    const whole = await w.pending(1000);
+    expect(whole.leases.map((l: any) => l.sha)).toEqual([HELD, MAIN, ...Array.from({ length: 520 }, (_, i) => shaN(i + 1))]);
+    expect(whole.waiting).toEqual({ landing: { count: 521, at_least: false }, main: { count: 1, at_least: false }, more: false });
   });
 
   test("nothing hidden: no more", async () => {

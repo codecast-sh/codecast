@@ -6,7 +6,7 @@ import { LEASE_TTL_MS, queueHeads } from "@codecast/shared/contracts/ciQueue";
 type Lease = Doc<"ci_leases">;
 type Line = { workspace: string; repository: string; lane: Lease["lane"] };
 
-/** The most queued rows of one kind a read takes: every pool host polls, so past this a count says "at least". */
+/** The queued rows of one kind a read takes, unless a longer list was asked for: every pool host polls, so past this a count says "at least". */
 export const WAITING_READ = 500;
 
 /** Whether a running lease's holder is gone. */
@@ -18,9 +18,9 @@ const line = (ctx: any, o: Line, status: Lease["status"], event?: Lease["event"]
 });
 
 /** The oldest queued landings, and whether there are more than were read. */
-export async function queuedLandings(ctx: any, o: Line): Promise<{ rows: Lease[]; more: boolean }> {
-  const rows: Lease[] = await line(ctx, o, "queued", "pull_request").take(WAITING_READ + 1);
-  return { rows: rows.slice(0, WAITING_READ), more: rows.length > WAITING_READ };
+export async function queuedLandings(ctx: any, o: Line, most = WAITING_READ): Promise<{ rows: Lease[]; more: boolean }> {
+  const rows: Lease[] = await line(ctx, o, "queued", "pull_request").take(most + 1);
+  return { rows: rows.slice(0, most), more: rows.length > most };
 }
 
 export type Waiting = {
@@ -35,18 +35,18 @@ export type Waiting = {
  * Everything waiting on the lane: queued, or running with a dead holder. Main's queue is read newest first, so its
  * newest commit is always among what was read, and so is whatever stands in for a commit that was.
  */
-export async function waitingOn(ctx: any, o: Line, now: number): Promise<Waiting> {
+export async function waitingOn(ctx: any, o: Line, now: number, most = WAITING_READ): Promise<Waiting> {
   const running: Lease[] = await line(ctx, o, "running").take(200);
   const live = running.filter((r) => !leaseExpired(r, now));
   const dead = running.filter((r) => leaseExpired(r, now));
-  const landings = await queuedLandings(ctx, o);
-  const main: Lease[] = await line(ctx, o, "queued", "push").order("desc").take(WAITING_READ + 1);
-  const heads = queueHeads(main.slice(0, WAITING_READ).reverse(), live);
+  const landings = await queuedLandings(ctx, o, most);
+  const main: Lease[] = await line(ctx, o, "queued", "push").order("desc").take(most + 1);
+  const heads = queueHeads(main.slice(0, most).reverse(), live);
   return {
     landings: [...landings.rows, ...dead.filter((r) => r.event === "pull_request")],
     pushes: oldest([...heads, ...dead.filter((r) => r.event === "push")]),
     live,
-    more: { landing: landings.more, main: main.length > WAITING_READ },
+    more: { landing: landings.more, main: main.length > most },
   };
 }
 

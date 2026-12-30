@@ -21,8 +21,8 @@ import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
 import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
-import { askedAgain, closeDeletedLanding, closeOlderOfLanding, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
-import { leaseExpired, oldest, shownOf, waitingOn } from "./lib/ciWaiting";
+import { askedAgain, closeDeletedLanding, closeOlderOfLanding, onNextHead, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
+import { leaseExpired, oldest, shownOf, waitingOn, WAITING_READ } from "./lib/ciWaiting";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
@@ -114,6 +114,7 @@ async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l
  */
 async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string; look?: boolean; forkPr?: number } = {}): Promise<number> {
   const { landing, askedRunId } = opts;
+  const ask = { runId: askedRunId, landing, forkPr: opts.forkPr };
   const now = Date.now();
   let added = 0;
   for (const c of commits) {
@@ -121,9 +122,9 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     const known = await leaseAt(ctx, team, repository, sha, l, ev);
     if (known) {
       if (known.closed_unrun) {
-        await queueAfresh(ctx, known, { runId: askedRunId, landing }, now);
+        await queueAfresh(ctx, known, ask, now);
         added++;
-      } else await askedAgain(ctx, known, { runId: askedRunId, landing }, now);
+      } else await askedAgain(ctx, known, ask, now);
       continue;
     }
     if (ev === "push" && c.before && opts.tip && sha === sha40(opts.tip) && (await adoptLanding(ctx, team, repository, sha, l))) {
@@ -431,7 +432,10 @@ export const heartbeat = mutation({
   },
 });
 
-/** The holder's run ended: the lease is done with its conclusion (success, failure, infra, or not_triggered). */
+/**
+ * The holder's run ended: the lease is done with its conclusion (success, failure, infra, or not_triggered). One not run
+ * because its branch is gone or does not hold the commit waits again when it was asked for on another (lib/ciClosing.ts).
+ */
 export const finish = mutation({
   args: { ...auth, ...key, host: v.string(), run_id: v.string(), conclusion: v.string() },
   handler: async (ctx, args) => {
@@ -439,12 +443,15 @@ export const finish = mutation({
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane, args.event ?? "push");
     if (!row || row.host !== args.host || row.run_id !== args.run_id) return { finished: false, holder: row?.host ?? null };
     const now = Date.now();
-    await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
-    await postLeaseStatus(ctx, row._id);
+    const unrun = args.conclusion === "refused" || args.conclusion.startsWith("superseded");
+    if (!(unrun && row.status === "running" && (await onNextHead(ctx, row, now)))) {
+      await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
+      await postLeaseStatus(ctx, row._id);
+    }
     await supersedeJudged(ctx, team, repository, args.lane, row, args.conclusion);
     // A run that ended without judging the commit records no verdict of its own: its row, if it got as far as one,
     // ends infra rather than reading as running forever.
-    if (args.conclusion === "infra" || args.conclusion === "refused" || args.conclusion.startsWith("superseded")) await closeRunnerRows(ctx, repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
+    if (args.conclusion === "infra" || unrun) await closeRunnerRows(ctx, repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
     return { finished: true, holder: row.host };
   },
 });
@@ -523,16 +530,16 @@ const PENDING_MAX = 1000;
  * are few (queueHeads) and the other landings are not: listed last, main's newest commit was cut off behind 200 waiting
  * landings and its mark came 10 min late on 2026-12-29. Main's newest always has a place (shownOf). `waiting` counts
  * each kind, shown or not (`at_least`: more than one read takes), main's as the runs it needs rather than its commits;
- * `more` says something waits that is not shown.
+ * `more` says something waits that is not shown: a host that does not see a landing never starts it.
  */
 export const pending = query({
   args: { ...auth, repository: v.string(), lane, limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const { team, repository } = await teamOf(ctx, args);
     const now = Date.now();
-    const limit = Math.min(args.limit ?? 50, 200);
+    const limit = Math.min(args.limit ?? 50, PENDING_MAX);
     const line = { workspace: teamKey(team), repository, lane: args.lane };
-    const waiting = await waitingOn(ctx, line, now);
+    const waiting = await waitingOn(ctx, line, now, Math.max(limit, WAITING_READ));
     // The holder's own requests are read from their own index too, so a long line of older landings cannot hide them.
     const holderRun = await leaseHolderRun(ctx, repository, now);
     const asked: Doc<"ci_leases">[] = holderRun ? await ctx.db.query("ci_leases").withIndex("by_asked_run_status", (q: any) => q.eq("asked_run_id", holderRun).eq("status", "queued")).take(50) : [];
@@ -541,12 +548,13 @@ export const pending = query({
     const all = oldest([...landings.values()]);
     const isHeld = (r: Doc<"ci_leases">) => !!holderRun && r.asked_run_id === holderRun;
     const rows = shownOf(all.filter(isHeld), waiting.pushes, all.filter((r) => !isHeld(r)), limit);
+    const more = waiting.more.landing || waiting.more.main || rows.length < all.length + waiting.pushes.length;
     return {
-      repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: waiting.live.map((r) => view(r, now)),
+      repository, lane: args.lane, more, leases: rows.map((r) => view(r, now)), running: waiting.live.map((r) => view(r, now)),
       waiting: {
         landing: { count: all.length, at_least: waiting.more.landing },
         main: { count: waiting.pushes.length, at_least: waiting.more.main },
-        more: waiting.more.landing || waiting.more.main || rows.length < all.length + waiting.pushes.length,
+        more,
       },
     };
   },
