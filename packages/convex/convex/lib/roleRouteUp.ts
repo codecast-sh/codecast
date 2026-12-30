@@ -3,7 +3,7 @@
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
 import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
-import { type TaskCtx, patchTask } from "./agentTaskRows";
+import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { roleCharterOf } from "./roleCharter";
@@ -18,8 +18,60 @@ import { runnerDeviceOf } from "./runnerDevice";
 import { isSpawnedWorker } from "./workerSettleTrigger";
 import type { PendingEvent } from "./eventFilterValidator";
 import { notPriorityCard } from "./priorityCardAccess";
-import { nextCadenceRun } from "@platform/assistant/cadence";
 import { ensureRoleEventTrigger } from "./triggerInsert";
+
+export const LEASE_DURATION_MS = 5 * 60 * 1000;
+
+export function isUnansweredClaimRetry(
+  task: Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "firing_claimed_at">,
+  daemonId: string,
+  now: number,
+): boolean {
+  return task.status === "running" && task.lease_holder === daemonId && task.firing_claimed_at !== undefined
+    && now - task.firing_claimed_at < LEASE_DURATION_MS;
+}
+
+/** Existing clients use retry_count to recognize a passed gate. The reply
+ * carries that continuation hint without spending the stored failure budget. */
+export function firingClaimReply<T extends { retry_count?: number; precheck_delivery_pending?: boolean }>(task: T): T {
+  return task.precheck_delivery_pending ? { ...task, retry_count: Math.max(task.retry_count ?? 0, 1) } : { ...task };
+}
+
+/** The stored claim and its reply carry the same identity, including retries by one daemon. */
+export function nextFiringClaim(task: Pick<Doc<"agent_tasks">, "firing_generation" | "schedule_type" | "requested_run_source">, daemonId: string, now: number, leaseMs: number, protocol?: "claim-v1") {
+  return {
+    ...claimRunSourceFields(task),
+    status: "running" as const,
+    lease_holder: daemonId,
+    lease_expires_at: now + leaseMs,
+    firing_claimed_at: now,
+    firing_generation: (task.firing_generation ?? 0) + 1,
+    firing_protocol: protocol,
+    firing_message_id: undefined,
+  };
+}
+
+export async function daemonCompletionAllowed(ctx: TaskCtx, task: Doc<"agent_tasks">, args: { daemon_id?: string; firing_generation?: number }): Promise<boolean> {
+  if (args.firing_generation !== undefined && args.firing_generation !== task.firing_generation) return false;
+  if (!args.daemon_id) return true;
+  if (task.lease_holder !== args.daemon_id) return false;
+  // Old daemons complete even when send returned null. Only an accepted
+  // message can complete an inject firing; a rejected send stays retryable.
+  return !task.originating_conversation_id || (task.status === "running"
+    && task.firing_claimed_at !== undefined && await hasAcceptedInject(ctx, task));
+}
+
+async function hasAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<boolean> {
+  return task.firing_message_id !== undefined || (task.firing_generation === undefined
+    && (await messagesForFiring(ctx, task)).length > 0);
+}
+
+/** A lost send reply must not turn its accepted message into another firing. */
+export async function completeAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<boolean> {
+  if (!task.originating_conversation_id || !(await hasAcceptedInject(ctx, task))) return false;
+  await patchTask(ctx, task, completedTaskRunFields(task, now, {}, false));
+  return true;
+}
 
 export function claimRunSourceFields(task: { schedule_type?: string; requested_run_source?: string }) {
   return {
@@ -272,6 +324,7 @@ export function completedTaskRunFields(
     // (cloud dispatch, role events) must not read it again.
     requested_run_focus: undefined,
     precheck_message: undefined,
+    precheck_delivery_pending: undefined,
   };
   if (!isLateSummary) {
     updates.run_count = task.run_count + 1;
@@ -307,14 +360,8 @@ export function rearmedAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type">,
 // in. A run that outlasts its interval skips the slots it missed, and a manual
 // run ahead of the next slot leaves that slot standing.
 export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type" | "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "pending_events" | "cadence">>, now: number): Record<string, any> {
-  if (task.schedule_type === "recurring" && task.cadence) {
-    const slot = task.cadence_slot_at ?? task.run_at ?? now;
-    return { status: "scheduled", run_at: slot > now ? slot : nextCadenceRun(task.cadence, now), cadence_slot_at: undefined };
-  }
-  if (task.schedule_type === "recurring" && task.interval_ms) {
-    const slot = task.cadence_slot_at ?? task.run_at ?? now;
-    const elapsed = slot > now ? 0 : Math.floor((now - slot) / task.interval_ms) + 1;
-    return { status: "scheduled", run_at: slot + elapsed * task.interval_ms, cadence_slot_at: undefined };
+  if (task.schedule_type === "recurring" && (task.cadence || task.interval_ms)) {
+    return { status: "scheduled", run_at: nextRecurringSlot(task, now), cadence_slot_at: undefined };
   }
   // Disarmed until the next webhook, which sets run_at again. The events this
   // run was told about are spent here rather than at the claim: an inject run
@@ -323,12 +370,20 @@ export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type
   // fired while this run held the trigger were never shown to it: they stay,
   // and the trigger is due again at once.
   if (task.schedule_type === "event") {
-    const late = (task.pending_events ?? []).filter((e) => e.after_claim);
-    return late.length
-      ? { status: "scheduled", run_at: now, pending_events: late }
-      : { status: "scheduled", run_at: undefined, pending_events: undefined };
+    return { status: "scheduled", ...eventBatchAfterFiring(task, now) };
   }
   // A one-shot keeps its run_at: nothing reads it once the status is terminal,
   // and it is the record of when this trigger actually fired.
   return { status: "completed" };
+}
+
+/** Older daemons forward injectFrame unchanged. Carry the claim in that
+ * envelope too, so backend-first rollout does not require a new send argument. */
+export async function claimedTriggerFrameFor(ctx: TaskCtx, task: Doc<"agent_tasks">, conversation: Doc<"conversations"> | null): Promise<string> {
+  const frame = await triggerFrameFor(ctx, task, conversation);
+  if (task.status !== "running" || !task.lease_holder || task.firing_generation === undefined) return frame;
+  const claim = encodeURIComponent(JSON.stringify({
+    task_id: task._id, generation: task.firing_generation, daemon_id: task.lease_holder,
+  }));
+  return frame.replace("<scheduled-task", `<scheduled-task claim-v1="${claim}"`);
 }

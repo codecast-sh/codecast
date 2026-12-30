@@ -24,6 +24,7 @@ import { canAccessChannel } from "./chatAccess";
 import { mailFilterAdmits } from "./lib/whiskEvents";
 import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
+import { wakeRearmsSince } from "./lib/seatKill";
 import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation, wakeOfflineDevice } from "./cloudWake";
 import { enqueuePendingMessage } from "./pendingMessages";
@@ -38,13 +39,13 @@ import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, rearmStoppedTriggers, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 import { firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
-const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
+export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
 
 // --- Shared core: CLI (api_token) and web (session auth) entry points resolve
 // to a userId, then go through these so the two surfaces can't drift. ---
@@ -104,6 +105,11 @@ export async function applyPause(ctx: TaskCtx, task: Doc<"agent_tasks">) {
 
 export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "paused") return false;
+  const pause = await currentTriggerPause(ctx, task);
+  if (pause) {
+    await patchTask(ctx, task, pause);
+    return false;
+  }
   await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
   // An event trigger stays disarmed until its event: a run_at here would
   // fire it once on resume with nothing behind it.
@@ -113,6 +119,7 @@ export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
       ? offCadence(task, Date.now())
       : { run_at: task.schedule_type === "event" ? task.run_at : task.run_at || Date.now() }),
     paused_by_project_id: undefined,
+    paused_by_role_id: undefined,
   });
   return true;
 }
@@ -147,9 +154,20 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
 }
 
 export async function applyCancel(ctx: TaskCtx, task: Doc<"agent_tasks">) {
-  await patchTask(ctx, task, { status: "completed" });
+  // One a stop had already taken loses that mark, so bringing the session back leaves it cancelled.
+  await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined });
   return true;
 }
+
+/** A message is about to clear this session's stop (pendingMessageWrites.rearmTriggersOnWake). `person` wrote it. */
+export const rearmOnWake = internalMutation({
+  args: { conversation_id: v.id("conversations"), person: v.optional(v.id("users")) },
+  handler: async (ctx, args) => {
+    const conv = await ctx.db.get(args.conversation_id);
+    if (!conv) return 0;
+    return await rearmStoppedTriggers(ctx, conv, args.person ? { by: args.person } : { since: wakeRearmsSince(conv) });
+  },
+});
 
 // One pass of the run rule over runs stamped before it: every spawned run
 // nests under the session that armed it, and a repeating run with no parent
@@ -189,15 +207,6 @@ export const nestLooseTriggerRuns = internalMutation({
     return { loose, nested, hidden, sample, isDone: page.isDone, cursor: page.continueCursor };
   },
 });
-
-export function isUnansweredClaimRetry(
-  task: Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "firing_claimed_at">,
-  daemonId: string,
-  now: number,
-): boolean {
-  return task.status === "running" && task.lease_holder === daemonId && task.firing_claimed_at !== undefined
-    && now - task.firing_claimed_at < LEASE_DURATION_MS;
-}
 
 /** How long a bound device may go without a heartbeat before the sweep stops waiting for it. */
 export const AWAY_DEVICE_WAIT_MS = 24 * 3_600_000;
@@ -898,7 +907,7 @@ export const injectFrame = query({
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return null;
     const conversation = task.originating_conversation_id ? await ctx.db.get(task.originating_conversation_id) : null;
-    return await triggerFrameFor(ctx, task, conversation);
+    return await claimedTriggerFrameFor(ctx, task, conversation);
   },
 });
 
@@ -958,6 +967,7 @@ export const claimTask = mutation({
     api_token: v.string(),
     task_id: v.id("agent_tasks"),
     daemon_id: v.string(),
+    delivery_protocol: v.optional(v.literal("claim-v1")),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -968,7 +978,7 @@ export const claimTask = mutation({
     if (args.require_watch && !watchPrecheckDue(task)) return null;
     // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got (a bad
     // link): the claim landed, so hand it the firing it holds, unchanged (ct-92447).
-    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return { ...task };
+    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply(task);
     if (task.status !== "scheduled") return null;
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
@@ -982,33 +992,29 @@ export const claimTask = mutation({
     }
 
     const now = Date.now();
-    const sourceFields = claimRunSourceFields(task);
-    const continues = triggerFiringContinues(task);
+    const claim = nextFiringClaim(task, args.daemon_id, now, LEASE_DURATION_MS, args.delivery_protocol);
+    const continues = triggerFiringContinues(firingClaimReply(task));
     // Through patchTask (scheduled → running are both armed statuses, so the
     // home's armed_trigger_kind is unchanged — but every lifecycle writer
     // routes through the one restamping chokepoint; see the exhaustive test).
     // The parked session uuid rides out on the claimed task (the daemon
     // resumes it) and clears on the row: a run is resumed once.
     await patchTask(ctx, task, {
-      status: "running",
-      lease_holder: args.daemon_id,
-      lease_expires_at: now + LEASE_DURATION_MS,
-      firing_claimed_at: now,
+      ...claim,
       parked_run_session_uuid: undefined,
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
-      ...(continues ? {} : { precheck_message: undefined }),
+      ...(continues ? {} : { precheck_message: undefined, precheck_delivery_pending: undefined }),
       // This run sees every pending event, including ones a previous run
       // missed, so none is still owed a run of its own.
       ...(task.pending_events?.some((e) => e.after_claim)
         ? { pending_events: task.pending_events!.map(({ after_claim: _late, ...e }) => e) }
         : {}),
-      ...sourceFields,
     });
 
     // The claim's own time names this firing when a stopping daemon hands it back.
-    return { ...task, status: "running" as const, firing_claimed_at: now, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
+    return firingClaimReply({ ...task, ...claim, ...(continues ? {} : { precheck_message: undefined, precheck_delivery_pending: undefined }) });
   },
 });
 
@@ -1037,6 +1043,8 @@ export const handBackFirings = mutation({
       if (!task || task.user_id !== auth.userId) continue;
       if (task.status !== "running" || task.lease_holder !== args.daemon_id) continue;
       if (claimed_at !== undefined && task.firing_claimed_at !== claimed_at) continue;
+      // One whose message is already in the session has run: it settles, and is not sent again.
+      if (await completeAcceptedInject(ctx, task, now)) continue;
       if (await firingRunConversation(ctx, task)) continue;
       await patchTask(ctx, task, lostFiringFields(task, now));
       returned++;
@@ -1182,6 +1190,7 @@ export const completeTaskRun = mutation({
     api_token: v.string(),
     task_id: v.id("agent_tasks"),
     daemon_id: v.optional(v.string()),
+    firing_generation: v.optional(v.number()),
     summary: v.optional(v.string()),
     conversation_id: v.optional(v.string()),
     // Claude session UUID of the spawned run (from `claude --session-id`). Stored
@@ -1203,7 +1212,7 @@ export const completeTaskRun = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return false;
-    if (args.daemon_id && task.lease_holder !== args.daemon_id) return false;
+    if (!(await daemonCompletionAllowed(ctx, task, args))) return false;
 
     // Inject path: the daemon auto-completes the task on injection (without a
     // summary) so the lease doesn't expire and re-fire. The agent in the
@@ -1454,6 +1463,7 @@ export const passTaskPrecheck = mutation({
     await patchTask(ctx, task, {
       ...(args.precheck_state !== undefined && sameGate(task, args.command, args.precheck_mode) ? { precheck_state: args.precheck_state } : {}),
       precheck_message: args.message?.slice(0, TRIGGER_PRECHECK_MESSAGE_CHARS),
+      precheck_delivery_pending: !!task.originating_conversation_id && sameGate(task, args.command, args.precheck_mode),
     });
     return true;
   },
@@ -2274,6 +2284,7 @@ export async function applyTaskUpdate(
   if (gate({ precheck: task.precheck, precheck_mode: task.precheck_mode, ...patch } as any) !== gate(task)) {
     patch.precheck_state = undefined;
     patch.precheck_message = undefined;
+    patch.precheck_delivery_pending = undefined;
   }
   if (args.role_focus !== undefined) patch.role_focus = args.role_focus.trim() || undefined;
   if (args.tune_why !== undefined) patch.tune_why = args.tune_why.trim() || undefined;
@@ -2667,6 +2678,10 @@ export const reclaimStaleTasks = internalMutation({
     let reclaimed = 0;
     for (const task of runningTasks) {
       if (task.lease_expires_at && task.lease_expires_at < now) {
+        if (await completeAcceptedInject(ctx, task, now)) {
+          reclaimed++;
+          continue;
+        }
         // The device the trigger is bound to stopped beating (a laptop asleep, a machine offline): its daemon holds
         // the run and renews the lease when it wakes, and nothing else may serve the trigger. Wait for it; a re-fire
         // would duplicate the run on wake, and counting the lapse retired healthy triggers (ct-92447).

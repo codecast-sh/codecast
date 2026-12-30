@@ -2350,7 +2350,7 @@ export class SyncService {
   // looping session keeps working out of the user's active queue; a plain
   // stash pops back into the inbox on the wake. Human/agent sends omit it.
   // A `clientId` makes a retried send land once.
-  async sendMessageToSession(conversationId: string, content: string, origin?: "scheduler", clientId?: string): Promise<string | null> {
+  async sendMessageToSession(conversationId: string, content: string, origin?: "scheduler", clientId?: string, triggerClaim?: { task_id: string; generation: number; daemon_id: string }): Promise<string | null> {
     if (!this.apiToken) return null;
     return this.guarded(async () => {
       const result = await this.mutate(
@@ -2360,6 +2360,7 @@ export class SyncService {
           content,
           ...(origin ? { origin } : {}),
           ...(clientId ? { client_id: clientId } : {}),
+          ...(triggerClaim ? { trigger_claim: triggerClaim } : {}),
           api_token: this.apiToken,
         },
       );
@@ -2831,7 +2832,7 @@ export class SyncService {
     if (!this.apiToken) return null;
     return await this.mutate(
       "agentTasks:claimTask" as any,
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, ...(requireWatch ? { require_watch: true } : {}) }
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 
@@ -2864,7 +2865,7 @@ export class SyncService {
     }
   }
 
-  async completeTaskRun(taskId: string, daemonId: string, summary?: string, conversationId?: string, runSessionUuid?: string): Promise<boolean> {
+  async completeTaskRun(taskId: string, daemonId: string, summary?: string, conversationId?: string, runSessionUuid?: string, firingGeneration?: number): Promise<boolean> {
     if (!this.apiToken) return false;
     try {
       const result = await this.mutate(
@@ -2876,6 +2877,7 @@ export class SyncService {
           summary,
           conversation_id: conversationId,
           run_session_uuid: runSessionUuid,
+          ...(firingGeneration !== undefined ? { firing_generation: firingGeneration } : {}),
         }
       );
       return result as boolean;

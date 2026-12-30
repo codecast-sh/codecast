@@ -10,7 +10,11 @@ import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts"
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
 import { withTriggerWakeBatch } from "./parkedWake";
+import { roleAgendaWanted } from "./orgOwnership";
 import { nextCadenceRun } from "@platform/assistant/cadence";
+
+/** The role's morning agenda (orgAgenda.ts), known by its title. */
+export const ROLE_AGENDA_TITLE = "Morning agenda";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
@@ -162,17 +166,42 @@ export function nextRecurringRun(task: Pick<Doc<"agent_tasks">, "interval_ms"> &
   return task.cadence ? nextCadenceRun(task.cadence, after) : after + (task.interval_ms ?? 0);
 }
 
+/** The first recurring slot after now, keeping a future slot or the existing
+ * interval rhythm. Shared by completion, precheck skips and wake recovery. */
+export function nextRecurringSlot(task: Pick<Doc<"agent_tasks">, "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "cadence">>, now: number): number {
+  const slot = task.cadence_slot_at ?? task.run_at ?? now;
+  if (slot > now) return slot;
+  if (task.cadence || !task.interval_ms) return nextRecurringRun(task, now);
+  return slot + (Math.floor((now - slot) / task.interval_ms) + 1) * task.interval_ms;
+}
+
+/** A delivered event firing consumes what it saw. Events received after its
+ * claim remain due for the next run; an empty subscription stays disarmed. */
+export function eventBatchAfterFiring(task: Pick<Doc<"agent_tasks">, "pending_events">, now: number): Pick<Doc<"agent_tasks">, "pending_events" | "run_at"> {
+  const late = (task.pending_events ?? []).filter((event) => event.after_claim);
+  return { pending_events: late.length ? late : undefined, run_at: late.length ? now : undefined };
+}
+
+const clearedFiringLease = { lease_holder: undefined, lease_expires_at: undefined, firing_claimed_at: undefined, firing_message_id: undefined };
+
 // Re-arm a retired schedule. Exists for the hide-gesture affordance: killing a
 // session cancels its injecting schedules as a side effect (see
 // cancelTasksBoundToConversation), and both the "Keep schedule" toast action
 // and undo-of-hide need to reverse exactly that side effect. Also revives a
-// failed schedule. Recurring re-arms one interval out (not an immediate fire);
-// a once-task keeps its future run_at or re-arms a minute out.
+// failed schedule. Recurring re-arms one interval out (not an immediate fire),
+// or at the next slot it already had when a stop took it;
+// a once-task keeps its future run_at or re-arms a minute out. Pending event
+// batches keep their future time or become due now; empty event triggers stay disarmed.
 export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "completed" && task.status !== "failed") return false;
+  const now = Date.now();
   await patchTask(ctx, task, {
     status: "scheduled",
+    ...clearedFiringLease,
     canceled_on_kill_at: undefined,
+    canceled_on_kill_from: undefined,
+    paused_by_project_id: undefined,
+    paused_by_role_id: undefined,
     requested_run_source: undefined,
     // A revived schedule starts fresh: its first firing is not a retry of
     // the dead one (triggerFiringContinues), carries none of its message, and
@@ -183,16 +212,17 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
     last_run_failed: false,
     failed_slots: undefined,
     precheck_message: undefined,
+    precheck_delivery_pending: undefined,
     precheck_state: undefined,
     cadence_slot_at: undefined,
     run_at:
       task.schedule_type === "event"
-        ? undefined
-        : task.schedule_type === "recurring" && task.interval_ms
-          ? nextRecurringRun(task, Date.now())
-          : task.run_at && task.run_at > Date.now()
+        ? (task.pending_events?.length ? Math.max(task.run_at ?? now, now) : undefined)
+        : task.schedule_type === "recurring" && (task.interval_ms || task.cadence)
+          ? (task.canceled_on_kill_at ? nextRecurringSlot(task, now) : nextRecurringRun(task, now))
+          : task.run_at && task.run_at > now
             ? task.run_at
-            : Date.now() + 60_000,
+            : now + 60_000,
   });
   return true;
 }
@@ -273,7 +303,7 @@ export async function cancelTasksBoundToConversation(
 ): Promise<number> {
   const tasks = (await liveTasksOf(ctx, conversationId)).filter((task) => String(task.user_id) === String(userId));
   // A restore re-arms exactly what this kill stopped, not naturally finished work.
-  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now() } })));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status } })));
   return tasks.length;
 }
 
@@ -355,27 +385,165 @@ export async function handRoleTriggersToRunner(ctx: TaskCtx, conversationId: Id<
 // `only` narrows the cancel to the tasks a caller owns (a seat's own routine),
 // leaving whatever else the person armed on the thread alone.
 export async function cancelTasksOriginatingFrom(ctx: TaskCtx, conversationId: Id<"conversations">, now = Date.now(), only?: (task: any) => boolean): Promise<number> {
-  const tasks = (await liveTasksOf(ctx, conversationId)).filter((task) => !only || only(task));
-  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "cancelled", updated_at: now } })));
+  // A trigger a stop took reads completed, but a wake would arm it again, so it is cancelled with the live ones.
+  const taken = (await ctx.db
+    .query("agent_tasks")
+    .withIndex("by_origin_status", (q: any) => q.eq("originating_conversation_id", conversationId).eq("status", "completed"))
+    .collect()).filter((task: any) => task.canceled_on_kill_at !== undefined);
+  const tasks = [...await liveTasksOf(ctx, conversationId), ...taken].filter((task) => !only || only(task));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "cancelled", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, updated_at: now } })));
   return tasks.length;
 }
 
-// The mirror of cancelTasksBoundToConversation: re-arm the schedules a kill
-// canceled, called on the un-kill transition (web restore / undo, cast
-// undismiss). Only tasks stamped canceled_on_kill_at qualify — a schedule that
-// completed naturally stays completed. Reuses applyReactivate, which also
-// clears the stamp so a second restore is a no-op.
+// The mirror of cancelTasksBoundToConversation: bring back the schedules a stop
+// took. Only tasks stamped canceled_on_kill_at qualify, so a schedule that
+// completed naturally stays completed, and so does a once trigger whose firing
+// had landed when the stop came. One a pause holds returns paused
+// (pauseOnReturn), any other armed. Every way clears the stamp, so a second
+// call is a no-op. `since` leaves out what an earlier stop took. Returns how
+// many are armed again.
 export async function reactivateTasksCanceledOnKill(
   ctx: TaskCtx,
   userId: Id<"users">,
-  conversationId: Id<"conversations">
+  conversationId: Id<"conversations">,
+  since = 0,
 ): Promise<number> {
+  return (await bringBackTaken(ctx, userId, conversationId, since)).rearmed;
+}
+
+/** `left` counts what stays down: an earlier stop's, and anyone else's. */
+async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId: Id<"conversations">, since: number): Promise<{ rearmed: number; left: number }> {
   let rearmed = 0;
-  for (const task of await runnerTasksOriginatedBy(ctx, userId, conversationId)) {
+  let left = 0;
+  const unmark = { canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...clearedFiringLease };
+  for (let task of await tasksOriginatedBy(ctx, conversationId)) {
     if (task.status !== "completed" || !task.canceled_on_kill_at) continue;
-    if (await applyReactivate(ctx, task)) rearmed++;
+    if (String(task.user_id) !== String(userId) || task.canceled_on_kill_at < since) {
+      left++;
+      continue;
+    }
+    if (await firingLanded(ctx, task)) {
+      if (task.schedule_type === "once") {
+        await patchTask(ctx, task, unmark);
+        continue;
+      }
+      const batch = eventBatchAfterFiring(task, Date.now());
+      await patchTask(ctx, task, batch);
+      task = { ...task, ...batch };
+    }
+    const pause = await pauseOnReturn(ctx, task);
+    if (pause) await patchTask(ctx, task, { status: "paused", ...unmark, ...pause });
+    else if (await applyReactivate(ctx, task)) rearmed++;
   }
+  return { rearmed, left };
+}
+
+/** Whether a one-shot or event firing had its message reach the session,
+ *  or is on its way there: replaying it would deliver twice. A message the stop
+ *  cancelled before any machine took it never landed. */
+async function firingLanded(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<boolean> {
+  if ((task.schedule_type !== "once" && task.schedule_type !== "event") || task.canceled_on_kill_from !== "running" || task.firing_claimed_at === undefined) return false;
+  return (await messagesForFiring(ctx, task)).some((m) => m.status !== "cancelled"
+    || !!(m.claimed_at || m.paste_verified_at || m.delivered_at || m.echo_message_id));
+}
+
+/** New claims name their receipt; pre-deployment claims use the existing timestamp lookup. */
+export async function messagesForFiring(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"pending_messages">[]> {
+  if (!task.originating_conversation_id || task.firing_claimed_at === undefined) return [];
+  const rows: Array<Doc<"pending_messages"> | null> = task.firing_generation !== undefined
+    ? (task.firing_message_id ? [await ctx.db.get(task.firing_message_id)] : [])
+    : await ctx.db.query("pending_messages")
+      .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", task.originating_conversation_id).gte("created_at", task.firing_claimed_at))
+      .collect();
+  return rows.filter((m): m is Doc<"pending_messages"> => m !== null && m.origin === "scheduler"
+    && m.content.includes(`task-id="${task._id}"`));
+}
+
+/** The pause a trigger returns under, or null when it returns armed. A project
+ *  or a role is asked how it stands now, since a pause or a resume made while
+ *  the session was stopped passed the trigger by; the stamp lets its later
+ *  resume bring the trigger back. */
+async function pauseOnReturn(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Partial<Pick<Doc<"agent_tasks">, "paused_by_project_id" | "paused_by_role_id">> | null> {
+  if (task.canceled_on_kill_from === "paused") {
+    // By hand, or by a project or role that is gone: nobody's resume is coming but a person's.
+    const id = task.paused_by_project_id ?? task.paused_by_role_id;
+    const by = id ? await ctx.db.get(id) : null;
+    if (!by || by.status === "retired") return {};
+  }
+  return currentTriggerPause(ctx, task);
+}
+
+/** The current automatic holds, read together on wake and on either resume.
+ * Manual pauses are handled by their caller, independently of these holds. */
+export async function currentTriggerPause(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Pick<Doc<"agent_tasks">, "paused_by_project_id" | "paused_by_role_id"> | null> {
+  const project = task.project_id ? await ctx.db.get(task.project_id) : null;
+  const home = task.originating_conversation_id ? await ctx.db.get(task.originating_conversation_id) : null;
+  const role = home?.standing_role_id ? await ctx.db.get(home.standing_role_id) : null;
+  const agenda = role && task.title === ROLE_AGENDA_TITLE && String(task.role_id ?? "") === String(role._id);
+  const projectHeld = project && projectQuiet(project.status);
+  const roleHeld = role && (role.status === "paused" || (agenda && !(await roleAgendaWanted(ctx, role))));
+  return projectHeld || roleHeld ? {
+    paused_by_project_id: projectHeld ? project._id : undefined,
+    paused_by_role_id: roleHeld ? role._id : undefined,
+  } : null;
+}
+
+/**
+ * A stopped session is back: arm the triggers its stop took. The one path for a
+ * restore, a Restart and a message (agentTasks.rearmOnWake).
+ *
+ * `by` is the person bringing it back. It scans the runner's triggers, and that
+ * person's own when they are someone else, the two scans a stop makes. With no
+ * person, `since` says which stop's triggers may come back (seatKill
+ * wakeRearmsSince).
+ *
+ * The stop record stays on the row while any stamped triggers remain down,
+ * including another owner's. So a record on a session that is not
+ * stopped means triggers still wait for a person, and a send into any other
+ * session reads nothing for this.
+ */
+export async function rearmStoppedTriggers(
+  ctx: TaskCtx,
+  conv: Pick<Doc<"conversations">, "_id" | "user_id" | "stop_record">,
+  wake: { by: Id<"users"> } | { since: number },
+): Promise<number> {
+  const person = "by" in wake ? wake.by : null;
+  const own = await bringBackTaken(ctx, conv.user_id, conv._id, "since" in wake ? wake.since : 0);
+  let rearmed = own.rearmed;
+  let left = own.left;
+  if (person && String(person) !== String(conv.user_id)) {
+    const theirs = await bringBackTaken(ctx, person, conv._id, 0);
+    rearmed += theirs.rearmed;
+    left = theirs.left;
+  }
+  if (conv.stop_record && !left) await ctx.db.patch(conv._id, { stop_record: undefined });
   return rearmed;
+}
+
+/**
+ * Whether a patch on a session's row is the restore or undo gesture that brings
+ * its triggers back (dispatch.ts): it clears a hide stamp the row had. Read it on
+ * the row as it was before the patch.
+ *
+ * Both stamps count, because the two kill surfaces do not write the same fields:
+ * applyHideTransition stamps inbox_dismissed_at and inbox_killed_at, while the
+ * killSession command stamps inbox_killed_at alone.
+ *
+ * A session a machine's message already brought back has neither, and keeps its
+ * stop record while triggers a person stopped are still down. The same gesture on
+ * it, which then clears only its stash, brings those back.
+ */
+export function patchBringsTriggersBack(
+  row: Pick<Doc<"conversations">, "inbox_dismissed_at" | "inbox_killed_at" | "stop_record">,
+  patch: Record<string, unknown>,
+): boolean {
+  // A new kill may clear the stash in the same patch. Its clears are not a restore.
+  if (patch.inbox_dismissed_at || patch.inbox_killed_at) return false;
+  const clears = (field: string) => field in patch && !patch[field];
+  if (row.inbox_dismissed_at || row.inbox_killed_at) {
+    return (clears("inbox_dismissed_at") && !!row.inbox_dismissed_at) || (clears("inbox_killed_at") && !!row.inbox_killed_at);
+  }
+  return !!row.stop_record && (clears("inbox_dismissed_at") || clears("inbox_killed_at") || clears("inbox_stashed_at"));
 }
 
 /** A project at rest: paused, or done. Its triggers wait with it. */
@@ -398,9 +566,13 @@ export async function syncProjectTriggers(ctx: TaskCtx, projectId: Id<"projects"
     } else if (!projectQuiet(to) && t.status === "paused" && String(t.paused_by_project_id ?? "") === String(projectId)) {
       // An event trigger stays disarmed until its next event, as applyResume
       // leaves it, unless a window was open at the pause: its lines run now.
-      const now = Date.now();
-      const run_at = t.schedule_type === "event" ? (t.pending_events?.length ? now : undefined) : Math.max(t.run_at ?? 0, now);
-      await patchTask(ctx, t, { status: "scheduled", paused_by_project_id: undefined, run_at });
+      const pause = await currentTriggerPause(ctx, t);
+      if (pause) await patchTask(ctx, t, { status: "paused", ...pause });
+      else {
+        const now = Date.now();
+        const run_at = t.schedule_type === "event" ? (t.pending_events?.length ? now : undefined) : Math.max(t.run_at ?? 0, now);
+        await patchTask(ctx, t, { status: "scheduled", paused_by_project_id: undefined, paused_by_role_id: undefined, run_at });
+      }
       moved++;
     }
   }

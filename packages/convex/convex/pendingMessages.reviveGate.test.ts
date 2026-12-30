@@ -11,6 +11,7 @@ const modules = {
   "./_generated/server.ts": () => import("./_generated/server"),
   "./syncOutbox.ts": () => import("./syncOutbox"),
   "./pendingMessages.ts": () => import("./pendingMessages"),
+  "./agentTasks.ts": () => import("./agentTasks"),
   "./messages.ts": () => import("./messages"),
   "./conversations.ts": () => import("./conversations"),
   "./dispatch.ts": () => import("./dispatch"),
