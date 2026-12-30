@@ -1,0 +1,26 @@
+{
+  "name": "settle old-ask-source-is-the-persons",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:old-ask-source-is-the-persons"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:old-ask-source-is-the-persons",
+    "title": "settle old-ask-source-is-the-persons"
+  },
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/old-ask-source-is-the-persons.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "0937d739-f236-4387-b152-71a83da27ce8",
+  "createdAt": "2026-12-30T21:49:05.026Z"
+}

@@ -74,6 +74,37 @@ test("the provider's stop notice is not read as the agent's last word", () => {
   expect(tail.some((m) => /run \/login/.test(m.content))).toBe(false);
 });
 
+test("an ask from before verdicts named their wording is judged again from what the agent wrote then", async () => {
+  const t = convexTest(schema, allModules);
+  const at = Date.now() - HOUR;
+  const question = `${"The report covers every room. ".repeat(20)}Which of the two dates should I book?`;
+  const row = { settle_verdict: "needs_input", settle_verdict_at: at + 1, settle_ask: { need: "decision", text: "Choose a date to book" }, last_turn_origin: "machine", last_turn_at: at + 10 };
+  const read = async (extra: Record<string, unknown> = {}) => {
+    const id = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+      const conversation_id = await ctx.db.insert("conversations", { user_id, agent_type: "codex", session_id: "s", started_at: at, updated_at: at + 100, message_count: 41, is_private: true, status: "active", ...row, ...extra } as any);
+      const say = (role: string, content: string, timestamp: number) => ctx.db.insert("messages", { conversation_id, role, content, timestamp } as any);
+      await say("assistant", question, at);
+      for (let n = 0; n < 20; n++) {
+        await say("user", `<session-message from="jx7aaaa">\nBox ${n} arrived.\n</session-message>`, at + 10 + 2 * n);
+        await say("assistant", `Logged box ${n}.`, at + 11 + 2 * n);
+      }
+      return conversation_id;
+    });
+    return (await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id: id }))!;
+  };
+  const old = await read();
+  expect(old.context.openAsk).toBeNull();
+  expect(old.tail[0]).toEqual({ role: "assistant", content: question, isFinal: false });
+  expect(old.tail.filter((m) => m.isFinal).map((m) => m.content)).toEqual(["Logged box 19."]);
+  const shows = (s: typeof old) => s.tail.some((m) => m.content === question);
+  // A verdict that names its wording hands on the ask itself; one the person has answered hands on nothing.
+  const stamped = await read({ settle_verdict_wording: SETTLE_WORDING });
+  expect([stamped.context.openAsk, shows(stamped)]).toEqual(["Choose a date to book", false]);
+  const answered = await read({ last_person_turn_at: at + 5 });
+  expect([answered.context.openAsk, shows(answered)]).toEqual([null, false]);
+});
+
 test("an ask is carried over until the person writes or the agent pins done, and never from the old wording", () => {
   const row = { settle_verdict: "needs_input", settle_verdict_at: 9, settle_verdict_wording: SETTLE_WORDING, settle_ask: { need: "decision" as const, text: "Approve the wording" }, last_turn_origin: "machine" as const };
   const ask = (patch: Record<string, unknown> = {}) => unansweredAsk({ ...row, ...patch } as any);

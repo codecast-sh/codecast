@@ -47,11 +47,11 @@ describe("Codex limit parks through the backend handler", () => {
     });
   }
 
-  for (const records of [true, false]) test("an unmetered host probes once per incident unless reserved for records, records=" + records, async () => {
+  for (const kind of ["limit", "auth"]) for (const records of [true, false]) test("an unmetered host probes once per " + kind + " incident unless reserved for records, records=" + records, async () => {
     const f = codexFixture();
     f.tables.devices.push({ _id: "devices_host", device_id: "host", is_remote: true, user_id: "users_owner",
       last_seen: f.now, reserved_for: records ? "records, until further notice" : undefined });
-    const park = { ...f.park(), owner_device_id: "host", pending_api_error_at: f.now - 1800000 };
+    const park = { ...f.park(), pending_api_error_kind: kind, owner_device_id: "host", pending_api_error_at: f.now - 1800000 };
     f.tables.conversations.push(park);
     const original = Date.now;
     let clock = f.now;

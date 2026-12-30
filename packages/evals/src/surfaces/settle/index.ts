@@ -1,6 +1,6 @@
 import type { ConvoMessage, GateResult } from '@platform/evals';
 
-import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, settleRequests, shapeSettleTail, type SettleContext, type SettleVerdict } from '../../../../convex/convex/idleSummary';
+import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, settleRequests, shapeSettleTail, withAskSource, type SettleContext, type SettleVerdict } from '../../../../convex/convex/idleSummary';
 import type { SettleNeed } from '../../../../shared/contracts/settleAsk';
 import { isNavigableUserMessage } from '../../../../convex/convex/userMessagesFilter';
 import { isMachineDeliveredMessage } from '../../../../shared/contracts/machineMessages';
@@ -19,6 +19,8 @@ type SettleRow = Pick<MessageRow, 'role' | 'content'> & Partial<Omit<MessageRow,
 export interface SettleSnap {
   /** The rows prod's getMessagesForSummary hands shapeSettleTail: the newest SETTLE_TAIL_MESSAGES, newest first. */
   newestFirst: SettleRow[];
+  /** The rows an earlier check read, newest first, when it found an ask no person has answered and named no wording. */
+  rowsThen?: SettleRow[];
   /** What prod reads beside the tail: the person's requests and the agent's pin. */
   context?: SettleContext;
 }
@@ -45,7 +47,7 @@ function pinAt(newestFirst: MessageRow[]): SettleContext['pin'] {
 }
 
 /** The request prod posts for this moment. */
-export const settleRequestFor = (snap: SettleSnap) => settleRequest(shapeSettleTail(snap.newestFirst), snap.context);
+export const settleRequestFor = (snap: SettleSnap) => settleRequest(withAskSource(shapeSettleTail(snap.newestFirst), snap.rowsThen ?? []), snap.context);
 
 /** Fixtures carry no clock; their rows read as a minute apart, ending here. */
 const FIXTURE_CLOCK = Date.parse('2026-09-01T12:00:00.000Z');

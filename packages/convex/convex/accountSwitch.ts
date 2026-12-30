@@ -1763,10 +1763,10 @@ export const autoSwitchCheck = internalMutation({
     const recordsHosts = new Set(online.filter(isRecordsReservation).map(d => d.device_id));
     const codexLimit = limitBlocked.filter(c => c.agent_type === "codex" && !recordsHosts.has(c.owner_device_id ?? primary.device_id));
     // A refusal gives the park a new timestamp. Keep the probe spent until
-    // the host has no remaining limit park, even across capped batches.
+    // the host has no Codex session stopped on its limit or sign-in, even across capped batches.
     const probed = state.codex_unmetered_hosts ?? [];
     const stillParked = probed.filter(id => listedAll.uncapped.some(c =>
-      c.owner_device_id === id && c.agent_type === "codex" && onCodexLogin(c) && c.pending_api_error_kind === "limit"));
+      c.owner_device_id === id && onCodexLogin(c) && isCodexStop(c)));
     if (stillParked.length !== probed.length) {
       state = { ...state, codex_unmetered_hosts: stillParked.length ? stillParked : undefined };
       await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
