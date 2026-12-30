@@ -1,41 +1,34 @@
 // How this project's change differs from the library's: one line per edit (cast flow edit change --help).
 digraph change {
-  graph [extends="change", description="One review, one fix, CI, then straight to main and live; no person is asked"]
+  graph [extends="change", description="One review, one fix, then CI and Land, straight to main and live; no person is asked"]
   // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). The review comes
   // first and alone: it answers in about 4 minutes and sends back about 7 changes in 10, and a CI run beside it tested
   // commits nobody lands. On 2026-12-29 those runs filled the pool, and 24 of 37 ended after 20 minutes with no verdict.
-  // It runs once. Its findings go to the session once, and the fix goes on to CI and lands: no station leads back to the
-  // review. Changes took up to six rounds over several days, each reviewer finding something new (ct-120126, 2026-12-29).
-  // Land puts the change on main under the repository's lease, Convex first, on CI's pass when main has not moved and
-  // on a run of its own when it has.
+  // It runs once. Its findings go to the session once, and the fix goes on to Land: no station leads back to the review.
+  // Changes took up to six rounds over several days, each reviewer finding something new (ct-120126, 2026-12-29).
+  // Land puts the change on main under the repository's lease, Convex first, once CI passed the tree it lands. CI has no
+  // station: a change that waits in line is tested while it waits, and a change granted at once is tested by the
+  // landing's own run (landBatch.ts ownCi). A CI run before Land cost every change 7 minutes more (2026-12-30).
   direct_check [removed]
   direct_fix [removed]
   direct_changes [removed]
-  direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=4500]
   // On Codex, so a release never waits on the Claude accounts the sessions share.
   direct_review [agent=codex, guide="@change/review.guide.md"]
   // A fix goes to the change's own session; `agent` is who does it when that session does not exist or is out of usage.
   direct_revise [label="Fix findings", agent=codex, prompt="@change/review_fix.md"]
   direct_conflict [agent=codex]
-  direct_ci_red [agent=codex]
-  checks_fix [label="Fix CI", agent=codex, backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
-  direct_untested [shape=Msquare, label="Not tested", machine=true, stop="CI gave no verdict on the change. $direct_ci.summary"]
+  direct_ci_red [agent=codex, max_visits=5, prompt="@change/ci_red.md"]
 
   // Main moving is no fault of the change: it goes onto main again, as often as it takes within reason.
   land__rebase [max_visits=10]
 
   start -> pr
   start -> direct_review [condition="ship_mode = direct", label="straight to main"]
-  direct_review -> direct_ci [condition="review_verdict = approve", label="approved"]
+  direct_review -> land [condition="review_verdict = approve", label="approved"]
   // The fix goes to the session the change came from; a change from no session is fixed by a hand of the run's own.
   direct_review -> direct_revise [condition="review_verdict = changes", label="changes asked"]
   direct_review -> direct_rejected [condition="review_verdict = reject", label="rejected"]
   direct_review -> direct_unreviewed [label="no verdict"]
-  // Only exit 1 is a red CI (pool_ci.sh). Any other failure, its timeout included, is no verdict, and an untested
-  // change goes no further.
-  direct_ci -> land [condition="outcome = success", label="passed"]
-  direct_ci -> checks_fix [condition="outcome = failure and direct_ci.exit_code = 1", label="CI red"]
-  direct_ci -> direct_untested [condition="outcome = failure", label="not tested"]
   // A conflict or a red CI at Land is fixed too on a change from no session: ct-122033 stopped for good on a conflict
   // in one file (2026-12-30), and nobody was told.
   land -> direct_deploy [condition="outcome = success"]
@@ -43,8 +36,7 @@ digraph change {
   land -> direct_ci_red [condition="outcome = failure and land.exit = unshipped and land__ship.exit_code = 7", label="CI red on the landing"]
   // A landing with no verdict stops: nothing leads back to the review.
   land -> direct_unreviewed [condition="outcome = failure and land.exit = unreviewed", label="no verdict"]
-  direct_revise -> direct_ci
-  checks_fix -> direct_ci
-  direct_conflict -> direct_ci
-  direct_ci_red -> direct_ci
+  direct_revise -> land
+  direct_conflict -> land
+  direct_ci_red -> land
 }

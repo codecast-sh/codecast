@@ -1,19 +1,17 @@
 // End to end: codecast's own change flow (.codecast/flows/change.cast) on its direct path, run by the real runner on
 // real git. It goes one way: one review, whose findings reach the session once, then CI on the result (each red
-// one a brief of its own), then Land. Nothing leads back to the review. CI's script is swapped for one that reads the change's a.txt, since the real
-// one asks the CI pool; everything else is the file as shipped.
+// one a brief of its own) and Land. Nothing leads back to the review. The repository's ship command stands in for `cast ship land`, which asks CI: it
+// reads the change's a.txt, and exits 7 with a brief while it is bad. The flow is the file as shipped.
 // The server is a fake that plays the reviewer (its verdict lands on the task) and the session, which commits its fix
 // in the run's worktree when a brief reaches it; `cast` on PATH answers what the stations ask of it.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { writeFrozenChange } from "./flowChangeFile";
-import { landingRound } from "./landSplit";
-import { parseWorkflowFile, validateWorkflow } from "./parser";
+import { parseWorkflowFile } from "./parser";
 import { lineRunDir, runSlug, runWorkflow } from "./runner";
-import { pollUntil } from "../test-helpers/pollUntil.js";
 
 const ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
 const CONV = "jx7ccccccccccccccccccccccccccccc1";
@@ -28,7 +26,6 @@ echo "$*" >> "$FAKE_STATE/calls.log"
 arg() { prev=""; for a in "$@"; do [ "$prev" = "$want" ] && { echo "$a"; return; }; prev="$a"; done; }
 case "$1 $2" in
   "ws path") [ "$FAKE_WT" = here ] && echo "$PWD/.codecast/worktrees/change-ct-9" || echo "$FAKE_WT" ;;
-  "ci gate") echo "$FAKE_GATE" ;;
   "flow landed")
     want=--out; out=$(arg "$@")
     echo "{\\"sha\\": \\"$(git -C "$([ "$FAKE_ORIGIN" = here ] && git remote get-url origin || echo "$FAKE_ORIGIN")" rev-parse main)\\"}" > "$out" ;;
@@ -37,8 +34,8 @@ esac
 exit 0
 `;
 
-// CI on the change's tree: red while a.txt says bad.
-const CI = `grep -q good "$(cast ws path $worktree)/a.txt" || { echo "packages/a/a.test.ts: a.txt says bad"; exit 1; }; echo green`;
+// Land on the change's tree: CI is red while a.txt says bad.
+const SHIP = `grep -q good a.txt || { echo "packages/a/a.test.ts: a.txt says bad"; exit 7; }; git push -q origin HEAD:main && echo "Landed $(git rev-parse --short HEAD) on main"`;
 
 beforeAll(() => {
   sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cast-codecast-change-e2e-")));
@@ -61,11 +58,7 @@ afterAll(() => {
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, ...ENV } }).trim();
 
-function graph() {
-  const g = parseWorkflowFile(FLOW);
-  g.nodes.get("direct_ci")!.script = CI;
-  return g;
-}
+const graph = () => parseWorkflowFile(FLOW);
 
 let worlds = 0;
 /** A repository that ships straight to main, with a ship command of its own; the change makes a.txt bad. */
@@ -81,7 +74,7 @@ function world(o: { verdicts: string[]; ship?: string }) {
   git(root, "checkout", "-q", "-b", "main");
   fs.mkdirSync(path.join(root, ".codecast"));
   fs.writeFileSync(path.join(root, ".codecast", "workspace.toml"), `[ship]\nmode = "direct"\n`);
-  const ship = o.ship ?? `git push -q origin HEAD:main && echo "Landed $(git rev-parse --short HEAD) on main"`;
+  const ship = o.ship ?? SHIP;
   fs.writeFileSync(path.join(root, ".codecast", "line.toml"), `[line.commands]\ncheck = "true"\nship = ${JSON.stringify(ship)}\n`);
   fs.writeFileSync(path.join(root, ".gitignore"), ".codecast/worktrees/\n");
   fs.writeFileSync(path.join(root, "a.txt"), "base\n");
@@ -166,7 +159,7 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(await run(w)).toBe("completed");
     expect(s.briefs()).toEqual([]);
     expect(s.spawned.map((b) => b.agent_type)).toEqual(["codex"]);
-    expect(s.ends("direct_ci")).toBe(1);
+    expect(s.starts("land__ship")).toBe(1);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
   }, 120_000);
 
@@ -180,113 +173,26 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(git(w.origin, "show", "main:a.txt")).toBe("base");
   }, 120_000);
 
-  test("a review's changes reach the session once; the fix goes to CI and lands with no second review", async () => {
+  test("a review's changes reach the session once; the fix goes to Land with no second review", async () => {
     const w = world({ verdicts: ["changes", "approve"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
     const briefs = s.briefs();
     expect(briefs).toHaveLength(1);
     expect(briefs[0]).toContain("a.txt:1 says bad where the task asks for good");
-    expect([s.ends("direct_ci"), s.spawned.length]).toEqual([1, 1]);
+    expect([s.starts("land__ship"), s.spawned.length]).toEqual([1, 1]);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
   }, 120_000);
-
-  test("a CI that gave no verdict lands nothing, whatever the reviewer says", async () => {
-    for (const ci of [{ script: "sleep 60", timeout: 1 }, { script: "exit 4" }]) {
-      const w = world({ verdicts: ["approve"] });
-      const s = server(w);
-      const g = graph();
-      Object.assign(g.nodes.get("direct_ci")!, ci);
-      expect(await run(w, g)).toBe("failed");
-      expect(s.briefs()).toEqual([]);
-      expect(s.last()).toBe("direct_untested");
-      expect(git(w.origin, "show", "main:a.txt")).toBe("base");
-    }
-  }, 120_000);
-
-  test("CI's script leaves a change it could not test to Land only while the landing gate is on, and Land sends it back if the gate goes off before it reads it", async () => {
-    const script = path.resolve(import.meta.dir, "../../../../.codecast/flows/change/pool_ci.sh");
-    // No worktree on this machine: the script has nothing to test.
-    const ci = (on: boolean | null) => {
-      const runDir = fs.mkdtempSync(path.join(sandbox, "carry-"));
-      const gate = on === null ? "" : JSON.stringify({ on, repository: "o/r" }, null, 2);
-      const code = spawnSync("sh", [script], { cwd: sandbox, env: { ...process.env, FAKE_STATE: sandbox, FAKE_WT: "", FAKE_GATE: gate, CAST_STATION_OUTCOME: "", run_dir: runDir }, encoding: "utf-8" }).status;
-      return { code, land: (now: boolean) => landingRound({ pr: null, repository: "o/r", runDir, post: async () => ({ on: now, name: "ci" }) }) };
-    };
-    expect([ci(false).code, ci(null).code]).toEqual([4, 4]);
-    const carried = ci(true);
-    expect(carried.code).toBe(0);
-    expect(await carried.land(true)).toEqual({ gate: { on: true, name: "ci" } });
-    expect(await carried.land(false)).toMatchObject({ code: 3 });
-  });
-
-  test("CI's script asks again when its wait is killed from outside, and takes CI's own answer; killed every time, Land asks", () => {
-    const script = path.resolve(import.meta.dir, "../../../../.codecast/flows/change/pool_ci.sh");
-    // `kills`: how many waits the machine kills before CI's answer, `then`, is read.
-    const ci = (kills: number, then: number, signal = "TERM") => {
-      const dir = fs.mkdtempSync(path.join(sandbox, "killed-"));
-      const bin = path.join(dir, "bin"), wt = path.join(dir, "wt"), asked = path.join(dir, "asked");
-      fs.mkdirSync(bin); fs.mkdirSync(path.join(wt, "packages/cli/src"), { recursive: true });
-      fs.writeFileSync(path.join(wt, "packages/cli/src/ciCommand.ts"), `command("judge")`);
-      fs.writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho x >> "${asked}"\n[ "$(wc -l < "${asked}")" -le ${kills} ] && kill -${signal} $$\nexit ${then}\n`, { mode: 0o755 });
-      fs.writeFileSync(path.join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      const outcome = path.join(dir, "outcome");
-      const code = spawnSync("sh", [script], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_STATE: sandbox, FAKE_WT: wt, FAKE_GATE: JSON.stringify({ on: true, repository: "o/r" }, null, 2), CAST_STATION_OUTCOME: outcome, run_dir: dir }, encoding: "utf-8" }).status;
-      return [code, fs.readFileSync(asked, "utf-8").length / 2, fs.existsSync(outcome) ? fs.readFileSync(outcome, "utf-8").trim() : ""];
-    };
-    expect(ci(0, 0)).toEqual([0, 1, ""]);
-    expect(ci(1, 0)).toEqual([0, 2, ""]);
-    expect(ci(2, 1, "KILL")).toEqual([1, 3, ""]); // red stays red
-    expect(ci(3, 0)).toEqual([0, 3, "carried"]);
-  });
 
   test("a red CI goes back to the session even when the reviewer approves", async () => {
     const w = world({ verdicts: ["approve", "approve"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
     expect(s.briefs()).toHaveLength(1);
-    expect(s.briefs()[0]).toContain("a.txt says bad");
+    expect(s.briefs()[0]).toContain("run-9-ci-brief.md");
+    expect(fs.readFileSync(path.join(w.runDir, "run-9-ci-brief.md"), "utf-8")).toContain("a.txt says bad");
     expect(s.spawned).toHaveLength(1);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
-  }, 120_000);
-
-  // The flow as shipped takes no place in the machine's line yet: a cast from before the slot refuses a flow that names
-  // it, so the attribute goes on CI once every machine has this one. This is the flow as it then reads.
-  test("with CI in the machine's line, two runs on a machine that takes one check one after the other, each after its own review, however short the station's clock", async () => {
-    const worlds = [world({ verdicts: [] }), world({ verdicts: [] })];
-    for (const w of worlds) {
-      fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n");
-      git(w.wt, "commit", "-qam", "good from the start");
-    }
-    Object.assign(process.env, { FAKE_WT: "here", FAKE_ORIGIN: "here", CAST_CHANGE_CHECKS_MAX: "1" });
-    const started = path.join(sandbox, "ci-started"), go = path.join(sandbox, "ci-go");
-    const s = server(worlds[0]!);
-    const g = () => {
-      const flow = graph();
-      Object.assign(flow.nodes.get("direct_ci")!, { machine_slot: "change_checks", timeout: 4, script: `echo "$run_id" >> ${started}; until [ -e ${go}-$run_id ]; do sleep 0.05; done; ${CI}` });
-      expect(validateWorkflow(flow)).toEqual([]);
-      return flow;
-    };
-    const order = () => (fs.existsSync(started) ? fs.readFileSync(started, "utf-8").trim().split("\n") : []);
-    const waiting = () => s.progress().filter((b) => b.node_id === "direct_ci" && /^Waiting for room on .*: 1st in line/.test(b.result_preview ?? "")).map((b) => b.run_id);
-    try {
-      const over: string[] = [];
-      const runs = ["run-a", "run-b"].map((id, i) => run(worlds[i]!, g(), id).finally(() => over.push(id)));
-      await pollUntil(() => order().length === 1 && waiting().length > 0, "one run to check and the other to wait", { ms: 60_000 });
-      const [first] = order() as [string];
-      const second = first === "run-a" ? "run-b" : "run-a";
-      expect(new Set(waiting())).toEqual(new Set([second]));
-      expect(s.spawned).toHaveLength(2);
-      fs.writeFileSync(`${go}-${first}`, "");
-      await pollUntil(() => order().length === 2, "the second run to check", { ms: 30_000 });
-      expect(order()).toEqual([first, second]);
-      fs.writeFileSync(`${go}-${second}`, "");
-      expect(await Promise.all(runs)).toEqual(["completed", "completed"]);
-      expect(over).toHaveLength(2);
-      for (const w of worlds) expect(git(w.origin, "show", "main:a.txt")).toBe("good");
-    } finally {
-      delete process.env.CAST_CHANGE_CHECKS_MAX;
-    }
   }, 120_000);
 
   test("a rejected change lands nothing, with CI green", async () => {

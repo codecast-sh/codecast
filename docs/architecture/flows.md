@@ -667,10 +667,12 @@ round (`landingRound` in `workflow/landSplit.ts`):
 
 A flow can have the pool judge the change before Land: `cast ci judge <ref>`
 (`workflow/checkCi.ts`) runs the same landing CI and waits.
-Codecast's `change` does so beside the review (`direct_ci`), so a round takes
-the longer of the two, and no check needs room on the run's machine. Land takes
-that pass when the default branch has not moved, the usual case, and asks CI
-for the new tree when it has. A change that has come to conflict with the
+Land asks the same of a change that waits in line (`workflow/landBatch.ts`
+`ownCi`): CI runs on it beside the wait, no batch takes it until CI has
+answered, and one whose turn comes first lets a change CI passed go ahead of it.
+A change granted the lease at once is judged by the landing's own run alone. So
+codecast's `change` has no CI step of its own: its review leads straight to Land.
+A change that has come to conflict with the
 default branch, or that CI finds red at its turn or in a batch ahead of it,
 goes back to the session and keeps its place in line for four hours, so the
 fixed change does not start again at the back. One red run sends the round to the session,
@@ -936,7 +938,7 @@ All contenders see its active project at that holder's oldest kept place; the ru
 meanwhile. A `cast check` something killed is asked again the same
 way (a watcher that died, a missing tool or an exit it does not know gets one more
 ask only). Codecast's own change flow runs none of this: its CI pool typechecks the change
-(`direct_ci`). A flow whose Check waits says so on its station while it does (`cast flow
+at Land. A flow whose Check waits says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
 output ends with how long it waited. The line names what the program needs beside what each
 machine has free. When the review of the same round asks for changes while the typecheck is only queued, the wait ends there: the run goes
