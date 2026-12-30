@@ -14,6 +14,7 @@ import { join } from "path";
 const DIR = import.meta.dir;
 const TRACKED = [
   "conversations",
+  "session_decisions", // also requires the derived page-reference write boundary
   "tasks",
   "docs",
   "plans",
@@ -315,4 +316,14 @@ describe("pending-message insertion choke", () => {
     const fenced = readFileSync(join(DIR, "executionBindings.ts"), "utf8");
     expect(fenced).toContain("insertRiskResendPendingMessage");
   }, 120_000);
+});
+
+
+test("decision page references stay on the shared mutation write path", () => {
+  const functions = readFileSync(join(DIR, "functions.ts"), "utf8");
+  expect(functions).toContain("db: makeDecisionPageReferencesDb(");
+  const referenceWriter = readFileSync(join(DIR, "lib", "decisionPageReferences.ts"), "utf8");
+  for (const method of ["insert", "patch", "replace", "delete"]) expect(referenceWriter).toContain(`async ${method}(`);
+  expect(referenceWriter).toContain("syncDecisionPageReferences(rawDb, id)");
+  expect(readFileSync(join(DIR, "lib", "pagesShown.ts"), "utf8")).not.toContain('withIndex("by_status_created"');
 });

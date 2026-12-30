@@ -4,9 +4,12 @@ import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { userMayRead } from "./lib/decisionAccess";
+import { finishPageIndex } from "./pagesShown.testkit";
 import { OPTIONS, type World, world } from "./cardPages.testkit";
 
 async function cli(w: World, run: (publish: (args: string[], input: string) => Promise<{ code: number; out: string; err: string }>) => Promise<void>) {
+  await finishPageIndex(w);
   const home = mkdtempSync(join(tmpdir(), "pages-shown-cli-"));
   const config = join(home, ".codecast");
   mkdirSync(config);
@@ -82,6 +85,26 @@ test("a real list preserves a personal page used by a direct share from another 
     const conversation_id = await ctx.db.insert("conversations", { user_id: w.mate, session_id: "direct-test-session", started_at: 1, updated_at: 1, message_count: 0, status: "active", is_private: true });
     await ctx.db.insert("session_decisions", { conversation_id, session_id: "direct-test-session", user_id: w.mate, asked_user_ids: [w.owner, w.mate], question: "Which?", report_slug: slug, options: OPTIONS, blocking: true, status: "pending", created_at: 1 });
   });
+  await cli(w, async (publish) => {
+    const result = await publish(["set", "-", "--team", "--json"], slug);
+    expect([result.code, JSON.parse(result.out).result]).toEqual([0, "shown_elsewhere"]);
+    expect((await w.page(slug)).card_gate).toBeUndefined();
+    expect((await w.serve(slug)).status).toBe(200);
+  });
+}, 60_000);
+
+
+test("a real list preserves a personal option page readable through legacy session co-ownership", async () => {
+  const w = await world();
+  const session = await w.session("personal");
+  const { slug } = await w.publish(session, { access: undefined });
+  await w.askedBefore(session, { report_slug: slug });
+  const card = await w.t.run(async (ctx) => {
+    const conversation_id = await ctx.db.insert("conversations", { user_id: w.mate, owner_user_id: w.owner, session_id: "co-owned-test-session", started_at: 1, updated_at: 1, message_count: 0, status: "active", is_private: true });
+    return ctx.db.insert("session_decisions", { conversation_id, session_id: "co-owned-test-session", user_id: w.mate, asked_user_ids: [w.mate], question: "Which?", options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]], blocking: true, status: "pending", created_at: 1 });
+  });
+  expect(await w.t.run(async (ctx) => userMayRead(ctx, w.owner, (await ctx.db.get(card))!))).toBe(true);
+  // The row predates reference indexing and has neither an inbox row nor a canonical session-owner row.
   await cli(w, async (publish) => {
     const result = await publish(["set", "-", "--team", "--json"], slug);
     expect([result.code, JSON.parse(result.out).result]).toEqual([0, "shown_elsewhere"]);

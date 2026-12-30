@@ -5727,6 +5727,13 @@ export default defineSchema({
     // A team's Decisions page and its Flows' decisions: one team's rows, never the deployment's.
     .index("by_team_status_created", ["team_id", "status", "created_at"]),
 
+  // Derived page-to-decision references. Readability always comes from the live decision.
+  decision_page_references: defineTable({ page_id: v.id("artifacts"), decision_id: v.id("session_decisions") })
+    .index("by_page", ["page_id"]).index("by_decision", ["decision_id"]),
+  // The automatic legacy fill owns its cursor and completion; no page or reader data is copied here.
+  decision_page_reference_index: defineTable({ key: v.string(), cursor: v.union(v.string(), v.null()), complete: v.boolean(), job_id: v.optional(v.id("_scheduled_functions")) })
+    .index("by_key", ["key"]),
+
   // Re-explain (decisionReexplain.ts): one reader's own rewrite of a decision
   // card's explanation. The card itself never changes, and each viewer's feed
   // joins in only their own entry (sessionDecisions decisionRowsForViewer).

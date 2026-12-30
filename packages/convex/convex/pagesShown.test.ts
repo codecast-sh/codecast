@@ -4,6 +4,8 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { BODY, OPTIONS, type World, world } from "./cardPages.testkit";
 import { userMayRead } from "./lib/decisionAccess";
+import { finishPageIndex } from "./pagesShown.testkit";
+import { makeDecisionPageReferencesDb } from "./lib/decisionPageReferences";
 import { SHOWN_BATCH, SHOWN_PAGES } from "./lib/pagesShown";
 
 setDefaultTimeout(120_000);
@@ -16,7 +18,10 @@ async function asked(w: World, how: "report" | "answer" = "report") {
   const card = await w.askedBefore(conv, how === "report" ? { report_slug: slug } : { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
   return { conv, slug, card };
 }
-const look = async (w: World, slugs: string[], next?: string) => (await w.post("/cli/artifacts/shown", { slugs, ...(next ? { next } : {}) })) as { status: number; body: any };
+const look = async (w: World, slugs: string[], next?: string) => {
+  await finishPageIndex(w);
+  return w.post("/cli/artifacts/shown", { slugs, ...(next ? { next } : {}) });
+};
 async function lookAll(w: World, slugs: string[]) {
   const shown: string[] = [];
   let calls = 0;
@@ -33,7 +38,7 @@ async function lookAll(w: World, slugs: string[]) {
 /** A decision as another session or account left it, written as a row. */
 const decision = (w: World, of: Record<string, unknown>) => w.t.run(async (ctx: any) => {
   const conversation_id = await ctx.db.insert("conversations", { user_id: w.mate, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: 1, message_count: 0, status: "active", is_private: true });
-  return ctx.db.insert("session_decisions", { conversation_id, session_id: "s", user_id: w.mate, question: "Which?", options: OPTIONS, blocking: true, status: "answered", asked_user_ids: [w.owner], created_at: 1, ...of });
+  return makeDecisionPageReferencesDb(ctx.db, ctx.db).insert("session_decisions", { conversation_id, session_id: "s", user_id: w.mate, question: "Which?", options: OPTIONS, blocking: true, status: "answered", asked_user_ids: [w.owner], created_at: 1, ...of });
 });
 const beside = (slug: string) => ({ options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
 
@@ -103,7 +108,7 @@ test("one call reads a hundred decisions at most, over as many calls as it takes
   for (let i = 0; i < SHOWN_BATCH + 20; i++) await decision(w, { team_id: w.team, created_at: i + 1 });
   await decision(w, { team_id: w.team, created_at: 9_999, ...beside(slug) });
   const first = await look(w, [slug]);
-  expect([first.body.shown, typeof first.body.next]).toEqual([[], "string"]);
+  expect([first.body.shown, typeof first.body.next]).toEqual([[slug], "string"]);
   const all = await lookAll(w, [slug]);
   expect(all.shown).toEqual([slug]);
   expect(all.calls).toBeGreaterThanOrEqual(2);
