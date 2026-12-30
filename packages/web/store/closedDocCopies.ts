@@ -2,6 +2,7 @@ import { isConvexId } from "../lib/entityLinks";
 import { clearDocSyncCache } from "../lib/docSyncCache";
 import { CLOSED_DECISION_DOC } from "@codecast/shared/contracts/changeCard";
 import type { useInboxStore } from "./inboxStore";
+import { sync } from "./mutativeMiddleware";
 
 type Draft = ReturnType<typeof useInboxStore.getState>;
 
@@ -27,4 +28,28 @@ function closeDecisionDocInDraft(draft: Draft, docId: string): void {
     for (const row of [detail.decision, draft.sessionDecisions[detail._id]] as Array<{ reexplain?: unknown } | undefined>) if (row?.reexplain) row.reexplain = null;
     for (const card of Object.values(draft.trialCards)) if (card.decision?._id === detail._id && card.doc_md) card.doc_md = CLOSED_DECISION_DOC;
   }
+}
+
+export type ClosedDocsSliceActions = {
+  // The detail query answered null for a doc we have cached: it was deleted or
+  // access was revoked — drop the cached body so the page shows "not found"
+  // instead of stale content forever.
+  dropDocDetail: (id: string) => void;
+  /** The server has answered for these decisions again: their cards take the document's words from it. */
+  reopenDecisionDocs: (decisionIds: string[]) => void;
+};
+
+export function createClosedDocsSlice(): ClosedDocsSliceActions {
+  return {
+    dropDocDetail: sync(function (this: Draft, id: string) {
+      forgetDocBodyInDraft(this, id, Date.now());
+    }),
+
+    reopenDecisionDocs: sync(function (this: Draft, decisionIds: string[]) {
+      for (const card of Object.values(this.trialCards)) {
+        const text = card.decision && decisionIds.includes(card.decision._id) ? this.decisionDetails[card.decision._id]?.doc?.content : undefined;
+        if (text && card.doc_md === CLOSED_DECISION_DOC) card.doc_md = text;
+      }
+    }),
+  };
 }

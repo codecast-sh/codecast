@@ -23,7 +23,7 @@ import { staticClosure } from "./staticClosure.testkit";
 const BUDGETS: Record<string, number> = {
   "users.ts": 162,
   "conversations.ts": 204, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more
-  "agentTasks.ts": 180,
+  "agentTasks.ts": 183, // 2026-12-30: main sat 7 into its room, and a doc limited to its owner is told in three small files (lib/docLimit, a leaf every access check reads; lib/limitedDoc; lib/roleDocs), which load nothing else new
   "messages.ts": 151,
   "idleSummary.ts": 150,
   "notifications.ts": 160,
