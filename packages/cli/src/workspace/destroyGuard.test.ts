@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { procReading } from "../processCwds.js";
-import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
+import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, reapPatiently, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
 import { sweepLockPath, sweepTrashDetached } from "./trash.js";
 
 let base: string;
@@ -547,6 +547,21 @@ describe("the check again just before the delayed delete", () => {
     expect(await reapDestroyed(t, { tell, processes: async () => [] })).toEqual({ deleted: true });
     expect(fs.existsSync(t)).toBe(false);
     expect(fs.existsSync(lock)).toBe(false);
+  }, 60_000);
+
+  test("the recheck asks again when another sweep holds the lock for a moment, and gives up while one keeps it", async () => {
+    await make("met");
+    await destroyWorkspace(repoRoot, "met");
+    const [t] = trash();
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    let waits = 0;
+    const kept = await reapPatiently(t, { tell, processes: async () => [], wait: async () => { waits++; } });
+    expect(kept).toEqual({ deleted: false, deferred: ["another delete is running on this disk"] });
+    expect(waits).toBe(4);
+    expect(fs.existsSync(t)).toBe(true);
+    expect(await reapPatiently(t, { tell, processes: async () => [], wait: async () => fs.rmSync(lock) })).toEqual({ deleted: true });
+    expect(fs.existsSync(t)).toBe(false);
   }, 60_000);
 
   test("the sweep hands a destroyed tree to the recheck and deletes other trash as before", async () => {

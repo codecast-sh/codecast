@@ -418,9 +418,9 @@ export function registerWorkspaceCommand(program: Command): void {
   ws.command("reap-trash <paths...>", { hidden: true })
     .description("Check destroyed trees again and delete each that did not change since (run by the trash sweep)")
     .action(async (paths: string[]) => {
-      const { reapDestroyed } = await import("./destroyGuard.js");
+      const { reapPatiently } = await import("./destroyGuard.js");
       for (const p of paths) {
-        const r = await reapDestroyed(p).catch((err: Error) => ({ error: err.message }));
+        const r = await reapPatiently(p).catch((err: Error) => ({ error: err.message }));
         console.log(`${p}: ${"error" in r ? `failed (${r.error}); a later sweep tries again` : r.deleted ? "deleted" : "deferred" in r ? `left for a later sweep: ${r.deferred.join("; ")}` : `kept at ${r.keptAt}, told ${r.told}`}`);
       }
     });

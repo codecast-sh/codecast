@@ -700,6 +700,20 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
   return { deleted: false, keptAt, changed, told };
 }
 
+/**
+ * reapDestroyed for the recheck a sweep starts, asked again a second apart while the answer is "later": another sweep
+ * holds the lock for milliseconds, and git can die listing worktrees while another prune drops one. Left at the first
+ * such moment, the trash stayed until some operation past CHECK_RETRY_MS, which on a quiet checkout may never come.
+ */
+export async function reapPatiently(trash: string, deps: Parameters<typeof reapDestroyed>[1] & { wait?: () => Promise<unknown> } = {}): Promise<ReapResult> {
+  const wait = deps.wait ?? (() => new Promise((r) => setTimeout(r, 1_000)));
+  for (let attempt = 1; ; attempt++) {
+    const result = await reapDestroyed(trash, deps);
+    if (!("deferred" in result) || attempt >= 5) return result;
+    await wait();
+  }
+}
+
 /** Delete a judged tree, or leave it for a later sweep, which judges it again, while another delete holds the sweep lock. */
 async function deleteChecked(trash: string): Promise<ReapResult> {
   if (trashHeld(trash)) return { deleted: false, deferred: ["it is on this host's never-touch list"] }; // held since the sweep claimed it
