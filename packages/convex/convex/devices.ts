@@ -259,7 +259,6 @@ export async function performMoveSessionToDevice(
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
   }
   requireClaudeProfileOn(conv, dest);
-
   await ctx.db.patch(args.conversation_id, {
     owner_device_id: args.owner_device_id,
     project_path: args.project_path,
@@ -268,7 +267,6 @@ export async function performMoveSessionToDevice(
     ...(await unparkForMove(ctx, conv, dest)),
     ...(args.resume !== false && isClosedSession(conv) ? { inbox_dismissed_at: undefined } : {}), // run it there: no longer closed
   });
-
   if (priorDeviceId && priorDeviceId !== args.owner_device_id) {
     const to = await ctx.db
       .query("devices")
@@ -284,7 +282,6 @@ export async function performMoveSessionToDevice(
       .first();
     if (to) await insertMachineSwitchDivider(ctx, conv, { to, from });
   }
-
   let commandId: string | undefined;
   const queued = await startQueuedOnMove(ctx, conv, args.owner_device_id, args.resume, args.project_path);
   if (queued) {
@@ -477,7 +474,6 @@ export async function performReassignToDevice(
     target_device_id: args.device_id,
   });
   if (prevOwner && prevOwner !== args.device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
-
   await releasePreviousOwner(ctx, {
     queueUserId: userId,
     conversationId: args.conversation_id,
@@ -621,7 +617,6 @@ export async function performReparentSessionToDevice(
   }
   const crossUser = conv.user_id.toString() !== runnerId.toString(); // account actually changes hands
   const previousConversation = { ...conv };
-
   // Facts for the destination's reorientation notice (sessionMoveNotice.ts).
   // The destination composes that notice from what it can verify locally — its
   // own cwd, branch, clone freshness — but it cannot see the machine the
@@ -678,7 +673,6 @@ export async function performReparentSessionToDevice(
     await insertMachineSwitchDivider(ctx, conv, { to: device, from: priorDevice });
     await queueMoveContinueIfMidTurn(ctx, conv._id, userId);
   }
-
   // Hand over the managed-session row with the conversation. The source
   // machine's daemon keeps heartbeating its row after the move (its tmux pane
   // is still alive), and a fresh cross-account row both hides the session's

@@ -7,6 +7,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import schema from "./schema";
+import { fakeKms } from "./keyService.testkit";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
@@ -71,9 +72,48 @@ async function reads(t: Awaited<ReturnType<typeof setup>>["t"], token: string): 
   const as = identity ? t.withIdentity(identity as any) : t;
   const inQuery = (await as.query(api.users.getCurrentUser, {})) !== null;
   expect(await as.query(api.auth.isAuthenticated, {})).toBe(inQuery);
-  const inAction = (await as.run((ctx) => getAuthUserId({ auth: ctx.auth, runQuery: (_name: string, args: any) => t.query(internal.verification.toolSessionOpen, args) } as any))) !== null;
+  const inAction = (await as.run((ctx) => getAuthUserId({ auth: ctx.auth, runQuery: () => as.query(api.auth.isAuthenticated, {}) } as any))) !== null;
   return [inQuery, inAction];
 }
+
+for (const kms of [false, true]) {
+  test(`tool lifetime and mark survive sign-in and refresh (key service ${kms})`, async () => {
+    const service = kms ? fakeKms() : undefined;
+    const savedSource = process.env.SIGN_IN_KEY_SOURCE;
+    try {
+      if (kms) process.env.SIGN_IN_KEY_SOURCE = "kms";
+      else delete process.env.SIGN_IN_KEY_SOURCE;
+      for (const mark of [asUser, server(3401), undefined]) {
+        const { t, mint, sessions } = await setup();
+        const first = await mint(mark);
+        const [row] = await sessions();
+        setSystemTime(START + HOUR);
+        const next = (await t.action(api.auth.signIn, { refreshToken: first.refreshToken }))!.tokens!;
+        expect(Object.keys(next).sort()).toEqual(["refreshToken", "token"]);
+        for (const token of [first.token, next.token]) {
+          const claims = identityOf(token)!;
+          expect(claims.codecast_tool).toBe(mark?.kind);
+          expect(claims.exp).toBe(mark ? row.expirationTime / 1000 : claims.iat + 365 * 24 * 3600);
+        }
+      }
+    } finally {
+      if (savedSource === undefined) delete process.env.SIGN_IN_KEY_SOURCE;
+      else process.env.SIGN_IN_KEY_SOURCE = savedSource;
+      service?.restore();
+    }
+  });
+}
+
+test("ending a tool session forgets its refresh secrets", async () => {
+  const { t, mint } = await setup();
+  const first = await mint(asUser);
+  const secrets = () => t.run((ctx) => ctx.db.query("refresh_secrets").collect());
+  expect(await secrets()).toHaveLength(1);
+  await t.mutation(internal.verification.endToolSessions, { session_ids: [first.session_id!], made_by: asUser });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await t.finishInProgressScheduledFunctions();
+  expect(await secrets()).toEqual([]);
+});
 
 test("tokens already handed out stop at the session's end, one refreshed a second before it included", async () => {
   for (const [mark, hours] of [[server(3401), 12], [asUser, 2]] as const) {
@@ -88,6 +128,7 @@ test("tokens already handed out stop at the session's end, one refreshed a secon
     // Held to the row too, not only to the token's own end.
     const late = identityOf(next.token)!;
     setSystemTime(START + hours * HOUR);
+    expect(await t.withIdentity(late as any).run((ctx) => getAuthUserId(ctx))).toBeNull();
     expect(await t.withIdentity(late as any).query(api.users.getCurrentUser, {})).toBeNull();
     for (const token of [minted.token, next.token]) expect(await reads(t, token)).toEqual([false, false]);
   }
@@ -100,18 +141,21 @@ test("a session ended early ends the tokens it handed out, and no other session'
   const other = await mint(server(3402));
   const plain = await mint();
   await t.mutation(internal.verification.endToolSessions, { session_ids: [mine.session_id!], made_by: server(3401) });
-  for (const token of [mine.token, next.token]) expect(await reads(t, token)).toEqual([false, false]);
+  for (const token of [mine.token, next.token]) {
+    expect(await reads(t, token)).toEqual([false, false]);
+    expect(await t.withIdentity(identityOf(token) as any).run((ctx) => getAuthUserId(ctx))).toBeNull();
+  }
   for (const token of [other.token, plain.token]) expect(await reads(t, token)).toEqual([true, true]);
 });
 
-test("a person's sign-in has no mark in its token and is read without its session row, as before", async () => {
+test("a person's unmarked token is refused once the session is gone", async () => {
   const { t, mint, sessions } = await setup();
   const { token } = await mint();
   expect(identityOf(token)).not.toHaveProperty("codecast_tool");
   const [row] = await sessions();
   await t.run((ctx) => ctx.db.delete(row._id));
   setSystemTime(START + 300 * 24 * HOUR);
-  expect(await reads(t, token)).toEqual([true, true]);
+  expect(await reads(t, token)).toEqual([false, false]);
 });
 
 test("a sign-in with no mark keeps the ordinary length", async () => {

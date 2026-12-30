@@ -10,6 +10,7 @@
 #   5. refresh-signout — no refresh token signs the library out too (see convex-auth-refresh.mjs)
 #   6. session — a sign-in ends with its session (see convex-auth-session.mjs)
 #   7. signing — tokens are signed by the key service (see convex-auth-signing.mjs)
+#   8. tool sessions — mark and cap tokens for tools
 #
 # ---------------------------------------------------------------------------
 # Patch 1: OAuth callback "unexpected iss (issuer) response parameter value"
@@ -105,3 +106,6 @@ bun "$(dirname "$0")/convex-auth-refresh.mjs"
 # convex-auth-session.mjs.
 
 bun "$(dirname "$0")/convex-auth-session.mjs"
+
+# Patch 8: the session check above covers tools too.
+bun "$(dirname "$0")/convex-auth-tool-sessions.mjs"

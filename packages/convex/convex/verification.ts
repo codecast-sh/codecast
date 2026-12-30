@@ -9,6 +9,7 @@ import { internalAction } from "./_generated/server";
 import { internalMutation, internalQuery } from "./functions";
 import { recordToolSignIn, recordToolSignOut } from "./lib/accessLog";
 import { sameTool, TOOL_SESSION_MS, toolSessionMark } from "./lib/toolSessions";
+import { forgetEndedSessions } from "./lib/refreshSecrets";
 import { finishTokens, type StoredTokens } from "./lib/signInTokens";
 import type { Id } from "./_generated/dataModel";
 
@@ -89,7 +90,7 @@ export const mintSession = internalAction({
 export const endToolSessions = internalMutation({
   args: { session_ids: v.array(v.string()), made_by: toolSessionMark },
   handler: async (ctx, { session_ids, made_by }): Promise<{ ended: number }> => {
-    let ended = 0;
+    const ended: Id<"authSessions">[] = [];
     for (const raw of session_ids) {
       const id = ctx.db.normalizeId("authSessions", raw);
       const session = id && (await ctx.db.get(id));
@@ -101,8 +102,9 @@ export const endToolSessions = internalMutation({
         .collect();
       for (const token of refreshTokens) await ctx.db.delete(token._id);
       await ctx.db.delete(session._id);
-      ended++;
+      ended.push(session._id);
     }
-    return { ended };
+    await forgetEndedSessions(ctx, ended);
+    return { ended: ended.length };
   },
 });

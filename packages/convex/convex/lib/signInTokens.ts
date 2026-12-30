@@ -22,7 +22,10 @@ export const SIGN_IN_KEY_ENV = "SIGN_IN_KMS_KEY_ARN";
 export const SIGN_IN_JWKS_ENV = "SIGN_IN_JWKS";
 
 /** What `store` hands its action: the library's tokens, and whom they are for. */
-export type StoredTokens = { token: string; refreshToken: string; subject?: string };
+export type StoredTokens = { token: string; refreshToken: string; subject?: string } & (
+  | { tool: "as_user" | "dev_server"; ends_at: number }
+  | { tool?: undefined; ends_at?: undefined }
+);
 
 /** Whether tokens are signed by the key service. A setting it does not know throws: a typo must not quietly keep the old key. */
 export function signsWithKeyService(): boolean {
@@ -40,7 +43,7 @@ const text = new TextEncoder();
 const notPublished = () => new KeyServiceError("NotConfigured", `Signing in is not configured on this deployment: ${SIGN_IN_JWKS_ENV} does not hold the key that signs`);
 
 /** Sign a token for `subject` (`<user>|<session>`). Checked against the published key first: one the backend would refuse must not replace one that works. */
-export async function signInToken(subject: string, now = Date.now()): Promise<string> {
+export async function signInToken(subject: string, now = Date.now(), session?: StoredTokens): Promise<string> {
   const site = process.env.CONVEX_SITE_URL;
   if (!site) throw new KeyServiceError("NotConfigured", "Signing in is not configured on this deployment: CONVEX_SITE_URL is not set");
   const kid = process.env[SIGN_IN_KEY_ENV]?.trim().split("/").pop();
@@ -51,7 +54,11 @@ export async function signInToken(subject: string, now = Date.now()): Promise<st
   } catch {}
   if (!jwk) throw notPublished();
   const iat = Math.floor(now / 1000);
-  const claims = { sub: subject, iat, iss: signInIssuer(site), aud: "convex", exp: iat + Math.floor(DEFAULT_JWT_DURATION_MS / 1000) };
+  const ends = now + DEFAULT_JWT_DURATION_MS;
+  const exp = Math.floor((session?.tool ? Math.min(ends, session.ends_at) : ends) / 1000);
+  const claims = { sub: subject, iat, iss: signInIssuer(site), aud: "convex", exp,
+    ...(session?.tool ? { codecast_tool: session.tool } : {}),
+  };
   const input = jwtInput(claims, kid);
   const signature = (await signRs256(SIGN_IN_KEY_ENV, text.encode(input))) as Uint8Array<ArrayBuffer>;
   const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
@@ -73,5 +80,5 @@ export async function finishTokens<T extends StoredTokens | null | undefined>(to
   const { subject, refreshToken } = tokens;
   if (!signsWithKeyService()) return { token: tokens.token, refreshToken } as any;
   if (!subject) throw new Error("store answered tokens without saying whom they are for");
-  return { token: await signInToken(subject), refreshToken } as any;
+  return { token: await signInToken(subject, Date.now(), tokens), refreshToken } as any;
 }

@@ -910,7 +910,6 @@ export async function applyEditVersion(
 ): Promise<{ version: number; unchanged?: boolean } | { error: string }> {
   const kind = artifact.kind ?? "html";
   const current = await ctx.runQuery(internal.artifacts.assetsForVersion, { artifact_id: artifact._id, version: artifact.version });
-
   let docHtml: string;
   let contentHash: string;
   let sourceStorageId;
@@ -928,7 +927,6 @@ export async function applyEditVersion(
     if (sourceStorageId) await ctx.storage.delete(sourceStorageId).catch(() => {});
     return { version: artifact.version, unchanged: true };
   }
-
   const storageId = await ctx.storage.store(new Blob([docHtml], { type: "text/html; charset=utf-8" }));
 
   // The editor edits the page's text; its files (a bundle's assets, a single
@@ -941,7 +939,6 @@ export async function applyEditVersion(
     const id = await ctx.storage.store(new Blob([buf], { type: a.content_type }));
     assets.push({ path: a.path, storage_id: id, content_type: a.content_type, size: a.size });
   }
-
   const result: { version: number } = await ctx.runMutation(internal.artifacts.appendVersion, {
     artifact_id: artifact._id,
     storage_id: storageId,
