@@ -557,3 +557,26 @@ describe('a command that hits another extension\'s frame', () => {
     expect(sent).toEqual(['DOM.getDocument', 'DOM.getDocument', 'DOM.getDocument']);
   });
 });
+
+describe('a fresh install', () => {
+  const opened = async (installType: string, reason = 'install') => {
+    const urls: string[] = [];
+    const chrome = chromeStub({
+      management: { getSelf: async () => ({ installType }) },
+      tabs: { create: async (p: { url: string }) => { urls.push(p.url); return { id: 9, windowId: 1 }; } },
+    });
+    loadWorker({ chrome });
+    chrome.runtime.onInstalled.emit({ reason });
+    await new Promise((r) => setTimeout(r, 0));
+    return urls;
+  };
+
+  test('from the Web Store opens the setup page', async () => {
+    expect(await opened('normal')).toEqual(['https://codecast.sh/setup/browser?installed=1']);
+    expect(await opened('normal', 'update')).toEqual([]);
+  });
+
+  test("loaded by cast into a host's own Chrome opens nothing: nobody there would close it", async () => {
+    expect(await opened('development')).toEqual([]);
+  });
+});

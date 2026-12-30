@@ -619,8 +619,18 @@ chrome.alarms.onAlarm.addListener((a) => {
 chrome.runtime.onStartup.addListener(() => connect("startup"));
 chrome.runtime.onInstalled.addListener((details) => {
   connect("installed");
-  if (details.reason === "install") void showSetupPage();
+  if (details.reason === "install") void welcome();
 });
+
+/**
+ * A copy loaded unpacked is one cast put into a cloud host's own Chrome
+ * (hostExtension.ts), or a developer's. Nobody there would read the setup page
+ * or close it: one left open on a host for four days held 7.5 GB (ct-122285).
+ */
+async function welcome() {
+  const self = await chrome.management.getSelf().catch(() => null);
+  if (self?.installType !== "development") await showSetupPage();
+}
 
 /**
  * A fresh install from the Web Store lands nowhere on its own, and the next
