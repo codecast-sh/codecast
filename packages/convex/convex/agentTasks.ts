@@ -41,7 +41,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
+import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
@@ -686,8 +686,8 @@ export const listTasks = query({
         const t = id ? await ctx.db.get(id) : await ctx.db.query("agent_tasks").withIndex("by_short_id", (q) => q.eq("short_id", ref)).first();
         if (t) found.set(String(t._id), t);
       }
-      const visible: Doc<"agent_tasks">[] = [];
-      for (const t of found.values()) if ((!args.status || t.status === args.status) && (String(t.user_id) === String(auth.userId) || await canViewTask(ctx, auth.userId, t))) visible.push(t);
+      const visible: Array<Doc<"agent_tasks"> & { unheard_deploys?: string }> = [];
+      for (const t of found.values()) if ((!args.status || t.status === args.status) && (String(t.user_id) === String(auth.userId) || await canViewTask(ctx, auth.userId, t))) visible.push({ ...t, ...(await unheardDeploys(ctx, auth.userId, t)) });
       return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
     }
 
@@ -717,6 +717,22 @@ export const listTasks = query({
     const tasks = perStatus.flat().sort((a, b) => a._creationTime - b._creationTime);
 
     return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks));
+  },
+});
+
+/** The deploys a trigger that names a repository will not hear, joined at read like the channel name. */
+async function unheardDeploys(ctx: { db: any }, viewerId: Id<"users">, task: Doc<"agent_tasks">): Promise<{ unheard_deploys?: string }> {
+  const note = await unheardDeploysNote(ctx, viewerId, task);
+  return note ? { unheard_deploys: note } : {};
+}
+
+/** The same, for the route that just armed, edited or resumed the trigger. */
+export const unheardDeploysOf = internalQuery({
+  args: { api_token: v.string(), task_id: v.id("agent_tasks") },
+  handler: async (ctx, args): Promise<{ unheard_deploys?: string }> => {
+    const auth = await verifyApiToken(ctx, args.api_token, false);
+    const task = auth ? await ctx.db.get(args.task_id) : null;
+    return auth && task && (await canViewTask(ctx, auth.userId, task)) ? await unheardDeploys(ctx, auth.userId, task) : {};
   },
 });
 

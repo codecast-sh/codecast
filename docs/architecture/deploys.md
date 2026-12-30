@@ -737,6 +737,11 @@ cancelled the macOS job after 16 minutes, and the commit was held.
 
 A deploy that goes live fires `deploy_live`, one that fails `deploy_failed`
 (trigger events, `source` the target), whoever sent it.
+They wake only a trigger whose folder is in the deploy's workspace
+(`triggerWorkspaceKey`). One that names a repository with published targets in
+another workspace will not hear those, so `cast trigger add`, `update`, `resume`
+and `show` name them and the way to fix it (`unheardDeploysNote`). Nothing is
+refused: a deploy can also be recorded in a workspace that published no target.
 
 ## DP14. Backfill
 

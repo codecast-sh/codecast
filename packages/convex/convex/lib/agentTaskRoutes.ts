@@ -1,9 +1,13 @@
 // The CLI routes for triggers (`cast trigger`, the agent_tasks table): create, list, claim, run and edit them,
 // kept out of http.ts, which may not grow.
 import type { HttpRouter } from "convex/server";
-import { api } from "../_generated/api";
+import { api, internal } from "../_generated/api";
 import { httpAction } from "../_generated/server";
 import { registerCliPreflight } from "./cliRoute";
+
+/** What the trigger just written will not hear. The write stands whatever this answers. */
+const unheard = (ctx: { runQuery: any }, api_token: string, task_id: string): Promise<{ unheard_deploys?: string }> =>
+  ctx.runQuery(internal.agentTasks.unheardDeploysOf, { api_token, task_id }).catch(() => ({}));
 
 export function registerAgentTaskRoutes(http: HttpRouter): void {
   http.route({
@@ -21,7 +25,7 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
         // `task_id` stays a bare string on the wire — older CLIs read it directly.
         // `short_id` ("tr-42") is additive: the handle newer CLIs print and the
         // agent quotes.
-        return new Response(JSON.stringify({ task_id: result?.id ?? result, short_id: result?.short_id }), {
+        return new Response(JSON.stringify({ task_id: result?.id ?? result, short_id: result?.short_id, ...(await unheard(ctx, body.api_token, result?.id ?? result)) }), {
           status: 200,
           headers: { "Content-Type": "application/json", ...corsHeaders },
         });
@@ -345,7 +349,7 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
           api_token: body.api_token,
           task_id: body.task_id,
         });
-        return new Response(JSON.stringify({ success: result }), {
+        return new Response(JSON.stringify({ success: result, ...(result ? await unheard(ctx, body.api_token, body.task_id) : {}) }), {
           status: 200,
           headers: { "Content-Type": "application/json", ...corsHeaders },
         });
@@ -431,7 +435,7 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
           target_session_ref: body.target_session_ref,
           created_by_session_ref: body.created_by_session_ref,
         });
-        return new Response(JSON.stringify({ success: result.ok, changed: result.changed, status: result.status }), {
+        return new Response(JSON.stringify({ success: result.ok, changed: result.changed, status: result.status, ...(result.ok ? await unheard(ctx, body.api_token, body.task_id) : {}) }), {
           status: 200,
           headers: { "Content-Type": "application/json", ...corsHeaders },
         });

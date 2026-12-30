@@ -5,10 +5,11 @@ import { type TaskCtx, followArmedTrigger, projectQuiet, patchTask, scheduleProj
 import { armedTriggerKindFor } from "../dormancy";
 import { type HostedRoutine, hostedRoutineRefusal, hostedOwnerRefusal, hostedHomeStamp, hostedWallCadence } from "../assistant/routines";
 import type { Doc, Id } from "../_generated/dataModel";
-import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal } from "@codecast/shared/contracts";
+import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal, normalizeRepository, DEPLOY_LIVE_EVENT, DEPLOY_FAILED_EVENT } from "@codecast/shared/contracts";
+import { sourceFilterAdmits } from "@codecast/shared/contracts/ingest";
 import type { EventFilter } from "./eventFilterValidator";
 import { canAccessProject } from "./access";
-import { makePermanent } from "./accessKeys";
+import { makePermanent, parseWorkspaceKey, workspaceGrantsAccess } from "./accessKeys";
 import { mainSessionRefusal, mainSessionFor } from "./projectMainSession";
 import { nextShortId } from "../counters";
 import { internal } from "../_generated/api";
@@ -248,6 +249,44 @@ export async function triggerWorkspaceKey(ctx: { db: any }, task: Pick<Doc<"agen
   } catch {
     return null;
   }
+}
+
+/** The events a deploy target sends, which carry its workspace. main_red and main_green do not: mainRed.ts picks theirs. */
+const TARGET_EVENTS = new Set<string>([DEPLOY_LIVE_EVENT, DEPLOY_FAILED_EVENT]);
+
+/**
+ * Which published targets of the repository a trigger names it will not hear,
+ * and why: their events carry the targets' workspace, and matchTaskTriggers
+ * skips a trigger whose runs land in another one (ct-121093). Null when it
+ * hears them all. It never refuses: a deploy can also be recorded in a
+ * workspace that published no target, so the trigger may still have its use.
+ * Read when asked, since a target published or a folder shared later changes
+ * the answer. Only a workspace the viewer can read is named.
+ */
+export async function unheardDeploysNote(ctx: { db: any }, viewerId: Id<"users">, task: Pick<Doc<"agent_tasks">, "user_id" | "project_path" | "event_filter">): Promise<string | null> {
+  const filter = task.event_filter;
+  if (!filter?.repository || !TARGET_EVENTS.has(filter.event_type)) return null;
+  const repository = normalizeRepository(filter.repository);
+  const own = await triggerWorkspaceKey(ctx, task);
+  const targets: Doc<"deploy_targets">[] = await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).filter((q: any) => q.eq(q.field("retired_at"), undefined)).collect();
+  const missed = new Map<string, string[]>();
+  for (const t of targets) {
+    if (t.workspace === own || !sourceFilterAdmits(filter.source, t.name)) continue;
+    missed.set(t.workspace, [...(missed.get(t.workspace) ?? []), t.name]);
+  }
+  const notes: string[] = [];
+  for (const [workspace, names] of missed) {
+    if (!(await workspaceGrantsAccess(ctx, viewerId, workspace))) continue;
+    const key = parseWorkspaceKey(workspace);
+    const team = key?.type === "team" ? (await ctx.db.get(key.teamId))?.name || "the team" : null;
+    const what = `${filter.event_type} for ${repository} (${names.sort().join(", ")})`;
+    const where = task.project_path ? `${task.project_path} is` : "a trigger with no folder is";
+    const fix = team
+      ? `To hear it, use a folder shared with ${team} (cast teams mappings lists them). Sharing this folder also works, but shows its sessions to the team`
+      : "To hear it, use a folder shared with no team";
+    notes.push(`${what} goes to ${team ?? "your personal workspace"} and will not wake this trigger: ${where} not in it. ${fix}.`);
+  }
+  return notes.join(" ") || null;
 }
 
 /**

@@ -16333,6 +16333,7 @@ Examples:
       } else {
         console.log(`${c.green}+${c.reset} Trigger ${c.cyan}${shortId}${c.reset} queued now: ${c.bold}${title}${c.reset}`);
       }
+      if (result.unheard_deploys) console.log(fmt.warning(result.unheard_deploys));
     } catch (error) {
       console.error("Failed to create trigger:", error instanceof Error ? error.message : error);
       process.exit(1);
@@ -16468,6 +16469,7 @@ trigger
         : `a fresh ${triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
     console.log(`  ${fmt.muted("runs")}      ${runs}`);
     if (t.project_path) console.log(`  ${fmt.muted("project")}   ${t.project_path.replace(process.env.HOME || "~", "~")}`);
+    if (t.unheard_deploys) console.log(`  ${fmt.muted("misses")}    ${fmt.warning(t.unheard_deploys)}`);
     if (t.watch) console.log(`  ${fmt.muted("watch")}     ${t.watch_alert_id ? "overdue" : "on"}`);
     if (t.precheck) console.log(`  ${fmt.muted("precheck")}  ${t.precheck}${t.precheck_mode && t.precheck_mode !== "exit" ? ` (${t.precheck_mode})` : ""}`);
     if (t.last_run_at) {
@@ -16755,6 +16757,7 @@ withMessageEventOptions(trigger.command("update"))
       } else {
         console.log(`${c.green}ok${c.reset} Updated ${c.cyan}${id}${c.reset}: ${result.changed.join(", ")} (see \`cast trigger history ${id}\`)`);
       }
+      if (result.unheard_deploys) console.log(fmt.warning(result.unheard_deploys));
     } catch (error) {
       console.error(`Failed: ${error instanceof Error ? error.message : error}`);
       process.exit(1);
@@ -16926,6 +16929,7 @@ async function taskAction(action: string, id: string, successMsg: string, extra?
     }
     if (result.success) {
       console.log(`${c.green}ok${c.reset} ${successMsg}: ${c.cyan}${id}${c.reset}`);
+      if (result.unheard_deploys) console.log(fmt.warning(result.unheard_deploys));
     } else {
       const needs: Record<string, string> = { pause: "a scheduled", resume: "a paused", cancel: "an armed", run: "an armed" };
       console.error(`Could not ${action} ${id}: only ${needs[action] ?? "an armed"} trigger can be. cast trigger show ${id} says its status.`);
