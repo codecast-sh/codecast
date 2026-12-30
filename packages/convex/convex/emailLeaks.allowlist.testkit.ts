@@ -58,6 +58,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountNotice.ts:claimNext", server(1, "a mail to the person: the address goes to the internal action that sends it")],
   ["accountNotice.ts:claimTest", server(3, "a mail to the person: the address goes to the internal action that sends it")],
   ["accountNotice.ts:page", server(1, "hashes the address on the server and returns the hash")],
+  ["accountNotice.ts:vaultUse", read(1, "copies the names and flags vaultUsePage made, each name through publicPersonName; no users row")],
   ["accountNotice.ts:vaultUsePage", server(1, "tells test accounts apart on the server; the address is not returned")],
   ["accountPool.ts:bestSharedUsage", account(3)],
   ["accountPool.ts:dropCopiesNoLongerHeld", account(1)],
