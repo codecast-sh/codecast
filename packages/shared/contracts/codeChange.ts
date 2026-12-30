@@ -97,6 +97,8 @@ export type CodeChangeRun = {
   machine_tries?: { station: string; tries: number; at: number; gave_up?: boolean };
   ci_verdict?: { green: boolean; head_sha: string; at: number };
   review_verdict?: { verdict: string; head_sha: string; at: number; note_id?: string };
+  /** It stopped with its change still to ship (convex owedChanges.ts): what happens next, and the session that was told. In a change's detail alone. */
+  owed?: { why: string; session?: Judged<CodeChangeSession> };
 };
 export type CodeChangeNote = { _id: string; kind: ChangeNoteKind; text: string; created_at: number; run_id?: string; author: string | null; session: Judged<CodeChangeSession> | null };
 export type CodeChangeFinding = { _id: string; content: string; file_path?: string; line_number?: number; severity?: string; disposition?: "fixed" | "deferred" | "rejected"; resolved: boolean; created_at: number };

@@ -117,6 +117,13 @@ export async function slimRun(ctx: Ctx, run: Doc<"workflow_runs">, hears = true)
   } as CodeChangeRun;
 }
 
+/** What happens next to a change whose run stopped, while it is looked after (owedChanges.ts). */
+async function owedOf(run: Doc<"workflow_runs">, session: SessionReader): Promise<Pick<CodeChangeRun, "owed">> {
+  if (!run.owed || !run.owed_look_at) return {};
+  const told = await session(run.owed.asked);
+  return { owed: { why: run.owed.why, ...(told ? { session: told.link } : {}) } };
+}
+
 /** A run as a reader who may not see it reads it: only whether it is still going. */
 export const privateRun = (run: Pick<Doc<"workflow_runs">, "status" | "fail_reason">): PrivateRun => ({ private: true, live: runLive(run) });
 
@@ -260,7 +267,7 @@ export async function changeDetail(ctx: Ctx, reader: Reader, change: CodeChange)
     ...(change.share_token ? { share_token: change.share_token, ...(words ? { shared_words: { title: words.title, summary: words.summary } } : {}) } : {}),
     task: !task ? null : (await judge("tasks", task)) ? { _id: String(task._id), short_id: task.short_id, title: task.title, status: task.status } : PRIVATE,
     owner, writer: writer?.link ?? null, asked_by: asked?.link ?? null, writers, pr,
-    runs: await Promise.all(runs.map(async (r) => ((await judge("workflow_runs", r)) ? slimRun(ctx, r, await hearsStations(r, reader, session)) : privateRun(r)))),
+    runs: await Promise.all(runs.map(async (r) => ((await judge("workflow_runs", r)) ? { ...(await slimRun(ctx, r, await hearsStations(r, reader, session))), ...(await owedOf(r, session)) } : privateRun(r)))),
     notes, findings, decision, ...reach, commits, later,
   };
 }

@@ -732,3 +732,9 @@ test("a run that has not begun is opened from Work, and no later stage opens", a
   expect(q('[data-change-stage-detail="work"] [data-change-attempt]')!.getAttribute("href")).toBe("/workflows/runs/r1");
   expect(q('.cho-stage[data-stage="check"]')!.hasAttribute("data-press")).toBe(false);
 });
+
+test("a change whose run stopped says who has it now, and opens that session", async () => {
+  await page({ runs: [checkingRun("r1", { user_id: VIEWER_ID, status: "failed", fail_reason: "Stopped: the tests fail", owed: { why: "A new session has it", session } } as any)] });
+  expect(q("[data-change-next]")!.textContent).toBe("A new session has it");
+  expect(q("[data-change-next] a")!.getAttribute("href")).toBe(`/conversation/${session.conversation_id}`);
+});

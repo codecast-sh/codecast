@@ -3,7 +3,7 @@
 // Run: cd packages/web && bun test lib/changes/__tests__/page.test.ts
 import { describe, expect, test } from "bun:test";
 import { CHANGE_NOW, changeAnswer, changeRow, checkingRun } from "../../../test-helpers/codeChanges";
-import { attemptsOf, canDrop, cardElsewhere, cardToAnswer, codeSourceOf, commitsOf, dropFacts, groupFiles, landingFacts, laterOf, openCard, settledCard, settledTime, stageOfAttempt, stageOfNote, type CodeFile } from "../page";
+import { attemptsOf, canDrop, cardElsewhere, cardToAnswer, codeSourceOf, commitsOf, dropFacts, groupFiles, landingFacts, laterOf, nextOf, openCard, settledCard, settledTime, stageOfAttempt, stageOfNote, type CodeFile } from "../page";
 
 const SHA = "d".repeat(40);
 const BASE = "b".repeat(40);
@@ -132,4 +132,13 @@ describe("when a change settled", () => {
   test("nothing while it is on its way", () => {
     expect(settledTime(changeAnswer(1, { started_at: 1_000 }) as any, { stage: "check", state: "active", word: "checking", tone: "yellow", since: 5 } as any)).toBeNull();
   });
+});
+
+test("what happens next is said of a stopped run alone, while its change is still to ship", () => {
+  const failed = (owed?: object, status = "failed") => ({ runs: [run("r1", { status, owed })] });
+  const told = { conversation_id: "c1", title: "Fix the stop" };
+  expect(nextOf(failed({ why: "A new session has it", session: told }) as any)).toEqual({ why: "A new session has it", session: told as any });
+  // The now above it says it stopped, and a session the reader may not see goes unnamed.
+  expect(nextOf(failed({ why: "Its run stopped, and its session has it", session: { private: true } }) as any)).toEqual({ why: "Its session has it", session: null });
+  for (const c of [failed(), failed({ why: "x" }, "running"), { ...failed({ why: "x" }), landed_at: 1 }, { ...failed({ why: "x" }), closed_at: 1 }]) expect(nextOf(c as any)).toBeNull();
 });

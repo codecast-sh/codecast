@@ -75,6 +75,11 @@ describe("a change with no task", () => {
     expect((await w.row(chg)).task_id).toBeUndefined();
     expect((await w.all("change_notes")).map((n) => n.text)).toEqual(["Its session is gone, so a new session takes the change over."]);
 
+    // Its page says who has it, to a teammate too; a session that is not theirs to read stays unnamed.
+    const owed = async (who: string) => ((await w.as(who).query(api.codeChanges.get, { ref: "chg-1" })) as any).runs[0].owed;
+    expect(await owed(w.ann)).toMatchObject({ why: "A new session has it", session: { conversation_id: taken, title: "Faster search" } });
+    expect((await owed(w.bob)).why).toBe("A new session has it");
+
     await w.goes(taken);
     expect(await w.lookAfter(run, 3 * HOUR)).toBe("takeover");
     const [bell] = (await w.all("notifications")).filter((n) => n.type === "task_failed");
