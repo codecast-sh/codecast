@@ -137,6 +137,20 @@ test("a session on a machine kept for its records cannot be continued, so only i
   for (const other of ["Union CI", null]) expect(on(other)).toEqual(kinds);
 });
 
+test("a cloud host that names its ChatGPT login without a meter is judged on that login's newest reading elsewhere", () => {
+  const read = (percent: number, minutes: number) => ({ name: "work", email: "chatgpt@example.com", usage: { ...usage(percent), fetched_at: now - minutes * 60_000 } });
+  const mac = (device_id: string, percent: number, minutes: number) => machine(device_id, { current: 5, other: 5 }, { ...auto, codex_accounts: { active_email: "chatgpt@example.com", profiles: [read(percent, minutes)] } });
+  const host = (active_email: string) => machine("host", { current: 5, other: 5 }, { is_remote: true, codex_accounts: { active_email, profiles: [] } });
+  const row = { ...parked("c", "limit", 180, "host"), agent_type: "codex" };
+  expect(asked([row], [mac("mac", 100, 1), host("chatgpt@example.com")])).toEqual([]);
+  expect(asked([row], [mac("mac", 10, 1), host("chatgpt@example.com")])).toEqual(["c"]);
+  // The newest reading counts, whichever machine took it.
+  expect(asked([row], [mac("mac", 100, 90), mac("mac2", 10, 1), host("chatgpt@example.com")])).toEqual(["c"]);
+  // Another login's meter says nothing about this one, nor about a session on a provider profile.
+  expect(asked([row], [mac("mac", 100, 1), host("other@example.com")])).toEqual(["c"]);
+  expect(asked([{ ...row, codex_profile: "provider" }], [mac("mac", 100, 1), host("chatgpt@example.com")])).toEqual(["c"]);
+});
+
 test("a Codex park is judged on the ChatGPT login it runs on, never on Claude's meters", () => {
   const codex = { ...parked("c", "limit", 180), agent_type: "codex" };
   const login = (percent: number, name = "chatgpt") => ({ name, email: `${name}@example.com`, usage: usage(percent) });
