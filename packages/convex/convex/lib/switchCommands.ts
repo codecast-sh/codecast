@@ -106,7 +106,7 @@ export async function insertSwitchCommands(
     continueClientIds?: Record<string, string>;
     // The auto-switch loop's own ids for the plain continues it sends here. A
     // restart does not get one: the daemon's id names the command, which is how
-    // the server knows that continue for codecast's own (pendingMessageWrites.ts isSwitchResumeSend).
+    // the server knows that continue for codecast's own (pendingMessageWrites.ts switchOfResumeSend).
     loopContinueIds?: Record<string, string>;
   },
 ): Promise<{
