@@ -6,7 +6,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useLocale, useT } from "../../hooks/useI18n";
 import { askerLabel, stepTime, type NarrativeLine, type OverviewView } from "../../lib/overviewView";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import type { FirstLookAsk } from "../../lib/overviewFirstLook";
 import { processUserMessage } from "../../lib/messageNavigator";
 import { shareTokenArg } from "../../lib/shareTokenScope";
@@ -133,7 +133,7 @@ function Typed({ conversationId, ask, end, time, onJump }: { conversationId: str
   const t = useT();
   const [open, setOpen] = useState(false);
   const long = !!ask.clipped || ask.text.length > FOLD_CHARS || ask.text.split("\n").length > FOLD_LINES;
-  const { data } = useQueryNoThrow(api.messages.webGet, open && ask.clipped ? { id: ask.id, ...shareTokenArg(conversationId) } : "skip");
+  const { data } = useStoredQuery(api.messages.webGet, open && ask.clipped ? { id: ask.id, ...shareTokenArg(conversationId) } : "skip");
   const whole = (data as { message?: { content?: string } } | null | undefined)?.message?.content;
   const text = whole ? processUserMessage(whole).display.trim() || ask.text : ask.text;
   return (
