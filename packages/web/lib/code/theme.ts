@@ -1,3 +1,4 @@
+import { rootThemeKey as themeKey } from "../theme/rootThemeKey";
 // The app's look for CodeMirror: one palette read off the --sol-* tokens, the
 // chrome both editors share (cursor, selection, search panel, tooltips), the
 // notes theme VaultEditor uses, and the code theme the code editor uses.
@@ -181,17 +182,6 @@ function chromeSpec(p: Palette) {
   };
 }
 
-/** Build once per palette. The palette follows the root element's classes
- *  (the light/dark switch), so they key the cache and no style is read on a
- *  cache hit. */
-/** What a built theme depends on: the light/dark class, and the tokens a
- *  custom theme writes inline on <html> without touching its class (two
- *  themes of one mode differ only there). */
-function themeKey(): string {
-  const root = document.documentElement;
-  return `${root.className}|${root.getAttribute("style") ?? ""}`;
-}
-
 /** Re-run `apply` when the page's theme changes: its light/dark class, or the
  *  tokens a custom theme writes inline on <html>. */
 export function observeCodeTheme(apply: () => void): () => void {
@@ -207,6 +197,7 @@ export function observeCodeTheme(apply: () => void): () => void {
   return () => observer.disconnect();
 }
 
+/** Build once per palette, without computed-style reads on cache hits. */
 function perPalette(build: () => Extension): () => Extension {
   const built = new Map<string, Extension>();
   return () => {

@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe, spyOn } from "bun:test";
 import { resolveSessionSkills } from "./sessionSkills";
 
 const map = JSON.stringify({
@@ -7,6 +7,28 @@ const map = JSON.stringify({
 });
 
 describe("resolveSessionSkills", () => {
+  test("reuses the catalog across projects and replaces it when synced data changes", () => {
+    const source = JSON.stringify({
+      "/one": [{ name: "first", description: "original" }],
+      "/two": [{ name: "second", description: "other project" }],
+    });
+    const parse = spyOn(JSON, "parse");
+    try {
+      const first = resolveSessionSkills({ availableSkills: source, projectPath: "/one" });
+      first[0].description = "edited by caller";
+      const second = resolveSessionSkills({ availableSkills: source, projectPath: "/two" });
+      expect(second.some((s) => s.name === "first")).toBe(false);
+      expect(second[0].name).toBe("second");
+      expect(resolveSessionSkills({ availableSkills: source, projectPath: "/one" })[0].description).toBe("original");
+      expect(parse).toHaveBeenCalledTimes(1);
+      const updated = resolveSessionSkills({ availableSkills: source.replace("original", "updated"), projectPath: "/one" });
+      expect(updated[0].description).toBe("updated");
+      expect(parse).toHaveBeenCalledTimes(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   test("merges global + project skills for the matching project, plus built-ins", () => {
     const names = resolveSessionSkills({
       availableSkills: map,
