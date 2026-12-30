@@ -81,10 +81,10 @@ describe("what the write paths do at once", () => {
   test("a commit added to the session, or linked to it", async () => {
     const w = await setup();
     const added = await temporary(w, 60_000);
-    await w.as(w.me).mutation(api.commits.addCommit, { conversation_id: added, sha: "a1", message: "m", author_name: "n", author_email: "e", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0 } as any);
+    await w.as(w.me).mutation(api.commits.addCommit, { conversation_id: added, sha: "a1".repeat(20), message: "m", author_name: "n", author_email: "e", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0 } as any);
     await permanentAs(w, added, "commit");
     const linked = await temporary(w, 60_000);
-    await w.t.run((ctx: any) => row(ctx, "commits", { sha: "b2" }));
+    await w.t.run((ctx: any) => row(ctx, "commits", { sha: "b2", team_id: w.team }));
     await w.as(w.me).mutation(api.commits.linkCommitToSession, { commit_sha: "b2", conversation_id: linked });
     await permanentAs(w, linked, "commit");
   });
