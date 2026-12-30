@@ -322,7 +322,7 @@ describe("pending-message insertion choke", () => {
 test("decision page references stay on the shared mutation write path", () => {
   const functions = readFileSync(join(DIR, "functions.ts"), "utf8");
   expect(functions).toContain("db: makeDecisionPageReferencesDb(");
-  const referenceWriter = readFileSync(join(DIR, "lib", "decisionPageReferences.ts"), "utf8");
+  const referenceWriter = readFileSync(join(DIR, "lib", "decisionParkWake.ts"), "utf8");
   for (const method of ["insert", "patch", "replace", "delete"]) expect(referenceWriter).toContain(`async ${method}(`);
   expect(referenceWriter).toContain("syncDecisionPageReferences(rawDb, id)");
   expect(readFileSync(join(DIR, "lib", "pagesShown.ts"), "utf8")).not.toContain('withIndex("by_status_created"');

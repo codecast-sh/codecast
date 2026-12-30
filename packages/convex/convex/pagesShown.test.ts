@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import { BODY, OPTIONS, type World, world } from "./cardPages.testkit";
 import { userMayRead } from "./lib/decisionAccess";
 import { finishPageIndex } from "./pagesShown.testkit";
-import { makeDecisionPageReferencesDb } from "./lib/decisionPageReferences";
+import { makeDecisionPageReferencesDb } from "./lib/decisionParkWake";
 import { SHOWN_BATCH, SHOWN_PAGES } from "./lib/pagesShown";
 
 setDefaultTimeout(120_000);
@@ -79,7 +79,7 @@ test("a decision of a team the account is not in is never counted, and no cursor
   const { slug } = await asked(w);
   await decision(w, { user_id: w.outsider, team_id: w.other, asked_user_ids: [w.outsider], ...beside(slug) });
   await decision(w, { user_id: w.outsider, asked_user_ids: [w.outsider], ...beside(slug) });
-  expect((await lookAll(w, [slug])).shown).toEqual([]);
+  expect((await lookAll(w, [slug])).not_known).toBe(true);
   const forged = await look(w, [slug], JSON.stringify({ team: w.other, status: 2, cursor: null }));
   expect([forged.status === 200 && !forged.body.error, forged.body.shown]).toEqual([false, undefined]);
   await w.t.run((ctx: any) => ctx.db.insert("team_memberships", { user_id: w.owner, team_id: w.other, role: "member", joined_at: 1 }));
@@ -182,6 +182,7 @@ test("the list guard checks late filings inside the write and gives the same dry
   const w = await world();
   const { slug } = await asked(w);
   for (let i = 0; i < 19; i++) await w.askedBefore(await w.session("personal"), { report_slug: slug });
+  await finishPageIndex(w);
   const preflight = await w.post("/cli/artifacts/audience", { slug, audience: "team", from_list: true, dry_run: true });
   expect(preflight.body.result).toBe("would_close");
   await w.askedBefore(await w.session("personal"), { report_slug: slug });
@@ -196,4 +197,16 @@ test("the list guard checks late filings inside the write and gives the same dry
   expect((await w.post("/cli/artifacts/audience", { slug, audience: "team" })).body.result).toBe("closed");
   expect((await w.post("/cli/artifacts/audience", { slug, audience: "team", from_list: true })).body.result).toBe("already_closed");
   expect((await w.post("/cli/artifacts/audience", { slug, audience: "public", from_list: true })).body.result).toBe("opened");
+});
+
+
+test("an existing whole-team gate keeps its ordinary answer rather than being held for a missing card gate", async () => {
+  const w = await world();
+  const { slug } = await asked(w);
+  const page = await w.page(slug);
+  await w.t.run((ctx) => ctx.db.patch(page._id, { team_gate: w.team }));
+  const single = await w.post("/cli/artifacts/audience", { slug, audience: "team" });
+  const list = await w.post("/cli/artifacts/audience", { slug, audience: "team", from_list: true });
+  expect(list.body).toEqual(single.body);
+  expect(list.body.result).toBe("regulated");
 });

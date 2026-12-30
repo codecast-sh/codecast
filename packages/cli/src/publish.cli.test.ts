@@ -47,7 +47,7 @@ beforeAll(async () => {
         const skip = body.slug === "locked1" ? "own_lock" : body.slug === "gone99" ? "not_found" : null;
         if ((body.slug === "many21" || (body.slug === "late21" && !body.dry_run)) && body.from_list && body.audience === "team") return res.end(JSON.stringify({ slug: body.slug, result: "not_known", note: "This page was not closed. Close pages one by one by name." }));
         if (body.slug === "empty1") return res.end("");
-        if (body.slug === "broken") return res.end(JSON.stringify({ error: "Uncaught Error: the server gave up" }));
+        if (body.slug === "broken" || (body.slug === "latebroken" && !body.dry_run)) return res.end(JSON.stringify({ error: "Uncaught Error: the server gave up" }));
         return res.end(JSON.stringify({ slug: body.slug, title: `Page ${body.slug}`, gate: "none", teams: ["Studio"], ...(body.slug === "many21" ? { older_decisions: 1 } : {}), last_viewed_at: body.slug === "warm11" ? Date.now() : 1, result: skip ?? (body.dry_run ? "would_close" : body.audience === "team" ? "closed" : "opened") }));
       }
       if (req.url === "/cli/artifacts/shown") {
@@ -177,26 +177,18 @@ test("set --team closes one page; --dry-run is passed on and says nothing was ch
 
 const rows = (out: string) => out.trim().split("\n").map((l) => JSON.parse(l)).sort((a, b) => a.slug.localeCompare(b.slug));
 
-test("set - takes a list; one failure stops nothing and fails the run; its --json undoes what it closed and names what it can't tell", async () => {
-  asked = [];
-  const run = await castPublish(["set", "-", "--team", "--json"], "plain1\n\nhttps://codecast.sh/a/plain2\nlocked1\nbroken\nplain1\n");
-  expect(run.code).toBe(1);
-  const got = rows(run.out);
-  expect(got.map((p: any) => [p.slug, p.result])).toEqual([["broken", "failed"], ["locked1", "own_lock"], ["plain1", "closed"], ["plain2", "closed"]]);
-  expect(got[0].error).toContain("the server gave up");
-  asked = [];
-  const undo = await castPublish(["set", "-", "--public"], run.out);
-  expect(sent()).toEqual([["plain1", "public", false], ["plain2", "public", false]]);
-  expect([undo.code, /Not opened.*broken/.test(undo.err)]).toEqual([1, true]);
-}, 60_000);
-
-test("an empty answer is a failed row, and the rest of the list goes on", async () => {
-  asked = [];
-  const run = await castPublish(["set", "-", "--team", "--json"], "empty1\nplain1\nplain2\nplain3\nplain4\nplain5\n");
-  expect([run.code, new Set(asked.map((b) => b.slug)).size]).toEqual([1, 6]);
-  expect(rows(run.out).map((r: any) => r.result)).toEqual(["failed", "closed", "closed", "closed", "closed", "closed"]);
-  const dry = await castPublish(["set", "-", "--team", "--dry-run", "--json"], "empty1\n");
-  expect(rows(dry.out)[0].error).not.toContain("changed");
+test("an incomplete preflight aborts before any page closes or any reopen advice is printed", async () => {
+  for (const failed of ["broken", "empty1"]) {
+    asked = [];
+    looked = [];
+    const run = await castPublish(["set", "-", "--team", "--json"], `${failed}\nplain1\n`);
+    expect(run.code).toBe(1);
+    expect(rows(run.out).every((r: any) => r.result === "not_known")).toBe(true);
+    expect(asked.every((b) => b.dry_run)).toBe(true);
+    expect(looked.length).toBe(1);
+    expect(run.err).toContain("Nothing was closed. Close pages one by one by name.");
+    expect(run.err).not.toContain("--public");
+  }
 }, 60_000);
 
 test("each row is out before the run ends, and the dry run before it undoes a run that was cut off", async () => {
@@ -318,4 +310,17 @@ test("a late list refusal keeps earlier closed rows honest and returns failure",
   expect(run.code).toBe(1);
   expect(run.err).not.toContain("Nothing was closed");
   expect(asked.filter((b) => !b.dry_run).every((b) => b.from_list)).toBe(true);
+}, 60_000);
+
+
+test("a failed write is uncertain and gets a second look, unlike a failed preflight", async () => {
+  asked = [];
+  looked = [];
+  look = () => ({ body: { shown: looked.length > 1 ? ["latebroken"] : [], next: null } });
+  const run = await castPublish(["set", "-", "--team", "--json"], "latebroken\nplain1\n");
+  expect(run.code).toBe(1);
+  expect(rows(run.out).find((r: any) => r.slug === "latebroken").result).toBe("failed");
+  expect(asked.some((b) => b.slug === "latebroken" && !b.dry_run)).toBe(true);
+  expect(looked.length).toBe(2);
+  expect(run.err).toContain("Closed or possibly closed");
 }, 60_000);
