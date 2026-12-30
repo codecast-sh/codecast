@@ -6,12 +6,12 @@ import { runWorktreePath, type Subject } from "./subjectStation.js";
 /** How long the subject may sit out of usage before the run does the station: an account switch takes minutes. */
 export const SUBJECT_LIMIT_MS = 10 * 60_000;
 
-/** The subject read out of usage, poll after poll; `over` once it has for `limitMs` (never, when none is given). */
+/** A session read stopped on one of `kinds` (out of usage), poll after poll; `over` once it has been for `limitMs` (never, when none is given). */
 export class LimitWatch {
   private since = 0;
-  constructor(private readonly limitMs: number | undefined) {}
+  constructor(private readonly limitMs: number | undefined, private readonly kinds: readonly string[] = ["limit"]) {}
   over(parkedOn: string | null): boolean {
-    if (parkedOn !== "limit" || this.limitMs === undefined) { this.since = 0; return false; }
+    if (!parkedOn || !this.kinds.includes(parkedOn) || this.limitMs === undefined) { this.since = 0; return false; }
     return Date.now() - (this.since ||= Date.now()) >= this.limitMs;
   }
 }
@@ -36,7 +36,7 @@ export async function takeOverIfLimited(o: {
 }
 
 /** How long a hand of the run's own may sit out of usage before it goes on as the other agent: long enough for its
- *  machine to move it to another account of the same one first. Each move doubles the wait for the next, up to the max. */
+ *  machine to move it to another account of the same one first. A one_brief hand, which nothing may wake, fails then. Each move doubles the wait for the next, up to the max. */
 export const HAND_LIMIT_MS = 5 * 60_000;
 const HAND_LIMIT_MAX_MS = 60 * 60_000;
 

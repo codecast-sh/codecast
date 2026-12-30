@@ -264,15 +264,34 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     expect(logs.some((l) => l.includes("it goes on as the other agent"))).toBe(true);
   }, 30000);
 
-  test("a station with one brief: out of usage it waits for the limit, with no switch and no word to the hand", async () => {
+  test("a station with one brief: back before the wait is over, a hand out of usage routes on its handoff, with no switch and no word to it", async () => {
     // Union's landing refuses the verdict of a reviewer that got any message after its brief.
     limitReads = (n) => n <= 9;
     handoffAt = 9;
     const graph = graphFor(builders[0]);
     for (const n of graph.nodes.values()) if (n.id === builders[0]) { n.agent = "codex"; n.one_brief = true; }
-    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 1 } as any)).toBe("completed");
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as any)).toBe("completed");
     expect(logs.some((l) => l.includes("parked on limit"))).toBe(true);
     expect(calls.filter((c) => c.route === "/cli/sessions/switch" || c.route === "/cli/messages/send")).toEqual([]);
+  }, 30000);
+
+  // Nothing resumes such a hand, and a park stops the node's clock: the run waited on it forever.
+  test.each([
+    ["limit", { is_live: true, agent_status: "idle" }],
+    ["limit", { is_live: false, agent_status: "stopped" }],
+    ["throttle", { is_live: true, agent_status: "idle" }],
+    ["connection", { is_live: true, agent_status: "idle" }],
+  ])("a station with one brief: a hand that stays stopped (%s, %o) fails it with the reason, unwoken", async (kind, stoppedRow) => {
+    limitReads = () => true;
+    limitRow = { stopped: null, blocked_on: kind, ...stoppedRow }; // `stopped`: a server that says who stopped a session
+    jumpAt = 5;
+    jumpMs = 6 * 60_000;
+    const graph = graphFor(builders[0]);
+    graph.nodes.get(builders[0])!.one_brief = true;
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as any)).toBe("failed");
+    expect(failReason()).toContain(`stopped before it left an outcome (${kind})`);
+    expect(calls.filter((c) => c.route === "/cli/sessions/switch" || c.route === "/cli/messages/send")).toEqual([]);
+    expect(calls.some((c) => c.route === "/cli/sessions/kill")).toBe(true);
   }, 30000);
 
   test("a station with one brief: a hand that ends without a handoff is not asked for it, and the station fails", async () => {
