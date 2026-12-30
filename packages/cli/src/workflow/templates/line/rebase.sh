@@ -156,6 +156,18 @@ if [ "$(git rev-list --count "$upstream..HEAD")" = 0 ]; then
   exit 0
 fi
 
+# A change that sets back what the default branch changed recently rebases clean, and Land refuses it at its turn. Said
+# here it costs no wait in line, and it goes to the change's session: rebasing again would only make the same tree. A
+# cast without the verb exits otherwise, and Land still looks.
+undoes="$(cast flow set-back --branch "$br" --base "$target" 2>/dev/null)"
+if [ $? = 5 ] && [ -n "$undoes" ]; then
+  git reset -q --keep "$was"
+  restore
+  cast task comment $task_id "Not rebased: $undoes. The branch is as it was." -t review > /dev/null
+  answer false false "$undoes"
+  exit 1
+fi
+
 # Where a rebase skipped the check because the landing gate was on, it leaves $dir/rebase-unchecked naming the
 # repository whose gate it read (landSplit.ts UNCHECKED_FILE): Land, finding the gate off by then, sends the change
 # back here, and the check runs even when the base has not moved again. A check that passes takes it away, and so

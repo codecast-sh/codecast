@@ -71,6 +71,20 @@ export function registerFlowStations(flow: Command, deps: FlowDeps): Command {
       process.exit(await runLanded(deps.realCwd(), opts, (p, b) => deps.cliPost(p, b, { throwOnError: true })));
     });
 
+  // Rebase's look at what the change would undo on the default branch (templates/line/rebase.sh), before it joins the line.
+  flow
+    .command("set-back")
+    .description("Say which of the default branch's recent changes this tree's HEAD, already rebased on it, would undo; exit 5 when it would undo any")
+    .requiredOption("--branch <name>", "The change's branch")
+    .option("--base <name>", "The default branch it lands on", "main")
+    .action(async (opts: { branch: string; base: string }) => {
+      const { defaultExec, setBackLine } = await import("./lineMerge.js");
+      const line = setBackLine(defaultExec, deps.realCwd(), { branch: opts.branch, into: opts.base, onto: `origin/${opts.base}`, tip: "HEAD" });
+      if (!line) return;
+      console.log(line);
+      process.exit(5);
+    });
+
   // The personal flow's Check station (workflow/personalCheck.ts): runs what Find check read from the docs.
   flow
     .command("check")

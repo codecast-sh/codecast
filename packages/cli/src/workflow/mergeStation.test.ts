@@ -264,7 +264,7 @@ describe("cast flow merge", () => {
       s.ci(head);
       const r = await s.run();
       expect(r.code).toBe(1);
-      expect(r.line).toMatch(/^change would set back what main changed after it was built: a\.txt from [0-9a-f]+ profile; rebuild the change on main$/);
+      expect(r.line).toMatch(/^change would set back what main changed after it was built: a\.txt from [0-9a-f]+ profile; rebuild the change on main, or, .*: This reverts commit [0-9a-f]{40}\.$/);
       expect(s.merged()).toBe(false);
     } finally { s.done(); }
   }, T);

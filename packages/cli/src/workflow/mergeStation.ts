@@ -56,7 +56,7 @@ import os from "node:os";
 import * as path from "node:path";
 import { onStepSignal, stopThenRelease } from "../land/stepGroups.js";
 import type { EventEmitter } from "node:events";
-import { defaultExec, fetchOrigin, landedSha, mergePullRequest, undoneChanges, type Exec, type Wait } from "../lineMerge.js";
+import { defaultExec, fetchOrigin, landedSha, mergePullRequest, setBackLine, type Exec, type Wait } from "../lineMerge.js";
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
 import type { ShipDeployStep } from "../workspace/types.js";
 import { readFrozenChange } from "./flowChangeFile";
@@ -403,11 +403,8 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       if (tip !== head) log(`rebased ${short(head)} onto ${into} at ${short(onto)}: ${short(tip)}`);
       // A change that sets main's recent work back was built on a stale tree: the conflict route, since the change's
       // session rebuilds it on main as well as anyone could.
-      const undone = undoneChanges(exec, at, onto, tip);
-      if (undone.length) {
-        const theirs = undone.map((u) => `${u.file} from ${git(at, "log", "-1", "--format=%h %s", u.commit).stdout.trim()}`);
-        return await fail(1, `${branch} would set back what ${into} changed after it was built: ${theirs.join("; ")}; rebuild the change on ${into}`);
-      }
+      const undone = setBackLine(exec, at, { branch, into, onto, tip });
+      if (undone) return await fail(1, undone);
       if (rebased.taken.length && gated) log(`${branch} conflicted with ${into} only in generated files (${rebased.taken.join(", ")}), regenerated at ${short(tip)}; the landing CI judges it`);
       else if (rebased.taken.length) {
         // Generator output over both sides' sources is a tree CI never ran and no review read, so it never merges
