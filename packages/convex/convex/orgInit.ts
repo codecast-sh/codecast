@@ -24,7 +24,8 @@ import { collectOrgSessions, requireWorkspaceCaller, resolveScope, sessionsInSco
 import { sessionsOwnedBy, tasksOwnedBy } from "./lib/orgOwnership";
 import { performRehomeSessions, type RehomeResult } from "./sessionOwnership";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { lastScopeEventOf, latestEventAnywhere, latestItemOf, roleActivity, scopeItemsOf } from "./orgHealth";
+import { readPastCaps, scopeIdsPastCaps, scopeWorkOf, type ScopeWork } from "./orgScopeWork";
+import { lastScopeEventOf, latestEventAnywhere, roleActivity, scopeItemsOf } from "./orgHealth";
 import { GapLog, pagesInProcess, readRepoCommits, readRoutines, readScopeRows, readWorkRows, slimScanOf, type InputPage, type InputRead, type PageReader, type RepoCommits, type ScopeIds, type ScopeRows, type SlimScan, type WorkRows } from "./orgInputPages";
 import type { InputCut } from "@codecast/shared/contracts/orgInputGaps";
 import { mapLimit } from "@codecast/shared/async";
@@ -32,7 +33,7 @@ import { activityPlanOf, computeOrgActivity, isLandedCommit, landingFor, namedTe
 import { canAccessChannel, teamRoomsAndDms } from "./chatAccess";
 import type { VendorGate } from "./lib/vendorGuard";
 import type { AskModel, StatedGoals } from "./lib/statedGoals";
-import { goalModelAsk, goalSources, joinGoalReads, readGoalSource, readSaid, readStatedGoals, type GoalSource } from "./orgSaid";
+import { goalModelAsk, goalSources, joinGoalReads, readGoalSource, readSaid, readStatedGoals, type GoalRead, type GoalSource } from "./orgSaid";
 import { computeCoverage, unplacedOrUnread, withUnplaced, type OrgUnplaced, type SessionRef } from "./lib/orgCoverage";
 import { planDriverRefs, readUnplaced } from "./orgUnplaced";
 import { isActiveTask } from "@codecast/shared/tasks";
@@ -100,6 +101,7 @@ type Ctx = { db: any };
 import { ANALYSIS_WINDOW_MS, IDLE_ROLE_DAYS, WAKE_HISTORY_DAYS, ANALYSIS_CAPS, LANDING_WINDOW_MS, LONG_RUNNING_MIN_AGE_MS } from "./lib/orgAnalysisCaps";
 import { roleCharterOf } from "./lib/roleCharter";
 import { isPriorityCard } from "./lib/priorityCardAccess";
+import { SESSION_USE_DAYS, sessionUseOf, type SessionUse } from "./lib/sessionUse";
 export { ANALYSIS_WINDOW_MS, IDLE_ROLE_DAYS, WAKE_HISTORY_DAYS, ANALYSIS_CAPS, LANDING_WINDOW_MS, LONG_RUNNING_MIN_AGE_MS } from "./lib/orgAnalysisCaps";
 
 const bump = (m: Map<string, number>, k: string, by = 1) => m.set(k, (m.get(k) ?? 0) + by);
@@ -123,55 +125,6 @@ export type AnalysisHandoff = {
   plans: Array<{ id: string; short_id: string }>;
   latest_event: number | null;
 };
-
-/** What the roles' clocks need of the work: each role's newest task or plan
- *  change, the projects and plans, and the tasks a scanned session is bound
- *  to. `complete`: no change since a role would count as idle was left out. */
-export type ScopeWork = { latest: Record<string, number | null>; projects: string[]; plans: any[]; tasks: any[]; complete: boolean };
-/** The items a role's scope or a session names that the capped lists do not hold. */
-function scopeIdsPastCaps(rows: WorkRows, scan: SlimScan): ScopeIds {
-  const { projects, scope_plans, work } = rows;
-  if (!projects || !scope_plans || !work) return { projects: [], plans: [], tasks: [] };
-  const past = (cut: boolean, held: any[], wanted: Array<unknown>) => {
-    if (!cut) return [];
-    const ids = new Set(held.map((r) => String(r._id)));
-    return Array.from(new Set(wanted.filter(Boolean).map(String))).filter((id) => !ids.has(id));
-  };
-  const scopes = scan.roles.filter((r) => !isWholeWorkspaceRole(r)).map((r) => scopeIds(r.scope));
-  return {
-    projects: past(rows.truncated.projects, projects, scopes.flatMap((s) => s.project_ids)),
-    // A task filed under a plan alone reaches its project through it.
-    plans: past(rows.truncated.plans, scope_plans, [...scopes.flatMap((s) => s.plan_ids), ...work.tasks.filter((t) => !t.project_id).map((t) => t.plan_id), ...scan.sessions.map((s) => s.active_plan_id)]),
-    tasks: past(rows.truncated.tasks, work.tasks, scan.sessions.map((s) => s.active_task_id)),
-  };
-}
-/** Those items, read by id in this workspace, a run of them per query. */
-async function readPastCaps(ids: ScopeIds, read: (ids: ScopeIds) => Promise<ScopeRows | null>): Promise<{ rows: ScopeRows; all: boolean }> {
-  const asks = (["projects", "plans", "tasks"] as const).flatMap((table) => {
-    const wanted = ids[table].slice(0, ANALYSIS_CAPS.scope_items);
-    return Array.from({ length: Math.ceil(wanted.length / SCOPE_IDS_PER_READ) }, (_, i): ScopeIds => ({ projects: [], plans: [], tasks: [], [table]: wanted.slice(i * SCOPE_IDS_PER_READ, (i + 1) * SCOPE_IDS_PER_READ) }));
-  });
-  const got = await mapLimit(asks, 4, read);
-  const found = got.filter((g): g is ScopeRows => !!g);
-  return {
-    rows: { projects: found.flatMap((g) => g.projects), plans: found.flatMap((g) => g.plans), tasks: found.flatMap((g) => g.tasks) },
-    all: found.length === got.length && Object.values(ids).every((list) => list.length <= ANALYSIS_CAPS.scope_items),
-  };
-}
-const SCOPE_IDS_PER_READ = 100;
-function scopeWorkOf(rows: WorkRows, scan: SlimScan | null, past: { rows: ScopeRows; all: boolean }, now: number): ScopeWork | null {
-  if (!scan || !rows.projects || !rows.scope_plans || !rows.work || rows.changes_read_since === null) return null;
-  const once = (list: any[]) => Array.from(new Map(list.map((r) => [String(r._id), r])).values());
-  const all = { projects: new Set([...rows.projects.map((p) => String(p._id)), ...past.rows.projects]), plans: once([...rows.scope_plans, ...past.rows.plans]), tasks: once([...rows.work.tasks, ...past.rows.tasks]) };
-  const bound = new Set(scan.sessions.map((s) => s.active_task_id).filter(Boolean));
-  return {
-    latest: Object.fromEntries(scan.roles.filter((r) => !isWholeWorkspaceRole(r)).map((r) => [String(r._id), latestItemOf(scopeItemsOf(r.scope, all))])),
-    projects: Array.from(all.projects),
-    plans: all.plans.map((p) => ({ _id: p._id, project_id: p.project_id })),
-    tasks: all.tasks.filter((t) => bound.has(String(t._id))).map((t) => ({ _id: t._id, project_id: t.project_id, plan_id: t.plan_id })),
-    complete: past.all && rows.changes_read_since <= now - IDLE_ROLE_DAYS * 86_400_000,
-  };
-}
 
 function statusCounts(rows: any[]): Record<string, number> {
   const m = new Map<string, number>();
@@ -412,36 +365,6 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
 // activity this week, a pinned state, then helpers and messages. Ranking by
 // helpers alone listed the largest finished jobs and left out a session a
 // routine wakes every day (the Union cold email optimizer, 2026-09-20).
-// ── Measured use: what a long running session spends in a week ─────────────
-// A seated session's daily limit must never stop work that runs today, so the
-// analyzer needs what the session spends now, not a guess: three Union samples
-// set the same session's limit at 300,000 to 1,000,000 tokens a day and the
-// letter's cost line moved with it (2026-09-21). The unit is the one the role
-// caps count, input plus output tokens (messages.rollUpUsage), over the
-// session's messages of the last week. The row says how many days the figure
-// covers: usage on messages exists only from 2026-09-13, a session younger
-// than the week covers fewer days, and a session read at the cap covers the
-// days its newest rows span. A session whose messages carry no usage block
-// (another backend, older rows) is not counted, and the analyzer keeps the
-// default limit as provisional rather than sizing on nothing.
-export const SESSION_USE_DAYS = 7;
-export const USAGE_RECORDED_SINCE = Date.UTC(2026, 8, 13);
-export type SessionUse = { days: number; tokens: number; calls: number; per_day: { tokens: number; calls: number }; counted: boolean; messages_read: number; truncated: boolean };
-type UsageMessage = { timestamp?: number; usage?: { input_tokens?: number; output_tokens?: number } | null };
-export function sessionUseOf(rows: UsageMessage[], startedAt: number, now: number, cap: number = ANALYSIS_CAPS.use_messages_per_session): SessionUse {
-  const D = 24 * 60 * 60 * 1000;
-  let tokens = 0, calls = 0, oldest = now;
-  for (const m of rows) {
-    if (m.timestamp !== undefined && m.timestamp < oldest) oldest = m.timestamp;
-    if (!m.usage) continue;
-    calls++;
-    tokens += (m.usage.input_tokens || 0) + (m.usage.output_tokens || 0);
-  }
-  const truncated = rows.length >= cap;
-  const covered = truncated ? now - oldest : now - Math.max(startedAt, USAGE_RECORDED_SINCE, now - SESSION_USE_DAYS * D);
-  const days = Math.max(1, Math.min(SESSION_USE_DAYS, Math.ceil(covered / D)));
-  return { days, tokens, calls, per_day: { tokens: Math.round(tokens / days), calls: Math.round((calls / days) * 10) / 10 }, counted: calls > 0, messages_read: rows.length, truncated };
-}
 /** A project as the per session read names it: the handoff's rows. */
 export type ProjectRef = { id: string; short_id?: string | null; title: string };
 export type SessionProjectCounts = { id: string; commits_30d: number; messages_7d: number };
@@ -858,7 +781,7 @@ async function gatherInputs(reads: InputReads, userId: Id<"users">, teamId: Id<"
   const running = longRunning?.rows ?? [];
   const [evidence, goals] = await Promise.all([
     mapLimit(running, 6, (r: any) => part<SessionEvidence>(`use and work share of ${r.short_id ?? "a session"}`, { part: "evidence", session: r.id, started_at: r.started_at, projects: handoff.projects })),
-    readStatedGoals(joinGoalReads(goalReads.filter((g): g is NonNullable<typeof g> => !!g)), running, label, ask),
+    readStatedGoals(joinGoalReads((goalReads as Array<GoalRead | null>).filter((g): g is GoalRead => !!g)), running, label, ask),
   ]);
   evidence.forEach((e, i) => { if (e?.commits_cut !== undefined) gaps.cut.push({ section: `commits of ${running[i].short_id ?? "a session"}`, read: e.commits_cut }); });
 
