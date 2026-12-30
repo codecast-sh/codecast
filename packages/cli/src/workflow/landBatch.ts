@@ -18,6 +18,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
 import { fetchOrigin, type Exec } from "../lineMerge.js";
+import { within } from "../land/repoLease.js";
 import { mergeTree } from "./gitMergeTree";
 import type { CheckCi } from "./checkCi";
 import type { QuickJudge, QuickRed } from "./quickTests";
@@ -160,7 +161,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
   let noted = false, onOrigin = false, waited = false, searched = "", lastLook = -Infinity, told = "";
   let outcome: LineOutcome | null = null;
   const stopOwn = new AbortController();
-  let own: "none" | "running" | "done" = "none", noteCi = false;
+  let own: "none" | "running" | "done" = "none", noteCi = false, ownRun: Promise<void> = Promise.resolve();
   const say = (line: string) => { if (line !== told) { told = line; o.log(line); } };
 
   /** The brief a red marker holds for this run, taken off origin once read; null when the marker is about another
@@ -215,7 +216,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
   const testOwn = () => {
     if (!o.ownCi || own !== "none") return;
     own = "running";
-    o.ownCi(stopOwn.signal).catch((err): CheckCi => ({ verdict: "none", line: `CI could not be asked about ${short(o.head)} (${err instanceof Error ? err.message : String(err)})` })).then((r) => {
+    ownRun = o.ownCi(stopOwn.signal).catch((err): CheckCi => ({ verdict: "none", line: `CI could not be asked about ${short(o.head)} (${err instanceof Error ? err.message : String(err)})` })).then((r) => {
       own = "done";
       if (stopOwn.signal.aborted) return;
       o.log(r.verdict === "red" ? `CI went red on ${short(o.head)} while it waited in line` : r.line);
@@ -249,6 +250,8 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     outcome: () => outcome,
     /** Whether CI on the head by itself still runs. */
     testing: () => own === "running",
+    /** Stops waiting for it, and answers once its branch is off origin (or after a few seconds, when the server hangs). */
+    stopTesting: async () => { stopOwn.abort(); await within(5_000, ownRun).catch(() => {}); },
     cleanup: () => {
       stopOwn.abort();
       if (!onOrigin) return;

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { join } from "node:path";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { spawnSync } from "../proc.js";
 import { T, setup } from "./mergeStation.testkit";
 import { defaultExec, type Exec } from "../lineMerge";
@@ -140,11 +142,36 @@ describe("cast ship land waiting in line", () => {
       const head = s.branch("feature.txt", "new\n");
       const waiting = [{ holder: MATE_HOLDER("0".repeat(40), "run_2"), note: JSON.stringify({ v: 1, run: "run_2", branch: "land/run_2", sha: "0".repeat(40) }) }];
       let done = false;
-      const w = whileInLine(s, (n) => { if (n === 1) return inLine; if (n === 2) return held(); done = true; return w.seen.at(-1)!.ci === "running" ? inLine : held(); }, (sha) => (sha !== head || done ? "success" : "running"), waiting);
+      const w = whileInLine(s, (n) => (n === 1 ? inLine : held()), (sha) => (sha !== head || done ? "success" : "running"), waiting);
+      // CI answers while the turn is parked, after a few looks at who waits.
+      let looks = 0;
+      const history = s.answers["/cli/repo-lease/history"]!;
+      s.answers["/cli/repo-lease/history"] = (b) => { if (++looks === 4) done = true; return history(b); };
       const r = await s.land(head, w.args);
       expect(r.code).toBe(0);
       expect(w.seen.map((x) => x.op).slice(0, 4)).toEqual(["take", "take", "park", "take"]);
+      expect(w.seen.filter((x) => x.op === "park").length).toBe(1);
     } finally { s.done(); }
+  }, T);
+
+  test("stopped while its turn is parked, or out of time in line: its place is kept for the next visit, and no land-check branch stays", async () => {
+    for (const how of ["signal", "time"]) {
+      const s = setup();
+      try {
+        const head = s.branch("feature.txt", "new\n"), signals = new EventEmitter();
+        const waiting = [{ holder: MATE_HOLDER("0".repeat(40), "run_2"), note: JSON.stringify({ v: 1, run: "run_2", branch: "land/run_2", sha: "0".repeat(40) }) }];
+        const w = whileInLine(s, (n) => (n === 1 ? inLine : held()), () => "running", waiting);
+        let parked = 0, code = 0;
+        const park = s.answers["/cli/repo-lease"]!;
+        s.answers["/cli/repo-lease"] = (b) => { if (b.op === "park") { parked++; if (how === "signal") setTimeout(() => signals.emit("SIGTERM"), 30); } return park(b); };
+        const r = await s.land(head, { ...w.args, signals, exit: (c) => { code = c; }, leaseLineMs: how === "time" ? 3000 : 60_000 });
+        if (how === "time") expect(r.code).toBe(4);
+        else await pollUntil(() => code === 143, "the station to exit", { ms: 10_000 });
+        expect(parked).toBe(1);
+        expect(readFileSync(join(s.runDir, "merge-lease-token"), "utf-8").trim()).not.toBe("");
+        expect(s.git(s.work, "ls-remote", "origin", "refs/heads/land-check/*")).toBe("");
+      } finally { s.done(); }
+    }
   }, T);
 
   test("its turn comes while CI still runs on it and nobody CI passed waits: it goes on, and the landing's own run judges it", async () => {
