@@ -83,10 +83,38 @@ describe("a failed deploy holds its commit only when it ran", () => {
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
   });
 
-  test("a Send whose command ran to a failing exit holds the commit, as the send step reports it", async () => {
-    const { ctx, first } = await failedAt("send");
+  // dp-10035, Dec 30: the signing Mac failed to build a commit that had passed CI, and seven commits waited for the next one.
+  test("a Send whose command failed is sent once more after the cool-off, and a second failure holds the commit", async () => {
+    const { t, ctx, first } = await failedAt("send", (d) => { d.trigger = "schedule"; d.started_by = { kind: "person", name: "Ana", user_id: ME }; });
     await (report as any)._handler(ctx, { api_token: TOKEN, deploy: first, status: "running", sent: true });
-    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    const d = t.deploys.find((x) => x.short_id === first);
+    expect(d.sent_at).toBeNumber();
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining(`${first} failed on ${sha(2).slice(0, 7)}; sent once more after `) }]);
+    await onDeployStatus(ctx, d._id);
+    expect(t.notifications.at(-1).message).toContain("Its commit passed CI, so an automatic pass sends it once more within the hour.");
+    d.finished_at = Date.now() - UNTRIED_COOLOFF_MS - 1_000;
+    const [{ deploy }] = await autoDeployTargetsCore(ctx);
+    const second = t.deploys.find((x) => x.short_id === deploy);
+    expect(second.sha).toBe(sha(2));
+    Object.assign(second, { status: "failed", sent_at: Date.now(), finished_at: Date.now() });
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${deploy} failed on ${sha(2).slice(0, 7)}` }]);
+    await onDeployStatus(ctx, second._id);
+    expect(t.notifications.at(-1).message).toContain("production gets nothing new until a newer commit passes CI");
+  });
+
+  test("a newer green commit goes at once, without waiting for the failed one's second try", async () => {
+    const { t, ctx } = await failedAt("send", (d) => { Object.assign(d, { trigger: "schedule", sent_at: Date.now() }); });
+    await pushMain(t, ctx, [{ n: 3, files: ["api/c.ts"] }], NOW);
+    passed(t, 3);
+    const [{ deploy }] = await autoDeployTargetsCore(ctx);
+    expect(t.deploys.find((x) => x.short_id === deploy).sha).toBe(sha(3));
+  });
+
+  test("a failed Send is not sent again by itself when a person asked for it, when it rolls back, or when it named a GitHub run", async () => {
+    for (const mark of [{ trigger: undefined }, { action: "rollback" }, { send_phase: "publishing" }, { url: "https://github.com/acme/app/actions/runs/123" }]) {
+      const { ctx, first } = await failedAt("send", (d) => { Object.assign(d, { trigger: "schedule", sent_at: Date.now() }, mark); });
+      expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    }
   });
 
   // dp-7978 and dp-7965, Dec 22: GitHub had no macOS runner for the CLI cut, so its one job was cancelled after 16
