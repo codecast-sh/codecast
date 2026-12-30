@@ -21,8 +21,10 @@ export function pushDefaultBranch(exec: Exec, at: string, o: { tip: string; into
   // landing said nothing merged and spent ten more minutes sending the backend out again. The branch itself says.
   const sent = (push: Ran): Ran => {
     if (push.status === 0) return push;
-    const now = exec("git", ["ls-remote", "origin", `refs/heads/${o.into}`], at);
-    return now.status === 0 && now.stdout.split(/\s/)[0] === o.tip ? { ...push, status: 0 } : push;
+    // Holding the commit is enough, being its tip is not needed: another push may have followed it.
+    const holds = exec("git", ["fetch", "-q", "origin", `refs/heads/${o.into}`], at).status === 0
+      && exec("git", ["merge-base", "--is-ancestor", o.tip, "FETCH_HEAD"], at).status === 0;
+    return holds ? { ...push, status: 0 } : push;
   };
   const ref = `${o.tip}:refs/heads/${o.into}`;
   if (!o.tokenCommand) return sent(exec("git", [...GIT_PUSH, "origin", ref], at, { CODECAST_SHIP_PUSH: "1" }));
