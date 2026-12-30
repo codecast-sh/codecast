@@ -1,5 +1,4 @@
 import { publicPersonName } from "./lib/personNaming";
-import { endedByDone } from "./pendingMessageWrites";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { UNCONFIRMED_DELIVERY_REASON, isMidWorkReviveNotice, isMoveInterruptNotice, isRecoveryContinueClientId, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
@@ -31,7 +30,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
+import { composerChannel, endedByDone, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -92,12 +91,6 @@ export const DONE_SEND_REFUSAL = "This session is done. Its owner can reopen it 
  *  team that owns it). Anyone else it would let send is refused. */
 export async function refusedAsDone(ctx: { db: any }, userId: Id<"users">, conversation: any): Promise<boolean> {
   return endedByDone(conversation) && (await checkConversationAccess(ctx, userId, conversation)) !== "owner";
-}
-
-function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | undefined): boolean {
-  if (left === undefined || right === undefined) return left === right;
-  return left.length === right.length
-    && left.every((value, index) => String(value) === String(right[index]));
 }
 
 /** Exact intent comparison before legacy client-id dedupe may be trusted. */

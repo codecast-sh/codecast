@@ -18,6 +18,12 @@ export function endedByDone(row: { inbox_done_at?: number; inbox_killed_at?: num
   return row.inbox_done_at != null && row.inbox_done_at === row.inbox_killed_at;
 }
 
+export function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return left.length === right.length
+    && left.every((value, index) => String(value) === String(right[index]));
+}
+
 export type PendingMessageDeliveryAllocation = {
   protocolVersion: number;
   deliveryId: string;
