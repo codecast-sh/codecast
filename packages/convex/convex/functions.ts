@@ -30,7 +30,7 @@ import { makeWellFormedDb } from "./lib/wellFormed";
 import { makeRemoteAddressDb } from "./lib/remoteAddressDb";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
 import { makeDecisionParkWakeDb } from "./lib/decisionParkWake";
-import { withLiveSignIn } from "./lib/endedSignIn";
+import { withLiveSignIn } from "./lib/auth";
 
 const SYNC_ACK = Symbol.for("codecast.syncAckCollector");
 
