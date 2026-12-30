@@ -22549,12 +22549,14 @@ workflow
   .option("--onto-main", "First put the run's branch on the default branch as the remote has it, by the graph's rebase (a conflict resumes at the station the graph sends it to, where a hand resolves it). Run it on the machine that holds the run")
   .option("--current-flow", "Move the run onto its flow's current version first (a library flow's current version, else the newest push from the checkout the run's version came from): a run reads the version it started on, so a fix saved since reaches it only this way")
   .option("--queue", "Wait for a free run slot on the run's own machine: the line's sweep resumes it there before it starts new problems")
+  .option("--run <id>", "Resume this run of the task's rather than its newest, as when a later one never got to its first station")
   .option("--json", "Machine-readable output")
-  .action(async (task: string, options: { at: string; ontoMain?: boolean; currentFlow?: boolean; queue?: boolean; json?: boolean }) => {
+  .action(async (task: string, options: { at: string; run?: string; ontoMain?: boolean; currentFlow?: boolean; queue?: boolean; json?: boolean }) => {
     const fail = (message: string): never => { console.error(message); process.exit(2); };
-    const listed = await cliPost("/cli/workflow-runs/list", { task_id: task, limit: 1 });
-    const row = Array.isArray(listed?.runs) ? listed.runs[0] : null;
-    if (!row) fail(`${task} has no run`);
+    const listed = await cliPost("/cli/workflow-runs/list", { task_id: task, limit: options.run ? 20 : 1 });
+    const runs: any[] = Array.isArray(listed?.runs) ? listed.runs : [];
+    const row = options.run ? runs.find((r) => r._id === options.run) : runs[0];
+    if (!row) fail(options.run ? `${task} has no run ${options.run}` : `${task} has no run`);
     // The server's refusals first (a closed or trial problem, a run that is not failed), so nothing is rebased for a run that will not move.
     const currentFlow = options.currentFlow ? { current_flow: true } : {};
     await cliPost("/cli/workflow-runs/resume", { run_id: row._id, at: options.at, check: true, ...currentFlow });
