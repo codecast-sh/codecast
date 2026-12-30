@@ -67,6 +67,8 @@ test("a hand-back settles a firing whose message is in, and gives back one that 
   const s = await setup();
   const first = (await s.claim("same"))!;
   const back = (claimed_at?: number) => s.t.mutation(api.agentTasks.handBackFirings, { api_token: TOKEN, daemon_id: "same", firings: [{ task_id: s.task, claimed_at }] });
+  expect(first.firing_claimed_at).toBe(NOW);
+  expect(await back(NOW - 1)).toBe(0);
   expect(await back(first.firing_claimed_at)).toBe(1);
   const next = (await s.claim("same"))!;
   expect(next.firing_generation).toBe((first.firing_generation ?? 0) + 1);
