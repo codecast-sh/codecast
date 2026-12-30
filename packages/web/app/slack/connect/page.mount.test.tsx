@@ -28,7 +28,8 @@ mock.module("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(useLocation().search),
 }));
 mock.module("next/link", () => ({ default: ({ children, ...props }: any) => <a {...props}>{children}</a> }));
-mock.module("../../../lib/localAuth", () => ({ useLocalAuth: () => false }));
+const localAuth = await import("../../../lib/localAuth");
+mock.module("../../../lib/localAuth", () => ({ ...localAuth, useLocalAuth: () => false }));
 const platform = await import("@platform/auth/web");
 mock.module("@platform/auth/web", () => ({ ...platform, useProviderSignIn: (options: any) => {
   providerOptions = options;
