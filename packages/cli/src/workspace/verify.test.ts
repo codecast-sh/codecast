@@ -18,6 +18,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { readVerifyCommand } from "./verify.js";
 import { STAY_FIRST_ENV } from "../checkCapacity.js";
+import { QUEUE_HOLDER_ENV } from "../checkPlaces.js";
 import { nowhereWords } from "../checkElsewhere.js";
 import { evalCondition } from "../workflow/condition.js";
 import { outputSummary } from "../workflow/runFailure.js";
@@ -162,9 +163,9 @@ describe("codecast's change-flow Check", () => {
     expect(Date.now() - began).toBeLessThan(40_000);
   }, 90_000);
 
-  test("its asks let the first in line stay", () => {
+  test("its asks let the first in line stay, and it holds the place between them", () => {
     const script = fs.readFileSync(path.join(REPO, "scripts/flow-check.sh"), "utf-8");
-    expect(script).toContain(`${STAY_FIRST_ENV}=1 cast check`);
+    expect(script).toContain(`${STAY_FIRST_ENV}=1 ${QUEUE_HOLDER_ENV}=$$ cast check`);
   });
 
   // ct-112332: each ask named all six projects, so cast check stopped this tree's idle watchers that had passed to make
