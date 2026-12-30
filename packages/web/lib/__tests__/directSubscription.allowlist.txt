@@ -23,7 +23,7 @@ mobile/components/session/StartLinkNotice.tsx 1  # who will see a new session, m
 mobile/components/terminal/PaneTerminal.tsx 2  # whether a machine is reachable right now
 mobile/components/terminal/TerminalOfferBar.tsx 1  # whether a machine is reachable right now
 mobile/hooks/useLiveActivity.ts 1  # live presence or an in-flight request, a held answer would be false
-mobile/lib/auth.tsx 1  # signed-out or guest page, its viewer has no store
+mobile/lib/auth.tsx 2  # who is signed in, asked before there is a store, and whether that sign-in has ended: a held yes would sign a working person out
 web/app/admin/daemon-logs/page.tsx 4  # live presence or an in-flight request, a held answer would be false
 web/app/auth/cli/page.tsx 3  # signed-out or guest page, its viewer has no store
 web/app/confirm/page.tsx 1  # signed-out or guest page, its viewer has no store
@@ -46,6 +46,7 @@ web/components/AuthProviderButtons.tsx 1  # signed-out or guest page, its viewer
 web/components/CollabComposer.tsx 1  # whether the viewer may send, must be current
 web/components/ConfigEditor.tsx 1  # live presence or an in-flight request, a held answer would be false
 web/components/DesktopProvider.tsx 2  # a gate or a desktop handoff, acts on the live answer only
+web/components/EndedSignIn.tsx 1  # signs the window out, a held yes would sign a working person out
 web/components/GuestSuggestComposer.tsx 1  # signed-out or guest page, its viewer has no store
 web/components/MessageInput.tsx 1  # live presence or an in-flight request, a held answer would be false
 web/components/admin/TeamSeatsPanel.tsx 1  # search results, answered per keystroke
