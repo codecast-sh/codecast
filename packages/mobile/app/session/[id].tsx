@@ -113,7 +113,7 @@ import { unitCommentItem, withComments } from '@/components/comments/messageComm
 import { hasStagedComments, type CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
-import { reviewedKill } from '@/lib/sessionVerbs';
+import { offersDone, reviewedKill } from '@/lib/sessionVerbs';
 import type { TaskRow } from '@codecast/web/components/triggerTasks';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
@@ -3839,13 +3839,14 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // Done: the inbox's own (reviewedKill, the web's review when it
   // would cut something off, else straight behind the undo bar), from inside
   // the conversation, which also ends an agent the composer's Stop does not reach.
-  const canFinish = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id);
+  const canFinish = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id) && offersDone(conversation as any);
   const handleDone = useCallback(() => {
     if (!id) return;
     const st = useInboxStore.getState();
     const row = st.sessions[id] ?? { ...conversation, _id: id };
     reviewedKill(row as any, Object.values(st.agentTasks ?? {}) as TaskRow[], {
       sessions: st.sessions,
+      facts: { pending: st.pendingMessages },
       hold: (killId) => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); holdKill(killId); router.back(); },
       ask: (review, confirm) => appAlert(review.title, review.message, [
         { text: review.keep, style: 'cancel' },

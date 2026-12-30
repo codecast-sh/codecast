@@ -27,8 +27,7 @@ import { labelSessions } from "../lib/labelSessions";
 import { fileSessionsAsRest } from "../store/undoActions";
 import { useMenuTarget } from "../lib/hoverTarget";
 import { SwitchReview } from "./consequential/ConsequentialSwitch";
-import { killReviewOf } from "./consequential/killReview";
-import type { TaskRow } from "./triggerTasks";
+import { killReviewIn } from "./consequential/killReview";
 
 /** The device rows of a "Move to…" submenu: laptops, team machines, then cloud hosts. */
 export function MoveToDeviceItems({ sessions, onDone }: { sessions: any[]; onDone?: () => void }) {
@@ -232,7 +231,7 @@ export function InboxSelectionBar({
 
 /** Kill for one session or a selection: it ends at once (restore brings it
  *  back) unless it would cut a turn off or cancel a trigger or a queued
- *  message, which opens the review first (killReviewOf). */
+ *  message, which opens the review first (killReviewIn). */
 export function KillSelection({ sessions, onKill, onClear, item, label }: {
   sessions: InboxSession[];
   onKill: (ids: string[]) => void;
@@ -243,7 +242,7 @@ export function KillSelection({ sessions, onKill, onClear, item, label }: {
 }) {
   const [reviewing, setReviewing] = React.useState(false);
   const kill = () => { setReviewing(false); onKill(sessions.map((s) => s._id)); onClear(); };
-  const review = killReviewOf(sessions, Object.values(useInboxStore.getState().agentTasks ?? {}) as TaskRow[], Date.now(), useInboxStore.getState().sessions);
+  const review = killReviewIn(useInboxStore.getState(), sessions);
   const asks = !!review;
   return (
     <>

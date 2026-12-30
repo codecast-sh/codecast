@@ -48,6 +48,7 @@ beforeEach(async () => {
     return { sessions, conversations };
   });
   answers["conversations:getConversation"] = { _id: OLD.id, title: OLD.title, user_id: (useInboxStore.getState() as any).currentUser?._id, updated_at: NOW - 48 * 3_600_000, message_count: 3, is_idle: true };
+  answers["closeAdvice:stopLosses"] = [];
   await seedCachedSession(IDLE.id, IDLE.title, []);
   await seedCachedSession(WORKING.id, WORKING.title, []);
 });
@@ -162,6 +163,21 @@ test("Done on a session the store does not hold fetches its row first, then ends
     expect(await dispatched("killSession")).toEqual([[OLD.id]]);
     // The write patched a real row (the hide's stamp is on it), so it reaches the server.
     expect((useInboxStore.getState() as any).sessions[OLD.id]?.inbox_dismissed_at).toBeGreaterThan(0);
+  } finally { await page.unmount(); }
+});
+
+test("Done on an old session that turns out to be working, or that nobody could check, asks before it ends it", async () => {
+  const page = await mount(<><SessionDoneHost /><Live /></>);
+  try {
+    for (const [answer, says] of [[[{ _id: OLD.id, title: OLD.title, reason: "live", queued: true }], "Unfinished turns"], [null, "May still be working"]] as const) {
+      answers["closeAdvice:stopLosses"] = answer;
+      await hover("pri-1", OLD.short_id);
+      await press(act_("pri-1", OLD.short_id, "done"));
+      await tick();
+      expect(document.body.textContent).toContain(says);
+      expect(calls.filter(([a]) => a === "killSession")).toEqual([]);
+      await press([...document.querySelectorAll("button")].find((b) => /^Keep/.test(b.textContent ?? ""))!);
+    }
   } finally { await page.unmount(); }
 });
 
