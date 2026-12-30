@@ -30,6 +30,7 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
 import { attributeFingerprint } from "./ccMintIdentity.js";
 export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
+import { keptFlags, setTokenRevoked } from "./ccProfileFlags.js";
 export { CC_SCOPED_PROBE_SYSTEM, fetchRateLimitFingerprint, fetchTokenUsageSnapshot } from "./ccTokenProbe.js";
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -79,15 +80,14 @@ export interface CcProfileMeta {
   // Anthropic refused the ACCOUNT, not a token: its organization disallows
   // subscription OAuth (403 oauth_not_allowed_for_organization), so neither
   // the login nor a setup token can carry a session and signing in again does
-  // not help. Set by the daemon's usage refresh, cleared by its next good probe.
-  access_refused_at?: number;
+  // not help. Cleared by the next good probe. With `token_revoked` it is this copy's setup-token (setTokenRevoked).
+  access_refused_at?: number; token_revoked?: true;
   // Kept for one job (`cast accounts reserve <name> --for reviews`): auto-switch
   // never moves this machine's sessions onto it, so the job keeps the
   // account's windows to itself. A person sets and clears it; a re-save of the
   // same account keeps it.
   reserved_for?: string;
-  // Pooled copy: ccPool.ts
-  pool_share_id?: string;
+  pool_share_id?: string; // a pooled copy: ccPool.ts
   pool_contributor?: string;
   pool_own?: boolean; // the machine's owner put this account in the pool, so it is theirs and not a colleague's
   pool_hidden?: boolean; pool_label?: string; // whether the sharer hides the login from this person, and the name the copy goes by then (poolDisplay.ts)
@@ -858,8 +858,7 @@ function prepareSnapshot(name: string, cred: string, oauthAccount: Record<string
 function recordSnapshot(name: string, profile: CcProfile): CcProfileMeta {
   const meta = profileMeta(profile);
   const index = readProfileIndex();
-  const existing = index.profiles[name];
-  index.profiles[name] = existing?.reserved_for ? { ...meta, reserved_for: existing.reserved_for } : meta;
+  index.profiles[name] = { ...meta, ...keptFlags(index.profiles[name]) };
   writeProfileIndex(index);
   invalidateAccountsCache();
   return { name, ...meta, active: true };
@@ -1310,7 +1309,7 @@ export function writeAccountToken(name: string, token: string): string {
   const file = accountTokenFilePath(name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   atomicWriteFile(file, renderProviderEnvFile({ CLAUDE_CODE_OAUTH_TOKEN: extracted }), { mode: 0o600 });
-  invalidateAccountsCache();
+  setTokenRevoked(name, null);
   return file;
 }
 
@@ -1326,7 +1325,7 @@ export function removeAccountToken(name: string): boolean {
   const existed = fs.existsSync(file);
   try { fs.rmSync(file, { force: true }); } catch {}
   if (readLaunchRecord()?.profile === name) clearLaunchProfile();
-  invalidateAccountsCache();
+  setTokenRevoked(name, null);
   return existed;
 }
 
@@ -1703,7 +1702,8 @@ async function failFleetOver(dead: string, login: string | null, now: number, te
   if (!fleetLoginDead(dead, login, now)) return null;
   const ownOnly = await ownAccountsOnly(teamMachine);
   const state = await moveFleetToFallback(dead, now, { ownOnly, orSpent: ownOnly });
-  const why = readProfileIndex().profiles[dead]?.access_refused_at
+  const left = readProfileIndex().profiles[dead];
+  const why = left?.token_revoked ? `"${dead}"'s token was revoked (cast accounts token ${dead})` : left?.access_refused_at
     ? `"${dead}"'s organization refuses subscription access`
     : `"${dead}" is signed out (cast accounts signin ${dead})`;
   return state && `${why}; moved the ${describeFleetWrite(state)}`;

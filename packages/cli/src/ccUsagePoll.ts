@@ -28,7 +28,7 @@ import {
   type CcProfile,
   type CcUsageSnapshot,
 } from "./ccAccounts.js";
-import { isOrgAccessRefusal, setAccessRefused } from "./ccProfileFlags.js";
+import { isOrgAccessRefusal, isTokenRevocation, setAccessRefused, setTokenRevoked } from "./ccProfileFlags.js";
 import { nextUsageRetry, type UsageRetryState } from "./usageRetry.js";
 
 export interface UsageRefreshSummary {
@@ -258,12 +258,14 @@ export async function refreshUsageSnapshots(
         delete retries[key]; // recovered — the next failure starts at 30s again
         retriesChanged = true;
       }
+      if (job.viaToken) setTokenRevoked(job.label, null); // the token answers
       setAccessRefused(key, null); // the organization lets it in again
     } catch (err) {
       retries[key] = nextUsageRetry(retries[key], err, now);
       retriesChanged = true;
       // Keeps being probed on the backoff, so the stamp clears on its own.
       if (isOrgAccessRefusal(err)) setAccessRefused(key, now);
+      else if (job.viaToken && isTokenRevocation(err)) setTokenRevoked(job.label, now);
       summary.failed.push({ name: job.label, reason: err instanceof Error ? err.message : String(err) });
     }
   }
