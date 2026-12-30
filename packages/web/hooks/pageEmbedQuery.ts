@@ -1,3 +1,4 @@
+import { useInboxStore } from "../store/inboxStore";
 import { useCallback } from "react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { applyCollectionFeed, useFeederError } from "./useSyncCollection";
@@ -37,12 +38,26 @@ export function pageGateKeys(info: PageInfo | undefined): string {
 
 const selectRows = (rows: any) => (Array.isArray(rows) ? rows.map((r) => ({ ...r, _id: r.slug })) : rows);
 
+// A slug lookup cannot speak for a decision reader. Only the foreground
+// feed can grant or revoke gated access. A public page becoming gated must
+// still drop out of the warm set, and a deletion applies in either context.
+export function applyPageInfo(rows: Omit<PageInfo, "_id">[], scope?: "publicOnly") {
+  if (!Array.isArray(rows)) return;
+  const stored = (useInboxStore.getState() as any).pageEmbeds;
+  const selected = scope === "publicOnly" ? rows.flatMap(row => {
+    if (!row.gated) return [row];
+    if (stored?.[row.slug]?.gated !== false) return [];
+    return [{ slug: row.slug, gated: true, locked: true as const }];
+  }) : rows;
+  if (selected.length) applyCollectionFeed("pageEmbeds", selected, selectRows);
+}
+
 /** Feeds pageEmbeds from artifacts.embedInfo once the caller says the viewer is settled. Web's usePageEmbedFeed
  *  (./usePageInfo) decides that from its stored token and the server's word; the phone, always signed in, from
  *  Convex auth. Free of web-only auth imports so the phone's bundle can reach it. */
-export function usePageEmbedQuery(args: { pages: Array<{ slug: string; decision?: string }> } | "skip") {
+export function usePageEmbedQuery(args: { pages: Array<{ slug: string; decision?: string }> } | "skip", scope?: "publicOnly") {
   const { data, error } = useQueryNoThrow(api.artifacts.embedInfo, args as any);
   useFeederError("artifacts.embedInfo", error);
-  useConvexSync(data, useCallback((payload: any) => applyCollectionFeed("pageEmbeds", payload, selectRows), []));
+  useConvexSync(data, useCallback((payload: any) => applyPageInfo(payload, scope), [scope]));
   return { ready: data !== undefined, error };
 }

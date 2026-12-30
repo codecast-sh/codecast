@@ -1153,7 +1153,10 @@ const pageDocResponse = (html: string, cache: string, version: number, host: boo
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Expose-Headers": "X-Cast-Version",
       "X-Cast-Version": String(version),
-      ...(host ? HOST_HEADERS : {}),
+      // Let an embedding browser impose a stricter CSP on a public copy.
+      // The warm frame forbids every subresource. This additional policy
+      // cannot relax the sandbox, and is never offered for gated documents.
+      ...(host ? HOST_HEADERS : cache.startsWith("public,") ? { "Allow-CSP-From": "*" } : {}),
     },
   });
 

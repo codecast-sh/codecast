@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { pageSessions, publicPageUrls, warmDocuments, warmGalleries } from "./pageWarm";
+import { pageSessions, publicPageUrls, warmDocuments, warmFrame, warmGalleries } from "./pageWarm";
 
 test("recent sessions outside the inbox come first and overlap only once", () => {
   expect(pageSessions([{kind:"view",key:"v"}, {kind:"session",key:"old"}, {kind:"session",key:"both"}], new Set(["inbox","both"]))).toEqual(["old","both","inbox"]);
@@ -36,27 +36,61 @@ test("gallery reads stay bounded, skip unchanged sessions and ignore late replie
   expect(received).toEqual(["a","c","d"]);
 });
 
-
-test("background loads are bounded and deduplicated and a republish gets a new address", () => {
-  const loads: HTMLIFrameElement[] = [];
-  const doc = {
-    body: { appendChild: (node: HTMLIFrameElement) => loads.push(node) },
-    createElement: (tag: string) => ({ tag, remove() {}, setAttribute(name: string, value: string) { Object.assign(this, { [name]: value }); } }),
-  } as unknown as Document;
-  const warm = warmDocuments(doc);
+test("warm only document bytes, with bounded requests and no third-party loads", async () => {
+  const loads: string[] = [];
+  const signals: AbortSignal[] = [];
+  const releases: (() => void)[] = [];
+  const warm = warmDocuments(async (url, init) => {
+    loads.push(url);
+    signals.push(init.signal!);
+    expect(init.credentials).toBe("omit");
+    await new Promise<void>(resolve => releases.push(resolve));
+    return new Response('<img src="https://tracker.invalid/pixel"><iframe src="https://tracker.invalid"></iframe>', {
+      headers: { "Content-Type": "text/html" },
+    });
+  });
   const urls = publicPageUrls(["abcdefgh", "ijklmnop"].map(slug => ({ slug, gated: false, version: 1 })), "dark");
   try {
     warm.update(urls);
     warm.update(urls);
-    expect(loads.map(n => n.src)).toEqual(urls.slice(0, 3));
-    loads[0].onload!(new Event("load"));
-    expect(loads.map(n => n.src)).toEqual(urls);
-    expect(loads.every(n => (n as any).tag === "iframe" && n.hidden && String(n.sandbox) === "")).toBe(true);
+    expect(loads).toEqual(urls.slice(0, 3));
+    releases[0]();
+    await Bun.sleep(0);
+    expect(loads).toEqual(urls);
     warm.update([...urls, urls[0].replace("r=v1", "r=v2")]);
-    loads[1].onload!(new Event("load"));
-    expect(loads[4].src).toContain("r=v2");
+    releases[1]();
+    await Bun.sleep(0);
+    expect(loads[4]).toContain("r=v2");
+    expect(loads.length).toBe(5);
   } finally {
     warm.stop();
+    for (const release of releases) release();
   }
-  expect(loads.every(n => !n.onload)).toBe(true);
+  expect(signals.slice(2).every(s => s.aborted)).toBe(true);
+});
+
+test("frame warming requires embedded CSP before navigation and otherwise falls back", async () => {
+  const attributes = new Map<string, string>();
+  const controller = new AbortController();
+  let appended = false;
+  const frame = {
+    setAttribute(key: string, value: string) { attributes.set(key, value); },
+    remove() { appended = false; },
+  };
+  const doc = {
+    createElement: () => frame,
+    body: { appendChild() {
+      expect(attributes.get("sandbox")).toBe("");
+      expect(attributes.get("csp")).toBe("default-src 'none'");
+      appended = true;
+    } },
+  } as unknown as Document;
+  expect(warmFrame(doc, "https://example.org", controller.signal)).toBeUndefined();
+  expect(appended).toBe(false);
+  Object.assign(frame, { csp: "" });
+  const navigation = warmFrame(doc, "https://example.org", controller.signal);
+  expect(appended).toBe(true);
+  controller.abort();
+  await navigation;
+  expect(appended).toBe(false);
 });
