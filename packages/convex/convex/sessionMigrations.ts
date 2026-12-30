@@ -59,12 +59,14 @@ import { resolveLabelConvIds } from "./buckets";
 import { liveAgentsOf } from "./lib/liveSessions";
 import { collectMigrationCandidates, SELECTOR_LIVE_CANDIDATES, UNCHECKED_REASON } from "./lib/migrationCandidates";
 export { collectMigrationCandidates };
-import { isClosedSession } from "@codecast/shared/contracts";
+import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 import { invalidBringPaths, runsAgain } from "@codecast/shared/contracts/moveRehearsal";
 import {
-  type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
+  closedByPerson, type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
 import { confirmedLanding, enqueueRunner, batchRowsOf, loadBatch, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
+import { heldNow, sentFromOwner, sourceChanged } from "./lib/migrationUnderway";
+import { stayingMachines } from "./lib/machineChange";
 import { performMoveNow, turnWaitOf } from "./lib/moveNow";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
 export { planMigration };
@@ -89,10 +91,12 @@ function newBatchId(): string {
 // ── Batch creation ───────────────────────────────────────────────────────────
 
 /**
- * What decides whether a subagent moves on its own. A subagent with a live
- * agent process of its own (a `cast spawn --subagent` worker, a teammate) is a
- * session like any other; one without (a Task subagent inside its parent's
- * process) moves with its parent. A workflow step stays: its runner watches it
+ * What decides whether a subagent moves on its own. One that runs in a process
+ * of its own (a `cast spawn --subagent` worker, a teammate) is a session like
+ * any other, also while its machine is offline and nothing reports it live:
+ * that is when it most needs to move. One inside its parent's process (a Task
+ * subagent, runsInParentProcess) moves with its parent, unless a live process
+ * says it has its own. A workflow step stays: its runner watches it
  * through a handle on the machine it started on, and a moved step reads as a
  * dead station. The runs are read by key from the conversations judged: a
  * step is spawned nested under its run's own session, so the parent's live runs
@@ -102,19 +106,24 @@ function newBatchId(): string {
  * live runs (parked at a queue for weeks), too many to scan. Each lookup is a
  * call against Convex's 4,096 a query, so the lookups stop at a budget and a
  * session past it is `unread`: it stays where it is and says why.
+ * `stays`: the machines no session may leave now, and why (leaveRefusal).
  */
-export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string>; unread?: Set<string> };
+export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string>; stays: ReadonlyMap<string, string>; unread?: Set<string> };
 export const MOVABILITY_CALLS = 2_000;
 
-export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean; workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
+type SubagentFacts = { is_subagent?: boolean } & RunsInParentFacts;
+const ridesParent = (c: { _id?: string } & SubagentFacts, live: ReadonlySet<string>): boolean =>
+  !!c.is_subagent && runsInParentProcess(c) && !live.has(String(c._id));
+
+export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; workflow_run_id?: string; parent_conversation_id?: string } & SubagentFacts>): Promise<MovabilityFacts> {
   const live = await liveAgentsOf(ctx, userId, convs);
   const runs = new Map<string, any>();
   let calls = 0;
   const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) { calls++; runs.set(String(id), await ctx.db.get(id)); } };
   const parentsRead = new Set<string>();
   const unread = new Set<string>();
-  // Sessions that could move on their own first: a subagent with no agent is held whatever its run says.
-  const nested = (c: { _id?: string; is_subagent?: boolean }) => Number(!!c.is_subagent && !live.has(String(c._id)));
+  // Sessions that could move on their own first: one inside its parent's process is held whatever its run says.
+  const nested = (c: { _id?: string } & SubagentFacts) => Number(ridesParent(c, live));
   for (const c of convs.filter((x: any) => !x.unchecked).sort((a, b) => nested(a) - nested(b))) {
     if (calls >= MOVABILITY_CALLS) { unread.add(String(c._id)); continue; }
     await byId(c.workflow_run_id);
@@ -134,18 +143,22 @@ export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, con
     if (run.primary_conversation_id) runParents.add(String(run.primary_conversation_id));
     for (const n of run.node_statuses ?? []) if (n.status === "running" && n.session_id) stepRefs.add(n.session_id);
   }
-  return { live, stepRefs, runParents, unread };
+  const stays = stayingMachines(await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect());
+  return { live, stepRefs, runParents, stays, unread };
 }
 
 /** Why a conversation cannot move on its own, or null when it can. */
-export function heldReason(c: { _id: string; session_id?: string; is_subagent?: boolean; parent_conversation_id?: string }, facts: MovabilityFacts): string | null {
+export function heldReason(c: { _id: string; session_id?: string; owner_device_id?: string; parent_conversation_id?: string } & SubagentFacts, facts: MovabilityFacts): string | null {
   const id = String(c._id);
+  // First, live or not: the hold stands whatever runs there.
+  const stays = c.owner_device_id ? facts.stays.get(c.owner_device_id) : undefined;
+  if (stays) return stays;
   // A step's session is named by its conversation short id, its session id, or (tmux runtime) only by its parent run.
   const isStep = (c.session_id && facts.stepRefs.has(c.session_id))
     || [...facts.stepRefs].some((ref) => ref.length >= 7 && id.startsWith(ref))
     || (!!c.parent_conversation_id && facts.runParents.has(String(c.parent_conversation_id)));
   if (isStep) return "a workflow step stays with its run";
-  if (c.is_subagent && !facts.live.has(id)) return "a subagent moves with its parent";
+  if (ridesParent(c, facts.live)) return "a subagent moves with its parent";
   if (facts.unread?.has(id)) return UNCHECKED_REASON;
   return null;
 }
@@ -157,7 +170,7 @@ export async function annotateHeld<T extends { _id: string; workflow_run_id?: st
   for (const c of convs) {
     const role = String(c.standing_role_id ?? "");
     if (!hosts.has(role)) hosts.set(role, await templateHostOf(ctx, c));
-    out.push({ ...c, held: (c as any).unchecked ? UNCHECKED_REASON : heldReason(c as any, facts), template_host: hosts.get(role)! });
+    out.push({ ...c, held: (c as any).unchecked ?? heldReason(c as any, facts), template_host: hosts.get(role)! });
   }
   return out;
 }
@@ -191,7 +204,7 @@ export function matchesProject(projectPath: string | undefined, project: string)
 export async function resolveSelector(
   ctx: { db: any },
   userId: Id<"users">,
-  devices: Array<{ device_id: string }>,
+  devices: Array<{ device_id: string; last_seen?: number }>,
   selector: MigrationSelector,
 ): Promise<{ conversations: any[]; unchecked?: any[] } | { error: string }> {
   const hasTerm = !!(selector.label || selector.from_device_id || selector.project || selector.all);
@@ -205,8 +218,8 @@ export async function resolveSelector(
   // The label is judged by id, so it narrows the live sessions before any is read.
   const all = await collectMigrationCandidates(ctx, userId, devices, { cap: SELECTOR_LIVE_CANDIDATES, only: labelIds ?? undefined });
   return {
-    // Whether these match a device or project is unknown, so the caller names them as left behind.
-    unchecked: all.filter((c) => c.unchecked),
+    // Whether these match a project, and mostly which device, is unknown, so the caller names them as left behind.
+    unchecked: all.filter((c) => c.unchecked && (!selector.from_device_id || !c.owner_device_id || c.owner_device_id === selector.from_device_id)),
     conversations: all.filter((c) => !c.unchecked &&
       (!labelIds || labelIds.has(c._id.toString())) &&
       (!selector.from_device_id || c.owner_device_id === selector.from_device_id) &&
@@ -267,7 +280,7 @@ export async function performCreateBatch(
     const picked = await resolveSelector(ctx, userId, devices, args.selector);
     if ("error" in picked) throw new Error(picked.error);
     conversations.push(...picked.conversations);
-    for (const c of picked.unchecked ?? []) skipped.push({ conversation_id: String(c._id), reason: UNCHECKED_REASON });
+    for (const c of picked.unchecked ?? []) skipped.push({ conversation_id: String(c._id), short_id: c.short_id, title: c.title, reason: c.unchecked });
   }
   // A move to a cloud host under a team policy with cloud hosts off: refused
   // for a request from an enrolled device and for any row in the team's workspace.
@@ -536,7 +549,7 @@ export async function performBeginSession(
   }
   if (conv.status === "completed" && row.direction === "to_cloud") return fail("the session has ended");
   if (conv.inbox_killed_at) return fail("the session was killed");
-  if (isClosedSession(conv)) return fail("the session was closed");
+  if (closedByPerson(conv)) return fail("the session was closed");
   if (conv.owner_device_id === row.to_device_id) return fail("already on the destination");
   if (!conv.session_id) return fail("the session has no transcript yet");
 
@@ -552,9 +565,14 @@ export async function performBeginSession(
   // The direction was decided at planning time; refuse if the world moved.
   if (row.direction === "to_cloud" && owner?.is_remote) return fail("the session is already on a cloud host");
   if (row.direction === "to_local" && !owner?.is_remote) return fail("the session is no longer on a cloud host");
+  // The executor sends its own copy, which is an old one once the session runs on another laptop.
+  if (!sentFromOwner(row, conv)) return fail(`the session is on ${owner?.label ?? "another machine"} now, and this move was to send it from the machine it was on before; start the move again`);
   // Switched off since the runner loaded its rows: the row stays queued as it is (runnerRowsOf leaves it out too).
   const off = offMachineRefusal(row, conv, devices);
   if (off) return { ok: false, reason: off };
+  // Kept for its records since the row was queued: the row ends here, before either machine is touched.
+  const held = await heldNow(ctx, userId, row, conv);
+  if (held) return fail(held);
 
   const managed = conv.session_id
     ? await ctx.db
@@ -607,7 +625,7 @@ export const beginSession = mutation({
   },
 });
 
-/** What the idle wait polls: the live agent status and whether the batch was cancelled. */
+/** What the idle wait polls: the live agent status, whether the batch was cancelled, and why the move may not go on (heldNow). */
 export const sessionFacts = query({
   args: { api_token: v.optional(v.string()), migration_id: v.id("session_migrations") },
   handler: async (ctx, args) => {
@@ -640,6 +658,7 @@ export const sessionFacts = query({
       agent_status: managed?.agent_status ?? null,
       agent_status_updated_at: managed?.agent_status_updated_at ?? null,
       fenced: !!conv?.migration && conv.migration.migration_id.toString() === row._id.toString(),
+      held: await heldNow(ctx, userId, row, conv),
     };
   },
 });
@@ -663,6 +682,11 @@ export const reportSession = mutation({
     const row = await ctx.db.get(args.migration_id);
     if (!row || row.user_id.toString() !== userId.toString()) throw new Error("no such migration");
     if (TERMINAL_STATUSES.has(row.status)) return { ok: false, status: row.status };
+    // A runner released before sessionFacts said `held` reports this before it copies, and takes a throw as a failed move.
+    if (args.status === "transferring" && row.status !== "transferring") {
+      const held = await heldNow(ctx, userId, row, await ctx.db.get(row.conversation_id));
+      if (held) throw new Error(`This session can't move: ${held}`);
+    }
     await ctx.db.patch(row._id, {
       ...(args.status ? { status: args.status } : {}),
       ...(args.stage !== undefined ? { stage: args.stage } : {}),
@@ -694,6 +718,8 @@ export async function performEnqueueQuiesce(
   if (args.mode === "force" && batch && !turnWaitOf(batch, row).interrupt_on_timeout) throw new Error("This move must not interrupt a running turn");
   const conv = await ctx.db.get(row.conversation_id);
   if (!conv) throw new Error("the session no longer exists");
+  const held = await heldNow(ctx, userId, row, conv);
+  if (held) throw new Error(`This session can't move: ${held}`);
   // An unowned row moving to the cloud can only be running on the executor
   // (it holds the transcript); a move back always has a remote owner.
   const target: string | undefined = conv.owner_device_id ?? (row.direction === "to_cloud" ? row.executor_device_id : undefined);
@@ -766,6 +792,9 @@ export async function performFinishSession(
   if (!IN_FLIGHT_STATUSES.has(row.status)) return { ok: false, reason: `row is ${row.status}` };
   const conv = await ctx.db.get(row.conversation_id);
   if (!conv) return { ok: false, reason: "the session no longer exists" };
+  // What was copied is not what runs now, so the flip would drop the newer copy.
+  const changed = conv.register_only ? null : sourceChanged(row, conv);
+  if (changed) return { ok: false, reason: changed };
   // Sessions moved together from one laptop folder had one tree pushed for all
   // of them (the runner's ledger), so they share the host checkout as they
   // shared the folder; anyone else still holds it exclusively.

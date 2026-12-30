@@ -932,6 +932,7 @@ import type * as moments from "../moments.js";
 import type * as momentsFreshness from "../momentsFreshness.js";
 import type * as momentsSchema from "../momentsSchema.js";
 import type * as moveContinue from "../moveContinue.js";
+import type * as moveRefusals from "../moveRefusals.js";
 import type * as moveRehearsals from "../moveRehearsals.js";
 import type * as newSessionDefaults from "../newSessionDefaults.js";
 import type * as notificationRouter from "../notificationRouter.js";
@@ -2186,6 +2187,7 @@ declare const fullApi: ApiFromModules<{
   momentsFreshness: typeof momentsFreshness;
   momentsSchema: typeof momentsSchema;
   moveContinue: typeof moveContinue;
+  moveRefusals: typeof moveRefusals;
   moveRehearsals: typeof moveRehearsals;
   newSessionDefaults: typeof newSessionDefaults;
   notificationRouter: typeof notificationRouter;

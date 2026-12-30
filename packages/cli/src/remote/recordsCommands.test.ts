@@ -58,12 +58,16 @@ const COMMANDS = [
   ["hosts", "image", "i-1"], ["cloud", "--host", "i-1"], ["migrate", "bring", "s1", "/tmp"],
 ];
 
-/** Each command in turn: what it printed, and the machine calls it made. The server answers `migrate bring`'s dry run and nothing else. */
+/** Each command in turn: what it printed, and the machine calls it made. The server answers `migrate bring`'s dry run, knows no machine and refuses no copy, so what stops a command is this laptop's own registry. */
 const runAll = (commands: string[][]): Promise<Array<{ said: string; dialed: string[] }>> => child(`
   const fs = await import("node:fs");
   const { Command } = await import("commander");
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => Response.json(new URL(req.url).pathname.endsWith("/mutation")
-    ? { status: "success", value: { rows: [{ direction: "to_local", from_device_id: "dev-1" }], skipped: [] } } : { status: "error", errorMessage: "away" }) });
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
+    const value = { "devices:listDevices": [], "moveRefusals:copyRefusal": null }[(await req.clone().json().catch(() => ({}))).path];
+    if (value !== undefined) return Response.json({ status: "success", value });
+    return Response.json(new URL(req.url).pathname.endsWith("/mutation")
+      ? { status: "success", value: { rows: [{ direction: "to_local", from_device_id: "dev-1" }], skipped: [] } } : { status: "error", errorMessage: "away" });
+  } });
   fs.writeFileSync(${JSON.stringify(path.join(home, ".codecast/config.json"))}, JSON.stringify({ convex_url: "http://127.0.0.1:" + server.port, auth_token: "t", user_id: "u" }));
   const { registerRemoteCommand } = await import(${JSON.stringify(path.join(src, "remote/cli.ts"))});
   const { buildHostsCommand } = await import(${JSON.stringify(path.join(src, "hosts/cli.ts"))});

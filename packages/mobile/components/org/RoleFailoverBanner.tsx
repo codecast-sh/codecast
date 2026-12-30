@@ -13,7 +13,7 @@ import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import type { OrgTree } from '@codecast/web/components/org/orgTypes';
 import { canEditRole } from '@codecast/web/lib/scopePage';
 import { ledgerLines, moveRoleBackLedger } from '@codecast/web/components/consequential/roleOnline';
-import { ROLE_FAILOVER_NO_HOST, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords } from '@codecast/shared/contracts/roleFailover';
+import { moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, roleFailoverStays } from '@codecast/shared/contracts/roleFailover';
 import { useRoleMoveBack } from '@codecast/web/hooks/useRoleMoveBack';
 import { appAlert } from '@/lib/popups';
 
@@ -33,7 +33,7 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
   // A role admin, or the account that ran it there (the server's same rule).
   const canMove = !!f.to && (canEditRole(tree, role, meId) || f.from.user_id === meId);
   const refusal = back && back !== 'ok' ? moveBackRefusal(f, back, nameOf) : null;
-  const facts = [roleFailoverReasonWords(f.reason), stuck ? ROLE_FAILOVER_NO_HOST : null, under ? `bills under ${under}` : null, canMove ? refusal : null].filter(Boolean).join(' · ');
+  const facts = [roleFailoverReasonWords(f.reason), stuck ? roleFailoverStays(f) : null, under ? `bills under ${under}` : null, canMove ? refusal : null].filter(Boolean).join(' · ');
   const moveBack = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const go = () => useInboxStore.getState().moveOrgRoleBack(role._id);
@@ -50,7 +50,7 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
             <Text style={{ color: tone }}>{stuck ? 'Stuck ' : 'Moved '}</Text>
             {f.from.label}{f.to ? ` → ${f.to.label}` : ''}
           </Text>
-          <Text style={styles.note} numberOfLines={2}>{facts}</Text>
+          <Text style={styles.note} numberOfLines={f.stays ? 5 : 2}>{facts}</Text>
         </View>
         {canMove && back !== 'not_yours' && (
           <Pressable onPress={moveBack} disabled={back !== 'ok'} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }, back !== 'ok' && { opacity: 0.45 }]} testID="role-failover-back">

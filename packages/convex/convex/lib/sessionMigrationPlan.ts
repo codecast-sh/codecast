@@ -2,8 +2,9 @@
 // statuses, the one rule for which direction a session moves and which daemon
 // does the work, a batch's roll-up, and the staleness and batch limits.
 
-import { fromConvexAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { fromConvexAgentType, isClosedHidden, isClosedSession, isFireAndForgetHidden, machineHoldRow } from "@codecast/shared/contracts";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
+import { arriveRefusal, leaveRefusal } from "./machineChange";
 
 export type MigrationDirection = "to_cloud" | "to_local";
 
@@ -39,7 +40,16 @@ type PlanDevice = {
   last_seen: number;
   label?: string;
   hostname?: string;
+  display_name?: string;
+  reserved_for?: string;
+  cloud_host?: { instance_id?: string } | null;
 };
+
+/** Whether a person closed this session, also mid-turn, when its agent runs on out of sight. A fire-and-forget session is
+ *  born with that same hide and nobody closed it. */
+export function closedByPerson(c: Parameters<typeof isClosedHidden>[0] & Parameters<typeof isFireAndForgetHidden>[0]): boolean {
+  return isClosedSession(c) || (isClosedHidden(c) && !isFireAndForgetHidden(c));
+}
 
 /** Where a template role's instance lives (org_template_instances.host). */
 export type TemplateHost = { device_id?: string; machine: string; dir: string };
@@ -73,6 +83,10 @@ export type PlanConversation = {
   inbox_killed_at?: number;
   inbox_dismissed_at?: number;
   inbox_closed_at?: number;
+  inbox_stashed_at?: number;
+  inbox_stash_hidden?: boolean;
+  fire_and_forget?: boolean;
+  started_at?: number;
   is_subagent?: boolean;
   /** Why it cannot move on its own (heldReason), set by annotateHeld before planning. */
   held?: string | null;
@@ -113,7 +127,7 @@ export function planMigration(opts: {
   const target = byId.get(opts.targetDeviceId);
   const online = (d: PlanDevice | undefined) => !!d && now - d.last_seen < DEVICE_ONLINE_MS;
   const mostRecentOnlineLocal = opts.devices
-    .filter((d) => !d.is_remote && online(d))
+    .filter((d) => !d.is_remote && online(d) && !leaveRefusal(d))
     .sort((a, b) => b.last_seen - a.last_seen)[0];
   const rows: PlannedRow[] = [];
   const skipped: SkippedRow[] = [];
@@ -123,13 +137,15 @@ export function planMigration(opts: {
     if (seen.has(c._id)) continue;
     seen.add(c._id);
     if (!target) { skip("the destination device is not registered"); continue; }
+    const closed = arriveRefusal(machineHoldRow(target, opts.devices));
+    if (closed) { skip(closed); continue; }
     if (c.register_only) { skip("a registered session can't move devices"); continue; }
     // An ended session can still come home: its files and transcript are on the host.
     if (c.status === "completed" && target.is_remote) { skip("the session has ended"); continue; }
     if (c.inbox_killed_at) { skip("the session was killed"); continue; }
     // A bulk move leaves a closed session where it is, as it does a killed one
     // (a move would have to resume it there). It wakes on its old machine.
-    if (isClosedSession(c)) { skip("the session was closed"); continue; }
+    if (closedByPerson(c)) { skip("the session was closed"); continue; }
     if (c.held) { skip(c.held); continue; }
     const pinned = templateHostRefusal(c.template_host, opts.targetDeviceId, opts.devices);
     if (pinned) { skip(pinned); continue; }

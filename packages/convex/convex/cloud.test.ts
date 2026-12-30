@@ -533,6 +533,22 @@ describe("where a cloud session starts: cloud_start_from, cloud_seed, the prepar
     expect(JSON.parse((await db.get(nobody.commandId)).args).start_from).toBe("origin_main");
   });
 
+  // The laptop picked sends its checkout, uncommitted files included, and a held one gives nothing.
+  test("a laptop kept for its records or switched off never prepares a host, and with no other laptop the start is refused", async () => {
+    const { enqueueCloudSpawn, reissueStrandedCloudSpawns } = await import("./cloudPlacement");
+    const spawn = (db: any) => enqueueCloudSpawn({ db } as any, user, { conversationId: "conv_1" as any, cloudDeviceId: "box", gitRoot: "/Users/me/app", token: "tok", preparerDeviceId: "laptop" });
+    for (const reserved_for of ["records, until lifted", "off: account blocked"]) {
+      for (const last_seen of [live, 1]) {
+        const db = fixture([parked()], [laptop({ reserved_for, last_seen }), laptop({ _id: "dev_desk", device_id: "desk", label: "desk", local_project_roots: [], last_seen: last_seen - 1 })]);
+        expect((await db.get((await spawn(db)).commandId)).target_device_id).toBe("desk");
+      }
+      const alone = fixture([parked()], [laptop({ reserved_for })]);
+      await expect(spawn(alone)).rejects.toThrow("No laptop can prepare the cloud host: ");
+      expect(await reissueStrandedCloudSpawns({ db: alone } as any, user, "laptop")).toBe(0);
+      expect(alone._tables.daemon_commands).toHaveLength(0);
+    }
+  });
+
   test("parkOnCloudHost: a start_from change re-parks (the child in flight is superseded); shared forces origin_main; the row keeps the stamp", async () => {
     const { parkOnCloudHost } = await import("./cloudPlacement");
     const db = fixture([parked()], [laptop()]);
