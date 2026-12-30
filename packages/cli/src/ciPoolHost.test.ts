@@ -90,6 +90,21 @@ describe("the CI pool's daemon tick", () => {
     expect(started[1]!.slice(started[1]!.indexOf("--before"), started[1]!.indexOf("--before") + 2)).toEqual(["--before", w.c1]);
   });
 
+  test("logs how many wait when more do than it was shown, once, and when all are shown again; an older server says nothing", async () => {
+    const dir = mkdtempSync(path.join(tmp, "more-"));
+    const marker: PoolMarker = { role: "ci", pool: "p", repo: "o/r", host: "codecast-ci-1", slots: 1, mirror: path.join(dir, "none.git"), lanes: ["darwin"] };
+    let waiting: unknown;
+    const post = async (route: string) => (route.endsWith("/pending") ? { leases: [], ...(waiting ? { waiting } : {}) } : {});
+    const lines: string[] = [];
+    const tick = async (w?: unknown) => { waiting = w; lines.length = 0; await tickCiPool({ marker, post, log: (l) => lines.push(l), spawnRun: () => null }); return lines.filter((l) => l.includes("shown")); };
+    const kinds = { landing: { count: 500, at_least: true }, main: { count: 1, at_least: false } };
+    expect(await tick()).toEqual([]);
+    expect(await tick({ ...kinds, more: true })).toEqual(["ci pool: o/r darwin: at least 500 landing(s) and 1 main run(s) wait, 0 shown"]);
+    expect(await tick({ ...kinds, more: true })).toEqual([]);
+    expect(await tick({ ...kinds, more: false })).toEqual(["ci pool: o/r darwin: everything waiting is shown again"]);
+    expect(await tick({ ...kinds, more: false })).toEqual([]);
+  });
+
   test("a queued push that is not on the pool's branch is refused, and a run that never started gives its lease back", async () => {
     const dir = mkdtempSync(path.join(tmp, "refuse-"));
     const origin = path.join(dir, "origin");
