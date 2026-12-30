@@ -344,6 +344,7 @@ import type * as lib_callRecordingRuns from "../lib/callRecordingRuns.js";
 import type * as lib_callSeats from "../lib/callSeats.js";
 import type * as lib_callSpeakers from "../lib/callSpeakers.js";
 import type * as lib_callValidators from "../lib/callValidators.js";
+import type * as lib_cancelMessages from "../lib/cancelMessages.js";
 import type * as lib_cardReaders from "../lib/cardReaders.js";
 import type * as lib_cardWaiters from "../lib/cardWaiters.js";
 import type * as lib_castData from "../lib/castData.js";
@@ -1606,6 +1607,7 @@ declare const fullApi: ApiFromModules<{
   "lib/callSeats": typeof lib_callSeats;
   "lib/callSpeakers": typeof lib_callSpeakers;
   "lib/callValidators": typeof lib_callValidators;
+  "lib/cancelMessages": typeof lib_cancelMessages;
   "lib/cardReaders": typeof lib_cardReaders;
   "lib/cardWaiters": typeof lib_cardWaiters;
   "lib/castData": typeof lib_castData;
