@@ -40,6 +40,9 @@ describe("a card whose machine does not serve it", () => {
     expect(machineLine(r, NOW)).toBe("Dialog on Studio Mac");
     expect(sessionCardLine({ row: r, status: "needs_you", now: NOW }).reason).toBe("Dialog on Studio Mac");
     expect(machineLine({ ...r, dialog_machine: null }, NOW)).toBe("Dialog open");
+    const recovers = { ...r, pending_api_error: true, pending_api_error_kind: "limit", recovery_until: NOW + HOUR };
+    expect(sessionStatusOf({ row: recovers, placement: placed, now: NOW })).toBe("needs_you");
+    expect(sessionCardLine({ row: recovers, status: "needs_you", now: NOW }).reason).toBe("Dialog on Studio Mac");
     expect(machineLine({ ...r, message_count: 10, awaiting_input: false }, NOW)).toBe("Message not delivered · 2h");
   });
 

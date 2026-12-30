@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { closeReturnsOnDone, endedEscalationPatch, isClosedSession, isSettleVerdictCurrent, openDialogOf, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, openDialogOf, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { staysHiddenOnStall, isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -44,8 +44,7 @@ import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clearPushTokenIfCurrent, reportPushFailures } from "./pushReceipts";
 import { sessionLabel } from "./lib/sessionLabel";
 import { notifPreview } from "./lib/notifPreview";
-import { dialogMessage, dialogReachesPeople } from "./lib/dialogPeople";
-import { isSpawnedWorker } from "./lib/workerSettleTrigger";
+import { dialogMessage, routeOpenDialog } from "./lib/dialogPeople";
 export { notifPreview };
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
 import { expoPushHeaders, expoWireLimit, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
@@ -733,23 +732,13 @@ export async function performNeedsInputCheck(
   if (model?.reachedPeople && (await rerouteEscalatedWait(ctx, conv))) return { notified: false, reason: "rerouted" };
   const agent = model?.agent ?? null;
   const routed = model ? !!agent : !!(conv.org_role_id || conv.standing_role_id);
-  // The terminal's own dialog goes to people (lib/dialogPeople), past every
-  // stand-down below, and brings a hidden row back as any stall does. Only one
-  // that reached nobody goes on to the agent side: a worker's lead hears it
-  // through workerSettle, which routeWaitToAgentOwner counts on. Once its
-  // process stops, the dialog is off the screen.
-  if (openDialogOf(conv) && agentStatus === "stopped") {
-    const off = endedEscalationPatch(conv, Infinity);
-    await ctx.db.patch(conv._id, off);
-    Object.assign(conv, off);
-  } else if (openDialogOf(conv) && awaitingInput) {
-    const known = conv.dialog_route !== undefined;
-    if (await dialogReachesPeople(ctx, conv)) {
-      if (await isTeamOwnedConversation(ctx, conv._id, conv)) await resurfaceViewerTriageOnStall(ctx, conv);
-      if (hidden) await restoreToInbox(ctx, conv);
-      return { notified: !known, reason: known ? "dup" : undefined };
-    }
-    if (!known && isSpawnedWorker(conv)) await ctx.scheduler.runAfter(0, internal.workerSettle.tellParent, { conversation_id: conv._id });
+  // The terminal's own dialog goes to people, past every stand-down below, and
+  // brings a hidden row back as any stall does (lib/dialogPeople).
+  const dialog = await routeOpenDialog(ctx, conv, { stopped: agentStatus === "stopped", asking: awaitingInput });
+  if (dialog) {
+    if (await isTeamOwnedConversation(ctx, conv._id, conv)) await resurfaceViewerTriageOnStall(ctx, conv);
+    if (hidden) await restoreToInbox(ctx, conv);
+    return { notified: dialog === "told", reason: dialog === "dup" ? "dup" : undefined };
   }
   if (routed && state === "needs_input" && !model?.reachedPeople) {
     const kind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });

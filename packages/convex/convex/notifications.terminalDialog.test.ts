@@ -130,6 +130,15 @@ describe("a terminal dialog on an agent-owned session", () => {
     expect(await bucket(tables)).toBe("questions");
   });
 
+  test("a session codecast continues by itself still shows its dialog to a person: the continue is held behind it", async () => {
+    for (const owner of Object.values(owned)) for (const kind of ["limit", "auth"]) {
+      const { ctx, tables } = await world(owner, ask(true), ["conv1"], { pending_api_error: true, pending_api_error_kind: kind, recovery_until: now + 3_600_000 });
+      expect((await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).notified).toBe(true);
+      expect(rung(tables)).toEqual([["u1", "conv1"]]);
+      expect(["questions", "needs_input"]).toContain(await bucket(tables));
+    }
+  });
+
   test("a process that stopped takes its dialog with it", async () => {
     const { ctx, tables } = await world(owned.role);
     Object.assign(tables.managed_sessions[0], { agent_status: "stopped", agent_status_updated_at: now });
