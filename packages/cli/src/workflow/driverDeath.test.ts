@@ -54,7 +54,7 @@ describe("workflow/runner (a driver that dies)", () => {
   let lines: string[];
 
   const kills = () => calls.filter((c) => c.route === "/cli/sessions/kill");
-  const wakes = () => calls.filter((c) => c.route === "/cli/messages/send" && c.body.to === "conv_hand");
+  const wakes = () => calls.filter((c) => c.route === "/cli/messages/send" && !/go on from here/.test(String(c.body.body)) && c.body.to === "conv_hand");
   const replacements = () => starts() - 1;
   const starts = () => calls.filter((c) => c.route === "/cli/spawn").length;
   const reached = (id: string) => calls.some((c) => c.route === "/cli/workflow-runs/progress" && c.body.node_id === id);
@@ -113,7 +113,7 @@ describe("workflow/runner (a driver that dies)", () => {
   });
 
   const run = (g = flow(), over: Record<string, unknown> = {}) => runWorkflow(g, {
-    cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, reviveGraceMs: 20 * MIN,
+    cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 0, reviveGraceMs: 20 * MIN,
     ...over,
   } as unknown as RunOptions);
 

@@ -61,7 +61,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     start -> review
     review -> shipped [condition="review.json.verdict = ship"]
     review -> unreviewed
-  }`), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, verdictAskGraceMs: grace } as RunOptions);
+  }`), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 0, verdictAskGraceMs: grace } as RunOptions);
   const asks = () => calls.filter((c) => c.route === "/cli/messages/send");
 
   test("it is asked once to finish, and the verdict it then pins routes the run", async () => {
@@ -94,7 +94,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
   test("a reviewer stopped on an error it does not come back from is not asked or held: it fails as such", async () => {
     row = { ...row, blocked_on: "auth" };
     expect(await run()).toBe("failed");
-    expect(asks()).toHaveLength(0);
+    expect(asks().filter((c) => /verdict-ask/.test(String(c.body.client_id)))).toHaveLength(0);
     const failed = calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
     expect(String(failed?.body.fail_reason)).toContain("stopped on an auth error");
   }, 30000);

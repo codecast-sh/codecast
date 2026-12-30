@@ -784,7 +784,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     decide -> ship [label="[S] Ship"]
     ship -> exit
   }`);
-  const run = (flow = graph()) => runWorkflow(flow, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions);
+  const run = (flow = graph(), over: Partial<RunOptions> = {}) => runWorkflow(flow, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, ...over } as RunOptions);
 
   test("a spawn that lost a write race on every server retry is sent again, and the station runs", async () => {
     const inner = globalThis.fetch;
@@ -1036,8 +1036,8 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     // The Mac mini's line runs, 2026-10-14: every station answered "Not logged
     // in", settled as a pass, and the run routed on the task's old fields.
     pinned = { state: "", status: "" };
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any];
-    expect(await run()).toBe("failed");
+    inboxReads = Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any);
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("failed"); // its other agent is signed out too
     expect(calls.some(c => c.route === "/cli/workflow-runs/gate")).toBe(false);
     expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
   }, 30000);
@@ -1047,7 +1047,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     // access token has expired" and the run failed as "no outgoing edge from
     // refine (outcome failure)", which names no cause.
     pinned = { state: "", status: "" };
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 4, blocked_on: "auth", session_error: "API Error: 401 OAuth access token has expired" } as any];
+    inboxReads = Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 4, blocked_on: "auth", session_error: "API Error: 401 OAuth access token has expired" } as any);
     const routed = parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]
       refine [label="Refine", backend=session, agent=claude, prompt="refine it"]
@@ -1055,7 +1055,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
       start -> refine
       refine -> exit [condition="outcome = success"]
     }`);
-    expect(await runWorkflow(routed, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions)).toBe("failed");
+    expect(await runWorkflow(routed, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 0 } as RunOptions)).toBe("failed");
     const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
     expect(String(failed?.body.fail_reason)).toContain("hand jx7hand at refine stopped on an auth error before doing the work: API Error: 401");
   }, 30000);

@@ -61,6 +61,46 @@ describe("a run's hand out of usage goes on as whichever agent has room", () => 
     expect(w.switches).toEqual([]);
   });
 
+  /** Read once a minute; `shown` is what the row says at that minute for the agent it is on. */
+  const read = async (shown: (agent: string, minute: number) => string | null, until: number, first = "claude_code") => {
+    const { w, relay } = signIn(first);
+    const waits: number[] = [];
+    for (let m = 0; m <= until; m++) {
+      setSystemTime(new Date(T0 + m * MIN));
+      await relay.goesOn(shown(w.agent, m), w.agent);
+      if (relay.waits) waits.push(m);
+    }
+    return { ...w, waits };
+  };
+  const signIn = (first: string) => {
+    const w = { agent: first, switches: [] as string[], told: [] as string[] };
+    const relay = new HandRelay({ conversationId: "conv_hand", id: "run:r:review:limit", call: async (route, body) => {
+      if (route === "/cli/sessions/switch") w.switches.push((w.agent = String(body.agent_type)));
+      else w.told.push(String(body.body));
+      return { ok: true };
+    } });
+    return { w, relay };
+  };
+
+  test("a login that fails moves it at once, and the old agent's error still on the row a while is waited out", async () => {
+    const r = await read((_agent, m) => (m < 3 ? "auth" : null), 10);
+    expect(r.switches).toEqual(["codex"]);
+    expect(r.told).toHaveLength(1);
+    expect(r.told[0]).toContain("was signed out");
+    expect(r.waits).toEqual([0, 1, 2]);
+  });
+
+  test("both signed out: one move, then nothing waits, so the station fails on the login", async () => {
+    const r = await read(() => "auth", 60);
+    expect(r.switches).toEqual(["codex"]);
+    expect(r.waits).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  test("one signed out, the other out of usage: it stays for the usage and never goes back to the dead login", async () => {
+    const r = await read((agent) => (agent === "codex" ? "limit" : "auth"), 300);
+    expect(r.switches).toEqual(["codex"]);
+  });
+
   test("a switch or a message that did not get through is sent again", async () => {
     const { w, works } = world({ codex: 7000 }, "codex", (_route, n) => n === 1);
     expect(await works()).toBe(12);
