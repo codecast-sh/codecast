@@ -21,10 +21,11 @@ test("many packs get one index, none is removed, and it is not written again unt
   const run = (least?: number) => indexPacks(exec, at, (l) => said.push(l), least);
   try {
     git("init", "-q");
+    // As on the machines that land. Git's own upkeep, from 2.56 on, writes the index and joins packs by itself.
+    git("config", "gc.auto", "0"); git("config", "maintenance.auto", "false");
     pack("a"); pack("b"); pack("c");
     const before = packs();
-    // Three at least: how many a repack leaves is the git version's.
-    expect(before.length).toBeGreaterThanOrEqual(3);
+    expect(before.length).toBe(3);
     run();
     expect(existsSync(index)).toBe(false);
     run(3);
@@ -32,6 +33,6 @@ test("many packs get one index, none is removed, and it is not written again unt
     expect(packs()).toEqual(before);
     git("fsck", "--strict");
     run(1);
-    expect(said).toEqual([`indexed ${before.length} git packs together`]);
+    expect(said).toEqual(["indexed 3 git packs together"]);
   } finally { rmSync(at, { recursive: true, force: true }); }
 });
