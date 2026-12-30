@@ -361,7 +361,10 @@ person sends it and the run waits. They are declared once, in the checkout:
   one deploy. Every target has at most one send open at a time, `start =
   "merge"` included. A send that exits 75 (`SEND_NOTHING_SENT`: the CLI
   release's CI verdict never came) tried nothing, so its commit is not held
-  back. A run that ended `infra` (the runner broke)
+  back. A step that exits 79 (`DEPLOY_CANCELLED`: stopped by hand, or replaced
+  while it waited, before anything rolled out) ends the deploy cancelled, not
+  failed, and files no regression; its commit stays held (`path_cancelled`),
+  so what somebody stopped is not sent again by itself. A run that ended `infra` (the runner broke)
   says nothing: never a pass, never a red. `after`,
   `ci` and `finish` give a release its order and steps, and `deadline` how
   long a change flow's Deploy stage waits for it (DP15).

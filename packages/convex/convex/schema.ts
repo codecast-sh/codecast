@@ -4359,6 +4359,9 @@ export default defineSchema({
     // that commit back from the automatic deploys (deploySendHold.ts deployRan).
     sent_at: v.optional(v.number()),
     no_runner: v.optional(v.boolean()), // Its GitHub run ended before a runner took any job (deployDispatch.ts noRunnerTook).
+    // Its own path reported it cancelled after its send ran (DEPLOY_CANCELLED): somebody stopped this commit, so it is
+    // held back from the automatic deploys as a failed one is (deployTargets.ts autoDeployTargetsCore).
+    path_cancelled: v.optional(v.boolean()),
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only its own target, on the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),

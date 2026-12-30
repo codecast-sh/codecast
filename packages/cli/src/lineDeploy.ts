@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { diskRoomShort } from "./diskFull.js";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
-import { deployFailureSignal, sendResourceFailure, deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { DEPLOY_CANCELLED, deployFailureSignal, sendResourceFailure, deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "./gitFetch.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
@@ -372,7 +372,7 @@ export function failedStep(nodeStatuses: Array<{ node_id: string; status: string
 export { deployFailureSignal, deployWorkspaceScope } from "@codecast/shared/contracts/lineDeploy";
 
 /** The Returned station: the deploy failed at a step, and that failure comes back to the line as work. */
-export async function returnDeploy(opts: { deploy: string; runId?: string; note?: string; scope?: Record<string, unknown>; read: DeployRead; readRun: (id: string) => Promise<any>; post: Post }): Promise<{ step: LineDeployStep | null; signal: any; waitingFor?: string; movedTo?: string }> {
+export async function returnDeploy(opts: { deploy: string; runId?: string; note?: string; scope?: Record<string, unknown>; read: DeployRead; readRun: (id: string) => Promise<any>; post: Post }): Promise<{ step: LineDeployStep | null; signal: any; waitingFor?: string; movedTo?: string; cancelled?: true }> {
   const d = await opts.read(opts.deploy);
   if (!d) throw new Error(`No deploy ${opts.deploy} you can read`);
   const run = opts.runId ? await opts.readRun(opts.runId).catch(() => null) : null;
@@ -386,11 +386,14 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   const exited = (code: number) => !!note?.split("\n").some((l) => l.trim().startsWith(`exited ${code}:`));
   // No GitHub runner took the deploy's run: it tried nothing, so its commit is sent again and nothing is filed.
   const noRunner = step === "live" && exited(LIVE_NO_RUNNER);
-  const reported = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", ...(noRunner ? { no_runner: true } : {}), note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
+  // Its own path says somebody stopped it before anything rolled out: no failure, and nothing for the line to fix.
+  const cancelled = exited(DEPLOY_CANCELLED);
+  const reported = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: cancelled ? "cancelled" : "failed", ...(noRunner ? { no_runner: true } : {}), note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
   // The server gave a Send this machine could not take to another machine: nothing failed, so nothing is filed.
   if (reported?.release_handled) return { step, signal: null };
   if (reported?.waiting_for) return { step, signal: null, waitingFor: reported.waiting_for };
   if (reported?.moved_to) return { step, signal: null, movedTo: reported.moved_to };
+  if (cancelled) return { step, signal: null, cancelled };
   // A send stopped by its commit's red CI: CI already reports that red, and a deploy regression would repeat it.
   if (noRunner || (step === "send" && exited(SEND_CI_RED))) return { step, signal: null };
   const filed = deployFailureSignal(d, step, note);

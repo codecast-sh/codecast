@@ -267,6 +267,8 @@ export type DeployView = {
   rollback_of?: string | null;
   /** GitHub had no runner for it, so it tried nothing. */
   no_runner?: boolean;
+  /** Its own path cancelled it after its send ran, before anything rolled out. */
+  path_cancelled?: boolean;
   waits_for?: string | null;
   /** Files under its sources that went out uncommitted with the sha. */
   dirty?: number | null;

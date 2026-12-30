@@ -365,10 +365,11 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that
     // touches none of its paths) is placed by its own place on main; no commit at all (a send that failed before it
     // reported) is placed by when the deploy was asked for: after the pick landed, it carried the pick or something newer.
-    const failedAt = last?.status !== "failed" ? undefined
+    // A deploy its own path cancelled holds its commit the same way: somebody stopped it.
+    const failedAt = last?.status !== "failed" && !last?.path_cancelled ? undefined
       : last.sha === pick.sha ? pick.at
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
-    if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
+    if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} ${last!.path_cancelled ? "was cancelled" : "failed"}${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     if (cooling) { out.push({ target: t.name, why: cooling }); continue; }
     const sending = await targetSending(ctx, t);
     if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }

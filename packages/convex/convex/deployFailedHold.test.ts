@@ -112,6 +112,17 @@ describe("a failed deploy holds its commit only when it ran", () => {
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
   });
 
+  test("a deploy its own path cancelled is not sent again by itself, and a newer green commit goes at once", async () => {
+    const { t, ctx, first } = await failedAt("live", (d) => { d.status = "running"; d.sent_at = Date.now(); });
+    await (report as any)._handler(ctx, { api_token: TOKEN, deploy: first, status: "cancelled", note: "Stopped at Gate: cancelled" });
+    expect(t.deploys.find((x) => x.short_id === first)).toMatchObject({ status: "cancelled", path_cancelled: true });
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} was cancelled on ${sha(2).slice(0, 7)}` }]);
+    await pushMain(t, ctx, [{ n: 3, files: ["api/c.ts"] }], NOW);
+    passed(t, 3);
+    const out = await autoDeployTargetsCore(ctx);
+    expect(t.deploys.find((x) => x.short_id === out[0].deploy)?.sha).toBe(sha(3));
+  });
+
   test("a deploy that failed at Live, after Send passed, holds the commit", async () => {
     const { ctx, first } = await failedAt("live");
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
