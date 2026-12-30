@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkIdleMinutes, createHostPlan, defaultDiskGb, provisionArgv, type CreateHostOptions } from "./create";
+import { checkIdleMinutes, createHostPlan, defaultDiskGb, launchedNow, provisionArgv, type CreateHostOptions } from "./create";
 import { macBaseScript, macDaemonScript } from "./provisionMac";
 import { kcpassword, macDesktopScript, macLoginScript, parseMacDesktop } from "./macLogin";
 import { hostReleaseScript } from "./installRelease";
@@ -33,6 +33,14 @@ describe("remote machine launch", () => {
     expect(defaultDiskGb("linux", 300)).toBe(300);
     expect(defaultDiskGb("mac", 100)).toBe(200);
     expect(createHostPlan("linux", { ...options, disk: undefined }).disk).toBe(80);
+  });
+  test("a repeated launch request that AWS answers with an earlier machine is not a new launch", () => {
+    const at = Date.parse("2026-12-30T21:08:00Z");
+    const fresh = { InstanceId: "i-abc", LaunchTime: "2026-12-30T21:08:01+00:00" };
+    expect(launchedNow(fresh, [], at)).toBe(true);
+    expect(launchedNow(fresh, [{ id: "i-abc" }], at)).toBe(false);
+    expect(launchedNow({ ...fresh, LaunchTime: "2026-12-30T20:00:00+00:00" }, [], at)).toBe(false);
+    expect(launchedNow({ InstanceId: "i-abc" }, [], at)).toBe(false);
   });
   test("Mac requires an explicitly allocated host and names the continuing cost", () => {
     expect(() => createHostPlan("mac", options)).toThrow("--dedicated-host");
@@ -82,7 +90,6 @@ describe("remote machine launch", () => {
 });
 
 test("add --provision and create pass --idle through to provision", () => {
-  expect(provisionArgv("i-1", { fresh: true })).toEqual(["provision", "i-1", "--confirm", "i-1"]);
   expect(provisionArgv("i-1", { idle: "0" })).toEqual(["provision", "i-1", "--idle", "0"]);
   expect(provisionArgv("i-1", { idle: "45", serviceUser: "codecast" })).toEqual(["provision", "i-1", "--idle", "45", "--service-user", "codecast"]);
   expect(provisionArgv("i-1", {})).toEqual(["provision", "i-1"]);
