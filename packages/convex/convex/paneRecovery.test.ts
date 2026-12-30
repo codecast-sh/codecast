@@ -47,6 +47,8 @@ describe("planPaneRefusal", () => {
   });
   test("leaves a person's own session and a killed seat alone", () => {
     expect(planPaneRefusal({}, 10)).toEqual({ kind: "give_up", markError: false });
+    // The session that hosts a run is a person's own.
+    expect(planPaneRefusal({ workflow_run_id: "w", is_workflow_primary: true }, 10)).toEqual({ kind: "give_up", markError: false });
     expect(planPaneRefusal({ anchor_id: "a", inbox_killed_at: 5 }, 10)).toEqual({ kind: "give_up", markError: false });
   });
 });
@@ -60,6 +62,18 @@ describe("reportPaneRefused", () => {
     const resent = queued.filter((r: any) => r._id !== message);
     expect(resent).toHaveLength(1);
     expect(resent[0]).toMatchObject({ status: "pending", content: "the day's number" });
+    expect((await commands(t)).map((c: any) => c.command).sort()).toEqual(["kill_session", "resume_session"]);
+  });
+
+  test("a reviewer a run started restarts and gets its brief again", async () => {
+    const { t, user, target, message } = await setup({ seat: false });
+    await t.run(async (ctx: any) => {
+      const run = await ctx.db.insert("workflow_runs", { user_id: user, status: "running", created_at: 1, updated_at: 1, node_statuses: [] } as any);
+      await ctx.db.patch(target, { workflow_run_id: run, is_workflow_sub: false, message_count: 0 });
+    });
+    expect(await t.mutation(reportPaneRefused, { message_id: message, api_token: TOKEN })).toEqual({ recovered: true });
+    const queued = await rows(t, target);
+    expect(queued.map((r: any) => [r.status, r.content]).sort()).toEqual([["cancelled", "the day's number"], ["pending", "the day's number"]]);
     expect((await commands(t)).map((c: any) => c.command).sort()).toEqual(["kill_session", "resume_session"]);
   });
 
