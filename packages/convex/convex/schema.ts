@@ -8271,7 +8271,8 @@ export default defineSchema({
     user_id: v.id("users"),
     room_key: v.string(),
     team_id: v.id("teams"),
-  }).index("by_user_room", ["user_id", "room_key"]),
+  }).index("by_user_room", ["user_id", "room_key"])
+    .index("by_team", ["team_id"]),
 
   // Huddle roster: one row per (room, member), each member writing ONLY their
   // own row — never a shared room document, so a full room has no hot-document
