@@ -9,6 +9,8 @@ import { promisify } from "util";
 import * as fs from "fs";
 import * as crypto from "crypto";
 import { SyncService } from "./syncService.js";
+import { isFunctionRefusal } from "./syncRefusals.js";
+import { classifyRetryError } from "./retryQueue.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
@@ -375,7 +377,10 @@ export class TaskScheduler {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this.log(`Failed to inject into conversation for task "${task.title}": ${msg}`, "error");
-        // Leave an unanswered send to lease recovery; it may already have queued.
+        // An unanswered send may already have queued, and an overloaded server decided nothing: both wait for lease recovery.
+        if (isFunctionRefusal(msg) && classifyRetryError(msg) !== "overload") {
+          await this.syncService.failTaskRun(task._id, this.daemonId, `Injection failed: ${msg}`, undefined, claimed.firing_generation);
+        }
       }
       return false;
     }

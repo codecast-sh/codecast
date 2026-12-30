@@ -2886,12 +2886,12 @@ export class SyncService {
     }
   }
 
-  async failTaskRun(taskId: string, daemonId: string, error?: string, runSessionUuid?: string): Promise<boolean> {
+  async failTaskRun(taskId: string, daemonId: string, error?: string, runSessionUuid?: string, firingGeneration?: number): Promise<boolean> {
     if (!this.apiToken) return false;
     try {
       const result = await this.mutate(
         "agentTasks:failTaskRun" as any,
-        { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, error, run_session_uuid: runSessionUuid }
+        { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, error, run_session_uuid: runSessionUuid, ...(firingGeneration !== undefined ? { firing_generation: firingGeneration } : {}) }
       );
       return result as boolean;
     } catch {

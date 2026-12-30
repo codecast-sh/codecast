@@ -94,3 +94,40 @@ test(`lease recovery delivers the changed fingerprint once with identical check 
   expect(s.calls.failed).toEqual([]);
 }, 60_000);
 }
+
+/** Fails every send with `message`, and passes a failure report on to the server. */
+async function refusing(message: string) {
+  const s = await setup();
+  s.sync.sendMessageToSession = async () => { throw new Error(message); };
+  s.sync.failTaskRun = async (task_id: any, daemon_id: string, error: string, run_session_uuid: string | undefined, firing_generation: number) => {
+    s.calls.failed.push({ taskId: task_id, error });
+    return s.t.mutation(api.agentTasks.failTaskRun, { api_token: TOKEN, task_id, daemon_id, error, run_session_uuid, firing_generation });
+  };
+  return { ...s, row: async () => (await s.t.run(ctx => ctx.db.get(s.task)))! };
+}
+
+test("a send the server refuses is a failed try, and the trigger ends once its tries are spent", async () => {
+  const s = await refusing("[Request ID: 3f9a] Server Error\nUncaught Error: can only send messages to your own conversations");
+  const start = Date.now();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    setSystemTime(new Date(start + attempt * 600_000));
+    await s.scheduler.poll();
+    const row = await s.row();
+    expect(row.retry_count).toBe(attempt);
+    expect(row.last_run_failed).toBe(true);
+    expect(row.last_run_summary).toContain("your own conversations");
+    expect(row.lease_holder).toBeUndefined();
+  }
+  expect((await s.row()).status).toBe("failed");
+  expect(await s.messages()).toHaveLength(0);
+}, 60_000);
+
+for (const message of ["fetch failed", "[Request ID: 3f9a] Server Error\nToo many writes per second."]) {
+  test(`a send with no verdict is left to lease recovery: ${message.split("\n").pop()}`, async () => {
+    const s = await refusing(message);
+    await s.scheduler.poll();
+    expect(s.calls.failed).toEqual([]);
+    const row = await s.row();
+    expect([row.status, row.retry_count]).toEqual(["running", 0]);
+  }, 60_000);
+}

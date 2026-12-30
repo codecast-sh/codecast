@@ -1296,6 +1296,8 @@ export const failTaskRun = mutation({
     // Session UUID of the failed run, so a failure is still one click from the
     // transcript that shows what went wrong.
     run_session_uuid: v.optional(v.string()),
+    // The claim whose send failed; a report about an earlier one changes nothing.
+    firing_generation: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -1304,6 +1306,9 @@ export const failTaskRun = mutation({
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return false;
     if (task.lease_holder !== args.daemon_id) return false;
+    if (args.firing_generation !== undefined && args.firing_generation !== task.firing_generation) return false;
+    // One whose message is already in the session has run, whatever its sender heard.
+    if (await completeAcceptedInject(ctx, task, Date.now())) return true;
 
     const maxRetries = task.max_retries ?? DEFAULT_MAX_RETRIES;
     const newRetryCount = task.retry_count + 1;
