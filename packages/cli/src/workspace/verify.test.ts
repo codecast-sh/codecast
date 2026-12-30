@@ -124,6 +124,19 @@ describe("codecast's change-flow Check", () => {
   }, 20_000);
 
   test.each([
+    "running bun check for web.app in /tree",
+    "starting the web.app typecheck watcher for /tree",
+    "waiting for the web.app typecheck pass to finish…",
+    "sharing the web.app bun check another ask started on this tree",
+  ])("a dotted project leaves the queue: %s", (transition) => {
+    const env = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks",
+      FAKE_CAST_LINES: `  queued: waiting for 1 bun check run to finish (1 at a time on this machine)\n  ${transition}` };
+    expect(verify([0], { env }).posted.map((l) => l.split("direct_checks ")[1])).toEqual([
+      "First in line, waiting for the running check to finish", "Checking web.app",
+    ]);
+  }, 20_000);
+
+  test.each([
     ["first, short of memory", "queued: the machine has less memory free than the web bun check needs beside the runs in flight; starting when it does", "First in line, waiting for room on this machine"],
     ["behind others, short of memory", "queued: 2 asks ahead, the machine has less memory free than the web bun check needs beside the runs in flight; starting when it does", null],
     ["first, on a full machine", "queued for memory: the web typecheck needs 4.0 GB; starting when memory frees", "First in line, waiting for room on this machine"],

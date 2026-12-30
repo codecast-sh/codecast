@@ -48,7 +48,7 @@ function rewrite(file: string, change: Partial<QueueTicket>): void {
 }
 
 /** The ask gave up and its waiter will ask again: the ticket is the waiter's from here. */
-export const keepPlace = (file: string, holder: number): void => rewrite(file, { pid: holder });
+export const keepPlace = (file: string, holder: number): void => rewrite(file, { pid: holder, retained: true });
 
 /** Leaves the places this waiter holds, but for the ones `keep` names. */
 export function leavePlaces(keep: (t: QueueTicket) => boolean = () => false, holder = queueHolder()): void {
@@ -58,4 +58,24 @@ export function leavePlaces(keep: (t: QueueTicket) => boolean = () => false, hol
 /** A host checks these now, or no longer does: meanwhile nobody stands behind them here. */
 export function setPlacesAway(projects: readonly string[], away: boolean, holder = queueHolder()): void {
   if (holder) for (const t of placesOf(holder)) if (projects.includes(t.project)) rewrite(t.file, { away });
+}
+
+/** Everyone sees the same order: an active ask occupies its holder's oldest place.
+ * Kept tickets remain on disk so completing another project does not discard them. */
+export function activePlaces(tickets: QueueTicket[]): QueueTicket[] {
+  // Older asks handed the pid to the holder without writing the retained flag.
+  const kept = (t: QueueTicket) => t.retained ?? (t.pid === t.holder);
+  const oldest = new Map<number, QueueTicket>();
+  const active = new Set<number>();
+  for (const t of tickets) if (t.holder) {
+    const old = oldest.get(t.holder);
+    if (!old || t.at < old.at) oldest.set(t.holder, t);
+    if (!kept(t)) active.add(t.holder);
+  }
+  return tickets.flatMap((t) => {
+    if (!t.holder || !active.has(t.holder)) return [t];
+    if (kept(t)) return [];
+    const first = oldest.get(t.holder)!;
+    return [{ ...t, at: first.at, conversation: first.conversation }];
+  });
 }
