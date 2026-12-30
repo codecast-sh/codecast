@@ -21,7 +21,7 @@ import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
 import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
-import { askedAgain, closeDeletedLanding, closeOlderOfLanding, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
+import { askedAgain, closeDeletedLanding, closeOlderOfLanding, onNextHead, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
 import { leaseExpired, oldest, shownOf, waitingOn } from "./lib/ciWaiting";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
@@ -114,6 +114,7 @@ async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l
  */
 async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string; look?: boolean; forkPr?: number } = {}): Promise<number> {
   const { landing, askedRunId } = opts;
+  const ask = { runId: askedRunId, landing, forkPr: opts.forkPr };
   const now = Date.now();
   let added = 0;
   for (const c of commits) {
@@ -121,9 +122,9 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     const known = await leaseAt(ctx, team, repository, sha, l, ev);
     if (known) {
       if (known.closed_unrun) {
-        await queueAfresh(ctx, known, { runId: askedRunId, landing }, now);
+        await queueAfresh(ctx, known, ask, now);
         added++;
-      } else await askedAgain(ctx, known, { runId: askedRunId, landing }, now);
+      } else await askedAgain(ctx, known, ask, now);
       continue;
     }
     if (ev === "push" && c.before && opts.tip && sha === sha40(opts.tip) && (await adoptLanding(ctx, team, repository, sha, l))) {
@@ -431,7 +432,10 @@ export const heartbeat = mutation({
   },
 });
 
-/** The holder's run ended: the lease is done with its conclusion (success, failure, infra, or not_triggered). */
+/**
+ * The holder's run ended: the lease is done with its conclusion (success, failure, infra, or not_triggered). One not run
+ * because its branch is gone or does not hold the commit waits again when it was asked for on another (lib/ciClosing.ts).
+ */
 export const finish = mutation({
   args: { ...auth, ...key, host: v.string(), run_id: v.string(), conclusion: v.string() },
   handler: async (ctx, args) => {
@@ -439,12 +443,15 @@ export const finish = mutation({
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane, args.event ?? "push");
     if (!row || row.host !== args.host || row.run_id !== args.run_id) return { finished: false, holder: row?.host ?? null };
     const now = Date.now();
-    await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
-    await postLeaseStatus(ctx, row._id);
+    const unrun = args.conclusion === "refused" || args.conclusion.startsWith("superseded");
+    if (!(unrun && row.status === "running" && (await onNextHead(ctx, row, now)))) {
+      await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
+      await postLeaseStatus(ctx, row._id);
+    }
     await supersedeJudged(ctx, team, repository, args.lane, row, args.conclusion);
     // A run that ended without judging the commit records no verdict of its own: its row, if it got as far as one,
     // ends infra rather than reading as running forever.
-    if (args.conclusion === "infra" || args.conclusion === "refused" || args.conclusion.startsWith("superseded")) await closeRunnerRows(ctx, repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
+    if (args.conclusion === "infra" || unrun) await closeRunnerRows(ctx, repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
     return { finished: true, holder: row.host };
   },
 });
