@@ -5,7 +5,7 @@
  * scores by checkout overlap, penalizes targets that are themselves stuck or
  * overloaded, and never auto-selects a reserved, line, team, or stuck host.
  */
-import { deviceServesPath, isCiReservation, isReservedDevice, listedMachines } from "@codecast/shared/contracts";
+import { deviceServesPath, isCiReservation, isInfrastructureMachine, isReservedDevice, listedMachines } from "@codecast/shared/contracts";
 import { tActive } from "@codecast/shared/i18n";
 import type { Device } from "./deviceRow";
 import { planBulkMove } from "./bulkMovePlan";
@@ -87,6 +87,7 @@ export function moveTargetsForWait(
   teamIds?: ReadonlySet<string>,
 ): { options: MoveTargetOption[]; defaultTarget: Device | null } {
   // Drop long-retired installs and CI boxes (CI boxes hold no user credentials).
+  // Reserved and line hosts stay, in a group of their own, for a hand pick.
   const active = listedMachines([...targets], [], now).filter(
     (d) => d.device_id !== sourceDeviceId && !isCiReservation(d),
   );
@@ -102,7 +103,7 @@ export function moveTargetsForWait(
     const rawDetail = movableCount > 0 ? null : !usable ? tActive("Machine is offline") : refusalSentence(firstSkip);
     const disabledReason = movableCount > 0 ? null : disabledTagForCode(firstSkip?.code, usable);
     const checkoutMatches = sessions.reduce((n, s) => n + (sessionMatchesDevice(s, device) ? 1 : 0), 0);
-    const reserved = isReservedDevice(device) || !!device.line_host;
+    const reserved = isReservedDevice(device) || isInfrastructureMachine(device);
     const stuckReason =
       stuckReasons?.get(device.device_id) ??
       (device.online && machineWaitReason(device) === "overloaded" ? "overloaded" : null);
