@@ -88,7 +88,17 @@ interface RunFlags {
 /** Variables that describe the machine itself: the host's own values are the right ones there. */
 const MACHINE_ENV = new Set(["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "PWD"]);
 
-const registeredHostId = (word: string) => readHosts().some((h) => h.id === word) || readCheckHosts().some((h) => h.id === word);
+const deviceIdPattern = /^[0-9a-f]{8,16}$/i;
+
+export function registeredHostId(word: string, hosts: Pick<CloudHost, "id" | "deviceId">[] = [...readHosts(), ...readCheckHosts()]): string | false {
+  if (hosts.some((h) => h.id === word)) return word;
+  if (!deviceIdPattern.test(word)) return false;
+  const matches = hosts.filter((h) => h.deviceId?.startsWith(word.toLowerCase()));
+  const id = matches[0]?.id;
+  // Both registries can name the same host. Never route through conflicting records.
+  if (!id || matches.some((h) => h.id !== id) || hosts.some((h) => h.id === id && h.deviceId !== matches[0]!.deviceId)) return false;
+  return id;
+}
 
 /**
  * cast run's own flags, up to `--` or the command's first word. `rest` and
@@ -96,7 +106,7 @@ const registeredHostId = (word: string) => readHosts().some((h) => h.id === word
  * there; `--flag=value` is read in place and the command's own `--x=y` is
  * never touched.
  */
-export function parseRunArgs(args: string[], isHostId: (word: string) => boolean = registeredHostId): { flags: RunFlags; rest: string[]; consumed: number } {
+export function parseRunArgs(args: string[], resolveHostId: (word: string) => string | false = registeredHostId): { flags: RunFlags; rest: string[]; consumed: number } {
   const flags: RunFlags = { env: {} };
   let i = 0;
   for (; i < args.length; i++) {
@@ -114,16 +124,20 @@ export function parseRunArgs(args: string[], isHostId: (word: string) => boolean
     };
     if (a === "--host") {
       if (inline !== undefined) { flags.host = inline; continue; }
-      // `--host` alone means "pick one". The next word is a host when one is registered by that id, or when `--` follows it.
       const next = args[i + 1];
-      // A word shaped like a host id (an EC2 instance, a uuid) that is not registered is a typo, not the command.
-      const looksLikeHost = (w: string) => /^i-[0-9a-f]{8,17}$/.test(w) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(w);
-      // Without `=` the next word is a host only when it is one: an unregistered word right after --host is refused, never run.
-      if (next && !next.startsWith("-") && (isHostId(next) || args[i + 2] === "--" || looksLikeHost(next) || /^i-/.test(next))) {
-        if (!isHostId(next)) throw new InfraError(`no cloud host ${next} is registered`, "cast remote hosts lists them", EXIT_INFRA);
-        flags.host = next;
-        i++;
-      } else flags.host = true;
+      // Bare --host picks automatically, but an unknown id must never become the command.
+      if (next && !next.startsWith("-")) {
+        const id = resolveHostId(next);
+        if (id) {
+          flags.host = id;
+          i++;
+          continue;
+        }
+        if (args[i + 2] === "--" || next.startsWith("i-") || deviceIdPattern.test(next) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(next)) {
+          throw new InfraError(`no cloud host ${next} is registered`, "cast remote hosts lists them", EXIT_INFRA);
+        }
+      }
+      flags.host = true;
     } else if (a === "--max-wait") flags.maxWaitS = num();
     else if (a === "--detach") flags.detach = true;
     else if (a === "--env") {
