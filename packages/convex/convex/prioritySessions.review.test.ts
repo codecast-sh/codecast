@@ -254,6 +254,24 @@ describe("a closed orchestrator and what others send it", () => {
     expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(true);
   });
 
+  test("Done in the app closes it by the same rule: what an automation sends waits held, and its owner's message brings it back with it", async () => {
+    const w = await world();
+    const a = await w.seat(w.p1, "jx7pri1");
+    await w.t.run(async (ctx: any) => {
+      const patch = { inbox_dismissed_at: NOW };
+      const doc = await ctx.db.get(a);
+      await ctx.db.patch(a, patch);
+      await applyHideTransition(ctx, doc, patch, { forceKill: true, cause: "web:killSession" });
+    });
+    expect((await w.get(a)).inbox_killed_at).toBeDefined();
+    const enqueue = (fields: object) => w.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(a), w.ada, { content: "x", ...fields } as any));
+    await enqueue({ content: "a trigger fired", origin: "scheduler" });
+    expect((await queued(w, a, ["held"])).map((m) => m.content)).toEqual(["a trigger fired"]);
+    await enqueue({ content: "Where are we?", human: true });
+    expect((await queued(w, a, ["pending"])).map((m) => m.content).sort()).toEqual(["Where are we?", "a trigger fired"]);
+    expect((await w.get(a)).inbox_killed_at).toBeUndefined();
+  });
+
   test("a running one, and a closed session that runs no priority, take a session's send as before", async () => {
     const w = await world();
     const running = await w.seat(w.p1, "jx7pri1");
