@@ -1,5 +1,5 @@
 // The recorded route of an answer (lib/answerRoute.ts).
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
@@ -13,6 +13,7 @@ setDefaultTimeout(60_000);
 const NOW = Date.now();
 const backends: any[] = [];
 afterEach(async () => {
+  setSystemTime();
   for (const t of backends.splice(0)) await t.finishAllScheduledFunctions?.(() => {}).catch?.(() => {});
 });
 
@@ -84,7 +85,8 @@ test("a changed answer takes its own route, and says what it replaces", async ()
   expect(await messages()).toHaveLength(2);
 });
 
-test("the same answer arriving again delivers nothing more", async () => {
+test("the same answer arriving again delivers nothing more, and each change is delivered, all in one millisecond", async () => {
+  setSystemTime(new Date(NOW));
   const { card, send, messages, mark } = await world();
   const id = await card();
   const answers = async () => (await messages()).map((m: any) => parseDecisionAnswer(m.content)?.answer);
