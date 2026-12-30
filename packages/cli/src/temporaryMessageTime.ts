@@ -109,17 +109,66 @@ export function lastWorkTime(file: string, kind: TranscriptKind, mtimeMs: number
   return newest === null || unknown ? Math.max(newest ?? 0, mtimeMs) : newest;
 }
 
+/** The most of a Claude transcript that is read to look for prompts still queued. A longer one is kept. */
+export const QUEUE_SCAN_BYTES = 256 * 1024 * 1024;
+const QUEUE_ROW = Buffer.from('"queue-operation"');
+
+/** Each whole row of `file` from its start, one block of it in memory at a time. Throws when it cannot be read or is longer than `most`. */
+function* wholeRows(file: string, most: number): Generator<Buffer> {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (fs.fstatSync(fd).size > most) throw new Error("too long");
+    const block = Buffer.alloc(1024 * 1024);
+    let cut: Buffer[] = [];
+    for (let read; (read = fs.readSync(fd, block, 0, block.length, null)) > 0;) {
+      let from = 0;
+      for (let nl; (nl = block.indexOf(0x0a, from)) >= 0 && nl < read; from = nl + 1) {
+        yield Buffer.concat([...cut, block.subarray(from, nl)]);
+        cut = [];
+      }
+      if (from < read) cut.push(Buffer.from(block.subarray(from, read)));
+    }
+    if (cut.length) yield Buffer.concat(cut);
+  } finally { fs.closeSync(fd); }
+}
+
+/** Whether every prompt a Claude transcript queued was delivered: a later row the parser reads as a user message holds the same words. A prompt
+ *  typed while the agent replied sits in the queue only, as a row the parser reads as no message, so the server never saw it; the reply that
+ *  follows it is no sign of its delivery. One taken out of the queue without being delivered counts as undelivered too. The whole file is read,
+ *  since a prompt can wait longer than the tail reaches back. */
+function queueDelivered(file: string): boolean {
+  const waiting: string[] = [];
+  for (const line of wholeRows(file, QUEUE_SCAN_BYTES)) {
+    const queueRow = line.includes(QUEUE_ROW);
+    if (!queueRow && !waiting.length) continue;
+    const text = line.toString("utf8");
+    if (!text.trim()) continue;
+    const row = JSON.parse(text) as { type?: unknown; operation?: unknown; content?: unknown };
+    if (row.type === "queue-operation") {
+      if (row.operation !== "enqueue") continue;
+      if (typeof row.content !== "string") return false;
+      waiting.push(row.content.trim());
+    } else if (waiting.length) {
+      for (const message of parseSessionFile(text)) {
+        const at = message.role === "user" ? waiting.indexOf((message.content ?? "").trim()) : -1;
+        if (at >= 0) waiting.splice(at, 1);
+      }
+    }
+  }
+  return waiting.length === 0;
+}
+
 /** Whether the transcript holds the message the server names as the last one it held, and no work after it. The daemon sends a transcript in
  *  file order and moves on only once the server took the rows, so this is evidence about THIS file: a copy of the session on another machine,
  *  or the transcript of an id the session left, ends in a message the server never named and answers false. There is no time allowance: a
  *  message one second later is work the server may not have. Rows the parser turns into no message (a hook's or a turn's bookkeeping) are not
- *  work. A row that cannot be parsed, a prompt still queued, a dated row of an unknown type, and a last message outside the tail answer false. */
+ *  work. A row that cannot be parsed, a prompt queued anywhere in the file and never delivered (queueDelivered), a dated row of an unknown type, and a last message outside the tail answer false. */
 export function endsAtMessage(file: string, kind: TranscriptKind, uuid: string): boolean {
   const text = tailRows(file);
   if (text === null) return false;
   const lines = text.split("\n").filter((line) => line.trim());
   try {
-    const rows = lines.map((line) => JSON.parse(line) as Row & { uuid?: unknown; operation?: unknown });
+    const rows = lines.map((line) => JSON.parse(line) as Row & { uuid?: unknown });
     if (kind === "codex") {
       const last = parseCodexSessionFile(text).at(-1);
       if (!last || last.uuid !== uuid) return false;
@@ -131,11 +180,8 @@ export function endsAtMessage(file: string, kind: TranscriptKind, uuid: string):
     // Parsed from the message on, so a row whose meaning hangs on the one before it is read as the daemon reads it.
     const messages = parseSessionFile(lines.slice(at).join("\n"));
     if (messages.length !== 1 || messages[0].uuid !== uuid) return false;
-    return rows.slice(at + 1).every((row) => {
-      if (holdsNoWork(kind, row)) return true;
-      if (typeof row.type !== "string") return false;
-      if (row.type === "queue-operation") return row.operation !== "enqueue";
-      return PARSED.has(row.type) || !Object.hasOwn(row, "timestamp");
-    });
+    const onlyBookkeeping = rows.slice(at + 1).every((row) =>
+      holdsNoWork(kind, row) || (typeof row.type === "string" && (PARSED.has(row.type) || !Object.hasOwn(row, "timestamp"))));
+    return onlyBookkeeping && queueDelivered(file);
   } catch { return false; }
 }
