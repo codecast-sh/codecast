@@ -54,6 +54,11 @@ export function provisionArgv(id: string, o: { idle?: string; serviceUser?: stri
 /** A Linux host's size when neither --type nor the repo's [host] memory_gb says otherwise: the smallest offered. */
 export const LINUX_DEFAULT_TYPE: string = CLOUD_HOST_OFFERED_SIZES[0].type;
 
+/** The disk a new host gets when nobody names one, in GiB: the usual size, or its image's when that is larger, since AWS refuses a disk smaller than the image. */
+export function defaultDiskGb(platform: string, imageGb?: number): number {
+  return Math.max(platform === "mac" ? 200 : 80, imageGb ?? 0);
+}
+
 export function createHostPlan(platform: string, options: CreateHostOptions, memoryGb?: number) {
   if (platform !== "linux" && platform !== "mac") throw new Error("Choose linux or mac");
   if (platform === "linux" && options.user && options.user !== "ubuntu" && options.provision !== false) throw new Error("Linux provisioning requires the ubuntu SSH user");
@@ -67,7 +72,7 @@ export function createHostPlan(platform: string, options: CreateHostOptions, mem
   if (small) throw new Error(small);
   if (platform === "mac" && !/^h-[a-f0-9]+$/.test(options.dedicatedHost ?? "")) throw new Error("Mac needs --dedicated-host <host-id>; allocate a matching AWS dedicated host first (24-hour minimum charge)");
   if (platform === "linux" && options.dedicatedHost) throw new Error("--dedicated-host is for Mac machines");
-  const disk = Number(options.disk ?? (platform === "mac" ? "200" : "80"));
+  const disk = Number(options.disk ?? defaultDiskGb(platform));
   if (!Number.isInteger(disk) || disk < 30 || disk > 16384) throw new Error("Disk size must be a whole number from 30 to 16384 GiB");
   const args = ["ec2", "run-instances", "--image-id", options.image!, "--instance-type", type,
     "--key-name", options.keyName, "--subnet-id", options.subnet, "--security-group-ids", options.securityGroup,
@@ -151,7 +156,7 @@ export function registerHostCreateCommand(hosts: Command): void {
     .option("--type <type>", `Instance type (Linux: the smallest that fits this repo's [host] memory_gb, else ${LINUX_DEFAULT_TYPE}; Mac: mac2.metal)`)
     .option("--dedicated-host <id>", "Existing dedicated host for Mac, matching the instance type and subnet zone")
     .option("--user <name>", "SSH user (Linux: ubuntu; Mac: ec2-user)")
-    .option("--disk <gib>", "Encrypted root disk size (Linux: 80 GiB; Mac: 200 GiB)")
+    .option("--disk <gib>", "Encrypted root disk size (Linux: 80 GiB; Mac: 200 GiB; the image's own when larger)")
     .option("--dry-run", "Print the launch plan without creating or changing anything")
     .option("--no-provision", "Register the instance without installing Codecast")
     .addOption(new Option("--autoscaled", "Mark the host as added by autoscale").hideHelp())
@@ -202,6 +207,10 @@ export function registerHostCreateCommand(hosts: Command): void {
           console.log(`Sizing to ${sized}: ${path.basename(root!)} needs ${need.memoryBytes / 1024 ** 3} GB ([host] memory_gb); pass --type to choose another`);
         }
       }
+      const image = aws(options, ["ec2", "describe-images", "--image-ids", options.image]).Images?.[0];
+      if (!image?.RootDeviceName) throw new Error("The AMI has no root device");
+      const minimumDisk = image.BlockDeviceMappings?.find((mapping: { DeviceName: string }) => mapping.DeviceName === image.RootDeviceName)?.Ebs?.VolumeSize;
+      options.disk ??= String(defaultDiskGb(platform, minimumDisk));
       const plan = createHostPlan(platform, options, info?.memoryGb);
       const keyPath = path.resolve(options.key.replace(/^~(?=\/)/, os.homedir()));
       if (options.dryRun) {
@@ -215,9 +224,6 @@ export function registerHostCreateCommand(hosts: Command): void {
       let instance = existing[0];
       if (instance && instance.Tags?.find((tag: { Key: string }) => tag.Key === "codecast-launch-token")?.Value !== plan.clientToken) throw new Error(`Existing machine ${options.name} has different or unverified launch settings; choose another name or register its instance id`);
       if (!instance) {
-        const image = aws(options, ["ec2", "describe-images", "--image-ids", options.image]).Images?.[0];
-        if (!image?.RootDeviceName) throw new Error("The AMI has no root device");
-        const minimumDisk = image.BlockDeviceMappings?.find((mapping: { DeviceName: string }) => mapping.DeviceName === image.RootDeviceName)?.Ebs?.VolumeSize;
         if (typeof minimumDisk === "number" && plan.disk < minimumDisk) throw new Error(`This AMI needs at least ${minimumDisk} GiB; increase --disk before launching`);
         if (platform === "linux" && (image.Architecture === "arm64") !== arm) throw new Error(`${options.image} is a ${image.Architecture} image and ${options.type ?? "the instance type"} runs ${arm ? "arm64" : "x86_64"}: pick an image of the same architecture`);
         if (arm) console.log("arm64 host: everything but a browser of its own (Google ships Chrome for x86_64 Linux only), so cast browser is unavailable there");
