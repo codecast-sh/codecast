@@ -76,7 +76,7 @@ const MAC_TEAM_ID = "WRG9THCK9Q";
 // What codesign is asked of an extracted bundle: intact, and signed by our team's certificate on a chain to Apple. The
 // TeamIdentifier `codesign -dv` prints is text the signer wrote, so it decides nothing.
 function bundleSignatureArgs(appPath) {
-  const requirement = `anchor apple generic and certificate leaf[subject.OU] = "${MAC_TEAM_ID}"`;
+  const requirement = `anchor apple generic and identifier "sh.codecast.desktop" and certificate leaf[subject.OU] = "${MAC_TEAM_ID}"`;
   return ["--verify", "--strict", "--deep", `-R=${requirement}`, appPath];
 }
 

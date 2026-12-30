@@ -30,6 +30,7 @@ interface ManifestFault {
   unsigned?: boolean;
   /** A newer cast is already installed. */
   newerInstalled?: boolean;
+  replayedBinary?: boolean;
 }
 
 interface PathSetup {
@@ -69,6 +70,10 @@ function install(mode: string, token = "", existingLogin = false, fault: Manifes
 import { confirm } from ${JSON.stringify(import.meta.resolve("@inquirer/prompts"))};
 import { writeFileSync } from "node:fs";
 const result = { args: process.argv.slice(2), interactive: process.stdin.isTTY === true };
+if (result.args[0] === "--version") {
+  console.log("${fault.replayedBinary ? "8.0.0" : "9.9.9"}");
+  process.exit(0);
+}
 if (result.args[0] !== "start" && result.interactive) {
   result.syncAll = await confirm({ message: "Sync all projects? (recommended)", default: true });
   result.memory = await confirm({ message: "Keep agent memory enabled?", default: true });
@@ -100,9 +105,9 @@ writeFileSync(process.env.INSTALL_TEST_RESULT, JSON.stringify(result));
   const script = join(home, "install.sh");
   writeFileSync(script, readFileSync(installer, "utf8").replaceAll(PINNED, publicKeyToBase64(KEY.publicKey)));
   writeFileSync(join(bin, "codesign"), `#!/bin/sh\n[ "$3" = -R ] && [ "$4" = '=${DARWIN_RELEASE_REQUIREMENT}' ] || exit 2\nexit ${fault.invalidAppleSignature ? 1 : 0}\n`, { mode: 0o755 });
-  if (fault.newerInstalled) {
+  if (fault.newerInstalled || fault.replayedBinary) {
     mkdirSync(join(home, ".local/bin"), { recursive: true });
-    writeFileSync(join(home, ".local/bin/codecast"), "#!/bin/sh\necho 10.0.0\n", { mode: 0o755 });
+    writeFileSync(join(home, ".local/bin/codecast"), `#!/bin/sh\necho ${fault.replayedBinary ? "9.0.0" : "10.0.0"}\n`, { mode: 0o755 });
   }
   writeFileSync(join(bin, "curl"), `#!/bin/sh
 for a in "$@"; do
@@ -244,6 +249,13 @@ describe.skipIf(process.platform === "win32" || !Bun.which("python3"))("installe
     }, 30_000);
   }
 
+  test("a stock Mac refuses a signed older CLI advertised as an upgrade", () => {
+    const result = install("headless", "", false, { replayedBinary: true }, { stockMac: true });
+    expect(result.output).toContain("signed CLI version does not match");
+    expect(result.installed).toBe(false);
+    expect(result.result).toBeNull();
+  }, 30_000);
+
   test("a stock Mac can install with the pinned Apple requirement and LibreSSL", () => {
     const result = install("headless", "", false, {}, { stockMac: true });
     expect(result.output).toContain("Verified the Apple signature.");
@@ -266,6 +278,7 @@ describe.skipIf(process.platform === "win32" || !Bun.which("python3"))("installe
   }, 30_000);
 
   test("the installer holds the CLI's own checks, word for word", () => {
+    expect(DARWIN_RELEASE_REQUIREMENT).toContain('identifier "sh.codecast.cli"');
     const script = readFileSync(installer, "utf8");
     for (const text of [MANIFEST_SIGNED_SH, VERSION_FLOOR_SH, `codesign --verify --strict -R '=${DARWIN_RELEASE_REQUIREMENT}'`]) expect(script).toContain(text);
   });
