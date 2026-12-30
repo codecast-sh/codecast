@@ -34,3 +34,36 @@ export async function takeOverIfLimited(o: {
   await o.tell(`You ran out of usage, so the run is doing ${node.label} itself on its own copy of the change. Leave this change's branch alone: nothing in the brief before this is yours to do any more, and the run tells you how it ends.`);
   return o.byHand(tree);
 }
+
+/** How long a hand of the run's own may sit out of usage before it goes on as the other agent: long enough for its
+ *  machine to move it to another account of the same one first. */
+export const HAND_LIMIT_MS = 5 * 60_000;
+
+const OTHER_AGENT: Record<string, "claude_code" | "codex"> = { codex: "claude_code", claude: "codex", claude_code: "codex" };
+
+type Relay = { conversationId: string; from?: string; id: string; limitMs?: number; call: (route: string, body: Record<string, unknown>) => Promise<unknown> };
+
+/**
+ * A run's own hand that is out of usage goes on as the other agent, once: the same session, its history kept. On
+ * 2026-12-30 the one Codex account reviews ran on was spent until Jan 4, and eight changes sat in Review with nobody to
+ * notice. A switched session waits to be told to go on, so it is. With nothing to switch to, or the switch refused, the
+ * run waits for the limit as before.
+ */
+export class HandRelay {
+  private readonly watch: LimitWatch;
+  private done = false;
+  constructor(private readonly o: Relay) { this.watch = new LimitWatch(o.limitMs ?? HAND_LIMIT_MS); }
+  /** Read each poll: true at the one that moved the hand to the other agent. */
+  async goesOn(parkedOn: string | null, agent: string): Promise<boolean> {
+    if (this.done || !this.watch.over(parkedOn)) return false;
+    this.done = true;
+    const { conversationId, from, id, call } = this.o;
+    const to = OTHER_AGENT[agent.toLowerCase()];
+    if (!to || !(await call("/cli/sessions/switch", { session: conversationId, agent_type: to }))) return false;
+    await call("/cli/messages/send", {
+      to: conversationId, ...(from ? { from } : {}), wake: true, client_id: `${id}:${conversationId}`,
+      body: "Your last agent ran out of usage, so you go on from here as another one. Your brief above still stands: finish it, and leave your outcome the way it asks.",
+    });
+    return true;
+  }
+}

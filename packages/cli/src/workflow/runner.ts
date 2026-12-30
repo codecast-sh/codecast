@@ -53,7 +53,7 @@ import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from ".
 import { carriedFailureNote } from "./unpushedCommits.js";
 import { webBaseUrl } from "../config/readLocalConfig.js";
 import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAnswerMessage, lastSaid, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
-import { LimitWatch, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
+import { HandRelay, LimitWatch, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
 import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
@@ -847,14 +847,14 @@ async function waitOnStation(
   let askedForHandoffAt = 0;
   const verdictAsk: { ask: VerdictAsk } = { ask: null };
   let seenMessages = -1;
-  // Reads in a row that found the subject past its brief and not at work (below).
-  let subjectQuiet = 0;
+  let subjectQuiet = 0; // reads in a row that found the subject past its brief and not at work (below)
   // When the subject's brief reached it: only a turn after that can answer it. Read from the brief's delivery
   // (undefined until it lands; when it cannot be read, `unreadDeliveryAt`, else null).
   let briefAt: number | null | undefined = subject?.awaitDelivery ? undefined : subject?.sentAt;
   // The transcript length at which the hand's park flag was last re-stamped (/cli/accounts/restamp-park).
   let restampedAt = -1;
   const limited = new LimitWatch(subject?.limitMs);
+  const relay = subject ? null : new HandRelay({ conversationId, from: options.runSession, id: `run:${options.runId}:${node.id}:limit`, limitMs: options.handLimitMs, call: (route, body) => cliCall(options, route, body) });
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
   // A dormant pin while its task waits holds the same way, its note what the task waits on (`onTaskWait`).
@@ -864,8 +864,7 @@ async function waitOnStation(
   const clock = new ParkedClock(startMs);
   const watch = new HandWatch(clock, handTimeouts(node, options));
   const unjudged = new UnjudgedHand(options.unjudgedQuietMs);
-  let lastCount = -1;
-  let heldAsleep = false;
+  let lastCount = -1, heldAsleep = false;
   const deadWait = new DeadWait({
     wake: (id) => cliCall(options, "/cli/messages/send", { to: conversationId, ...(options.runSession ? { from: options.runSession } : {}), body: heldDormant ? DEAD_WAIT_WAKE : DEAD_HAND_WAKE, wake: true, client_id: `run:${options.runId}:${node.id}:${id}` }),
     sends: async () => options.runSession ? await cliCall(options, "/cli/messages/status", { to: conversationId, from: options.runSession }) : null,
@@ -1039,6 +1038,7 @@ async function waitOnStation(
     // A parked hand (limit, throttle, dropped connection) resumes on its own: wait. A limit or throttle also stops
     // the node's clock (18 limit-parked hands hit their timeout, 2026-10-24); other parks keep it, so they still end.
     if (limited.over(parkedOn)) { context["subject_limited"] = "1"; return "failure"; }
+    if (await relay?.goesOn(parkedOn, row.agent_type ?? node.agent ?? "claude")) console.log(`  ${shortId} is out of usage: it goes on as the other agent`);
     if (parkedOn && CONTINUE_BANNER_KINDS.includes(parkedOn)) {
       const quota = parkedOn === "limit" || parkedOn === "throttle";
       if (lastState !== `parked:${parkedOn}`) console.log(`${c.dim}  ${shortId}: parked on ${parkedOn}, waiting for it to resume${quota ? "; the node's clock stops until it does" : ""}${c.reset}`);
@@ -1689,7 +1689,7 @@ export interface RunOptions {
   planId?: string;
   /** The session running the workflow; stamped as spawned_by on session nodes. */
   spawnerSession?: string;
-  subjectLimitMs?: number; // tests: SUBJECT_LIMIT_MS (subjectLimit.ts)
+  subjectLimitMs?: number; handLimitMs?: number; // tests: SUBJECT_LIMIT_MS, HAND_LIMIT_MS (subjectLimit.ts)
   /** The run's own session (workflow_runs.primary_conversation_id): stations nest under it. */
   runSession?: string;
   /** Settle poll for session nodes (tests shorten it). */
