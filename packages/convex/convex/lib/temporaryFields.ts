@@ -26,7 +26,6 @@ export const TRACE_FIELDS: Record<string, string> = {
   "workflow_runs.primary_session_id": "found: the session carries workflow_run_id, and its own field is read",
   "workflow_runs.node_statuses[].session_id": "found: a node's session carries workflow_run_id, and its own field is read",
   "workflow_runs.waiting_on_session.conversation_id": "found: the session a run waits on is one of its nodes, which carries workflow_run_id",
-  "workflow_runs.round_first.session": "away: a display label for who put the run first in its machine's line, as conversations.stop_record.session. It stays with the run and is never used to look up the session.",
   "workflow_runs.tmux_session": "away: a tmux name, no conversation",
   "tasks.conversation_ids[]": "found: the delete's check reads the owner's tasks, a teammate's is found through entity_conversations, and the write paths call makePermanent",
   "tasks.first_linked_conversation": "found: by_first_linked_conversation",

@@ -1,7 +1,7 @@
 // Whether a machine takes a run placed on it by name (`cast flow run --device`): the one answer createFromCli starts by
 // and `cast flow run` asks for before it makes anything, dry run included (ct-117714).
 import { v } from "convex/values";
-import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
+import { agentDisplayName, deviceDisplayName, isRecordsReservation } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query } from "./functions";
@@ -9,7 +9,6 @@ import { isDeviceOnline } from "./ccAccountsShared";
 import { flowAgents, missingAgentOn } from "./lib/linePlacement";
 import { personNameFor } from "./lib/personNaming";
 import { placeName, placeRunOnDevice, type DevicePlace } from "./lib/runDevicePlace";
-import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { ownsRun } from "./workflow_runs";
 import { isLineRunSlug } from "./workflows";
 
@@ -28,7 +27,7 @@ export const takesRound = (nodes: readonly { machine_slot?: string }[] | null | 
 export async function roundRefusal(ctx: { db: any }, userId: Id<"users">, device: any, o: { rounds: boolean; origin?: string; now: number }): Promise<string | null> {
   if (!o.rounds || device?.settings?.change_checks_per_machine !== 0) return null;
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  const takes = devices.filter((d) => (d.settings?.change_checks_per_machine ?? 0) > 0 && isDeviceOnline(d, o.now)
+  const takes = devices.filter((d) => (d.settings?.change_checks_per_machine ?? 0) > 0 && isDeviceOnline(d, o.now) && !isRecordsReservation(d)
     && (!o.origin || !("refusal" in placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now }))));
   return `${placeName(device)} is set to take no change runs (change_checks.per_machine is 0 there). ${takes.length ? `Machines that take them: ${takes.map(placeName).join(", ")}; name one with --device` : "None of your machines that are online takes them now"}`;
 }
@@ -69,27 +68,27 @@ export const check = query({
   },
 });
 
-/** Who put a run first in its machine's line, as its page and its runner say it: the session, or the person. */
+/** Who put a run first in its machine's line, as its page and its runner say it. */
 export async function roundFirstOf(ctx: { db: any }, run: Pick<Doc<"workflow_runs">, "round_first">): Promise<{ at: number; by: string } | null> {
   const first = run.round_first;
   if (!first) return null;
   const user = await ctx.db.get(first.by);
   const said = user ? personNameFor(user, { userId: first.by }) : null;
-  const name = said?.includes("@") ? null : said; // the page may be open to people who may not read the address
-  return { at: first.at, by: [name, first.session && `(${first.session})`].filter(Boolean).join(" ") || "its owner" };
+  return { at: first.at, by: said && !said.includes("@") ? said : "its owner" }; // the page may be open to people who may not read the address
 }
 
-/** `cast slot first <run>`: the run goes ahead of every other in its machine's line for a check round. */
+/** `cast slot first <run>`: the run goes ahead of every other in its machine's line for a check round.
+ *  A person's call: an agent session (`from_session`) is refused, since no session orders the changes of others. */
 export const putFirst = mutation({
   args: { api_token: v.string(), run_id: v.id("workflow_runs"), from_session: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
+    if (args.from_session) throw new Error("Only a person puts a run first: each waits its turn, and no session orders the changes of others");
     const run = await ctx.db.get(args.run_id);
     if (!run || !(await ownsRun(ctx, auth.userId, run))) throw new Error("Run not found among yours: only a run's owner puts it first");
     if (run.status === "completed" || run.status === "failed") throw new Error(`The run already ended (${run.status})`);
-    const by = args.from_session ? await findConversationByAnyRef(ctx, args.from_session, auth.userId).catch(() => null) : null;
-    const round_first = { at: Date.now(), by: auth.userId, ...(by?.short_id ? { session: by.short_id } : {}) };
+    const round_first = { at: Date.now(), by: auth.userId };
     await ctx.db.patch(run._id, { round_first });
     return { run_id: run._id, by: (await roundFirstOf(ctx, { round_first }))!.by, current_node_id: run.current_node_id ?? null };
   },

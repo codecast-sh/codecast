@@ -79,6 +79,7 @@ describe("a machine set to take no change runs", () => {
     await more(t, me, "asleep", 2, { last_seen: 1 });
     await more(t, me, "elsewhere", 2, { git_plane: [] });
     await more(t, me, "also none", 0);
+    await more(t, me, "kept", 2, { reserved_for: "records, until released" });
     const { refusal } = (await check({ nodes: ROUND })) as { refusal: string };
     expect(refusal).toContain("Machines that take them: Linux A; name one with --device");
     expect(await check()).toEqual({ project_path: "/src/codecast" });
@@ -99,7 +100,7 @@ describe("a machine set to take no change runs", () => {
   });
 });
 
-test("a run put first says so to its runner, with who did it; only its owner may, and only while it lives", async () => {
+test("a run put first says so to its runner, with who did it; only a person may, its owner, and only while it lives", async () => {
   const { t, me } = await world();
   const run = (user_id: any, status = "running") => t.run((ctx) => ctx.db.insert("workflow_runs", { user_id, status, node_statuses: [], created_at: 1, updated_at: 1 } as any));
   const mate = await t.run(async (ctx) => (await ctx.db.query("users").collect()).find((u) => u._id !== me)!._id);
@@ -108,6 +109,7 @@ test("a run put first says so to its runner, with who did it; only its owner may
   expect(await poll()).toEqual({ status: "running", gate_response: null });
   expect(await t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: mine })).toMatchObject({ by: "Ada" });
   expect(await poll()).toMatchObject({ status: "running", round_first: { by: "Ada" } });
+  await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: mine, from_session: "jx7aaaa" })).rejects.toThrow("Only a person puts a run first");
   await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: await run(mate) })).rejects.toThrow("only a run's owner");
   await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: await run(me, "completed") })).rejects.toThrow("already ended");
 });

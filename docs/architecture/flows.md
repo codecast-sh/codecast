@@ -1375,7 +1375,7 @@ run holds nothing while its session fixes findings, while it lands, or at a
 person's answer. Waiters start in the order they came, with two exceptions:
 a round after the run's first, or one a dead runner left, goes ahead of first
 rounds, and a run put first goes ahead of all. `cast slot first <ct-N>`
-does that from any machine: it writes `round_first` on the run
+does that from any machine, for a person only (an agent session is refused): it writes `round_first` on the run
 (`runPlacement.putFirst`), whose runner reads it on its next look (30 s) and
 moves up its own ticket. The fan-out's step on the run page says the machine,
 the place in line and who put the run first.
@@ -1384,7 +1384,8 @@ The number is the machine's own (`cast config change_checks.per_machine <n>`),
 read again while runs wait, and its daemon reports it
 (`devices.settings.change_checks_per_machine`). With 0 the server refuses a run
 of such a flow as it starts there (`runPlacement.roundRefusal`), placed by
-`--device` or not, and names the machines that take one; a run already going
+`--device` or not, and names the machines that take one,
+leaving out those kept for their records; a run already going
 when the number drops to 0 waits and says so.
 
 A holder's lock carries when its process started (`processStart.ts`), so a

@@ -422,8 +422,8 @@ describe("a fan-out's round place", () => {
     await pollUntil(() => one.said.at(-1)?.includes("2nd in line") ?? false, "the returning round to pass it", { ms: 10_000 });
     const late = round("late", order, { first: () => by });
     await pollUntil(() => late.said.at(-1)?.includes("3rd in line") ?? false, "late to be third", { ms: 10_000 });
-    by = "Ada (jx7aaaa)";
-    await pollUntil(() => late.said.at(-1)?.includes("1st in line, put first by Ada (jx7aaaa)") ?? false, "late to be put first", { ms: 10_000 });
+    by = "Ada";
+    await pollUntil(() => late.said.at(-1)?.includes("1st in line, put first by Ada") ?? false, "late to be put first", { ms: 10_000 });
     expect(order).toEqual([]);
     held();
     expect(await Promise.all([one.done, back.done, late.done])).toEqual(["success", "success", "success"]);
