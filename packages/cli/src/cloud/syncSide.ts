@@ -103,6 +103,10 @@ export interface SnapshotResult {
   skippedCount: number;
   /** With `agentPaths`: the untracked agent config the snapshot leaves to the home mirror. */
   agentPaths?: string[];
+  /** With `agentOwn`: every file in that config, and each repository in it as its folder with a slash. */
+  agentFiles?: string[];
+  /** Folders that could not be read, so nothing below them is in any list here. */
+  unreadable?: string[];
   /** With `listOnly`: the untracked files that would travel (tree is then empty). */
   untrackedCount?: number;
   untrackedBytes?: number;
@@ -119,10 +123,11 @@ export interface SnapshotResult {
  * stay as well. Both sides of a sync ask with the same flags, or each would
  * read the other's rule as a change. `followFrom` (with `moveHead`): the commit
  * whose version of such a file a copy nobody edited still has. `unheld` is a tree without such files, and
- * which of `paths` are not among them.
+ * which of `paths` are not among them. `agentOwn`: list the agent config's files, without these paths,
+ * which agent programs keep for themselves.
  */
 export type SideRequest =
-  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; listOnly?: boolean; credentialNames?: { sentApart: string[] }; held?: boolean }
+  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; agentOwn?: string[]; listOnly?: boolean; credentialNames?: { sentApart: string[] }; held?: boolean }
   | { op: "land"; cwd: string; scope?: SyncScope; sha: string; expectTree: string; moveHead?: string; backupPrefix?: string; held?: boolean; followFrom?: string }
   | { op: "unheld"; cwd: string; scope?: SyncScope; held: true; tree: string; paths?: string[] }
   | { op: "ls"; cwd: string; paths: string[] };
@@ -223,6 +228,31 @@ const credentialInside = (rel) => { const segs = rel.split("/"); return sentApar
 // A dir some always pattern reaches into must be walked, not skipped whole.
 const alwaysInside = (rel) => (scope.always || []).some((p) => String(p).replace(/^\.\//, "").startsWith(rel + "/"));
 
+// No always pattern lifts a bare repository: its objects can hold a credential file under no name this walk sees.
+const isBare = (r) => ["HEAD", "objects", "refs"].every((n) => fs.existsSync(path.join(cwd, r, n)));
+const isRebuilt = (r, name) => REBUILT.has(name) || /^dist-/.test(name) || fs.existsSync(path.join(cwd, r, "pyvenv.cfg"));
+
+// Every file at and under an agent config path, by the project's patterns. Throws when a folder cannot be read.
+// A skill or a command may itself be called build or dist, so such names count as rebuilt only inside a skill.
+function agentFilesUnder(r, own) {
+  const st = fs.lstatSync(path.join(cwd, r), { throwIfNoEntry: false });
+  if (!st) return [];
+  const name = r.split("/").pop();
+  if (!st.isDirectory()) return /\.(?:lock|pid|sock)$/.test(name) || name === ".DS_Store" ? [] : [r];
+  if (isBare(r)) return [r + "/"];
+  const files = fs.existsSync(path.join(cwd, r, ".git")) ? [r + "/"] : [];
+  for (const e of fs.readdirSync(path.join(cwd, r), { withFileTypes: true })) {
+    const at = r + "/" + e.name;
+    if (e.name === ".git" || own.some((p) => at === p || at.endsWith("/" + p))) continue;
+    const lifted = matches(always, at);
+    if (!lifted && matches(never, at)) continue;
+    const rebuilt = ["node_modules", "__pycache__", ".trash"].includes(e.name) || (/(?:^|\/)skills\/[^/]+\/./.test(at) && isRebuilt(at, e.name) && !fs.existsSync(path.join(cwd, at, "SKILL.md")));
+    if (e.isDirectory() && rebuilt && !lifted && !alwaysInside(at)) continue;
+    files.push(...agentFilesUnder(at, own));
+  }
+  return files;
+}
+
 // A file can vanish between the walk and git reading it (a deploy moving
 // .env.local aside for a moment): the snapshot is taken again rather than lost.
 async function snapshot(commit, ref) {
@@ -236,11 +266,11 @@ async function snapshotOnce(commit, ref) {
   const [real, head, branch] = (await out(["rev-parse", "--path-format=absolute", "--git-path", "index", "HEAD", "--abbrev-ref", "HEAD"])).split("\n");
   const indexed = new Set((await git(["ls-files", "-z"])).stdout.split("\0").filter(Boolean));
   for (const f of indexed) if (isCredential(f)) throw new Error("git tracks " + f + ", a file that must stay on its own machine; nothing was copied");
-  const skipped = [], untracked = [], silent = [];
+  const skipped = [], untracked = [], silent = [], unreadable = [];
   // inRebuilt: walking a rebuilt folder only because an always pattern reaches into it.
   const walk = async (rel, inRebuilt) => {
     let entries;
-    try { entries = await fsp.readdir(path.join(cwd, rel), { withFileTypes: true }); } catch { return; }
+    try { entries = await fsp.readdir(path.join(cwd, rel), { withFileTypes: true }); } catch (err) { if (err.code !== "ENOENT") unreadable.push(rel); return; }
     for (const e of entries) {
       const r = rel ? rel + "/" + e.name : e.name;
       if (e.name === ".git" || e.name === ".DS_Store") continue;
@@ -265,11 +295,9 @@ async function snapshotOnce(commit, ref) {
       if (!e.isDirectory() && !lifted && !indexed.has(r) && !r.startsWith(".codecast/") && (INSTRUCTION_RE.test(e.name) || e.name === ".mcp.json")) { silent.push(r); continue; }
       if (e.isDirectory()) {
         // A Python virtualenv under any name (env/, .env-py/) is rebuilt like .venv.
-        const rebuilt = !lifted && (REBUILT.has(e.name) || /^dist-/.test(e.name) || fs.existsSync(path.join(cwd, r, "pyvenv.cfg")));
+        const rebuilt = !lifted && isRebuilt(r, e.name);
         if (rebuilt && !alwaysInside(r)) { skipped.push({ path: r + "/", reason: "rebuilt" }); continue; }
-        // No always pattern lifts a bare repository: its objects can hold a credential file under no name this walk sees.
-        const bare = ["HEAD", "objects", "refs"].every((n) => fs.existsSync(path.join(cwd, r, n)));
-        if (bare || (fs.existsSync(path.join(cwd, r, ".git")) && !lifted)) { skipped.push({ path: r + "/", reason: "repo" }); continue; }
+        if (isBare(r) || (fs.existsSync(path.join(cwd, r, ".git")) && !lifted)) { skipped.push({ path: r + "/", reason: "repo" }); continue; }
         await walk(r, inRebuilt || rebuilt);
       } else if (e.isSymbolicLink()) {
         if (!indexed.has(r)) untracked.push({ path: r, bytes: 0 });
@@ -301,10 +329,11 @@ async function snapshotOnce(commit, ref) {
       skipped.push({ path: f.path, reason: "total", bytes: f.bytes });
     }
   }
+  const asked = { ...(req.agentPaths ? { agentPaths: silent } : {}), ...(req.agentOwn ? { agentFiles: silent.flatMap((r) => agentFilesUnder(r, req.agentOwn)) } : {}), ...(unreadable.length ? { unreadable } : {}) };
   // listOnly: what would travel and what stays, without hashing a byte (a dry run).
   if (req.listOnly) {
     const kept = untracked.filter((f) => !f.drop);
-    return { tree: "", head, branch, skipped: skipped.slice(0, req.skippedLimit || 200), skippedCount: skipped.length, untrackedCount: kept.length, untrackedBytes: kept.reduce((n, f) => n + f.bytes, 0), ...(req.agentPaths ? { agentPaths: silent } : {}) };
+    return { tree: "", head, branch, skipped: skipped.slice(0, req.skippedLimit || 200), skippedCount: skipped.length, untrackedCount: kept.length, untrackedBytes: kept.reduce((n, f) => n + f.bytes, 0), ...asked };
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-sync-"));
   try {
@@ -343,8 +372,7 @@ async function snapshotOnce(commit, ref) {
       if (late.length) await git(["update-index", "--force-remove", "-z", "--stdin"], { env, input: late.join("\0") });
     }
     const tree = await out(["write-tree"], { env });
-    const res = { tree, head, branch, skipped: skipped.slice(0, req.skippedLimit || 200), skippedCount: skipped.length };
-    if (req.agentPaths) res.agentPaths = silent;
+    const res = { tree, head, branch, skipped: skipped.slice(0, req.skippedLimit || 200), skippedCount: skipped.length, ...asked };
     if (req.held) {
       res.held = held.map((p) => { let stamp = "gone"; try { const st = fs.lstatSync(path.join(cwd, p)); stamp = st.mtimeMs + ":" + st.size; } catch {} return { path: p, stamp }; });
       const rows = (await git(["ls-tree", "-r", "-z", "--full-tree", head])).stdout.split("\0").filter((e) => e && heldOut(e.slice(e.indexOf("\t") + 1)));

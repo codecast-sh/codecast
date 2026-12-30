@@ -10,11 +10,12 @@ import * as path from "node:path";
 import { atomicWriteFile } from "../atomicWrite.js";
 import { AGENT_CONTEXT_ROOTS, CONTEXT_DENYLIST } from "../cloud/mirror/discovery.js";
 import { runSide, type SnapshotResult } from "../cloud/syncSide.js";
+import { readSyncScope } from "../cloud/syncScope.js";
+import { execFileAsync } from "../proc.js";
 import { WORKSPACES_STATE_DIR } from "./contract.js";
 
 /** What agent programs keep for themselves in their folder: sessions, caches, logins, worktrees. */
 const PROGRAMS_OWN = CONTEXT_DENYLIST.filter((p) => AGENT_CONTEXT_ROOTS.some((root) => p.startsWith(`${root}/`)));
-const REBUILT = new Set(["node_modules", ".git", "__pycache__", ".trash"]);
 
 const recordPath = (repoRoot: string, name: string) => path.join(repoRoot, WORKSPACES_STATE_DIR, name, "agent-files.json");
 
@@ -25,28 +26,31 @@ function stamp(file: string): string | null {
   return st?.isFile() ? createHash("sha256").update(fs.readFileSync(file)).digest("hex") : null;
 }
 
-/** Every file at and under `rel`, without what an agent program keeps for itself. */
-function* filesUnder(worktree: string, rel: string): Generator<string> {
-  const st = fs.lstatSync(path.join(worktree, rel), { throwIfNoEntry: false });
-  if (!st) return;
-  if (!st.isDirectory()) {
-    if (!/\.(?:lock|pid|sock)$/.test(rel) && path.basename(rel) !== ".DS_Store") yield rel;
-    return;
-  }
-  for (const name of fs.readdirSync(path.join(worktree, rel)).sort()) {
-    const at = `${rel}/${name}`;
-    if (!REBUILT.has(name) && !PROGRAMS_OWN.some((p) => at === p || at.endsWith(`/${p}`))) yield* filesUnder(worktree, at);
-  }
+/**
+ * What a repository inside an agent's folder holds beyond its files: where its refs and its index stand, and every
+ * commit its reflogs still reach. Its files are listed on their own. Throws when git cannot read it.
+ */
+async function repositoryStamp(dir: string): Promise<string> {
+  // The ceiling keeps git from answering for the worktree around a repository it cannot open.
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CEILING_DIRECTORIES: path.dirname(fs.realpathSync(dir)) };
+  const read = async (...args: string[]) => (await execFileAsync("git", ["-C", dir, ...args], { encoding: "utf-8", timeout: 30_000, maxBuffer: 256 * 1024 * 1024, env })).stdout;
+  const said = [await read("for-each-ref"), await read("rev-list", "--no-walk", "--all", "--reflog"), await read("ls-files", "-s"), await read("rev-parse", "--verify", "--quiet", "HEAD").catch(() => "")];
+  return `repo:${createHash("sha256").update(said.join("\0")).digest("hex")}`;
 }
 
+const stampOf = async (root: string, rel: string) => (rel.endsWith("/") ? repositoryStamp(path.join(root, rel)) : stamp(path.join(root, rel)));
+
+/** Every agent file git may not track, and each repository among them as its folder with a slash. */
 async function agentFiles(worktree: string): Promise<string[]> {
-  const { agentPaths = [] } = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktree, listOnly: true, agentPaths: true });
-  return agentPaths.flatMap((rel) => [...filesUnder(worktree, rel)]);
+  const { agentFiles = [], unreadable } = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktree, scope: readSyncScope(worktree), listOnly: true, agentOwn: PROGRAMS_OWN });
+  if (unreadable) throw new Error(`cannot read ${unreadable[0]}`);
+  return agentFiles.sort();
 }
 
 /** Write down the agent files a new worktree starts with. */
 export async function recordAgentFiles(repoRoot: string, name: string, worktree: string): Promise<void> {
-  const brought = Object.fromEntries((await agentFiles(worktree)).map((rel) => [rel, stamp(path.join(worktree, rel))]));
+  const brought: Record<string, string | null> = {};
+  for (const rel of await agentFiles(worktree)) brought[rel] = await stampOf(worktree, rel);
   atomicWriteFile(recordPath(repoRoot, name), JSON.stringify(brought));
 }
 
@@ -61,11 +65,13 @@ function readRecord(repoRoot: string, name: string): Record<string, string | nul
  */
 export async function agentFilesOnlyIn(repoRoot: string, name: string, worktree: string, tracked: ReadonlySet<string>): Promise<string[]> {
   const brought = readRecord(repoRoot, name);
-  return (await agentFiles(worktree)).filter((rel) => {
-    if (tracked.has(rel)) return false;
-    const [was, main] = [brought[rel], stamp(path.join(repoRoot, rel))];
-    if (/(?:^|\/)\.claude\/settings(?:\.local)?\.json$/.test(rel) && (was || main || rel.endsWith(".local.json"))) return false;
-    const now = stamp(path.join(worktree, rel));
-    return now !== null && now !== was && now !== main;
-  });
+  const only: string[] = [];
+  for (const rel of await agentFiles(worktree)) {
+    if (tracked.has(rel)) continue;
+    const [was, main] = [brought[rel], await stampOf(repoRoot, rel).catch(() => null)];
+    if (/(?:^|\/)\.claude\/settings(?:\.local)?\.json$/.test(rel) && (was || main || rel.endsWith(".local.json"))) continue;
+    const now = await stampOf(worktree, rel);
+    if (now !== null && now !== was && now !== main) only.push(rel);
+  }
+  return only;
 }
