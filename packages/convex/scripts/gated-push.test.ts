@@ -15,18 +15,20 @@ setDefaultTimeout(30_000);
 function harness(over: Partial<{ fresh: boolean | "unfetched"; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null; treeHasHeldList: boolean; prodNow: { drops: string[] } | null }> = {}) {
   let now = 1_000_000;
   let sig = "a";
+  let checked = false;
   const log: string[] = [];
   const calls = { push: 0, typecheck: 0 };
   // Each push's diff and record, in order, beside the push calls above.
   const around: string[] = [];
   const recorded: Array<PushChanges | null> = [];
-  const state = { fresh: true as boolean | "unfetched", check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, treeHasHeldList: true, prodNow: null as { drops: string[] } | null, duringTypecheck: () => {}, ...over };
+  const state = { fresh: true as boolean | "unfetched", check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, treeHasHeldList: true, prodNow: null as { drops: string[] } | null, duringTypecheck: () => {}, duringLastFetch: () => {}, ...over };
   const gate = new Gate({
     now: () => now,
-    treeIsFresh: async () => state.fresh,
+    // The second question of a turn comes after its typecheck.
+    treeIsFresh: async () => { if (checked) state.duringLastFetch(); checked = false; return state.fresh; },
     base: over.base,
     signature: async () => sig,
-    typecheck: async () => { calls.typecheck += 1; state.duringTypecheck(); return state.check; },
+    typecheck: async () => { calls.typecheck += 1; checked = true; state.duringTypecheck(); return state.check; },
     push: async () => {
       calls.push += 1;
       around.push("push");
@@ -190,6 +192,44 @@ describe("a main that moves while the typecheck runs", () => {
   });
 });
 
+describe("what changes between the typecheck and the push", () => {
+  test("an edit during the last fetch is not pushed: the tree is checked again once it settles", async () => {
+    const h = harness({ prodNow: { drops: [] } });
+    h.state.duringLastFetch = () => {
+      h.state.treeHasHeldList = false;
+      h.setSig("b");
+      h.gate.onChange("schema.ts");
+    };
+    expect(await h.gate.tick()).toBe("moved");
+    expect([h.calls, h.recorded]).toEqual([{ push: 0, typecheck: 1 }, []]);
+    h.state.duringLastFetch = () => {};
+    expect(await h.gate.tick()).toBe("quiet");
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+    expect(h.calls).toEqual({ push: 1, typecheck: 2 });
+  });
+
+  test("the held list taken out during the last fetch is judged by prod as it is now", async () => {
+    const h = harness({ prodNow: { drops: ["table:data_sync_held"] } });
+    h.state.duringLastFetch = () => { h.state.treeHasHeldList = false; h.setSig("b"); h.gate.onChange("schema.ts"); };
+    expect(await h.gate.tick()).toBe("refused");
+    expect([h.calls.push, h.recorded]).toEqual([0, []]);
+    expect(h.log.at(-1)).toContain("REFUSING to push: prod holds deletions");
+  });
+
+  test("prod gets the held list after the diff was read: a tree without it is refused", async () => {
+    const h = harness({ treeHasHeldList: false, prodNow: { drops: ["table:data_sync_held"] } });
+    expect(await h.gate.tick()).toBe("refused");
+    expect([h.calls.push, h.recorded]).toEqual([0, []]);
+    // A prod that cannot be read by then is asked again by itself.
+    const unread = harness({ treeHasHeldList: false });
+    expect(await unread.gate.tick()).toBe("refused");
+    unread.state.prodNow = { drops: [] };
+    unread.advance(FAILED_PUSH_RETRY_MS);
+    expect(await unread.gate.tick()).toBe("pushed");
+  });
+});
+
 describe("a fetch that fails", () => {
   test("nothing is pushed on the last known main; it says so once, tries again after a minute, and recovers", async () => {
     const h = harness({ fresh: "unfetched" });
@@ -309,6 +349,7 @@ describe("the held list stays on prod", () => {
     h.advance(10 * FAILED_PUSH_RETRY_MS);
     expect(await h.gate.tick()).toBe("idle");
     h.state.changes = { adds: [], drops: [] };
+    h.state.prodNow = { drops: [] };
     h.gate.onChange("schema.ts");
     h.advance(QUIET_MS);
     expect(await h.gate.tick()).toBe("pushed");
@@ -322,6 +363,7 @@ describe("the held list stays on prod", () => {
     h.advance(FAILED_PUSH_RETRY_MS - 1);
     expect(await h.gate.tick()).toBe("quiet");
     h.state.changes = { adds: [], drops: [] };
+    h.state.prodNow = { drops: [] };
     h.advance(1);
     expect(await h.gate.tick()).toBe("pushed");
     expect(await harness({ changes: null, treeHasHeldList: true }).gate.tick()).toBe("pushed");
@@ -338,7 +380,7 @@ describe("the held list stays on prod", () => {
   });
 
   test("both have it, or neither: pushed", async () => {
-    for (const treeHasHeldList of [true, false]) expect(await harness({ changes: { adds: [], drops: ["table:voiceprints"] }, treeHasHeldList }).gate.tick()).toBe("pushed");
+    for (const treeHasHeldList of [true, false]) expect(await harness({ changes: { adds: [], drops: ["table:voiceprints"] }, treeHasHeldList, prodNow: { drops: [] } }).gate.tick()).toBe("pushed");
   });
 });
 

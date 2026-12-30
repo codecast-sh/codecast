@@ -13,11 +13,13 @@
 //   2. refuse while the tree is behind origin/main (a snapshot push from a
 //      stale tree deletes newer functions from prod, the 2026-07-15 outage), and
 //      while `git fetch` fails, since only main as it is now can tell. Asked
-//      again right before the push: main moves while the typecheck runs;
+//      again right before the push, with prod about the held list: both move
+//      while the typecheck runs;
 //   3. take a signature of every file that ships;
 //   4. run the whole-program typecheck (`cast check convex`; a plain tsc when
 //      cast is not on PATH) and stop on any error;
-//   5. push once (`convex dev --once --typecheck disable`);
+//   5. take the signature again and start over if it moved, then push once
+//      (`convex dev --once --typecheck disable`);
 //   6. take the signature again. If it moved, the push may have bundled a
 //      mid-edit state, so it is dirty again and goes around once more.
 // Around the push it also says what prod gains and loses: before it, the
@@ -141,6 +143,19 @@ export class Gate {
     return fresh === "unfetched" ? "unfetched" : "stale";
   }
 
+  /** Whether the held list keeps this push back (held-list.ts); without `changes`, a tree that lacks it has prod asked now. */
+  private async refused(changes: PushChanges | null): Promise<boolean> {
+    const refusal = await this.io.refusal(changes);
+    if (!refusal) return false;
+    this.io.log(refusal.reason);
+    // An unreadable prod is asked again by itself; a tree that lacks the list waits for the next save or pull.
+    if (refusal.prodUnread) {
+      this.dirty = true;
+      this.retryAt = this.io.now() + FAILED_PUSH_RETRY_MS;
+    }
+    return true;
+  }
+
   /** One turn of the loop. Returns what it did, for the log and the tests. */
   async tick(): Promise<"idle" | "quiet" | "stale" | "unfetched" | "errors" | "refused" | "pushed" | "failed" | "moved"> {
     if (this.busy || !this.dirty) return "idle";
@@ -164,19 +179,19 @@ export class Gate {
       this.dirty = false;
       this.io.log("Typecheck green.");
       const changes = await this.io.diff();
-      const refusal = await this.io.refusal(changes);
-      if (refusal) {
-        this.io.log(refusal.reason);
-        // An unreadable prod is asked again by itself; a tree that lacks the list waits for the next save or pull.
-        if (refusal.prodUnread) {
-          this.dirty = true;
-          this.retryAt = this.io.now() + FAILED_PUSH_RETRY_MS;
-        }
-        return "refused";
-      }
+      if (await this.refused(changes)) return "refused";
       // Main moves while the typecheck waits its turn: the tree that was fresh above may now delete what landed since.
       const outrun = await this.refuseUnlessFresh();
       if (outrun) return outrun;
+      // So may prod, and so may the files: a tree without the held list is judged by prod as it is now, and the push
+      // bundles what is on disk, so nothing that was checked above may have changed by the time it starts.
+      if (await this.refused(null)) return "refused";
+      if ((await this.io.signature()) !== before) {
+        this.io.log("Files changed since the typecheck began; nothing was pushed, checking again after the tree settles.");
+        this.dirty = true;
+        this.lastChangeAt = this.io.now();
+        return "moved";
+      }
       this.io.log("Pushing to prod…");
       const code = await this.io.push();
       // Read the tree before recording, so a save while the record runs is not taken for a mid-push edit.
