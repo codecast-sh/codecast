@@ -5,7 +5,7 @@
 // recovery banner both read and act through here.
 
 import { AUTO_CONTINUE_WINDOW_MS, AUTO_SWITCH_ATTEMPT_EVIDENCE_MS, fleetAccount, recoveryModeOf, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { classifyApiErrorBanner, fallbackProfiles, labeledUsageWindows, livePercent, modelLimitFamily, isUsageExhausted, peggedWindow, pendingProposal } from "@codecast/shared/contracts";
+import { classifyApiErrorBanner, labeledUsageWindows, livePercent, modelLimitFamily, isUsageExhausted, peggedWindow, pendingProposal, switchTargets } from "@codecast/shared/contracts";
 import { commitModelChange } from "./modelSwitch";
 import { useInboxStore } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -84,7 +84,7 @@ export function limitContinueTarget(device: any, now: number, live: boolean, fam
   const proposal = live && device ? pendingProposal([device], now) : null;
   // A model's room counts only where its meter proves it: an account that
   // reports no such window is unproven, never room (the switcher's rule too).
-  const eligible = fallbackProfiles(profiles, fleetEmail, now, family ? [family] : undefined)
+  const eligible = switchTargets(profiles, fleetEmail, now, family ? [family] : undefined)
     .filter((p) => !family || familyStandingLabel(p.usage ?? undefined, family, now) !== undefined);
   const proposed = proposal?.target_email ? eligible.find((p) => p.email === proposal.target_email) : undefined;
   return { fleetEmail, active, best: proposed ?? eligible[0] };

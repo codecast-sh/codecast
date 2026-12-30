@@ -94,7 +94,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
   const pushing = join(dir, "pushing");
   const deep = o.lease === "lost" || o.lease === "killed" || o.lease === "orphaned";
-  shim("npx", deep ? "push-1; :" : `echo "$@" > '${pushed}'`);
+  shim("npx", deep ? "push-1; :" : `echo "$@" > '${pushed}'; echo "$NODE_OPTIONS|$CONVEX_DEPLOY_ALL_FILES" > '${pushed}.filter'`);
   shim("push-1", "push-2; :");
   shim("push-2", `trap '' TERM; touch '${pushing}'; sleep 2; touch '${pushed}'`);
   for (const lookup of ["pgrep", "ps"]) shim(lookup, "exit 1");
@@ -104,7 +104,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac`
     : `[ "$1 $2" = "repo lease" ] || exit 0\necho "$@" >> '${leased}'\n${o.lease === "refused" ? "exit 75" : deep ? lose : 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'}`);
   const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh"), ...(o.args ?? [])], { cwd: work, env, encoding: "utf-8", timeout: 25_000 });
-  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, checked: existsSync(checked), leased: existsSync(leased) ? readFileSync(leased, "utf-8").trim().split("\n") : null, recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
+  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, filter: existsSync(`${pushed}.filter`) ? readFileSync(`${pushed}.filter`, "utf-8").trim() : null, checked: existsSync(checked), leased: existsSync(leased) ? readFileSync(leased, "utf-8").trim().split("\n") : null, recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
 }
 
 describe("deploy.sh under a Land whose CI passed the tree (ct-116801)", () => {
@@ -115,6 +115,13 @@ describe("deploy.sh under a Land whose CI passed the tree (ct-116801)", () => {
   test("another commit's pass, or uncommitted backend files on top of it, still typechecks, and a red one refuses", () => {
     expect(deploy("exit 1", { passed: "other" })).toMatchObject({ code: 1, pushed: false, checked: true });
     expect(deploy("exit 1", { passed: "head", dirty: true })).toMatchObject({ code: 1, pushed: false, checked: true });
+  });
+});
+
+describe("deploy.sh and files that register no function", () => {
+  test("the CLI runs with the entry filter, beside NODE_OPTIONS already set, and the switch reaches it", () => {
+    expect(deploy("true").filter).toMatch(/^--require="\/.*\/packages\/convex\/scripts\/entry-filter\.cjs"\|$/);
+    expect(deploy("true", { env: { NODE_OPTIONS: "--no-warnings", CONVEX_DEPLOY_ALL_FILES: "1" } }).filter).toMatch(/^--no-warnings --require="[^"]+entry-filter\.cjs"\|1$/);
   });
 });
 

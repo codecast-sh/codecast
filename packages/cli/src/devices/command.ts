@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import type { Command } from "commander";
 import {
+  CLOUD_AGENT_CREDENTIALS,
   CLOUD_AGENT_PROVIDERS,
   PROVIDER_KEYS,
   STALE_MACHINE_MS,
@@ -525,19 +526,24 @@ export function registerDevicesCommand(program: Command): void {
     .command("login <device> <provider>")
     .description(`Check or start a cloud agent sign-in on a machine (${Object.keys(CLOUD_AGENT_PROVIDERS).join(", ")}); starting prints the page and code to finish it anywhere`)
     .option("--start", "Start a sign-in rather than check the current one")
+    .option("--replace <what>", "With --start: end what the machine signs in with now, a login (on every machine that has it) or an api_key")
     .option("--wait <seconds>", "How long to wait for the machine's answer", "60")
     .option("--json", "Machine-readable")
-    .action(async (needle: string, provider: string, o: { start?: boolean; wait: string; json?: boolean }) => {
+    .action(async (needle: string, provider: string, o: { start?: boolean; replace?: string; wait: string; json?: boolean }) => {
+      const replaces = CLOUD_AGENT_CREDENTIALS.find((c) => c === (o.replace ?? "none"));
+      if (!replaces) die(`--replace takes login or api_key (got "${o.replace}")`);
       if (!Object.prototype.hasOwnProperty.call(CLOUD_AGENT_PROVIDERS, provider)) die(`unknown provider "${provider}": ${Object.keys(CLOUD_AGENT_PROVIDERS).join(", ")}`);
       const b = await backend();
       const d = await ownDevice(b, needle);
       const res = await b.client.mutation(b.api.devices.enqueueCloudAgentLoginCommand, {
-        api_token: b.token, device_id: d.device_id, provider, op: o.start ? "start" : "check", ...(o.start ? { device_code: true } : {}),
+        api_token: b.token, device_id: d.device_id, provider, op: o.start ? "start" : "check", ...(o.start ? { device_code: true, replaces } : {}),
       });
       await reportOutcome(b, d, res.command_id, Number(o.wait) || 0, !!o.json, (out) => {
         if (out.login) console.log(`${provider} on ${deviceDisplayName(d)}: ${out.login === "signed_in" ? fmt.success("signed in") : fmt.warning(out.login.replace("_", " "))}${out.account ? ` (${out.account})` : ""}`);
         if (out.url) console.log(`  open ${out.url}${out.detail ? ` and enter ${fmt.highlight(out.detail)}` : ""}`);
         else if (out.detail) console.log(`  ${out.detail}`);
+        // A start answered with the login's state started nothing: the machine has something the command did not name.
+        if (o.start && out.login && out.login !== "unreachable") console.log(out.login === "signed_out" && !out.detail ? "  Nothing was started: there is no credential to replace. Leave out --replace." : `  Nothing was started. To sign in anyway, add --replace ${out.login === "signed_out" ? "api_key" : "login, which ends that login on every machine that has it"}.`);
       });
     });
 

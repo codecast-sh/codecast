@@ -17,7 +17,7 @@ import { PlanPage } from '@/components/hosted/PlanPage';
 import { MailPage } from '@/components/hosted/MailPage';
 import { VaultPage } from './VaultPage';
 import { VoicePage } from './VoicePage';
-import { PhonePage } from './PhonePage';
+import { PhonePage, PhoneRow, PHONE_TITLE } from './PhonePage';
 import { useTeamRosterIdentity } from '@codecast/web/hooks/useTeamRoster';
 import { peopleOf } from '@codecast/shared/team/memberKind';
 import { decisionAreasPushOn, decisionPrefPins, decisionPushOn, sessionIdleOn } from '@codecast/shared/contracts';
@@ -327,18 +327,21 @@ function NotificationsPage() {
         />
       </SettingsGroup>
 
+      <SettingsGroup title="Delivery">
+        <PhoneRow source="notifications" />
+        {enabled && (
+          <ToggleRow
+            label="Wait Until I'm Away From My Mac"
+            description="Hold phone notifications while you're using your Mac at all, not just Codecast. They arrive a few minutes after you step away, or after an hour regardless. Needs an up-to-date Codecast daemon running on a Mac."
+            value={currentUser?.machine_wide_presence ?? true}
+            onValueChange={() => updatePrefs({ machine_wide_presence: !(currentUser?.machine_wide_presence ?? true) })}
+          />
+        )}
+        {enabled && Platform.OS === 'ios' && toggleRow({ type: 'live_activity', label: 'Lock Screen', description: 'A Live Activity with every running agent, on the Lock Screen and in the Dynamic Island' })}
+      </SettingsGroup>
+
       {enabled && (
         <>
-          <SettingsGroup title="Delivery">
-            <ToggleRow
-              label="Wait Until I'm Away From My Mac"
-              description="Hold phone notifications while you're using your Mac at all, not just Codecast. They arrive a few minutes after you step away, or after an hour regardless. Needs an up-to-date Codecast daemon running on a Mac."
-              value={currentUser?.machine_wide_presence ?? true}
-              onValueChange={() => updatePrefs({ machine_wide_presence: !(currentUser?.machine_wide_presence ?? true) })}
-            />
-            {Platform.OS === 'ios' && toggleRow({ type: 'live_activity', label: 'Lock Screen', description: 'A Live Activity with every running agent, on the Lock Screen and in the Dynamic Island' })}
-          </SettingsGroup>
-
           <SettingsGroup title="Sessions">
             {SESSION_NOTIFICATIONS.map(toggleRow)}
             <PriorityFocusRows />
@@ -650,7 +653,7 @@ export const SETTINGS_PAGES: Record<string, { title: string; Page: ComponentType
   plan: { title: 'Plan', Page: PlanPage },
   mail: { title: LANE_COPY.connections.mail, Page: MailPage },
   voice: { title: 'Voice', Page: VoicePage },
-  phone: { title: 'Phone', Page: PhonePage },
+  phone: { title: PHONE_TITLE, Page: PhonePage },
 } satisfies Record<MobileSettingsSection, { title: string; Page: ComponentType }>;
 
 const styles = themedStyles((Theme) => StyleSheet.create({

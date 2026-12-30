@@ -7,9 +7,9 @@
 // each lane says what will happen there: continue, switch, or wait for a reset
 // (with the account that would end the wait, when one is kept off them).
 import { claudeSignedOut, fleetAccount, isExhaustionCurrent, isFleetProfile, isUsageExhausted, profileHasSetupToken, profileNeedsSignIn, runsPushedLogin, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { deadLoginWithRoom, exhaustedLabel, fallbackProfiles, isWindowUnmeasured, limitWindows, peggedWindow, rankByHeadroom } from "@codecast/shared/contracts";
+import { deadLoginWithRoom, exhaustedLabel, fallbackProfiles, isWindowUnmeasured, limitWindows, peggedWindow, rankByHeadroom, rankPlaced, type AccountPlacement } from "@codecast/shared/contracts";
 
-export type LaneProfile = {
+export type LaneProfile = AccountPlacement & {
   name: string;
   email?: string;
   usage?: CcUsage;
@@ -43,7 +43,7 @@ export type LaneDevice = {
 /** One row of the account pool (`accountPool.listPool`). */
 export type LanePoolRow = { mine: boolean; team_id: string | null; email: string; device_ids?: string[] | null; usage?: CcUsage | null; line_refused?: boolean };
 
-export type LaneAccount = { key: string; name: string; email?: string; usage?: CcUsage; missingOn: string[] };
+export type LaneAccount = AccountPlacement & { key: string; name: string; email?: string; usage?: CcUsage; missingOn: string[] };
 
 /** One of your accounts with room that the pool keeps off a lane's machines. */
 export type KeptOffAccount = {
@@ -89,7 +89,7 @@ export type BlockedLane = {
    *  `ends`: the sessions that can run once it is done. The others' model has no
    *  room on that login, so for them it is worth offering and not worth asking. */
   signIn?: { device: LaneDevice; sessionIds: string[]; email?: string; ends: string[] };
-  /** Accounts to move to, ranked by room; `missingOn` names lane machines without it. */
+  /** Accounts to move to, in the switcher's order; `missingOn` names lane machines without it. */
   accounts: LaneAccount[];
   /** Saved accounts that cannot take the sessions, with why. */
   unavailable: Array<[email: string, why: string]>;
@@ -326,13 +326,13 @@ export function blockedLanes<S extends LaneSession>(input: {
       const candidates = fallbackProfiles(profiles, active_email, now, modelsOn.get(d));
       for (const p of candidates) {
         const k = p.email ? `email:${p.email}` : `name:${p.name}`;
-        if (!options.some((o) => o.key === k)) options.push({ key: k, name: p.name, email: p.email, usage: p.usage, missingOn: [] });
+        if (!options.some((o) => o.key === k)) options.push({ key: k, name: p.name, email: p.email, usage: p.usage, missingOn: [], on_machines: p.on_machines, kept: p.kept });
       }
     }
     for (const o of options) {
       o.missingOn = devices.filter((d) => !d.profiles.some((p) => (o.email ? p.email === o.email : p.name === o.name))).map((d) => d.label);
     }
-    const accounts = rankByHeadroom(options, now);
+    const accounts = rankPlaced(rankByHeadroom(options, now), now);
     const offered = new Set(accounts.map((a) => a.email).filter(Boolean));
 
     const unavailable = new Map<string, string>();

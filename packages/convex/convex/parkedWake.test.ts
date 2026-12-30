@@ -590,6 +590,35 @@ describe("a failed run wakes the session behind it", () => {
     return { ...s, other, fail, tell, sent };
   };
 
+  test("a machine's next check-in tells it a minute on, without waiting for the job, and only once", async () => {
+    // The job queue ran 38 minutes late on 2026-12-30, and every failed change's session slept that long.
+    const s = await world();
+    const checkIn = () => s.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: TOKEN, device: "any-machine" });
+    const owed = () => s.t.run(async (ctx: any) => ctx.db.query("run_failed_tells").collect());
+    const args = await s.fail(await s.run({ status: "pending" }), "This machine's checkout is frozen");
+    await checkIn();
+    expect((await s.sent()).length).toBe(0); // its own runner still has its minute
+    await s.t.run(async (ctx: any) => { for (const o of await ctx.db.query("run_failed_tells").collect()) await ctx.db.patch(o._id, { at: o.at - 61_000 }); });
+    await checkIn();
+    expect((await s.sent()).length).toBe(1);
+    expect(await owed()).toEqual([]);
+    await checkIn();
+    await s.tell({ ...args, at: args.at - 61_000 });
+    expect((await s.sent()).length).toBe(1);
+  });
+
+  test("a run its machine killed is left to the job: whether it resumes by itself is not settled yet", async () => {
+    const s = await world();
+    const run = await s.run({ status: "pending" });
+    await s.fail(run, "This machine's checkout is frozen");
+    await s.t.run(async (ctx: any) => {
+      await ctx.db.patch(run, { fail_reason: "hand jx7hand at review never ran a turn: its session holds no messages and no result" });
+      for (const o of await ctx.db.query("run_failed_tells").collect()) await ctx.db.patch(o._id, { at: o.at - 61_000 });
+    });
+    await s.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: TOKEN, device: "any-machine" });
+    expect((await s.sent()).length).toBe(0);
+  });
+
   test("a run that could not start tells the session that started it, once", async () => {
     const s = await world();
     const args = await s.fail(await s.run({ status: "pending" }), "This machine's checkout is frozen");

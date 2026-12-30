@@ -84,6 +84,84 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  const noTree = async () => { throw new Error("a tree was made"); };
+
+  test("a change that conflicts with main is told before it takes a place in line or makes a tree", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("a.txt", "mine\n");
+      s.advanceMain("a.txt", "theirs\n", "main rewrites a");
+      const main = s.originMain();
+      const r = await s.land(head, { scratch: noTree });
+      expect(r.code).toBe(1);
+      expect(r.line).toMatch(/^change conflicts with main in a\.txt; main's commits that touched them: [0-9a-f]+ main rewrites a$/);
+      expect(s.posts.filter((p) => p.path === "/cli/repo-lease")).toEqual([]);
+      expect(s.originMain()).toBe(main);
+    } finally { s.done(); }
+  }, T);
+
+  test("one that came to conflict while it waited gives its turn back without making a tree", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("a.txt", "mine\n");
+      const ops: string[] = [];
+      s.answers["/cli/repo-lease"] = (body) => {
+        ops.push(String(body.op));
+        if (body.op === "release") return { released: true };
+        if (ops.length === 1) s.advanceMain("a.txt", "theirs\n", "main rewrites a");
+        return { held: true, expires_at: Date.now() + 600_000 };
+      };
+      const r = await s.land(head, { scratch: noTree });
+      expect(r.code).toBe(1);
+      expect(r.line).toStartWith("change conflicts with main in a.txt;");
+      expect(ops.at(-1)).toBe("release");
+    } finally { s.done(); }
+  }, T);
+
+  test("a change whose first commit main took on its own lands: the whole conflicts, the rest replays clean", async () => {
+    const s = setup();
+    try {
+      s.branch("a.txt", "half way\n", "half way");
+      s.git(s.work, "checkout", "-q", "change");
+      writeFileSync(join(s.work, "a.txt"), "all the way\n");
+      s.git(s.work, "commit", "-qam", "all the way");
+      const head = s.git(s.work, "rev-parse", "HEAD");
+      s.git(s.work, "push", "-q", "origin", "change");
+      s.git(s.work, "checkout", "-q", "main");
+      const theirs = s.advanceMain("a.txt", "half way\n", "main goes half way too");
+      s.answers["/cli/model/call"] = () => ({ ok: true, json: { interact: false, why: "the same first step" } });
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(s.git(s.work, "rev-parse", `${r.line}^`)).toBe(theirs);
+      expect(s.git(s.work, "show", `${r.line}:a.txt`)).toBe("all the way");
+    } finally { s.done(); }
+  }, T);
+
+  test("a change whose commits do not replay one by one but merges whole lands as one commit that keeps their messages", async () => {
+    const s = setup();
+    try {
+      // The first commit rewrites a line main has rewritten since; the second goes over to main's words.
+      s.branch("a.txt", "mine\n", "first try");
+      s.git(s.work, "checkout", "-q", "change");
+      writeFileSync(join(s.work, "a.txt"), "theirs\n");
+      writeFileSync(join(s.work, "b.txt"), "new\n");
+      s.git(s.work, "add", "-A");
+      s.git(s.work, "commit", "-qm", "main's way, and b");
+      const head = s.git(s.work, "rev-parse", "HEAD");
+      s.git(s.work, "push", "-q", "origin", "change");
+      s.git(s.work, "checkout", "-q", "main");
+      const theirs = s.advanceMain("a.txt", "theirs\n", "main rewrites a");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(s.git(s.work, "rev-parse", `${r.line}^`)).toBe(theirs);
+      expect(s.git(s.work, "show", `${r.line}:b.txt`)).toBe("new");
+      const message = s.git(s.work, "log", "-1", "--format=%B", r.line);
+      expect(message).toStartWith("main's way, and b\n\n* first try\n\n* main's way, and b");
+    } finally { s.done(); }
+  }, T);
+
   test("a before-merge step goes out from the rebased tree before main moves, and its target is recorded at the landed sha", async () => {
     const s = setup();
     try {

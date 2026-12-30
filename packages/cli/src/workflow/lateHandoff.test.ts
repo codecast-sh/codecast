@@ -234,6 +234,18 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     expect(failReason()).not.toContain("killed after");
   }, 30000);
 
+  test("a hand out of usage goes on as the other agent and is told to go on", async () => {
+    // Eight changes sat in Review on a Codex account spent until Jan 4 (2026-12-30).
+    limitReads = (n) => n >= 3 && !calls.some((c) => c.route === "/cli/sessions/switch");
+    handoffAt = 12;
+    const graph = graphFor(builders[0]);
+    for (const n of graph.nodes.values()) if (n.id === builders[0] || n.agent) n.agent = "codex";
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 1 } as any)).toBe("completed");
+    expect(calls.filter((c) => c.route === "/cli/sessions/switch").map((c) => [c.body.session, c.body.agent_type])).toEqual([["conv_hand", "claude_code"]]);
+    expect(calls.filter((c) => c.route === "/cli/messages/send" && /goes? on|go on from here/.test(c.body.body))).toHaveLength(1);
+    expect(logs.some((l) => l.includes("it goes on as the other agent"))).toBe(true);
+  }, 30000);
+
   test.each(builders)("%s: a hand on a weekly-limit banner whose flag was cleared has it re-stamped, and parks", async (id) => {
     // 56 onefix Build hands answered their brief with "You've hit your weekly limit · resets …" while their rows
     // read no park (a Dismiss cleared it), and were killed at 480m (2026-11-18).

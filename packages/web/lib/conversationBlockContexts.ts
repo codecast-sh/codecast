@@ -33,10 +33,11 @@ export const HostedCardShownContext = createContext<boolean>(false);
 export const LiveTailContext = createContext<boolean>(false);
 
 // The decision reviews open under messages (MessageDecisionReview): message id
-// → the decisions it was opened on. The conversation view holds it, so a
-// review stays open while its virtualized row unmounts, and toggling one holds
-// the row where it was clicked. Null on surfaces with no conversation view.
-export type DecisionReviews = { open: ReadonlyMap<string, readonly string[]>; toggle: (messageId: string, refs: readonly string[]) => void };
+// → the decisions it was opened on and the one showing. The conversation view
+// holds it, so a review stays as it was while its virtualized row unmounts, and
+// changing one holds the row where it was clicked. Null on surfaces with no conversation view.
+export type DecisionReview = { refs: readonly string[]; at?: string };
+export type DecisionReviews = { open: ReadonlyMap<string, DecisionReview>; set: (messageId: string, review: DecisionReview | null) => void };
 export const DecisionReviewsContext = createContext<DecisionReviews | null>(null);
 
 // Identity of the message a markdown body belongs to, provided by the

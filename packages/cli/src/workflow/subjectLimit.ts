@@ -34,3 +34,48 @@ export async function takeOverIfLimited(o: {
   await o.tell(`You ran out of usage, so the run is doing ${node.label} itself on its own copy of the change. Leave this change's branch alone: nothing in the brief before this is yours to do any more, and the run tells you how it ends.`);
   return o.byHand(tree);
 }
+
+/** How long a hand of the run's own may sit out of usage before it goes on as the other agent: long enough for its
+ *  machine to move it to another account of the same one first. Each move doubles the wait for the next, up to the max. */
+export const HAND_LIMIT_MS = 5 * 60_000;
+const HAND_LIMIT_MAX_MS = 60 * 60_000;
+
+const OTHER_AGENT: Record<string, "claude_code" | "codex"> = { codex: "claude_code", claude: "codex", claude_code: "codex" };
+
+type Relay = { conversationId: string; from?: string; id: string; limitMs?: number; call: (route: string, body: Record<string, unknown>) => Promise<unknown> };
+
+/**
+ * A run's own hand that is out of usage goes on as the other agent: the same session, its history kept. On 2026-12-30
+ * the one Codex account reviews ran on was spent until Jan 4, and eight changes sat in Review with nobody to notice.
+ * When the other is out of usage too it goes back after a longer wait, and so on, so the first to have room does the
+ * work. A switched session waits to be told to go on, so it is. A switch refused leaves it waiting for the limit, and is
+ * asked again after the same wait.
+ */
+export class HandRelay {
+  private since = 0;
+  private wait: number;
+  private moves = 0;
+  private unsent: Record<string, unknown> | null = null;
+  constructor(private readonly o: Relay) { this.wait = o.limitMs ?? HAND_LIMIT_MS; }
+  /** Read each poll: true at the one that moved the hand to the other agent. */
+  async goesOn(parkedOn: string | null, agent: string): Promise<boolean> {
+    await this.tell();
+    if (parkedOn !== "limit") { this.since = 0; return false; }
+    if (Date.now() - (this.since ||= Date.now()) < this.wait) return false;
+    this.since = 0;
+    const { conversationId, from, id, call } = this.o;
+    const to = OTHER_AGENT[agent.toLowerCase()];
+    if (!to || !(await call("/cli/sessions/switch", { session: conversationId, agent_type: to }))) return false;
+    this.wait = Math.min(this.wait * 2, HAND_LIMIT_MAX_MS);
+    this.unsent = {
+      to: conversationId, ...(from ? { from } : {}), wake: true, client_id: `${id}:${conversationId}:${++this.moves}:${Date.now()}`,
+      body: "Your last agent ran out of usage, so you go on from here as another one. Your brief above still stands: finish it, and leave your outcome the way it asks.",
+    };
+    await this.tell();
+    return true;
+  }
+  /** The word to go on, sent again at the next poll while it did not get through. */
+  private async tell(): Promise<void> {
+    if (this.unsent && (await this.o.call("/cli/messages/send", this.unsent))) this.unsent = null;
+  }
+}

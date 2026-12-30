@@ -197,10 +197,10 @@ export const CLIENT_SYNC_REGISTRY = {
       // (contracts/conversationFields), so the two allowlists cannot disagree.
       fields: [...DISPATCHABLE_CONVERSATION_FIELDS],
     },
-    // A retry clears send_held here, and the server may answer with the same
+    // A retry clears both hold reasons here, and the server may answer with the same
     // reason again (another held message, or the screen still up). A lock
     // would drop that answer and show the stuck session as working.
-    unprotectedFields: ["send_held"],
+    unprotectedFields: ["send_held", "pending_hold_reason"],
   },
   conversations: {
     writtenBy: ["conversations", "peerTransfers"],

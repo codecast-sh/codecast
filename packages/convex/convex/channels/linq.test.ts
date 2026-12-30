@@ -2,128 +2,20 @@
 // stranger line, a paired person's text into their private personal anchor,
 // a decision texted with numbered options and answered by "2", the line pinned
 // on every send, the link rule for a chat's first message, and the reconciler.
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { convexTest } from "convex-test";
-import schema from "../schema";
-import { allModules } from "../testModules.testkit";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "../_generated/api";
 import { hmacSha256Hex } from "../lib/hmac";
 import { answerCore, askCore } from "../sessionDecisions";
-import { LINQ_OPENER, PAIR_CODE_BAD_REPLY, PAIRED_REPLY, REPLY_WINDOW_MS, STOP_REPLY, answerableByNumber, decisionText, splitForNewChat, verifyLinqSignature } from "../lib/linqProtocol";
+import { LINQ_OPENER, PAIR_CODE_BAD_REPLY, pairedReply, REPLY_WINDOW_MS, STOP_REPLY, answerableByNumber, decisionText, splitForNewChat, verifyLinqSignature } from "../lib/linqProtocol";
 import { PERSONAL_DATA_BLOCK_WORDS } from "../lib/personalData";
 import { PAIR_CODES_PER_NUMBER_PER_HOUR, PAIR_CODES_PER_USER_PER_HOUR, issuePairCode } from "./linqInbound";
 import { openChat } from "./linq";
 import { TEXT_ME_PER_HOUR, TEXT_TEAMMATE_PER_HOUR, releaseHeldTexts, textPersonCore } from "./textRail";
 import { purgeAccountPass } from "../accountDelete";
+import { SECRET, LINE, PHONE, CHAT, json, world, drain, inbound, rows, outbound, sends, sentText, pair, calls, clearCalls, respondWith, fakeLinq } from "./linq.testkit";
 
 setDefaultTimeout(120_000);
-
-const SECRET = "linq_webhook_test_secret";
-const LINE = "+14155550000";
-const PHONE = "+14155551234";
-const CHAT = "chat-ash";
-
-type Call = { method: string; path: string; body: any };
-let calls: Call[] = [];
-let savedFetch: typeof fetch;
-let savedEnv: Record<string, string | undefined> = {};
-let nextId = 0;
-// Per-test overrides: a function answering a call before the default does.
-let respond: ((c: Call) => Response | null) | null = null;
-
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-beforeEach(() => {
-  calls = [];
-  respond = null;
-  savedEnv = { LINQ_WEBHOOK_SECRET: process.env.LINQ_WEBHOOK_SECRET, LINQ_API_KEY: process.env.LINQ_API_KEY };
-  process.env.LINQ_WEBHOOK_SECRET = SECRET;
-  process.env.LINQ_API_KEY = "linq_test_key";
-  savedFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: any, init: any = {}) => {
-    const url = new URL(String(input));
-    const call: Call = { method: init.method ?? "GET", path: url.pathname.replace("/api/partner", "") + url.search, body: init.body ? JSON.parse(init.body) : undefined };
-    calls.push(call);
-    const custom = respond?.(call);
-    if (custom) return custom;
-    if (call.method === "POST" && call.path === "/v3/chats") return json({ chat: { id: `chat-new-${++nextId}`, message: { id: `out-${++nextId}` } } });
-    if (call.method === "POST" && /\/v3\/chats\/[^/]+\/messages$/.test(call.path)) return json({ message: { id: `out-${++nextId}` } });
-    return new Response(null, { status: 204 });
-  }) as any;
-});
-
-afterEach(() => {
-  globalThis.fetch = savedFetch;
-  for (const [k, val] of Object.entries(savedEnv)) {
-    if (val === undefined) delete process.env[k];
-    else process.env[k] = val;
-  }
-});
-
-async function world(opts: { anchor?: "private" | "team" | "none" } = {}) {
-  const t = convexTest(schema, allModules);
-  await t.mutation(internal.channels.linqInbound.setLine, { phone_number: LINE });
-  const ids = await t.run(async (ctx: any) => {
-    const ash = await ctx.db.insert("users", { name: "Ash", email: "ash@example.dev" });
-    const team = await ctx.db.insert("teams", { name: "Team", invite_code: "TEAM1234", created_at: 1 });
-    await ctx.db.insert("team_memberships", { user_id: ash, team_id: team, role: "member", joined_at: 1, visibility: "full" });
-    const anchorConv = await ctx.db.insert("conversations", {
-      user_id: ash, session_id: "anchor-s", agent_type: "claude_code", started_at: 10, updated_at: 10, message_count: 0, status: "active",
-      is_private: opts.anchor !== "team", ...(opts.anchor === "team" ? { team_id: team } : {}),
-    });
-    if (opts.anchor !== "none") {
-      await ctx.db.insert("anchors", { scope_type: "user", scope_user_id: ash, bot_user_id: ash, host_user_id: ash, conversation_id: anchorConv, name: "Ash's agent", status: "active", created_at: 1 });
-    }
-    const work = await ctx.db.insert("conversations", {
-      user_id: ash, session_id: "work-s", title: "Billing fix", agent_type: "claude_code", started_at: 10, updated_at: 10, message_count: 0, status: "active", is_private: true,
-    });
-    return { ash, team, anchorConv, work };
-  });
-  return { t, ...ids };
-}
-
-// Runs what was scheduled to start now (deliveries, tapbacks), a few rounds
-// deep; the delayed alert flushes are run by hand where a test needs them.
-async function drain(t: any) {
-  for (let i = 0; i < 4; i++) {
-    await new Promise((r) => setTimeout(r, 5));
-    await t.finishInProgressScheduledFunctions();
-  }
-}
-
-let msgSeq = 0;
-async function inbound(t: any, text: string, extra: { from?: string; chat?: string; id?: string; reply_to?: string; ts?: number; sign?: string } = {}) {
-  const id = extra.id ?? `in-${++msgSeq}`;
-  const body = JSON.stringify({
-    api_version: "v3",
-    event_type: "message.received",
-    data: {
-      id,
-      direction: "inbound",
-      chat: { id: extra.chat ?? CHAT, is_group: false, owner_handle: { handle: LINE, is_me: true } },
-      sender_handle: { handle: extra.from ?? PHONE, is_me: false },
-      parts: [{ type: "text", value: text }],
-      ...(extra.reply_to ? { reply_to: { message_id: extra.reply_to } } : {}),
-    },
-  });
-  const ts = String(extra.ts ?? Math.floor(Date.now() / 1000));
-  const sig = extra.sign ?? (await hmacSha256Hex(SECRET, `${ts}.${body}`));
-  const res = await t.fetch("/linq/webhook", { method: "POST", headers: { "x-webhook-signature": sig, "x-webhook-timestamp": ts, "content-type": "application/json" }, body });
-  await drain(t);
-  return { status: res.status as number, body: (await res.json()) as any, id };
-}
-
-const rows = (t: any) => t.run((ctx: any) => ctx.db.query("channel_messages").collect());
-const outbound = async (t: any) => (await rows(t)).filter((r: any) => r.direction === "outbound");
-const sends = () => calls.filter((c) => c.method === "POST" && (c.path === "/v3/chats" || /\/messages$/.test(c.path)));
-const sentText = (c: Call) => (c.body.message.parts[0] as any).value as string;
-
-async function pair(t: any, ash: any) {
-  const { code } = await t.run((ctx: any) => issuePairCode(ctx, ash, PHONE));
-  const r = await inbound(t, code);
-  expect(r.body.outcome).toBe("paired");
-  calls = [];
-}
+fakeLinq();
 
 describe("webhook signature", () => {
   test("a correct signature is accepted, a wrong one and a stale timestamp are refused", async () => {
@@ -143,6 +35,18 @@ describe("webhook signature", () => {
 });
 
 describe("pairing and strangers", () => {
+  test("a six-digit code cannot take another account's verified number", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    const other = await t.run((ctx) => ctx.db.insert("users", { name: "Jo" }));
+    const { code } = await t.withIdentity({ subject: other }).mutation(api.channels.linqInbound.startPairing, { handle: PHONE });
+    const before = await t.run((ctx) => ctx.db.query("phone_links").collect());
+    expect((await inbound(t, code)).body.outcome).toBe("pair_conflict");
+    expect(await t.run((ctx) => ctx.db.query("phone_links").collect())).toEqual(before);
+    expect(sentText(sends()[0])).toContain("UNPAIR");
+    expect((await rows(t)).some((r: any) => r.body === code)).toBe(false);
+  });
+
   test("a number nobody paired gets one fixed reply with a sign-in link, and nothing else ever", async () => {
     const { t } = await world();
     const first = await inbound(t, "who is this?", { from: "+12025550199", chat: "chat-x" });
@@ -150,7 +54,9 @@ describe("pairing and strangers", () => {
     const second = await inbound(t, "hello??", { from: "+12025550199", chat: "chat-x" });
     expect(second.body.outcome).toBe("stranger_quiet");
     expect(sends()).toHaveLength(1);
-    expect(sentText(sends()[0])).toContain("/settings/phone");
+    const stranger = splitForNewChat(sentText(sends()[0]));
+    expect(stranger?.opener).toBe("Hi, this is codecast.");
+    expect(stranger?.rest).toEndWith("/settings/phone");
     expect(sends()[0].path).toBe("/v3/chats/chat-x/messages");
     const pending = await t.run((ctx: any) => ctx.db.query("pending_messages").collect());
     expect(pending).toHaveLength(0);
@@ -165,7 +71,7 @@ describe("pairing and strangers", () => {
     expect(link).toMatchObject({ handle: PHONE, linq_chat_id: CHAT });
     expect(link.verified_at).toBeNumber();
     expect(link.pair_code_hash).toBeUndefined();
-    expect(sentText(sends()[0])).toBe(PAIRED_REPLY);
+    expect(sentText(sends()[0])).toBe(pairedReply({ name: "Ash", email: "ash@example.dev" }));
   });
 
   test("an expired code is refused and the number stays unverified", async () => {
@@ -218,7 +124,7 @@ describe("compliance", () => {
     expect(sentText(sends()[0])).toBe(STOP_REPLY);
     const link = await t.run((ctx: any) => ctx.db.query("phone_links").first());
     expect(link.opted_out_at).toBeNumber();
-    calls = [];
+    clearCalls();
     expect((await inbound(t, "are you there")).body.outcome).toBe("opted_out");
     expect(sends()).toHaveLength(0);
     const res = await t.mutation(internal.channels.textRail.textMe, { user_id: ash, body: "build is green" });
@@ -231,7 +137,7 @@ describe("agent texts", () => {
   test("a person gets at most TEXT_ME_PER_HOUR agent texts an hour", async () => {
     const { t, ash } = await world();
     await pair(t, ash);
-    calls = [];
+    clearCalls();
     for (let i = 0; i < TEXT_ME_PER_HOUR; i++) {
       expect(await t.mutation(internal.channels.textRail.textMe, { user_id: ash, body: `update ${i}` })).toMatchObject({ ok: true });
     }
@@ -273,7 +179,7 @@ describe("a paired person's text", () => {
     expect(r.body.outcome).toBe("refused_team_visible");
     expect(sentText(sends()[0])).toContain(PERSONAL_DATA_BLOCK_WORDS.team_visible);
     expect(await t.run((ctx: any) => ctx.db.query("pending_messages").collect())).toHaveLength(0);
-    calls = [];
+    clearCalls();
     expect((await inbound(t, "hello?")).body.outcome).toBe("refused_team_visible_quiet");
     expect(sends()).toHaveLength(0);
   });
@@ -309,7 +215,7 @@ describe("decisions by text", () => {
     expect(text).toContain("1. Ship it\n2. Wait for review");
     const sent = (await outbound(t)).find((r: any) => r._id === staged._id);
     expect(sent.status).toBe("sent");
-    calls = [];
+    clearCalls();
     const r = await inbound(t, "2", { reply_to: sent.linq_message_id });
     expect(r.body.outcome).toBe("decision_answered");
     const row = await t.run((ctx: any) => ctx.db.get(d.id));
@@ -356,13 +262,13 @@ describe("sending", () => {
 
   test("a link Linq still refuses as a first message (1005) goes again behind the fixed opener", async () => {
     let refused = false;
-    respond = (c) => {
+    respondWith((c) => {
       if (c.path === "/v3/chats" && !refused) {
         refused = true;
         return json({ error: { code: 1005, message: "first message cannot contain a link" } }, 400);
       }
       return null;
-    };
+    });
     await openChat(LINE, PHONE, "Hello there friend");
     expect(calls.filter((c) => c.path === "/v3/chats").every((c) => c.body.from === LINE)).toBe(true);
     expect(sentText(calls[1])).toBe(LINQ_OPENER);
@@ -379,7 +285,7 @@ describe("sending", () => {
     expect(sends()[0].path).toBe(`/v3/chats/${CHAT}/messages`);
     // An outbound row with no chat is refused rather than opened.
     const id = await t.run((ctx: any) => ctx.db.insert("channel_messages", { direction: "outbound", kind: "text", status: "sending", body: "hi", handle: "+12025550111", created_at: 1, updated_at: 1 }));
-    calls = [];
+    clearCalls();
     await t.action(internal.channels.linq.deliver, { message_id: id });
     expect(calls).toHaveLength(0);
     expect((await t.run((ctx: any) => ctx.db.get(id))).status).toBe("skipped");
@@ -433,9 +339,11 @@ describe("round-2 edges", () => {
       await ctx.db.insert("channel_messages", { direction: "inbound", kind: "stranger", status: "received", handle: PHONE, body: "hello?", created_at: 1, updated_at: 1 });
       await ctx.db.insert("channel_messages", { direction: "inbound", kind: "stranger", status: "received", handle: "+15550000999", body: "other", created_at: 1, updated_at: 1 });
     });
+    await t.withIdentity({ subject: ash }).mutation(api.channels.linqInbound.startTokenPairing, {});
     await t.run(async (ctx: any) => {
       while (await purgeAccountPass(ctx, ash));
     });
+    expect(await t.run((ctx) => ctx.db.query("phone_pair_tokens").collect())).toHaveLength(0);
     const left = await rows(t);
     expect(left.map((r: any) => r.handle)).toEqual(["+15550000999"]);
   });
@@ -446,7 +354,7 @@ describe("reconciler", () => {
     const { t, ash } = await world();
     await pair(t, ash);
     let fail = true;
-    respond = (c) => {
+    respondWith((c) => {
       if (c.method === "GET" && c.path.startsWith("/v3/chats?")) {
         return fail ? json({ error: "boom" }, 500) : json({ chats: [{ id: CHAT, updated_at: new Date().toISOString(), is_group: false }] });
       }
@@ -454,7 +362,7 @@ describe("reconciler", () => {
         return json({ messages: [{ id: "missed-1", is_from_me: false, parts: [{ type: "text", value: "did you get this?" }], from_handle: { handle: PHONE } }] });
       }
       return null;
-    };
+    });
     const failed = await t.action(internal.channels.linqInbound.reconcile, {});
     expect(failed.advanced).toBe(false);
     const line1 = await t.run((ctx: any) => ctx.db.query("linq_lines").first());
@@ -551,7 +459,7 @@ describe("what the line trusts", () => {
         direction: "outbound", kind: "decision", status: "sent", linq_message_id: "sams-card", user_id: other, decision_id: d.id, body: "Ship it?", created_at: 1, updated_at: 1,
       }),
     );
-    calls = [];
+    clearCalls();
     const r = await inbound(t, "2", { reply_to: "sams-card" });
     expect(r.body.outcome).not.toBe("decision_answered");
     expect((await t.run((ctx: any) => ctx.db.get(d.id))).status).toBe("pending");
@@ -586,7 +494,7 @@ describe("agents texting people, and replies back to the session", () => {
   async function pairJo(t: any, jo: any) {
     const { code } = await t.run((ctx: any) => issuePairCode(ctx, jo, JO_PHONE));
     expect((await inbound(t, code, { from: JO_PHONE, chat: JO_CHAT })).body.outcome).toBe("paired");
-    calls = [];
+    clearCalls();
   }
 
   const text = (t: any, from: any, to: string, body: string, conversation_id?: any) =>
@@ -694,6 +602,34 @@ describe("agents texting people, and replies back to the session", () => {
     expect((await inbound(t, "1")).body.outcome).toBe("delivered_to_session");
     expect((await t.run((ctx: any) => ctx.db.get(d.id))).status).toBe("pending");
     expect((await pendings(t)).map((p: any) => p.conversation_id)).toEqual([work, work]);
+  });
+
+  test("six digits from a paired phone answer the agent, unless a pairing code is waiting", async () => {
+    const { t, ash, work } = await world();
+    await pair(t, ash);
+    await text(t, ash, "me", "What is the login code?", work);
+    const asked = (await outbound(t)).find((r: any) => r.kind === "text")!;
+    // More than the wrong codes an hour allows, so none of them counted as one.
+    for (let i = 0; i < 6; i++) expect((await inbound(t, "120778", { reply_to: asked.linq_message_id })).body.outcome).toBe("delivered_to_session");
+    expect((await inbound(t, "120 779")).body.outcome).toBe("delivered_to_session");
+    const got = await pendings(t);
+    expect(got.map((p: any) => p.conversation_id)).toEqual(Array(7).fill(work));
+    expect(got[0].content).toContain("120778");
+    expect(got[6].content).toContain("120 779");
+    const bodies = async () => (await rows(t)).filter((r: any) => r.direction === "inbound").map((r: any) => r.body);
+    expect((await bodies()).slice(-2)).toEqual(["120778", "120 779"]);
+
+    const { code } = await t.withIdentity({ subject: ash }).mutation(api.channels.linqInbound.startPairing, { handle: PHONE });
+    expect((await inbound(t, code)).body.outcome).toBe("paired");
+    expect((await bodies()).at(-1)).toBe("[pairing code]");
+    expect((await inbound(t, "120778", { reply_to: asked.linq_message_id })).body.outcome).toBe("delivered_to_session");
+
+    // A code that ran out no longer claims the person's replies.
+    await t.withIdentity({ subject: ash }).mutation(api.channels.linqInbound.startPairing, { handle: PHONE });
+    await t.run(async (ctx: any) => {
+      for (const l of await ctx.db.query("phone_links").collect()) await ctx.db.patch(l._id, { pair_code_expires_at: Date.now() - 1 });
+    });
+    expect((await inbound(t, "120778", { reply_to: asked.linq_message_id })).body.outcome).toBe("delivered_to_session");
   });
 
   test("refuses an unknown handle, a teammate who never paired, one who turned teammates off, and a seventh text from one teammate in an hour", async () => {

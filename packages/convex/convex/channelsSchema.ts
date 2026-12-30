@@ -36,8 +36,24 @@ export const channelMessageStatus = v.union(
 );
 
 export const channelTables = {
-  // A person's phone, paired to codecast's line. One verified row per handle:
-  // verifying a handle for one person drops it from anyone else.
+  // A STOP belongs to the number even when no account holds it. Keep
+  // only a digest, independent of user data, until the sender texts START.
+  phone_opt_outs: defineTable({
+    handle_hash: v.string(),
+  }).index("by_hash", ["handle_hash"]),
+
+  // A token has no phone number until its owner texts it to the line.
+  phone_pair_tokens: defineTable({
+    user_id: v.id("users"),
+    token_hash: v.string(),
+    expires_at: v.number(),
+    // The code came from a phone that texted STOP. It gets no reply, so the screen says so.
+    opted_out: v.optional(v.boolean()),
+  })
+    .index("by_hash", ["token_hash"])
+    .index("by_user", ["user_id"]),
+
+  // A verified phone belongs to one person until they unpair it.
   phone_links: defineTable({
     user_id: v.id("users"),
     handle: v.string(), // E.164

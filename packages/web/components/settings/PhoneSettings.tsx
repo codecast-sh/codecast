@@ -1,20 +1,13 @@
-// Settings › Phone (docs/proposals/personal-integrations.md sections 1 and 4):
-// pair a phone with codecast's own number, so agents can text the person and
-// the person can text their agents. One job, one primary action: pair.
-//
-// Everything paints from the myPhone singleton (useMyPhone); the press writes
-// the draft through phoneSettingsSlice and the server write rides dispatch.
-// The one value the store never holds is the pairing code: the server mints
-// it and keeps only its hash, so it lives here, in the window that asked.
-// The screen flips to paired from the feed when the person's text arrives.
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Copy } from "lucide-react";
+import { Copy, MessageSquare } from "lucide-react";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
-import type { PairingStart } from "../../store/phoneSettingsSlice";
-import { useMyPhone } from "../../hooks/useMyPhone";
-import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { renderSVG } from "uqr";
+import { usePhonePairing, type PhoneSource } from "../../hooks/usePhonePairing";
+import { useT } from "../../hooks/useI18n";
+import { visitorPlatform } from "../../lib/visitorPlatform";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { useEventListener } from "../../hooks/useEventListener";
 import { copyToClipboard } from "../../lib/utils";
 import {
@@ -24,12 +17,11 @@ import {
   formatHandle,
   liveAgentBlock,
   makeAgentPrivate,
-  normalizeHandle,
-  phoneScreen,
-  spacedCode,
+  pairingText,
+  smsLink,
+  stoppedPairingText,
 } from "../../lib/phoneSettings";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { SettingsBadge, SettingsCallout, SettingsRow, SettingsSection } from "./ui";
 
@@ -55,146 +47,85 @@ function settle(write: Promise<unknown>) {
   });
 }
 
-export function PhoneSettings() {
-  const phone = useMyPhone();
-  const screen = phoneScreen(phone);
-  const [pairing, setPairing] = useState<(PairingStart & { handle: string }) | null>(null);
-  // The press lives here, above both screens: the draft shows the pairing
-  // screen at once, and a refusal rolls it back to the form, which must still
-  // hold the number and say why.
-  const pair = usePairPress(setPairing);
-  const [typed, setTyped] = useState("");
+export function PhoneDialog({ source, open, onOpenChange }: {
+  source: Exclude<PhoneSource, "settings">;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const t = useT();
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto" aria-describedby={undefined}>
+        <DialogHeader><DialogTitle>{t("Text messages")}</DialogTitle></DialogHeader>
+        {open && <PhoneSettings source={source} onClose={() => onOpenChange(false)} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
 
+export function PhoneSettings({ source = "settings", onClose }: { source?: PhoneSource; onClose?: () => void }) {
+  const { phone, pairing, stopped, error, retry, replacing, replace, cancelReplace } = usePhonePairing(source);
+  const t = useT();
   return (
     <SettingsSection>
-      {screen === "loading" ? (
-        <SettingsRow label="Your phone">–</SettingsRow>
-      ) : screen === "unpaired" ? (
-        <PairForm line={phone!.line} pair={pair} typed={typed} setTyped={setTyped} />
-      ) : screen === "pairing" ? (
-        <PairingWait handle={phone!.handle!} line={pairing?.line ?? phone!.line} pairing={pairing?.handle === phone!.handle ? pairing : null} pair={pair} />
+      {replacing && <SettingsRow label={t("Replace phone")}><Button size="sm" variant="outline" onClick={cancelReplace}>{t("Cancel")}</Button></SettingsRow>}
+      {phone?.verified && !replacing ? (
+        <Paired replace={replace} opted_out={phone.opted_out} onClose={onClose} />
+      ) : phone && !phone.line ? (
+        <SettingsCallout className="m-4">{t("Codecast's number isn't live yet")}</SettingsCallout>
+      ) : error ? (
+        <SettingsRow label={error}><Button size="sm" onClick={retry}>{t("Try again")}</Button></SettingsRow>
+      ) : pairing ? (
+        <PairingWait line={pairing.line} token={pairing.token} stopped={stopped} />
       ) : (
-        <Paired opted_out={screen === "opted_out"} />
+        <SettingsRow label={t("Preparing your message…")} />
       )}
     </SettingsSection>
   );
 }
 
-function usePairPress(onStarted: (p: PairingStart & { handle: string }) => void) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const press = (typed: string) => {
-    const handle = normalizeHandle(typed);
-    if (!handle || handle.includes("@")) {
-      setError("Enter the number with its country code, like +1 415 555 0100");
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    useInboxStore
-      .getState()
-      .startPhonePairing(handle)
-      .then((r) => onStarted({ ...r, handle }))
-      .catch((e) => {
-        if (!isParkedDispatchError(e)) setError(errorWords(e));
-      })
-      .finally(() => setBusy(false));
-  };
-  return { press, busy, error };
-}
-
-type PairPress = ReturnType<typeof usePairPress>;
-
-function PairForm({ line, pair, typed, setTyped }: { line: string | null; pair: PairPress; typed: string; setTyped: (v: string) => void }) {
-  const { press, busy, error } = pair;
+function PairingWait({ line, token, stopped }: { line: string; token: string; stopped: boolean }) {
+  const t = useT();
+  const platform = visitorPlatform() === "ios" ? "ios" : /Android/i.test(navigator.userAgent) ? "android" : "qr";
+  const body = pairingText(token);
+  const link = smsLink(line, body, platform);
+  const qr = useMemo(() => platform === "qr" ? renderSVG(link, { border: 4, ecc: "M" }) : null, [platform, link]);
   return (
-    <>
-      <form
-        className="flex items-center justify-between gap-4 px-4 py-3 sm:px-5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          press(typed);
-        }}
-      >
-        <label htmlFor="phone-pair-number" className="text-sm text-sol-text">Your number</label>
-        <div className="flex items-center gap-2">
-          <Input
-            id="phone-pair-number"
-            type="tel"
-            inputMode="tel"
-            autoComplete="tel"
-            placeholder="+1 415 555 0100"
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-            className="h-8 w-48 font-mono text-[13px]"
-            aria-invalid={!!error}
-          />
-          <Button type="submit" size="sm" variant="cyan" disabled={busy || !typed.trim() || !line}>
-            {busy ? "Getting code" : "Get code"}
-          </Button>
-        </div>
-      </form>
-      {!line ? (
-        <SettingsCallout className="mx-4 mb-3 sm:mx-5">Codecast's number isn't live yet</SettingsCallout>
-      ) : error ? (
-        <SettingsCallout tone="danger" className="mx-4 mb-3 sm:mx-5">{error}</SettingsCallout>
-      ) : null}
-    </>
+    <div data-private className="ph-no-capture rr-block">
+      <div className="flex flex-col items-center gap-3 px-4 py-5 text-center">
+        {qr ? (
+          <>
+            <p className="text-sm font-medium text-sol-text">{t("Scan with your phone and send the text")}</p>
+            <img className="size-48 rounded-lg" src={`data:image/svg+xml,${encodeURIComponent(qr)}`} alt={t("Scan to pair your phone")} />
+          </>
+        ) : (
+          <Button asChild variant="cyan"><a href={link}><MessageSquare className="size-4" />{t("Open Messages")}</a></Button>
+        )}
+        {stopped ? (
+          <SettingsCallout tone="warning"><span role="status">{stoppedPairingText(line)}</span></SettingsCallout>
+        ) : (
+          <span role="status" className="text-xs text-sol-text-muted">{t("Waiting for your text…")}</span>
+        )}
+      </div>
+      <CopyRow label={t("Copy number")} value={line} display={formatHandle(line)} />
+      <CopyRow label={t("Copy message")} value={body} display={<>{body.slice(0, -token.length)}<span className="whitespace-nowrap font-mono text-[13px]">{token}</span></>} />
+    </div>
   );
 }
 
-function PairingWait({
-  handle,
-  line,
-  pairing,
-  pair,
-}: {
-  handle: string;
-  line: string | null;
-  pairing: PairingStart | null;
-  pair: PairPress;
-}) {
-  const now = useCoarseNow(15_000);
-  const { press, busy, error } = pair;
-  const live = pairing && pairing.expires_at > now ? pairing : null;
-  const unpair = () => settle(useInboxStore.getState().unpairPhone());
+function CopyRow({ label, value, display }: { label: string; value: string; display?: React.ReactNode }) {
+  const t = useT();
+  const copy = () => copyToClipboard(value).then(() => toast.success(t("Copied")), () => toast.error(t("Couldn’t copy")));
   return (
-    <>
-      <SettingsRow label="Your number">
-        <span className="font-mono text-[13px] text-sol-text-muted">{formatHandle(handle)}</span>
-        <Button type="button" size="xs" variant="ghost" onClick={unpair}>Change</Button>
-      </SettingsRow>
-      {live ? (
-        <div className="flex flex-col items-center gap-3 px-4 py-6 sm:px-5" data-testid="phone-pair-code">
-          <div className="text-xs uppercase tracking-[0.14em] text-sol-text-dim">Text this code</div>
-          <div className="select-all font-mono text-4xl font-semibold tabular-nums tracking-[0.18em] text-sol-text">{spacedCode(live.code)}</div>
-          <div className="text-xs uppercase tracking-[0.14em] text-sol-text-dim">to</div>
-          {line ? (
-            <button
-              type="button"
-              className="group flex items-center gap-2 rounded-md px-2 py-1 font-mono text-lg text-sol-cyan hover:bg-sol-bg-highlight/40"
-              onClick={() => void copyToClipboard(line).then(() => toast.success("Number copied"))}
-              aria-label={`Copy ${formatHandle(line)}`}
-            >
-              {formatHandle(line)}
-              <Copy className="h-3.5 w-3.5 opacity-50 group-hover:opacity-100" />
-            </button>
-          ) : null}
-          <SettingsBadge tone="yellow" data-testid="phone-pair-waiting">Waiting for your text</SettingsBadge>
-        </div>
-      ) : (
-        <SettingsRow label={pairing ? "Code expired" : "Code"}>
-          <Button type="button" size="sm" variant="cyan" disabled={busy} onClick={() => press(handle)}>
-            {busy ? "Getting code" : "New code"}
-          </Button>
-        </SettingsRow>
-      )}
-      {error ? <SettingsCallout tone="danger" className="mx-4 mb-3 sm:mx-5">{error}</SettingsCallout> : null}
-    </>
+    <div className="flex items-center justify-between gap-3 border-t border-sol-border px-4 py-2 sm:px-5">
+      <span className="select-all text-sm text-sol-text">{display ?? value}</span>
+      <Button variant="ghost" size="sm" aria-label={label} title={label} onClick={copy}><Copy className="size-4" /></Button>
+    </div>
   );
 }
 
-function Paired({ opted_out }: { opted_out: boolean }) {
+function Paired({ opted_out, onClose, replace }: { replace: () => void; opted_out: boolean; onClose?: () => void }) {
+  const t = useT();
   const s = useTrackedStore([
     (st) => st.myPhone,
     (st) => (st.myPhone?.agent_id ? st.conversations[st.myPhone.agent_id] : undefined),
@@ -207,17 +138,21 @@ function Paired({ opted_out }: { opted_out: boolean }) {
   const fix = () => makeAgentPrivate(useInboxStore.getState() as any, phone.agent_id!, block);
   const open = () => {
     const st = useInboxStore.getState();
+    onClose?.();
     st.closeSettingsModal();
     st.openAnchorPanel(phone.agent_id ? { kind: "session", id: phone.agent_id } : undefined);
   };
 
   return (
     <>
-      <SettingsRow label="Your phone">
-        <span className="font-mono text-[13px] text-sol-text" data-testid="phone-paired-handle">{formatHandle(phone.handle)}</span>
+      <SettingsRow label="Your phone" className="flex-wrap">
+        <span data-private className="ph-no-capture font-mono text-[13px] text-sol-text" data-testid="phone-paired-handle">{formatHandle(phone.handle)}</span>
         {opted_out ? <SettingsBadge tone="red">Texts off</SettingsBadge> : <SettingsBadge tone="green">Paired</SettingsBadge>}
         <UnpairButton />
       </SettingsRow>
+      {phone.line && <SettingsRow label={t("New number?")}>
+        <Button size="sm" variant="outline" onClick={replace}>{t("Replace phone")}</Button>
+      </SettingsRow>}
       {opted_out ? (
         <SettingsCallout tone="warning" className="mx-4 my-3 sm:mx-5">
           <span data-testid="phone-opted-out">You texted STOP.</span> Text START to <span className="font-mono">{formatHandle(phone.line)}</span> to turn them back on.

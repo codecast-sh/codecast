@@ -10,6 +10,8 @@
 //   - a death inside a fan-out's branch, or at its fan-in, resumes the fan-out: its branches run only inside it;
 //   - a run whose checkout is gone cannot go on where it was: the line's own run puts its problem back in the line's
 //     queue for a fresh run (orgLine.requeueCore), and any other run stays stopped with a blocker;
+//   - a run whose machine is gone (goneMachines.ts, which ends it) is the same only when it never got past its start: a
+//     fresh run starts its branch over from main, so started work stays stopped, with a blocker saying where it is;
 //   - the resume is flowStops' incident resume: queued for a role's run, which the line's sweep carries out on its own
 //     machine, else at once (resumeFailedRunCore).
 // A person who acts first wins. Each step reads the run again, and a run resumed, replaced, or whose problem closed
@@ -19,6 +21,8 @@ import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { machineDeathOf, machineDeathWords, type MachineDeath, type MachineDeathKind } from "@codecast/shared/contracts/lineWords";
+import { matchGateChoice, ownWordsOf, standingGateAnswer } from "@codecast/shared/contracts/gateReply";
+import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
 import { lineSlugOf } from "@codecast/shared/contracts/lineSlug";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { resumeFailedRunCore } from "./failedRunResume";
@@ -66,12 +70,23 @@ const diedOnArrival = (run: Doc<"workflow_runs">, station: string) => {
 };
 
 /** What restarting needs once the tries are spent, by how the machine failed. */
-const RESTART_NEEDS: Record<Exclude<MachineDeathKind, "checkout_gone">, string> = {
+const RESTART_NEEDS: Record<Exclude<MachineDeathKind, "checkout_gone" | "machine_gone">, string> = {
   signed_out: "the machine's account signed in again",
   no_work: "the reason its sessions hang found",
   no_start: "sessions starting on it again",
   no_runner: "its daemon starting runs again",
 };
+
+/** Why a run whose machine is gone is not started again, or "": an answer that was no yes, or work already begun, which a
+ *  fresh run would leave behind (its branch starts from main: cli freshRunBranch). */
+function heldBack(run: Doc<"workflow_runs">): string {
+  const answer = standingGateAnswer(run);
+  if (answer) {
+    const words = (matchGateChoice(answer, (run.gate_choices ?? []).filter((c) => c.key))?.label ?? ownWordsOf(answer)).replace(/^\[.\]\s*/, "");
+    if (!optionIsShip(words)) return ` Its card was answered "${words}", so no fresh run starts by itself.`;
+  }
+  return tookPastStart(run) ? " A fresh run would start over without that work, so none starts by itself." : "";
+}
 
 /**
  * A failed run's death read once, scheduled by the runner's failed report (workflow_runs.updateProgress) and by the
@@ -97,12 +112,14 @@ export const noteMachineDeath = internalMutation({
     const record = (tries: number, gave_up?: boolean) =>
       ctx.db.patch(run._id, { machine_tries: { station, tries, at: now, failed_at: run.updated_at, ...(gave_up ? { gave_up } : {}) } });
 
-    if (death.kind === "checkout_gone") {
+    if (death.kind === "checkout_gone" || death.kind === "machine_gone") {
       await record(0, true);
-      const gone = `${label} could not go on on ${machine}: the checkout the run ran from is gone.`;
+      const gone = death.kind === "machine_gone"
+        ? `${label} could not go on: ${run.fail_reason}.`
+        : `${label} could not go on on ${machine}: the checkout the run ran from is gone.`;
       const role = await projectLeadRole(ctx, task);
-      let refused = "";
-      if (role && wf?.slug === lineSlugOf(role)) {
+      let refused = death.kind === "machine_gone" ? heldBack(run) : "";
+      if (!refused && role && wf?.slug === lineSlugOf(role)) {
         try {
           const { queued } = await requeueCore(ctx, run.user_id, task.short_id!, now);
           await say("note", `${gone} ${queued}`);

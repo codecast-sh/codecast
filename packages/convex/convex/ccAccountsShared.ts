@@ -9,8 +9,8 @@ export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
-  isReservedDevice,
-  isUnattendedConversation,
+  rankForMachine, type AccountChoice,
+  isReservedDevice, isUnattendedConversation,
   isCiReservation,
   isRecordsReservation,
   blockedKindsForAgent,
@@ -1038,6 +1038,7 @@ export function decideAutoSwitch(input: {
   // The models the parked sessions run. An account's model-scoped week
   // ("Fable") is spent only for sessions on that model (limitWindows).
   models?: readonly string[];
+  choice?: AccountChoice; // who is on each account, and which are kept for this machine
 }): AutoSwitchDecision {
   const { now, parkedAt, activeEmail, activeSince, profiles, attempts, models } = input;
   const allowSwitch = input.allowSwitch !== false;
@@ -1116,7 +1117,7 @@ export function decideAutoSwitch(input: {
   }
 
   if (allowSwitch) {
-    const candidates = fallbackProfiles(profiles, activeEmail, now, models).filter((p) => {
+    const candidates = rankForMachine(fallbackProfiles(profiles, activeEmail, now, models), input.choice, now).filter((p) => {
       const att = lastAttemptAt(p.name);
       if (att && att >= parkedAt) return false; // switch in flight — wait
       if (att && now - att < AUTO_SWITCH_SESSION_WINDOW_MS) {
@@ -1158,7 +1159,7 @@ export async function listOnlineDevices(
   ctx: { db: any },
   userId: string,
   now: number,
-): Promise<{ online: Doc<"devices">[]; primary: Doc<"devices"> | undefined }> {
+): Promise<{ devices: Doc<"devices">[]; online: Doc<"devices">[]; primary: Doc<"devices"> | undefined }> {
   const devices: Doc<"devices">[] = await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
@@ -1178,7 +1179,7 @@ export async function listOnlineDevices(
   const primary = online
     .filter((d) => !d.is_remote && !isCiReservation(d) && !isRecordsReservation(d))
     .sort((a, b) => rank(a) - rank(b) || b.last_seen - a.last_seen)[0];
-  return { online, primary };
+  return { devices, online, primary };
 }
 
 // The named device, if its daemon can still take a sign-in or mint flow. Both
@@ -1308,7 +1309,7 @@ export function isRemoteAuthBlocked(
 // dismiss button (acknowledgeBlocked), by leaving workers out of a revive
 // (dismissSkippedWorkers), or the daemon made it by refusing a worker's
 // continue (cancelPendingMessage). Only a NEW banner re-flags a cleared row.
-export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
+export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined, session_limit: undefined } as const;
 
 // A worker that runs inside its parent's process (a Task subagent, a workflow
 // agent) and is parked on a limit takes no message of its own once its parent

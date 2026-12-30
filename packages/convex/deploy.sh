@@ -59,8 +59,8 @@ fi
 # on (2026-10-02, 2026-10-04). The job reruns this script with
 # CAST_LAUNCHD_LABEL set, which skips this step.
 if [ "$(uname)" = "Darwin" ] && [ -z "${CAST_LAUNCHD_LABEL:-}" ] && [ -z "${DEPLOY_NO_INTERACTIVE:-}" ]; then
-    # The job starts with a bare environment, so what Land's CI passed (below) and the turn held go along by name.
-    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- /usr/bin/env "CAST_LANDING_CI_SHA=${CAST_LANDING_CI_SHA:-}" "CAST_DEPLOY_LEASED=${CAST_DEPLOY_LEASED:-}" "CAST_DEPLOY_HOLDERS=${CAST_DEPLOY_HOLDERS:-}" "$PWD/deploy.sh" "$@"
+    # The job starts with a bare environment, so what Land's CI passed (below), the turn held and the switch for the entry filter go along by name.
+    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- /usr/bin/env "CAST_LANDING_CI_SHA=${CAST_LANDING_CI_SHA:-}" "CAST_DEPLOY_LEASED=${CAST_DEPLOY_LEASED:-}" "CAST_DEPLOY_HOLDERS=${CAST_DEPLOY_HOLDERS:-}" "CONVEX_DEPLOY_ALL_FILES=${CONVEX_DEPLOY_ALL_FILES:-}" "$PWD/deploy.sh" "$@"
 fi
 
 # One deploy at a time per checkout. A push ships the tree as it was bundled,
@@ -230,11 +230,14 @@ run_push() {
     trap - TERM INT HUP
     return "$code"
 }
+# Files that register no function are left out of the push as modules of their own (scripts/entry-filter.cjs says why).
+# CONVEX_DEPLOY_ALL_FILES=1 in front of this script pushes every file.
+ENTRY_FILTER="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$PWD/scripts/entry-filter.cjs\""
 PUSHING=""
 trap 'stop_push 143' TERM
 trap 'stop_push 130' INT
 trap 'stop_push 129' HUP
-run_push ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@"
+run_push ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT NODE_OPTIONS="$ENTRY_FILTER" npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@"
 restore_convex_env
 
 # Tell the Changes page the backend now runs this commit (deploy marker,

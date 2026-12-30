@@ -405,6 +405,14 @@ export function isCloudAgentLoginState(value: unknown): value is CloudAgentLogin
 }
 
 /**
+ * What a sign-in on a machine would end or replace there. A start names what
+ * the person was shown (`replaces`; none said means "none"), and the machine
+ * starts only when that is still so.
+ */
+export const CLOUD_AGENT_CREDENTIALS = ["none", "login", "api_key"] as const;
+export type CloudAgentCredential = (typeof CLOUD_AGENT_CREDENTIALS)[number];
+
+/**
  * What keeps a message from reaching a provider: no credentials, credentials
  * it refuses or that ran out, a repository it cannot reach, the account
  * itself refused (the product turned off for a workspace), the provider

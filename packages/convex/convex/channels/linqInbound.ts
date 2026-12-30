@@ -9,15 +9,19 @@
 // text beyond that: the anchor acts on it through its general tools.
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { httpAction } from "../_generated/server";
+import { httpAction, type MutationCtx } from "../_generated/server";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "../functions";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import {
   HELP_REPLY,
   PAIR_CODE_BAD_REPLY,
   PAIR_CODE_TTL_MS,
-  PAIRED_REPLY,
+  PAIR_CONFLICT_REPLY,
+  pairedReply,
+  pairTokenIn,
+  newPairToken,
+  hashPairToken,
   START_REPLY,
   STOP_REPLY,
   answerableByNumber,
@@ -39,6 +43,7 @@ import {
 import { memberHandle } from "@codecast/shared/chat";
 import { formatAnchorText, formatTextReply } from "@codecast/shared/contracts/textArrival";
 import { PERSONAL_DATA_BLOCK_WORDS, personalDataAccess, type PersonalDataBlock } from "../lib/personalData";
+import { changePhoneConsent, deletePhoneLink, phoneOptOut } from "../accountDelete";
 import { sendTextNow } from "../lib/textRail";
 import { findExistingAnchor } from "../anchors";
 import { enqueuePendingMessage } from "../pendingMessages";
@@ -125,9 +130,17 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
   const line = await activeLine(ctx);
   // A shared Linq account: a text that reached some other line, or that does
   // not say which line it reached, is not ours to answer.
-  if (line && normalizeHandle(e.lineHandle) !== line.phone_number) return "not_our_line";
+  if (!line || normalizeHandle(e.lineHandle) !== line.phone_number) return "not_our_line";
   const handle = normalizeHandle(e.handle);
 
+  const links: any[] = handle ? await ctx.db.query("phone_links").withIndex("by_handle", (q: any) => q.eq("handle", handle)).collect() : [];
+  const verified = links.find((l) => l.verified_at) ?? null;
+
+  // Redact credentials even in ignored groups and opted-out chats. Six digits
+  // from a paired phone are a reply, unless a code for that number is waiting.
+  const token = pairTokenIn(e.text);
+  const awaitsCode = !verified || links.some((l) => l.pair_code_hash && l.pair_code_expires_at > now);
+  const code = awaitsCode ? pairCodeIn(e.text) : null;
   const inbound = await ctx.db.insert("channel_messages", {
     direction: "inbound",
     kind: "text",
@@ -135,7 +148,7 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
     linq_message_id: e.id,
     ...(e.chatId ? { linq_chat_id: e.chatId } : {}),
     ...(handle ? { handle } : {}),
-    body: e.text,
+    body: token || code ? "[pairing code]" : e.text,
     ...(e.replyTo ? { reply_to: e.replyTo } : {}),
     created_at: now,
     updated_at: now,
@@ -148,12 +161,11 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
   }
   const reply = (fields: { kind: any; body: string; user_id?: Id<"users">; phone_link_id?: Id<"phone_links">; decision_id?: Id<"session_decisions"> }) =>
     sendTextNow(ctx, { handle, linq_chat_id: e.chatId, reply_to: e.id, ...fields });
-  const links: any[] = await ctx.db.query("phone_links").withIndex("by_handle", (q: any) => q.eq("handle", handle)).collect();
-  const verified = links.find((l) => l.verified_at) ?? null;
 
   // 1. Compliance, before anything else sees the text.
   const word = complianceWord(e.text);
   if (word) {
+    if (word !== "help") await changePhoneConsent(ctx, handle, word);
     if (word === "stop") for (const l of links) await ctx.db.patch(l._id, { opted_out_at: now, updated_at: now });
     if (word === "start") for (const l of links) if (l.opted_out_at) await ctx.db.patch(l._id, { opted_out_at: undefined, updated_at: now });
     await settle({ status: "ignored", kind: "compliance", ...(verified ? { user_id: verified.user_id, phone_link_id: verified._id } : {}) });
@@ -164,37 +176,54 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
     });
     return word;
   }
-  if (links.some((l) => l.opted_out_at)) {
+  if (verified && e.text.trim().toUpperCase() === "UNPAIR") {
+    await clearPairing(ctx, verified.user_id);
+    await settle({ status: "ignored", kind: "pairing", user_id: verified.user_id });
+    await reply({ kind: "compliance", body: "This phone is no longer paired with codecast.", user_id: verified.user_id });
+    return "unpaired";
+  }
+  // Before a number pairs, there may be no phone link to carry its STOP.
+  if (links.some((l) => l.opted_out_at) || await phoneOptOut(ctx, handle)) {
     await settle({ status: "ignored" });
+    const asked = token ? await livePairToken(ctx, token, now) : null;
+    if (asked && !asked.opted_out) await ctx.db.patch(asked._id, { opted_out: true });
     return "opted_out";
   }
 
-  // 2. A pairing code, from the number it was issued for.
-  const code = pairCodeIn(e.text);
-  const pending = links.filter((l) => l.pair_code_hash);
-  if (code && pending.length > 0) {
-    const hash = await hashPairCode(handle, code);
-    const match = pending.find((l) => l.pair_code_hash === hash && (l.pair_code_expires_at ?? 0) > now);
-    if (!match) {
-      await settle({ status: "ignored", kind: "pairing" });
+  // 2. The sender proves control of this phone. A legacy code is valid
+  // only for the number named by its issuer.
+  if (token || code) {
+    await settle({ status: "ignored", kind: "pairing" });
+    const key = `linq-pair:wrong:${handle}`;
+    if (await windowSpent(ctx.db, key, WRONG_CODES_PER_HOUR, HOUR_MS) !== null) return "pair_limited";
+    let owner: Id<"users"> | undefined;
+    if (token && !handle.includes("@")) {
+      owner = (await livePairToken(ctx, token, now))?.user_id;
+    } else if (code) {
+      const hash = await hashPairCode(handle, code);
+      owner = links.find((l) => l.pair_code_hash === hash && l.pair_code_expires_at > now)?.user_id;
+    }
+    const user = owner && await ctx.db.get(owner);
+    if (!owner || !user) {
+      await bumpWindow(ctx.db, key, WRONG_CODES_PER_HOUR, HOUR_MS);
       await reply({ kind: "pairing", body: PAIR_CODE_BAD_REPLY });
       return "pair_code_bad";
     }
-    // One person per number: whoever paired it before loses it.
-    for (const l of links) {
-      if (l._id !== match._id && l.verified_at) await ctx.db.patch(l._id, { verified_at: undefined, linq_chat_id: undefined, updated_at: now });
+    if (links.some((l) => l.verified_at && l.user_id !== owner)) {
+      await bumpWindow(ctx.db, key, WRONG_CODES_PER_HOUR, HOUR_MS);
+      await reply({ kind: "pairing", body: PAIR_CONFLICT_REPLY });
+      return "pair_conflict";
     }
-    await ctx.db.patch(match._id, {
-      verified_at: now,
-      linq_chat_id: e.chatId,
-      pair_code_hash: undefined,
-      pair_code_expires_at: undefined,
-      opted_out_at: undefined,
-      last_refusal: undefined,
-      updated_at: now,
+    const prior = await clearPairing(ctx, owner);
+    const phone_link_id = await ctx.db.insert("phone_links", {
+      user_id: owner, handle, linq_chat_id: e.chatId, verified_at: now, created_at: now, updated_at: now,
+      text_decisions: prior?.text_decisions,
+      text_blocked: prior?.text_blocked,
+      text_deploy_failed: prior?.text_deploy_failed,
+      text_from_team: prior?.text_from_team,
     });
-    await settle({ status: "ignored", kind: "pairing", user_id: match.user_id, phone_link_id: match._id });
-    await reply({ kind: "pairing", body: PAIRED_REPLY, user_id: match.user_id, phone_link_id: match._id });
+    await settle({ user_id: owner, phone_link_id });
+    await reply({ kind: "pairing", body: pairedReply(user), user_id: owner, phone_link_id });
     return "paired";
   }
 
@@ -382,24 +411,73 @@ export const startPairing = mutation({
   },
 });
 
+/** Cancel any outstanding attempts as part of the same write as a
+ * successful pairing or unpair. Return the old settings for replacement. */
+async function clearPairing(ctx: MutationCtx, userId: Id<"users">) {
+  const links = await ctx.db.query("phone_links").withIndex("by_user", (q) => q.eq("user_id", userId)).collect();
+  for (const link of links) await deletePhoneLink(ctx, link);
+  const token = await ctx.db.query("phone_pair_tokens").withIndex("by_user", (q) => q.eq("user_id", userId)).unique();
+  if (token) await ctx.db.delete(token._id);
+  return links.find((l) => l.verified_at) ?? links[0];
+}
+
+async function livePairToken(ctx: any, token: string, now: number): Promise<Doc<"phone_pair_tokens"> | null> {
+  const hash = await hashPairToken(token);
+  const row = await ctx.db.query("phone_pair_tokens").withIndex("by_hash", (q: any) => q.eq("token_hash", hash)).unique();
+  return row && row.expires_at > now ? row : null;
+}
+
+export const startTokenPairing = mutation({
+  args: {},
+  handler: async (ctx): Promise<{ token: string; expires_at: number; line: string; pairing_id: string }> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const line = await activeLine(ctx);
+    if (!line) throw new Error("Text messages are unavailable.");
+    await spendPairingBudget(ctx, userId);
+    const token = newPairToken();
+    const expires_at = Date.now() + PAIR_CODE_TTL_MS;
+    const fields = { user_id: userId, token_hash: await hashPairToken(token), expires_at };
+    const old = await ctx.db.query("phone_pair_tokens").withIndex("by_user", (q) => q.eq("user_id", userId)).unique();
+    // The fresh row ID lets another panel retire an obsolete QR code.
+    if (old) await ctx.db.delete(old._id);
+    const pairing_id = await ctx.db.insert("phone_pair_tokens", fields);
+    return { token, expires_at, line: line.phone_number, pairing_id };
+  },
+});
+
+/** A delayed cancel from one panel must leave a newer attempt intact. */
+export const cancelTokenPairing = mutation({
+  args: { pairing_id: v.string() },
+  handler: async (ctx, { pairing_id }): Promise<boolean> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const token = await ctx.db.query("phone_pair_tokens").withIndex("by_user", (q) => q.eq("user_id", userId)).unique();
+    if (!token || token._id !== pairing_id) return false;
+    await ctx.db.delete(token._id);
+    return true;
+  },
+});
+
+export const WRONG_CODES_PER_HOUR = 5;
 export const PAIR_CODES_PER_USER_PER_HOUR = 5;
 export const PAIR_CODES_PER_NUMBER_PER_HOUR = 3;
 const HOUR_MS = 60 * 60_000;
 
-export async function issuePairCode(ctx: any, userId: Id<"users">, handle: string): Promise<{ code: string; expires_at: number; line: string | null }> {
-  // Both windows are checked before either is spent, so a refusal costs nothing.
-  const userKey = `linq-pair:user:${userId}`;
-  const numberKey = `linq-pair:number:${handle}`;
-  const waits = [
-    await windowSpent(ctx.db, userKey, PAIR_CODES_PER_USER_PER_HOUR, HOUR_MS),
-    await windowSpent(ctx.db, numberKey, PAIR_CODES_PER_NUMBER_PER_HOUR, HOUR_MS),
-  ].filter((w): w is number => w !== null);
-  if (waits.length > 0) {
-    const minutes = Math.max(1, Math.ceil(Math.max(...waits) / 60_000));
+async function spendPairingBudget(ctx: MutationCtx, userId: Id<"users">, handle?: string) {
+  const budgets: [string, number][] = [[`linq-pair:user:${userId}`, PAIR_CODES_PER_USER_PER_HOUR]];
+  if (handle) budgets.push([`linq-pair:number:${handle}`, PAIR_CODES_PER_NUMBER_PER_HOUR]);
+  const waits = await Promise.all(budgets.map(([key, max]) => windowSpent(ctx.db, key, max, HOUR_MS)));
+  const wait = Math.max(...waits.map((w) => w ?? 0));
+  if (wait) {
+    const minutes = Math.ceil(wait / 60_000);
     throw new Error(`Too many pairing codes. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`);
   }
-  await bumpWindow(ctx.db, userKey, PAIR_CODES_PER_USER_PER_HOUR, HOUR_MS);
-  await bumpWindow(ctx.db, numberKey, PAIR_CODES_PER_NUMBER_PER_HOUR, HOUR_MS);
+  for (const [key, max] of budgets) await bumpWindow(ctx.db, key, max, HOUR_MS);
+}
+
+export async function issuePairCode(ctx: any, userId: Id<"users">, handle: string): Promise<{ code: string; expires_at: number; line: string | null }> {
+  await spendPairingBudget(ctx, userId, handle);
   const now = Date.now();
   const code = newPairCode();
   const expires_at = now + PAIR_CODE_TTL_MS;
@@ -416,7 +494,7 @@ export const unpair = mutation({
   handler: async (ctx): Promise<void> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    for (const l of await ctx.db.query("phone_links").withIndex("by_user", (q) => q.eq("user_id", userId)).collect()) await ctx.db.delete(l._id);
+    await clearPairing(ctx, userId);
   },
 });
 
@@ -444,6 +522,9 @@ export type MyPhone = {
   verified: boolean;
   opted_out: boolean;
   pairing_until: number | null;
+  pairing_id?: string | null;
+  /** The current code was sent from a phone that texted STOP. */
+  pairing_opted_out?: boolean;
   text_decisions: boolean;
   text_blocked: boolean;
   text_deploy_failed: boolean;
@@ -457,7 +538,10 @@ export const myPhone = query({
   handler: async (ctx): Promise<MyPhone | null> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
-    const l = await ctx.db.query("phone_links").withIndex("by_user", (q) => q.eq("user_id", userId)).first();
+    const links = await ctx.db.query("phone_links").withIndex("by_user", (q) => q.eq("user_id", userId)).collect();
+    const l = links.find((link) => link.verified_at) ?? links[0];
+    const token = await ctx.db.query("phone_pair_tokens").withIndex("by_user", (q) => q.eq("user_id", userId)).unique();
+    const until = Math.max(token?.expires_at ?? 0, ...links.map((link) => link.pair_code_expires_at ?? 0));
     const line = await ctx.db.query("linq_lines").withIndex("by_active", (q) => q.eq("active", true)).first();
     const anchor = await findExistingAnchor(ctx, { scope_type: "user", scope_user_id: userId });
     const conversation = anchor?.conversation_id ? await ctx.db.get(anchor.conversation_id as Id<"conversations">) : null;
@@ -467,7 +551,9 @@ export const myPhone = query({
       handle: l?.handle ?? null,
       verified: !!l?.verified_at,
       opted_out: !!l?.opted_out_at,
-      pairing_until: l?.pair_code_expires_at && l.pair_code_expires_at > Date.now() ? l.pair_code_expires_at : null,
+      pairing_until: until > Date.now() ? until : null,
+      pairing_id: token && token.expires_at > Date.now() ? token._id : null,
+      pairing_opted_out: !!token?.opted_out && token.expires_at > Date.now(),
       text_decisions: l?.text_decisions ?? true,
       text_blocked: l?.text_blocked ?? true,
       text_deploy_failed: l?.text_deploy_failed ?? false,

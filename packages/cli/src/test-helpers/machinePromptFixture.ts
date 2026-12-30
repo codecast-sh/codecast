@@ -10,7 +10,7 @@ import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialo
 import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
 import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
-import { clearPromptHolds, clearResumeFailures, consumeUserRetryDedup, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive, userRetriedAt } from "../pendingPromptHold";
+import { clearPromptHolds, clearResumeFailures, consumeUserRetryDedup, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, knownResumeFailure, noteResumeFailure, resumeFailureCause, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive, userRetriedAt } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
 import { SdkStartError } from "../claudeSdk/startFailure";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
@@ -194,7 +194,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null, 
     fs, os, path, randomUUID, CONFIG_DIR: directory, EXEC_TIMEOUT_MS: 1000,
     isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
-    labelToWriteIn, holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, planMenuSteps, tellContextKept: async (_sync: unknown, conversationId: string, kept: string) => { contextKept.push({ conversationId, kept, pressed: [...events] }); }, isForcedPastDialog, isLateResend, setForcedPastDialog, userRetriedAt,
+    labelToWriteIn, holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeFailureCause, knownResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, planMenuSteps, tellContextKept: async (_sync: unknown, conversationId: string, kept: string) => { contextKept.push({ conversationId, kept, pressed: [...events] }); }, isForcedPastDialog, isLateResend, setForcedPastDialog, userRetriedAt,
     answerInWriteInField, holdsForeignDraft, leaveWriteInField,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel, settleCopyDialog: async (target: string, skip: boolean) => hooks.settled(target, skip),
     clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END,

@@ -24,6 +24,7 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["decisions", "by_user_id", "user_id"],
   ["patterns", "by_user_id", "user_id"],
   ["recovery_passes", "by_user_device", "user_id"],
+  ["account_limits", "by_user_email", "user_id"],
   // The logins of their machines' accounts, a teammate's pooled one included.
   ["device_account_names", "by_user_device", "user_id"],
   ["sync_cursors", "by_user_id", "user_id"],
@@ -44,6 +45,7 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["voiceprints", "by_user", "user_id"],
   // Their texts with codecast's line, then the paired phone itself.
   ["channel_messages", "by_user_created", "user_id"],
+  ["phone_pair_tokens", "by_user", "user_id"],
   ["phone_links", "by_user", "user_id"],
   ["suggestion_outcomes", "by_user_created", "user_id"],
   ["notifications", "by_recipient", "recipient_user_id"],
@@ -66,6 +68,28 @@ export async function deleteImageUpload(ctx: MutationCtx, image: Doc<"image_uplo
   await ctx.db.delete(image._id);
 }
 
+// A STOP outlives the link and the account it was sent to. The rules live here
+// so users.ts loads no extra file.
+const phoneHash = (handle: string) => sha256Hex(`linq-stop:${handle}`);
+
+// Older links only carry opted_out_at. Preserve those STOPs when the
+// person removes or replaces the link, just like a STOP before pairing.
+export async function phoneOptOut(ctx: QueryCtx, handle: string) {
+  const hash = await phoneHash(handle);
+  return ctx.db.query("phone_opt_outs").withIndex("by_hash", (q) => q.eq("handle_hash", hash)).unique();
+}
+
+export async function changePhoneConsent(ctx: MutationCtx, handle: string, change: "stop" | "start") {
+  const row = await phoneOptOut(ctx, handle);
+  if (change === "stop" && !row) await ctx.db.insert("phone_opt_outs", { handle_hash: await phoneHash(handle) });
+  if (change === "start" && row) await ctx.db.delete(row._id);
+}
+
+export async function deletePhoneLink(ctx: MutationCtx, link: Doc<"phone_links">) {
+  if (link.opted_out_at) await changePhoneConsent(ctx, link.handle, "stop");
+  await ctx.db.delete(link._id);
+}
+
 async function deleteOwned(
   ctx: MutationCtx,
   userId: Id<"users">,
@@ -78,7 +102,10 @@ async function deleteOwned(
       .query(table)
       .withIndex(index, (q: any) => q.eq(field, userId))
       .take(budget);
-    for (const row of rows) await ctx.db.delete(row._id);
+    for (const row of rows) {
+      if (table === "phone_links") await deletePhoneLink(ctx, row);
+      else await ctx.db.delete(row._id);
+    }
     if (table === "daemon_logs") await noteRequestedLogDelete(ctx, userId, rows.length);
     budget -= rows.length;
   }

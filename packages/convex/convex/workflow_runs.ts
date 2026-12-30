@@ -56,7 +56,7 @@ import { withAgentSessions } from "./lib/runAgentSessions";
 import { changeSessionOf } from "./lib/taskOwner";
 import { closeRunningStations, endRunFields } from "./lib/runEnd";
 import { closeDeployOfStoppedRun } from "./lib/deployRows";
-import { scheduleFailedTell, tellSpawnerRunStopped } from "./runStopTell";
+import { scheduleFailedTell, tellOwed, tellSpawnerRunStopped } from "./runStopTell";
 import { graphOfVersion, pinnedVersionOf, repinToReported, rowAtVersion, runWorkflowOf, versionToPin } from "./lib/runGraph";
 import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
@@ -1790,6 +1790,7 @@ export const liveRunsForDevice = mutation({
         .take(100);
       runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null, attempt: r.visits_reset_at ?? r.created_at })));
     }
+    await tellOwed(ctx, auth.userId, Date.now());
     return { runs, failed: await failStrandedPendingRuns(ctx, auth.userId, Date.now()) };
   },
 });

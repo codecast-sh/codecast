@@ -1027,10 +1027,12 @@ export type InboxSession = ToolBlockerRow & {
   // That rule's fallback with no last_turn_at, answered by the server
   // (pinPredatesUserMessage): a bit, not the churning timestamp.
   pin_predates_user_message?: boolean | null;
-  // When the oldest undelivered message was queued, and the oldest a person wrote (contracts/machineWait).
+  // When the oldest undelivered message was queued, the oldest a person wrote,
+  // and why the daemon is holding the head message if it explicitly held it (contracts/machineWait).
   pending_since?: number | null;
   person_waiting_since?: number | null;
   send_held?: string | null; // Why its queued message waits on a terminal screen (contracts sendHeldReason).
+  pending_hold_reason?: string | null;
   // Its current settle reached the session it reports to, answered by the
   // server (shared ownerToldThisEpisode): a worker its lead was told about.
   owner_told?: boolean | null;
@@ -3796,7 +3798,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     rowPinStale(s) ? 1 : 0,
     s.last_turn_at != null && !rowPinStale(s) ? 1 : 0,
     // Who waits on an undelivered message and since when (rowMachineWaitHeld): each moves as a message is delivered.
-    s.pending_since ?? 0, s.person_waiting_since ?? 0, s.send_held ?? "",
+    s.pending_since ?? 0, s.person_waiting_since ?? 0, s.send_held ?? "", s.pending_hold_reason ?? "",
     // The PR chip on the card: its state is what the reader acts on, so a
     // change of state must wake the card. The rest of pr_status cannot change
     // without it (a new PR carries a new number and a new state).
@@ -12585,7 +12587,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       if (row.status === "failed" || row.status === "undeliverable") row.status = "pending";
       delete row.hold_reason;
       delete row.hold_screen;
-      if (this.sessions[convId]) this.sessions[convId].send_held = null;
+      if (this.sessions[convId]) Object.assign(this.sessions[convId], { send_held: null, pending_hold_reason: null });
     }
   }),
 

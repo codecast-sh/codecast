@@ -66,6 +66,11 @@
             {
               "scheme": "https",
               "host": "codecast.sh",
+              "path": "/settings/phone"
+            },
+            {
+              "scheme": "https",
+              "host": "codecast.sh",
               "pathPrefix": "/session"
             },
             {
@@ -97,6 +102,11 @@
               "scheme": "https",
               "host": "codecast.sh",
               "pathPrefix": "/join"
+            },
+            {
+              "scheme": "https",
+              "host": "www.codecast.sh",
+              "path": "/settings/phone"
             },
             {
               "scheme": "https",

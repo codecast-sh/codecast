@@ -1,20 +1,13 @@
-// Settings › Phone on the phone (web components/settings/PhoneSettings.tsx):
-// pair this phone's number with codecast's own number, so agents can text the
-// person and the person can text their agents. The same states as the web,
-// from the same myPhone singleton and the same store actions; the screen and
-// its state logic (lib/phoneSettings) are shared, only the drawing is native.
-// The pairing code is held here, in the screen that asked: the server keeps
-// only its hash. The screen flips to paired from the feed when the text lands.
 import { useState } from 'react';
-import { ActivityIndicator, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
-import { useRouter } from 'expo-router';
+import { ActivityIndicator, Linking, Platform, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useInboxStore, useTrackedStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
 import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
-import type { PairingStart } from '@codecast/web/store/phoneSettingsSlice';
+import { usePhonePairing } from '@codecast/web/hooks/usePhonePairing';
 import { useMyPhone } from '@codecast/web/hooks/useMyPhone';
-import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import {
   AGENT_BLOCK_LABEL,
   agentRowLabel,
@@ -22,18 +15,21 @@ import {
   formatHandle,
   liveAgentBlock,
   makeAgentPrivate,
-  normalizeHandle,
+  pairingText,
+  phoneDeliveryLabel,
   phoneScreen,
-  spacedCode,
+  smsLink,
+  stoppedPairingText,
 } from '@codecast/web/lib/phoneSettings';
-import { Text as RNText, TextInput } from '@/components/Themed';
+import { RecordingMask } from '@/components/RecordingMask';
+import { Text as RNText } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
 import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, settingsStyles } from './SettingsUI';
 
-type Started = PairingStart & { handle: string };
+export const PHONE_TITLE = 'Text messages';
 
 const KINDS = [
   { key: 'text_decisions', label: 'Decisions' },
@@ -42,163 +38,100 @@ const KINDS = [
   { key: 'text_from_team', label: "Teammates' agents" },
 ] as const;
 
-function errorWords(e: unknown): string {
-  const raw = String((e as Error)?.message ?? e);
-  const m = /Uncaught Error: ([^\n]+)/.exec(raw);
-  return (m ? m[1] : raw).trim();
-}
-
-/** The Settings tab's row detail: the state in one word. */
-export function phoneDetail(phone: ReturnType<typeof useInboxStore.getState>['myPhone'] | undefined): string | undefined {
-  const s = phoneScreen(phone);
-  return s === 'paired' ? 'Paired' : s === 'pairing' ? 'Waiting' : s === 'opted_out' ? 'Texts off' : s === 'unpaired' ? 'Off' : undefined;
+export function PhoneRow({ source }: { source: 'settings' | 'notifications' }) {
+  const router = useRouter();
+  const phone = useMyPhone();
+  return (
+    <NavRow
+      icon="comment-o"
+      label={PHONE_TITLE}
+      detail={phoneDeliveryLabel(phone)}
+      onPress={() => router.push((source === 'settings' ? '/settings/phone' : '/settings/phone?source=notifications') as never)}
+    />
+  );
 }
 
 export function PhonePage() {
-  const phone = useMyPhone();
+  const { source } = useLocalSearchParams<{ source?: string }>();
+  const focused = useIsFocused();
+  const { phone, pairing, stopped, error, retry, replacing, replace, cancelReplace } = usePhonePairing(
+    source === 'notifications' || source === 'setup' ? source : 'settings',
+    focused,
+  );
   const screen = phoneScreen(phone);
-  const [started, setStarted] = useState<Started | null>(null);
-  // The press lives here, above both screens: the draft shows the pairing
-  // screen at once, and a refusal rolls it back to the form, which must still
-  // hold the number and say why.
-  const pair = usePairPress(setStarted);
-  const [typed, setTyped] = useState('');
-  if (screen === 'loading') {
-    return (
-      <SettingsScroll>
-        <ActivityIndicator style={{ marginTop: Spacing.xxl }} />
-      </SettingsScroll>
-    );
-  }
   return (
     <SettingsScroll>
-      {screen === 'unpaired' ? (
-        <PairForm line={phone!.line} pair={pair} typed={typed} setTyped={setTyped} />
-      ) : screen === 'pairing' ? (
-        <PairingWait handle={phone!.handle!} line={started?.line ?? phone!.line} started={started?.handle === phone!.handle ? started : null} pair={pair} />
+      {!replacing && (screen === 'paired' || screen === 'opted_out') ? (
+        <Paired optedOut={screen === 'opted_out'} replace={replace} />
+      ) : phone && !phone.line ? (
+        <SettingsGroup>
+          <RNView style={settingsStyles.row}>
+            <RNText style={settingsStyles.label}>Codecast’s number isn’t live yet</RNText>
+          </RNView>
+        </SettingsGroup>
+      ) : error ? (
+        <SettingsGroup footnote={error}>
+          <NavRow label="Try again" trailingIcon="refresh" onPress={retry} />
+        </SettingsGroup>
+      ) : pairing ? (
+        <PairText line={pairing.line} body={pairingText(pairing.token)} stopped={stopped} />
       ) : (
-        <Paired optedOut={screen === 'opted_out'} />
+        <ActivityIndicator style={{ marginTop: Spacing.xxl }} />
+      )}
+      {replacing && (
+        <SettingsGroup footnote="Your current phone stays paired until you send the text from the new one.">
+          <NavRow label="Cancel" trailingIcon="times" onPress={cancelReplace} />
+        </SettingsGroup>
       )}
     </SettingsScroll>
   );
 }
 
-function usePairPress(onStarted: (p: Started) => void) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const press = (typed: string) => {
-    const handle = normalizeHandle(typed);
-    if (!handle || handle.includes('@')) {
-      setError('Enter the number with its country code, like +1 415 555 0100');
-      return;
+function PairText({ line, body, stopped }: { line: string; body: string; stopped: boolean }) {
+  useTheme();
+  const [manual, setManual] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const openMessages = async () => {
+    try {
+      await Linking.openURL(smsLink(line, body, Platform.OS === 'ios' ? 'ios' : 'android'));
+      setOpened(true);
+    } catch {
+      // The native error may include the entire URL. Never report it.
+      setOpened(false);
+      setManual(true);
     }
-    setBusy(true);
-    setError(null);
-    useInboxStore
-      .getState()
-      .startPhonePairing(handle)
-      .then((r) => onStarted({ ...r, handle }))
-      .catch((e) => {
-        if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) setError(errorWords(e));
-      })
-      .finally(() => setBusy(false));
   };
-  return { press, busy, error };
-}
-
-type PairPress = ReturnType<typeof usePairPress>;
-
-function PrimaryButton({ label, busy, disabled, onPress, testID }: { label: string; busy?: boolean; disabled?: boolean; onPress: () => void; testID?: string }) {
-  const Theme = useTheme();
-  const off = disabled || busy;
-  return (
-    <TouchableOpacity
-      onPress={onPress}
-      disabled={off}
-      activeOpacity={0.7}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      testID={testID}
-      style={[styles.button, { backgroundColor: Theme.accent, opacity: off ? 0.5 : 1 }]}
-    >
-      {busy ? <ActivityIndicator color="#fff" /> : <RNText style={styles.buttonText}>{label}</RNText>}
-    </TouchableOpacity>
-  );
-}
-
-function PairForm({ line, pair, typed, setTyped }: { line: string | null; pair: PairPress; typed: string; setTyped: (v: string) => void }) {
-  const { press, busy, error } = pair;
-  return (
-    <SettingsGroup title="Your number" footnote={!line ? "Codecast's number isn't live yet" : (error ?? undefined)}>
-      <RNView style={styles.formRow}>
-        <TextInput
-          style={styles.input}
-          value={typed}
-          onChangeText={setTyped}
-          placeholder="+1 415 555 0100"
-          keyboardType="phone-pad"
-          textContentType="telephoneNumber"
-          autoComplete="tel"
-          returnKeyType="go"
-          onSubmitEditing={() => line && press(typed)}
-          testID="phone-number-input"
-        />
-      </RNView>
-      <RNView style={styles.formRow}>
-        <PrimaryButton label="Get code" busy={busy} disabled={!typed.trim() || !line} onPress={() => press(typed)} testID="phone-get-code" />
-      </RNView>
-    </SettingsGroup>
-  );
-}
-
-function PairingWait({ handle, line, started, pair }: { handle: string; line: string | null; started: PairingStart | null; pair: PairPress }) {
-  const Theme = useTheme();
-  const now = useCoarseNow(15_000);
-  const { press, busy, error } = pair;
-  const live = started && started.expires_at > now ? started : null;
-  const unpair = () =>
-    void useInboxStore.getState().unpairPhone().catch((e) => {
-      if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) showNotice("Couldn't save. Try again");
-    });
+  const copy = (value: string, notice: string) =>
+    void copyToClipboard(value).then(() => showNotice(notice)).catch(() => showNotice("Couldn't copy"));
   return (
     <>
-      <SettingsGroup title="Your number">
-        <NavRow label={formatHandle(handle)} detail="Change" trailingIcon="pencil" onPress={unpair} />
+      <SettingsGroup title="Text with codecast" footnote={stopped ? stoppedPairingText(line) : opened ? "Waiting for your text" : "Send the prefilled text to pair your phone."}>
+        <RNView style={styles.formRow}>
+          <TouchableOpacity
+            onPress={openMessages}
+            accessibilityRole="button"
+            testID="phone-open-messages"
+            style={styles.button}
+          >
+            <RNText style={styles.buttonText}>Open Messages</RNText>
+          </TouchableOpacity>
+        </RNView>
       </SettingsGroup>
-      {live ? (
-        <SettingsGroup>
-          <RNView style={styles.codeBlock} testID="phone-pair-code">
-            <RNText style={styles.caption}>Text this code</RNText>
-            <RNText style={styles.code} selectable>{spacedCode(live.code)}</RNText>
-            <RNText style={styles.caption}>to</RNText>
-            {line ? (
-              <TouchableOpacity
-                onPress={() => void copyToClipboard(line).then(() => showNotice('Number copied'))}
-                style={styles.lineButton}
-                accessibilityRole="button"
-                accessibilityLabel={`Copy ${formatHandle(line)}`}
-              >
-                <RNText style={[styles.line, { color: Theme.accent }]}>{formatHandle(line)}</RNText>
-                <FontAwesome name="copy" size={14} color={Theme.textMuted} />
-              </TouchableOpacity>
-            ) : null}
-            <RNView style={[styles.pill, { backgroundColor: Theme.bgHighlight }]}>
-              <RNText style={[styles.pillText, { color: Theme.textMuted }]}>Waiting for your text</RNText>
-            </RNView>
-          </RNView>
+      <RecordingMask>
+        <SettingsGroup title={manual ? 'Copy the number and text' : undefined}>
+          <NavRow label={formatHandle(line)} trailingIcon="copy" onPress={() => copy(line, 'Number copied')} />
+          {manual ? (
+            <NavRow label={body} trailingIcon="copy" onPress={() => copy(body, 'Text copied')} />
+          ) : (
+            <NavRow label="Show pairing text" trailingIcon="chevron-down" onPress={() => setManual(true)} />
+          )}
         </SettingsGroup>
-      ) : (
-        <SettingsGroup footnote={error ?? undefined}>
-          <RNView style={styles.formRow}>
-            <PrimaryButton label="New code" busy={busy} onPress={() => press(handle)} testID="phone-new-code" />
-          </RNView>
-        </SettingsGroup>
-      )}
+      </RecordingMask>
     </>
   );
 }
 
-function Paired({ optedOut }: { optedOut: boolean }) {
+function Paired({ optedOut, replace }: { optedOut: boolean; replace: () => void }) {
   const Theme = useTheme();
   const router = useRouter();
   const s = useTrackedStore([
@@ -262,6 +195,7 @@ function Paired({ optedOut }: { optedOut: boolean }) {
         )}
       </SettingsGroup>
       <SettingsGroup>
+        {phone.line && <NavRow label="Replace phone" trailingIcon="exchange" onPress={replace} />}
         <NavRow label="Unpair" tone="danger" trailingIcon="chain-broken" onPress={unpair} />
       </SettingsGroup>
     </>
@@ -271,15 +205,7 @@ function Paired({ optedOut }: { optedOut: boolean }) {
 const styles = themedStyles((Theme) =>
   StyleSheet.create({
     formRow: { paddingHorizontal: Spacing.lg, paddingVertical: 10 },
-    input: { fontSize: 18, paddingVertical: 8, color: Theme.text },
-    button: { borderRadius: 10, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', minHeight: 46 },
-    buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-    codeBlock: { alignItems: 'center', paddingVertical: Spacing.xl, gap: 10 },
-    caption: { fontSize: 12, color: Theme.textMuted, textTransform: 'uppercase', letterSpacing: 1.2 },
-    code: { fontSize: 40, fontWeight: '600', color: Theme.text, letterSpacing: 6 },
-    lineButton: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, paddingHorizontal: 8 },
-    line: { fontSize: 18 },
-    pill: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, marginTop: 4 },
-    pillText: { fontSize: 12 },
+    button: { backgroundColor: Theme.text, borderRadius: 10, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', minHeight: 46 },
+    buttonText: { color: Theme.bg, fontSize: 16, fontWeight: '600' },
   }),
 );

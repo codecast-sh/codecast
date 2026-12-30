@@ -1,4 +1,4 @@
-import { isClosedSession } from "@codecast/shared/contracts";
+import { rankForMachine, isClosedSession } from "@codecast/shared/contracts";
 // Claude Code account switching + mass-continue for limit-blocked sessions.
 //
 // The daemon owns the actual swap (the credential lives in the machine's
@@ -72,6 +72,9 @@ import {
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, MANUAL_SWITCH_FLIGHT_MS, dropLineHostRefused, holdsManualTarget, hostsLineWork, lineHostsRefuse } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
+import { accountChoice, placementOf } from "./lib/accountSpread";
+import { recordLimits } from "./lib/limitEvidence";
+import { isLiveStation, parentsOf } from "./lib/liveStations";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { notifySwitchAsk } from "./lib/switchAsk";
 import { poolMasks, requestedLogin } from "./lib/poolLogins";
@@ -83,7 +86,7 @@ import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines, type 
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
-import { usageMayBlockAnyModel } from "./lib/modelRoom";
+import { repin, usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
@@ -237,31 +240,6 @@ async function workerParks(
     if (parents.get(parentId)) workers.push(worker);
   }
   return { workers, parents: [...parents.values()].filter((p): p is Doc<"conversations"> => !!p), stations };
-}
-
-// Each conversation's parent, read once.
-async function parentsOf(
-  ctx: { db: any },
-  convs: Doc<"conversations">[],
-): Promise<Map<string, Doc<"conversations"> | null>> {
-  const parents = new Map<string, Doc<"conversations"> | null>();
-  for (const conv of convs) {
-    const parentId = conv.parent_conversation_id;
-    if (parentId && !parents.has(parentId)) parents.set(parentId, await ctx.db.get(parentId));
-  }
-  return parents;
-}
-
-// A workflow station nests under its run's log (lib/runLog.ts), where no agent
-// runs, and is a process of its own: it is revived as itself (jx73gnf,
-// 2026-10-23) and never dismissed with the workers. Its run waits on the park,
-// so a cleared flag reads a hand stopped on its limit as one that finished:
-// eleven onefix correctness reviews passed on nothing but Codex's limit reply,
-// and their changes went to a person to approve (2026-11-14). A station whose
-// row was dismissed or killed has left its run.
-function isLiveStation(conv: Doc<"conversations">, parents: Map<string, Doc<"conversations"> | null>): boolean {
-  const parent = conv.parent_conversation_id ? parents.get(conv.parent_conversation_id) : null;
-  return !!parent && isWorkflowRunLog(parent) && !conv.inbox_dismissed_at && !conv.inbox_killed_at;
 }
 
 async function dismissSkippedWorkersAutomatically(
@@ -1684,6 +1662,7 @@ export const switchAheadCheck = internalMutation({
       attempts: state.attempts ?? [],
       lastActionAt: state.last_action_at,
       models,
+      choice: await accountChoice(ctx, primary, online, now),
     });
     if (!decision) return { acted: "stay" };
     await insertSwitchCommands(ctx, args.user_id, {
@@ -1731,7 +1710,7 @@ export const autoSwitchCheck = internalMutation({
     const now = Date.now();
     const pass = await claimRecoveryPass(ctx, args, now);
     if (!pass) return { acted: "covered" };
-    const { online, primary: laptop } = await listOnlineDevices(ctx, args.user_id, now);
+    const { devices, online, primary: laptop } = await listOnlineDevices(ctx, args.user_id, now);
     const ownFleetHosts = new Set(online.filter(runsOwnFleet).map((d) => d.device_id));
     const hostPass = !!args.device_id;
     const listedAll = await listBlockedConversations(ctx, args.user_id, false);
@@ -1747,6 +1726,12 @@ export const autoSwitchCheck = internalMutation({
         await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: args.user_id, device_id, due_at: now });
       }
     }
+    // Before anything can end the pass: a limit message is a fact about the
+    // account, whether or not this machine may act on it. The person's pass
+    // reads every machine, so one that has gone offline since, is kept for its
+    // records or has recovery off still tells the others.
+    await recordLimits(ctx, args.user_id, hostPass ? devices.filter((d) => d.device_id === args.device_id) : devices,
+      [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept], now);
     // Every re-check this pass books is for the same machine.
     const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };
     const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop);
@@ -2082,6 +2067,7 @@ export const autoSwitchCheck = internalMutation({
     // The models the fleet mostly runs, parked sessions included: an
     // account's model-scoped week counts only for those (fleetModels).
     const fleetModelIds = await runningClaudeModels(ctx, args.user_id, now, targets);
+    const choice = await accountChoice(ctx, primary, online, now);
     const decision = decideAutoSwitch({
       now,
       // No resetCredit: a Codex reset credit clears a CODEX account's windows
@@ -2099,6 +2085,7 @@ export const autoSwitchCheck = internalMutation({
       // limit-parked sessions until the machine has a live account.
       activeDead,
       models: fleetModelIds,
+      choice,
     });
 
     if (decision.action === "wait") {
@@ -2190,7 +2177,7 @@ export const autoSwitchCheck = internalMutation({
     // human approves through the same requestAccountSwitch the manual button
     // calls, so the ask path and the manual path are one codepath.
     if (askFirst) {
-      const best = fallbackProfiles(activeProfiles, activeEmail, now, fleetModelIds)[0];
+      const best = rankForMachine(fallbackProfiles(activeProfiles, activeEmail, now, fleetModelIds), choice, now)[0];
       if (best) {
         const proposal = buildDecision("propose", best);
         const already =
@@ -2286,7 +2273,7 @@ export const pinForResume = mutation({
     const pin = conv.claude_profile ? undefined : resumePinFor(conv, device ?? undefined, Date.now());
     const rewritten = (conv.cc_account ?? undefined) !== pin;
     if (rewritten) {
-      await ctx.db.patch(conv._id, { cc_account: pin, cc_account_auto: true });
+      await ctx.db.patch(conv._id, repin(conv, pin));
       console.log(
         `pinForResume: ${conv._id} parked (${conv.pending_api_error_kind}) on pin "${conv.cc_account}" — resuming under ${pin ? `"${pin}"` : "the keychain login"}`,
       );
@@ -2415,6 +2402,7 @@ export const sweepStaleApiErrorFlags = internalMutation({
         pending_api_error_kind: undefined,
         pending_api_error_at: undefined,
         limit_resets: undefined,
+        session_limit: undefined,
       });
       swept++;
     }
@@ -2644,10 +2632,16 @@ export const listAccountProfiles = query({
     const reads = new PoolReads(ctx);
     reads.knowDevices(userId, ownDevices);
     const masks = await poolMasks(ctx, userId);
-    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => ({
-      ...masks.profile(p, d.device_id),
-      ...(lineHostsRefuse(p.email) ? { line_refused: true } : {}),
-    })));
+    const online = shown.filter((d) => isDeviceOnline(d, now));
+    for (const d of shown) {
+      // Screens name the account a machine moves to next, ranked again as the meters move (switchTargets).
+      const choice = await accountChoice(ctx, d, online, now, ownDevices);
+      profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => ({
+        ...masks.profile(p, d.device_id),
+        ...placementOf(p, choice),
+        ...(lineHostsRefuse(p.email) ? { line_refused: true } : {}),
+      })));
+    }
     return {
       devices: shown
         .map((d) => ({
@@ -2658,6 +2652,8 @@ export const listAccountProfiles = query({
           line_host: hostsLineWork(d),
           online: isDeviceOnline(d, now),
           active_email: masks.email(d.cc_accounts?.active_email),
+          // The account its sessions run on, which the keychain login need not be.
+          fleet_email: masks.email(fleetAccount(d.cc_accounts, now).email),
           // When the current login took over: a session whose last call predates
           // it restarts on a cache that belongs to another account.
           active_since: d.cc_accounts?.active_since,

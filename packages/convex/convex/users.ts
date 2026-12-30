@@ -1,4 +1,5 @@
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
+import { limitLeft } from "./lib/modelRoom";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
@@ -593,6 +594,7 @@ export const daemonHeartbeat = mutation({
         ...(args.provider_key_pubkey !== undefined ? { provider_key_pubkey: args.provider_key_pubkey } : {}),
         ...(args.managed_provider_ids !== undefined ? { managed_provider_ids: args.managed_provider_ids } : {}),
         ...(args.cloud_agent_blocks !== undefined ? { cloud_agent_blocks: args.cloud_agent_blocks.length ? args.cloud_agent_blocks : undefined } : {}),
+        ...(args.agent_clis !== undefined ? { agent_clis: args.agent_clis } : {}),
         ...(args.settings !== undefined ? { settings: args.settings } : {}),
         cli_version: args.version,
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),
@@ -862,7 +864,7 @@ async function stampStarted(ctx: any, commandArgs: string | undefined, result: s
   const conv = id ? await ctx.db.get(id) : null;
   if (!conv) return;
   if (started.cc_account_left && conv.cc_account === started.cc_account_left) {
-    await ctx.db.patch(conv._id, { cc_account: undefined, cc_account_auto: undefined });
+    await ctx.db.patch(conv._id, { cc_account: undefined, cc_account_auto: undefined, ...limitLeft(conv) });
   }
   if (!started.worktree_path || conv.worktree_path === started.worktree_path) return;
   await ctx.db.patch(conv._id, {

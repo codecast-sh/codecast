@@ -42,6 +42,23 @@ export function isWindowRolled(w: { resets_at?: number } | undefined | null, now
   return !!w && w.resets_at != null && w.resets_at <= now;
 }
 
+/** Whether a reading measured the 5 hour window. A token probe or an update that
+ *  answers with the week alone does not, nor one still carrying a window that
+ *  had rolled when it was taken. */
+export function readsSession(usage: CcUsage | undefined | null): boolean {
+  return !!usage?.session && !isWindowRolled(usage.session, usage.fetched_at);
+}
+
+/** Two readings of one account as one: the newer, with the other's 5 hour
+ *  window when only the other measured one that is still open. */
+export function mergeReadings(a: CcUsage | undefined | null, b: CcUsage | undefined | null, now: number): CcUsage | undefined {
+  if (!a || !b) return a ?? b ?? undefined;
+  const [newer, older] = b.fetched_at > a.fetched_at ? [b, a] : [a, b];
+  if (readsSession(newer) || !readsSession(older) || isWindowRolled(older.session, now)) return newer;
+  // Credits that read as available beside a spent window are the older reading's to tell.
+  return { ...newer, session: older.session, ...(older.session!.percent >= 100 ? { extra: older.extra } : {}) };
+}
+
 /** A window's utilization AS OF `now`: 0 once it has rolled, since a fresh
  * window starts empty. The one place display and decision logic agree on what
  * a stale snapshot still means. */
@@ -487,7 +504,7 @@ export function describeLimitRecovery(r: LimitRecoveryFacts): string {
       : `On a limit: this machine asks before switching, and ${hop}${resetNote}.`;
   }
   if (r.recovery.auto_switch && best) {
-    return `On a limit: auto-switch hops to the freshest of ${hop} and continues parked sessions${resetNote}.`;
+    return `On a limit: auto-switch hops to the best of ${hop} and continues parked sessions${resetNote}.`;
   }
   if (r.recovery.auto_continue) {
     return `On a limit: sessions park and resume on their own when the window resets${resetNote}; ${hop}${
@@ -612,81 +629,6 @@ export function restartShareOfRemaining(
   // A spent window has no room to divide by; the honest answer is "all of it".
   if (remaining === 0) return Infinity;
   return reloadCostTokens(contextTokens) / remaining;
-}
-
-type ProposalDevice = {
-  online?: boolean;
-  is_remote?: boolean;
-  active_email?: string;
-  // Either spelling: the server row uses cc_*, the web roster uses the short names.
-  cc_recovery_ask?: boolean | null;
-  cc_auto_switch?: boolean | null;
-  cc_auto_continue?: boolean | null;
-  ask_first?: boolean | null;
-  auto_switch?: boolean | null;
-  auto_continue?: boolean | null;
-  profiles?: ReadonlyArray<{
-    name?: string;
-    email?: string;
-    usage?: CcUsage | null;
-    login_expired_at?: number | null;
-  }>;
-  auto_switch_state?: { last_decision?: RecoveryDecision | null } | null;
-};
-
-function recoveryFlagsOf(d: ProposalDevice): {
-  cc_recovery_ask?: boolean | null;
-  cc_auto_switch?: boolean | null;
-  cc_auto_continue?: boolean | null;
-} | null {
-  const ask = d.cc_recovery_ask ?? d.ask_first;
-  const auto = d.cc_auto_switch ?? d.auto_switch;
-  const cont = d.cc_auto_continue ?? d.auto_continue;
-  if (ask === undefined && auto === undefined && cont === undefined) return null;
-  return { cc_recovery_ask: ask, cc_auto_switch: auto, cc_auto_continue: cont };
-}
-
-/** The account switch a machine has recommended and is waiting on, if any.
- * Only an online primary machine can carry one out, so only those count; with
- * several, the newest ask wins. The one reading shared by the blocked sessions
- * banner and the per-session park card, so both surface the same question.
- *
- * A machine that is not in ask mode does not surface a stored ask: auto mode
- * switches on its own, and a proposal left over from an earlier setting would
- * ask for an approval that will never be the thing that happens.
- *
- * When `now` is passed and the device carries its profiles, the target is the
- * account a fresh ranking would pick, and the percent is that account's live
- * standing. The stored sentence is a snapshot; the meters move, and a frozen
- * "56% used" was still on screen after that account's week had pegged. */
-export function pendingProposal(
-  devices: ReadonlyArray<ProposalDevice> | undefined | null,
-  now?: number,
-): RecoveryDecision | null {
-  let newest: RecoveryDecision | null = null;
-  for (const d of devices ?? []) {
-    if (d.online === false || d.is_remote) continue;
-    const stored = d.auto_switch_state?.last_decision;
-    if (stored?.kind !== "propose") continue;
-    const flags = recoveryFlagsOf(d);
-    if (flags && recoveryModeOf(flags) !== "ask") continue;
-    let decision = stored;
-    if (now != null && d.profiles) {
-      const best = fallbackProfiles(d.profiles, d.active_email, now)[0];
-      // Nothing left to recommend: a spent or signed-out target is not an ask.
-      if (!best?.email) continue;
-      const pct = usageStanding(best.usage, now).percent;
-      decision = {
-        ...stored,
-        target_name: best.name ?? best.email,
-        target_email: best.email,
-        target_percent: pct ?? undefined,
-        from_email: stored.from_email ?? d.active_email,
-      };
-    }
-    if (!newest || decision.at > newest.at) newest = decision;
-  }
-  return newest;
 }
 
 // Which Claude account a launch runs on when the account it would land on is

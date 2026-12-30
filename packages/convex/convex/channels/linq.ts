@@ -12,6 +12,7 @@
 // rather than opening one. openChat exists for the link rule (a chat's first
 // message may carry no link, Linq error 1005) and is pinned to our line.
 import { v } from "convex/values";
+import { phoneOptOut } from "../accountDelete";
 import { internalAction, internalMutation, internalQuery } from "../functions";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -171,8 +172,13 @@ export const planDelivery = internalQuery({
     const line = await ctx.db.query("linq_lines").withIndex("by_active", (q) => q.eq("active", true)).first();
     if (!line) return { go: false, reason: "no active codecast line" };
     const link = row.phone_link_id ? await ctx.db.get(row.phone_link_id) : null;
-    // STOP is final for everything but the one confirmation of it.
-    if (link?.opted_out_at && row.kind !== "compliance") return { go: false, reason: "opted out" };
+    // A queued send must never reach a phone the person has since replaced.
+    if (row.phone_link_id && !link?.verified_at && row.kind !== "compliance") return { go: false, reason: "unpaired" };
+    // Only explicit compliance replies can go out after STOP.
+    const handle = link?.handle ?? row.handle;
+    if (row.kind !== "compliance" && (link?.opted_out_at || (handle && await phoneOptOut(ctx, handle)))) {
+      return { go: false, reason: "opted out" };
+    }
     const chatId = row.linq_chat_id ?? link?.linq_chat_id;
     if (!chatId) return { go: false, reason: "no chat: codecast never texts a number first" };
     return {

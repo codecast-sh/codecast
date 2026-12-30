@@ -9,6 +9,7 @@ import { apiPost, apiUpload, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { checkoutRepository } from "./checkoutWords.js";
 import { logTail, parseRunnerVerdict, type RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
+import { mapLimit } from "@codecast/shared/async";
 import { parseDuration } from "@codecast/shared/time";
 import { execFileAsync, execFileSync } from "./proc.js";
 import { failureLines, failureReport, gitHistory, NO_HISTORY, type CiLeaseRow, type CiRunRow, type History } from "./ciFailures.js";
@@ -69,6 +70,9 @@ async function requireMainCommit(repository: string, sha: string): Promise<void>
   if (!verified) throw new Error(`${sha} is not on main: ask again with cast ci request ${sha} --landing <branch>`);
 }
 
+/** How many of a verdict's job logs are uploaded at once. */
+const LOG_UPLOADS = 12;
+
 /** A job's log, its tail gzipped, uploaded as this caller's own (record claims it): the storage id. */
 async function uploadLog(deps: PublishDeps, file: string): Promise<string> {
   const body = zlib.gzipSync(logTail(fs.readFileSync(file)));
@@ -86,14 +90,15 @@ export async function recordVerdict(deps: PublishDeps, file: string, log: (line:
   if ("problems" in parsed) throw new Error(`${file} breaks the verdict contract:\n  ${parsed.problems.join("\n  ")}`);
   const v: RunnerVerdict = parsed.verdict;
   const dir = path.dirname(path.resolve(file));
-  const jobs = [];
-  for (const j of v.jobs) {
+  // Side by side: one after another, the 35 logs of a run took up to two and a half minutes to store on a busy backend
+  // (2026-12-29), while its verdict and its host waited.
+  const jobs = await mapLimit(v.jobs, LOG_UPLOADS, async (j) => {
     const logFile = j.log ? path.join(dir, j.log) : null;
     const has = o.logs !== false && !!logFile && fs.existsSync(logFile);
     if (o.logs !== false && logFile && !has) log(`${j.name}: no log at ${j.log}; recording the job without one`);
     const { log: _l, ...rest } = j;
-    jobs.push({ ...rest, ...(has ? { log_storage_id: await uploadLog(deps, logFile!) } : {}) });
-  }
+    return { ...rest, ...(has ? { log_storage_id: await uploadLog(deps, logFile!) } : {}) };
+  });
   return apiPost(deps, "/cli/ci/record", {
     repository: v.repository, sha: v.sha, name: v.name, run_kind: v.kind, host: v.host, run_id: v.run_id,
     started_at: v.started_at, status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}),

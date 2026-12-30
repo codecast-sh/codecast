@@ -21,11 +21,12 @@ const { act } = React;
 
 // Each enqueued command gets an id; its outcome is whatever the test sets for it.
 const sent: string[] = [];
+const replaced: (string | undefined)[] = [];
 const outcomes = new Map<string, unknown>();
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({
   ...convexReact,
-  useMutation: () => async (args: { op: string }) => { sent.push(args.op); return { command_id: `cmd${sent.length}` }; },
+  useMutation: () => async (args: { op: string; replaces?: string }) => { sent.push(args.op); replaced.push(args.replaces); return { command_id: `cmd${sent.length}` }; },
   useQuery: (_ref: unknown, args: { command_id?: string } | "skip") => (args === "skip" ? undefined : outcomes.get(args.command_id!) ?? { state: "pending" }),
 }));
 
@@ -61,6 +62,34 @@ test("check again after a failed sign-in start shows the machine's login, and th
   outcomes.set(`cmd${sent.length}`, { state: "done", login: "signed_out" });
   await render();
   assert.equal(hook.view.state, "signed_out");
+
+  // A login is there (its token ran out, or this machine did not say): no sign-in leaves without the person's confirm.
+  for (const login of ["expired", "signed_in", "unreachable"]) {
+    await act(async () => { await hook.recheck(); });
+    outcomes.set(`cmd${sent.length}`, { state: "done", login });
+    await render();
+    const before = sent.length;
+    await act(async () => { await hook.signIn(); await hook.signIn({ deviceCode: true }); });
+    assert.equal(sent.length, before, `${login}: nothing sent`);
+  }
+  // Shown as signed out, signed in elsewhere since: the machine starts nothing and answers its state, which is
+  // reviewed before the next start, in its browser and with a code. Each start says what the person was shown.
+  for (const deviceCode of [false, true]) {
+    await act(async () => { await hook.recheck(); });
+    outcomes.set(`cmd${sent.length}`, { state: "done", login: "signed_out" });
+    await render();
+    await act(async () => { await hook.signIn({ deviceCode }); });
+    assert.deepEqual([sent.at(-1), replaced.at(-1)], ["start", "none"]);
+    outcomes.set(`cmd${sent.length}`, { state: "done", login: "expired", account: "alex@acme.dev" });
+    await render();
+    await render();
+    assert.deepEqual([hook.view.state, hook.replaces, hook.waiting, hook.prompt], ["expired", "login", false, null]);
+    const before = sent.length;
+    await act(async () => { await hook.signIn({ deviceCode }); });
+    assert.equal(sent.length, before, "the changed login is reviewed first");
+    await act(async () => { await hook.signIn({ deviceCode, over: "login" }); });
+    assert.deepEqual([sent.at(-1), replaced.at(-1)], ["start", "login"]);
+  }
 
   await act(async () => { root.unmount(); });
 

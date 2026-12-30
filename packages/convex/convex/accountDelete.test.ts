@@ -19,6 +19,7 @@ describe("purgeAccountPass", () => {
         { _id: "rp2", user_id: ME, device_id: "host", started_at: 1 },
         { _id: "rp3", user_id: MATE, started_at: 1 },
       ],
+      account_limits: [{ _id: "al1", user_id: ME, email: "me@x.org", limit_until: 2, limit_seen_at: 1 }, { _id: "al2", user_id: MATE, email: "me@x.org", limit_until: 2, limit_seen_at: 1 }],
       device_account_names: [{ _id: "dan1", user_id: ME, device_id: "mac", profiles: [{ name: "work", email: "me@x.org" }] }, { _id: "dan2", user_id: MATE, device_id: "mac", profiles: [] }],
       notifications: [{ _id: "n1", recipient_user_id: ME }],
       team_memberships: [{ _id: "tm1", user_id: ME }],
@@ -46,6 +47,7 @@ describe("purgeAccountPass", () => {
     expect(purged.length).toBe(250);
     expect(rows("conversations").map((r: any) => r._id)).toEqual(["mateconv"]);
     expect(rows("recovery_passes").map((r: any) => r._id)).toEqual(["rp3"]);
+    expect(rows("account_limits").map((r: any) => r._id)).toEqual(["al2"]);
     expect(rows("device_account_names").map((r: any) => r._id)).toEqual(["dan2"]);
     expect(rows("notifications")).toEqual([]);
     expect(rows("team_memberships")).toEqual([]);

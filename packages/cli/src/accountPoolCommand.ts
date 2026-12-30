@@ -41,7 +41,7 @@ const relabel = (current: Map<string, string[]>, teamIds: string[], pool: string
     return [id, [...labels].sort()];
   }));
 
-const POOL_NOTE: Record<string, string> = { line: "the team's line hosts" };
+const POOL_NOTE: Record<string, string> = { line: "the team's line hosts", cloud: "all the team's cloud machines" };
 
 export async function shareAccount(name: string, names: string[], o: { yes?: boolean; pool?: string }, publishInventory: () => Promise<void>): Promise<void> {
   const { backend, myTeams, pickTeams } = await devicesKit();

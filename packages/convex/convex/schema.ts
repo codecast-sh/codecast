@@ -1435,6 +1435,10 @@ export default defineSchema({
     // Why a queued message is held on a terminal screen only a person can clear:
     // its delivery_disposition_reason (lib/queueWait.ts). Unset while none is.
     send_held: v.optional(v.string()),
+    // Why a queued message is held for any other cause (its folder is missing, its
+    // agent is not installed): the same column, on a row with no screen. Never set
+    // beside send_held; read both through heldMessageOf (shared machineWait).
+    pending_hold_reason: v.optional(v.string()),
     // When messages already waiting last became this machine's to deliver: the
     // session left the start queue, finished a move, or changed machine. No
     // message counts as waiting on the machine before it (lib/queueWait.ts).
@@ -1458,6 +1462,13 @@ export default defineSchema({
     // readers never scan the transcript. Absent on a park stamped before this field
     // existed (spendCapsOf scans its tail then). Cleared with pending_api_error.
     limit_resets: v.optional(v.array(v.number())),
+    // The newest 5 hour limit banner of the current park: when the window it
+    // names resets, and when it was printed. Written and cleared with limit_resets.
+    // Every park carries its own, so a recovery pass weighs all of them for the
+    // accounts they name (lib/limitMarks.ts) without reading a transcript.
+    // repinned: the session was pinned to another account since, so its pin no
+    // longer says which one refused it.
+    session_limit: v.optional(v.object({ until: v.number(), at: v.number(), repinned: v.optional(v.boolean()) })),
     // When codecast last restarted this session after its context filled and
     // could not be compacted (handoff.recoverContext). A second overflow
     // inside the cooldown after a brief stays parked for a person.
@@ -2813,6 +2824,8 @@ export default defineSchema({
     // dialog, so the person deciding what to do sees what it saw. Set and
     // cleared together with delivery_disposition_reason.
     delivery_hold_screen: v.optional(v.string()),
+    // The status an automatic "continue" had when the healer closed it for age.
+    expired_from: v.optional(v.string()),
     // The person chose "Send anyway" on a held message: the next delivery
     // types it past the dialog check, once.
     delivery_force: v.optional(v.boolean()),
@@ -3266,6 +3279,9 @@ export default defineSchema({
     // retrying until unblocked or every account is spent. Legacy per-machine form of users.cc_recovery_mode
     // (read only while that is unset); the heartbeat never writes these.
     cc_auto_switch: v.optional(v.boolean()),
+    // The agent CLIs installed on this machine (AgentClientId), heartbeat-reported.
+    // Unset: not known (an older daemon, or no login PATH recorded there).
+    agent_clis: v.optional(v.array(v.string())),
     // Same-account resume once the limit window resets (no switch). Only an
     // explicit true turns it on; unset is off (recoveryModeOf). Shares cc_auto_switch_state.
     cc_auto_continue: v.optional(v.boolean()),
@@ -8857,6 +8873,11 @@ export default defineSchema({
   })
     .index("by_project_created", ["project_id", "run_created_at"])
     .index("by_run", ["run_id"]),
+
+  // A failed run whose session is still to be told, until it is (runStopTell.tellOwed). Normally empty.
+  run_failed_tells: defineTable({ user_id: v.id("users"), run: v.id("workflow_runs"), at: v.number() })
+    .index("by_user_at", ["user_id", "at"])
+    .index("by_run", ["run"]),
 
   workflow_runs: defineTable({
     user_id: v.id("users"),
