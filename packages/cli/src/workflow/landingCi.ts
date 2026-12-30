@@ -80,6 +80,8 @@ export type Probe = { sha: string; branch: string; state: "passed" | "failed" | 
  *  times, with its probes. Otherwise the station's exit and line: 4 when the pool gave no verdict. */
 export type LandingCiResult = null | { code: 2 | 4 | 7; line: string } | { split: Split };
 export type Split = { top: Show; reds: number; probes: Probe[]; runner: string };
+/** How many landings the longest stack CI passed holds, 0 with none, in `stacks` from the shortest up: what a red batch lands. */
+export const greenLength = (stacks: Probe[]) => stacks.map((p) => p.state).lastIndexOf("passed") + 1;
 
 /** The whole wait, every run of the tip included: inside ship.cast's Land timeout with the lease's line and a deploy. */
 export const LANDING_CI_MS = 25 * 60_000;
@@ -205,10 +207,10 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   let probing: Promise<void> | null = null, probesOver = false;
   /** Each probe as it stands (unjudged until it ends), and the top's last red run. */
   let probes: Probe[] = [], topRed: Show = {};
-  /** The shortest stack that is not green is red on a test the top failed: that landing's change has failed CI twice,
-   *  in two stacks, so neither the top's rerun nor a longer stack can say more. */
+  /** The first stack above the longest green one is red on a test the top failed: that landing's change has failed CI
+   *  twice, in two stacks, so neither the top's rerun nor a longer stack can say more. */
   const decided = () => {
-    const first = probes.find((p) => p.state !== "passed");
+    const first = probes[greenLength(probes)];
     return first?.state === "failed" && shareFailure(first.show, topRed);
   };
   /** Asks for the stacks longer than the holder's own, once, when the pool has the top's rerun. */

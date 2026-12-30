@@ -5,9 +5,9 @@
 // holder's own tip, then the holder with its first mate, and so on. A landing is blamed on two red runs that hold it:
 // the top's, and that of the shortest red stack, on a test they share. A top with no second verdict in time blames
 // nobody by itself, and the green stacks still land. Main takes the longest stack proven green, and the
-// first red one is blamed on the landing it added: the holder exits 7 with the brief, a mate gets the brief as a marker
+// first red one above it is blamed on the landing it added: the holder exits 7 with the brief, a mate gets the brief as a marker
 // commit on land-red/<run> (its waiting station reads it, landBatch.ts waitingLanding, and exits 7), with a blocker on
-// its task. Landings after it get nothing and keep their places. A stack with no verdict, or red only where main is red
+// its task. A stack CI passed lands whatever a shorter one said, and the blame starts above it. Landings after it get nothing and keep their places. A stack with no verdict, or red only where main is red
 // too, blames nobody: the green stacks below it still land. With none, a stack with no verdict holds as when the pool
 // does not answer (exit 4, poolHold), and one red only where main is exits 2.
 import { GIT_PUSH } from "../gitPush.js";
@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
 import { undoneChanges, type Exec } from "../lineMerge.js";
-import { failingJobs, failureLabels, landingCi, ownVerdict, readGate, redBrief, shareFailure, type Gate, type LandingCiArgs, type Probe, type Show, type Split } from "./landingCi";
+import { failingJobs, failureLabels, greenLength, landingCi, ownVerdict, readGate, redBrief, shareFailure, type Gate, type LandingCiArgs, type Probe, type Show, type Split } from "./landingCi";
 import { batchNames, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
 import { quickJudge, type QuickStep } from "./quickTests";
 
@@ -149,8 +149,11 @@ export async function blameBatch(o: {
   const failed = `CI (${runner}) failed ${reds > 1 ? "twice " : ""}on`;
   const stack = [o.tip, ...o.stacked.map((b) => b.commit)];
   const verdicts: Probe[] = [...o.split.probes, { sha: stack.at(-1)!, branch: `land/${o.runId}`, state: reds > 1 ? "failed" : "unjudged", show: o.split.top, why: "it is red once, and its second run gave none in time" }];
-  let landed = 0;
-  while (verdicts[landed].state === "passed") landed++;
+  // CI passed that exact tree, every landing below it included, so a shorter stack red or unjudged under it holds
+  // nothing back: on 2026-12-30 a flaky test on the first 2 kept a green 4 off main (ct-121840's batch).
+  const landed = greenLength(verdicts);
+  const passedOver = verdicts.slice(0, landed).filter((v) => v.state !== "passed").length;
+  if (passedOver) o.log(`CI (${runner}) passed the first ${landed} of the batch together, so ${passedOver} shorter stack${passedOver > 1 ? "s" : ""} it did not pass hold${passedOver > 1 ? "" : "s"} nothing back`);
   const first = verdicts[landed];
   const below = landed ? `the first ${landed} (${batchNames(o.runId, o.task, o.stacked.slice(0, landed - 1))})` : "";
   const keep = (why: string, code: 2 | 4 = 2): { code: 2 | 4; line: string } | Kept => {
