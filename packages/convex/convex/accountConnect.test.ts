@@ -202,4 +202,73 @@ describe("connecting an existing account", () => {
     await s.t.run((ctx) => ctx.db.insert(table as any, { [field]: s.fresh } as any));
     expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
   });
+
+  test("what signing in and opening the app write on the account is not something held", async () => {
+    const s = await setup();
+    await s.authed.mutation(api.users.storePushToken, { push_token: "ExponentPushToken[1]" });
+    await s.authed.mutation(api.users.storeVoipPushToken, { voip_push_token: "v" });
+    await s.authed.mutation(api.users.adoptTimezone, { timezone: "Europe/Paris" });
+    await s.authed.mutation(api.users.updateProfile, { name: "Sam", bio: "", title: "", status: "available" });
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(true);
+  });
+
+  test.each([
+    ["a claimed handle", (s: S) => s.authed.mutation(api.users.claimUsername, { username: "sam-home" })],
+    ["a bio", (s: S) => s.authed.mutation(api.users.updateProfile, { bio: "Builds boats" })],
+    ["another address", (s: S) => s.authed.mutation(api.users.addAlternateEmail, { email: "sam@work.example" })],
+    ["a linked GitHub", (s: S) => s.t.run((ctx) => ctx.db.patch(s.fresh, { github_id: "42", github_username: "sam" }))],
+  ] as Array<[string, (s: S) => Promise<unknown>]>)("%s made after the code went out keeps the account", async (_label, make) => {
+    const s = await setup();
+    await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
+    await knownCode(s);
+    await make(s);
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
+    await expect(s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).rejects.toThrow("in use");
+    await expect(s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE })).rejects.toThrow("in use");
+    expect(await s.t.run((ctx) => ctx.db.get(s.fresh))).not.toBeNull();
+    expect(await ownerOf(s)).toBe(s.fresh);
+  });
+
+  test("a GitHub sign-in fills the GitHub fields itself, a wider GitHub grant is a connection", async () => {
+    const s = await setup();
+    await s.t.run(async (ctx) => {
+      await ctx.db.patch(s.apple, { provider: "github", providerAccountId: "77" });
+      await ctx.db.patch(s.fresh, { github_id: "77", github_username: "sam", github_avatar_url: "a", github_access_token: "x", github_scopes: ["read:user", "user:email"] });
+    });
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(true);
+    await s.t.run((ctx) => ctx.db.patch(s.fresh, { github_scopes: ["read:user", "user:email", "repo", "read:org"] }));
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
+  });
+
+  const addLogin = (s: S, provider: string, providerAccountId: string) => s.t.run((ctx) => ctx.db.insert("authAccounts", { userId: s.fresh, provider, providerAccountId } as any));
+
+  test("an account with two sign-ins is asked for no code", async () => {
+    const s = await setup();
+    await addLogin(s, "google", "g-1");
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
+    await expect(s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE })).rejects.toThrow("more than one way");
+  });
+
+  test("a sign-in added after the code went out gets no access, and neither does one that took its place", async () => {
+    const s = await setup();
+    await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
+    await knownCode(s);
+    const google = await addLogin(s, "google", "g-1");
+    const open = () => s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" });
+    await expect(open()).rejects.toThrow("more than one way");
+    expect(await ownerOf(s)).toBe(s.fresh);
+    await s.t.run((ctx) => ctx.db.delete(s.apple));
+    await expect(open()).rejects.toThrow("expired");
+    expect((await s.t.run((ctx) => ctx.db.get(google)))!.userId).toBe(s.fresh);
+  });
+
+  test("one Apple ID used on the phone and the web is one sign-in, and both rows move", async () => {
+    const s = await setup();
+    await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
+    await knownCode(s);
+    const web = await addLogin(s, "apple", "apple-1");
+    expect(await s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).toEqual({ connected: true });
+    expect(await ownerOf(s)).toBe(s.original);
+    expect((await s.t.run((ctx) => ctx.db.get(web)))!.userId).toBe(s.original);
+  });
 });

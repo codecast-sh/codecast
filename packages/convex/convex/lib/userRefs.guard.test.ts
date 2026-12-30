@@ -4,7 +4,7 @@
 // holds, or bookkeeping.
 import { expect, test } from "bun:test";
 import schema from "../schema";
-import { BOOKKEEPING, HELD, USER_REFS } from "./userRefs";
+import { BOOKKEEPING, HELD, PLAIN_USER_FIELDS, USER_REFS } from "./userRefs";
 
 const isPerson = (v: any): boolean => v?.kind === "union" ? v.members.some(isPerson) : v?.kind === "id" && v.tableName === "users";
 const tables = Object.entries<any>((schema as any).tables).map(([table, def]) => ({
@@ -26,4 +26,6 @@ test("every listed index exists and starts on its field, and no entry is stale",
     && tables.find((t) => t.table === r.table)?.indexes.find((i) => i.indexDescriptor === r.index)?.fields[0] !== r.field);
   expect(wrong).toEqual([]);
   expect([...BOOKKEEPING].filter((t) => !byPerson.some((r) => r.table === t))).toEqual([]);
+  const fields = tables.find((t) => t.table === "users")!.fields;
+  expect([...PLAIN_USER_FIELDS].filter((f) => !(f in fields))).toEqual([]);
 });
