@@ -168,8 +168,14 @@ the open decisions by `by_task`.
   asking session is told once which pages closed or could not be closed.
   `cast publish set <page> --team` closes a page by hand
   (`audienceChange`; `set -` takes a list, `--dry-run` changes nothing). A list
-  includes decisions addressed directly to the page owner and leaves open a
-  page another readable decision shows too (`lib/pagesShown.ts`). If a team
+  includes decisions readable through direct shares or session ownership
+  and leaves open a page another readable decision shows too (`lib/pagesShown.ts`).
+  A derived page-to-decision index stores references only; the shared mutation
+  writer maintains it and lookup checks the live decision's readability.
+  The first signed-in list lookup starts a one-time automatic legacy fill in
+  small, spaced pages. Lists refuse until its final page marks completion;
+  no production admin key or manual backfill is needed. A per-page lookup
+  bound gives the same generic refusal. If a team
   decision is unreadable or the proposed gate drops a decision, the list
   preflight leaves every page unchanged with the same generic refusal.
   Named single-page closes are unchanged. The closing mutation checks the
