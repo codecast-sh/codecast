@@ -27,6 +27,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadScaledMs } from "../machineLoad.js";
+import { isPidAliveStrict as isPidAlive } from "../pidAlive.js";
 import { acceptsConnections } from "./ports.js";
 
 export interface ChromeInstance {
@@ -386,19 +387,5 @@ export async function stopChrome(
   if (isPidAlive(pid)) throw new ChromeStopError(pid, killTimeoutMs);
 }
 
-/** Returns true if a process with `pid` is alive. Cheap; uses signal 0.
- *  Stricter than pidAlive.ts on purpose: a probe that fails for a reason other
- *  than "gone" or "not yours" is thrown, because stopChrome must not read a
- *  failed probe as an exit, and lockFile.ts must not read one as a dead holder. */
-export function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fff_ffff) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ESRCH") return false;
-    if (code === "EPERM" || code === "EACCES") return true;
-    throw err;
-  }
-}
+// The strict probe: stopChrome must not read a failed probe as an exit.
+export { isPidAlive };

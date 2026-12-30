@@ -34,7 +34,7 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveCastInvocation } from "../castInvocation.js";
-import { isPidAlive } from "../workspace/chrome.js";
+import { isPidAliveStrict as isPidAlive } from "../pidAlive.js";
 import { asComputerError, ComputerError, computerErrorFromWire } from "./errors.js";
 import { helperAppPath, materializeHelperApp, withPrepareLock } from "./helperApp.js";
 import { spawnObserved, type ObservedLaunch } from "./launchObserver.js";

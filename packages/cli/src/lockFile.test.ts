@@ -61,6 +61,20 @@ describe("acquireFileLock", () => {
     expect(fs.existsSync(lock)).toBe(false);
   });
 
+  it("never takes a lock whose holder it could not probe", async () => {
+    const stamp = JSON.stringify({ pid: process.pid, at: Date.now() });
+    fs.writeFileSync(lock, stamp);
+    const kill = spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("probe failed"), { code: "EIO" });
+    });
+    try {
+      await expect(acquireFileLock(lock, { waitMs: 200 })).rejects.toThrow("probe failed");
+    } finally {
+      kill.mockRestore();
+    }
+    expect(fs.readFileSync(lock, "utf-8")).toBe(stamp);
+  });
+
   it("still reclaims a lock whose holder outlived staleMs", async () => {
     fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() - 10_000 }));
     const release = await acquireFileLock(lock, { waitMs: 10_000, staleMs: 1_000 });

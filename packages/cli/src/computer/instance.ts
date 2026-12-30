@@ -20,7 +20,7 @@ import * as path from "node:path";
 import { atomicWriteFile } from "../atomicWrite.js";
 import { acquireFileLock } from "../lockFile.js";
 import { execFileSync } from "../proc.js";
-import { isPidAlive } from "../workspace/chrome.js";
+import { isPidAliveStrict as isPidAlive } from "../pidAlive.js";
 import { computerHome } from "./helperApp.js";
 import { COMPUTER_PROTOCOL_VERSION, type ComputerProviderCapabilities } from "./types.js";
 
