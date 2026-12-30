@@ -1,6 +1,7 @@
 // Pure shared pieces for CC account switching — safe to import from schema.ts,
 // the mutations (accountSwitch.ts), and tests. No server/_generated imports.
 
+import { recoveryDecisionValidator } from "./lib/recoveryDecisionValidator";
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./lib/blockedWorkers";
@@ -37,6 +38,10 @@ import {
 export { isWindowRolled, livePercent, worstUsagePercent, isUsageExhausted, fallbackProfiles, switchUsagePercent, usageStanding, standingLabel, recoveryModeOf };
 export type { UsageStanding, RecoveryMode };
 export type { CcUsage };
+
+export function freshCodexMeter(usage: CcUsage | null | undefined, now: number): boolean {
+  return !!(usage && (usage.session || usage.weekly) && now - usage.fetched_at < 30 * 60_000);
+}
 
 // Per-account usage snapshot the daemon probes from the OAuth usage API
 // (percentages + reset times only — non-secret). Mirrors CcUsageSnapshot in
@@ -96,6 +101,8 @@ const ccAccountsFields = {
   waiting_for_restart: v.optional(v.array(v.string())),
   active_email: v.optional(v.string()),
   active_uuid: v.optional(v.string()),
+  // The daemon understands codex_switch and owns this login.
+  can_switch: v.optional(v.boolean()),
   // When the active account last changed on that machine. A usage snapshot
   // of the active account counts as evidence only if fetched after this;
   // a limit park stamped before it belongs to the previous login.
@@ -402,9 +409,22 @@ export function parkedOnActiveAccount(
   return !!pinned?.email && !!fleet.email && pinned.email === fleet.email;
 }
 
-// Codex logins are per machine and are never pushed to a remote, so a remote
-// device answers for its own panes exactly like a local one — no is_remote
-// exemption here, unlike the Claude pin.
+// Hosts can keep a separate ChatGPT login. Match both member and workspace
+// before relying on a host to follow the primary's next login.
+export type LoginDevice = {
+  device_id: string;
+  is_remote?: boolean;
+  codex_accounts?: { active_email?: string; active_uuid?: string } | null;
+};
+
+export function followsCodexLogin(owner: string | undefined | null, primary: LoginDevice, devices: readonly LoginDevice[]): boolean {
+  if (!owner || owner === primary.device_id) return true;
+  const host = devices.find(d => d.device_id === owner);
+  const login = primary.codex_accounts;
+  return !!host?.is_remote && !!login?.active_email && host.codex_accounts?.active_email === login.active_email &&
+    (!login.active_uuid || host.codex_accounts.active_uuid === login.active_uuid);
+}
+
 type CodexDevice = {
   codex_accounts?: { active_email?: string; profiles: Array<{ name: string; email?: string }> } | null;
 };
@@ -521,6 +541,13 @@ export const ccAutoSwitchStateValidator = v.object({
   attempts: v.optional(v.array(v.object({ profile: v.string(), at: v.number() }))),
   exhausted_at: v.optional(v.number()),
   next_check_at: v.optional(v.number()),
+  codex_proposal: v.optional(v.object({ profile: v.string(), from: v.string(), to: v.string(), count: v.number() })),
+  codex_unmetered_hosts: v.optional(v.array(v.string())),
+  codex_pending: v.optional(v.object({
+    decision: v.optional(recoveryDecisionValidator),
+    resume: v.optional(v.object({ id: v.id("conversations"), owner: v.string(), parked_at: v.number(), client_id: v.optional(v.string()) })),
+    command: v.id("daemon_commands"), at: v.number(), keys: v.array(v.string()), to: v.string(),
+  })),
   // A booked throttleContinueCheck (see accountSwitch.ts): a fresh throttle
   // park books one only when none is already booked for the future.
   throttle_check_at: v.optional(v.number()),
@@ -541,31 +568,9 @@ export const ccAutoSwitchStateValidator = v.object({
       bucket: v.number(),
     }),
   ),
-  // The recovery decision most recently taken or proposed, so the park card
-  // and the notification can EXPLAIN what happened instead of the account
-  // silently changing. Written by autoSwitchCheck on every switch, continue,
-  // proposal (ask-first mode) and exhaustion. `target_percent` is the chosen
-  // account's standing (usageStanding.percent); absent means stale/unknown,
-  // the same "no confident number" the meters show.
-  last_decision: v.optional(
-    v.object({
-      kind: v.union(
-        v.literal("switch"),
-        v.literal("propose"),
-        v.literal("continue"),
-        v.literal("exhausted"),
-      ),
-      at: v.number(),
-      target_email: v.optional(v.string()),
-      target_name: v.optional(v.string()),
-      target_percent: v.optional(v.number()),
-      from_email: v.optional(v.string()),
-      parked_count: v.optional(v.number()),
-      // The window whose limit pegged on the account being left, e.g.
-      // "Fable (7d)" — what the human sees on the meter that closed.
-      pegged_window: v.optional(v.string()),
-    }),
-  ),
+  last_decision: v.optional(recoveryDecisionValidator),
+  // A Codex switch must preserve Claude proposals and manual holds.
+  codex_decision: v.optional(recoveryDecisionValidator),
 });
 
 // Paced plain-continue recovery. Two park kinds (see apiErrorBanner.ts) are
@@ -1166,6 +1171,10 @@ export async function listOnlineDevices(
     .collect();
   const user = await ctx.db.get(userId);
   const online = devices.filter((d) => isDeviceOnline(d, now)).map((d) => withPersonRecovery(d, user));
+  return { devices, online, primary: primaryOnlineDevice(online) };
+}
+
+export function primaryOnlineDevice(online: Doc<"devices">[]) {
   // A reservation keeps automatic placement off a machine, so an unreserved
   // machine is preferred. It does not take away the keychain: when every
   // local machine is reserved (a person reserving their own laptop against
@@ -1176,10 +1185,9 @@ export async function listOnlineDevices(
   // its account and starts nothing (lib/recordsHold.ts).
   const rank = (d: Doc<"devices">) =>
     (isReservedDevice(d) ? 2 : 0) + ((d.cc_accounts as any)?.active_email ? 0 : 1);
-  const primary = online
+  return online
     .filter((d) => !d.is_remote && !isCiReservation(d) && !isRecordsReservation(d))
     .sort((a, b) => rank(a) - rank(b) || b.last_seen - a.last_seen)[0];
-  return { devices, online, primary };
 }
 
 // The named device, if its daemon can still take a sign-in or mint flow. Both
