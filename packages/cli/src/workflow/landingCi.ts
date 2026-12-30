@@ -32,8 +32,8 @@ export type LandingCiArgs = {
   /** The gate as the batch read it (landBatch.ts batchMates): a batch stacked because the gate was on is judged by
    *  that answer, never landed untested because a second read said off. */
   gate?: Gate;
-  /** A batch's shorter stacks, the holder's own tip first: at the top's first red, CI runs on each (probes) beside the
-   *  top's rerun to find the first red one. The holder's own is asked for ahead of the rerun: with one CI machine they
+  /** A batch's shorter stacks, the holder's own tip first: at the top's first red, CI runs on them (probes, in rounds:
+   *  splitPoints) beside the top's rerun to find the first red one. The holder's own is asked for ahead of the rerun: with one CI machine they
    *  queue one behind another, and it is the run that can land something. The station gets them (`split`) in place of a
    *  brief and blames by them (landSplit.ts) once they say whose the red is, the top is red again, or the budget ends;
    *  a rerun that passes first lands the whole batch and drops them. */
@@ -82,6 +82,19 @@ export type LandingCiResult = null | { code: 2 | 4 | 7; line: string } | { split
 export type Split = { top: Show; reds: number; probes: Probe[]; runner: string };
 /** How many landings the longest stack CI passed holds, 0 with none, in `stacks` from the shortest up: what a red batch lands. */
 export const greenLength = (stacks: Probe[]) => stacks.map((p) => p.state).lastIndexOf("passed") + 1;
+
+/** How many of a red batch's shorter stacks CI runs on in one round, beside the top's rerun: the pool has four machines. */
+export const PROBES_AT_ONCE = 7;
+/** Which of a red batch's shorter stacks to ask CI for next, by index: of those not `tried` between the longest green
+ *  one and the shortest red one above it, all when they fit in one round, else a round's worth spread evenly, so two
+ *  rounds find the red landing among 24. None once nothing is left between the two. */
+export function splitPoints(probes: Array<Pick<Probe, "state">>, tried: ReadonlySet<number>): number[] {
+  const green = probes.map((p) => p.state).lastIndexOf("passed") + 1;
+  const red = probes.findIndex((p, i) => i >= green && p.state === "failed");
+  const open = probes.map((_, i) => i).slice(green, red < 0 ? undefined : red).filter((i) => !tried.has(i));
+  if (open.length <= PROBES_AT_ONCE) return open;
+  return Array.from({ length: PROBES_AT_ONCE }, (_, k) => open[Math.floor(((k + 1) * open.length) / (PROBES_AT_ONCE + 1))]);
+}
 
 /** The whole wait, every run of the tip included: inside ship.cast's Land timeout with the lease's line and a deploy. */
 export const LANDING_CI_MS = 25 * 60_000;
@@ -136,14 +149,12 @@ export function shareFailure(a: Show, b: Show): boolean {
   return failuresOf(a).some((f) => among.includes(f));
 }
 
-/** Whether a turn is about the holder's own tip alone, with no batch made: CI has passed it, failed it or is on it
- *  already, from an earlier turn or a batch it was stacked in (the same commit, landBatch.ts carryCommits). A pass lands
- *  now and a red is its first of two, where a batch on top would be a new commit to pay CI for. */
-export async function ownVerdict(o: Pick<LandingCiArgs, "post" | "tip" | "unmarked"> & { repository: string; runner: string | null }): Promise<boolean> {
+/** Whether CI passed the holder's own tip already, in an earlier turn or in a batch it was stacked in (the same commit,
+ *  landBatch.ts carryCommits): with few behind it, it lands now rather than wait for a run of the batch (landSplit.ts). */
+export async function ownPass(o: Pick<LandingCiArgs, "post" | "tip" | "unmarked"> & { repository: string; runner: string | null }): Promise<boolean> {
   const show = (sha: string): Promise<Show> => o.post("/cli/ci/show", { repository: o.repository, sha });
   try {
-    const own = await show(o.tip), request = landingRequest(own);
-    if (passed(own, o.runner) || (request && (request.status !== "completed" || request.conclusion === "failure"))) return true;
+    if (passed(await show(o.tip), o.runner)) return true;
     return !!o.unmarked && passed(await show(o.unmarked), o.runner);
   } catch { return false; } // landingCi reads it again, and refuses on what it cannot read
 }
@@ -239,9 +250,14 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     const run = (i: number, asked?: () => void) => probe(prefixes[i], i + 1, asked).then(async (p) => { probes[i] = p; await confirmBlame(); if (decided()) settle(); });
     let own: Promise<void> = Promise.resolve();
     await new Promise<void>((asked) => { own = run(0, asked).then(asked); });
-    const rest = new Promise<void>((done) => {
-      longer = () => { longer = () => {}; void Promise.all(prefixes.slice(1).map((_, i) => run(i + 1))).then(() => done()); };
-    });
+    const tried = new Set([0]);
+    const rounds = async () => {
+      for (let next = splitPoints(probes, tried); next.length && !probesOver && !settled; next = splitPoints(probes, tried)) {
+        next.forEach((i) => tried.add(i));
+        await Promise.all(next.map((i) => run(i)));
+      }
+    };
+    const rest = new Promise<void>((done) => { longer = () => { longer = () => {}; void rounds().then(() => done()); }; });
     probing = Promise.race([enough, Promise.all([own, rest]).then(() => {})]);
   };
   /** The top got no second verdict: a batch goes by its probes, a landing alone holds. */

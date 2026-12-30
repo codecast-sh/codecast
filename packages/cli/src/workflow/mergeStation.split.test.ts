@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "../proc.js";
 import { T, setup } from "./mergeStation.testkit";
 import type { Exec } from "../lineMerge";
+import { PROBES_AT_ONCE, splitPoints } from "./landingCi";
 import { RUN, fast, line, mate, mateLands, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 
 // A red batch split (landSplit.ts): CI red twice on a batch's top runs once on every shorter stack at once; main takes
@@ -247,6 +248,51 @@ describe("cast ship land holding the lease: a red batch split", () => {
       for (const m of [w.two, w.three]) expect(onOrigin(s, `refs/heads/land/${m.run}`)).toBe(m.sha);
     } finally { s.done(); }
   }, T);
+
+  test("a holder CI already passed takes the line with it when four wait", async () => {
+    const s = setup();
+    try {
+      const main = s.main(), head = s.branch("feature.txt", "new\n");
+      line(s, [2, 3, 4, 5].map((i) => mate(s, `run_${i}`, [[`${i}.txt`, "x\n"]]).place));
+      const p = pool(s, { red: () => false, passedBefore: (_has, sha) => sha === head });
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(p.asks).toEqual([s.originMain()]);
+      expect(subjects(s, `${main}..${s.originMain()}`).length).toBe(5);
+    } finally { s.done(); }
+  }, T);
+
+  test("a red batch of 24 is split in two rounds of at most seven: 17 land, the 18th gets the brief, the rest keep their places", async () => {
+    const s = setup();
+    try {
+      const main = s.main(), head = s.branch("feature.txt", "new\n");
+      const behind = Array.from({ length: 23 }, (_, i) => i + 2);
+      line(s, behind.map((i) => mate(s, `run_${i}`, [[`${i}.txt`, "x\n"]], `ct-${i}`).place));
+      const p = pool(s, { red: (has) => has("18.txt") });
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(subjects(s, `${main}..${s.originMain()}`).length).toBe(17);
+      expect(blockers(s)).toEqual(["ct-18"]);
+      // The top twice, the holder's own, and two rounds.
+      expect(p.asks.length).toBeLessThanOrEqual(3 + 2 * PROBES_AT_ONCE);
+      expect(onOrigin(s, "refs/heads/land/run_19")).not.toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("wherever the red landing sits in 24, two rounds find it", () => {
+    for (let red = 0; red < 23; red++) {
+      const probes = Array.from({ length: 23 }, () => ({ state: "unjudged" as "passed" | "failed" | "unjudged" }));
+      const tried = new Set([0]);
+      probes[0].state = red === 0 ? "failed" : "passed";
+      let rounds = 0;
+      for (let next = splitPoints(probes, tried); next.length; next = splitPoints(probes, tried)) {
+        rounds++;
+        expect(next.length).toBeLessThanOrEqual(PROBES_AT_ONCE);
+        for (const i of next) { tried.add(i); probes[i].state = i < red ? "passed" : "failed"; }
+      }
+      expect(rounds).toBeLessThanOrEqual(2);
+      expect(probes.map((p) => p.state).lastIndexOf("passed") + 1).toBe(red);
+      expect(probes[red].state).toBe("failed");
+    }
+  });
 
   test("a stack CI already passed counts as passed without a run", async () => {
     const s = setup();

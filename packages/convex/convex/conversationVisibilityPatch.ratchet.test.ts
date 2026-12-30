@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkRatchet, codeOnly } from "@codecast/shared/ratchet";
+import { checkRatchet, codeOnly } from "../../shared/ratchet";
 import { join } from "node:path";
 
 // CONVERSATION VISIBILITY PATCH RATCHET.
