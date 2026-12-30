@@ -33,9 +33,14 @@ const BUDGETS: Record<string, number> = {
   "pendingMessages.ts": 110,
 };
 
+// Room above each budget. Most budgets are main's own count, so without it any change that adds one small shared
+// file fails here, and two that each pass alone fail together. What this test guards against is a heavy graph
+// coming back, which adds files by the hundred. Growth inside the room needs no edit above.
+const ROOM = 8;
+
 for (const [entry, budget] of Object.entries(BUDGETS)) {
-  test(`${entry} loads at most ${budget} convex files statically`, () => {
+  test(`${entry} loads at most ${budget} convex files statically (and ${ROOM} of room)`, () => {
     const files = [...staticClosure(join(import.meta.dir, entry))].filter((f) => f.startsWith(`${import.meta.dir}/`));
-    expect(files.length).toBeLessThanOrEqual(budget);
+    expect(files.length).toBeLessThanOrEqual(budget + ROOM);
   });
 }
