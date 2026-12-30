@@ -17,7 +17,7 @@
 
 import React from "react";
 import { toast } from "sonner";
-import { ArrowRightLeft, Archive, CheckCircle2, CircleDot, Moon, Square, Tag, X } from "lucide-react";
+import { ArrowRightLeft, Archive, CircleDot, Moon, Tag, X } from "lucide-react";
 import { DeviceDot, DeviceIcon, RUNNING_HERE_ROW, RunningHereTag, deviceDisplayName, deviceWakesOnUse } from "./DeviceBadge";
 import { useBulkMoveSessions, useMoveTargets } from "../hooks/useBulkMoveSessions";
 import { CtxHeader, CtxItem, CtxMenuClose, CtxSeparator, CtxSub, CtxSubContent, CtxSubTrigger } from "./ui/context-menu";
@@ -27,8 +27,7 @@ import { labelSessions } from "../lib/labelSessions";
 import { fileSessionsAsRest } from "../store/undoActions";
 import { useMenuTarget } from "../lib/hoverTarget";
 import { SwitchReview } from "./consequential/ConsequentialSwitch";
-import { killReviewOf } from "./consequential/killReview";
-import type { TaskRow } from "./triggerTasks";
+import { killReviewIn } from "./consequential/killReview";
 
 /** The device rows of a "Move to…" submenu: laptops, team machines, then cloud hosts. */
 export function MoveToDeviceItems({ sessions, onDone }: { sessions: any[]; onDone?: () => void }) {
@@ -141,9 +140,6 @@ export function BulkSessionMenuItems({
         </CtxSubContent>
       </CtxSub>
       <CtxSeparator />
-      <CtxItem icon={CheckCircle2} onSelect={() => { fileSessionsAsRest(sessions.map((s) => s._id), "done"); onClear?.(); }}>
-        Mark {n} done
-      </CtxItem>
       <CtxItem icon={CircleDot} onSelect={() => { fileSessionsAsRest(sessions.map((s) => s._id), "needs_input"); onClear?.(); }}>
         Mark {n} needs you
       </CtxItem>
@@ -153,12 +149,7 @@ export function BulkSessionMenuItems({
       <CtxSeparator />
       {onStash && (
         <CtxItem icon={Archive} onSelect={() => { onStash(sessions.map((s) => s._id)); onClear?.(); }}>
-          Stash {n} sessions
-        </CtxItem>
-      )}
-      {onClose && (
-        <CtxItem icon={X} shortcut="session.close" onSelect={() => { onClose(sessions.map((s) => s._id)); onClear?.(); }}>
-          Close {n} sessions
+          Hide {n} sessions
         </CtxItem>
       )}
       {onKill && (
@@ -224,14 +215,14 @@ export function InboxSelectionBar({
         </DropdownMenu>
         {onStash && (
           <button type="button" className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-sol-text hover:bg-sol-bg-highlight" onClick={() => { onStash(sessions.map((s) => s._id)); onClear(); }}>
-            <Archive className="h-3 w-3" /> Stash
+            <Archive className="h-3 w-3" /> Hide
           </button>
         )}
         {onKill && (
           <KillSelection sessions={sessions} onKill={onKill} onClear={onClear} />
         )}
         <button type="button" title="Leave selection" className="ml-1.5 inline-flex items-center gap-1.5 rounded bg-sol-text px-2 py-0.5 font-semibold text-sol-bg hover:opacity-90" onClick={onClear}>
-          Done <KeyCap size="xs">Esc</KeyCap>
+          Clear <KeyCap size="xs">Esc</KeyCap>
         </button>
       </div>
     </div>
@@ -240,7 +231,7 @@ export function InboxSelectionBar({
 
 /** Kill for one session or a selection: it ends at once (restore brings it
  *  back) unless it would cut a turn off or cancel a trigger or a queued
- *  message, which opens the review first (killReviewOf). */
+ *  message, which opens the review first (killReviewIn). */
 export function KillSelection({ sessions, onKill, onClear, item, label }: {
   sessions: InboxSession[];
   onKill: (ids: string[]) => void;
@@ -251,18 +242,18 @@ export function KillSelection({ sessions, onKill, onClear, item, label }: {
 }) {
   const [reviewing, setReviewing] = React.useState(false);
   const kill = () => { setReviewing(false); onKill(sessions.map((s) => s._id)); onClear(); };
-  const review = killReviewOf(sessions, Object.values(useInboxStore.getState().agentTasks ?? {}) as TaskRow[]);
+  const review = killReviewIn(useInboxStore.getState(), sessions);
   const asks = !!review;
   return (
     <>
       {item ? (
         // Keeping the menu open while the review shows keeps this item, and the review it owns, mounted.
-        <CtxItem danger icon={Square} onSelect={(e) => { if (asks) { e.preventDefault(); setReviewing(true); } else kill(); }} data-bulk-kill>
-          {label ?? `Kill ${sessions.length} sessions`}
+        <CtxItem shortcut="session.close" icon={X} onSelect={(e) => { if (asks) { e.preventDefault(); setReviewing(true); } else kill(); }} data-bulk-kill>
+          {label ?? `Done with ${sessions.length} sessions`}
         </CtxItem>
       ) : (
         <button type="button" className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-sol-red hover:bg-sol-bg-highlight" onClick={() => (asks ? setReviewing(true) : kill())} aria-haspopup={asks ? "dialog" : undefined} data-bulk-kill>
-          <Square className="h-3 w-3" /> Kill
+          <X className="h-3 w-3" /> Done
         </button>
       )}
       {reviewing && review && (

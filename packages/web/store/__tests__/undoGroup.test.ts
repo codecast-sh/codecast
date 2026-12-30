@@ -67,7 +67,7 @@ describe("animatedHideSessions", () => {
     expect(IDS.map(stashed)).toEqual([true, true, true]);
     const items = getUndoHistory().items;
     expect(items).toHaveLength(1);
-    expect(items[0]!.label).toBe("Stashed 3 sessions");
+    expect(items[0]!.label).toBe("Hidden 3 sessions");
 
     expect(performUndo()).toBe(true);
     expect(IDS.map(stashed)).toEqual([false, false, false]);
@@ -77,12 +77,12 @@ describe("animatedHideSessions", () => {
     expect((await animatedHideSessions(IDS, "kill")).ids).toEqual(IDS);
     const items = getUndoHistory().items;
     expect(items).toHaveLength(1);
-    expect(items[0]!.label).toStartWith("Killed 3 sessions");
+    expect(items[0]!.label).toStartWith("Finished 3 sessions");
   });
 
   test("one row keeps the action's own label", async () => {
     await animatedHideSessions([IDS[0]!], "stash");
-    expect(getUndoHistory().items[0]!.label).toBe("Stashed “Row 0”");
+    expect(getUndoHistory().items[0]!.label).toBe("Hidden “Row 0”");
   });
 });
 

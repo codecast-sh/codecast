@@ -61,24 +61,25 @@ async function openMenu(session: InboxSession) {
     <DropdownMenu open>
       <DropdownMenuTrigger asChild><button type="button">open</button></DropdownMenuTrigger>
       <DropdownMenuContent>
-        <SessionMenuItems session={session} onClose={() => calls.push("close")} onKill={() => calls.push("kill")} />
+        <SessionMenuItems session={session} onStash={() => calls.push("hide")} onKill={() => calls.push("kill")} />
       </DropdownMenuContent>
     </DropdownMenu>,
   ));
 }
 
 describe("the session menu", () => {
-  test("a live session offers Close and Kill; Close is one press", async () => {
+  test("a live session offers Hide and Done and hides in one press", async () => {
     await openMenu(row("a"));
-    expect(itemNamed("Close")).toBeDefined();
-    expect(itemNamed("Kill session")).toBeDefined();
-    await press(itemNamed("Close")!);
-    expect(calls).toEqual(["close"]);
+    expect(itemNamed("Close")).toBeUndefined();
+    expect(itemNamed("Hide")).toBeDefined();
+    expect(itemNamed("Done")).toBeDefined();
+    await press(itemNamed("Hide")!);
+    expect(calls).toEqual(["hide"]);
   });
 
   test("Kill on a session with nothing armed or queued ends at once", async () => {
     await openMenu(row("a"));
-    await press(itemNamed("Kill session")!);
+    await press(itemNamed("Done")!);
     expect(calls).toEqual(["kill"]);
     expect(q("[data-switch-review]")).toBeNull();
   });
@@ -86,7 +87,7 @@ describe("the session menu", () => {
   test("Kill on a session with an armed trigger asks first, and kills only on the review's confirm", async () => {
     useInboxStore.setState({ agentTasks: { t1: armed("t1", "a") } } as any);
     await openMenu(row("a"));
-    await press(itemNamed("Kill session")!);
+    await press(itemNamed("Done")!);
     expect(calls).toEqual([]);
     const review = q("[data-switch-review]")!;
     expect(review).not.toBeNull();
@@ -98,7 +99,7 @@ describe("the session menu", () => {
   test("a closed session offers no Close, and keeps its Kill", async () => {
     await openMenu(row("a", { inbox_dismissed_at: NOW - 1000 }));
     expect(itemNamed("Close")).toBeUndefined();
-    expect(itemNamed("Kill session")).toBeDefined();
+    expect(itemNamed("Done")).toBeDefined();
   });
 });
 
@@ -111,7 +112,7 @@ describe("KillSelection", () => {
     await mountKill([row("a", { is_idle: false }), row("b", { has_pending: true })]);
     await press(q("[data-bulk-kill]")!);
     expect(calls).toEqual([]);
-    expect(q("[data-switch-review]")!.textContent).toContain("Kill 2 sessions");
+    expect(q("[data-switch-review]")!.textContent).toContain("Finish 2 sessions?");
     await press(q("[data-switch-cancel]")!);
     expect(calls).toEqual([]);
     await press(q("[data-bulk-kill]")!);
