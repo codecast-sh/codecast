@@ -59,8 +59,8 @@ export async function refuseOthersLeftovers(earlier: string, on: string, task: s
  */
 export async function checkEarlierTree(slug: string, earlier: string, branch: string, tips: string[], task: string, repo: string, hands?: RunHands): Promise<{ on: string | null; busy: string[] } | null> {
   const on = await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  // On the change's own branch the tree is reset to its tip rather than released.
-  const kept = on === branch ? (await import("../workspace/treePolicy.js")).heldReason(earlier) : await (await import("../worktreeGc.js")).releaseKeepReason(repo, earlier);
+  // On the change's own branch the tree is reset to its tip rather than released, so a hold on the whole host lets it go on.
+  const kept = on === branch ? (await import("../workspace/treePolicy.js")).heldItself(earlier) : await (await import("../worktreeGc.js")).releaseKeepReason(repo, earlier);
   if (kept) throw new Error(keptWords(earlier, on, kept));
   if (on === branch) return null;
   if (!on) await refuseLooseTree(slug, earlier, branch, tips);
