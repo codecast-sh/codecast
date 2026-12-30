@@ -10034,6 +10034,9 @@ export default defineSchema({
   // When each mail of the last 24 hours was taken, for the send's daily limit. Names nobody, so it outlives an account.
   account_notice_slots: defineTable({ taken_at: v.number() }).index("by_taken", ["taken_at"]),
 
+  // Which of the two sends was started. Names nobody, so it outlives every account the send went to.
+  account_notice_starts: defineTable({ kind: v.union(v.literal("send"), v.literal("named")), started_at: v.number() }).index("by_kind", ["kind"]),
+
   // One row per count of accountNotice.ts: numbers, and the sum of the list of test accounts it left out.
   account_notice_counts: defineTable({
     test_list_sum: v.string(),

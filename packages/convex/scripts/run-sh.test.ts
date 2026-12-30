@@ -344,6 +344,7 @@ test("account-mail takes no other mail, option, call or shape", async () => {
     ["count", {}, SECOND],
     ["sendNamed", {}, MAIL],
     ["sendNamed", { per_day: 1 }, SECOND],
+    ["resume", { per_day: 1 }, SECOND],
   ] as [string, object, object][]) {
     const r = await mailCall(fn, options, undefined, undefined, mail);
     expect([r.code, r.asked, r.calls]).toEqual([2, [], ""]);

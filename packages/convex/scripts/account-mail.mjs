@@ -5,8 +5,8 @@
 //   node scripts/account-mail.mjs call <function> <mail file> <test list file> <options>
 //
 // The mail file is JSON with subject, body and sum. The options are JSON: count takes vault_owner, test user_id, send
-// scope, groups, approved_number and per_day, sendNamed user_ids and approved_number, resume per_day, status and stop
-// nothing. The mail file says which of the two sends a call is about.
+// scope, groups, approved_number and per_day, sendNamed user_ids and approved_number, resume per_day (the first send alone), status
+// and stop nothing. The mail file says which of the two sends a call is about.
 import { createHash, randomUUID } from "node:crypto";
 import { call, privateFile } from "./prod-call.mjs";
 
@@ -48,6 +48,7 @@ const { subject, body, sum } = json(privateFile(mailFile, 10_000, stop), "the ma
 const mail = Object.keys(APPROVED).find((name) => APPROVED[name] === sum);
 if (!mail || sha256(`${subject}\n\n${body}`) !== sum) stop("the mail is no approved one");
 if (only && mail !== only) stop("this call is for the other mail");
+if (mail === "named" && "per_day" in options) stop("the mail to named accounts has no daily limit");
 const test_list = privateFile(listFile, 10_000, stop);
 
 if (mode === "log") {
