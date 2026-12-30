@@ -313,7 +313,7 @@ describe("line.cast template", () => {
     // Cut off with no exit code (its timeout): nothing says it landed either.
     expect(fired("ship", { outcome: "failure", ...ACME_VARS })).toEqual(["unshipped"]);
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", ...ACME_VARS })).toEqual(["ship"]);
-    expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "3", ...ACME_VARS })).toEqual(["in_line"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "36", ...ACME_VARS })).toEqual(["in_line"]);
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "5", ...EMPTY_VARS })).toEqual(["exit"]);
     for (const id of ["unshipped", "in_line"]) expect(graph.nodes.get(id)).toMatchObject({ machine: true, resume: "ship" });
     expect(graph.machine_owner).toBe("@release");

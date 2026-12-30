@@ -92,12 +92,12 @@ describe.each(["line", "prototype"] as const)("%s: an approved change Ship does 
     expect(calls.some((c) => c.route === "/cli/work/create")).toBe(false);
   }, 30_000);
 
-  test("a line still long after three more asks fails the run at Still in line, and its owner hears", async () => {
-    expect(await runWorkflow(fromShip([4, 4, 4, 4, 4]), options())).toBe("failed");
-    expect(shipRuns()).toBe(4);
+  test("a line still long after a day of asks fails the run at Still in line, and its owner hears", async () => {
+    expect(await runWorkflow(fromShip(Array(38).fill(4)), options())).toBe("failed");
+    expect(shipRuns()).toBe(37);
     expect(end()).toMatchObject({ node_id: "in_line", run_status: "failed" });
     expect(calls.find((c) => c.route === "/cli/work/create")?.body).toMatchObject({ labels: [`machine-stop:${flow}:in_line`] });
-  }, 30_000);
+  }, 120_000);
 
   test("a pull request still open after the wait raises no alarm", async () => {
     expect(await runWorkflow(fromShip(null), options())).toBe("completed");

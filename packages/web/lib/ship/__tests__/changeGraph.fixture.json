@@ -813,7 +813,7 @@
       "from": "merge",
       "to": "merge",
       "label": "still in line",
-      "condition": "outcome = failure and merge.exit_code = 4 and merge.free.visits < 3"
+      "condition": "outcome = failure and merge.exit_code = 4 and merge.free.visits < 36"
     },
     {
       "from": "merge",
