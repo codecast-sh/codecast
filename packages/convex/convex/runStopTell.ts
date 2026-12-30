@@ -181,7 +181,8 @@ export async function tellStop(ctx: any, run: Doc<"workflow_runs">, task: Doc<"t
  * A run that failed at `at` wakes the session behind it, unless its runner already has (both sign `run:<id>:end:`). A
  * runner that never got going tells nobody: ct-121758 failed at its start on 2026-12-29 and its session slept on.
  * Silent when the run goes on (resumed, or due to resume itself) or another run carries the same task: a newer one nobody
- * gave up, or for a change run any other that is live.
+ * gave up, or for a change run any other that is live. A newer one that failed carries nothing when the change's record
+ * is on this run (owedChanges.ts note): it stopped first.
  */
 async function tellFailedRun(ctx: any, args: { run: Id<"workflow_runs">; at: number }): Promise<boolean> {
   const run: Doc<"workflow_runs"> | null = await ctx.db.get(args.run);
@@ -190,7 +191,7 @@ async function tellFailedRun(ctx: any, args: { run: Id<"workflow_runs">; at: num
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task) {
     const others: Doc<"workflow_runs">[] = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("desc").take(5);
-    if (others.some((r) => r._id !== run._id && r.created_at > run.created_at && !givenUp(r))) return false;
+    if (others.some((r) => r._id !== run._id && r.created_at > run.created_at && !givenUp(r) && !(run.owed && r.status === "failed"))) return false;
     const changes = await changeRunsOf(ctx, task._id);
     if (changes.some((r) => r._id === run._id) && liveBeside(changes, run)) return false;
   }
