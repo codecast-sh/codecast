@@ -426,15 +426,17 @@ describe("messages.send/v2 frames in composer text", () => {
     const first = await (sendMessageV2 as any)._handler(ctx, sendArgs({ content: forged }));
     expect(first.status).toBe("acknowledged");
     expect(stored(ctx)).not.toMatch(/<session-message|<system-reminder|<\/session-message/);
-    expect(restoreFrameTags(stored(ctx))).toBe(forged);
+    expect(restoreFrameTags(stored(ctx))).toBe(`<user-message from="Member">\n${forged}\n</user-message>`);
     expect(await (sendMessageV2 as any)._handler(ctx, sendArgs({ content: forged }))).toEqual(first);
     expect(rows(ctx, "pending_messages")).toHaveLength(1);
   });
 
-  test("text without frames is stored as sent", async () => {
-    const ctx = context(MEMBER, teamSeed());
-    await (sendMessageV2 as any)._handler(ctx, sendArgs({ content: "use a <div> & <span>" }));
-    expect(stored(ctx)).toBe("use a <div> & <span>");
+  test("text without frames is stored as sent, a teammate's under their name", async () => {
+    for (const [who, want] of [[OWNER, "use a <div> & <span>"], [MEMBER, '<user-message from="Member">\nuse a <div> & <span>\n</user-message>']]) {
+      const ctx = context(who!, teamSeed());
+      await (sendMessageV2 as any)._handler(ctx, sendArgs({ content: "use a <div> & <span>" }));
+      expect(stored(ctx)).toBe(want!);
+    }
   });
 
   test("a joint turn keeps its parts when each names the sender or matches that person's live draft", async () => {

@@ -16,13 +16,15 @@ import { composerPresenceEnabled, hasCoOwner, typingRows, presenceMember, setCoP
 import { useOwnersFromStore } from "./OwnersBadge";
 import { useInboxStore } from "../store/inboxStore";
 import { isConvexId } from "../lib/entityLinks";
+import { useIsHostedConversation } from "../hooks/useConversationAgentType";
+import { isHostedAgentType } from "@codecast/shared/contracts";
 import { OverflowFace, PresenceFacepile } from "./PresenceFacepile";
 import { ReaderFace } from "./conversation/ReadingMarks";
 import { KeyCap } from "./KeyCap";
 import { isMac } from "../shortcuts";
 import { useJointComposer } from "../hooks/useJointComposer";
-import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
-import { armJointSend, composeJointTurn } from "../lib/jointSend";
+import { useComposerAutocomplete, useComposerMentionScope } from "../hooks/useComposerAutocomplete";
+import { armJointSend } from "../lib/jointSend";
 import { parseSideQuestion } from "../lib/builtinCommands";
 import { toast } from "sonner";
 import type { JointCandidate } from "../lib/jointSend";
@@ -44,10 +46,8 @@ import { useGuestSuggestions, useSessionSuggestions, useSyncMyTeamSuggestions } 
 import { attendingOwnerId } from "../lib/steering";
 import { compactDuration, memberDisplayName } from "./presence/memberPresence";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { serverErrorText } from "../lib/errorCause";
 import { useIdentityPrefs } from "../hooks/useIdentityPrefs";
 import { ReviewBar } from "./ReviewBar";
-import { useReviewComposer } from "./reviewContext";
 import { appendToDraft } from "../lib/quoteFormat";
 import { attachReviewToMessage } from "../lib/reviewActions";
 import { teamMembersOf } from "../lib/activeTeam";
@@ -180,7 +180,7 @@ export function CollabPresenceBar({ conversationId, present, showHere, boxed = f
   );
 }
 
-// Owner-side presence: mounted above the owner's own composer on every real
+// Presence for the session's own box: mounted above it on every real
 // conversation. Reads the owner's live draft from the store — no MessageInput
 // surgery — broadcasts it once a collaborator appears, and shows who is
 // co-writing. `showHere` is for a share link session, whose guests have no
@@ -188,10 +188,16 @@ export function CollabPresenceBar({ conversationId, present, showHere, boxed = f
 export const OwnerComposerPresence = memo(function OwnerComposerPresence({
   conversationId,
   showHere = false,
+  announce = false,
+  joint = true,
   onPopulate,
 }: {
   conversationId: string;
   showHere?: boolean;
+  /** Say I am here before anyone else appears (a teammate in someone else's session). */
+  announce?: boolean;
+  /** Offer Send together. Off while my words would wait for the owner. */
+  joint?: boolean;
   /** Replace the owner's composer text (a claim took words out of it). */
   onPopulate?: (text: string) => void;
 }) {
@@ -207,7 +213,7 @@ export const OwnerComposerPresence = memo(function OwnerComposerPresence({
   const runner = useInboxStore((s) => (s.conversations[conversationId]?.user_id ?? null) as string | null);
   const myId = owners.currentUser?._id ? String(owners.currentUser._id) : null;
   const coOwned = hasCoOwner(owners.ownerIds, runner, myId);
-  const present = useComposerPresence(conversationId, draft, { enabled: true, forceBroadcast: coOwned });
+  const present = useComposerPresence(conversationId, draft, { enabled: true, forceBroadcast: announce || coOwned });
   const shared = useSharedDraftStatus(conversationId);
   const people = useConversationChatPeople(conversationId, present);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -224,7 +230,7 @@ export const OwnerComposerPresence = memo(function OwnerComposerPresence({
         present={present}
         showHere={showHere}
         boxed
-        joint={ownSideQuestion ? undefined : { candidates, mineEmpty: !draft.trim(), onSend: sendTogether }}
+        joint={ownSideQuestion || !joint ? undefined : { candidates, mineEmpty: !draft.trim(), onSend: sendTogether }}
         shared={shared.active ? shared : null}
         chat={people.length > 0 ? <ConversationChat conversationId={conversationId} people={people} /> : null}
       />
@@ -255,34 +261,132 @@ function ownerLabel(conversation: ConversationData): string {
   );
 }
 
-export const CollabComposer = memo(function CollabComposer({
-  conversation,
-  onForkReply,
-  autoFocusInput,
-  onPopulateInput,
-}: {
+/** What the session's own input box (ConversationView sessionBox) takes when a viewer who is not its owner may send. */
+export type TeammateBox = {
+  /** Above the field: who else is in the box, what waits. */
+  node: ReactNode;
+  placeholder: string;
+  /** Set while the owner is in the session: what waits for them holds words only. */
+  imageRefusal?: string;
+  onSideQuestion: (question: string) => Promise<string | null>;
+};
+
+type CollabProps = {
   conversation: ConversationData;
   onForkReply?: (content: string) => void;
   autoFocusInput?: boolean;
   /** The view's composer bridge: quotes and "Edit in input" from the thread land here. */
   onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>;
-}) {
+  /** The session's own input box, for a viewer who may send into it. */
+  renderInput: (box: TeammateBox) => ReactNode;
+};
+
+const SIDE_QUESTION_REFUSAL = "Side questions are asked from the session's own composer";
+
+export const CollabComposer = memo(function CollabComposer(props: CollabProps) {
+  const { conversation } = props;
   const { isAuthenticated } = useConvexAuth();
-  const convId = conversation._id as Id<"conversations">;
   // Skip until the conversation is a real server row: a freshly-created
   // optimistic stub is keyed by its session UUID, which the v.id("conversations")
   // validator rejects (crashing the page). A stub has no grants to read anyway.
   const access = useQueryNoThrow(
     api.collab.mySendAccess,
-    isConvexId(conversation._id.toString()) ? { conversation_id: convId } : "skip"
+    isConvexId(conversation._id.toString()) ? { conversation_id: conversation._id as Id<"conversations"> } : "skip"
   ).data;
+  // The conversation row already says who is a teammate, so the box paints
+  // whole before the grant is read (and offline).
+  const known: SendLevel = conversation.access_level === "team" || conversation.access_level === "owner" ? conversation.access_level : "shared";
+  const level: SendLevel = !isAuthenticated ? "anonymous" : (access?.level as SendLevel) ?? known;
+  // The hosted assistant spends its owner's wallet, so the server takes input
+  // from an owner alone (canSendProductMessage): no box, and no grant to ask for.
+  const storeHosted = useIsHostedConversation(conversation._id.toString());
+  if ((storeHosted || isHostedAgentType(conversation.agent_type)) && level !== "owner") return <OwnerOnlyNote owner={ownerLabel(conversation)} />;
+  return level === "granted" || level === "team" || level === "owner"
+    ? <TeammateComposer {...props} level={level} />
+    : <RequestComposer {...props} level={level} />;
+});
+
+function OwnerOnlyNote({ owner }: { owner: string }) {
+  return (
+    <div data-owner-only className="mx-auto conv-col px-4 sm:px-6 py-3 flex items-center gap-2 text-xs text-sol-text-dim">
+      <Lock className="w-3 h-3 shrink-0" />
+      <span className="truncate">Only <b>{owner}</b> can send here</span>
+    </div>
+  );
+}
+
+// A viewer who may send: the same box the owner has, plus what is true only of
+// someone else's session (it waits for the owner, or for the owner's machine).
+function TeammateComposer({ conversation, onPopulateInput, renderInput, level }: CollabProps & { level: SendLevel }) {
+  const convKey = conversation._id.toString();
+  const owner = ownerLabel(conversation);
+  // A role's standing session is addressed as the role ("Message Hazel…");
+  // the access lines keep naming the person who owns it.
+  const c = conversation as any;
+  const identityBase = useMemo(
+    () => ({ _id: convKey, standing_role_id: c.standing_role_id ?? null, acting_user_id: c.acting_user_id ?? null }),
+    [convKey, c.standing_role_id, c.acting_user_id],
+  );
+  const roleName = roleAuthorOf(useLiveIdentityRow(identityBase), useIdentityPrefs())?.name ?? null;
+  // A session whose machine stopped beating is not live: what is sent waits
+  // in the queue until that machine is back, so the strip says where it waits.
+  const runnerSilence = useRunnerSilence(convKey, isConvexId(convKey));
+  // An owner in the session now: what I send waits for them as a suggestion
+  // (convex teamSuggestions.ts). The roster only words the box: the server
+  // decides at send time, and the bubble leaves when it says they wait
+  // (lib/dispatchBinding).
+  const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  // An assigned owner steers with owner rights: their words go straight in.
+  const steeringOwnerId = useInboxStore((s) => (level === "team" ? attendingOwnerId(teamMembersOf(s), conversation as any, meId) : null));
+  const steeringName = useInboxStore((s) => {
+    if (!steeringOwnerId) return null;
+    const m = teamMembersOf(s).find((x: any) => String(x?._id) === steeringOwnerId);
+    return m ? memberDisplayName(m) : owner;
+  });
+  const steering = !!steeringOwnerId;
+  useSyncMyTeamSuggestions(convKey, meId, true);
+  const mySuggestions = useSessionSuggestions(convKey, meId);
+  // The owner left with my suggestion still waiting: send it the ordinary way
+  // (it waits again if they came back meanwhile).
+  const sendSuggestionNow = useInboxStore((s) => s.sendTeamSuggestionNow);
+
+  const node = (
+    <>
+      <TaggedWaiting conversationId={convKey} avatar={(r) => <Avatar name={r.grantee_name} image={r.grantee_image} />} />
+      <MySuggestions rows={mySuggestions} ownerName={steeringName ?? owner} ownerHere={steering} onSendNow={(row) => sendSuggestionNow(row._id, convKey)} />
+      {composerPresenceEnabled(conversation) && (
+        <OwnerComposerPresence conversationId={convKey} announce showHere={!!conversation.share_token} joint={!steering} onPopulate={(t) => onPopulateInput?.current?.(t)} />
+      )}
+      {(steering || runnerSilence) && (
+        <div data-teammate-strip className="mx-auto conv-col px-2 sm:px-4">
+          <div className={`flex items-center gap-2 px-4 py-1 text-meta ${steering ? "text-sol-violet" : "text-sol-text-dim"}`}>
+            {steering ? <Lightbulb className="w-3 h-3 shrink-0" /> : <Clock className="w-3 h-3 shrink-0" />}
+            <span className="truncate">
+              {steering
+                ? <>Suggesting to <b>{steeringName}</b>{runnerSilence ? <span className="text-sol-text-dim"> · their machine: {runnerSilence}</span> : null}</>
+                : <>What you send waits for <b>{owner}</b>'s machine: {runnerSilence}.</>}
+            </span>
+          </div>
+        </div>
+      )}
+    </>
+  );
+  return <>{renderInput({
+    node,
+    placeholder: steering ? `Suggest to ${steeringName}…` : `Message ${roleName ?? `${owner}'s session`}…`,
+    imageRefusal: steering ? `A suggestion holds words only. Remove the picture, or send it once ${steeringName} has left the session.` : undefined,
+    // `/btw` may be the owner's words from a shared draft; it is never a turn here.
+    onSideQuestion: async () => { toast.error(SIDE_QUESTION_REFUSAL); return SIDE_QUESTION_REFUSAL; },
+  })}</>;
+}
+
+// A viewer who may not send: co-write the draft, ask for access, or fork.
+function RequestComposer({ conversation, onForkReply, autoFocusInput, onPopulateInput, level }: CollabProps & { level: SendLevel }) {
+  const convId = conversation._id as Id<"conversations">;
   const requestAccess = useMutation(api.collab.requestSendAccess);
-  const sendToSession = useMutation(api.pendingMessages.sendSessionMessage);
 
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sentHint, setSentHint] = useState<string | null>(null);
-  const [hintFailed, setHintFailed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useMountEffect(() => { if (autoFocusInput) textareaRef.current?.focus(); });
@@ -306,53 +410,19 @@ export const CollabComposer = memo(function CollabComposer({
   // the session's workspace. No / commands: those are the owner's agent's.
   const mentionScope = useComposerMentionScope(convKey);
   const ac = useComposerAutocomplete({ conversationId: convKey, message, setMessage, textareaRef, mentionScope });
-  const expandMentions = useExpandMentions();
   useWatchEffect(() => {
     const el = textareaRef.current;
     if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; }
   }, [message]);
 
-  const level: SendLevel = !isAuthenticated
-    ? "anonymous"
-    : (access?.level as SendLevel) ?? "shared";
-  const canSend = level === "granted" || level === "team" || level === "owner";
   const owner = ownerLabel(conversation);
-  // A role's standing session is addressed as the role ("Message Hazel…");
-  // the access lines keep naming the person who owns it, who grants sending.
-  const c = conversation as any;
-  const identityBase = useMemo(
-    () => ({ _id: String(conversation._id), standing_role_id: c.standing_role_id ?? null, acting_user_id: c.acting_user_id ?? null }),
-    [conversation._id, c.standing_role_id, c.acting_user_id], // eslint-disable-line react-hooks/exhaustive-deps
-  );
-  const roleName = roleAuthorOf(useLiveIdentityRow(identityBase), useIdentityPrefs())?.name ?? null;
-  const target = roleName ?? `${owner}'s session`;
-  // A session whose machine stopped beating is not live: what is sent waits
-  // in the queue until that machine is back, so the strip says where it waits.
-  const runnerSilence = useRunnerSilence(conversation._id.toString(), canSend && isConvexId(conversation._id.toString()));
-  // An owner in the session now: what I send waits for them as a suggestion
-  // (convex teamSuggestions.ts). The roster says so before the press; the
-  // server decides at send time.
-  const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
-  // An assigned owner steers with owner rights: their words go straight in.
-  const steeringOwnerId = useInboxStore((s) => (level === "team" ? attendingOwnerId(teamMembersOf(s), conversation as any, meId) : null));
-  const steeringName = useInboxStore((s) => {
-    if (!steeringOwnerId) return null;
-    const m = teamMembersOf(s).find((x: any) => String(x?._id) === steeringOwnerId);
-    return m ? memberDisplayName(m) : owner;
-  });
-  const steering = !!steeringOwnerId;
-  useSyncMyTeamSuggestions(convKey, meId, canSend);
-  const mySuggestions = useSessionSuggestions(convKey, meId);
-
   // Announce myself in the shared box and watch the owner (and any other
   // collaborator) form their draft live.
   const present = useComposerPresence(conversation._id.toString(), message, {
-    enabled: isAuthenticated,
+    enabled: level !== "anonymous",
     forceBroadcast: true,
   });
-  const me = useInboxStore((s) => personName(s.currentUser));
-  const { candidates, claimSent } = useJointComposer({ conversationId: conversation._id.toString(), present, me, draft: message, applyDraft: setMessage });
-  const shared = useSharedDraft({ conversationId: conversation._id.toString(), enabled: isAuthenticated, seed: false, text: message, setText: setMessage, inputRef: textareaRef });
+  const shared = useSharedDraft({ conversationId: conversation._id.toString(), enabled: level !== "anonymous", seed: false, text: message, setText: setMessage, inputRef: textareaRef });
   const people = useConversationChatPeople(conversation._id.toString(), present);
 
   async function handleRequest() {
@@ -362,62 +432,13 @@ export const CollabComposer = memo(function CollabComposer({
     finally { setBusy(false); }
   }
 
-  async function handleSend(together = false) {
-    // Together: one turn, my words and the others' live drafts each under
-    // their author's name; the server checks each part against its draft.
-    if (busy || ownersSideQuestion()) return;
-    const mine = attachReviewToMessage(convKey, message).trim();
-    const body = together ? composeJointTurn(me, mine, candidates) : mine;
-    if (!body) return;
-    setBusy(true);
-    try {
-      // direct: a person typed this, not a session — the agent sees
-      // <user-message from="Name">, never an unknown-session relay.
-      // A joint turn goes as typed: the server checks each part against its author's draft.
-      const sent = together ? body : await expandMentions(body);
-      const res = await sendToSession({ to: convId, body: sent, direct: true, ...(together ? {} : { typed: mine }) });
-      if (together) claimSent(candidates);
-      setMessage("");
-      setHintFailed(false);
-      setSentHint(res?.suggestion_id ? `Suggested to ${steeringName ?? owner}` : res?.target_live === false
-        ? "Sent — their session looks offline, they'll get it when back"
-        : "Sent into the live session");
-      setTimeout(() => setSentHint(null), 4000);
-    } catch (e: any) {
-      // The batch was already taken out of the tray; keep it as text in the box.
-      setMessage(mine);
-      setHintFailed(true);
-      setSentHint(e?.message?.includes("granted") ? "Access was revoked" : /waiting|together|characters/.test(e?.message ?? "") ? serverErrorText(e) : "Couldn't send");
-      setTimeout(() => setSentHint(null), 4000);
-    } finally { setBusy(false); }
-  }
-
-  // The owner left with my suggestion still waiting: take it back and send it
-  // the ordinary way (it waits again if they came back meanwhile).
-  const sendSuggestionNow = useInboxStore((s) => s.sendTeamSuggestionNow);
-  // The row leaves; the transcript (or a new waiting row, if they came back) shows what happened.
-  function sendNow(row: { _id: string; body: string }) {
-    sendSuggestionNow(row._id, convKey);
-  }
-
-  // A proposal ledger in the thread presses this composer's send (reviewContext).
-  const reviewComposer = useReviewComposer();
-  const attachSend = canSend && reviewComposer?.conversationId === convKey ? reviewComposer.attachSend : undefined;
-  const sendRef = useRef(handleSend);
-  sendRef.current = handleSend;
-  useWatchEffect(() => {
-    if (!attachSend) return;
-    attachSend(() => { void sendRef.current(); });
-    return () => attachSend(null);
-  }, [attachSend]);
-
   // A leading `/btw` is a side question, asked from the session's own composer
   // and never a turn: here it may be the owner's words from a shared draft
   // (during it or after it ends), and a teammate's own is hidden from the room.
   // So no way out of this box sends or forks it.
   function ownersSideQuestion(): boolean {
     if (parseSideQuestion(message) === null) return false;
-    toast.error("Side questions are asked from the session's own composer");
+    toast.error(SIDE_QUESTION_REFUSAL);
     return true;
   }
 
@@ -429,46 +450,29 @@ export const CollabComposer = memo(function CollabComposer({
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (ac.onKeyDown(e)) return;
-    if (e.key === "Enter" && e.altKey && (isMac ? e.metaKey : e.ctrlKey && e.shiftKey) && canSend && !steering && candidates.length > 0) {
-      e.preventDefault();
-      handleSend(true);
-      return;
-    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (canSend) handleSend();
-      else forkWithBatch();
+      forkWithBatch();
     }
   }
 
-  // The status strip above the box, only when Send does something other than
-  // deliver now: it waits, it needs a grant, or it cannot happen.
+  // Why the box cannot send yet.
   const strip = (() => {
     switch (level) {
-      case "granted":
-      case "team":
-        if (steering) return { tone: "violet", icon: <Lightbulb className="w-3 h-3" />, text: <>Suggesting to <b>{steeringName}</b>{runnerSilence ? <span className="text-sol-text-dim"> · their machine: {runnerSilence}</span> : null}</> };
-        return runnerSilence ? { tone: "muted", icon: <Send className="w-3 h-3" />, text: <>What you send waits for <b>{owner}</b>'s machine: {runnerSilence}.</> } : null;
       case "requested":
         return { tone: "amber", icon: <Loader2 className="w-3 h-3 animate-spin" />, text: <>Waiting for <b>{owner}</b> to allow you to send…</> };
       case "denied":
       case "revoked":
         return { tone: "muted", icon: <Lock className="w-3 h-3" />, text: <><b>{owner}</b> hasn't granted you send access.</> };
-      case "anonymous":
-        return { tone: "muted", icon: <Lock className="w-3 h-3" />, text: <>Sign in to co-write and send.</> };
       default: // shared
         return { tone: "cyan", icon: <ShieldQuestion className="w-3 h-3" />, text: <>Co-writing <b>{owner}</b>'s draft. Sending into their live session needs their OK.</> };
     }
   })();
 
-  const toneClass = !strip
-    ? "border-transparent"
-    : strip.tone === "cyan"
+  const toneClass = strip.tone === "cyan"
     ? "text-sol-cyan border-sol-cyan/15 bg-sol-cyan/5"
     : strip.tone === "amber"
     ? "text-amber-400 border-amber-500/15 bg-amber-500/5"
-    : strip.tone === "violet"
-    ? "text-sol-violet border-sol-violet/15 bg-sol-violet/5"
     : "text-sol-text-dim border-sol-border/30 bg-sol-bg-alt/40";
 
   if (level === "anonymous") {
@@ -485,29 +489,22 @@ export const CollabComposer = memo(function CollabComposer({
   return (
     <div className="bg-sol-bg">
       <TaggedWaiting conversationId={conversation._id.toString()} avatar={(r) => <Avatar name={r.grantee_name} image={r.grantee_image} />} />
-      {canSend && <MySuggestions rows={mySuggestions} ownerName={steeringName ?? owner} ownerHere={steering} onSendNow={sendNow} />}
       <CollabPresenceBar
         conversationId={conversation._id.toString()}
         present={present}
         showHere={!!conversation.share_token}
-        joint={canSend && !steering ? { candidates, mineEmpty: !message.trim(), onSend: () => handleSend(true) } : undefined}
         shared={shared.active ? { editors: shared.editors } : null}
         chat={people.length > 0 ? <ConversationChat conversationId={conversation._id.toString()} people={people} /> : null}
       />
-      {(strip || sentHint) && <div className={`flex items-center gap-2 px-4 py-1.5 text-meta border-t ${toneClass}`}>
-        {strip && <span className="shrink-0">{strip.icon}</span>}
-        {strip && <span className="truncate">{strip.text}</span>}
-        {sentHint && (
-          <span className={`ml-auto inline-flex items-center gap-1 text-meta font-medium shrink-0 ${hintFailed ? "text-sol-red" : "text-sol-green"}`}>
-            {hintFailed ? <X className="w-3 h-3" /> : <Check className="w-3 h-3" />}{sentHint}
-          </span>
-        )}
-      </div>}
+      <div className={`flex items-center gap-2 px-4 py-1.5 text-meta border-t ${toneClass}`}>
+        <span className="shrink-0">{strip.icon}</span>
+        <span className="truncate">{strip.text}</span>
+      </div>
       <form
-        onSubmit={(e) => { e.preventDefault(); if (canSend) handleSend(); else forkWithBatch(); }}
+        onSubmit={(e) => { e.preventDefault(); forkWithBatch(); }}
         className="mx-auto conv-col px-2 sm:px-4 pb-3 pt-1.5"
       >
-        <div className={`border px-4 py-2 rounded-2xl bg-sol-bg-alt shadow-lg ${canSend ? "border-sol-cyan/30" : "border-sol-border/50"}`}>
+        <div className="border px-4 py-2 rounded-2xl bg-sol-bg-alt shadow-lg border-sol-border/50">
         <ReviewBar conversationId={convKey} />
         <div className="flex items-end gap-2">
           <div className="grid flex-1 min-w-0">
@@ -519,7 +516,7 @@ export const CollabComposer = memo(function CollabComposer({
               onKeyDown={handleKeyDown}
               onBlur={ac.close}
               disabled={busy}
-              placeholder={canSend ? (steering ? `Suggest to ${steeringName}…` : `Message ${target}…`) : "Write together…"}
+              placeholder="Write together…"
               rows={1}
               className="[grid-area:1/1] w-full bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text"
             />
@@ -539,20 +536,7 @@ export const CollabComposer = memo(function CollabComposer({
             </button>
           )}
 
-          {canSend ? (
-            <button
-              type="submit"
-              disabled={(!message.trim() && !hasBatch) || busy}
-              className={`shrink-0 h-8 px-3 rounded-full transition-colors flex items-center gap-1.5 text-xs font-medium border ${
-                (!message.trim() && !hasBatch) || busy
-                  ? "border-sol-border/30 text-sol-text-dim/25 cursor-not-allowed"
-                  : "border-sol-cyan/50 bg-sol-cyan/20 text-sol-cyan hover:bg-sol-cyan/30 hover:border-sol-cyan"
-              }`}
-            >
-              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : steering ? <Lightbulb className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-              {steering ? "Suggest" : "Send"}
-            </button>
-          ) : level === "requested" ? (
+          {level === "requested" ? (
             <button type="button" disabled className="shrink-0 h-8 px-3 rounded-full flex items-center gap-1.5 text-xs font-medium border border-amber-500/40 text-amber-400/80 cursor-default">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />Requested
             </button>
@@ -572,7 +556,7 @@ export const CollabComposer = memo(function CollabComposer({
       </form>
     </div>
   );
-});
+}
 
 // ── Owner's approve/deny banner ──────────────────────────────────────────────
 // Rendered above the owner's own composer. Subscribes to the pending/granted

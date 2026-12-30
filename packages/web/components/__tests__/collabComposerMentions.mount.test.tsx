@@ -59,7 +59,7 @@ test("@ in a teammate's composer opens the picker and Enter inserts the referenc
   await act(async () => {
     root.render(
       <ConvexProvider client={fakeConvex()}>
-        <CollabComposer conversation={{ _id: CONV_ID, user: { name: "Owner" } } as any} onForkReply={() => {}} />
+        <CollabComposer conversation={{ _id: CONV_ID, user: { name: "Owner" } } as any} onForkReply={() => {}} renderInput={() => null} />
       </ConvexProvider>,
     );
   });

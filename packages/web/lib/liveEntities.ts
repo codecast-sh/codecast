@@ -153,6 +153,12 @@ export function ownsConversationAccount(
   return !!conv?.user_id && !!myId && String(conv.user_id) === String(myId);
 }
 
+/** A session's inbox pin: its card's when the store holds one, else the conversation copy's (a search result has no card). */
+export function inboxPinned(state: any, id: string): boolean {
+  const card = state?.sessions?.[id];
+  return card ? !!card.is_pinned : !!state?.conversations?.[id]?.inbox_pinned_at;
+}
+
 /**
  * Resolve the author of an inbox session FOR DISPLAY — or null when the session
  * is the current user's own (or the author can't be named). The inbox session

@@ -393,7 +393,7 @@ import { stubNeedsFolder } from "../lib/stubNeedsFolder";
 // Canonical entity-derivation helpers live in lib/liveEntities. Re-exported here
 // so existing call sites that import from the store keep working.
 export { resolveAssigneeInfo, resolveSessionAuthor, computePlanProgress, mergeLiveTasks } from "../lib/liveEntities";
-import { deriveDocDisplayTitle, isForeignSession } from "../lib/liveEntities";
+import { deriveDocDisplayTitle, inboxPinned, isForeignSession } from "../lib/liveEntities";
 import { feedCoverMetaKey } from "../lib/feedCatchup";
 import { coarseNowOf, INBOX_CLOCK_MS, tickCoarseClocks } from "../hooks/useCoarseNow";
 import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/settingsSections";
@@ -2448,7 +2448,7 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // Stamped (isStampedUiKey): a per-user shortcut list, so a pin made on one
   // device stays pinned on the others. Unstamped, local_wins let an empty
   // array on a second client clobber the pin (ct-51761).
-  sidebar_pins?: Array<{ kind: "project" | "view" | "channel"; id: string; label: string }>;
+  sidebar_pins?: Array<{ kind: "project" | "view" | "channel" | "session"; id: string; label: string }>;
   // The roles and sessions pinned in the app header (org-staffing.md S30,
   // lib/headerPins). A role pins by its org_roles id, a session by its
   // conversation id; the header resolves each from the anchors and sessions
@@ -7233,6 +7233,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   markOptimisticAsFailed: (convId: string, clientId: string) => void;
   markOptimisticAsRetrying: (convId: string, clientId: string) => void;
   removeOptimisticMessage: (convId: string, clientId: string) => void;
+  retireSuggestedSend: (convId: string, clientId: string) => void;
   settleOptimisticMessage: (convId: string, clientId: string) => void;
   // Swap an optimistic message's still-uploading images for their resolved
   // server records (drops the spinner) once a backgrounded upload completes.
@@ -12174,7 +12175,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   pinSession: action(function (this: Draft, id: string) {
     clearSessionSnoozeInDraft(this, id);
-    const newPinned = !this.sessions[id]?.is_pinned;
+    const newPinned = !inboxPinned(this, id);
     const now = Date.now();
     const pinnedAt = newPinned ? now : null;
     if (this.sessions[id]) {
@@ -14254,6 +14255,16 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (kept.length === pending.length) return;
     if (kept.length === 0) delete this.pendingMessages[convId];
     else this.pendingMessages[convId] = kept;
+  }),
+
+  // The send waits for the session's owner as a suggestion, so it is no turn
+  // and answered nothing: the bubble goes, and the question it was taken to
+  // answer (sendMessage) is open again.
+  retireSuggestedSend: sync(function (this: Draft, convId: string, clientId: string) {
+    delete this.questionResolutions[convId];
+    const kept = (this.pendingMessages[convId] ?? []).filter((m) => m._clientId !== clientId && m._id !== clientId);
+    if (kept.length === 0) delete this.pendingMessages[convId];
+    else if (kept.length !== this.pendingMessages[convId]!.length) this.pendingMessages[convId] = kept;
   }),
 
   // The server confirmed this send (its transcript row exists). The bubble is

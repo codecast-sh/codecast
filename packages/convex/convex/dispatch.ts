@@ -83,7 +83,6 @@ import { startHostedConversationFor } from "./assistant/start";
 import { castMachinesEnabledFor, startOnCastMachine } from "./castMachines";
 import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesSent } from "./quoteDrafts";
 import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
-import { composerSendContent } from "./sendAttribution";
 import { composerChannel } from "./pendingMessageWrites";
 import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
@@ -101,7 +100,7 @@ import {
   canFileConversation,
 } from "./buckets";
 import { advanceLocalViewRevision, runLocalCommand } from "./localFirstCommands";
-import { withoutCommandWrites } from "./lib/reconfigureWrites";
+import { teammateRename, withNameMarked, withoutCommandWrites } from "./lib/reconfigureWrites";
 import { RECEIPT_OWNS_SERVER_WRITE, hasReceiptCommandId, receiptCommandId, receiptLocalResult, receiptOrLegacyCommandId, runReceiptBackedCreate, validatedCreateContinuation } from "./dispatchReceipts";
 import { deleteRecordingRun } from "./callRecordings";
 import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./sessionOwners";
@@ -124,7 +123,7 @@ import { askLineAgentCore, editLineGraphCore, reaskDecisionCore, reaskOnRunMachi
 import { cancelRunByPerson, landAgainCore, resumeRunCore } from "./workflow_runs";
 import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
-import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
+import { parkForAttendingOwner, personSendContent, proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
 import { CHAT_THREAD_SIDE_EFFECTS, MILESTONE_VERBS, answerChosen, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, refuseOnError, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
@@ -244,7 +243,7 @@ export const dispatch = mutation({
       !(hasReceiptCommandId(result) && RECEIPT_OWNS_SERVER_WRITE.has(action))
     ) {
       const close = EXPLICIT_CLOSE_ACTIONS.has(action);
-      await applyPatches(ctx, userId, withoutCommandWrites(action, actionArgs, patches), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs), chosen: answerChosen(action, actionArgs) });
+      await applyPatches(ctx, userId, withNameMarked(action, actionArgs, withoutCommandWrites(action, actionArgs, patches)), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs), chosen: answerChosen(action, actionArgs) });
     }
 
     const out = sideEffect ? await sideEffect(ctx, userId, actionArgs, result) : undefined;
@@ -442,6 +441,7 @@ export async function applyPatches(
         if (!permitted && doc && table === "conversations") {
           permitted = await isSessionOwner(ctx, doc._id as Id<"conversations">, userId);
         }
+        if (!permitted && doc && table === "conversations") permitted = await teammateRename(ctx, userId, doc, safe);
         if (!permitted) continue;
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;
         // A hosted assistant's question is answered by its owner only, a Vault Ask first one by the asking session's owner,
@@ -1550,7 +1550,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const conversation = await ctx.db.get(convId as Id<"conversations">);
     if (!conversation) throw new Error("conversation_deleted");
     if (!(await canSendProductMessage(ctx, userId, conversation))) throw new Error("Unauthorized");
-    return await enqueuePendingMessage(ctx, conversation, userId, { content: await composerSendContent(ctx, conversation._id, userId, content), client_id: clientId, human: true, ...composerChannel(typed) });
+    return (await parkForAttendingOwner(ctx, conversation, userId, { content, clientId })) ?? await enqueuePendingMessage(ctx, conversation, userId, { content: await personSendContent(ctx, conversation, userId, content), client_id: clientId, human: true, ...composerChannel(typed) });
   },
   releaseQueued: async (ctx, userId, [convId]: [string]) =>
     releaseQueuedForUser(ctx, userId, convId as Id<"conversations">),
@@ -1594,8 +1594,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // delivery poll, and wakes the conversation (un-dismiss, completed→active).
     const stampQuotes = quoteClientIds && clientId ? quoteClientIds : undefined;
     const waiting = await quotesWaiting(ctx, conversation._id, stampQuotes);
-    const queued = await enqueuePendingMessage(ctx, conversation, userId, {
-      content: await withTaskBrief(ctx, conversation, await composerSendContent(ctx, conversation._id, userId, content), clientId),
+    const queued = (await parkForAttendingOwner(ctx, conversation, userId, { content, clientId, images: imageIds })) ?? await enqueuePendingMessage(ctx, conversation, userId, {
+      content: await withTaskBrief(ctx, conversation, await personSendContent(ctx, conversation, userId, content), clientId),
       image_storage_ids: imageIds?.length ? (imageIds as any) : undefined,
       client_id: clientId,
       human: true,
