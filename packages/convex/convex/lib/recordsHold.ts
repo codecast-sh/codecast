@@ -8,7 +8,9 @@ import { internal } from "../_generated/api";
 import { isRecordsReservation } from "@codecast/shared/contracts";
 import { isDeviceOnline } from "../ccAccountsShared";
 import { dropRecoveryWake, isRecoveryContinue, requestRemoteWake } from "../cloudWake";
+import { cancelParkedDelivery, isFencedPendingMessage } from "../executionBindings";
 import { clearHasPendingIfQuiet } from "../pendingMessages";
+import { refusesResume } from "../pendingMessageWrites";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./blockedWorkers";
 import { setDeviceAccountNames } from "./deviceAccountNames";
 
@@ -104,6 +106,12 @@ export async function releaseRecordsMachine(ctx: Ctx & { scheduler: any }, userI
   for (const c of noted) if (c.owner_device_id === device.device_id && c.session_error === RECORDS_KEPT_NOTE) await ctx.db.patch(c._id, withoutKeptNote(c));
   for (const row of await recoveryContinues(ctx, userId, device.device_id, "held")) {
     const conv: Conv | null = await ctx.db.get(row.conversation_id);
+    // Its session was killed since, or is held to its brief.
+    if (conv && refusesResume(conv, row.client_id)) {
+      if (isFencedPendingMessage(row)) await cancelParkedDelivery(ctx, row);
+      else await ctx.db.patch(row._id, { status: "cancelled" });
+      continue;
+    }
     await ctx.db.patch(row._id, { status: "pending" });
     if (!conv) continue;
     await ctx.db.patch(conv._id, { has_pending_messages: true, ...withoutKeptNote(conv) });
