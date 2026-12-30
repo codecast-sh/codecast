@@ -14,11 +14,9 @@ import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { makeFakeDb } from "./testDb";
 import { blocked, now, told, member, teams, roleWorld, nested, peer, parentWorld } from "./notifications.owners.testkit";
 
-// Under the owners model (team feature session_owners) an agent owner answers
-// a session's waits: its role through the route up, or the session that
-// started it, told directly. Nobody is rung. A wait the agent cannot hear, or
-// passes up (wait_up_at), reaches the person owners and rings them. Off the
-// flag every case is today's behaviour.
+// With session_owners, a role hears waits through its route up and a parent
+// session hears them directly. Only unheard or passed-up waits (wait_up_at)
+// ring the people who own the session. Flag-off cases cover legacy routing.
 describe("agent owners answer a session's waits", () => {
   test("a role owner hears through its route up and nobody is rung; off the flag the same wait files under the role as today", async () => {
     for (const flag of [true, false]) {
