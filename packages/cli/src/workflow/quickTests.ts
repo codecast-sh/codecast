@@ -36,9 +36,10 @@ const MAX_TIMEOUT_S = 300;
 export type QuickTest = { name: string; run: string; timeoutMs: number };
 /** Runs a command from the tree's top in a process group of its own, handed to `onChild` (mergeStation.ts). */
 export type QuickStep = (name: string, run: string, onChild: (child: ChildProcess) => void) => Promise<{ code: number; output: string }>;
-/** A commit's quick tests failed: the failing tests in one line, and the brief for its session. */
-export type QuickRed = { tests: string; brief: (head: string) => string };
-export type QuickJudge = (sha: string) => Promise<QuickRed | null>;
+/** A commit's quick tests failed: the failing tests in one line, the quick tests they are in, and the brief for its session. */
+export type QuickRed = { tests: string; names: string[]; brief: (head: string) => string };
+/** `only`: the quick tests to run, by name; all of them unless given. */
+export type QuickJudge = (sha: string, only?: string[]) => Promise<QuickRed | null>;
 
 type Job = { name: string; conclusion: "failure"; failing: CiFailure[] };
 type Result = { failed: Job } | { unrun: string } | "passed";
@@ -116,10 +117,10 @@ export function quickJudge(o: { exec: Exec; at: string; onto: string; tip: strin
     o.log(`quick test "${test.name}" could not run on ${where}: ${why}; it blames nobody, and CI judges without it`);
   };
 
-  return async (sha) => {
+  return async (sha, only) => {
     const red: Array<{ test: QuickTest; job: Job }> = [];
     try {
-      for (const test of tests) {
+      for (const test of tests.filter((t) => !only || only.includes(t.name))) {
         const r = await runOn(test, sha);
         if (r === "passed") continue;
         if ("unrun" in r) { drop(test, sha.slice(0, 10), r.unrun); continue; }
@@ -141,6 +142,7 @@ export function quickJudge(o: { exec: Exec; at: string; onto: string; tip: strin
     const said = red.map(({ test, job }) => `\`${test.run}\` said:\n${job.failing.map((f) => f.excerpt).join("\n").slice(-4000)}`).join("\n\n");
     return {
       tests: failureLabels(jobs).join("; "),
+      names: red.map((r) => r.test.name),
       brief: (head) => redBrief({ runs: [{ kind: "runner", run_kind: "landing", conclusion: "failure", started_at: 0, jobs }] }, { tip: sha, onto: o.onto }, "quick tests", head, said),
     };
   };

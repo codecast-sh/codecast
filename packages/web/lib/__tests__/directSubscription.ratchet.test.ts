@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkRatchet, countMatches, parseAllowlist } from "@codecast/shared/ratchet";
+import { checkRatchet, countMatches, parseAllowlist } from "../../../shared/ratchet";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
