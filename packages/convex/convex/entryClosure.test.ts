@@ -22,7 +22,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // shared contracts: the rule for priority cards (lib/priorityCardAccess) reads an answer's route.
 const BUDGETS: Record<string, number> = {
   "users.ts": 164, // 2026-12-29: main sat at 161. The two more are who may read a profile's activity (lib/activityAccess) and the list of rows that act as an account (lib/accountAccess, a leaf that imports nothing), shared by sign-in and account deletion
-  "conversations.ts": 204, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more
+  "conversations.ts": 205, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more. 2026-12-30: blame reads the rows of a sha within limits (lib/commitRows)
   "agentTasks.ts": 183, // 2026-12-30: main sat 7 into its room, and a doc limited to its owner is told in three small files (lib/docLimit, a leaf every access check reads; lib/limitedDoc; lib/roleDocs), which load nothing else new
   "messages.ts": 151,
   "idleSummary.ts": 150,
