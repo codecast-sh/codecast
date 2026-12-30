@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, createContext, useContext, ReactNode } from 'react';
-import { AppState, Platform, Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { Text } from '@/components/Themed';
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
@@ -20,8 +20,8 @@ import { bootMark } from './bootProfile';
 import { useFileViewerSignOut } from './fileViewerSignOut';
 import { STORE_SHOTS } from './storeShots/flag';
 import { setCatchUpToken } from './foregroundResume';
-import { failedCheckVerdict, unlockVerdict } from './biometricLock';
-import { BIOMETRIC_ENABLED_KEY, readAppLock } from './biometricSetting';
+import { unlockVerdict } from './biometricLock';
+import { BIOMETRIC_ENABLED_KEY } from './biometricSetting';
 import { BOOT_SERVER, otherServerSignedIn } from './serverConfig';
 import { scopedKey } from './serverList';
 
@@ -257,22 +257,18 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     setIsBiometricAvailable(compatible && enrolled);
   };
 
-  // A keychain that cannot be read counts as the lock being on (biometricSetting),
-  // and is read again at each return to the foreground until it answers: a push
-  // can start the app while the phone is locked, when the keychain is shut.
-  const biometricUnread = useRef(false);
+  // A keychain that cannot be read counts as the setting off: the lock must
+  // never hold the app shut over a setting it could not load.
   const checkBiometricEnabled = async () => {
-    const enabled = await readAppLock();
-    biometricUnread.current = enabled === null;
-    setIsBiometricEnabled(enabled ?? true);
-    setIsBiometricSettingLoaded(true);
+    try {
+      const enabled = await SecureStore.getItemAsync(BIOMETRIC_ENABLED_KEY);
+      setIsBiometricEnabled(enabled === 'true');
+    } catch {
+      setIsBiometricEnabled(false);
+    } finally {
+      setIsBiometricSettingLoaded(true);
+    }
   };
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (next) => {
-      if (next === 'active' && biometricUnread.current) void checkBiometricEnabled();
-    });
-    return () => sub.remove();
-  }, []);
 
   const handleOAuthSignIn = useCallback(async (provider: string) => {
     const redirectUrl = Linking.createURL('auth/callback');
@@ -393,8 +389,9 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
       });
       return unlockVerdict(result) !== 'stay';
     } catch {
-      const level = await LocalAuthentication.getEnrolledLevelAsync().catch(() => null);
-      return failedCheckVerdict(level) !== 'stay';
+      // The check itself could not run (no native module answer). Open, as for
+      // a phone with nothing enrolled: a lock nobody can pass protects nothing.
+      return true;
     }
   }, []);
 

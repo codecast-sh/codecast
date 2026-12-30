@@ -28,11 +28,3 @@ export function unlockVerdict(result: { success: boolean; error?: string }): Unl
   if (result.success) return 'unlock';
   return result.error && NOTHING_TO_CHECK.has(result.error) ? 'bypass' : 'stay';
 }
-
-/** What a check that could not run at all means. Only a phone that says it has
- *  neither biometrics nor a passcode (level 0) opens, for the same reason as
- *  above; any other phone stays locked, where Unlock tries again and Sign out
- *  is the way past a check that never works. `null`: the phone would not say. */
-export function failedCheckVerdict(enrolledLevel: number | null): UnlockVerdict {
-  return enrolledLevel === 0 ? 'bypass' : 'stay';
-}
