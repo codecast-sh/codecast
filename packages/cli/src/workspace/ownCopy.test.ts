@@ -98,7 +98,7 @@ describe("a run's own copy goes", () => {
     const r = await remove(c);
     expect(r.removed && r.line).toMatch(new RegExp(`^Removed the run's own copy ${c.tree} at ${head}, \\d+ MB, 20\\S+Z\\.$`));
     expect(fs.existsSync(c.tree)).toBe(false);
-    expect(git(c.repo, "worktree", "list")).not.toContain(c.name);
+    expect(git(c.repo, "worktree", "list")).not.toContain(c.tree);
     expect(git(c.repo, "rev-parse", c.branch)).toBe(head);
     const beside = path.join(path.dirname(c.record), fs.readdirSync(path.dirname(c.record))[0]);
     expect(files(beside)).toEqual(["marker.json", "setup-1.log", "workspace", "workspace/state.json"]);
