@@ -129,6 +129,9 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
   'http.ts "/cli/brief/get"': {
     proof: "the public read before it, which checks the api_token and hands back the brief to mark", runs: ["orgRoles.markBriefRead"],
   },
+  'http.ts "/cli/vault/redaction-digests"': {
+    proof: "the api_token, checked before the values are read; only salted digests leave", runs: ["secrets.redactionPart"],
+  },
   'http.ts "/cli/vault/redaction-values"': {
     proof: "the api_token, checked before the values are read", runs: ["secrets.redactionPart"],
   },
@@ -150,7 +153,7 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
   },
   'http.ts "/cli/artifacts/manage"': {
     proof: "the page's owner key", runs: [
-      "artifacts.appendVersion", "artifacts.applyManage", "artifacts.assetsForVersion", "artifacts.historyBySlug", "artifacts.ownerPanel",
+      "artifacts.appendVersion", "artifacts.applyManage", "artifacts.assetsForVersion", "artifacts.bySlug", "artifacts.historyBySlug", "artifacts.ownerPanel",
       "pageData.restoreSet", "pageData.setAt",
     ],
   },
