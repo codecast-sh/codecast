@@ -12,11 +12,14 @@
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
 import { fromConvexAgentType, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
+import { pickOwnerDevice } from "../deviceRouting";
+import { graphOfVersion, versionToPin } from "./runGraph";
 
 type Ctx = { db: any };
 
-/** `held`: an operator holds the machine from line runs (devices.line_hold), so its `runs` is 0. */
-export type LineSlot = { device: string; user: string; root: string; runs: number; working: number; held?: true };
+/** `held`: an operator holds the machine from line runs (devices.line_hold), so its `runs` is 0. `no_rounds`: its owner
+ *  set it to take no check rounds, so it is 0 for a flow that has one. */
+export type LineSlot = { device: string; user: string; root: string; runs: number; working: number; held?: true; no_rounds?: true };
 /** A machine that offers the checkout and takes no runs now: `missing` is the sign-in it lacks, null when it is offline. */
 export type MachineOut = { device: any; missing: { agent: string; login: string } | null };
 export type LinePool = { origin: string; subpath: string; slots: LineSlot[]; out: MachineOut[] };
@@ -128,6 +131,38 @@ export async function flowRunsAt(ctx: Ctx, workspace: string, workflowId: string
 export function flowAgents(nodes: readonly { type?: string; agent?: string }[] | null | undefined): string[] {
   const agents = (nodes ?? []).filter((n) => n.type === "agent" || n.type === "prompt").map((n) => fromConvexAgentType(String(n.agent || "claude").toLowerCase()));
   return [...new Set(agents)].sort();
+}
+
+/** The machine slot a change run's check round takes (cli machineCaps.ts ROUND_SLOT), which a machine can offer none of. */
+export const ROUND_SLOT = "change_checks";
+/** In a flow's needs: a machine that takes check rounds. */
+export const ROUND_NEED = `slot:${ROUND_SLOT}`;
+
+/** What a flow needs of the machine its run goes to: a sign-in for each of its agents (flowAgents), and a place for a check round when one of its stations takes one. */
+export function flowNeeds(nodes: readonly { type?: string; agent?: string; machine_slot?: string }[] | null | undefined): string[] {
+  return [...flowAgents(nodes), ...((nodes ?? []).some((n) => n.machine_slot === ROUND_SLOT) ? [ROUND_NEED] : [])];
+}
+
+/** Whether a run with these needs would wait on `device` for a check round it never gets: its owner set it to none. */
+export const takesNoRounds = (device: any, needs: readonly string[] | undefined): boolean =>
+  !!needs?.includes(ROUND_NEED) && device?.settings?.change_checks_per_machine === 0;
+
+/** Of what a role's own line flow needs, the place for a check round: asked of every machine its runs may go to, by whichever start (orgLine.lineLoadFor). */
+export async function lineRoundNeeds(ctx: Ctx, runner: string, slug: string): Promise<string[]> {
+  return readOnce(ctx, `line:${runner}|${slug}`, async () => {
+    const flow = await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", runner).eq("slug", slug)).first();
+    const nodes = flow ? ((await graphOfVersion(ctx, await versionToPin(ctx, flow._id)))?.nodes ?? flow.nodes) : null;
+    return flowNeeds(nodes).filter((n) => n === ROUND_NEED);
+  });
+}
+
+/** takesNoRounds of the machine a seat's runs go to when no pool takes them: the one its runner's folder is on (workflow_runs.queueRunOnDaemon). */
+export async function seatTakesNoRounds(ctx: Ctx, seat: { runner: string; project_path: string | undefined; standing: any }, needs: readonly string[], now: number): Promise<boolean> {
+  if (!needs.includes(ROUND_NEED) || !seat.project_path) return false;
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", seat.runner)).collect();
+  const gitRoot = seat.standing?.project_path === seat.project_path ? seat.standing.git_root : undefined;
+  const target = pickOwnerDevice(devices, { projectPath: seat.project_path, gitRoot, ownerDeviceId: seat.standing?.owner_device_id ?? null }, now);
+  return takesNoRounds(devices.find((d) => d.device_id === target), needs);
 }
 
 /**
@@ -249,8 +284,10 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
   const slots: LineSlot[] = [];
   for (const d of devices) {
     if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now)) continue;
+    // As a held machine is: in the pool with no room, for this flow alone, so what the pass knows of it stays as it is.
+    const add = (s: LineSlot) => slots.push(takesNoRounds(d, needs) ? { ...s, runs: 0, no_rounds: true } : s);
     const seen = known?.get(`${d.device_id}|${origin}`);
-    if (seen) { slots.push(seen); continue; }
+    if (seen) { add(seen); continue; }
     // A slot with no runs (a spent account, a full disk, an operator's hold) keeps its machine in the pool with no room,
     // so the run waits for a slot instead of falling back to the runner's own machine (Oct 24: 7 of 10 runs landed on
     // the laptop).
@@ -261,7 +298,7 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
     if (!waiting.has(user)) waiting.set(user, await runsWaitingOnAPerson(ctx, user));
     const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!), ...(d.line_hold ? { held: true as const } : {}) };
     known?.set(`${d.device_id}|${origin}`, read);
-    slots.push(read);
+    add(read);
   }
   return slots;
 }

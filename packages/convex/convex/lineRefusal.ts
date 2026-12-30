@@ -39,8 +39,9 @@ const outWords = ({ device, missing }: MachineOut) => `${placeName(device)} ${de
 function fullWords(pool: LinePool): string {
   const open = pool.slots.filter((s) => s.runs > 0);
   const held = pool.slots.filter((s) => s.held).length;
-  const none = pool.slots.length - open.length - held;
-  const idle = [...(held ? [`${held} held by an operator`] : []), ...(none ? [`${none} offering no runs now`] : []), ...pool.out.map(outWords)].join(", ");
+  const noRounds = pool.slots.filter((s) => s.no_rounds && !s.held).length;
+  const none = pool.slots.length - open.length - held - noRounds;
+  const idle = [...(held ? [`${held} held by an operator`] : []), ...(noRounds ? [`${noRounds} set to take no change runs`] : []), ...(none ? [`${none} offering no runs now`] : []), ...pool.out.map(outWords)].join(", ");
   if (!open.length) return `no line machine for ${pool.origin} takes runs now: ${idle}`;
   const working = open.reduce((n, s) => n + s.working, 0);
   return `every line machine taking runs is full: ${runs(working)} working on ${open.length} machine${open.length === 1 ? "" : "s"} with room for ${poolCap(pool)}${idle ? `; not taking runs: ${idle}` : ""}`;

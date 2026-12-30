@@ -100,18 +100,27 @@ describe("a machine set to take no change runs", () => {
   });
 });
 
-test("a run put first says so to its runner, with who did it; only a person may, its owner, and only while it lives", async () => {
+test("a run put first says so to its runner, with who did it; only its owner, signed in, may, and only while it lives", async () => {
   const { t, me } = await world();
   const run = (user_id: any, status = "running") => t.run((ctx) => ctx.db.insert("workflow_runs", { user_id, status, node_statuses: [], created_at: 1, updated_at: 1 } as any));
-  const mate = await t.run(async (ctx) => (await ctx.db.query("users").collect()).find((u) => u._id !== me)!._id);
+  const { mate, bot } = await t.run(async (ctx) => ({
+    mate: (await ctx.db.query("users").collect()).find((u) => u._id !== me)!._id,
+    bot: await ctx.db.insert("users", { name: "Helper", is_bot: true } as any),
+  }));
   const mine = await run(me);
   const poll = () => t.mutation(api.workflow_runs.pollGateResponse, { api_token: "t", run_id: mine });
+  const as = (user: any) => t.withIdentity({ subject: `${user}|session` });
+  // A token is no person's word, whoever it belongs to: there is no way to pass one.
+  await expect(t.mutation(api.runPlacement.putFirst, { run_id: mine })).rejects.toThrow("Only a person signed in to codecast puts a run first");
+  await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: mine } as any)).rejects.toThrow();
+  await expect(as(me).mutation(api.runPlacement.putFirst, { api_token: "t", run_id: mine } as any)).rejects.toThrow();
+  const bots = await run(bot);
+  await expect(as(bot).mutation(api.runPlacement.putFirst, { run_id: bots })).rejects.toThrow("Only a person signed in to codecast puts a run first");
   expect(await poll()).toEqual({ status: "running", gate_response: null });
-  expect(await t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: mine })).toMatchObject({ by: "Ada" });
+  expect(await as(me).mutation(api.runPlacement.putFirst, { run_id: mine })).toMatchObject({ by: "Ada" });
   expect(await poll()).toMatchObject({ status: "running", round_first: { by: "Ada" } });
-  await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: mine, from_session: "jx7aaaa" })).rejects.toThrow("Only a person puts a run first");
-  await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: await run(mate) })).rejects.toThrow("only a run's owner");
-  await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: await run(me, "completed") })).rejects.toThrow("already ended");
+  await expect(as(me).mutation(api.runPlacement.putFirst, { run_id: await run(mate) })).rejects.toThrow("only a run's owner");
+  await expect(as(me).mutation(api.runPlacement.putFirst, { run_id: await run(me, "completed") })).rejects.toThrow("already ended");
 });
 
 // A machine reports its main checkouts whether or not a session works there (ct-117714), so a role's folder can sit in a

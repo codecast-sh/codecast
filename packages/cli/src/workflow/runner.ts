@@ -28,7 +28,9 @@ import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError }
 import { keepEnds } from "./keepEnds";
 import { checkoutGone, executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
 import { NO_SLOT, withStationSlot } from "./stationSlot";
-import { onlySessionsLeft, placeUntilSessions, runRoundInLine } from "./roundPlace";
+import { onlySessionsLeft, placeUntilSessions, runRoundInLine, takesRoundPlace } from "./roundPlace";
+import { fanoutBranches, findFanin, landedExitOf, resolveHumanGateTarget, subjectKept } from "./graphRoutes";
+export { landedExitOf, subjectKept };
 import { branchWords, changesAsked, freshVerdict } from "./queuedStop";
 import { planReadiness } from "../planReadiness.js";
 import { readGateCard } from "../cardFile.js";
@@ -1350,21 +1352,6 @@ function stationPreview(node: WorkflowNode, context: Record<string, string>): st
   return pinned ? resultPreview(pinned) : agentResultPreview(said);
 }
 
-/** The fanin node a fanout's branches converge on, or null. */
-function findFanin(node: WorkflowNode, graph: WorkflowGraph): WorkflowNode | null {
-  const branches = graph.edges.filter(e => e.from === node.id).map(e => graph.nodes.get(e.to)).filter((n): n is WorkflowNode => !!n);
-  for (const b of branches) {
-    const to = graph.edges.find(e => e.from === b.id)?.to;
-    const n = to ? graph.nodes.get(to) : undefined;
-    if (n?.type === "parallel_fanin") return n;
-  }
-  return null;
-}
-
-/** The branches a fan-out runs as it starts. */
-const fanoutBranches = (node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>): WorkflowNode[] =>
-  graph.edges.filter(e => e.from === node.id && (!e.condition || evalCondition(e.condition, context))).map(e => graph.nodes.get(e.to)).filter((n): n is WorkflowNode => !!n);
-
 // A fanout node (shape=component) runs every node its edges point at
 // concurrently, at most four at once, then continues past the fanin node
 // (shape=tripleoctagon) they converge on. Each branch's output lands under
@@ -1786,11 +1773,9 @@ function stationWatch(options: RunOptions): StationWatch {
   };
 }
 
-/** A fan-out's round, once the run holds the machine's place for it when the fan-out asks for one (roundPlace.ts). */
-async function executeRound(node: WorkflowNode, graph: WorkflowGraph, state: WorkflowRunState, cwd: string, options: RunOptions, again: boolean, checkpoint: () => void): Promise<NodeOutcome> {
-  const round = (giveBack?: () => void) => executeFanout(node, graph, state, cwd, options, checkpoint, giveBack);
-  const finished = options.resumed?.node_id === node.id ? options.resumed.finished : [];
-  if (!node.machine_slot || onlySessionsLeft(fanoutBranches(node, graph, state.context), finished)) return round();
+/** A check round (a fan-out's, or a check that is one station), once the run holds the machine's place for it when `node` asks for one (roundPlace.ts). */
+async function inRoundLine(node: WorkflowNode, options: RunOptions, again: boolean, round: (giveBack?: () => void) => Promise<NodeOutcome>): Promise<NodeOutcome> {
+  if (!takesRoundPlace(node)) return round();
   const outcome = await runRoundInLine(node, round, {
     what: slotHolder(node, options), returning: again || options.resumed?.node_id === node.id, watch: stationWatch(options), first: () => options.roundFirst ?? null,
     list: async () => (options.runId ? await cliCall(options, "/cli/workflow-runs/list", { run_id: options.runId, limit: 1, slim: true }) : null),
@@ -1798,6 +1783,12 @@ async function executeRound(node: WorkflowNode, graph: WorkflowGraph, state: Wor
   });
   stopIfEnded(options);
   return outcome ?? "failure";
+}
+
+async function executeRound(node: WorkflowNode, graph: WorkflowGraph, state: WorkflowRunState, cwd: string, options: RunOptions, again: boolean, checkpoint: () => void): Promise<NodeOutcome> {
+  const round = (giveBack?: () => void) => executeFanout(node, graph, state, cwd, options, checkpoint, giveBack);
+  const finished = options.resumed?.node_id === node.id ? options.resumed.finished : [];
+  return onlySessionsLeft(fanoutBranches(node, graph, state.context), finished) ? round() : inRoundLine(node, options, again, round);
 }
 
 /** A run's pinned flow versions as one comparable string. */
@@ -2737,8 +2728,10 @@ async function runNodeLoop(
     } else if (current.type === "start") {
       outcome = "success";
     } else if (current.type === "command") {
+      const script = () => executeCommand(current, state.context, cwd, stationWatch(options), stationEnv(options));
       outcome = options.resumed?.refused && options.resumed.node_id === current.id ? refuseResumedStation(current, state.context, options.resumed)
-        : await withStationSlot(current, state.context, () => executeCommand(current, state.context, cwd, stationWatch(options), stationEnv(options)), { what: slotHolder(current, options), watch: stationWatch(options) });
+        : takesRoundPlace(current) ? await inRoundLine(current, options, visits > 1, script)
+        : await withStationSlot(current, state.context, script, { what: slotHolder(current, options), watch: stationWatch(options) });
     } else if (current.type === "call") {
       outcome = await executeCallNode(current, graph, state.context, cwd, options);
     } else if (current.type === "human" && options.runId) {
@@ -2991,37 +2984,4 @@ async function runNodeLoop(
   }
 
   return current;
-}
-
-/** The station or end of a finished run that keeps its subject (`keep_subject`): a passed station first, else the end itself. */
-export function subjectKept(graph: WorkflowGraph, completed: ReadonlyArray<string>, end: WorkflowNode): WorkflowNode | null {
-  return completed.map((id) => graph.nodes.get(id)).find((n) => n?.keep_subject) ?? (end.keep_subject ? end : null);
-}
-
-/**
- * A subject's change found already on upstream when frozen again has nothing left to check or land: the run goes to
- * its exit and ends done, rather than back through stages that would read an empty change. A station whose own edges
- * read `change_landed` routes that case itself (the personal flow deploys what landed), so it has none. Null when the
- * run goes on by the station's edges.
- */
-export function landedExitOf(graph: WorkflowGraph, current: WorkflowNode, context: Record<string, string>): WorkflowNode | null {
-  if (current.backend !== "subject" || !context["change_landed"]) return null;
-  if (graph.edges.some((e) => e.from === current.id && /\bchange_landed\b/.test(e.condition ?? ""))) return null;
-  return [...graph.nodes.values()].find((n) => n.type === "exit" && !n.stop && !n.segment_exit) ?? null;
-}
-
-// Human gate edges use the selected key to find the right target
-function resolveHumanGateTarget(
-  node: WorkflowNode,
-  graph: WorkflowGraph,
-  context: Record<string, string>
-): WorkflowNode | null {
-  if (node.type !== "human") return null;
-  const target = context["human.gate.target"];
-  if (target && graph.nodes.has(target)) {
-    // Clear for next gate
-    delete context["human.gate.target"];
-    return graph.nodes.get(target)!;
-  }
-  return null;
 }

@@ -5,8 +5,9 @@ import { agentDisplayName, deviceDisplayName, isRecordsReservation } from "@code
 import { verifyApiToken } from "./apiTokens";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query } from "./functions";
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { isDeviceOnline } from "./ccAccountsShared";
-import { flowAgents, missingAgentOn } from "./lib/linePlacement";
+import { flowNeeds, missingAgentOn, takesNoRounds } from "./lib/linePlacement";
 import { personNameFor } from "./lib/personNaming";
 import { placeName, placeRunOnDevice, type DevicePlace } from "./lib/runDevicePlace";
 import { ownsRun } from "./workflow_runs";
@@ -14,18 +15,13 @@ import { isLineRunSlug } from "./workflows";
 
 type RunNeeds = { needs: readonly string[]; lineRun: boolean; flow: string | undefined; now: number };
 
-/** The machine slot a change run's check round takes (cli machineCaps.ts), which a machine can offer none of. */
-export const ROUND_SLOT = "change_checks";
-
-/** Whether a flow has a station that takes a place in the machine's line for check rounds. */
-export const takesRound = (nodes: readonly { machine_slot?: string }[] | null | undefined): boolean => (nodes ?? []).some((n) => n.machine_slot === ROUND_SLOT);
-
 /**
- * Why `device` takes no run whose flow has a check round, or null: its owner set it to none. Waiting there would be
- * waiting for a place that never comes, so the run is refused as it starts, with the machines that do take one.
+ * Why `device`, where the run would go, takes no run whose flow has a check round, or null: its owner set it to none.
+ * Waiting there would be waiting for a place that never comes, so the run is refused as it starts, with the machines
+ * that do take one. A machine of the line's pool is asked as the pool is read (linePlacement slotsFor).
  */
-export async function roundRefusal(ctx: { db: any }, userId: Id<"users">, device: any, o: { rounds: boolean; origin?: string; now: number }): Promise<string | null> {
-  if (!o.rounds || device?.settings?.change_checks_per_machine !== 0) return null;
+export async function roundRefusal(ctx: { db: any }, userId: Id<"users">, device: any, o: { needs: readonly string[]; origin?: string; now: number }): Promise<string | null> {
+  if (!takesNoRounds(device, o.needs)) return null;
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const takes = devices.filter((d) => (d.settings?.change_checks_per_machine ?? 0) > 0 && isDeviceOnline(d, o.now) && !isRecordsReservation(d)
     && (!o.origin || !("refusal" in placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now }))));
@@ -40,7 +36,7 @@ export function unfitFor(device: any, o: RunNeeds): string | null {
 }
 
 /** The run's place on the caller's machine `target`, in its checkout of `origin`, or why it takes no part of the run. */
-export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string; rounds: boolean }): Promise<DevicePlace> {
+export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string }): Promise<DevicePlace> {
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const place = placeRunOnDevice({ devices, target: o.target, asker: o.asker, project_path: o.project_path, origin: o.origin, now: o.now });
   const unfit = "refusal" in place ? null : (unfitFor(place.row, o) ?? (await roundRefusal(ctx, userId, place.row, o)));
@@ -62,7 +58,7 @@ export const check = query({
     if (!auth) throw new Error("Unauthorized");
     const place = await placeNamedRun(ctx, auth.userId, {
       target: args.place_device, origin: args.place_origin,
-      needs: flowAgents(args.nodes), lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, now: Date.now(), rounds: takesRound(args.nodes),
+      needs: flowNeeds(args.nodes), lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, now: Date.now(),
     });
     return "refusal" in place ? place : { project_path: place.project_path };
   },
@@ -77,18 +73,18 @@ export async function roundFirstOf(ctx: { db: any }, run: Pick<Doc<"workflow_run
   return { at: first.at, by: said && !said.includes("@") ? said : "its owner" }; // the page may be open to people who may not read the address
 }
 
-/** `cast slot first <run>`: the run goes ahead of every other in its machine's line for a check round.
- *  A person's call: an agent session (`from_session`) is refused, since no session orders the changes of others. */
+/** Puts a run ahead of every other in its machine's line for a check round. That orders the changes of others, so it is
+ *  a person's act: a signed-in person's request, never a token's, which any session, script or bot of theirs may hold. */
 export const putFirst = mutation({
-  args: { api_token: v.string(), run_id: v.id("workflow_runs"), from_session: v.optional(v.string()) },
+  args: { run_id: v.id("workflow_runs") },
   handler: async (ctx, args) => {
-    const auth = await verifyApiToken(ctx, args.api_token);
-    if (!auth) throw new Error("Unauthorized");
-    if (args.from_session) throw new Error("Only a person puts a run first: each waits its turn, and no session orders the changes of others");
+    const userId = await getAuthUserId(ctx);
+    const user = userId ? await ctx.db.get(userId) : null;
+    if (!userId || !user || user.is_bot) throw new Error("Only a person signed in to codecast puts a run first");
     const run = await ctx.db.get(args.run_id);
-    if (!run || !(await ownsRun(ctx, auth.userId, run))) throw new Error("Run not found among yours: only a run's owner puts it first");
+    if (!run || !(await ownsRun(ctx, userId, run))) throw new Error("Run not found among yours: only a run's owner puts it first");
     if (run.status === "completed" || run.status === "failed") throw new Error(`The run already ended (${run.status})`);
-    const round_first = { at: Date.now(), by: auth.userId };
+    const round_first = { at: Date.now(), by: userId };
     await ctx.db.patch(run._id, { round_first });
     return { run_id: run._id, by: (await roundFirstOf(ctx, { round_first }))!.by, current_node_id: run.current_node_id ?? null };
   },

@@ -9020,7 +9020,7 @@ export default defineSchema({
     // A place at a station that takes only so many runs at once (the line profile's caps.stations), held from
     // admission (admitToStation) until the run reports another station or ends.
     station_place: v.optional(v.object({ node_id: v.string(), at: v.number() })),
-    // Put first in its machine's line for a check round (`cast slot first`, runPlacement.putFirst): by whom.
+    // Put first in its machine's line for a check round (runPlacement.putFirst): by whom.
     // Its runner reads it while it waits (pollGateResponse) and moves up its own ticket.
     round_first: v.optional(v.object({ at: v.number(), by: v.id("users") })),
   })

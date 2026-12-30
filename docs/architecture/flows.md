@@ -1365,8 +1365,11 @@ that checks a worktree of its own (`/implement`, orchestrate's hands) runs as
 `cast slot run --name worktree -- <cmd>`. `cast slot ls` and `cast queue`
 list each slot's holders and waiters.
 
-A fan-out takes one place for its whole round: `machine_slot="change_checks"`
-on it holds the place from before its first branch starts until only session
+`change_checks` is the slot of a change run's check round, and a run waits for
+it as long as it takes, never `no_slot`. A flow that checks in one command
+station, after its review and not beside it, puts `machine_slot="change_checks"`
+on that station, whose clock starts once it holds the place. A fan-out takes one
+place for its whole round: the attribute on it holds the place from before its first branch starts until only session
 branches are left (`roundPlace.ts`): a review parked on a usage limit may wait
 for hours, and it goes on without a place. A round resumed with only its
 session left takes none. The wait has no limit, spends no
@@ -1374,10 +1377,10 @@ station's time and never ends `no_slot`, so a round is never run short. The
 run holds nothing while its session fixes findings, while it lands, or at a
 person's answer. Waiters start in the order they came, with two exceptions:
 a round after the run's first, or one a dead runner left, goes ahead of first
-rounds, and a run put first goes ahead of all. `cast slot first <ct-N>`
-does that from any machine, for a person only (an agent session is refused): it writes `round_first` on the run
-(`runPlacement.putFirst`), whose runner reads it on its next look (30 s) and
-moves up its own ticket. The fan-out's step on the run page says the machine,
+rounds, and a run put first goes ahead of all. Only a person signed in to
+codecast puts one first (`runPlacement.putFirst`): a CLI token is refused, since
+any session or bot may hold it. It writes `round_first` on the run, whose runner reads it on its next look (30 s) and
+moves up its own ticket. The round's step on the run page says the machine,
 the place in line and who put the run first.
 
 The number is the machine's own (`cast config change_checks.per_machine <n>`),
@@ -1385,7 +1388,10 @@ read again while runs wait, and its daemon reports it
 (`devices.settings.change_checks_per_machine`). With 0 the server refuses a run
 of such a flow as it starts there (`runPlacement.roundRefusal`), placed by
 `--device` or not, and names the machines that take one,
-leaving out those kept for their records; a run already going
+leaving out those kept for their records. The machine asked is the one the run
+goes to: a line's pool counts such a machine as one with no room for this flow
+(`linePlacement.slotsFor`), for the sweep and a start by hand alike, and a run
+bound for the pool starts whatever the asking machine takes. A run already going
 when the number drops to 0 waits and says so.
 
 A holder's lock carries when its process started (`processStart.ts`), so a

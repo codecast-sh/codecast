@@ -225,7 +225,7 @@ async function startDiagnosis(ctx: any, finding: Doc<"signals">, now: number, wa
     if (next.waiting_on !== review.waiting_on) await ctx.db.patch(finding._id, { judge_review: next });
     return next;
   }
-  const room = await admitRoleRun(ctx, place.role, now, loads);
+  const room = await admitRoleRun(ctx, place.role, now, loads, []); // its own graph, which has no check round
   if ("waiting" in room) {
     const waiting_on = `${room.waiting}; the diagnosis starts when one finishes.`;
     waits?.set(project, waiting_on);

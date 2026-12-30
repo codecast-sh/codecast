@@ -16,7 +16,7 @@ import { SESSION_SHORT_ID_RE } from "@codecast/shared/chat";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { lineStartsOn } from "@codecast/shared/contracts/roleAutonomy";
 import { utcDay } from "./lib/orgCaps";
-import { flowAgents, flowRunsAt, readOnlyPass, WORKING_RUN_STATUSES } from "./lib/linePlacement";
+import { flowNeeds, flowRunsAt, readOnlyPass, WORKING_RUN_STATUSES } from "./lib/linePlacement";
 import { barWords, byStartOrder, clearsBar, startValue, type FlowBar } from "./lib/linePriority";
 import { problemSourceOf } from "./workflows";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";
@@ -152,7 +152,7 @@ export async function planLiveFlow(ctx: Ctx, flow: any, roles: any[], now: numbe
   // the version its runs pin when they start (lib/runGraph.ts), never the row as another checkout last pushed it.
   const pin = await versionToPin(ctx, flow.workflow_id);
   const nodes = (await graphOfVersion(ctx, pin))?.nodes ?? (flow.workflow_id ? (await ctx.db.get(flow.workflow_id))?.nodes : null);
-  const needs = flowAgents(nodes);
+  const needs = flowNeeds(nodes);
   const hold = flowHold(flow, now);
   const full = !flow.on || hold || handsLeft <= 0 ? null : await queueRoom(ctx, flow, nodes);
   const take = Math.min(room, handsLeft, full?.left ?? Infinity);

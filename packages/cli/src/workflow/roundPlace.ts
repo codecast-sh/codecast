@@ -2,13 +2,19 @@
 // typecheck, Local CI and review together load a machine, so each machine runs as many rounds at once as it says
 // (`change_checks`, machineCaps.ts), and further runs wait in line before theirs. Between rounds a run holds nothing,
 // and neither does a round with only sessions left: a review parked on a usage limit waits hours with its clock
-// stopped, and on a machine that takes one round nothing else would be checked meanwhile.
+// stopped, and on a machine that takes one round nothing else would be checked meanwhile. A flow that checks in one
+// command station, after its review and not beside it, names the same slot on that station, which is then the round.
 import { SLOT_RANK } from "../lockFile.js";
+import { ROUND_SLOT } from "../machineCaps.js";
 import { takeMachineSlot } from "../machineSlot.js";
 import { c } from "../colors.js";
 import type { StationWatch } from "./commandStation";
 import { watchEnd } from "./stationSlot";
 import type { WorkflowNode } from "./types";
+
+/** Whether `node` is a check round, which waits in its machine's line: a fan-out with a slot, or a command station that
+ *  takes ROUND_SLOT. A command's place in any other slot is waited for no longer than its timeout (stationSlot.ts). */
+export const takesRoundPlace = (node: WorkflowNode): boolean => !!node.machine_slot && (node.type === "parallel_fanout" || node.machine_slot === ROUND_SLOT);
 
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 
@@ -31,17 +37,17 @@ export function placeUntilSessions(branches: WorkflowNode[], giveBack: () => voi
 }
 
 /**
- * Run a fan-out's round once the run holds a place in its machine slot (`machine_slot=` on the fan-out): one place for
+ * Run a check round once the run holds a place in its machine slot (`machine_slot=` on the fan-out, or on the one station that checks): one place for
  * all its branches, held until `run` gives it back (placeUntilSessions) or ends. The wait has no limit and spends none of a station's time, and a
  * round without its place never starts: only the run's end gives the wait up (null). `returning` is a round after the
  * first, or one a dead runner left: finishing a change goes ahead of starting one. `first` is asked before every try
  * for who put this run first in line, and `say` hears each change of its place, then null once the round starts.
  */
 export async function withRoundPlace<T>(node: WorkflowNode, run: (giveBack: () => void) => Promise<T>, o: { what: string; machine: () => string; returning: boolean; first: () => string | null; say: (line: string | null) => void; watch?: StationWatch }): Promise<T | null> {
-  if (!node.machine_slot) return run(() => {});
+  if (!takesRoundPlace(node)) return run(() => {});
   const end = watchEnd(o.watch);
   let said = "";
-  const slot = await takeMachineSlot(node.machine_slot, {
+  const slot = await takeMachineSlot(node.machine_slot!, {
     what: o.what,
     signals: false, // as stationSlot.ts withStationSlot
     stop: end.ended,

@@ -21,7 +21,7 @@ import { verifyApiToken } from "./apiTokens";
 import { lineSlugOf } from "./orgRoles";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { seatPlace } from "./lib/seatPlace";
-import { deviceWorking, holdsSlot, findLinePool, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./lib/linePlacement";
+import { deviceWorking, holdsSlot, findLinePool, lineRoundNeeds, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, seatTakesNoRounds, slotRuns, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./lib/linePlacement";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
@@ -265,11 +265,12 @@ export type LineLoads = Map<string, LineLoad>;
 /**
  * The load a role's next run meets: its pool's slots when a machine of its runner, else of its team, offers its
  * checkout; else its runner's own machine. `needs`: the agents the run's flow starts (flowAgents), which every pool
- * machine must be able to start.
+ * machine must be able to start; left out, what the role's own line needs.
  */
 export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineLoads = new Map(), roles?: any[], needs?: readonly string[]): Promise<LineLoad> {
   const seat = await seatOf(ctx, role);
-  const key = `${seat.runner}|${seat.project_path ?? ""}|${role.team_id ?? ""}|${needs?.join(",") ?? ""}`;
+  needs ??= await lineRoundNeeds(ctx, seat.runner, lineSlugOf(role));
+  const key = `${seat.runner}|${seat.project_path ?? ""}|${role.team_id ?? ""}|${needs.join(",")}`;
   const known = loads.get(key);
   if (known) return known;
   const found = await rolePool(ctx, role, now, needs, passSlots(loads), seat);
@@ -281,6 +282,7 @@ export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineL
     const own = `runner:${seat.runner}`;
     load = loads.get(own) ?? { ...await runnerLoad(ctx, seat.runner, roles), pool: null };
     loads.set(own, load);
+    if (await seatTakesNoRounds(ctx, seat, needs, now)) load = { ...load, cap: 0 }; // its owner set it to take none
   }
   loads.set(key, load);
   return load;
@@ -364,7 +366,6 @@ export const requeueFromCli = mutation({
     return requeueCore(ctx, auth.userId, args.task.trim());
   },
 });
-
 
 // LP6: the person who answers a role's cards is the person at the top of its
 // reporting chain; a chain that ends without one falls back to its host.

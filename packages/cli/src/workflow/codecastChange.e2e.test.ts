@@ -11,8 +11,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { writeFrozenChange } from "./flowChangeFile";
 import { landingRound } from "./landSplit";
-import { parseWorkflowFile } from "./parser";
+import { parseWorkflowFile, validateWorkflow } from "./parser";
 import { lineRunDir, runSlug, runWorkflow } from "./runner";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 const ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
 const CONV = "jx7ccccccccccccccccccccccccccccc1";
@@ -26,11 +27,11 @@ const FAKE_CAST = `#!/bin/sh
 echo "$*" >> "$FAKE_STATE/calls.log"
 arg() { prev=""; for a in "$@"; do [ "$prev" = "$want" ] && { echo "$a"; return; }; prev="$a"; done; }
 case "$1 $2" in
-  "ws path") echo "$FAKE_WT" ;;
+  "ws path") [ "$FAKE_WT" = here ] && echo "$PWD/.codecast/worktrees/change-ct-9" || echo "$FAKE_WT" ;;
   "ci gate") echo "$FAKE_GATE" ;;
   "flow landed")
     want=--out; out=$(arg "$@")
-    echo "{\\"sha\\": \\"$(git -C "$FAKE_ORIGIN" rev-parse main)\\"}" > "$out" ;;
+    echo "{\\"sha\\": \\"$(git -C "$([ "$FAKE_ORIGIN" = here ] && git remote get-url origin || echo "$FAKE_ORIGIN")" rev-parse main)\\"}" > "$out" ;;
   "flow await-deploy") echo "Live: nothing this run deploys ships its files." ;;
 esac
 exit 0
@@ -136,6 +137,7 @@ function server(w: ReturnType<typeof world>) {
   const progress = () => calls.filter((c) => c.route === "/cli/workflow-runs/progress").map((c) => c.body);
   return {
     spawned,
+    progress,
     briefs: () => calls.filter((c) => c.route === "/cli/messages/send" && c.body.to === CONV && isBrief(c.body.body)).map((c) => c.body.body as string),
     /** How many times a station started, or (in a fan-out) finished. */
     starts: (id: string) => progress().filter((b) => b.node_id === id && b.node_status === "running").length,
@@ -144,12 +146,12 @@ function server(w: ReturnType<typeof world>) {
   };
 }
 
-async function run(w: ReturnType<typeof world>, g = graph()) {
+async function run(w: ReturnType<typeof world>, g = graph(), runId = "run-9") {
   const tip = git(w.root, "rev-parse", "feat");
   writeFrozenChange(w.runDir, { source: "branch", session: CONV.slice(0, 7), conversation: CONV, base: git(w.root, "rev-parse", "main"), tip, branch: "feat", worktree: "change-ct-9", paths: ["a.txt"], shared: [], held: [] });
   console.log = process.env.SHOW_RUN ? origLog : () => {};
   try {
-    return await runWorkflow(g, { cwd: w.root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 });
+    return await runWorkflow(g, { cwd: w.root, taskId: "ct-9", runId, runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 });
   } finally {
     console.log = origLog;
   }
@@ -216,6 +218,45 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(s.briefs()[0]).toContain("a.txt says bad");
     expect(s.spawned).toHaveLength(1);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+  }, 120_000);
+
+  // The flow as shipped takes no place in the machine's line yet: a cast from before the slot refuses a flow that names
+  // it, so the attribute goes on CI once every machine has this one. This is the flow as it then reads.
+  test("with CI in the machine's line, two runs on a machine that takes one check one after the other, each after its own review, however short the station's clock", async () => {
+    const worlds = [world({ verdicts: [] }), world({ verdicts: [] })];
+    for (const w of worlds) {
+      fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n");
+      git(w.wt, "commit", "-qam", "good from the start");
+    }
+    Object.assign(process.env, { FAKE_WT: "here", FAKE_ORIGIN: "here", CAST_CHANGE_CHECKS_MAX: "1" });
+    const started = path.join(sandbox, "ci-started"), go = path.join(sandbox, "ci-go");
+    const s = server(worlds[0]!);
+    const g = () => {
+      const flow = graph();
+      Object.assign(flow.nodes.get("direct_ci")!, { machine_slot: "change_checks", timeout: 4, script: `echo "$run_id" >> ${started}; until [ -e ${go}-$run_id ]; do sleep 0.05; done; ${CI}` });
+      expect(validateWorkflow(flow)).toEqual([]);
+      return flow;
+    };
+    const order = () => (fs.existsSync(started) ? fs.readFileSync(started, "utf-8").trim().split("\n") : []);
+    const waiting = () => s.progress().filter((b) => b.node_id === "direct_ci" && /^Waiting for room on .*: 1st in line/.test(b.result_preview ?? "")).map((b) => b.run_id);
+    try {
+      const over: string[] = [];
+      const runs = ["run-a", "run-b"].map((id, i) => run(worlds[i]!, g(), id).finally(() => over.push(id)));
+      await pollUntil(() => order().length === 1 && waiting().length > 0, "one run to check and the other to wait", { ms: 60_000 });
+      const [first] = order() as [string];
+      const second = first === "run-a" ? "run-b" : "run-a";
+      expect(new Set(waiting())).toEqual(new Set([second]));
+      expect(s.spawned).toHaveLength(2);
+      fs.writeFileSync(`${go}-${first}`, "");
+      await pollUntil(() => order().length === 2, "the second run to check", { ms: 30_000 });
+      expect(order()).toEqual([first, second]);
+      fs.writeFileSync(`${go}-${second}`, "");
+      expect(await Promise.all(runs)).toEqual(["completed", "completed"]);
+      expect(over).toHaveLength(2);
+      for (const w of worlds) expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+    } finally {
+      delete process.env.CAST_CHANGE_CHECKS_MAX;
+    }
   }, 120_000);
 
   test("a rejected change lands nothing, with CI green", async () => {
