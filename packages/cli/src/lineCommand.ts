@@ -183,6 +183,13 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const result = await deployPost("/cli/line/deploy/report", { deploy, status: "running", send_phase });
       if (result.inputs) console.log(JSON.stringify(result.inputs));
     });
+  deploy.command("release-token", { hidden: true })
+    .description("The GitHub token of the CLI release this machine is sending, into a pipe")
+    .argument("<deploy>")
+    .action(async (deploy: string) => {
+      const { printReleaseToken } = await import("./releaseToken.js");
+      process.exitCode = await printReleaseToken(deploy, (path, body) => apiPost(deps, path, body, { exitOnError: false, timeoutMs: 45_000 }));
+    });
   deploy.command("queue-finalize", { hidden: true })
     .description("Hand the signed CLI cut to Linux and wait for publication")
     .argument("<deploy>")

@@ -11,13 +11,15 @@ workflow = ".github/workflows/finalize-cli-release.yml"
 CLI_RELEASE_RUNNER = "codecast"
 
 # The codecast GitHub App (2712850) on codecast-sh (installation 105761679): contents write, for the release tag
-# and the GitHub release. Minted per run, an hour long; the key never reaches the job.
+# and the GitHub release. The server gives the machine sending the release a token for it (packages/convex/convex/
+# releaseToken.ts), and scripts/cli-release-finalize.ts starts the run with it. Only without one is the key read and a
+# token made from it here. That way out goes, with the Vault entry, once a release has gone out on the server's token.
 [secrets.GITHUB_APP_PRIVATE_KEY]
 vault = "github-app-private-key"
 jobs = []
 
 [secrets.GITHUB_TOKEN]
-github_app = { id = 2712850, installation = 105761679, key_secret = "GITHUB_APP_PRIVATE_KEY" } # ggignore: names another secret entry, holds no value
+github_app = { id = 2712850, installation = 105761679, key_secret = "GITHUB_APP_PRIVATE_KEY", given = "CAST_RELEASE_TOKEN" } # ggignore: names another secret entry, holds no value
 jobs = ["finalize"]
 
 [secrets.R2_ACCESS_KEY_ID]
