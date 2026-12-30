@@ -7,6 +7,7 @@ import { query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { applyTaskUpdate } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
+import { seatTasksOf } from "./lib/agentTaskReads";
 import { collectOrgSessions, requireWorkspaceCaller } from "./org";
 import { looseSessionsOf } from "./lib/orgSessionFiling";
 import { HEAD_INBOX_EVERY_MS, HEAD_INBOX_PROMPT, HEAD_INBOX_TITLE, headInboxPrecheck, isLiveTrigger } from "./lib/orgRoutine";
@@ -17,7 +18,7 @@ type Ctx = { db: any; scheduler?: any };
 /** The role's inbox look in whatever status, a live one first, found by title
  *  and this role's id like its agenda (orgAgenda.findRoleAgenda). */
 export async function findInboxLook(ctx: Ctx, role: { _id: any }, standing: { _id: any }): Promise<any | null> {
-  const rows: any[] = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", standing._id)).collect();
+  const rows = await seatTasksOf(ctx, standing._id, role._id);
   const mine = rows.filter((t) => t.title === HEAD_INBOX_TITLE && (isLiveTrigger(t) || String(t.role_id ?? "") === String(role._id)));
   return mine.find((t) => t.status === "scheduled" || t.status === "running") ?? mine.find((t) => t.status === "paused") ?? mine[0] ?? null;
 }

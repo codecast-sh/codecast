@@ -9,6 +9,8 @@ import { armedTriggerKindFor, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
+import { withTriggerWakeBatch } from "./parkedWake";
+import { liveTasksOf } from "./agentTaskReads";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
@@ -25,7 +27,7 @@ export async function refreshArmedTriggerKind(
   ctx: TaskCtx,
   conversationId: Id<"conversations">,
 ): Promise<void> {
-  const kind = armedTriggerKindFor(await tasksOriginatedBy(ctx, conversationId));
+  const kind = armedTriggerKindFor(await liveTasksOf(ctx, conversationId));
   const conv = await ctx.db.get(conversationId);
   if (!conv) return;
   if ((conv.armed_trigger_kind ?? "none") === kind) return;
@@ -51,7 +53,7 @@ export async function followArmedTrigger(ctx: TaskCtx, conversationId: Id<"conve
 
 // Patch a trigger and keep its home's armed_trigger_kind in step, and its new
 // home's when the patch moves it.
-export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: Record<string, any>) {
+export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: Record<string, any>, refreshHomes?: Set<Id<"conversations">>) {
   if ("originating_conversation_id" in patch) {
     patch = { ...patch, hosted_home: await hostedHomeStamp(ctx, patch.originating_conversation_id) };
   }
@@ -73,7 +75,10 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   const after = armedTriggerKindFor([moved]);
   const ends = triggerSpent(moved.status) && !triggerSpent(stored.status);
   await ctx.db.patch(task._id, patch);
-  if (String(home) === String(newHome)) {
+  if (refreshHomes) {
+    if (home) refreshHomes.add(home);
+    if (newHome) refreshHomes.add(newHome);
+  } else if (String(home) === String(newHome)) {
     // A trigger that ends recomputes its home outright: it may be the last to write there, so nothing later would correct a wrong stamp.
     if (home && ends) await refreshArmedTriggerKind(ctx, home);
     else if (home) await followArmedTrigger(ctx, home, before, after);
@@ -85,6 +90,16 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent(next.status) ? "task" : "schedule");
   await followShepherdTrigger(ctx, task, next.status);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);
+}
+
+// A batch is one transaction: keep every normal trigger side effect, then
+// recompute each affected home's armed marker once, after all rows moved.
+export async function patchTasks(ctx: TaskCtx, changes: Array<{ task: Doc<"agent_tasks">; patch: Record<string, any> }>): Promise<void> {
+  const homes = new Set<Id<"conversations">>();
+  await withTriggerWakeBatch(ctx.db, async () => {
+    for (const { task, patch } of changes) await patchTask(ctx, task, patch, homes);
+    for (const home of homes) await refreshArmedTriggerKind(ctx, home);
+  });
 }
 
 /** A trigger in one of these states never fires again unless a person or a restore re-arms it. */
@@ -257,16 +272,10 @@ export async function cancelTasksBoundToConversation(
   userId: Id<"users">,
   conversationId: Id<"conversations">
 ): Promise<number> {
-  let cancelled = 0;
-  for (const task of await runnerTasksOriginatedBy(ctx, userId, conversationId)) {
-    if (task.status !== "scheduled" && task.status !== "running" && task.status !== "paused") continue;
-    // Stamp WHY it completed: a restore of the killed session re-arms exactly
-    // the schedules this kill took down (reactivateTasksCanceledOnKill),
-    // without touching schedules that ran to natural completion.
-    await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: Date.now() });
-    cancelled++;
-  }
-  return cancelled;
+  const tasks = (await liveTasksOf(ctx, conversationId)).filter((task) => String(task.user_id) === String(userId));
+  // A restore re-arms exactly what this kill stopped, not naturally finished work.
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now() } })));
+  return tasks.length;
 }
 
 // The tasks one conversation originated, read through the conversation's own
@@ -331,7 +340,9 @@ export async function rewriterOf(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "r
  *  it. Returns how many changed hands. */
 export async function handRoleTriggersToRunner(ctx: TaskCtx, conversationId: Id<"conversations">): Promise<number> {
   let handed = 0;
-  for (const task of await tasksOriginatedBy(ctx, conversationId)) {
+  const tasks: Doc<"agent_tasks">[] = await ctx.db.query("agent_tasks")
+    .withIndex("by_origin_role", (q: any) => q.eq("originating_conversation_id", conversationId).gt("role_id", undefined)).collect();
+  for (const task of tasks) {
     const runner = await roleTriggerRunnerOf(ctx, task);
     if (!runner) continue;
     await patchTask(ctx, task, { user_id: runner });
@@ -345,14 +356,9 @@ export async function handRoleTriggersToRunner(ctx: TaskCtx, conversationId: Id<
 // `only` narrows the cancel to the tasks a caller owns (a seat's own routine),
 // leaving whatever else the person armed on the thread alone.
 export async function cancelTasksOriginatingFrom(ctx: TaskCtx, conversationId: Id<"conversations">, now = Date.now(), only?: (task: any) => boolean): Promise<number> {
-  let cancelled = 0;
-  for (const task of await tasksOriginatedBy(ctx, conversationId)) {
-    if (task.status === "cancelled" || task.status === "completed" || task.status === "failed") continue;
-    if (only && !only(task)) continue;
-    await patchTask(ctx, task, { status: "cancelled", updated_at: now });
-    cancelled++;
-  }
-  return cancelled;
+  const tasks = (await liveTasksOf(ctx, conversationId)).filter((task) => !only || only(task));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "cancelled", updated_at: now } })));
+  return tasks.length;
 }
 
 // The mirror of cancelTasksBoundToConversation: re-arm the schedules a kill

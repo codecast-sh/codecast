@@ -226,7 +226,10 @@ export const agentTaskTables = {
     // a trigger armed from a session is findable from that session even when a
     // different account (a remote daemon's bot login) owns the trigger row.
     .index("by_created_by_conversation", ["created_by_conversation_id"])
+    .index("by_creator_status_origin", ["created_by_conversation_id", "status", "originating_conversation_id"])
     .index("by_originating_conversation", ["originating_conversation_id"])
+    .index("by_origin_status", ["originating_conversation_id", "status"])
+    .index("by_origin_role", ["originating_conversation_id", "role_id"])
     .index("by_project", ["project_id"]),
 
   // Version history + audit log for trigger edits. One row per edit — both

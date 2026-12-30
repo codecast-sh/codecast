@@ -4,6 +4,7 @@
 
 import { ORG_AREA_CHANGE_EVENT, SESSION_NEEDS_INPUT_EVENT } from "@codecast/shared/contracts";
 import { COMPANY_REVIEW_TITLE } from "@codecast/shared/contracts/orgReview";
+import { liveTasksOf, seatTasksOf } from "./agentTaskReads";
 import { isHeadOfPeopleRole } from "./orgAccess";
 
 export { COMPANY_REVIEW_TITLE };
@@ -111,8 +112,9 @@ export function roleEventSpecsFor(role: { handle: string }): RoleEventSpec[] {
 const isEventTrigger = (event: string) => (t: any) => t.schedule_type === "event" && t.event_filter?.event_type === event;
 export const isLiveTrigger = (t: any) => t.status === "scheduled" || t.status === "running" || t.status === "paused";
 
-/** Every trigger ever armed on a standing session, in whatever status. */
-async function triggersOf(ctx: { db: any }, standing: { _id: any }): Promise<any[]> {
+/** Live triggers plus this role's stopped routines; all history without a role. */
+async function triggersOf(ctx: { db: any }, standing: { _id: any }, role?: { _id: any }): Promise<any[]> {
+  if (role) return seatTasksOf(ctx, standing._id, role._id);
   return await ctx.db
     .query("agent_tasks")
     .withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", standing._id))
@@ -141,12 +143,12 @@ export async function findRoleNeedsInputTrigger(ctx: { db: any }, standing: { _i
 /** A role's event trigger for `event`, by the same rule. */
 export async function findRoleEventTrigger(ctx: { db: any }, standing: { _id: any } | null, event: string, role?: { _id: any }): Promise<any | null> {
   if (!standing) return null;
-  return liveFirst((await triggersOf(ctx, standing)).filter((t) => isEventTrigger(event)(t) && (!role || ofRole(role)(t))));
+  return liveFirst((await triggersOf(ctx, standing, role)).filter((t) => isEventTrigger(event)(t) && (!role || ofRole(role)(t))));
 }
 
 /** Every live trigger armed on a role's standing session. */
 export async function liveRoutinesOf(ctx: { db: any }, standing: { _id: any }): Promise<any[]> {
-  return (await triggersOf(ctx, standing)).filter(isLiveTrigger);
+  return liveTasksOf(ctx, standing._id);
 }
 
 /** The role's own routine as it stands (read only), or null before provision. */
@@ -160,7 +162,7 @@ export async function findRoleRoutine(ctx: { db: any }, role: { handle: string; 
  *  same rule as its needs-input trigger (ofRole). */
 export async function findRoleRoutineInAnyStatus(ctx: { db: any }, role: { _id: any; handle: string; name: string }, standing: { _id: any }): Promise<any | null> {
   const title = roleRoutineFor(role).title;
-  return liveFirst((await triggersOf(ctx, standing)).filter((t) => t.title === title && ofRole(role)(t)));
+  return liveFirst((await triggersOf(ctx, standing, role)).filter((t) => t.title === title && ofRole(role)(t)));
 }
 
 // ── Morning agenda (org-staffing.md S33) ────────────────────────────────────

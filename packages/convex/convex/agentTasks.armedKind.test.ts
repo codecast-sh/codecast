@@ -260,7 +260,7 @@ describe("every agent_tasks writer restamps the home (exhaustive)", () => {
 
   test("the patchTask chokepoint exists and restamps", () => {
     expect(src).toContain("async function patchTask");
-    expect(src).toMatch(/await ctx\.db\.patch\(task\._id, patch\);\s*\n\s*if \(String\(home\) === String\(newHome\)\) \{[\s\S]{0,250}if \(home && ends\) await refreshArmedTriggerKind\(ctx, home\);\s*\n\s*else if \(home\) await followArmedTrigger\(ctx, home, before, after\);/);
+    expect(src).toMatch(/await ctx\.db\.patch\(task\._id, patch\);[\s\S]{0,200}else if \(String\(home\) === String\(newHome\)\) \{[\s\S]{0,250}if \(home && ends\) await refreshArmedTriggerKind\(ctx, home\);\s*\n\s*else if \(home\) await followArmedTrigger\(ctx, home, before, after\);/);
   });
 
   test("no raw ctx.db.patch outside patchTask writes an armed-relevant field", () => {
