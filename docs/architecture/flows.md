@@ -1345,12 +1345,14 @@ A session counts as doing something while it is in a turn, parked on checked
 background work, or active in the last 15 minutes; one that pinned `dormant`
 has two hours. An open but idle session does not hold the change. Only a session
 the run's owner may message, and whose account may read the run, hears of it.
-A new session starts only when the run's account may still work on the task;
+A new session starts only when the run's account may still read the task and work on it;
 otherwise a person who can read the task is told it is theirs.
 `--then replaced` and a person's own cancel owe nothing. The record of how long
 a change is owed and what was tried goes on over resumes and newer runs, and
 ends when the change lands, its task closes or its newest run is given up: what is
-sent on the task after that starts a new one. From main a change
+sent on the task after that starts a new one. When a task has two change runs at
+once, a live one carries the change: the other's stop asks nobody, and the one
+that stops last is the one owed. From main a change
 goes out by itself, and `deployBehind.ts` reports a target that stays behind.
 
 ### Machine slots: heavy stations take turns on one machine

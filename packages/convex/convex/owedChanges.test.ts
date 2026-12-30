@@ -335,6 +335,52 @@ describe("a stopped change stays owed", () => {
     }
   });
 
+  // Bob's task was shared when Ada ran it, and is private now. She is still in the team it is routed to.
+  test("an account that may no longer read the task starts no session on it", async () => {
+    const w = await world();
+    const bob = await w.t.run(async (ctx: any) => {
+      const team = await ctx.db.insert("teams", { name: "T", invite_code: "TEAM1234", created_at: 1 });
+      const user = await ctx.db.insert("users", { name: "Bob", team_id: team });
+      for (const u of [user, w.ids.user]) await ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: 1, visibility: "full" });
+      await ctx.db.patch(w.ids.task, { user_id: user, team_id: team, workspace: `user:${user}` });
+      return user;
+    });
+    const run = await w.newRun();
+    await w.fail(run, "tests failed");
+    await w.loseSession();
+    const before = await w.t.run(async (ctx: any) => (await ctx.db.query("conversations").collect()).length);
+    await w.t.mutation(internal.owedChanges.look, { run_id: run });
+    expect(await w.t.run(async (ctx: any) => (await ctx.db.query("conversations").collect()).length)).toBe(before);
+    expect((await w.handed()).map((n) => n.recipient_user_id)).toEqual([bob]);
+  });
+
+  test("of two runs of one change, the live one carries it: a duplicate's stop asks nothing, and the other's failure is owed and told", async () => {
+    for (const then of ["replaced", undefined]) {
+      const w = await world();
+      const first = await w.newRun({ created_at: Date.now() - 60 * MINUTE });
+      const duplicate = await w.newRun();
+      await w.cancel(duplicate, { reason: "the first run carries it", ...(then ? { then } : {}) });
+      expect((await w.get(duplicate)).owed).toBeUndefined();
+      expect(await w.asks()).toHaveLength(0);
+      await w.fail(first, "tests failed");
+      expect((await w.get(first)).owed).toBeDefined();
+      expect(await w.t.mutation(internal.runStopTell.tellFailed, { run: first, at: Date.now() })).toBe(true);
+      expect(await w.asks()).toHaveLength(1);
+      expect(await w.lookAfter(first, 16 * MINUTE)).toBe("asked");
+      expect((await w.get(duplicate)).owed).toBeUndefined();
+    }
+  });
+
+  test("a duplicate that fails beside a live run tells nobody to start again", async () => {
+    const w = await world();
+    await w.newRun({ created_at: Date.now() - 60 * MINUTE });
+    const duplicate = await w.newRun();
+    await w.fail(duplicate, "tests failed");
+    expect((await w.get(duplicate)).owed).toBeUndefined();
+    expect(await w.t.mutation(internal.runStopTell.tellFailed, { run: duplicate, at: Date.now() })).toBe(false);
+    expect(await w.asks()).toHaveLength(0);
+  });
+
   test("a change that landed leaves nothing to the next one on its task", async () => {
     const w = await world();
     const first = await w.newRun({ created_at: Date.now() - 90 * 60 * MINUTE });
