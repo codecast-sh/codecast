@@ -37,6 +37,7 @@ import {
   fmtClock,
   fmtDuration,
   readableTimes,
+  stoppedByCloseText,
   taskStateLabel,
   triggerEventLabel,
 } from "../../../components/triggerCadence";
@@ -57,6 +58,7 @@ import {
   CheckCircle2,
   Copy,
   Folder,
+  CircleStop,
   MessageSquare,
   Pause,
   Pencil,
@@ -101,12 +103,14 @@ function StatusChip({ task, now }: { task: TaskRow; now: number }) {
           <XCircle className="w-3 h-3" /> failed
         </span>
       );
-    default:
+    default: {
+      const stopped = stoppedByCloseText(task, now);
       return (
         <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-sol-border bg-sol-bg-alt/60 text-sol-text-dim text-meta font-medium ${modernPill({ tone: "neutral" })}`}>
-          <Check className="w-3 h-3" /> done
+          {stopped ? <><CircleStop className="w-3 h-3" /> {stopped}</> : <><Check className="w-3 h-3" /> done</>}
         </span>
       );
+    }
   }
 }
 

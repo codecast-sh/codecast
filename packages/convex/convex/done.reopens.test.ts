@@ -8,6 +8,7 @@ import { applyHideTransition } from "./cleanup";
 import { hashToken } from "./apiTokens";
 import { setup } from "./dispatch.close.testkit";
 import { DONE_SEND_REFUSAL, enqueuePendingMessage } from "./pendingMessages";
+import { byQueueOrder } from "./lib/sessionQueue";
 
 setDefaultTimeout(60_000);
 
@@ -44,7 +45,12 @@ for (const own of ["teammate", "team"] as const) {
   test(`${own === "team" ? "a member of the team that owns it" : "its owner, on a session another account runs,"} reopens it by writing`, async () => {
     const s = await finished(own);
     await s.say("sendMessage", s.mate);
-    expect((await s.rows()).map((r) => r.status)).toEqual(["pending"]);
+    // Reopening it brings back the trigger Done stopped, and it reads so before the message (lib/closedTriggers.ts).
+    const queue = (await s.rows()).sort(byQueueOrder);
+    expect(queue.map((r) => r.status)).toEqual(["pending", "pending"]);
+    expect(queue[0].content).toContain("which stopped its triggers");
+    expect(queue[1].content).toContain("one more thing");
+    expect((await s.read()).task.status).toBe("scheduled");
     expect(await s.conv()).toMatchObject({ status: "active", has_pending_messages: true });
     expect((await s.conv()).inbox_killed_at).toBeUndefined();
   });

@@ -550,6 +550,11 @@ export async function enqueuePendingMessage(
     await ackAssignmentOnEngage(ctx, conversation._id, fromUserId);
   }
 
+  // The triggers its stop took come back with it, and it reads which ones before this message.
+  const note = await rearmTriggersOnWake(ctx, conversation, { ...fields, from_user_id: fromUserId }, {
+    allocate: (clientId) => allocateFencedDeliveryMetadata(ctx, conversation, clientId), at: Date.now(), held: true,
+  });
+
   // This is the sole insertion choke point for every producer. Legacy rows are
   // unchanged. Fenced rows require a caller-stable client_id, receive their
   // server sequence/epoch here, and use that same id as delivery_id end-to-end.
@@ -575,7 +580,7 @@ export async function enqueuePendingMessage(
     recovery: fields.recovery,
     delivery: fenced ?? undefined,
   });
-  if (fields.human === true) await putAheadOfMachineRows(ctx, conversation._id, messageId);
+  if (fields.human === true) await putAheadOfMachineRows(ctx, conversation._id, messageId, note);
 
   // Deferred notes ride this turn (see `defer`). Rows queued for the end of
   // the turn wait for it (releaseQueuedForUser), whoever sends meanwhile. A
@@ -618,7 +623,6 @@ export async function enqueuePendingMessage(
   // four fields on its draft so the panel drops before this lands.
   const answersThreadState = fields.human === true && hasThreadState(conversation);
   const hideWake = isMachineWake(fields) || fields.human === false || !!fields.from_conversation_id;
-  await rearmTriggersOnWake(ctx, conversation, { ...fields, from_user_id: fromUserId });
   await ctx.db.patch(conversation._id, {
     updated_at: Date.now(),
     has_pending_messages: true,

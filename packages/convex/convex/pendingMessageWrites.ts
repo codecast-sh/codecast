@@ -196,17 +196,37 @@ async function insertPendingMessageRow(
  * triggers a person stopped are still down: stop_record is still there then. A
  * send into any other session reads nothing here.
  *
+ * With `tell`, the session reads what came back and what did not
+ * (closedTriggers.ts) before the message: call it before that message takes its
+ * place in the queue. `held`: the caller releases held rows once its own message
+ * is in, so a person's message is not moved ahead of the note.
+ *
  * Called by reference: agentTaskRows' imports would sit behind every entry that sends (entryClosure.test.ts).
  */
 export async function rearmTriggersOnWake(
   ctx: DbCtx,
   conversation: any,
   message: { human?: boolean; quiet?: boolean; origin?: string; content?: string; client_id?: string; from_user_id: Id<"users"> },
-): Promise<void> {
+  tell?: { allocate: (clientId: string) => Promise<PendingMessageDeliveryAllocation | null>; at: number; held?: boolean },
+): Promise<Id<"pending_messages"> | null> {
   const person = message.human === true && !isMachineWake(message);
   const stopped = conversation.inbox_killed_at || conversation.inbox_dismissed_at;
-  if (!stopped && !(person && conversation.stop_record)) return;
-  await ctx.runMutation?.(internal.agentTasks.rearmOnWake, { conversation_id: conversation._id, ...(person ? { person: message.from_user_id } : {}) });
+  if (!stopped && !(person && conversation.stop_record)) return null;
+  const note: { content: string; at: number } | null | undefined = await ctx.runMutation?.(internal.agentTasks.rearmOnWake, { conversation_id: conversation._id, ...(person ? { person: message.from_user_id } : {}) });
+  if (!note || !tell) return null;
+  // One stop can be answered more than once: by a machine, then by each person whose triggers waited.
+  const clientId = `closed-triggers:${conversation._id}:${note.at}:${person ? message.from_user_id : "machine"}`;
+  return await insertEnqueuedPendingMessage(ctx, {
+    conversationId: conversation._id,
+    fromUserId: conversation.user_id,
+    ownerUserId: conversation.user_id,
+    content: note.content,
+    clientId,
+    // The queue goes by this time: a tie with the message would leave the order open.
+    createdAt: tell.at - 1,
+    held: tell.held,
+    delivery: (await tell.allocate(clientId)) ?? undefined,
+  });
 }
 
 /**
@@ -361,9 +381,10 @@ export async function releaseQueuedRows(ctx: { db: any }, conversationId: Id<"co
  * worker report a minute, so first-come order left a person's message 30
  * minutes behind reports (jx790pj, 2026-12-08). Placed by queue_at, so the
  * daemon's head of queue and the web's queue card show the same order, and
- * anyone can still drag it back.
+ * anyone can still drag it back. `note` is what the session reads right before
+ * it (rearmTriggersOnWake), so it moves along.
  */
-export async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id<"conversations">, messageId: Id<"pending_messages">): Promise<void> {
+export async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id<"conversations">, messageId: Id<"pending_messages">, note?: Id<"pending_messages"> | null): Promise<void> {
   const others = (await ctx.db.query("pending_messages")
     .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending"))
     .collect())
@@ -373,7 +394,11 @@ export async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id
   const firstMachine = waiting[waiting.findLastIndex((m: any) => m.human === true) + 1];
   if (!firstMachine) return;
   const at = queueAtBefore(others, String(firstMachine._id));
-  if (at !== null) await ctx.db.patch(messageId, { queue_at: at });
+  if (at === null) return;
+  await ctx.db.patch(messageId, { queue_at: at });
+  if (!note) return;
+  const upTo = [...others.slice(0, others.indexOf(firstMachine)), { ...firstMachine, _id: messageId, queue_at: at }];
+  await ctx.db.patch(note, { queue_at: queueAtBefore(upTo, String(messageId)) ?? undefined });
 }
 
 export type PendingRowFields = {

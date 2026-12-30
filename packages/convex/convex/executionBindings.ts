@@ -2088,6 +2088,9 @@ export async function abandonAmbiguousAndResendInDb(
     now: fence.now,
   });
 
+  await rearmTriggersOnWake(ctx, conversation, message, {
+    allocate: (clientId) => allocateFencedDeliveryMetadata(ctx, conversation, clientId), at: fence.now,
+  });
   const allocation = await allocateFencedDeliveryMetadata(ctx, conversation, fence.newClientId);
   if (!allocation) fail("EXECUTION_NOT_FENCED", "risk resend lost fenced execution authority");
   const messageId = await insertRiskResendPendingMessage(ctx, {
@@ -2107,7 +2110,6 @@ export async function abandonAmbiguousAndResendInDb(
     quiet: message.quiet,
     resendOfDeliveryId: fence.deliveryId,
   });
-  await rearmTriggersOnWake(ctx, conversation, message);
   // The same hide rule as the send it resends (enqueuePendingMessage): wakeHideFields.
   await ctx.db.patch(fence.conversationId, {
     updated_at: fence.now,
