@@ -565,12 +565,10 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { readTitleCache, saveTitleCache, type TitleCache } from "./titleCache.js";
 import { answerAccountCopyDialog, FLEET_STORE_OPTION, fleetStoreStamp, followAccountCopy, isAccountCopyDialog, isCopyTitle, settleAccountCopyDialog } from "./accountCopyResume.js";
 import { findTmuxSessionsById, matchesTmuxConversation } from "./tmuxSessionLookup.js";
-
 // A file a person changed in the web's config editor. It goes in the change
 // history like any codecast write, so the history covers every change made
 // through codecast, not only the automatic ones.
 const EDITED_IN_CODECAST = { why: "edited in codecast", automatic: false };
-
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const EXEC_TIMEOUT_MS = 10_000;
 // Hold references to spawned children so they can't be GC'd before exit/reaping
@@ -1014,7 +1012,6 @@ interface RestoredWork {
   appliedWork: boolean;
   applyError?: string;
 }
-
 /** What ensureReparentedCheckout prepared for a reparented session to resume in. */
 interface ReparentedCheckout {
   path: string;
@@ -1029,7 +1026,6 @@ interface ReparentedCheckout {
   /** Why a snapshot that is there, or may be, was not replayed. */
   notRestored?: string;
 }
-
 // Clone `remote` into `dest` with this machine's own git credentials (SSH or a
 // helper): the person must have access to the repo here, as on the machine the
 // session came from. Async, so a large repo never stalls the event loop and the
@@ -1057,13 +1053,11 @@ export async function cloneCheckout(remote: string, dest: string, tag: string, s
     return false;
   }
 }
-
 function reparentCheckoutDir(remote: string): string {
   const name = (remote.split("/").pop() || "repo").replace(/\.git$/, "").replace(/[^A-Za-z0-9._-]/g, "-");
   const hash = createHash("sha1").update(remote).digest("hex").slice(0, 8);
   return path.join(defaultConfigDir(), "reparented", `${name}-${hash}`);
 }
-
 // A session reparented onto THIS machine (cast pull / reparentSessionToDevice)
 // may have its repo checked out on the SOURCE machine only. When no local
 // checkout resolves, clone the git remote into a deterministic dir and learn the
@@ -1110,7 +1104,6 @@ async function ensureReparentedCheckout(
     return { path: existing, cloned: false, branch: readBranch(existing) };
   }
   if (!conversationId || !syncServiceRef) return undefined;
-
   // The mutation resolves the remote at pull time and embeds it in the command
   // (conversation git_remote_url stamping is unreliable — ct-38666); fall back
   // to the conversation record for older commands.
@@ -1119,12 +1112,10 @@ async function ensureReparentedCheckout(
     log(`[REPARENT] no local checkout and no git remote known for ${conversationId.slice(0, 12)} — cannot clone; falling through to the normal refuse path`);
     return undefined;
   }
-
   if (!(await own())) {
     log(`[REPARENT] not cloning ${remote}: this person has not worked in it`);
     return "refused";
   }
-
   const dest = reparentCheckoutDir(remote);
   let cloned = false;
   try {
@@ -1135,7 +1126,6 @@ async function ensureReparentedCheckout(
     markOwnClone(dest);
     // Learn the mapping so subsequent resolves (and re-resumes) find it directly.
     recordProjectMapping(path.basename(dest), dest);
-
     // The clone above is only what was PUSHED, on the remote's default branch.
     // If the source published a working-tree snapshot (sweepWipSnapshots), replay
     // it: land on the session's real branch and restore its uncommitted work.
@@ -1161,7 +1151,6 @@ async function ensureReparentedCheckout(
     return undefined;
   }
 }
-
 /** Best-effort branch name for a checkout — never throws; the notice simply
  * omits the branch when it can't be read rather than blocking a resume. */
 function readBranch(cwd: string): string | undefined {
@@ -2072,18 +2061,15 @@ async function resumeOrphanedWorkflowRuns(): Promise<void> {
     if ("error" in started) log(`[WORKFLOW] resume of ${run.run_id} failed: ${started.error}`);
   }
 }
-
 function getSiteUrl(): string | null {
   const config = activeConfig || readConfig();
   if (!config?.convex_url) return null;
   return config.convex_url.replace(".cloud", ".site");
 }
-
 function getAuthToken(): string | null {
   const config = activeConfig || readConfig();
   return config?.auth_token || null;
 }
-
 // The token logs upload with, or null while this machine's sign-in is refused
 // (authExpired). Every upload with a refused token is a 401 the server records
 // as an error: one daemon on a deleted account sent ~3,000 an hour on
@@ -2093,14 +2079,12 @@ function remoteLogToken(): string | null {
   if (readDaemonState().authExpired || logsOff()) return null;
   return getAuthToken();
 }
-
 async function flushRemoteLogsViaHttp(): Promise<void> {
   if (remoteLogQueue.length === 0) return;
   if (logsOff()) { remoteLogQueue = []; return; } // what a running daemon held when uploads went off is never sent
   const siteUrl = getSiteUrl();
   const token = remoteLogToken();
   if (!siteUrl || !token) return;
-
   const logsToSend = (await import("./servers/boot.js")).uploadableLogs(remoteLogQueue.splice(0, 100));
   const logsWithMeta = logsToSend.map(l => ({
     ...l,
@@ -2110,7 +2094,6 @@ async function flushRemoteLogsViaHttp(): Promise<void> {
     daemon_version: daemonVersion,
     platform,
   }));
-
   try {
     const response = await fetch(`${siteUrl}/cli/log-batch`, {
       method: "POST",
@@ -2123,19 +2106,16 @@ async function flushRemoteLogsViaHttp(): Promise<void> {
     putBack(logsToSend);
   }
 }
-
 // A failed batch goes back to memory and disk only while uploads are on: an opt-out that arrived while it was in flight emptied both.
 function putBack(logs: RemoteLog[]): void {
   if (logsOff()) return;
   remoteLogQueue.unshift(...logs);
   persistLogQueue();
 }
-
 function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog["metadata"]): void {
   const siteUrl = getSiteUrl();
   const token = remoteLogToken();
   if (!siteUrl || !token) return;
-
   void import("./servers/boot.js").then(({ logBelongsToDefault }) => logBelongsToDefault(message, metadata) ? fetch(`${siteUrl}/cli/log`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2152,7 +2132,6 @@ function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog
 }
 export const logUploadForTests = { enqueue: enqueueRemoteLog, flush: flushRemoteLogsViaHttp, sendNow: sendLogImmediate, load: loadPersistedLogQueue, queueFile: LOG_QUEUE_FILE,
   log, logFile: LOG_FILE, queue: () => remoteLogQueue, arm: async () => { logSwitch = await import("./telemetrySwitch.js"); } };
-
 const IDLE_DEBOUNCE_MS = 5_000;
 // Coalesce a streaming agent's rapid JSONL appends into fewer, fatter addMessages
 // batches. Each batch is a server mutation that reads+patches the conversation
@@ -3529,7 +3508,6 @@ function startHookServer(): http.Server {
   server.on("error", (err) => {
     if (hookServerPort > 0) log(`Hook server error: ${err.message}`);
   });
-
   return server;
 }
 
@@ -3580,10 +3558,8 @@ function truncateForNotification(text: string, maxLen = 200): string {
 export function extractPendingToolUseFromTail(tailContent: string): { tool_name: string; arguments_preview: string } | null {
   const lines = tailContent.trim().split("\n");
   const tail = lines.slice(-20);
-
   let lastToolUse: { name: string; input: any; id?: string } | null = null;
   const completedToolIds = new Set<string>();
-
   for (const line of tail) {
     try {
       const entry = JSON.parse(line);
@@ -3595,10 +3571,8 @@ export function extractPendingToolUseFromTail(tailContent: string): { tool_name:
       }
     } catch {}
   }
-
   if (!lastToolUse) return null;
   if (lastToolUse.id && completedToolIds.has(lastToolUse.id)) return null;
-
   let preview = "";
   if (lastToolUse.input) {
     if (typeof lastToolUse.input.command === "string") {
@@ -3614,7 +3588,6 @@ export function extractPendingToolUseFromTail(tailContent: string): { tool_name:
   if (lastToolUse.input?.description) {
     preview = `${lastToolUse.input.description}\n${preview}`;
   }
-
   return { tool_name: lastToolUse.name, arguments_preview: preview.slice(0, 500) };
 }
 
@@ -3664,7 +3637,6 @@ const openPermissionDialogs = new Set<string>();
 // landed and the agent moved on). See classifyBypassBlock.
 const awaitingAskUserQuestion = new Set<string>();
 const preAskUserQuestionStatus = new Map<string, AgentStatus>();
-
 const syncStats = {
   messagesSynced: 0,
   conversationsCreated: 0,
@@ -3673,9 +3645,7 @@ const syncStats = {
   errors: 0,
   warnings: 0,
 };
-
 let lastWatcherEventTime = Date.now();
-
 // Wired up once startDaemon has built config + caches + the watcher. The event-loop
 // monitor (which starts before those exist) calls wakeRecoveryHandler on a detected
 // wake; reconciliation calls pushUnsyncedFilesHandler after it rewinds positions.
@@ -3683,16 +3653,13 @@ let lastWatcherEventTime = Date.now();
 // the watcher's FSEvents stream can go silent across a sleep without erroring.
 let wakeRecoveryHandler: (() => void) | null = null;
 let pushUnsyncedFilesHandler: ((reason: string) => Promise<void>) | null = null;
-
 const HEALTH_REPORT_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
-
 // Only actionable levels are worth uploading. debug/info (dominated by the
 // [HEARTBEAT] firehose) bloated the server's daemon_logs table, so they stay
 // local-only. The server also drops them on insert; this just avoids the upload.
 function shouldUploadLog(level: LogLevel): boolean {
   return (level === "warn" || level === "error") && !logsOff();
 }
-
 function enqueueRemoteLog(entry: RemoteLog): void {
   if (!shouldUploadLog(entry.level)) return;
   // Redacted like a transcript, and cut only then: half a secret has no shape to recognise.
@@ -3703,17 +3670,14 @@ function enqueueRemoteLog(entry: RemoteLog): void {
     remoteLogQueue.shift();
   }
 }
-
 // The most recent log line, kept so a freeze report can name what the loop was
 // doing when it stopped — the last thing that logged is the best available
 // witness for what blocked it (see startLoopFreezeProbe).
 let lastLogLine = "";
-
 // Debug-level lines (per-session resource dumps, per-pane "no prompt found"
 // probes) are the bulk of daemon.log by bytes — ~70% on 2026-08-15 — and only
 // useful when chasing one specific session. They are dropped unless enabled.
 const DEBUG_LOG_ENABLED = process.env.CODECAST_DAEMON_DEBUG === "1";
-
 // info/debug lines are buffered and flushed on a short timer; warn/error still
 // write synchronously. At ~4k lines/hour, one appendFileSync per line was a
 // steady stream of blocking disk writes on the main thread. The buffer is also
@@ -3733,7 +3697,6 @@ function scheduleLogFlush(): void {
   logFlushTimer = setTimeout(() => { logFlushTimer = null; flushLogBuffer(); }, LOG_FILE_FLUSH_INTERVAL_MS);
   logFlushTimer.unref?.();
 }
-
 function log(message: string, level: LogLevel = "info", metadata?: RemoteLog["metadata"]): void {
   if (level === "debug" && !DEBUG_LOG_ENABLED) return;
   message = redactClaudeProfileDirs(message);
@@ -3749,7 +3712,6 @@ function log(message: string, level: LogLevel = "info", metadata?: RemoteLog["me
     scheduleLogFlush();
   }
   lastLogLine = `${timestamp} ${message.slice(0, 160)}`;
-
   enqueueRemoteLog({
     level,
     message,
@@ -3757,7 +3719,6 @@ function log(message: string, level: LogLevel = "info", metadata?: RemoteLog["me
     timestamp: Date.now(),
   });
 }
-
 const logTranscriptFailure = transcriptFailureLog(line => log(line));
 function logError(message: string, error?: Error, sessionId?: string): void {
   const errMsg = error ? `${message}: ${error.message}` : message;
@@ -3767,11 +3728,9 @@ function logError(message: string, error?: Error, sessionId?: string): void {
     stack: error?.stack,
   });
 }
-
 function logWarn(message: string, sessionId?: string): void {
   log(message, "warn", { session_id: sessionId });
 }
-
 function logDelivery(message: string, metadata?: RemoteLog["metadata"]): void {
   log(message, "info", metadata);
   enqueueRemoteLog({
@@ -3781,7 +3740,6 @@ function logDelivery(message: string, metadata?: RemoteLog["metadata"]): void {
     timestamp: Date.now(),
   });
 }
-
 // Standard catch handler for fire-and-forget Convex calls. Previously these used
 // `.catch(() => {})` and silently swallowed errors, which hid Convex outages,
 // auth-token expiry, and stuck mutations. Logs at info level to keep noise reasonable
@@ -3790,7 +3748,6 @@ function logConvexFailure(err: unknown): void {
   const msg = err instanceof Error ? err.message : String(err);
   log(`[convex-bg] mutation failed: ${msg}`);
 }
-
 // The one write that repoints conversations.session_id at the live session
 // uuid. It historically fired once, fire-and-forget, at link/resume time — and
 // a lost call permanently stranded the conversation on its spawn-time stub id:
@@ -3892,13 +3849,10 @@ async function logHealthSummary(): Promise<void> {
   const periodMinutes = Math.round((now - syncStats.lastReportTime) / 60000);
   const sessionsCount = syncStats.sessionsActive.size;
   const metrics = await getSystemMetrics();
-
   const metricStr = `rss=${metrics.rss_mb}MB heap=${metrics.heap_mb}/${metrics.heap_total_mb}MB ext=${metrics.ext_mb}MB fds=${metrics.fds} cpu=${metrics.cpu_user_ms}+${metrics.cpu_system_ms}ms uptime=${metrics.uptime_min}min`;
   const syncStr = `${syncStats.messagesSynced}msgs ${syncStats.conversationsCreated}convos ${sessionsCount}sessions ${syncStats.errors}errs`;
   const summary = `Health: ${syncStr} | ${metricStr} (${periodMinutes}min)`;
-
   log(summary, "info");
-
   enqueueRemoteLog({
     level: "info",
     message: summary,
@@ -3907,13 +3861,11 @@ async function logHealthSummary(): Promise<void> {
     },
     timestamp: now,
   });
-
   if (metrics.fds > FD_WARN_THRESHOLD) {
     const msg = `HIGH FD COUNT: ${metrics.fds} open file descriptors (threshold: ${FD_WARN_THRESHOLD})`;
     logWarn(msg);
     sendLogImmediate("warn", msg, { error_code: "high_fd_count" });
   }
-
   if (metrics.rss_mb > RSS_WARN_THRESHOLD_MB) {
     // RSS over the line is a prompt to MEASURE, not a verdict (see
     // readPhysFootprintMb). Only warn on the real footprint; if we can't
@@ -3931,7 +3883,6 @@ async function logHealthSummary(): Promise<void> {
       log(`Memory: rss=${metrics.rss_mb}MB over threshold but phys_footprint=${footprintMb}MB — clean/reclaimable pages, not real pressure`);
     }
   }
-
   syncStats.messagesSynced = 0;
   syncStats.conversationsCreated = 0;
   syncStats.sessionsActive.clear();
@@ -6093,7 +6044,6 @@ async function sendHeartbeat(): Promise<void> {
       signal: AbortSignal.timeout(15000),
       body,
     });
-
     if (!response.ok) {
       const text = await response.text().catch(() => "");
       // A rejected token is the daemon's own sign-in, not an outage: count it
@@ -6121,7 +6071,6 @@ async function sendHeartbeat(): Promise<void> {
     if (capabilityPayload) markCapabilityPayloadSent(capabilityPayload.hash);
     if (capabilityContents) markCapabilityContentsSent(capabilityContents.map((c) => c.hash));
     markHarnessChangesSent(harnessChanges);
-
     const data = await response.json();
     if (logSwitch?.noteHeartbeat(data, LOG_QUEUE_FILE)) remoteLogQueue = [];
     // Live replies (replyStream.ts): on for any of the user's teams. Before
@@ -6153,7 +6102,6 @@ async function sendHeartbeat(): Promise<void> {
       log(`Received ${data.commands.length} remote command(s)`);
       await executeCommandBatch(data.commands, config, "HEARTBEAT");
     }
-
     // Capability convergence: one field read + one integer store per beat,
     // then the reconciler decides whether it has anything to do (mode off =
     // one field read; revisions equal = one compare). Fire-and-forget off the
@@ -6208,7 +6156,6 @@ async function sendHeartbeat(): Promise<void> {
         log,
       })).catch((err) => log(`[capabilities] reconcile failed: ${String(err).slice(0, 160)}`));
     }
-
     for (const [source, { field }] of Object.entries(CLOUD_SESSION_SOURCES) as [CloudSessionSource, (typeof CLOUD_SESSION_SOURCES)[CloudSessionSource]][]) {
       const wanted = data[field];
       if (typeof wanted !== "boolean" || wanted === cloudSessionSyncOn(field, activeConfig?.[field])) continue;
@@ -6218,9 +6165,7 @@ async function sendHeartbeat(): Promise<void> {
       if (source === "claude") applyClaudeCloudSync(wanted);
       else if (wanted) cloudAgents.syncTurnedOn(source);
     }
-
     if (data.sync_mode !== undefined) applyServerSyncSettings(data);
-
     if (data.team_id !== undefined) {
       const currentConfig = readConfig();
       if (currentConfig && currentConfig.team_id !== data.team_id) {
@@ -6231,7 +6176,6 @@ async function sendHeartbeat(): Promise<void> {
         }
       }
     }
-
     if (data.agent_permission_modes !== undefined) {
       const currentConfig = readConfig();
       const serverModes = data.agent_permission_modes;
@@ -6259,7 +6203,6 @@ async function sendHeartbeat(): Promise<void> {
         activeConfig.claude_backend = next;
       }
     }
-
     if (data.agent_default_params !== undefined) {
       const currentConfig = readConfig();
       const serverParams = data.agent_default_params;
@@ -7596,7 +7539,6 @@ async function executeRemoteCommand(
           if (cloudStart.error) error = cloudStart.error;
           break;
         }
-
         const shortId = Math.random().toString(36).slice(2, 8);
         // Deterministic name keyed by conversation_id so kill/restart is a single
         // `tmux kill-session -t cc-<agent>-<convId>` with no lookup tables involved.
@@ -7787,9 +7729,7 @@ async function executeRemoteCommand(
             await clearConversationDeliveryAndResumeState(conversationId, undefined, "RECONFIG");
           }
         }
-
         let worktreeResult: WorktreeResult | null = null;
-
         if (isolated && cwd) {
           // An isolated session never works in the main checkout (isolatedStart.ts): a worktree that cannot be made, or
           // a checkout that cannot be read, fails the start, and the run's station fails with why. A full disk also
@@ -9186,7 +9126,6 @@ async function executeRemoteCommand(
           const boundReal = reverseCache[conversationId];
           let realForkId: string | null =
             typeof boundReal === "string" && boundReal.startsWith("ses_") ? boundReal : null;
-
           if (!realForkId) {
             const sidecar = await ensureOpencodeServer(config);
             if (!sidecar) {
@@ -9215,7 +9154,6 @@ async function executeRemoteCommand(
               }
             }
           }
-
           if (realForkId) {
             restartingSessionIds.set(realForkId, Date.now());
             const resumed = await autoResumeSession(realForkId, "", readTitleCache(), projectPath, conversationId, "opencode", resumeOptions);
@@ -17614,11 +17552,9 @@ export type TrustPromptStep =
 // Codex 0.169 words it "Trust and continue" (ct-117244).
 const TRUST_AFFIRMATIVE_ROW = /^\s*[❯›>]?\s*(?:\d+[.)]\s*)?(?:Yes\b|Trust and continue\s*$)/i;
 const isTrustAffirmativeRow = (line: string) => TRUST_AFFIRMATIVE_ROW.test(line);
-
 export function planTrustPromptStep(lines: string[]): TrustPromptStep {
   return planHighlightStep(lines, isTrustAffirmativeRow);
 }
-
 /**
  * The same decision for any option of any select list: `isTarget` names the
  * row to land on. The bottom-most matching row wins, because a live dialog is
@@ -17643,13 +17579,11 @@ export function planHighlightStep(lines: string[], isTarget: (line: string) => b
   const delta = targetIdx - cursorIdx;
   return { action: "move", key: delta > 0 ? "Down" : "Up", times: Math.abs(delta) };
 }
-
 // A select list row names this label: the cursor glyph and a right-hand
 // description column are chrome around it.
 export function selectRowHasLabel(line: string, label: string): boolean {
   return line.replace(/^\s*[❯›>]?\s*/, "").split(/\s{3,}/)[0].trim() === label.trim();
 }
-
 async function paneInUnvouchedClone(target: string, exec: typeof tmuxExec): Promise<boolean> {
   try {
     const cwd = (await exec(["display-message", "-p", "-t", target, "#{pane_current_path}"])).stdout.trim();
@@ -17658,7 +17592,6 @@ async function paneInUnvouchedClone(target: string, exec: typeof tmuxExec): Prom
     return false;
   }
 }
-
 export async function acceptTrustPrompt(target: string, exec: typeof tmuxExec = tmuxExec): Promise<boolean> {
   if (await paneInUnvouchedClone(target, exec)) {
     highlightFailures.set(highlightPane(target), highlightFailureCount(target) + 1);
@@ -17683,7 +17616,6 @@ export async function acceptTrustPrompt(target: string, exec: typeof tmuxExec = 
   if (accepted) await new Promise(r => setTimeout(r, 1500));
   return accepted;
 }
-
 // Read the list, move the highlight onto the target row, re-read to prove it
 // moved, and only then press Enter. If the highlight cannot be placed, press
 // NOTHING. Never confirming is recoverable; confirming the wrong option is not.
@@ -17717,7 +17649,6 @@ export async function selectHighlightedOption(target: string, isTarget: (line: s
     if (count === 1) log(`${message}\n${holdScreen(rows.join("\n"))}`);
     return false;
   };
-
   for (let attempt = 0; attempt < 4; attempt++) {
     const step = planHighlightStep(await capture(), isTarget);
     if (step.action === "none") return refused(`Not touching ${dialog} in ${target}: ${step.reason}`);
@@ -26232,7 +26163,6 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     releaseAccountResume = await accountLifecycleGate.acquireResume(agentTypeHint);
     if (resumeInFlight.get(sessionId) !== promise) return false;
     if (!(await canResume()) || resumeInFlight.get(sessionId) !== promise) return false;
-
     const parking = hibernationInFlight.get(sessionId);
     if (parking) {
       parking.cancel();
@@ -26371,11 +26301,9 @@ function serializeSessionStatus(sessionId: string, write: () => Promise<boolean>
   }
   return result;
 }
-
 /** Test seam: one command run as the queue runs it. */
 export const executeRemoteCommandForTests = executeRemoteCommand;
 export const ensureReparentedCheckoutForTests = ensureReparentedCheckout;
-
 export const hibernationConcurrencyForTests = {
   sendAgentStatus, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,
   pendingHibernationStamps, hibernationStampWrites, hibernationStampCleared,
@@ -26385,12 +26313,10 @@ export const hibernationConcurrencyForTests = {
   setResumeInner: (fn: typeof autoResumeSessionInner | null) => { resumeInnerForTests = fn; },
   setTransferTouchMs: (ms: number) => { resumeTransferTouchMs = ms; },
 };
-
 function queueHibernationStamp(sessionId: string, conversationId: string | undefined, at: number | null): void {
   pendingHibernationStamps.set(sessionId, { conversationId, at });
   if (!hibernationStampWrites.has(sessionId)) void flushHibernationStamp(sessionId);
 }
-
 function flushHibernationStamp(sessionId: string): Promise<void> {
   const running = hibernationStampWrites.get(sessionId);
   if (running) return running;
