@@ -27,7 +27,7 @@ import { runMachine } from "./lib/runMachine";
 import { runWorkflowOf } from "./lib/runGraph";
 import { listResourceSnapshots } from "./lib/startQueue";
 import { changeStands, ownLandedAt } from "./lib/unlandedChange";
-import { givenUp, LOOK_AGAIN_MS, nextOwedMove, noRestartOn, personIsDue, restartsItself, type CancelThen, type OwedStep } from "./lib/owedRules";
+import { givenUp, LOOK_AGAIN_MS, nextOwedMove, noRestartOn, outOfUsage, personIsDue, restartsItself, type CancelThen, type OwedStep } from "./lib/owedRules";
 import { changeRunsOf, fencedReport, liveBeside, sessionsBehind, tellStop } from "./runStopTell";
 import { canLaunchTaskSession, insertTaskComment, spawnSessionForTask } from "./tasks";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
@@ -171,20 +171,22 @@ export const look = internalMutation({
     }
 
     const [session] = await sessionsBehind(ctx, run, task);
+    const holder: Doc<"conversations"> | null | undefined = run.owed.asked ? await ctx.db.get(run.owed.asked) : session;
     const machineId = await runMachine(ctx, run);
     const device: Doc<"devices"> | null = machineId ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", machineId)).first() : null;
     const sample = machineId ? (await listResourceSnapshots(ctx, run.user_id)).find((r: any) => r.device_id === machineId)?.snapshot?.sample : null;
     let move = nextOwedMove({
       now, since: run.owed.stopped_at, then: (run.cancel_then as CancelThen | undefined) ?? null, restarts: run.owed.restarts, blockers,
       machine: noRestartOn(device as any, sample as any, now), machine_gone: !device, session: !!session, asked_at: run.owed.asked_at, took_over: run.owed.took_over,
+      out_of_usage: !!holder && outOfUsage(holder, now),
     });
 
     if (move.do === "take_over" || (move.do === "wait" && move.decides)) {
       // Whoever may hold the change now, not only the session that was told of the stop: the one bound to the task can be
-      // another, or one that may not hear of the run. At work on it, or parked until its account's limit resets, it keeps it.
-      const holders = [run.owed.asked ? await ctx.db.get(run.owed.asked) : session, await changeSessionOf(ctx, task, [])];
+      // another, or one that may not hear of the run. At work on it, or parked at a limit that ends soon, it keeps it.
+      const holders = [holder, await changeSessionOf(ctx, task, [])];
       for (const h of holders as Array<Doc<"conversations"> | null | undefined>) {
-        if (h && ((await sessionAtWork(ctx, h, now)) || h.pending_api_error_kind === "limit")) move = { do: "wait", step: "session", why: "A session is still on it" };
+        if (h && !outOfUsage(h, now) && ((await sessionAtWork(ctx, h, now)) || h.pending_api_error_kind === "limit")) move = { do: "wait", step: "session", why: "A session is still on it" };
       }
     }
     // A new session reads the task as the run's account, so that account must be able to read it (its team routes it and
