@@ -152,7 +152,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["chat.ts:dmOthers", split(match(1), handle(1))],
   ["chat.ts:listPeople", split(named(1), handle(1))],
   ["lib/ciWaiting.ts:waitingOn", read(2, "ci_leases rows")],
-  ["cleanup.ts:deleteCursorConversationsWithMessages", self(1)],
   ["cleanup.ts:hideNestedChildren", row(1, "a conversation row")],
   ["commits.ts:addCommit", git(1)],
   ["commits.ts:withoutAddress", strips(1)],

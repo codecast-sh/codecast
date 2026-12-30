@@ -12,6 +12,7 @@ const DONE = { thread_state_status: "done", last_message_role: "assistant" };
 function world(conv: Record<string, unknown>, row: Record<string, unknown> = {}, messages: Record<string, unknown>[] = []) {
   const db = makeFakeDb({
     users: [{ _id: "owner" }],
+    authSessions: [{ _id: "auth-session", userId: "owner", expirationTime: Date.now() + 60_000 }],
     conversations: [{ _id: "conv", user_id: "owner", session_id: "s", status: "active", ...conv }],
     managed_sessions: [{
       _id: "managed", user_id: "owner", conversation_id: "conv", session_id: "s", agent_status: "hibernated",
