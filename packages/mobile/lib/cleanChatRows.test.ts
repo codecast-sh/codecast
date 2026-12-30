@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import type { CleanRow } from '@codecast/web/lib/cleanThread';
 import { cleanChatMessage } from './cleanChatRows';
 
@@ -25,5 +26,13 @@ describe('cleanChatMessage', () => {
     const item = { _id: 's1', role: 'system', content: 'Usage limit reached' };
     expect(cleanChatMessage(item, rows, undefined)).toBe(item);
     expect(cleanChatMessage({ ...item, subtype: 'compact_boundary' }, rows, undefined)).toBeNull();
+  });
+
+  // Collapsed messages leave out a row with no words of its own, which in a
+  // clean chat is a card that waits on the person.
+  test('collapsing messages rests while clean chat is on', () => {
+    const screen = readFileSync(new URL('../app/session/[id].tsx', import.meta.url), 'utf8');
+    expect(screen).toContain('collapsed={collapsed && !cleanChatOn}');
+    expect(screen).toContain("...(internals && !cleanChatOn ? [{ key: 'collapse',");
   });
 });
