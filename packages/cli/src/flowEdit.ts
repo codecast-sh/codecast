@@ -19,7 +19,7 @@ import { drawnGraphIn } from "./workflow/flowGraphIn.js";
 import { startPaths } from "./workflow/startFacts.js";
 import { dotQuote } from "./lineGraphEdit.js";
 import { recordSessionWrites } from "./land/writeLedger.js";
-import { dropNodeStmt, findNodeStmt, nodeAttrRaw, nodeStmtIds, upsertNodeAttrs } from "./repoLine.js";
+import { dropNodeStmt, findNodeStmt, nodeAttrRaw, nodeStmtIds, setNodeAttr, upsertNodeAttrs } from "./repoLine.js";
 
 export class FlowEditError extends Error {}
 
@@ -290,12 +290,38 @@ export function planFlowEdit(root: string, flow: string, req: FlowEditRequest, r
   };
 }
 
+/** The settings `set` may write on a station of a whole graph. */
+const STATION_SETTINGS = ["one_brief"] as const;
+
+/**
+ * The plan for `cast flow edit <path.cast> set <station> <setting>=<true|false>`: one setting on one station that a
+ * whole graph file already declares. Only that value changes: no station, edge or
+ * other attribute, and the result passes the checks a run makes.
+ */
+export function planStationSet(root: string, abs: string, station: string, setting: string, read: ReadFile = readDisk): Pick<FlowEditPlan, "writes" | "changed" | "diff" | "root"> & { file: string } {
+  const file = rel(root, abs);
+  if (file.startsWith("../") || path.isAbsolute(file)) throw new FlowEditError(`${abs} is outside this checkout`);
+  const src = read(abs);
+  if (src === null) throw new FlowEditError(`there is no graph at ${file}`);
+  const m = /^(\w+)=(true|false)$/.exec(setting);
+  if (!m || !(STATION_SETTINGS as readonly string[]).includes(m[1])) throw new FlowEditError(`"${setting}" is not a setting this writes: ${STATION_SETTINGS.map((k) => `${k}=true or ${k}=false`).join(", ")}`);
+  if (!findNodeStmt(src, station)) throw new FlowEditError(`${file} declares no station "${station}"; it declares ${nodeStmtIds(src).join(", ")}`);
+  const node = parse(abs, read).nodes.get(station);
+  if (node?.backend !== "session") throw new FlowEditError(`${station} starts no session (backend=session), so ${m[1]} would do nothing there`);
+  // The same value in other quotes is the same setting.
+  const next = nodeAttrRaw(src, station, m[1])?.replace(/"/g, "") === m[2] ? src : setNodeAttr(src, station, m[1], m[2]);
+  const errors = validateWorkflow(parse(abs, (f) => (f === abs ? next : read(f))));
+  if (errors.length) throw new FlowEditError(`the flow would not run: ${errors.join("; ")}`);
+  const changed = next !== src;
+  return { writes: changed ? [{ file: abs, content: next }] : [], changed, diff: changed ? generateUnifiedPatch(file, src, next) : "", root, file };
+}
+
 /**
  * Writes a plan's files (a null content deletes the file, and the directories that leaves empty up to `.codecast`),
  * and records them as the calling session's writes (land/writeLedger.ts), so `cast flow run` right after takes them
  * as that session's change.
  */
-export function applyFlowEdit(plan: FlowEditPlan, opts: { session?: string | null; env?: NodeJS.ProcessEnv; ledger?: string } = {}): void {
+export function applyFlowEdit(plan: Pick<FlowEditPlan, "writes" | "root">, opts: { session?: string | null; env?: NodeJS.ProcessEnv; ledger?: string } = {}): void {
   for (const w of plan.writes) {
     if (w.content === null) {
       if (fs.existsSync(w.file)) fs.rmSync(w.file);
