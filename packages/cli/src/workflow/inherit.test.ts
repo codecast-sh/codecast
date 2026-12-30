@@ -187,7 +187,7 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     expect(next("c")).toEqual(["push"]);
   });
 
-  test("codecast's own flow validates, and goes one way: one review on Codex, one fix, CI, Land", () => {
+  test("codecast's own flow validates, and goes one way: one review on Claude, one fix, CI, Land", () => {
     const g = parseWorkflowFile(path.resolve(import.meta.dir, "../../../../.codecast/flows/change.cast"));
     expect(validateWorkflow(g)).toEqual([]);
     // It ships straight to main, so every station there must name only stations that path keeps.
@@ -199,7 +199,9 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     expect(g.edges.filter((e) => e.from === "direct_review" && /changes/.test(e.condition ?? "")).map((e) => [e.to, e.condition])).toEqual([["direct_revise", "review_verdict = changes"]]);
     expect(g.edges.filter((e) => e.to === "land").map((e) => [e.from, e.condition])).toEqual([["direct_ci", "outcome = success"]]);
     expect(g.nodes.get("direct_review")!.prompt).toContain("You are the only review.");
-    expect(g.nodes.get("direct_review")).toMatchObject({ agent: "codex", reviewer: true, backend: "session" });
+    expect(g.nodes.get("direct_review")).toMatchObject({ agent: "claude", reviewer: true, backend: "session" });
+    // Every fix goes to the change's own session first; `agent` is who does it without one.
+    for (const id of ["direct_revise", "direct_conflict", "direct_ci_red", "checks_fix"]) expect(g.nodes.get(id)).toMatchObject({ agent: "claude", backend: "subject" });
   });
 
   test("skip joins a station's neighbours and drops what nothing reaches after it", () => {
