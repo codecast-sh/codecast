@@ -31,6 +31,7 @@ import { deployWorkspaceFor, findDeployTeam } from "./changesDeploy";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { LIVE_READER_SOURCE, recordDeployMarker } from "./deploys";
 import { lineDeployTargets } from "./deployCarries";
+import { forcePublishedRelease } from "./teamCliFloor";
 import {
   DEPLOY_TARGET_NAME_RE,
   canRedeploySha,
@@ -492,7 +493,7 @@ export const jsonReaderTargets = internalQuery({
   },
 });
 
-/** What a json reader read: a changed sha records the deploy that put it there. */
+/** What a json reader read: a changed sha records the deploy that put it there, and a new release of codecast's CLI moves its team's floor. */
 export const recordLiveRead = internalMutation({
   args: { target_id: v.id("deploy_targets"), sha: v.optional(v.string()), version: v.optional(v.string()), error: v.optional(v.string()) },
   handler: async (ctx, args) => {
@@ -506,6 +507,7 @@ export const recordLiveRead = internalMutation({
     const changed = t.last_read?.sha !== args.sha || (args.version && t.last_read?.version !== args.version);
     await ctx.db.patch(t._id, { last_read: { sha: args.sha, ...(args.version ? { version: args.version } : {}), at: now, sha_at: now } });
     if (!changed) return null;
+    await forcePublishedRelease(ctx, t, args.version);
     return await recordDeployMarker(ctx, {
       workspace: t.workspace,
       ...(t.team_id ? { team_id: t.team_id } : {}),

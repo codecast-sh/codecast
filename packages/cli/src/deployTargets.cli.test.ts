@@ -6,6 +6,7 @@ import { parseManifest, parseManifestText } from "./workspace/manifest.js";
 import { parseDeployTargetsText, readDeployTargets } from "./workspace/deployTargetsFile.js";
 import { deploysFor, shipSpec } from "./land/shipCheckout.js";
 import { LIVE_NO_RUNNER } from "@codecast/shared/contracts/lineDeploy";
+import { CLI_RELEASE_LATEST_URL } from "@codecast/shared/contracts/deploys";
 import { targetDeployProfile, targetsOf } from "./lineDeploy.js";
 import { awaitLive, LIVE_QUEUE_MAX_MS } from "./lineDeployLive.js";
 import { shipPassBody } from "./land/shipCheckoutCli.js";
@@ -93,8 +94,8 @@ describe("targets in .codecast/deploy.toml", () => {
     const targets = readDeployTargets(REPO, m.ship!.deploy);
     expect(targets.map((t) => t.name)).toEqual(["backend", "web", "cli", "mobile", "desktop"]);
     expect(deploysFor(shipSpec(REPO).deploy, ["packages/cli/src/index.ts", "packages/mobile/app.tsx", "packages/convex/convex/x.ts"]).map((s) => [s.name, s.target ?? null])).toEqual([["convex", "backend"]]);
-    // Every CLI release makes codecast's own machines take it, and moves no other team's.
-    expect(targets.find((t) => t.name === "cli")!.finish).toBe("cast force-update $version --team Codecast");
+    // The server forces each CLI release only when this target reads codecast's own release document.
+    expect(targets.find((t) => t.name === "cli")!.live).toMatchObject({ kind: "json", url: CLI_RELEASE_LATEST_URL, version_field: "version" });
   });
 
   test("codecast's change runs send nothing themselves: backend at Land (Deploy only waits on it), web on push, and cli, mobile and desktop from the server once CI on main is green", () => {

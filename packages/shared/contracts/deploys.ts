@@ -16,6 +16,9 @@ export const DEPLOY_SHORT_ID_RE = /^dp-\d+$/i;
 /** The repository codecast's own CLI is released from: its GitHub releases, and the `cli` deploys that are its releases. */
 export const CLI_RELEASE_REPOSITORY = "codecast-sh/codecast";
 
+/** The document that names the published release of codecast's own CLI, which every machine updates from. */
+export const CLI_RELEASE_LATEST_URL = "https://dl.codecast.sh/latest.json";
+
 /**
  * requested: the line asked for it and no machine has started it yet.
  * running:   the team's deploy path is running it.
