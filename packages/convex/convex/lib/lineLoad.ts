@@ -8,7 +8,7 @@ import { flowRepository } from "./flowRoute";
 import { graphOfVersion, versionToPin } from "./runGraph";
 import { findLinePool, flowNeeds as needsOfNodes, ROUND_NEED, seatTakesNoRounds, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
 import { poolGapWords } from "./poolGap";
-import { seatPlace } from "./seatPlace";
+import { SEAT_RUNNER_LEFT, seatPlace, seatRunnerStands } from "./seatPlace";
 
 type Ctx = { db: any };
 
@@ -101,7 +101,7 @@ async function countRunnerLoad(ctx: Ctx, runner: string, roles?: any[]): Promise
  * A pool's working runs live only on its slots, which a pass shares among every pool on the same machines, so a pool
  * load keeps no count of its own (loadWorking reads it); the runner's own machine keeps its count on the load.
  */
-export type LineLoad = { runner: string; cap: number; pool: LinePool } | (RunnerLoad & { pool: null; /** Why nothing takes a run whose flow names its repository, the runner's own machine included (heldGap): it waits. */ gap?: string });
+export type LineLoad = { runner: string; cap: number; pool: LinePool } | (RunnerLoad & { pool: null; /** Why nothing takes a run: its flow names a repository no machine offers, the runner's own included (heldGap), or the seat's person left the team. It waits. */ gap?: string });
 export const loadWorking = (load: LineLoad): number => (load.pool ? poolWorking(load.pool) : load.working);
 /** Loads read once per pass and shared by every start in it, keyed by runner, folder and what the run asks. */
 export type LineLoads = Map<string, LineLoad>;
@@ -132,6 +132,12 @@ export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineL
   const key = `${seat.runner}|${seat.project_path ?? ""}|${role.team_id ?? ""}|${ask.needs?.join(",") ?? ""}|${ask.repository ?? ""}`;
   const known = loads.get(key);
   if (known) return known;
+  // The seat's person left the team: its runs have no machine until the role is moved to a member's.
+  if (!(await seatRunnerStands(ctx, role, seat.runner))) {
+    const none: LineLoad = { runner: seat.runner, working: 0, cap: 0, pool: null, gap: `@${role.handle}'s seat has no machine. ${SEAT_RUNNER_LEFT}` };
+    loads.set(key, none);
+    return none;
+  }
   const found = await rolePool(ctx, role, now, ask, passSlots(loads), seat);
   const pool = "gap" in found ? null : found;
   let load: LineLoad;
