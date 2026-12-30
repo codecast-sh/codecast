@@ -18,7 +18,7 @@ import { isLoopFresh, LOOP_OVERDUE_GRACE_MS } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
 import { isClosedRow, isFireAndForgetHidden, type FireAndForgetRow } from "./closedSession";
-import { machineWaitEnds, rowMachineWaitHeld, type MachineWaitRow } from "./machineWait";
+import { machineWaitEnds, RECORDS_KEPT_NOTE, rowMachineWaitHeld, type MachineWaitRow } from "./machineWait";
 import {
   agentAnswersRow,
   childProducingAt,
@@ -196,10 +196,16 @@ export function rowVerifiedWake(
   );
 }
 
+type StoppedRow = { pending_api_error?: boolean | null; pending_api_error_kind?: string | null; recovery_until?: number | null; session_error?: string | null; last_turn_origin?: string | null };
+
+const accountStopped = (row: StoppedRow) => row.pending_api_error === true && (row.pending_api_error_kind === "limit" || row.pending_api_error_kind === "auth");
+
 /** Codecast continues this stopped session by itself: the recovery pass wrote
- *  when it looks again (convex lib/recoveryWait.ts), and that time is ahead. */
-export function rowRecoveryWaits(row: { pending_api_error?: boolean | null; pending_api_error_kind?: string | null; recovery_until?: number | null }, epoch: number): boolean {
-  return row.pending_api_error === true && (row.pending_api_error_kind === "limit" || row.pending_api_error_kind === "auth") && (row.recovery_until ?? 0) > epoch;
+ *  when it looks again (convex lib/recoveryWait.ts), and that time is ahead.
+ *  On a machine kept for its records it waits for that to end, unless the
+ *  turn that was cut off was a person's. */
+export function rowRecoveryWaits(row: StoppedRow, epoch: number): boolean {
+  return accountStopped(row) && ((row.recovery_until ?? 0) > epoch || (row.session_error === RECORDS_KEPT_NOTE && row.last_turn_origin === "machine"));
 }
 
 // conversations.start_queue_key: set while the session waits in the work queue
@@ -213,7 +219,7 @@ export function sendHeldReason(row: Pick<MachineWaitRow, "has_pending_messages" 
   return trustedStatus === "working" || trustedStatus === "thinking" || trustedStatus === "compacting" ? null : row.send_held;
 }
 
-export type WakeInputs = Pick<WorkStateInput, "machineQueued" | "limitWait" | "recoveryWait" | "personAsk" | "verifiedBlockWait" | "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
+export type WakeInputs = Pick<WorkStateInput, "machineQueued" | "limitWait" | "recoveryWait" | "stoppedAfterDone" | "personAsk" | "verifiedBlockWait" | "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -224,7 +230,7 @@ export type WakeInputs = Pick<WorkStateInput, "machineQueued" | "limitWait" | "r
 // with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "pin_predates_user_message" | "pending_api_error" | "pending_api_error_kind" | "recovery_until" | "settle_ask" | "thread_state" | "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
+    & Partial<Pick<ProjectableInboxRow, "pin_predates_user_message" | "pending_api_error" | "pending_api_error_kind" | "recovery_until" | "session_error" | "settle_ask" | "thread_state" | "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
@@ -246,7 +252,9 @@ export function rowWakeInputs(
   const personAsk = (current && row.settle_verdict === "needs_input" && !!row.settle_ask?.need) ||
     (machineQueued && !pinPredatesTurn && row.thread_state_status === "blocked" && pinAsks());
   // An ask the person has not answered outlasts the stop: a machine's turn since the pin is no answer.
-  const recoveryWait = rowRecoveryWaits(row, epoch) && !personAsk && !((!pinPredatesTurn || row.last_turn_origin === "machine") && pinAsks());
+  // Finished, then a machine's message opened a turn the account refused, and nobody continues it.
+  const stoppedAfterDone = accountStopped(row) && !((row.recovery_until ?? 0) > epoch) && row.thread_state_status === "done" && carried && !personAsk && !pinAsks();
+  const recoveryWait = !stoppedAfterDone && rowRecoveryWaits(row, epoch) && !personAsk && !((!pinPredatesTurn || row.last_turn_origin === "machine") && pinAsks());
   const claim = status.trusted === "dormant" || (pinSpeaks && row.thread_state_status === "dormant");
   return {
     verifiedWake,
@@ -254,6 +262,7 @@ export function rowWakeInputs(
     // An automatic tick can itself hit the limit. Its untyped resume hint
     // doesn't cancel the wake. A person's turn or a real question still wins.
     recoveryWait,
+    stoppedAfterDone,
     limitWait: recoveryWait || (row.pending_api_error_kind === "limit" && verifiedWake &&
       (!pinPredatesTurn || (row.last_turn_origin === "machine" && !row.pin_predates_user_message &&
         current && !!row.settle_ask && !row.settle_ask.need)) &&

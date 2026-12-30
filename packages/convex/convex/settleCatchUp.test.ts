@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { shapeSettleTail } from "./idleSummary";
+import { SETTLE_WORDING, shapeSettleTail, unansweredAsk } from "./idleSummary";
 import { CATCH_UP_AGES } from "./settleCatchUp";
 
 const HOUR = 3_600_000;
@@ -24,15 +24,16 @@ test("a session waiting with no verdict is judged however its process ended, and
       asleep: await add("asleep", "hibernated", first),
       stopped: await add("stopped", "stopped", first),
       silent: await add("silent", null, 24 * HOUR + 60_000),
-      judged: await add("judged", "hibernated", first, { settle_verdict: "needs_input", settle_verdict_at: now }),
+      judged: await add("judged", "hibernated", first, { settle_verdict: "needs_input", settle_verdict_at: now, settle_verdict_wording: SETTLE_WORDING }),
+      older: await add("older", "hibernated", 24 * HOUR + 60_000, { settle_verdict: "needs_input", settle_verdict_at: now, settle_verdict_wording: 1 }),
       fresh: await add("fresh", "hibernated", 60_000),
       between: await add("between", "hibernated", 2 * HOUR),
       killed: await add("killed", "stopped", first, { inbox_killed_at: now }),
     };
   });
-  expect(await t.mutation(internal.settleCatchUp.run, { now })).toEqual({ scheduled: 3 });
+  expect(await t.mutation(internal.settleCatchUp.run, { now })).toEqual({ scheduled: 4 });
   const jobs = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((j) => /generateIdleSummary/.test(j.name)).map((j) => j.args[0] as any);
-  expect(new Set(jobs.map((a) => a.conversation_id))).toEqual(new Set([ids.asleep, ids.stopped, ids.silent]));
+  expect(new Set(jobs.map((a) => a.conversation_id))).toEqual(new Set([ids.asleep, ids.stopped, ids.silent, ids.older]));
   // Only the one that just went quiet may ring.
   expect(jobs.find((a) => a.conversation_id === ids.silent).silent).toBe(true);
   expect(jobs.find((a) => a.conversation_id === ids.asleep).silent).toBeUndefined();
@@ -45,7 +46,7 @@ test("a window longer than a page is read to its end, and a session that moved o
   const last = await t.run(async (ctx) => {
     const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
     const add = (n: number, extra: Record<string, unknown>) => ctx.db.insert("conversations", { user_id, agent_type: "codex", session_id: `s${n}`, started_at: at, updated_at: at + n, message_count: 3, is_private: true, status: "active", ...extra } as any);
-    for (let n = 0; n < 60; n++) await add(n, { settle_verdict: "needs_input", settle_verdict_at: now });
+    for (let n = 0; n < 60; n++) await add(n, { settle_verdict: "needs_input", settle_verdict_at: now, settle_verdict_wording: SETTLE_WORDING });
     const id = await add(60, {});
     await ctx.db.insert("messages", { conversation_id: id, role: "assistant", content: "Which date should I book?", timestamp: at } as any);
     return id;
@@ -71,4 +72,11 @@ test("the provider's stop notice is not read as the agent's last word", () => {
   expect(tail.find((m) => m.isFinal)?.content).toBe("Which of the two dates should I book?");
   expect(tail.at(-1)?.role).toBe("note");
   expect(tail.some((m) => /run \/login/.test(m.content))).toBe(false);
+});
+
+test("a verdict from before asks were carried over is not evidence against itself", () => {
+  const row = { settle_verdict: "needs_input", settle_verdict_at: 9, updated_at: 5, settle_ask: { need: "decision" as const, text: "Approve the wording" }, last_turn_origin: "machine" as const };
+  expect(unansweredAsk(row as any)).toBeNull();
+  expect(unansweredAsk({ ...row, updated_at: 12 } as any)).toBe("Approve the wording");
+  expect(unansweredAsk({ ...row, settle_verdict_wording: SETTLE_WORDING } as any)).toBe("Approve the wording");
 });

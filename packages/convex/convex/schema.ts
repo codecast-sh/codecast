@@ -1349,6 +1349,8 @@ export default defineSchema({
     // done) always outranks the classifier.
     settle_verdict: v.optional(v.string()),
     settle_verdict_at: v.optional(v.number()),
+    // Which wording of the classifier wrote it (idleSummary SETTLE_WORDING): the catch-up pass asks the current one again.
+    settle_verdict_wording: v.optional(v.number()),
     // What a needs_input verdict asks of the person (shared settleAsk), written
     // and replaced with the verdict, so it is current exactly when that is.
     settle_ask: v.optional(settleAskValidator),

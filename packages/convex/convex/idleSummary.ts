@@ -7,6 +7,7 @@ import { escalateWait } from "./lib/inboxOwners";
 import { deriveConversationVerdict } from "./lib/conversationVerdict";
 import { sessionOwnerFactsOf } from "./sessionOwners";
 import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
+import { fnv1a32 } from "@codecast/shared/contracts/inboxProjection";
 import { compareValues, v, type Value } from "convex/values";
 import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { internal } from "./_generated/api";
@@ -195,6 +196,7 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
     if (args.settle_verdict !== undefined) {
       patch.settle_verdict = args.settle_verdict;
       patch.settle_verdict_at = Date.now();
+      patch.settle_verdict_wording = SETTLE_WORDING;
       patch.settle_ask = settleAskOf(args);
     }
     if (Object.keys(patch).length) await ctx.db.patch(args.conversation_id, patch);
@@ -323,9 +325,11 @@ export type SettleContext = {
   people?: string[];
 };
 
-/** The ask the last check found, while no person has written since: a turn a machine opened seldom repeats it. */
-export function unansweredAsk(conv: Pick<Doc<"conversations">, "settle_verdict" | "settle_verdict_at" | "settle_ask" | "last_turn_origin" | "last_person_turn_at">): string | null {
+/** The ask the last check found, while no person has written since: a turn a machine opened seldom repeats it.
+ *  Before verdicts named their wording an ask was never carried over, so one on this very turn is what is being asked again. */
+export function unansweredAsk(conv: Pick<Doc<"conversations">, "settle_verdict" | "settle_verdict_at" | "settle_verdict_wording" | "updated_at" | "settle_ask" | "last_turn_origin" | "last_person_turn_at">): string | null {
   if (conv.settle_verdict !== "needs_input" || !conv.settle_ask?.need || conv.last_turn_origin !== "machine") return null;
+  if (conv.settle_verdict_wording === undefined && (conv.settle_verdict_at ?? 0) >= conv.updated_at) return null;
   return (conv.last_person_turn_at ?? 0) > (conv.settle_verdict_at ?? 0) ? null : conv.settle_ask.text;
 }
 
@@ -436,6 +440,9 @@ SUMMARY: <one sentence>
 ${people}${requests}${pin}${openAsk}Conversation
 ${messageText}`;
 }
+
+/** Names the current wording: it changes with the prompt, so a sharper classifier corrects what it judged before. */
+export const SETTLE_WORDING = fnv1a32(buildSettlePrompt([], { requests: [""], pin: { status: "blocked", text: "" }, openAsk: "-", people: [""] }) + CHEAP_MODEL);
 
 /** The settle classifier request prod posts for a shaped tail. */
 export function settleRequest(tail: SettleTailMessage[], context?: SettleContext): SurfaceRequest {
@@ -548,7 +555,9 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
   // A turn that just ended has its live check on the way, which tells; a
   // silent verdict written first would read as current and swallow it.
   if (args.silent && Date.now() - (session?.agent_status_updated_at ?? 0) < LIVE_CHECK_MS) return { scheduled: false, reason: "live_check_due" };
-  if (conv.settle_verdict_at && conv.settle_verdict_at >= Math.max(conv.updated_at, conv.thread_state_at ?? 0)) return { scheduled: false, reason: "current" };
+  // The catch-up pass asks again what an earlier wording judged.
+  const outdated = !!args.catch_up && conv.settle_verdict_wording !== SETTLE_WORDING;
+  if (!outdated && conv.settle_verdict_at && conv.settle_verdict_at >= Math.max(conv.updated_at, conv.thread_state_at ?? 0)) return { scheduled: false, reason: "current" };
   // A verdict can put a row that is not waiting under Needs You, and an open
   // app chimes for a wait no agent answers (shared agentAnswersRow; one passed
   // up to its people is theirs): that is not silent.
@@ -610,7 +619,7 @@ export const settleSilently = internalAction({
 });
 
 /** The conversation fields performSetIdleSummary writes. */
-const SETTLE_FIELDS = ["idle_summary", "settle_verdict", "settle_verdict_at", "settle_ask", "inbox_stashed_at", "inbox_stash_hidden"] as const;
+const SETTLE_FIELDS = ["idle_summary", "settle_verdict", "settle_verdict_at", "settle_verdict_wording", "settle_ask", "inbox_stashed_at", "inbox_stash_hidden"] as const;
 const VIEWER_FIELDS = ["inbox_stashed_at", "inbox_stash_hidden", "updated_at"] as const;
 
 /** settle_ask is an object, so two reads of an unchanged one are never `===`. */

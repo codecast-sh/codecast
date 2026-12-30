@@ -36,6 +36,7 @@ describe("the recovery pass says which stops it continues", () => {
     expect(await dead()).toEqual({ acted: "exhausted", vouched: [false, false] });
     expect(await dead({ login_expired_at: Date.now() - 60_000 })).toEqual({ acted: "exhausted", vouched: [false, false] });
     expect(await dead(spent(90))).toEqual({ acted: "exhausted", vouched: [false, false] });
+    expect(await dead(spent(9))).toEqual({ acted: "exhausted", vouched: [true, true] });
     expect(await dead(spent(1))).toEqual({ acted: "exhausted", vouched: [true, true] });
     expect(await dead({})).toEqual({ acted: "switch", vouched: [true, true] });
   });
@@ -46,6 +47,21 @@ describe("the recovery pass says which stops it continues", () => {
     await f.run();
     expect(f.tables.conversations[0].recovery_until).toBeGreaterThan(f.now);
     expect(f.tables.conversations[1].recovery_until).toBeUndefined();
+  });
+
+  test("a Codex session signed out by a login change goes on once the account answers", async () => {
+    const run = async (fetched_at: number, minutes = 40) => {
+      const f = fixture();
+      Object.assign(f.device, { codex_accounts: { active_email: "a@example.com", active_since: f.now - 5 * 3_600_000,
+        profiles: [{ name: "a", email: "a@example.com", usage: { fetched_at, session: { percent: 20, resets_at: f.now + 3_600_000 } } }] } });
+      const at = f.now - minutes * 60_000;
+      f.tables.conversations.push(f.conversation("a", "auth", { agent_type: "codex", cc_account: undefined, pending_api_error_at: at, updated_at: at }));
+      return { acted: ((await f.run()) as any).acted, sent: f.tables.pending_messages.length, vouched: f.tables.conversations[0].recovery_until !== undefined };
+    };
+    expect(await run(Date.now() - 1_000)).toEqual({ acted: "codex_continue", sent: 1, vouched: true });
+    // Not read since: it may still be on its way, and after half an hour the person signs in.
+    expect(await run(Date.now() - 3_600_000, 5)).toMatchObject({ sent: 0, vouched: true });
+    expect(await run(Date.now() - 3_600_000)).toMatchObject({ sent: 0, vouched: false });
   });
 
   test("a Codex stop is vouched for only while the pass can act on it without the person", async () => {

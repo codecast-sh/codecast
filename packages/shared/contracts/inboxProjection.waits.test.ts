@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { placeProjectableRow } from "./inboxPlacement";
+import { RECORDS_KEPT_NOTE } from "./machineWait";
 
 describe("who acts next when a session has a wake", () => {
   test("a blocked pin needs a current machine verdict, a verified wake and no explicit ask", () => {
@@ -104,4 +105,27 @@ test("a stop codecast continues by itself is not the person's, until it has a qu
   expect(at({ awaiting_input: true })).toBe("needs_input");
   // An answered question does not: the person's turn came after the pin.
   expect(at({ ...pinned, agent_status: "idle", thread_state_status: "dormant", last_turn_at: 5, last_turn_origin: "person" })).toBe("dormant");
+});
+
+test("a session that was done, or is kept for its records, is not the person's when a machine's turn is cut off", () => {
+  const row = {
+    _id: "kept", updated_at: 6, message_count: 4, is_idle: true, agent_status: "idle",
+    pending_api_error: true, pending_api_error_kind: "limit", session_error: RECORDS_KEPT_NOTE,
+    last_turn_at: 5, last_turn_origin: "machine", thread_state_at: 4,
+  };
+  const at = (patch: Record<string, unknown> = {}) => placeProjectableRow({ ...row, ...patch } as typeof row, false, 7).work_state;
+  const done = { thread_state_status: "done", thread_state: "Closed: handed over" };
+  for (const agent_status of ["idle", "hibernated", "stopped"]) {
+    expect(at({ agent_status })).toBe("dormant");
+    expect(at({ ...done, agent_status })).toBe("done");
+    expect(at({ ...done, agent_status, session_error: null })).toBe("done");
+  }
+  // Codecast is about to continue it.
+  expect(at({ ...done, recovery_until: 100 })).toBe("dormant");
+  // A person's own turn was cut off, or something is still asked of them.
+  expect(at({ last_turn_origin: "person" })).toBe("needs_input");
+  expect(at({ ...done, last_turn_origin: "person" })).toBe("needs_input");
+  expect(at({ session_error: null })).toBe("needs_input");
+  expect(at({ thread_state_status: "blocked", thread_state: "Ready\nYou: pick the plan" })).toBe("needs_input");
+  expect(at({ ...done, thread_state: "Shipped\nYou: change the role" })).toBe("needs_input");
 });
