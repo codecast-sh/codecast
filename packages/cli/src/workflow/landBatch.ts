@@ -232,9 +232,11 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
 
 // ── The holder's half (step 2): the landings waiting behind it go with it ───────────────────────────────────────────
 
-/** How many landings one batch carries, the holder's own included. It started at 4 (sd-6876); each change now reaches
- *  Land with a CI pass of its own (checkCi.ts), so a red batch is rare and a line of changes moves twice as fast. */
-export const BATCH_MAX = 8;
+/** How many landings one batch carries, the holder's own included. A turn costs about the same whatever it carries: one
+ *  CI run, and one deploy. At 8 the line grew from 48 to 97 on 2026-12-29, with changes 5 hours in it (Ashot: "we need to
+ *  parallelize it batch so this kind of thing can't happen"). A red batch is split in rounds (landingCi.ts splitPoints),
+ *  so a long one asks the pool for no more runs at once than a short one. */
+export const BATCH_MAX = 24;
 /** How a landing's holder text starts on the repository's lease (mergeStation.ts), so the line's landings read apart
  *  from a pull request's merge or a checkout's deploy, which keep their own turn. */
 export const LANDING_HOLDER = "the landing of ";
@@ -267,38 +269,64 @@ export async function batchMates(o: { post: (path: string, body: Record<string, 
     o.log(`the landing line could not be read, so this landing goes alone: ${err instanceof Error ? err.message : String(err)}`);
     return [];
   }
-  // A landing a batch ahead already found red (landSplit.ts) has its brief waiting and is about to leave the line.
-  const reds = new Set(lines(git("ls-remote", "origin", "refs/heads/land-red/*").stdout).map((l) => l.split(/\s+/)[1]));
-  const mates: Mate[] = [];
+  const refs = new Map(lines(git("ls-remote", "origin", "refs/heads/land-red/*", "refs/heads/land/*").stdout).map((l) => { const [sha, ref] = l.split(/\s+/); return [ref, sha] as const; }));
+  const named: Array<LandingNote & { holder: string }> = [];
   for (const place of places) {
-    if (mates.length >= BATCH_MAX - 1 || !place.holder?.startsWith(LANDING_HOLDER)) break;
+    if (named.length >= BATCH_MAX - 1 || !place.holder?.startsWith(LANDING_HOLDER)) break;
     let note: LandingNote | null = null;
     try { note = place.note ? JSON.parse(place.note) : null; } catch { note = null; }
     if (note?.v !== 1 || !note.run || note.run === o.runId || !note.branch || note.branch !== landBranch(note.run) || !NOTE_SHA.test(note.sha ?? "")) break;
     const who = note.task ?? `run ${note.run}`;
-    if (reds.has(`refs/heads/${redBranch(note.run)}`)) { o.log(`${who} has CI's red verdict waiting for it, so it stays out of the batch`); continue; }
-    const fetched = git("fetch", "-q", "--no-write-fetch-head", "origin", `+refs/heads/${note.branch}:${localRef(note.run)}`);
-    const at = fetched.status === 0 ? git("rev-parse", "-q", "--verify", localRef(note.run)).stdout.trim() : "";
+    // A landing a batch ahead already found red (landSplit.ts) has its brief waiting and is about to leave the line.
+    if (refs.has(`refs/heads/${redBranch(note.run)}`)) { o.log(`${who} has CI's red verdict waiting for it, so it stays out of the batch`); continue; }
+    const at = refs.get(`refs/heads/${note.branch}`);
     if (at !== note.sha) {
       o.log(`${who} waits in line, but origin's ${note.branch} is ${at ? `at ${short(at)}, not` : "not"} the ${short(note.sha)} its note names; it keeps its place`);
-      git("update-ref", "-d", localRef(note.run));
       continue;
     }
-    if (git("merge-base", "--is-ancestor", note.sha, o.onto).status === 0) { git("update-ref", "-d", localRef(note.run)); continue; }
-    mates.push({ ...note, holder: place.holder });
+    named.push({ ...note, holder: place.holder });
   }
-  return mates;
+  if (!named.length) return [];
+  // One fetch for all of them. A branch gone since the look above fails it whole, and then each is fetched alone.
+  const spec = (n: LandingNote) => `+refs/heads/${n.branch}:${localRef(n.run)}`;
+  const fetch = (...specs: string[]) => git("fetch", "-q", "--no-write-fetch-head", "origin", ...specs).status === 0;
+  const all = fetch(...named.map(spec));
+  return named.filter((n) => {
+    if ((all || fetch(spec(n))) && git("rev-parse", "-q", "--verify", localRef(n.run)).stdout.trim() === n.sha && git("merge-base", "--is-ancestor", n.sha, o.onto).status !== 0) return true;
+    git("update-ref", "-d", localRef(n.run));
+    return false;
+  });
 }
 
-/** The stacked mates whose land/<runId> on origin is no longer the commit their note named (their run stopped
- *  waiting, or moved on), read just before the batch's push: a mate withdrawn after it was stacked must not land under
- *  a run that no longer waits for it. All of them when origin cannot be read, since none can be vouched for. */
+/** Takes away the refs batchMates fetched `mates` to. */
+export const forgetMates = (exec: Exec, at: string, mates: Mate[]) => { for (const mate of mates) exec("git", ["update-ref", "-d", localRef(mate.run)], at); };
+
+/** Whether `head`, where a stacked mate's run now waits, is the change the batch carries: a run that asked for its place
+ *  again meanwhile rebased onto the main of then. Neither adds anything to the other. A batch of 24 would else be made
+ *  again, CI and all, most times one of its runs asks. */
+function sameChange(exec: Exec, at: string, b: StackedMate, head: string): boolean {
+  const git = (...a: string[]) => exec("git", a, at);
+  if (git("fetch", "-q", "--no-write-fetch-head", "origin", head).status !== 0) return false;
+  const below = `${b.commit}~${b.count}`, base = git("merge-base", head, below).stdout.trim();
+  const adds = (onto: string, change: string, mergeBase: string) => {
+    const merged = mergeTree(exec, at, onto, change, { mergeBase });
+    return !merged || merged.conflicts.length > 0 || merged.tree !== git("rev-parse", `${onto}^{tree}`).stdout.trim();
+  };
+  return !!base && !adds(b.commit, head, base) && !adds(head, b.commit, below);
+}
+
+/** The stacked mates whose run stopped waiting for what the batch carries, read just before its push: their land/<runId>
+ *  is gone from origin, or holds another change than the one stacked. Such a mate must not land under a run that no
+ *  longer waits for it. All of them when origin cannot be read, since none can be vouched for. */
 export function withdrawnMates(exec: Exec, at: string, stacked: StackedMate[]): StackedMate[] {
   if (!stacked.length) return [];
   const r = exec("git", ["ls-remote", "origin", ...stacked.map((b) => `refs/heads/${b.mate.branch}`)], at);
   if (r.status !== 0) return stacked;
   const tips = new Map(lines(r.stdout).map((l) => { const [sha, ref] = l.split(/\s+/); return [ref, sha] as const; }));
-  return stacked.filter((b) => tips.get(`refs/heads/${b.mate.branch}`) !== b.mate.sha);
+  return stacked.filter((b) => {
+    const tip = tips.get(`refs/heads/${b.mate.branch}`);
+    return tip !== b.mate.sha && !(tip && sameChange(exec, at, b, tip));
+  });
 }
 
 /**
@@ -307,16 +335,20 @@ export function withdrawnMates(exec: Exec, at: string, stacked: StackedMate[]): 
  * nothing to the stack, so the mate's run finds its start `count` commits below its trailer. A mate with a merge
  * among its commits, one that conflicts with what is already stacked, one that would set back what the stack
  * holds (undoneChanges), or one the stack fails a `quick` test with (quickTests.ts) is left out and keeps its place in
- * line. Writes commits only: the tree's checkout is as it was.
+ * line. The quick tests run once on the whole stack; when it fails one, halving the stack finds the mate it starts to
+ * fail with (`top` alone has passed them), and the rest is stacked again without it. Run after each mate, they took 6
+ * of a turn's 19 minutes with 6 landings (2026-12-30, 06:55 UTC). Writes commits only: the tree's checkout is as it was.
  */
 export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null }): Promise<{ top: string; stacked: StackedMate[] }> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
-  const stacked: StackedMate[] = [];
-  let top = o.top;
-  try {
-    for (const mate of o.mates) {
-      const who = mate.task ?? `run ${mate.run}`;
-      const skip = (why: string) => o.log(`${who} stays out of the batch and keeps its place in line: ${why}`);
+  const skipped = (mate: Mate, why: string) => o.log(`${mate.task ?? `run ${mate.run}`} stays out of the batch and keeps its place in line: ${why}`);
+  let stacked: StackedMate[] = [];
+  const topOf = () => stacked.at(-1)?.commit ?? o.top;
+  const carry = async (mates: Mate[]) => {
+    for (const mate of mates) {
+      // Git runs on this thread: between mates the lease's renewal gets its turn.
+      await new Promise((r) => setImmediate(r));
+      const skip = (why: string) => skipped(mate, why), top = topOf();
       const since = git("merge-base", mate.sha, o.onto).stdout.trim();
       const own = lines(git("rev-list", "--reverse", "--topo-order", `${since}..${mate.sha}`).stdout);
       if (!since || !own.length) { skip(`${short(mate.sha)} has no commits of its own on ${short(o.onto)}`); continue; }
@@ -327,15 +359,29 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
       const at = carried.tip;
       const undone = o.undone(top, at, mate.sha);
       if (undone.length) { skip(`it would set back what the batch holds in ${undone.join(", ")}`); continue; }
-      const red = await o.quick?.(at);
-      if (red) { skip(`the batch fails a quick test with it: ${red.tests}`); continue; }
       stacked.push({ mate, commit: at, count: own.length });
-      top = at;
+    }
+  };
+  try {
+    await carry(o.mates);
+    while (o.quick && stacked.length) {
+      let red = await o.quick(topOf());
+      if (!red) break;
+      // The first `lo` mates pass and the first `hi` fail.
+      let lo = 0, hi = stacked.length;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1, r = await o.quick(stacked[mid - 1].commit, red.names);
+        if (r) { hi = mid; red = r; } else lo = mid;
+      }
+      skipped(stacked[lo].mate, `the batch fails a quick test with it: ${red.tests}`);
+      const after = stacked.slice(hi).map((b) => b.mate);
+      stacked = stacked.slice(0, lo);
+      await carry(after);
     }
   } finally {
-    for (const mate of o.mates) git("update-ref", "-d", localRef(mate.run));
+    forgetMates(o.exec, o.at, o.mates);
   }
-  return { top, stacked };
+  return { top: topOf(), stacked };
 }
 
 /** A landing by its task and run, as the line, the briefs and the deploy record name it. */
@@ -344,13 +390,12 @@ const mateNames = (batch: StackedMate[]) => batch.map((b) => runName(b.mate.run,
 /** The holder and the mates stacked on it, in the order they sit. */
 export const batchNames = (runId: string, task: string | undefined, stacked: StackedMate[]) => [runName(runId, task), ...stacked.map((b) => runName(b.mate.run, b.mate.task))].join(", ");
 
-/** The holder's batch for a round: its own marked `tip` alone (`stacked` empty), or with the mates batchMates and
- *  stackMates took, checked out at the `top` for CI and the before-merge steps. `gate` is the answer it was made under,
+/** The holder's batch for a round: its own marked `tip` alone (`stacked` empty), or with those of `mates`
+ *  (batchMates) stackMates took, checked out at the `top` for CI and the before-merge steps. `gate` is the answer it was made under,
  *  for landingCi to judge it by; `names` says which runs went together (empty with no batch), for the log, the red
  *  brief and the failure line, since until a red batch is split what fails on it may be another landing's. */
-export async function makeBatch(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null }): Promise<{ top: string; stacked: StackedMate[]; names: string } | { failed: string }> {
-  const mates = await batchMates(o);
-  const { top, stacked } = mates.length ? await stackMates({ ...o, top: o.tip, mates }) : { top: o.tip, stacked: [] };
+export async function makeBatch(o: { mates: Mate[]; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null }): Promise<{ top: string; stacked: StackedMate[]; names: string } | { failed: string }> {
+  const { top, stacked } = await stackMates({ ...o, top: o.tip });
   const names = stacked.length ? batchNames(o.runId, o.task, stacked) : "";
   if (stacked.length) {
     o.log(`landing ${stacked.length + 1} together on ${o.into} at ${short(o.onto)}, CI once on ${short(top)}: ${names}`);

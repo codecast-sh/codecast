@@ -87,6 +87,21 @@ describe("cast ship land: the repository's quick tests", () => {
     } finally { w.s.done(); }
   }, T);
 
+  test("two mates over the limits in a line of six: each is found and named, and the four others land on one CI run", async () => {
+    const s = setup();
+    try {
+      s.onMain({ "items/a.txt": "a\n", "limit.test.ts": limit(1), "clean.test.ts": `import { expect, test } from "bun:test";\nimport { existsSync } from "fs";\ntest("no bad file", () => { expect(existsSync(import.meta.dir + "/bad.txt")).toBe(false); });\n`,
+        ".codecast/quick-tests.toml": `[[test]]\nname = "items"\nrun = "bun test ./limit.test.ts"\n[[test]]\nname = "clean"\nrun = "bun test ./clean.test.ts"\n` });
+      const main = s.main(), head = s.branch("feature.txt", "new\n");
+      const files = ["two.txt", "bad.txt", "four.txt", "five.txt", "items/b.txt", "seven.txt"];
+      const p = line(s, files.map((f, i) => mate(s, `run_${i + 2}`, [[f, "x\n"]]).place));
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_4: four.txt", "run_5: five.txt", "run_7: seven.txt"]);
+      expect(p.asks.length).toBe(1);
+      expect(s.logged.filter((l) => l.includes("the batch fails a quick test with it")).map((l) => /run_\d/.exec(l)![0]).sort()).toEqual(["run_3", "run_6"]);
+    } finally { s.done(); }
+  }, T);
+
   test("an assertion with a message of its own is a failed assertion too", async () => {
     const w = world({ max: 1, holder: "items/holder", test: limit(1).replace(".length)", '.length, "too many items")') });
     try {
@@ -176,6 +191,6 @@ test("this repository's own quick tests parse, and each names a test file that e
   const root = resolve(import.meta.dir, "../../../..");
   const read = readQuickTests((cmd, args, cwd) => (args[0] === "show" ? defaultExec("cat", [join(root, QUICK_TESTS_FILE)], root) : defaultExec(cmd, args, cwd)), root, "HEAD");
   expect(read.error).toBeUndefined();
-  expect(read.tests.map((t) => t.name)).toEqual(["max lines", "convex entry closure", "fast refresh boundaries", "record hold", "mobile guards"]);
+  expect(read.tests.map((t) => t.name)).toEqual(["max lines", "convex entry closure", "fast refresh boundaries", "record hold", "mobile guards", "counted limits", "cast startup size"]);
   for (const t of read.tests) for (const file of /^bun test ((?: ?\.\/\S+)+)$/.exec(t.run)![1].split(" ")) expect(existsSync(join(root, file)), file).toBe(true);
 });
