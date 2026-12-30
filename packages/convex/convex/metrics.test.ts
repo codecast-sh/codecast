@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "./lib/publicDns.testkit";
 import { getFunctionName } from "convex/server";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
@@ -9,6 +10,8 @@ import { fetchMetricHistory, insightSeries, sourceForPoll } from "./sources/post
 import { bindHogqlNow } from "./lib/hogqlNow";
 import { METRIC_HISTORY_READS, historyInstants, mergeMetricHistory } from "./lib/watchSeries";
 import { encryptConnectionSecret, tokenConnectionRow } from "./tokenConnectors";
+
+beforeEach(() => knowPublicHosts("us.posthog.com"));
 
 const h = (fn: any) => fn._handler;
 
