@@ -43,6 +43,11 @@ export async function performSetSessionCleanChat(ctx: any, userId: Id<"users">, 
   });
 }
 
+/** What a fork keeps of its source's clean chat: a fork of your own session reads as that one does, and a fork of someone else's does not take on a view its owner never chose. */
+export function cleanChatCarry(source: { user_id: unknown; clean_chat?: boolean }, forkerId: unknown): { clean_chat?: boolean } {
+  return source.clean_chat && String(source.user_id) === String(forkerId) ? { clean_chat: true } : {};
+}
+
 /** How a session talks to its person, for its start and after compaction (org.where talk_context); undefined when it talks in its replies. */
 export async function talkContextOf(ctx: { db: any }, conv: any): Promise<string | undefined> {
   if (!conv) return undefined;
