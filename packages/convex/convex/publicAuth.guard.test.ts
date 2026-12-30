@@ -56,16 +56,19 @@ const OPEN_FUNCTIONS: Record<string, string[]> = {
   ],
 };
 
+// What sealing a credential runs: it reads the workspace's wrapped data key, or stores the first one (lib/sealed.ts).
+const SEALS = ["dataKeys.current", "dataKeys.keep"];
+
 /**
  * Routes that prove their caller by themselves, as `<file> <path as written>`: what proves it, and the internal
  * functions that then run on the strength of it. A route that starts running another one is read again.
  */
 const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
   "http.ts GOOGLE_CALLBACK_PATH": {
-    proof: "the state this server signed for the person who started the connection; the row waits for them to confirm it", runs: ["googleOAuth.storeConnection"],
+    proof: "the state this server signed for the person who started the connection; the row waits for them to confirm it", runs: ["googleOAuth.storeConnection", ...SEALS],
   },
   "http.ts CONNECTOR_CALLBACK_PATH": {
-    proof: "the state this server signed for the person who started the connection", runs: ["oauthConnectors.storeConnection"],
+    proof: "the state this server signed for the person who started the connection", runs: ["oauthConnectors.storeConnection", ...SEALS],
   },
   'http.ts "/cli/exchange-token"': {
     proof: "the one-use setup token it trades in; binds a hosted machine to the token it just made", runs: ["castMachines.bindDevice"],
@@ -241,6 +244,9 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
   },
   "lib/httpLazyGroups.ts GITHUB_CONNECT_CALLBACK_PATH": {
     proof: "the state this server signed for the person who started the connection",
+  },
+  "lib/httpLazyGroups.ts SIGN_IN_KEYS_PATH": {
+    proof: "nothing to protect: the public half of the sign-in keys",
   },
   "lib/personalRoutes.ts WHISK_EVENTS_PATH": {
     proof: "Whisk's signature over the body", runs: ["whiskEvents.receiveMail"],
