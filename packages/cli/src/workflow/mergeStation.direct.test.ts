@@ -129,6 +129,7 @@ describe("cast ship land", () => {
       s.git(s.work, "push", "-q", "origin", "change");
       s.git(s.work, "checkout", "-q", "main");
       const theirs = s.advanceMain("a.txt", "half way\n", "main goes half way too");
+      s.answers["/cli/model/call"] = () => ({ ok: true, json: { interact: false, why: "the same first step" } });
       const r = await s.land(head);
       expect(r.code).toBe(0);
       s.git(s.work, "fetch", "-q", "origin");
