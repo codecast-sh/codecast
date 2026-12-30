@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, closeReturnsOnDone, finishedChild, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, answeredThreadStateFields, closeReturnsOnDone, finishedChild, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -1091,7 +1091,10 @@ export async function performReleaseDeadParentChildren(
     if (child.parent_released_at == null) {
       // Its parent no longer owns it: an owners change no person made, so its
       // runner is the actor and `parent_ended` says why (lib/ownersAudit).
-      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at }), {
+      // Released for work past its done pin, it loses the pin: only this job reads the live status, and a turn
+      // this close to the pin would read as finished (finishedChild). Its next done pin takes it off the list.
+      const pastPin = !waiting && child.thread_state_status === "done" && (child.has_pending_messages || (child.last_turn_at ?? 0) > (child.thread_state_at ?? 0));
+      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at, ...(pastPin ? answeredThreadStateFields() : {}) }), {
         rowsUnchanged: true, ownersModel: true, read: shared.read,
       });
       released++;
