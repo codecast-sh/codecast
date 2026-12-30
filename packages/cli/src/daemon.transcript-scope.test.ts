@@ -312,26 +312,25 @@ test("Codex: a rollout's cwd is read once per file, and again when the file is r
 
 test("Claude: a pass waiting to retry sends nothing once its folder leaves the selected projects", async () => {
   const { sessionId, file } = claudeTranscript(OUTSIDE);
-  const creates: number[] = [];
   const server = recordingServer();
-  let failing = true;
+  let failures = 0;
   const syncService = new Proxy(server.syncService, {
-    get: (target, method, receiver) => method === "createConversation" && failing
-      ? async () => { creates.push(Date.now()); throw new Error("backend unavailable"); }
+    get: (target, method, receiver) => method === "createConversation" && failures === 0
+      ? async () => {
+          failures++;
+          // The person says no before the retry, which can come at once, the session goes on, and the server is back.
+          setActiveConfigForTests(ONLY_SELECTED);
+          fs.appendFileSync(file, JSON.stringify(claudeRow(sessionId, OUTSIDE, `${sessionId}-2`, "Now cover the timeout.")) + "\n");
+          throw new Error("backend unavailable");
+        }
       : Reflect.get(target, method, receiver),
   });
   const deps = { config: { user_id: "user" }, syncService, conversationCache: {}, retryQueue: queue, pendingMessages: {}, titleCache: {}, updateState: () => {} };
   setActiveConfigForTests(BOTH_SELECTED);
   const owner = claudeTranscriptRetrySync(new Map(), file, sessionId, () => OUTSIDE, deps as Parameters<typeof claudeTranscriptRetrySync>[4]);
 
-  const settled = owner.invalidateAndAwait();
-  for (let i = 0; i < 600 && creates.length === 0; i++) await Bun.sleep(20);
-  expect(creates.length).toBeGreaterThan(0);
-  // The person says no while the pass waits, the session goes on, and the server is back.
-  setActiveConfigForTests(ONLY_SELECTED);
-  fs.appendFileSync(file, JSON.stringify(claudeRow(sessionId, OUTSIDE, `${sessionId}-2`, "Now cover the timeout.")) + "\n");
-  failing = false;
-  await settled;
+  await owner.invalidateAndAwait();
+  expect(failures).toBe(1);
 
   expect(server.calls.filter((call) => call === "createConversation" || call === "addMessages")).toEqual([]);
 }, 90_000);
