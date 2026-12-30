@@ -19,7 +19,7 @@
 import * as fs from "node:fs";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readHookToken } from "../hookIdentity.js";
-import { type DigestFeed, DigestMatcher } from "../digestMatcher.js";
+import type { DigestFeed, DigestMatcher } from "../digestMatcher.js";
 import type { KnownValue } from "../knownValueRedaction.js";
 import { hookPortFile } from "../loopbackIdentity.js";
 
@@ -136,6 +136,7 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
         throw e;
       });
       if (sent) {
+        const { DigestMatcher } = await import("../digestMatcher.js");
         digests = await DigestMatcher.inPieces(sent as DigestFeed);
         held = [];
         version = String(sent.version ?? current);
