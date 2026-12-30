@@ -52,6 +52,7 @@ import { keyBelongsElsewhere } from "../../shortcuts/keyOwnership";
 /** `nav` replaces the page's own way back and next step, for a host that walks decisions itself (the stepper). */
 export function DecisionDocument({ id, pager = true, nav }: { id: string; pager?: boolean; nav?: ReactNode }) {
   const page = useDecisionPage(id);
+  if (page.gone) return <MissingDecision id={id} pager={pager} />;
   if (!page.detail || !page.decision) {
     if (page.missing && page.ready) return <MissingDecision id={id} pager={pager} />;
     return <AppLoader />;

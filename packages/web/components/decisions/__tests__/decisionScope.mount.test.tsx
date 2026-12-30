@@ -30,7 +30,8 @@ mock.module("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(address), usePathname: () => "/decisions/sd-1", useParams: () => ({}),
 }));
 const convexReact = { ...(await import("convex/react")) };
-mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: (q: Record<string, unknown>) => Object.fromEntries(Object.keys(q).map((r) => [r, r === "sd-404" ? null : undefined])), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
+let signedIn = true;
+mock.module("convex/react", () => ({ ...convexReact, useConvexAuth: () => ({ isAuthenticated: signedIn, isLoading: false }), useQuery: () => undefined, useQueries: (q: Record<string, unknown>) => Object.fromEntries(Object.keys(q).map((r) => [r, r === "sd-404" ? null : undefined])), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
 const noThrow = { ...(await import("../../../hooks/useQueryNoThrow")) };
 mock.module("../../../hooks/useQueryNoThrow", () => ({ ...noThrow, useQueryNoThrow: (_q: unknown, args: any) => ({ data: args?.decision_id === "sd-404" ? null : undefined }) }));
 const list = { ...(await import("../DecisionList")) };
@@ -47,6 +48,7 @@ const dec = (n: number, over: Record<string, unknown> = {}) => ({
 });
 beforeEach(() => {
   replaced.length = 0;
+  signedIn = true;
   useInboxStore.setState({
     currentUser: { _id: "u1", name: "Me" }, tasks: {}, decisionStacks: {}, decisionDetails: { d1: { _id: "d1", decision: dec(1), asked_users: [], ladder: [], hops: [] } },
     sessionDecisions: { d1: dec(1), d2: dec(2, { status: "answered", answer_index: 0 }), d3: dec(3) },
@@ -120,6 +122,44 @@ test("a set opened at a decision the reader cannot open keeps the way to the oth
   expect(host.querySelector("[data-decision-set-open]")!.textContent).toContain("1 of 2");
   await act(async () => { (host.querySelector('[aria-label="Next decision"]') as HTMLButtonElement).click(); });
   expect(replaced).toEqual(["/decisions/sd-1?set=sd-404,sd-1"]);
+  await unmount();
+}, 30_000);
+
+const holdCopyOf404 = (first = dec(1)) => useInboxStore.setState({
+  sessionDecisions: { d1: first },
+  decisionDetails: { d1: { _id: "d1", decision: first, asked_users: [], ladder: [], hops: [] }, d404: { _id: "d404", decision: dec(404), asked_users: [], ladder: [], hops: [] } },
+} as any);
+
+test("a copy held of a decision the server now refuses leaves the set's list, count and next", async () => {
+  holdCopyOf404(dec(1, { status: "answered", answer_index: 0 }));
+  const { host, unmount } = await mount("set=sd-1,sd-404");
+  const row = host.querySelector('[data-decision-set-row="sd-404"]')!;
+  expect(row.textContent).toContain("Not yours to open");
+  expect(row.tagName).not.toBe("A");
+  expect(host.textContent).not.toContain("Question 404?");
+  expect(host.querySelector("[data-decision-set]")!.textContent).toContain("0 open");
+  expect(host.querySelector("[data-decision-next-decision]")!.textContent).toContain("All answered");
+  await unmount();
+}, 30_000);
+
+test("opening that copy shows none of it, and keeps the way through the set", async () => {
+  holdCopyOf404();
+  const { host, unmount } = await mount("set=sd-404,sd-1", "sd-404");
+  expect(host.textContent).toContain("not yours to read");
+  expect(host.textContent).not.toContain("Question 404?");
+  expect(host.textContent).not.toContain("Yes 404");
+  await act(async () => { (host.querySelector('[aria-label="Next decision"]') as HTMLButtonElement).click(); });
+  expect(replaced).toEqual(["/decisions/sd-1?set=sd-404,sd-1"]);
+  await unmount();
+}, 30_000);
+
+test("the same empty answer while the sign-in is lost keeps the copy on screen", async () => {
+  signedIn = false;
+  holdCopyOf404();
+  const { host, unmount } = await mount("set=sd-404,sd-1", "sd-404");
+  expect(host.querySelector('[data-decision-set-row="sd-404"]')!.textContent).toContain("Question 404?");
+  expect(host.textContent).toContain("Yes 404");
+  expect(host.textContent).not.toContain("not yours to read");
   await unmount();
 }, 30_000);
 
