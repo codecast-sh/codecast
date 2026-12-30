@@ -54,7 +54,6 @@ import { fetchHold, noteHoldSeen, SPARING_FETCH } from "./workspace/ownReservati
 import { planPrune } from "./workspace/goneNames.js";
 import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
 import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
-import { agentFilesOnlyIn } from "./workspace/agentFiles.js";
 import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
 import { treeGitDir } from "./land/hold.js";
 import { isNativeBinary } from "./cloud/mirror/discovery.js";
@@ -328,7 +327,7 @@ async function agentFilesHere(worktreePath: string): Promise<string[] | null> {
   if (!owner) return [];
   try {
     const tracked = new Set((await git(worktreePath, ["ls-files", "-z"])).split("\0"));
-    return await agentFilesOnlyIn(owner.repoRoot, owner.name, worktreePath, tracked);
+    return await (await import("./workspace/agentFiles.js")).agentFilesOnlyIn(owner.repoRoot, owner.name, worktreePath, tracked);
   } catch {
     return null;
   }
