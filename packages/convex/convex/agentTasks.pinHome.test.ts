@@ -103,9 +103,60 @@ describe("who sees a trigger's pin", () => {
 
   test("a teammate's copy of a pinned trigger carries no pin", async () => {
     const { w, id } = await shared();
-    const made: any = await w.asMate.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", agent_type: "claude", copy_pins_from: id });
+    const made: any = await w.asMate.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", agent_type: "claude", copy_of: { task_id: id } });
     const row = await w.row(made.id);
     expect({ a: row.cc_account, p: row.claude_profile }).toEqual({ a: undefined, p: undefined });
+    // Not even by naming it: the pin is the owner's.
+    await expect(w.asMate.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", agent_type: "claude", copy_of: { task_id: id, claude_profile: "claude-go" } })).rejects.toThrow(/changed after you reviewed/);
+  });
+});
+
+describe("a copy of one's own trigger", () => {
+  const world = async (extra: Record<string, unknown> = { cc_account: "work" }) => {
+    const w = await pinWorld([]);
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, extra)));
+    const count = async () => ((await w.t.run((ctx: any) => ctx.db.query("agent_tasks").collect())) as any[]).length;
+    const copy = (who: any, args: Record<string, unknown>) => who.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", ...args });
+    return { w, id, count, copy };
+  };
+
+  test("takes the pin the person reviewed, and runs unpinned when they took it off", async () => {
+    const { w, id, copy } = await world();
+    const same: any = await copy(w.as, { agent_type: "claude", copy_of: { task_id: id, cc_account: "work" } });
+    expect((await w.row(same.id)).cc_account).toBe("work");
+    const bare: any = await copy(w.as, { agent_type: "claude", copy_of: { task_id: id } });
+    expect((await w.row(bare.id)).cc_account).toBeUndefined();
+  });
+
+  test("makes nothing when the original was pinned elsewhere, unpinned or deleted after the review", async () => {
+    const changes: Array<(ctx: any, id: any) => Promise<unknown>> = [
+      (ctx, id) => ctx.db.patch(id, { cc_account: "spare" }),
+      (ctx, id) => ctx.db.patch(id, { cc_account: undefined }),
+      (ctx, id) => ctx.db.patch(id, { cc_account: undefined, claude_profile: "work" }),
+      (ctx, id) => ctx.db.delete(id),
+    ];
+    for (const change of changes) {
+      const { w, id, count, copy } = await world();
+      await w.t.run((ctx: any) => change(ctx, id));
+      const before = await count();
+      await expect(copy(w.as, { agent_type: "claude", copy_of: { task_id: id, cc_account: "work" } })).rejects.toThrow(/changed after you reviewed this copy/);
+      expect(await count()).toBe(before);
+    }
+  });
+
+  test("keeps the definition and leaves the agent to it, and is refused to a person who does not have that definition", async () => {
+    const { w, id, count, copy } = await world({ agent_type: undefined, agent_definition: "scout" });
+    const define = (user: any, mode: string) => w.t.run((ctx: any) => ctx.db.insert("agent_definitions", { user_id: user, workspace: `user:${user}`, short_id: `ad-${mode}`, name: "scout", description: "d", mode, created_at: 1 }));
+    await define(w.ids.user, "propose");
+    const made: any = await copy(w.as, { agent_definition: "scout", copy_of: { task_id: id } });
+    const row = await w.row(made.id);
+    expect([row.agent_definition, row.agent_type]).toEqual(["scout", undefined]);
+    const before = await count();
+    await expect(copy(w.asMate, { agent_definition: "scout", copy_of: { task_id: id } })).rejects.toThrow(/not one you have/);
+    // One of the same name that lets a run write is not the definition the original runs as.
+    await define(w.ids.mate, "apply");
+    await expect(copy(w.asMate, { agent_definition: "scout", copy_of: { task_id: id } })).rejects.toThrow(/not one you have/);
+    expect(await count()).toBe(before);
   });
 });
 

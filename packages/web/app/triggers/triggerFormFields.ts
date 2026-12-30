@@ -17,12 +17,19 @@ export function runValuesOf(t: { prompt?: string; title?: string; mode?: string;
   return { prompt: t.prompt ?? "", title: t.title ?? "", mode: t.mode === "apply" ? "apply" : "propose", agent: triggerClientOf(t.agent_type) ?? "claude", project: t.project_path ?? "" };
 }
 
-export function triggerFormFields(init: TriggerRunValues, now: TriggerRunValues, opts: { isEdit: boolean; hosted: boolean }): Record<string, any> {
+/** What a copy keeps of the trigger it was made from, as the original stores it. */
+export type CopiedRun = { agent_type?: string; agent_definition?: string };
+
+export function triggerFormFields(init: TriggerRunValues, now: TriggerRunValues, opts: { isEdit: boolean; hosted: boolean; copied?: CopiedRun }): Record<string, any> {
   const prompt = now.prompt.trim();
   const title = now.title.trim() || undefined;
   const project = now.project.trim();
   if (!opts.isEdit) {
-    return { prompt, title, mode: now.mode, agent_type: opts.hosted ? HOSTED_AGENT_TYPE : now.agent, ...(opts.hosted ? {} : { project_path: project || undefined }) };
+    // A copy runs as the definition its original does, which may be what makes it read-only. The agent the definition picks
+    // stays the definition's to pick, unless the person chose another.
+    const agent_definition = opts.hosted ? undefined : opts.copied?.agent_definition;
+    const agent_type = opts.hosted ? HOSTED_AGENT_TYPE : agent_definition && !opts.copied?.agent_type && now.agent === init.agent ? undefined : now.agent;
+    return { prompt, title, mode: now.mode, ...(agent_type ? { agent_type } : {}), ...(agent_definition ? { agent_definition } : {}), ...(opts.hosted ? {} : { project_path: project || undefined }) };
   }
   const out: Record<string, any> = {};
   if (prompt !== init.prompt.trim()) out.prompt = prompt;

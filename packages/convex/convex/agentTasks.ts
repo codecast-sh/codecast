@@ -41,7 +41,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { assertMayRewrite, claimView, failureForArmingSession, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
+import { assertMayRewrite, claimView, copyOfValidator, dueFor, failureForArmingSession, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
@@ -954,6 +954,7 @@ export const getDueTasks = query({
   args: {
     api_token: v.string(),
     limit: v.optional(v.number()),
+    run_pins: v.optional(v.boolean()), // as claimTask's
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -975,18 +976,22 @@ export const getDueTasks = query({
     // and watches with missing directories from hiding ordinary runs.
     const watchesPerDevice = new Map<string, number>();
     const dueTasks = [];
+    const toTell = [];
+    const toldPerDevice = new Map<string, number>();
     for (const task of tasks) {
       const device = task.created_device_id ?? "";
-      const window = watchPrecheckDue(task) ? watchesPerDevice : perDevice;
+      const due = await dueFor(ctx, task, args.run_pins);
+      if (due === "skip") continue;
+      const window = due === "tell" ? toldPerDevice : watchPrecheckDue(task) ? watchesPerDevice : perDevice;
       const taken = window.get(device) ?? 0;
       if (taken >= limit) continue;
       if (await cloudTriggerConversation(ctx, task)) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
       if (projectRunsInline(task)) continue;
       window.set(device, taken + 1);
-      dueTasks.push(task.parked_run_session_uuid ? (await claimView(ctx, task)).row : task); // a daemon that launches from this poll reads the claim's answer
+      (due === "tell" ? toTell : dueTasks).push(task.parked_run_session_uuid ? (await claimView(ctx, task)).row : task); // a daemon that launches from this poll reads the claim's answer
     }
-    return dueTasks;
+    return [...dueTasks, ...toTell];
   },
 });
 
@@ -2006,10 +2011,9 @@ export const webCreate = mutation({
     project_path: v.optional(v.string()),
     max_runtime_ms: v.optional(v.number()),
     precheck: v.optional(v.string()),
-    // A copy of a trigger takes its pins from the original, never from the client: the web names no account.
-    copy_pins_from: v.optional(v.id("agent_tasks")),
+    copy_of: v.optional(copyOfValidator),
   },
-  handler: async (ctx, { copy_pins_from, ...args }) => {
+  handler: async (ctx, { copy_of, ...args }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
     const title = args.title?.trim() || args.prompt.slice(0, 60);
@@ -2026,7 +2030,7 @@ export const webCreate = mutation({
         originating_conversation_id: home.conversation_id,
       });
     }
-    return await insertTask(ctx, userId, { ...(await copiedWithPins(ctx, userId, args, copy_pins_from)), title }, { plain: true });
+    return await insertTask(ctx, userId, { ...(await copiedWithPins(ctx, userId, args, copy_of)), title }, { plain: true });
   },
 });
 

@@ -5,6 +5,8 @@ import {
   triggerAgentLabel,
   triggerAgentNotes,
   triggerPinLabel,
+  PIN_NEVER_FALLS_BACK,
+  runSummaryForOthers,
   triggerAgentRefusal,
   triggerRefusalOf,
   triggerClientOf,
@@ -24,6 +26,32 @@ describe("trigger client support", () => {
     expect(triggerClientOf("opencode")).toBe("opencode");
     expect(triggerClientOf("codecast")).toBeNull();
     expect(triggerClientOf("toString")).toBeNull();
+  });
+});
+
+describe("a run's summary as others read it", () => {
+  const run = (cc_account: string, last_run_failed = false) => ({ cc_account, last_run_failed });
+
+  it("keeps the words and the outcome of a run that only happens to hold the account's name", () => {
+    expect(runSummaryForOthers("All workflows passed", run("work"))).toBe("All workflows passed");
+    expect(runSummaryForOthers("Reworked the network retries", run("work"))).toBe("Reworked the network retries");
+    expect(runSummaryForOthers("Failed: tmux is not installed", run("a", true))).toBe("Failed: tmux is not installed");
+    expect(runSummaryForOthers("Merged work-2 and work.b", run("work"))).toBe("Merged work-2 and work.b");
+  });
+
+  it("takes the name out where it stands alone, in any case, and says nothing else of the outcome", () => {
+    expect(runSummaryForOthers("Checked usage of Work, work. (work)", run("work"))).toBe("Checked usage of [hidden], [hidden]. ([hidden])");
+    expect(runSummaryForOthers("Failed: j.doe-1 ran out of room", run("j.doe-1", true))).toBe("Failed: [hidden] ran out of room");
+    expect(runSummaryForOthers("Ran on claude-go", { claude_profile: "claude-go" })).toBe("Ran on [hidden]");
+  });
+
+  it("words a failure of the pin itself without the name or the accounts saved beside it", () => {
+    const failed = `Failed: Account pin: no saved account named "work" on this machine (saved: home, spare). ${PIN_NEVER_FALLS_BACK}`;
+    expect(runSummaryForOthers(failed, run("work", true))).toContain("was not available");
+    // The same words quoted by a run that did not fail: no failure is made up, and no name gets out.
+    const quoted = runSummaryForOthers(failed.replace("Failed: ", "Explained: "), run("work"))!;
+    expect(quoted).toStartWith("Explained: ");
+    expect(quoted).not.toMatch(/work|home|spare/);
   });
 });
 

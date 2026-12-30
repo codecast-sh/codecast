@@ -2841,7 +2841,7 @@ export class SyncService {
     if (!this.apiToken) return [];
     const result = await this.client.query(
       "agentTasks:getDueTasks" as any,
-      { api_token: this.apiToken, limit }
+      { api_token: this.apiToken, limit, run_pins: true }
     );
     return (result as any[]) || [];
   }

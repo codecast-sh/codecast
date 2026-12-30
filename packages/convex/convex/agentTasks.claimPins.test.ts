@@ -16,6 +16,29 @@ const parkedTask = (w: any, extra: Record<string, unknown> = {}) =>
 const define = (w: any, name: string, fields: Record<string, unknown>) =>
   w.t.run((ctx: any) => ctx.db.insert("agent_definitions", { user_id: w.ids.user, workspace: `user:${w.ids.user}`, short_id: `ad-${name}`, name, description: "d", created_at: 1, ...fields }));
 
+describe("the poll of a daemon older than the pins", () => {
+  const poll = async (w: any, extra: Record<string, unknown> = {}) => ((await w.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN, limit: 10, ...extra })) as any[]).map((t) => t.title);
+
+  test("is handed the runs it can start first, each refused one behind them once, and then never again", async () => {
+    const w = await pinWorld([]);
+    const add = (title: string, i: number, extra: Record<string, unknown> = {}) => w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { title, short_id: `tr-${title}`, run_at: T0 - 100_000 + i, ...extra })));
+    const refused: any[] = [];
+    for (let i = 0; i < 12; i++) refused.push(await add(`pinned${i}`, i, { cc_account: "work" }));
+    await add("plain", 50);
+    const first = await poll(w);
+    expect(first[0]).toBe("plain");
+    expect(first).toHaveLength(11); // the refused have a window of their own
+    // What it does with each: a claim, which is refused and says why on the trigger.
+    for (const id of refused.slice(0, 10)) expect(await claim(w, id)).toBeNull();
+    expect(await poll(w)).toEqual(["plain", "pinned10", "pinned11"]);
+    for (const id of refused.slice(10)) await claim(w, id);
+    expect(await poll(w)).toEqual(["plain"]);
+    expect((await w.row(refused[11])).last_run_summary).toBe(`Failed: ${OLD_DAEMON_PIN_ERROR}`);
+    // An updated machine still finds them due, oldest first.
+    expect((await poll(w, { run_pins: true })).slice(0, 2)).toEqual(["pinned0", "pinned1"]);
+  });
+});
+
 describe("a retried claim", () => {
   test("hands back the run's own pins, from the one place the first answer took them", async () => {
     const w = await pinWorld([run]);

@@ -45,6 +45,13 @@ describe("the calls to the server", () => {
     expect(asked.at(-1)).toMatchObject({ name: "agentTasks:claimTask", args: { task_id: "t1", daemon_id: "daemon-1", device_id: deviceId(), run_pins: true } });
   });
 
+  it("the poll says so too, or an older answer would leave out the triggers only it can run", async () => {
+    let args: any;
+    const svc = Object.assign(Object.create(SyncService.prototype), { apiToken: "token", client: { query: async (_n: string, a: any) => { args = a; return []; } } }) as SyncService;
+    await svc.getDueTasks(10);
+    expect(args).toMatchObject({ limit: 10, run_pins: true });
+  });
+
   it("the pin answer carries the flag only when the server set it, and the machine's choice likewise", async () => {
     expect(await service({ cc_account: "work", cc_pin_fixed: true }).pinForResume("c1")).toEqual({ cc_account: "work", cc_pin_fixed: true });
     expect(await service({ cc_account: "work", cc_pin_fixed: false, cc_account_auto: true }).pinForResume("c1")).toEqual({ cc_account: "work", cc_account_auto: true });

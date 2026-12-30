@@ -38,7 +38,7 @@ describe("a refused edit from the web", () => {
   test("a copy that cannot run is refused in plain words too", async () => {
     const w = await pinWorld([]);
     const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_type: "claude", cc_account: "work" })));
-    const e = (await w.as.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", run_at: Date.now() + 60_000, agent_type: "codex", copy_pins_from: id }).catch((x: Error) => x)) as Error;
+    const e = (await w.as.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", run_at: Date.now() + 60_000, agent_type: "codex", copy_of: { task_id: id, cc_account: "work" } }).catch((x: Error) => x)) as Error;
     expect(e.message).toContain("codex runs take no Claude account. Remove the account");
     expect(e.message).not.toContain("--account");
   });

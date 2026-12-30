@@ -16,6 +16,8 @@ type TriggerFacts = {
   agent?: string | null;
   /** Whose account or profile pays, when the trigger carries a pin ("account work"). */
   pin?: string | null;
+  /** The definition it runs as, with what that holds it to ("scout, read-only"). */
+  definition?: string | null;
   project?: string | null;
   applies: boolean;
   /** Its home is the hosted assistant: no agent or project of its own. */
@@ -29,6 +31,7 @@ function whoRows(t: TriggerFacts): SwitchLedger["rows"] {
   if (t.hosted) return [{ k: "Agent", v: "Assistant" }];
   return [
     { k: "Agent", v: t.agent || "claude" },
+    ...(t.definition ? [{ k: "Runs as", v: t.definition }] : []),
     ...(t.pin ? [{ k: "Runs on", v: t.pin }] : []),
     { k: "Project", v: t.project || "None set" },
   ];
