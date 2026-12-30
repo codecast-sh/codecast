@@ -124,7 +124,11 @@ export async function signRs256(env: string, bytes: Uint8Array): Promise<Uint8Ar
   if (!key) throw notConfigured(`set ${env}`);
   const got = await call(key, "Sign", { Message: encodeBase64(bytes), MessageType: "RAW", SigningAlgorithm: "RSASSA_PKCS1_V1_5_SHA_256" });
   if (typeof got?.Signature !== "string") throw new KeyServiceError("BadAnswer");
-  return decodeBase64(got.Signature);
+  try {
+    return decodeBase64(got.Signature);
+  } catch {
+    throw new KeyServiceError("BadAnswer");
+  }
 }
 
 const jwtPart = (value: unknown) => encodeBase64(new TextEncoder().encode(JSON.stringify(value)), "base64url");

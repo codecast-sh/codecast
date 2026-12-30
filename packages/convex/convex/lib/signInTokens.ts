@@ -67,11 +67,6 @@ export async function signInToken(subject: string, now = Date.now()): Promise<st
 /** Sign a token nobody can use (it ended in 1971), to learn whether signing works. */
 export const trySigning = () => signInToken("check|check", 0);
 
-/** Asked before a sign-in spends its code or starts its session. */
-export async function readyToSignIn(): Promise<void> {
-  if (signsWithKeyService()) await trySigning();
-}
-
 /** The pair a client gets, from what `store` answered. */
 export async function finishTokens<T extends StoredTokens | null | undefined>(tokens: T): Promise<T extends null | undefined ? T : { token: string; refreshToken: string }> {
   if (!tokens) return tokens as any;

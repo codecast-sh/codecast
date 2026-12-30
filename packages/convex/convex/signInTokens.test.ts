@@ -7,7 +7,8 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import { fakeKms, SIGN_KEY, type FakeKms } from "./keyService.testkit";
-import { SIGN_IN_UNAVAILABLE } from "@codecast/shared/contracts/signIn";
+import { sha256Hex } from "./lib/hash";
+import { ACCOUNT_CREATED, PASSWORD_CHANGED, SIGN_IN_UNAVAILABLE, signInUnavailable, needsPasswordSignIn } from "@codecast/shared/contracts/signIn";
 
 setDefaultTimeout(60_000);
 const SITE = "https://backend.example.test";
@@ -48,10 +49,10 @@ test("the key service signs a sign-in and a refresh, for the issuer the backend 
   const claims = await verifiedByKms(first.token);
   expect(claims.sub).toBe(`${(await t.run((ctx) => ctx.db.get(session as any)) as any).userId}|${session}`);
   expect(claims.exp! - claims.iat!).toBe(365 * 24 * 3600);
-  expect(signs()).toBe(2); // one to learn that signing works, one for the token
+  expect(signs()).toBe(1);
   const next = (await refresh(t, first.refreshToken))!.tokens!;
   expect((await verifiedByKms(next.token)).sub).toBe(claims.sub);
-  expect(signs()).toBe(3);
+  expect(signs()).toBe(2);
   const { default: authConfig } = await import("./auth.config"); // reads the address as it loads
   expect(authConfig.providers.map((p: any) => p.issuer ?? p.domain)).toContain(claims.iss);
   const published = await t.fetch("/.well-known/sign-in-keys.json");
@@ -127,13 +128,61 @@ test("on the chosen day old tokens are refused, new ones not, and the count says
   expect((await refresh(t, here.refreshToken))!.tokens).not.toBeNull();
 });
 
-test("with the key service away, signing in says so and spends nothing; a refresh answers what clients take for a lost connection", async () => {
+const email = "ana@example.test";
+const passwordSignIn = (t: T, password: string) =>
+  t.action(api.auth.signIn, { provider: "password", params: { email, password, flow: "signIn" } });
+
+test("empty requests, invalid credentials and repeated bad codes never sign", async () => {
+  const t = start();
+  await expect(t.action(api.auth.signIn, {})).rejects.toThrow();
+  expect(signs()).toBe(0);
+  await signUp(t);
+  for (let i = 0; i < 12; i++) {
+    await expect(passwordSignIn(t, "wrong password")).rejects.toThrow();
+    await expect(t.action(api.auth.signIn, { provider: "password", params: {
+      email, flow: "reset-verification", code: "BAD123", newPassword: PASSWORD,
+    } })).rejects.toThrow();
+  }
+  expect(signs()).toBe(1);
+});
+
+test("when the second Sign fails after reset, the code is spent and the new password works", async () => {
   const t = start();
   const first = await signUp(t);
-  const rows = () => t.run(async (ctx) => (await ctx.db.query("authSessions").collect()).length);
+  const code = "ABC123";
+  await t.run(async (ctx) => {
+    const account = await ctx.db.query("authAccounts").unique();
+    await ctx.db.insert("authVerificationCodes", {
+      accountId: account!._id, provider: "resend-otp-password-reset", code: await sha256Hex(code),
+      expirationTime: Date.now() + 60_000, emailVerified: email,
+    });
+  });
+  const newPassword = "another invented password";
+  const reset = () => t.action(api.auth.signIn, { provider: "password", params: {
+    email, flow: "reset-verification", code, newPassword,
+  } });
+  expect(signs()).toBe(1);
+  kms.fail = () => new Response("{}", { status: 400 });
+  const error = await reset().catch((error) => error);
+  expect(signs()).toBe(2);
+  expect(signInUnavailable(error)).toBe(PASSWORD_CHANGED);
+  expect(needsPasswordSignIn(signInUnavailable(error))).toBe(true);
+  kms.fail = undefined;
+  expect(await t.run((ctx) => ctx.db.query("authVerificationCodes").collect())).toEqual([]);
+  expect((await refresh(t, first.refreshToken))!.tokens).toBeNull();
+  await expect(reset()).rejects.toThrow();
+  await expect(passwordSignIn(t, PASSWORD)).rejects.toThrow();
+  expect(signs()).toBe(2);
+  expect((await passwordSignIn(t, newPassword) as any).tokens.token).toBeTruthy();
+});
+
+test("a signing outage distinguishes completed registration from sign-in and keeps refresh recoverable", async () => {
+  const t = start();
+  const first = await signUp(t);
+  kms.fail = () => Response.json({ Signature: "!" });
+  await expect(signUp(t, "ben@example.test")).rejects.toMatchObject({ data: ACCOUNT_CREATED });
   kms.fail = () => new Response("{}", { status: 503 });
-  await expect(signUp(t, "ben@example.test")).rejects.toMatchObject({ data: SIGN_IN_UNAVAILABLE });
-  expect(await rows()).toBe(1);
+  await expect(passwordSignIn(t, PASSWORD)).rejects.toMatchObject({ data: SIGN_IN_UNAVAILABLE });
   // The client does `const { tokens } = answer`: a TypeError, which it retries and which signs nobody out.
   expect(await refresh(t, first.refreshToken)).toBeNull();
   kms.fail = undefined;
@@ -142,16 +191,17 @@ test("with the key service away, signing in says so and spends nothing; a refres
 
 test("a public key that is not the signing key's signs nobody in, and a setting it does not know is no quiet return to the old key", async () => {
   const t = start();
+  await signUp(t);
   const right = process.env.SIGN_IN_JWKS!;
   const other = await exportJWK((await generateKeyPair("RS256")).publicKey);
   for (const wrong of ["", "not json", JSON.stringify({ keys: [{ ...other, kid: SIGN_KEY }] })]) {
     process.env.SIGN_IN_JWKS = wrong;
-    await expect(signUp(t)).rejects.toMatchObject({ data: SIGN_IN_UNAVAILABLE });
+    await expect(passwordSignIn(t, PASSWORD)).rejects.toMatchObject({ data: SIGN_IN_UNAVAILABLE });
     expect((await t.action(internal.connectionKeyRotation.keyServiceCheck, {})).ok).toBe(false);
   }
   process.env.SIGN_IN_JWKS = right;
   process.env.SIGN_IN_KEY_SOURCE = "KMS ";
-  await expect(signUp(t)).rejects.toMatchObject({ data: SIGN_IN_UNAVAILABLE });
+  await expect(passwordSignIn(t, PASSWORD)).rejects.toMatchObject({ data: SIGN_IN_UNAVAILABLE });
   delete process.env.SIGN_IN_KEY_SOURCE;
   expect(await t.action(internal.connectionKeyRotation.keyServiceCheck, {})).toEqual({ ok: true, checked: ["vault", "sign-in"] });
 });
