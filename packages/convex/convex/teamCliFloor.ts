@@ -23,7 +23,7 @@ import { tellRole } from "./pendingMessages";
 import { isStaff } from "./lib/staff";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { installationCoversRepo } from "./githubApp";
-import { CLI_RELEASE_REPOSITORY } from "@codecast/shared/contracts/deploys";
+import { CLI_RELEASE_LATEST_URL, CLI_RELEASE_REPOSITORY } from "@codecast/shared/contracts/deploys";
 
 const FLEET_WINDOW_MS = 24 * 3600_000;
 
@@ -57,13 +57,33 @@ export const set = mutation({
   handler: async (ctx, args) => {
     if (!isValidVersion(args.version)) throw new Error(INVALID_VERSION_MESSAGE);
     const team = await requireTeamFleet(ctx, args);
-    const standing = team.min_cli_version;
-    if (standing && !isBelowMinimum(standing, args.version)) return { team: team.name, version: standing, changed: false };
-    // Its time: the release sweep reports a machine still below it half an hour on.
-    await ctx.db.patch(team._id, { min_cli_version: args.version, min_cli_version_at: Date.now() });
-    return { team: team.name, version: args.version, changed: true };
+    return await raiseFloor(ctx, team, args.version);
   },
 });
+
+async function raiseFloor(ctx: any, team: Doc<"teams">, version: string) {
+  const standing = team.min_cli_version;
+  if (standing && !isBelowMinimum(standing, version)) return { team: team.name, version: standing, changed: false };
+  // Its time: the release sweep reports a machine still below it half an hour on.
+  await ctx.db.patch(team._id, { min_cli_version: version, min_cli_version_at: Date.now() });
+  return { team: team.name, version, changed: true };
+}
+
+/**
+ * Every release of codecast's own CLI is forced as it goes live (Ashot,
+ * 2026-12-29; deploys.md DP20): once the `cli` target's live reader reads a
+ * new release, the floor of the team that ships it moves to that release. The
+ * reader sees every publication, whether a Mac or GitHub's fallback cut it.
+ * Any member can publish a target, so the version counts only when it was read
+ * from codecast's own release document, never from an address a member chose.
+ */
+export async function forcePublishedRelease(ctx: any, t: Doc<"deploy_targets">, version: string | undefined): Promise<void> {
+  if (t.name !== "cli" || !version || !RELEASE_VERSION.test(version)) return;
+  if (t.live.kind !== "json" || t.live.url !== CLI_RELEASE_LATEST_URL || !(await isCodecastCliRelease(ctx, t))) return;
+  const ws = parseWorkspaceKey(t.workspace);
+  const team: Doc<"teams"> | null = ws?.type === "team" ? await ctx.db.get(ws.teamId) : null;
+  if (team) await raiseFloor(ctx, team, version);
+}
 
 /**
  * Lower the team's floor to `version`, or clear it when none is given: a team
@@ -233,8 +253,8 @@ export const tellOtherTeam = internalMutation({
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
 const OTHER_TEAMS_MAX = 200;
 
-/** A deploy of codecast's own CLI release: of CLI_RELEASE_REPOSITORY, in a team workspace whose team's GitHub App installation covers that repository. */
-async function isCodecastCliRelease(ctx: any, d: Doc<"deploys">): Promise<boolean> {
+/** A deploy, or a deploy target, of codecast's own CLI release: of CLI_RELEASE_REPOSITORY, in a team workspace whose team's GitHub App installation covers that repository. */
+async function isCodecastCliRelease(ctx: any, d: Pick<Doc<"deploys">, "repository" | "workspace">): Promise<boolean> {
   if (d.repository?.toLowerCase() !== CLI_RELEASE_REPOSITORY) return false;
   const ws = parseWorkspaceKey(d.workspace);
   if (ws?.type !== "team") return false;

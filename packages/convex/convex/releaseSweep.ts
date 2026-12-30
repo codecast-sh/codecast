@@ -17,8 +17,8 @@
 //     still in the inbox (retireOnLive.liveRetireRefusal answers null), in a
 //     workspace with the `retire_on_live` feature on;
 //   - the live release of codecast's own CLI, when the workspace's floor is
-//     still below it SOAK_MS on: a release forces itself as it goes live
-//     (deploys.md DP20), so this one's finish failed or did not run.
+//     still below it SOAK_MS on: a release is forced as it goes live
+//     (deploys.md DP20), so this one was missed or the floor was lowered.
 // Reads only. A public action runs each kind in queries of its own, so no kind
 // spends another's read budget, and the heavy reads are cut finer still: a
 // `commits` row carries its files' patches (tens of KB each on a busy repo),
