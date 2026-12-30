@@ -274,7 +274,12 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     }
   }
   const only = opts.only?.split(",").map((s) => s.trim()).filter(Boolean);
-  const vaultNames = Object.entries(config.secrets).filter(([, s]) => s.vault).map(([n]) => n);
+  const given = opts.unsandboxed ? givenTokens(config) : {};
+  // An App key is read only for a token nobody gave.
+  const apps = Object.values(config.secrets).flatMap((s) => s.github_app ?? []);
+  const needed = new Set(apps.filter((a) => !(a.given && given[a.given])).map((a) => a.key_secret));
+  const vaultNames = Object.entries(config.secrets).filter(([n, s]) => s.vault && (needed.has(n) || !apps.some((a) => a.key_secret === n))).map(([n]) => n);
+  for (const a of apps) if (a.given && !needed.has(a.key_secret)) deps.log(`${a.given}: this run was given its GitHub token; ${a.key_secret} is not read`);
   const vault = vaultNames.length ? await deps.readVault(vaultNames.map((n) => config.secrets[n]!.vault!)) : {};
   // A vault secret is read by its vault name; the job sees it by its ci.toml name.
   const secrets = Object.fromEntries(vaultNames.filter((n) => vault[config.secrets[n]!.vault!] !== undefined).map((n) => [n, vault[config.secrets[n]!.vault!]!]));
@@ -298,7 +303,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   let verdict: RunnerVerdict | null = null;
   if (opts.unsandboxed) {
     const masker = new Masker((n) => !!config.secrets[n]?.public);
-    const merged = { ...envSecrets(config), ...secrets };
+    const merged = { ...envSecrets(config), ...given, ...secrets };
     masker.addAll(merged);
     const executor = new LocalExecutor(config);
     const r = await runCommit({ ...base_, secrets: merged, executor, masker, say: deps.log, onVerdict: () => void beat() }).finally(() => executor.dispose());
@@ -396,6 +401,12 @@ function envSecrets(config: CiConfig): Record<string, string> {
   for (const name of Object.keys(config.secrets)) if (process.env[name]) out[name] = process.env[name]!;
   for (const s of Object.values(config.secrets)) if (s.github_app && process.env[s.github_app.key_secret]) out[s.github_app.key_secret] = process.env[s.github_app.key_secret]!;
   return out;
+}
+
+/** The GitHub App tokens this run was started with (ci.toml `github_app.given`), by variable. */
+function givenTokens(config: CiConfig): Record<string, string> {
+  const names = Object.values(config.secrets).flatMap((s) => s.github_app?.given ?? []);
+  return Object.fromEntries(names.filter((n) => process.env[n]).map((n) => [n, process.env[n]!]));
 }
 
 /** `cast ci run-inner <job.json>`: the root half on a CI host. */

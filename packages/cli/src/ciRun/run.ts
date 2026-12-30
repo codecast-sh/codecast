@@ -390,7 +390,9 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
   const granted: Record<string, string> = {};
   for (const name of jobSecrets(config, id)) {
     const s = config.secrets[name]!;
-    if (s.github_app) {
+    const token = s.github_app?.given && input.secrets[s.github_app.given];
+    if (token) granted[name] = token;
+    else if (s.github_app) {
       const key = input.secrets[s.github_app.key_secret];
       if (!key) throw new Infra(`the GitHub App key ${s.github_app.key_secret} is not on this host`);
       const scope = { repositories: s.github_app.repositories ?? [repoName(input.repository)], ...(s.github_app.permissions ? { permissions: s.github_app.permissions } : {}) };
@@ -577,7 +579,9 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     if (step.timedOut) log.line("##[error]The job running on this runner has exceeded the maximum execution time.");
     if (step.code !== 0) log.line(`##[error]Process completed with exit code ${step.code}.`);
     const outputs = parseCommandFile(ex.readRunFile(outFile, 1024 * 1024) ?? "");
-    Object.assign(envAcc, parseCommandFile(ex.readRunFile(envFile, 1024 * 1024) ?? ""));
+    const set = parseCommandFile(ex.readRunFile(envFile, 1024 * 1024) ?? "");
+    for (const [name, value] of Object.entries(set)) if (/^gh[a-z]_\S+$/.test(value)) masker.add(`${name}_${id}_${k}_${n}`, value); // a GitHub token a step got for the steps after it
+    Object.assign(envAcc, set);
     const added = (ex.readRunFile(pathFile, 64 * 1024) ?? "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/"));
     if (added.length) pathPrefix = [...added.reverse(), ...pathPrefix];
     return { ...step, outputs };
