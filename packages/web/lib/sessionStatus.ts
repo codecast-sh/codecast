@@ -32,7 +32,7 @@
 //     a different axis; it stays on that page as process facts, not a status.
 
 import { DEAD_AGENT_STATUSES, deriveLiveAt, describeHold, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
-import { rowPinStale, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { rowPinStale, rowRecoveryWaits, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
 import { agentStatusAt, liveFactsOf, rowUnresponsive } from "./liveness";
@@ -176,6 +176,7 @@ export type StatusRow = {
   session_error?: string | null;
   pending_api_error?: boolean | null;
   pending_api_error_kind?: string | null;
+  recovery_until?: number | null;
   thread_state_status?: string | null;
   thread_state_at?: number | null;
   /** When the latest turn opened: a pin older than it answered an earlier turn (rowPinPredatesTurn). */
@@ -272,6 +273,8 @@ const capitalize = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) : t);
  *  nothing failed: the hard blocks the placement files under needs_input that
  *  are failures, not asks (isHardBlocked minus the asks). */
 export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}): { label: string; title?: string } | null {
+  // Codecast continues this one by itself: a wait, not a failure to clear.
+  if (rowRecoveryWaits(row, now)) return null;
   const blocked = live.blocked ?? !!row.pending_api_error;
   if (blocked && row.pending_api_error) {
     const badge = apiErrorBadge(row.pending_api_error_kind, row.agent_type);

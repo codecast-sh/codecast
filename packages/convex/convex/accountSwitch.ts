@@ -26,6 +26,7 @@ import {
   ccAccountsArgValidator,
   normalizeCcAccounts,
   decideAutoSwitch,
+  AUTO_SWITCH_SESSION_WINDOW_MS,
   fallbackProfiles,
   recoveryModeOf,
   splitAuthParks,
@@ -82,8 +83,10 @@ import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines } from
 import { refusesResume } from "./pendingMessageWrites";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, releaseInFlight, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
-import { oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
+import { oauthApprovalCode, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { repin, usageMayBlockAnyModel } from "./lib/modelRoom";
+import { runningClaudeModels } from "./lib/runningModels";
+import { withRecoveryWaits } from "./lib/recoveryWait";
 import { refusedElsewhere, spendCapsOf } from "./lib/spendCaps";
 import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
@@ -1448,12 +1451,10 @@ export const setRecoveryMode = mutation({
     for (const d of devices) {
       if (d.cc_auto_switch_state) await ctx.db.patch(d._id, { cc_auto_switch_state: undefined });
     }
-    // Ask and auto both act on sessions already parked: ask records a
-    // recommendation now, auto switches now, rather than waiting for the next
-    // limit event.
-    if (args.mode === "ask" || args.mode === "auto") {
-      await scheduleAutoSwitchCheck(ctx, userId);
-    }
+    // Every mode says something about the sessions already parked: ask records
+    // a recommendation now, auto switches now, resume books their reset, and
+    // off gives them back to the person (lib/recoveryWait.ts).
+    await scheduleAutoSwitchCheck(ctx, userId);
     return { mode: args.mode };
   },
 });
@@ -1465,31 +1466,6 @@ export const setRecoveryMode = mutation({
 // recovery loop restarts it onto the store. Scheduled by the
 // heartbeat whenever that machine reports new meters; auto recovery only, the
 // same opt-in that lets the loop switch accounts after a park.
-// The models a decision for this user's fleet weighs (fleetModels): the ones
-// most of their Claude sessions run, read from the sessions active in the last
-// half hour (the fleet a switch moves) plus any parked ones passed in, so a
-// model-scoped week ("Fable") moves the fleet only when most of it runs that model.
-const RUNNING_MODELS_WINDOW_MS = 30 * 60 * 1000;
-
-export async function runningClaudeModels(
-  ctx: { db: any },
-  userId: Id<"users">,
-  now: number,
-  parked: readonly Doc<"conversations">[] = [],
-): Promise<string[]> {
-  const recent: Doc<"conversations">[] = await ctx.db
-    .query("conversations")
-    .withIndex("by_user_updated", (q: any) => q.eq("user_id", userId).gt("updated_at", now - RUNNING_MODELS_WINDOW_MS))
-    .order("desc")
-    .take(100);
-  const sessions = new Map<string, Doc<"conversations">>();
-  for (const c of [...recent, ...parked]) sessions.set(String(c._id), c);
-  // A profile session's subagents name its provider's models too.
-  const profiled = new Set([...sessions.values()].filter((c) => !onClaudeAccount(c)).map((c) => String(c._id)));
-  const counted = [...sessions.values()].filter((c) => onClaudeAccount(c) && !profiled.has(String(c.parent_conversation_id)));
-  return fleetModels(counted.flatMap((c) => (c.agent_type !== "codex" && c.model ? [c.model] : [])));
-}
-
 export const switchAheadCheck = internalMutation({
   // device_id: a cloud host on its own fleet store (recoveryFleet).
   args: { user_id: v.id("users"), device_id: v.optional(v.string()) },
@@ -1549,6 +1525,13 @@ export const switchAheadCheck = internalMutation({
   },
 });
 
+/** The window readings of a machine's own Codex login, or null when it reports none. */
+function codexMeterOf(machine: Doc<"devices">) {
+  const own = machine.codex_accounts;
+  const meter = own?.profiles.find((p) => p.email === own.active_email)?.usage ?? machine.codex_usage;
+  return meter && (meter.session || meter.weekly) ? meter : null;
+}
+
 type SwitchState = NonNullable<Doc<"devices">["cc_auto_switch_state"]>;
 
 /** The state with its Codex move taken off once the move is over: confirmed, refused or out of time. The same object
@@ -1587,7 +1570,7 @@ export const autoSwitchCheck = internalMutation({
   // due_at: when an event-driven check came due; one pass covers every check
   // due before it (claimRecoveryPass).
   args: { user_id: v.id("users"), device_id: v.optional(v.string()), due_at: v.optional(v.number()), sweep_at: v.optional(v.number()), codex_command: v.optional(v.id("daemon_commands")) },
-  handler: async (ctx, args) => {
+  handler: (ctx, args) => withRecoveryWaits(ctx, async (waits) => {
     const now = Date.now();
     const pass = await claimRecoveryPass(ctx, args, now);
     if (!pass) return { acted: "covered" };
@@ -1677,7 +1660,12 @@ export const autoSwitchCheck = internalMutation({
       state = settled;
       await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
     }
-    if (mode === "off") return { acted: "off" };
+    waits.online = new Set(online.map((d) => d.device_id));
+    waits.parks = [...listedAll.uncapped, ...listedAll.kept, ...listedAll.oneBrief].filter((c) => isPassPark(c, ownFleetHosts, args.device_id));
+    if (mode === "off") {
+      waits.recoverable = [];
+      return { acted: "off" };
+    }
     // Before any selection: a person's switch is still the account, including
     // while the fleet file has not moved yet. Acting here would resume the
     // parked sessions on the account they are leaving, or hop to another, and
@@ -1816,6 +1804,14 @@ export const autoSwitchCheck = internalMutation({
     // `dead` counts the parks left out of `blocked` above, so a limit park still sees the login is dead.
     const activeDead = dead > 0 || authDead.length > 0;
     const authSwitch = allowSwitch && activeDead ? authParks : [];
+    // A dead login waits for the person's sign-in, unless a switch may leave it for an account with room now or within a
+    // session window. A park on one model's week has no check booked. A Codex park on a records machine is never acted
+    // on, nor is one whose machine has no meter and has spent its one try.
+    const canLeave = allowSwitch && fallbackProfiles(activeProfiles, activeEmail, now + AUTO_SWITCH_SESSION_WINDOW_MS).length > 0;
+    const triedBlind = new Set(online.filter((d) => stillParked.includes(d.device_id) && !codexMeterOf(d)).map((d) => d.device_id));
+    waits.recoverable = parks.filter((c) => c.agent_type === "codex"
+      ? !recordsHosts.has(c.owner_device_id ?? primary.device_id) && !triedBlind.has(c.owner_device_id ?? "")
+      : (canLeave || !activeDead) && !minority.some((m) => m.conv._id === c._id && !pinned.some((p) => p.conversation_id === c._id)));
     const targets = [...claudeLimit, ...authSwitch];
     if (targets.length === 0 && authRestart.length === 0 && codexLimit.length === 0) {
       if (authParks.length > 0 && !activeDead) {
@@ -1914,11 +1910,11 @@ export const autoSwitchCheck = internalMutation({
         const rows = independent.filter(c => c.owner_device_id === owner.device_id);
         if (!rows.length) continue;
         const own = owner.codex_accounts;
-        const meter = own?.profiles.find(p => p.email === own.active_email)?.usage ?? owner.codex_usage;
+        const meter = codexMeterOf(owner);
         const key = AUTO_SWITCH_CODEX_CONTINUE_KEY + ":" + owner.device_id;
         const parkedAt = Math.max(...rows.map(blockedAt));
         const last = attempts.filter(a => a.profile === key).reduce((t, a) => Math.max(t, a.at), 0);
-        if (meter && (meter.session || meter.weekly)) {
+        if (meter) {
           const decision = decideAutoSwitch({
             now, parkedAt, activeEmail: owner.device_id, activeSince: own?.active_since,
             profiles: [{ name: owner.device_id, email: owner.device_id, usage: meter }],
@@ -1957,6 +1953,7 @@ export const autoSwitchCheck = internalMutation({
         if (!target?.email) throw new Error("Missing Codex switch target");
         if (askFirst) {
           await proposeCodex({ profile: target.name, from, to: target.email, count: followers.length });
+          waits.recoverable = waits.recoverable?.filter((c) => c.agent_type !== "codex" || !followsCodexLogin(c.owner_device_id, primary, online));
           if (!soleParks) return { retry_at: probeAt };
           await bookRecheck(probeAt);
           return { acted: "codex_proposed", profile: target.name, conversations: followers.length };
@@ -2201,6 +2198,7 @@ export const autoSwitchCheck = internalMutation({
         if (!state.next_check_at || state.next_check_at <= now || retryAt < state.next_check_at) {
           await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, again);
         }
+        waits.recoverable = waits.recoverable?.filter((c) => c.agent_type === "codex");
         console.log(
           `autoSwitchCheck: ask-first — recommending "${best.name}" for ${claudeLimit.length} limit-parked conversation(s), awaiting approval`,
         );
@@ -2232,7 +2230,7 @@ export const autoSwitchCheck = internalMutation({
     }
     await ctx.db.patch(primary._id, { cc_auto_switch_state: nextState });
     return { acted: "exhausted", next_check_at: nextState.next_check_at };
-  },
+  }),
 });
 
 
