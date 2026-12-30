@@ -32,14 +32,12 @@ const files = await Promise.all(TABLES.map(async ([table, route, at]) => {
   // By id, the last copy kept: a run that moves while the pages are read comes again on a later one.
   const rows = new Map<string, any>();
   let pages = 0;
-  for (const [i, team_id] of teams.entries()) {
+  for (const team_id of teams) {
     let cursor: string | null = null;
     do {
       const page = await read(`/cli/ship-to-live/${route}`, { team_id, since, cursor });
       pages++;
       for (const r of page.rows) rows.set(r._id, r);
-      // The count is of every team's runs, so the first team's answer says it.
-      if (i === 0 && page.without_workspace) console.error(`fetch.ts: ${page.without_workspace} runs of the window carry no workspace key: no team's read returns them`);
       cursor = page.cursor;
     } while (cursor);
   }
