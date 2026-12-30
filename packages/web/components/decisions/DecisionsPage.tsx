@@ -51,10 +51,10 @@ export function DecisionPeek({ d, onClose }: { d: SessionDecisionItem; onClose: 
   );
 }
 
-/** The feeders behind the page: the workspace's decisions and its open flow decisions. */
+/** The feeders behind the page: the workspace's decisions and its open flow decisions. Returns the first's result. */
 function useDecisionFeeds(workspace: string | null) {
-  useSyncTeamDecisions(workspace);
   useSyncTeamLineDecisions(workspace ? [workspace] : []);
+  return useSyncTeamDecisions(workspace);
 }
 
 export function DecisionsList({ activeId }: { activeId?: string }) {
@@ -63,7 +63,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   const state = useDecisionView();
   const addressed = useAddressedDecisionView();
   const decisionRows = useDecisionRows();
-  useDecisionFeeds(decisionRows.workspaceKey);
+  const live = useDecisionFeeds(decisionRows.workspaceKey);
   // Mine holds everything the sidebar's Decisions count holds: that count is this same queue, whose sessions parked
   // on a terminal question or permission prompt have no decision row, so they join Mine from it.
   const queue = useDecisionQueue();
@@ -81,8 +81,9 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   const cards = state.view.tab === "mine" && mode === "cards";
   const answeredTab = state.view.tab === "answered";
   const feed = answeredTab && mode !== "list";
-  // Answered reaches back past the store's week a page at a time, and its search asks the server too.
-  const history = useAnsweredHistory(answeredTab ? rows.workspaceKey : null);
+  // Answered reaches back past the live rows a page at a time, from the newest answer when the live feed fails, and its
+  // search asks the server too.
+  const history = useAnsweredHistory(answeredTab ? rows.workspaceKey : null, live.error ? Infinity : live.reach);
   const now = useCoarseNow(60_000);
   const search = useAnsweredSearch(answeredTab ? rows.workspaceKey : null);
   const searching = answeredTab && search.typed.trim().length > 0;
@@ -94,8 +95,8 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   // Unsearched, Answered reads back unbroken in the feed and the list alike: an older card a search brought waits for
   // the walk to reach it.
   const shown = useMemo(() => (answeredTab && !searching
-    ? { ...rows, workspace: rows.workspace.filter((d) => answeredInView(d, history.reachedBack, now)) }
-    : rows), [rows, answeredTab, searching, history.reachedBack, now]);
+    ? { ...rows, workspace: rows.workspace.filter((d) => answeredInView(d, history.reachedBack, live.reach ?? -Infinity, now)) }
+    : rows), [rows, answeredTab, searching, history.reachedBack, live.reach, now]);
   // A search whose answer for the typed words is still on its way is not done, so the feed says it is searching.
   const older = searching
     ? { load: search.more, done: search.done && !search.pendingFor(search.typed), loading: search.loading, failed: search.failed }
@@ -139,7 +140,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
       </>}
       displayExtra={viewControls}
       search={answeredTab ? serverSearch : undefined}
-      older={answeredTab ? { hasMore: !older.done, load: older.load, loading: older.loading } : undefined}
+      older={answeredTab ? { hasMore: !older.done, load: older.load, loading: older.loading, failed: older.failed } : undefined}
       customContent={cards ? () => <div className="flex-1 overflow-y-auto"><DecisionQueueList /></div> : feed ? (items) => (
         <AnsweredFeed
           rows={searching ? items.filter((d) => search.hits.has(d._id) || matchesDecisionSearch(d, search.typed)) : items}

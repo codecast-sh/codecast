@@ -32,7 +32,8 @@ type DecisionRow = Doc<"session_decisions">;
 
 /** Newest open decisions one read covers, the line feed's cap. */
 const OPEN_CAP = 2000;
-/** How many answers the Answered tab's live read takes, back to ANSWERED_WINDOW_MS; older answers come by listAnsweredPage. */
+/** How many answers the Answered tab's live read takes, back to ANSWERED_WINDOW_MS; the rest of the week and older answers
+ *  come by listAnsweredPage. Counted before the rows the viewer may not read are left out. */
 const ANSWERED_CAP = 500;
 
 const isLineDecision = (d: DecisionRow) => !!d.workflow_run_id && !!d.task_id;
@@ -62,24 +63,32 @@ const EMPTY_PAGE = { page: [], isDone: true, continueCursor: "" };
  *  (session_decisions.team_id, lib/decisionTeam.ts): open ones by by_team_status_created, the week's answers by
  *  by_team_status_resolved; the personal workspace's off the viewer's own (by_user_status, by_user_status_resolved),
  *  those routed to no team. */
-export async function teamDecisionsCore(ctx: Ctx, userId: Id<"users">, workspace: string, now: number): Promise<DecisionRow[]> {
+export const teamDecisionsCore = async (ctx: Ctx, userId: Id<"users">, workspace: string, now: number): Promise<DecisionRow[]> =>
+  (await teamDecisionsRead(ctx, userId, workspace, now)).rows;
+
+/** The same rows, and whether the answers stopped at ANSWERED_CAP: the week may then hold older ones this read left out. */
+async function teamDecisionsRead(ctx: Ctx, userId: Id<"users">, workspace: string, now: number): Promise<{ rows: DecisionRow[]; capped: boolean }> {
   const [kind, id] = workspace.split(":");
-  if (kind === "user" ? id !== String(userId) : kind !== "team" || !(await isTeamMember(ctx as any, userId, id as Id<"teams">))) return [];
+  if (kind === "user" ? id !== String(userId) : kind !== "team" || !(await isTeamMember(ctx as any, userId, id as Id<"teams">))) return { rows: [], capped: false };
   const since = now - ANSWERED_WINDOW_MS;
   let open: DecisionRow[];
   let answered: DecisionRow[];
+  let capped: boolean;
   if (kind === "team") {
     const team = id as Id<"teams">;
     open = await ctx.db.query("session_decisions").withIndex("by_team_status_created", (q: any) => q.eq("team_id", team).eq("status", "pending")).order("desc").take(OPEN_CAP);
     answered = await ctx.db.query("session_decisions")
       .withIndex("by_team_status_resolved", (q: any) => q.eq("team_id", team).eq("status", "answered").gte("resolved_at", since))
       .order("desc").take(ANSWERED_CAP);
+    capped = answered.length >= ANSWERED_CAP;
   } else {
     open = (await ctx.db.query("session_decisions").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(OPEN_CAP))
       .filter((d: DecisionRow) => !d.team_id);
-    answered = (await ctx.db.query("session_decisions")
+    const mine: DecisionRow[] = await ctx.db.query("session_decisions")
       .withIndex("by_user_status_resolved", (q: any) => q.eq("user_id", userId).eq("status", "answered").gte("resolved_at", since))
-      .order("desc").take(ANSWERED_CAP)).filter((d: DecisionRow) => !d.team_id);
+      .order("desc").take(ANSWERED_CAP);
+    capped = mine.length >= ANSWERED_CAP;
+    answered = mine.filter((d) => !d.team_id);
   }
   const tasks = new Map<string, Doc<"tasks"> | null>();
   const lineFeeds = async (d: DecisionRow) => {
@@ -96,7 +105,7 @@ export async function teamDecisionsCore(ctx: Ctx, userId: Id<"users">, workspace
   ].filter((d) => !d.trial);
   const out: DecisionRow[] = [];
   for (const d of candidates) if (await userMayRead(ctx, userId, d)) out.push(d);
-  return out;
+  return { rows: out, capped };
 }
 
 /** `in_queue` as the viewer's queue feed (listForUser) would send the same row, so the two feeds never flip it: an open
@@ -106,20 +115,23 @@ async function inQueueAsTheQueueSays(ctx: Ctx, row: DecisionRow, userId: Id<"use
   return row.asked_user_ids === undefined ? String(row.user_id) === String(userId) : row.asked_user_ids.some((u) => String(u) === String(userId));
 }
 
+/** With `reach`, the rows and whether the answers were capped, so the web knows how far back they go (web
+ *  lib/decisions/answeredReads, liveReach). Without it, the rows alone, as clients from before `reach` read them. */
 export const listForTeam = query({
-  args: { workspace: v.string() },
+  args: { workspace: v.string(), reach: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return [];
-    const rows = await teamDecisionsCore(ctx, userId, args.workspace, Date.now());
+    if (!userId) return args.reach ? { rows: [], capped: false } : [];
+    const { rows, capped } = await teamDecisionsRead(ctx, userId, args.workspace, Date.now());
     const standing = await withLiveSession(ctx, await currentDecisions(ctx, rows));
-    return decisionRowsForViewer(ctx, userId, standing, (r) => inQueueAsTheQueueSays(ctx, r, userId), { team_workspace: args.workspace });
+    const sent = await decisionRowsForViewer(ctx, userId, standing, (r) => inQueueAsTheQueueSays(ctx, r, userId), { team_workspace: args.workspace });
+    return args.reach ? { rows: sent, capped } : sent;
   },
 });
 
 /**
- * The Answered view read back past the week, newest answer first, a page at a time: the workspace's answered decisions
- * answered before `before` (the client's edge of listForTeam's window, held for the whole walk so the cursor stays
+ * The Answered view read back past what listForTeam sends, newest answer first, a page at a time: the workspace's answered decisions
+ * answered before `before` (where the client's live rows end, held for the whole walk so the cursor stays
  * valid). A team's come off by_team_status_resolved; the personal workspace's off the viewer's own, those routed to no
  * team. A page can hold fewer rows than asked for: rows the viewer may not read are left out.
  */

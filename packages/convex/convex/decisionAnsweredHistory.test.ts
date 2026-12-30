@@ -80,6 +80,57 @@ describe("the Answered view past the week", () => {
     expect(await walk(as(mate), `team:${team}`)).toContain("Private");
   });
 
+  // The live read stops at 500 answers. What it leaves of the week is the older pages' to send, from where it ended.
+  const CAP = 500;
+  const at = (i: number) => NOW - 3 * DAY - i * 1000;
+  const many = (t: any, n: number, row: (i: number) => Record<string, unknown>) =>
+    t.run(async (ctx: any) => {
+      for (let i = 0; i < n; i++) {
+        await ctx.db.insert("session_decisions", {
+          session_id: "s", question: `Q${i}`, options: [{ label: "A" }], blocking: true, status: "answered", answer_index: 0, created_at: at(i), resolved_at: at(i), ...row(i),
+        });
+      }
+    });
+  const older = async (as: any, workspace: string, before: number) =>
+    ((await as.query(api.decisionTeamList.listAnsweredPage, { workspace, before, paginationOpts: { numItems: 25, cursor: null } })) as any).page.map((r: any) => r.question);
+
+  test("a team with more answers in the week than the live read takes: it says so, and a page from its oldest brings the rest, ties too", async () => {
+    const { t, shared, team, mate, me, as } = await setup();
+    // The last two past the cap: one answered in the same millisecond as the oldest the live read takes, one before it.
+    await many(t, CAP + 2, (i) => ({ conversation_id: shared, user_id: mate, team_id: team, ...(i === CAP ? { resolved_at: at(CAP - 1) } : {}) }));
+    const live: any = await as(me).query(api.decisionTeamList.listForTeam, { workspace: `team:${team}`, reach: true });
+    expect([live.rows.length, live.capped]).toEqual([CAP, true]);
+    const oldest = Math.min(...live.rows.map((r: any) => r.resolved_at));
+    const sent = new Set(live.rows.map((r: any) => r.question));
+    const rest = (await older(as(me), `team:${team}`, oldest + 1)).filter((q: string) => !sent.has(q));
+    expect(sent.size + rest.length).toBe(CAP + 2);
+    // A client from before `reach` reads the rows alone.
+    expect(await as(me).query(api.decisionTeamList.listForTeam, { workspace: `team:${team}` })).toHaveLength(CAP);
+  });
+
+  test("a personal workspace whose newest answers are all a team's: the live read is capped with none to send, and a page from the newest brings its own", async () => {
+    const { t, shared, team, mate, as } = await setup();
+    await many(t, CAP + 1, (i) => ({ conversation_id: shared, user_id: mate, team_id: i < CAP ? team : undefined }));
+    const live: any = await as(mate).query(api.decisionTeamList.listForTeam, { workspace: `user:${mate}`, reach: true });
+    expect(live).toEqual({ rows: [], capped: true });
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 40; i++) {
+      const res: any = await as(mate).query(api.decisionTeamList.listAnsweredPage, { workspace: `user:${mate}`, before: NOW + DAY, paginationOpts: { numItems: 100, cursor } });
+      seen.push(...res.page.map((r: any) => r.question));
+      if (res.isDone) break;
+      cursor = res.continueCursor;
+    }
+    expect(seen).toEqual([`Q${CAP}`]);
+  });
+
+  test("a week the live read holds whole is not capped", async () => {
+    const { decide, shared, team, me, as } = await setup();
+    await decide(shared, { question: "This week", resolved_at: NOW - DAY });
+    const live: any = await as(me).query(api.decisionTeamList.listForTeam, { workspace: `team:${team}`, reach: true });
+    expect([live.rows.length, live.capped]).toEqual([1, false]);
+  });
+
   test("a page tells a teammate nothing of a private session's card it skipped, not even when it was answered", async () => {
     const { decide, shared, hidden, team, me, as } = await setup();
     await decide(shared, { question: "Readable", resolved_at: BEFORE - DAY });
