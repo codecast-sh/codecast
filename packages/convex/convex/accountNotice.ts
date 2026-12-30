@@ -378,7 +378,9 @@ export const send = internalAction({
 });
 
 async function assertFirstStart(ctx: QueryCtx, kind: Kind): Promise<void> {
-  const earlier = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", kind)).first();
+  // The mails go with their accounts, so the start has a row of its own. The first send began before there was one.
+  const started = await ctx.db.query("account_notice_starts").withIndex("by_kind", (q) => q.eq("kind", kind)).first();
+  const earlier = started ?? await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", kind)).first();
   if (earlier) throw new Error("The send was started before; see status");
 }
 
@@ -388,6 +390,7 @@ async function queueMails(
 ): Promise<{ queued: number }> {
   const tests = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "test").eq("state", "sent")).collect();
   if (!tests.some((t) => t.sum === sum)) throw new Error("No test copy of this text went out");
+  await ctx.db.insert("account_notice_starts", { kind, started_at: Date.now() });
   let queued = 0;
   for (const { user_ids, address_hash } of mails) {
     // An account deleted since the list was read must not come back through its id or its address's hash.
@@ -541,6 +544,7 @@ export const resume = internalMutation({
     if (!rows.length) throw new Error("Nothing was started");
     if (rows.some((r) => r.sum !== args.sum)) throw new Error("The text is not the one the send started with");
     assertPerDay(args.per_day);
+    if (args.kind === "named" && args.per_day !== undefined) throw new Error("The mail to named accounts has no daily limit");
     const waiting = rows.filter((r) => r.state === "queued" || r.state === "failed" || r.state === "stopped");
     const pass_no = Math.max(...rows.map((r) => r.pass_no ?? 0)) + 1;
     for (const row of waiting) await ctx.db.patch(row._id, { state: "queued", per_day: args.per_day, pass_no, updated_at: Date.now() });

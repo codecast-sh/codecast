@@ -350,6 +350,38 @@ describe("send", () => {
     expect(logged).not.toContain("@");
   });
 
+  test("a send stays started when every account it went to is deleted", async () => {
+    const { t, ids, text, settled } = await tested(seven.slice(0, 3));
+    await t.mutation(internal.accountNotice.sendNamed, { ...text, user_ids: [ids[1]], approved_number: 1 });
+    await settled();
+    expect(mails).toHaveLength(1);
+    await purge(t, ids[1]);
+    expect((await t.query(internal.accountNotice.status, { kind: "named" })).total).toBe(0);
+    await expect(t.mutation(internal.accountNotice.sendNamed, { ...text, user_ids: [ids[2]], approved_number: 1 })).rejects.toThrow(/started before/);
+    expect(mails).toHaveLength(1);
+    // It says nothing about the other send, which goes and is then started for good as well.
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 2 });
+    await settled();
+    for (const id of [ids[0], ids[2]]) await purge(t, id);
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 0 })).rejects.toThrow(/started before/);
+    const starts = await t.run((ctx) => ctx.db.query("account_notice_starts").collect());
+    expect(starts.map(({ _id, _creationTime, started_at, ...rest }) => rest)).toEqual([{ kind: "named" }, { kind: "send" }]);
+  });
+
+  test("the mail to named accounts takes no daily limit, and the first send's full day does not hold it", async () => {
+    const { t, ids, text, settled } = await tested(seven.slice(0, 3));
+    await t.mutation(internal.accountNotice.sendNamed, { ...text, user_ids: ids.slice(0, 2), approved_number: 2 });
+    await t.mutation(internal.accountNotice.stop, { kind: "named" });
+    const before = await t.query(internal.accountNotice.status, { kind: "named" });
+    await expect(t.mutation(internal.accountNotice.resume, { ...text, kind: "named", per_day: 1 })).rejects.toThrow(/no daily limit/);
+    expect(await t.query(internal.accountNotice.status, { kind: "named" })).toEqual(before);
+    await t.run(async (ctx) => { for (let i = 0; i < 5; i++) await ctx.db.insert("account_notice_slots", { taken_at: Date.now() }); });
+    await t.mutation(internal.accountNotice.resume, { ...text, kind: "named" });
+    await settled();
+    expect(mails.map((m) => m.to[0]).sort()).toEqual(["p1@people.dev", "p2@people.dev"]);
+    expect(await t.run((ctx) => ctx.db.query("account_notice_slots").collect())).toHaveLength(5);
+  });
+
   test("deleting a mailed account gives none of the day's limit back", async () => {
     const { t, ids, text, settled } = await tested(seven.slice(0, 3));
     await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 3, per_day: 1 });
