@@ -40,6 +40,12 @@ describe("the private list", () => {
     expect(seen).not.toContain("open");
   });
 
+  test("an older CLI gets the full list or a visible upgrade request", async () => {
+    const legacy = (count: number) => privateConversationsPage({ db: fixture(count).db } as never, USER as never, undefined);
+    expect((await legacy(250)).items).toHaveLength(250);
+    await expect(legacy(1001)).rejects.toThrow("Update cast");
+  });
+
   test("reads messages only for sessions without a title, and few of those", async () => {
     const { db, reads } = fixture(100);
     const page = await privateConversationsPage({ db } as never, USER as never, null);

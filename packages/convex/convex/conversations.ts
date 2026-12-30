@@ -16,7 +16,7 @@ import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from 
 import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
 import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
@@ -5703,12 +5703,16 @@ const PRIVATE_PAGE_BYTES = 6 * 1024 * 1024;
 const PRIVATE_TITLE_READS = 15;
 
 /** One page of the person's private sessions, newest first. A session's row can be large, so a page is bounded by bytes as well as count. */
-export async function privateConversationsPage(ctx: Pick<QueryCtx, "db">, userId: Id<"users">, cursor: string | null) {
+export async function privateConversationsPage(ctx: Pick<QueryCtx, "db">, userId: Id<"users">, cursor: string | null | undefined) {
+  const legacy = cursor === undefined;
   const page = await ctx.db
     .query("conversations")
     .withIndex("by_user_private", (q) => q.eq("user_id", userId).eq("is_private", true))
     .order("desc")
-    .paginate({ numItems: PRIVATE_PAGE, cursor, maximumBytesRead: PRIVATE_PAGE_BYTES });
+    .paginate({ numItems: legacy ? 1000 : PRIVATE_PAGE, cursor: cursor ?? null, maximumBytesRead: PRIVATE_PAGE_BYTES });
+  if (legacy && !page.isDone) {
+    throw new ConvexError("This version of cast cannot list all your private conversations. Update cast and run cast private --list again.");
+  }
   let titleReads = 0;
   const items = [];
   for (const c of page.page) {
@@ -5733,7 +5737,7 @@ export async function privateConversationsPage(ctx: Pick<QueryCtx, "db">, userId
 export const listPrivateConversations = query({
   args: {
     api_token: v.string(),
-    // Absent from a CLI that reads no pages: it gets the newest page as a plain list.
+    // Absent from a CLI that reads no pages: it needs the complete list in one bounded read.
     cursor: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
@@ -5741,7 +5745,7 @@ export const listPrivateConversations = query({
     if (!authUserId) {
       throw new Error("Unauthorized: valid API token required");
     }
-    const page = await privateConversationsPage(ctx, authUserId, args.cursor ?? null);
+    const page = await privateConversationsPage(ctx, authUserId, args.cursor);
     return args.cursor === undefined ? page.items.sort((a, b) => b.updated_at - a.updated_at) : page;
   },
 });
