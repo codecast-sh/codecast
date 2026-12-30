@@ -21,11 +21,11 @@ const NOW = Date.now();
 const sha = (n: number) => `${n.toString(16).padStart(2, "0")}cd`.repeat(10);
 const file = (filename: string) => ({ filename, status: "modified", additions: 1, deletions: 0, changes: 1 });
 
-async function world() {
+async function world(role: "member" | "admin" = "member") {
   const t = {
     users: [{ _id: ME, name: "Ana" }, { _id: STRANGER, name: "Sam" }],
     api_tokens: [{ _id: "tok_1", user_id: ME, token_hash: await hashToken(TOKEN) }],
-    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "member" }],
+    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role }],
     teams: [{ _id: TEAM, name: "Acme" }],
     devices: [],
     github_app_installations: [],
@@ -155,7 +155,7 @@ describe("a commit's reach", () => {
 
   // What a target exempts (its `unless`, published with it) ships nothing there: the CLI's duties and this reach agree.
   test("a commit's files that a target exempts reach no deploy of it", async () => {
-    const w = await world();
+    const w = await world("admin");
     await (publish as any)._handler(w.ctx, {
       api_token: TOKEN, team_id: TEAM, repository: REPO,
       targets: [

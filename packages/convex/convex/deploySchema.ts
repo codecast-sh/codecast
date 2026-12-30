@@ -62,6 +62,42 @@ export const mainRedPayloadValidator = v.object({
   failing: v.array(ciFailureValidator),
 });
 
+// A checkout names standby machines. The stored row also records where each checked out.
+const targetFields = {
+  name: v.string(),
+  command: v.optional(v.string()),
+  runs: v.union(v.literal("here"), v.literal("push")),
+  live: liveReader,
+  rollback: v.optional(v.string()),
+  policy: v.union(v.literal("press"), v.literal("release"), v.literal("auto")),
+  paths: v.array(v.string()),
+  // Paths under `paths` that ship nothing here (tests): a commit of only these waits on no deploy of it (fileShipsTo).
+  // A publish from a CLI that does not read the key clears it, so the target counts every path under `paths` again.
+  unless: v.optional(v.array(v.string())),
+  ship_stage: v.optional(v.union(v.literal("before_push"), v.literal("after_push"), v.literal("press"))),
+  // The Actions workflow file its deploys run as (deploy.yml): each run on the default branch records a deploy.
+  workflow: v.optional(v.string()),
+  // The inputs a rollback adds to `sha` and `actor` when codecast dispatches `workflow` (Union's components).
+  rollback_inputs: v.optional(v.record(v.string(), v.string())),
+  // The CI workflow file whose pass on main makes a commit green (ci.yml): a rollback's pause waits for it.
+  ci_workflow: v.optional(v.string()),
+  // The checkout that published it and the machine it is on: where a deploy of it runs.
+  // The machine a pinned target runs on (DeployTarget.machine): only a publish from it moves the target.
+  machine: v.optional(v.string()),
+  // The Actions workflow that sends a deploy its machine cannot (DeployTarget.fallback_workflow, deploySenders.ts).
+  fallback_workflow: v.optional(v.string()),
+  // How long a send may take to go live, in ms (DeployTarget.deadline): the release sweep calls a target late past it.
+  // A publish from a cast that does not send it clears it, and the sweep holds the target to its kind's default.
+  deadline: v.optional(v.number()),
+  // "merge": an auto target sent when its commit lands, CI still running, one send at a time (DeployTarget.start).
+  start: v.optional(v.literal("merge")),
+};
+
+export const targetValidator = v.object({
+  ...targetFields,
+  standby: v.optional(v.array(v.string())),
+});
+
 export const deployTables = {
   // One repository's deploy targets as its checkout declares them
   // (contracts/deployTargets), published from the machine that holds the
@@ -70,38 +106,12 @@ export const deployTables = {
     workspace: v.string(),
     team_id: v.optional(v.id("teams")),
     repository: v.string(),
-    name: v.string(),
-    command: v.optional(v.string()),
-    runs: v.union(v.literal("here"), v.literal("push")),
-    live: liveReader,
-    rollback: v.optional(v.string()),
-    policy: v.union(v.literal("press"), v.literal("release"), v.literal("auto")),
-    paths: v.array(v.string()),
-    // Paths under `paths` that ship nothing here (tests): a commit of only these waits on no deploy of it (fileShipsTo).
-    // A publish from a CLI that does not read the key clears it, so the target counts every path under `paths` again.
-    unless: v.optional(v.array(v.string())),
-    ship_stage: v.optional(v.union(v.literal("before_push"), v.literal("after_push"), v.literal("press"))),
-    // The Actions workflow file its deploys run as (deploy.yml): each run on the default branch records a deploy.
-    workflow: v.optional(v.string()),
-    // The inputs a rollback adds to `sha` and `actor` when codecast dispatches `workflow` (Union's components).
-    rollback_inputs: v.optional(v.record(v.string(), v.string())),
-    // The CI workflow file whose pass on main makes a commit green (ci.yml): a rollback's pause waits for it.
-    ci_workflow: v.optional(v.string()),
-    // The checkout that published it and the machine it is on: where a deploy of it runs.
-    // The machine a pinned target runs on (DeployTarget.machine): only a publish from it moves the target.
-    machine: v.optional(v.string()),
-    // The Actions workflow that sends a deploy its machine cannot (DeployTarget.fallback_workflow, deploySenders.ts).
-    fallback_workflow: v.optional(v.string()),
+    ...targetFields,
     device_id: v.optional(v.string()),
     root: v.optional(v.string()),
     // The machines that take a send `device_id` cannot (DeployTarget.standby, deploySenders.ts), in order: each with
     // the device and checkout it published from, once it has.
     standby: v.optional(v.array(v.object({ machine: v.string(), device_id: v.optional(v.string()), root: v.optional(v.string()) }))),
-    // How long a send may take to go live, in ms (DeployTarget.deadline): the release sweep calls a target late past it.
-    // A publish from a cast that does not send it clears it, and the sweep holds the target to its kind's default.
-    deadline: v.optional(v.number()),
-    // "merge": an auto target sent when its commit lands, CI still running, one send at a time (DeployTarget.start).
-    start: v.optional(v.literal("merge")),
     publisher_user_id: v.id("users"),
     // The commit the publishing checkout was at, and when it was made: a publish from an older commit is refused, so
     // a stale clone or a feature worktree never puts back a target main no longer declares.
