@@ -1,7 +1,7 @@
 import { EventEmitter } from "events";
 import { spawn, type ChildProcess } from "./proc.js";
 import * as readline from "readline";
-import { STABLE_ENV_MODE, type CodexTurnError } from "@codecast/shared/contracts";
+import { STABLE_ENV_MODE, codexErrorKind, type CodexTurnError } from "@codecast/shared/contracts";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { codexAuthIdentity } from "./codexAuthDecode.js";
@@ -228,6 +228,14 @@ export interface CodexAppServerOptions {
   reviveDelayMs?: number;
   /** Run this server under another CODEX_HOME: a profile's own login, config and threads. */
   codexHome?: string;
+  /** What Codex says of its limits as turns run: its own report, or the turn it refused for a spent one. `login` is the
+   *  account this process loaded (codexAuthIdentity), which a sign-in on disk since then does not change. */
+  onLimits?: (login: string, seen: CodexLimitsSeen) => void;
+}
+
+export interface CodexLimitsSeen {
+  rateLimits?: unknown;
+  refusal?: CodexTurnError;
 }
 
 interface PendingRequest {
@@ -263,7 +271,6 @@ export function threadForkTimeoutMsForBytes(bytes: number): number {
 
 const SILENT_NOTIFICATIONS = new Set([
   "thread/tokenUsage/updated",
-  "account/rateLimits/updated",
   "turn/diff/updated",
   "item/commandExecution/terminalInteraction",
 ]);
@@ -315,6 +322,7 @@ export class CodexAppServer extends EventEmitter {
   private codexBinary: string;
   private defaultPermissions?: CodexAppServerOptions["defaultPermissions"];
   private readonly codexHome?: string;
+  private readonly onLimits?: CodexAppServerOptions["onLimits"];
 
   constructor(opts: CodexAppServerOptions) {
     super();
@@ -322,6 +330,7 @@ export class CodexAppServer extends EventEmitter {
     this.onApproval = opts.onApproval;
     this.codexBinary = opts.codexBinary || "codex";
     this.defaultPermissions = opts.defaultPermissions;
+    this.onLimits = opts.onLimits;
     this.codexHome = opts.codexHome ?? (process.env.CODECAST_CODEX_HOME || undefined); // the machine's own server runs where machineCodexHome() says
     this.reviveMinMs = opts.reviveDelayMs ?? REVIVE_MIN_MS;
     this.reviveDelay = this.reviveMinMs;
@@ -929,6 +938,15 @@ export class CodexAppServer extends EventEmitter {
     });
   }
 
+  private limitsSeen(seen: CodexLimitsSeen): void {
+    if (!this.authIdentityAtSpawn) return;
+    try {
+      this.onLimits?.(this.authIdentityAtSpawn, seen);
+    } catch (err) {
+      this.log(`[codex-app-server] usage not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   private handleNotification(msg: Record<string, unknown>): void {
     const method = msg.method as string;
     const params = (msg.params || {}) as Record<string, unknown>;
@@ -958,6 +976,7 @@ export class CodexAppServer extends EventEmitter {
         this.turnAccumulators.delete(turn.id);
         const messages: ParsedMessage[] = threadItemsToMessages(items).map(message => ({ ...message, model: acc?.model }));
         if (turn.status === "failed") {
+          if (codexErrorKind(turn.error) === "limit") this.limitsSeen({ refusal: turn.error! });
           const timestamp = Math.max(Date.now(), ...messages.map(message => message.timestamp + 1));
           messages.push(codexTurnErrorMessage(turn.id, turn.error ?? {}, timestamp, acc?.model));
         }
@@ -1012,6 +1031,10 @@ export class CodexAppServer extends EventEmitter {
         this.emit("statusChanged", params.threadId as string, status);
         break;
       }
+
+      case "account/rateLimits/updated":
+        this.limitsSeen({ rateLimits: params.rateLimits });
+        break;
 
       case "serverRequest/resolved":
         this.openApprovals.delete(params.requestId as number | string);
