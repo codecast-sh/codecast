@@ -36,6 +36,7 @@ import {
 } from "./codexUsage.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { fetchCodexBackendUsage, mergeCodexUsage } from "./codexBackendUsage.js";
+import type { CodexLimitsSeen } from "./codexAppServer.js";
 import { nextUsageRetry, type UsageRetryState } from "./usageRetry.js";
 
 export class CodexAccountError extends Error {}
@@ -608,6 +609,66 @@ export async function refreshCodexUsageSnapshots(
     invalidateCodexAccountsCache();
   }
   return summary;
+}
+
+/** When a refused turn's own words say the limit ends ("try again at Jan 6th, 2027 1:50 AM", or only the time when that is
+ * today), in this machine's time zone, as Codex writes it. The words drop the seconds, so the answer is the minute after.
+ * Undefined when they name no time still ahead. */
+export function codexRefusalReset(message: string | undefined, now: number): number | undefined {
+  const m = message?.match(/try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap])m/i);
+  if (!m) return undefined;
+  const at = new Date(now);
+  if (m[1]) {
+    const month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(m[1].toLowerCase());
+    if (month < 0) return undefined;
+    at.setFullYear(Number(m[3]), month, Number(m[2]));
+  }
+  at.setHours((Number(m[4]) % 12) + (m[6].toLowerCase() === "p" ? 12 : 0), Number(m[5]) + 1, 0, 0);
+  return at.getTime() > now ? at.getTime() : undefined;
+}
+
+const SAME_RESET_MS = 2 * 60 * 1000;
+const sameReset = (a?: number, b?: number) => a !== undefined && b !== undefined && Math.abs(a - b) <= SAME_RESET_MS;
+
+/**
+ * Save what Codex said of its limits while a turn ran, under the account that ran it. This is the only reading a cloud
+ * host has: it never probes, because a probe can rotate the login it shares with the laptop. A refused turn comes with an
+ * empty report, so a refusal fills the window its own time names, and a turn that was already running cannot lower it.
+ * Answers whether anything was saved.
+ */
+export function recordCodexLimits(login: string, seen: CodexLimitsSeen, now: number = Date.now()): boolean {
+  const [, account_id, email] = login.match(/^chatgpt:([^:]+)(?::(.+))?$/) ?? [];
+  if (!account_id) return false;
+  const key = codexUsageKey({ account_id, email }, readProfileIndex())!;
+  const cache = readUsageCache();
+  const prev = cache.accounts[key];
+  const live: Pick<CodexUsageSnapshot, "session" | "weekly"> = {};
+  for (const k of ["session", "weekly"] as const) if ((prev?.[k]?.resets_at ?? 0) > now) live[k] = prev[k];
+
+  const next: CodexUsageSnapshot = { ...prev, session: live.session, weekly: live.weekly, fetched_at: now };
+  if (seen.refusal) {
+    const until = codexRefusalReset(seen.refusal.message, now);
+    if (!until) return false;
+    const spent = (["weekly", "session"] as const).find((k) => sameReset(live[k]?.resets_at, until))
+      ?? (until - now > 5 * 60 * 60 * 1000 + SAME_RESET_MS ? "weekly" : "session");
+    next[spent] = { percent: 100, resets_at: sameReset(live[spent]?.resets_at, until) ? live[spent]!.resets_at : until };
+  } else {
+    const read = parseRateLimitsReadResult({ rateLimits: seen.rateLimits }, now);
+    if (!read || (!isCodexWindowFilled(read.session) && !isCodexWindowFilled(read.weekly))) return false;
+    for (const k of ["session", "weekly"] as const) {
+      const w = read[k];
+      if (isCodexWindowFilled(w)) next[k] = sameReset(w.resets_at, live[k]?.resets_at) ? { ...w, percent: Math.max(w.percent, live[k]!.percent) } : w;
+    }
+    if (read.plan_type) next.plan_type = read.plan_type;
+    if (read.credits) next.credits = read.credits;
+    // Codex reports many times a turn: the same numbers within a minute are not worth a write.
+    const same = (["session", "weekly"] as const).every((k) => next[k]?.percent === prev?.[k]?.percent && (next[k]?.resets_at === prev?.[k]?.resets_at || sameReset(next[k]?.resets_at, prev?.[k]?.resets_at)));
+    if (same && now - prev!.fetched_at < 60_000) return false;
+  }
+  cache.accounts[key] = JSON.parse(JSON.stringify(next));
+  atomicWriteFile(usageCachePath(), JSON.stringify(cache, null, 2), { mode: 0o644 });
+  invalidateCodexAccountsCache();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
