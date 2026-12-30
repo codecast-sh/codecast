@@ -167,6 +167,8 @@ const linkableEntityTypeValidator = v.union(
   v.literal("plan"),
 );
 
+const settleAskValidator = v.object({ need: v.optional(v.union(v.literal("decision"), v.literal("answer"), v.literal("access"), v.literal("step"))), stalled: v.optional(v.boolean()), text: v.string() });
+
 export default defineSchema({
   // Capability library tables (fleet mirror + catalog cache). Defined in their
   // own module so the capability functions and their tests share one source;
@@ -1313,7 +1315,7 @@ export default defineSchema({
     settle_verdict_at: v.optional(v.number()),
     // What a needs_input verdict asks of the person (shared settleAsk), written
     // and replaced with the verdict, so it is current exactly when that is.
-    settle_ask: v.optional(v.object({ need: v.optional(v.union(v.literal("decision"), v.literal("answer"), v.literal("access"), v.literal("step"))), stalled: v.optional(v.boolean()), text: v.string() })),
+    settle_ask: v.optional(settleAskValidator),
     // Retired with the automatic ask suggestions; kept for the rows that hold them.
     ask_observer_last_text_at: v.optional(v.number()),
     ask_observer_claimed_at: v.optional(v.number()),
@@ -7602,6 +7604,25 @@ export default defineSchema({
     .index("by_task_id", ["task_id"])
     // A task's edits to one field, newest last: the priority pass reads its priority edits (lib/priorityTaskTier).
     .index("by_task_field", ["task_id", "field"]),
+
+  // What a limit on a role's brief took out of sight, for opening it to put back (docLimits.ts): a row for its session
+  // and one for its role's goal dates. No query sends these. While a session's row stands, the earlier words of its pin
+  // are closed as they are read (lib/roleDocs.ts pinsAsRead); they stay stored as they were.
+  limited_briefs: defineTable({
+    doc_id: v.id("docs"),
+    owner: v.id("users"),
+    at: v.number(),
+    conversation_id: v.optional(v.id("conversations")),
+    // The pinned words, when they were not the brief's own line.
+    thread_state: v.optional(v.string()),
+    idle_summary: v.optional(v.string()),
+    settle_ask: v.optional(settleAskValidator),
+    message_count: v.optional(v.number()),
+    role_id: v.optional(v.id("org_roles")),
+    goal_first_seen: v.optional(v.record(v.string(), v.number())),
+  })
+    .index("by_doc", ["doc_id"])
+    .index("by_conversation", ["conversation_id"]),
 
   docs: defineTable({
     user_id: v.id("users"),

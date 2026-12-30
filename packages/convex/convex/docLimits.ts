@@ -5,8 +5,7 @@
 // (lib/docLimit.ts) for opening to write back. Whatever would move the
 // document meanwhile, its session shared or made private, moves the kept key.
 import { v } from "convex/values";
-import { internalMutation, mutation, type MutationCtx } from "./functions";
-import { internal } from "./_generated/api";
+import { mutation, type MutationCtx } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessDoc, canAccessPlan, requireAccessibleDoc } from "./lib/access";
 import { cardsFiling, mayNamePage } from "./lib/cardPages";
@@ -123,8 +122,6 @@ async function pagesShowing(ctx: MutationCtx, doc: Doc<"docs">, key: string): Pr
   return out;
 }
 
-const HISTORY_PAGE = 500;
-
 export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, args: { id: Id<"docs">; off?: boolean; confirm?: boolean }): Promise<LimitResult> {
   const doc: Doc<"docs"> = await requireAccessibleDoc(ctx, userId, args.id);
   if (String(doc.user_id) !== String(userId)) forbidden("Only the owner of a doc can limit it or open it again");
@@ -136,12 +133,7 @@ export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, arg
   if (args.off) {
     const { workspace, readers } = doc.owner_limit!;
     await ctx.db.patch(doc._id, { workspace, ...(readers ? { readers } : {}), owner_limit: undefined });
-    for (const { kind, session } of held) {
-      // The session may have pinned words of its own since: those stay.
-      if (kind === "brief" && session?.thread_state === LIMITED_BRIEF_STATE) {
-        await replacePinnedText(ctx, session, normalizeThreadState(briefStateText(doc.content)) || LIMITED_BRIEF_STATE);
-      }
-    }
+    await putBack(ctx, doc, held.flatMap(({ kind, session }) => (kind === "brief" && session ? [session] : [])));
     if (isArtifactDocType(doc.doc_type)) await ensureLiveSearch(ctx, doc._id);
     return { ...base, limited: false, changed: true, opened_for: workspace.startsWith("team:") ? "team" : "personal" };
   }
@@ -166,17 +158,7 @@ export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, arg
   await claimShareToken(ctx, "docs", doc, null, userId);
   for (const plan of plans) await claimShareToken(ctx, "plans", plan, null, userId);
   await ctx.db.patch(doc._id, { workspace: own, readers: undefined, owner_limit: { workspace: key, ...(doc.readers?.length ? { readers: doc.readers } : {}), ...(showing.ofDecisions.length ? { pages: showing.ofDecisions.map((p) => p._id) } : {}) } });
-  for (const { role, kind, session } of held) {
-    if (kind !== "brief") continue;
-    // What was copied out of the brief: when each goal in it was first seen
-    // (orgGoals), the session's state line, and the trail of its earlier ones.
-    if (role.goal_first_seen) await ctx.db.patch(role._id, { goal_first_seen: undefined });
-    if (!session) continue;
-    await replacePinnedText(ctx, session, LIMITED_BRIEF_STATE);
-    // Written by a model that read the state line; no new one comes while the brief is limited (idleSummary.ts).
-    if (session.idle_summary || session.settle_ask) await ctx.db.patch(session._id, { idle_summary: undefined, settle_ask: undefined });
-    await clearHistory(ctx, session._id, doc.user_id);
-  }
+  for (const { role, kind, session } of held) if (kind === "brief") await takeOut(ctx, doc, role, session);
   if (isArtifactDocType(doc.doc_type)) await ensureLiveSearch(ctx, doc._id);
   return {
     ...base, ...stays, roles, limited: true, changed: true,
@@ -186,19 +168,50 @@ export async function performLimitDoc(ctx: MutationCtx, userId: Id<"users">, arg
   };
 }
 
-/** The trail keeps each earlier state line under the account the session ran
- *  as. The owner's own rows stay; another account's lose the words. */
-async function clearHistory(ctx: MutationCtx, conversationId: Id<"conversations">, owner: Id<"users">, before = Number.MAX_SAFE_INTEGER): Promise<void> {
-  const rows = await ctx.db.query("thread_state_events")
-    .withIndex("by_conversation_at", (q) => q.eq("conversation_id", conversationId).lt("at", before)).order("desc").take(HISTORY_PAGE);
-  for (const row of rows) if (String(row.user_id) !== String(owner) && row.text !== LIMITED_BRIEF_STATE) await ctx.db.patch(row._id, { text: LIMITED_BRIEF_STATE });
-  if (rows.length === HISTORY_PAGE) await ctx.scheduler.runAfter(0, internal.docLimits.clearHistoryPage, { conversation_id: conversationId, owner, before: rows[rows.length - 1].at });
+const briefLine = (doc: Doc<"docs">): string => normalizeThreadState(briefStateText(doc.content)) || LIMITED_BRIEF_STATE;
+
+/** Takes what was copied out of a brief, or may have been, off the rows others read: when each goal in it was first seen
+ *  (orgGoals), the session's state line and what a model wrote from it. All of it is kept for putBack. The trail of earlier
+ *  state lines closes with the session's row (lib/roleDocs.ts pinsAsRead). */
+async function takeOut(ctx: MutationCtx, doc: Doc<"docs">, role: Doc<"org_roles">, session: Doc<"conversations"> | null): Promise<void> {
+  const kept = { doc_id: doc._id, owner: doc.user_id, at: Date.now() };
+  if (role.goal_first_seen) {
+    await ctx.db.insert("limited_briefs", { ...kept, role_id: role._id, goal_first_seen: role.goal_first_seen });
+    await ctx.db.patch(role._id, { goal_first_seen: undefined });
+  }
+  if (!session) return;
+  const { thread_state, idle_summary, settle_ask } = session;
+  await ctx.db.insert("limited_briefs", {
+    ...kept, conversation_id: session._id, message_count: session.message_count ?? 0, idle_summary, settle_ask,
+    // Its own words come back as they were; the brief's line is written anew, from the brief as it is then.
+    ...(thread_state && thread_state !== briefLine(doc) ? { thread_state } : {}),
+  });
+  await replacePinnedText(ctx, session, LIMITED_BRIEF_STATE);
+  // No new ones come while the brief is limited (idleSummary.ts).
+  if (idle_summary || settle_ask) await ctx.db.patch(session._id, { idle_summary: undefined, settle_ask: undefined });
 }
 
-export const clearHistoryPage = internalMutation({
-  args: { conversation_id: v.id("conversations"), owner: v.id("users"), before: v.number() },
-  handler: async (ctx, args): Promise<void> => clearHistory(ctx, args.conversation_id, args.owner, args.before),
-});
+/** Undoes takeOut, on the sessions it took from and on `sessions`, those that run from the brief now. What a session or
+ *  a role says since stands. */
+async function putBack(ctx: MutationCtx, doc: Doc<"docs">, sessions: Doc<"conversations">[]): Promise<void> {
+  const own = new Map<string, Doc<"limited_briefs">>();
+  const runs = new Map(sessions.map((s) => [String(s._id), s]));
+  for (const kept of await ctx.db.query("limited_briefs").withIndex("by_doc", (q) => q.eq("doc_id", doc._id)).collect()) {
+    await ctx.db.delete(kept._id);
+    const role = kept.role_id && (await ctx.db.get(kept.role_id));
+    if (role) await ctx.db.patch(role._id, { goal_first_seen: { ...role.goal_first_seen, ...kept.goal_first_seen } });
+    const session = kept.conversation_id && (await ctx.db.get(kept.conversation_id));
+    if (session) { own.set(String(session._id), kept); runs.set(String(session._id), session); }
+  }
+  for (const [id, session] of runs) {
+    const kept = own.get(id);
+    if (session.thread_state === LIMITED_BRIEF_STATE) await replacePinnedText(ctx, session, kept?.thread_state ?? briefLine(doc));
+    // A model's words on where the session stood hold only while nothing was said since.
+    if (kept && (session.message_count ?? 0) === kept.message_count && !session.idle_summary && !session.settle_ask) {
+      await ctx.db.patch(session._id, { idle_summary: kept.idle_summary, settle_ask: kept.settle_ask });
+    }
+  }
+}
 
 export const limit = mutation({
   args: { api_token: v.optional(v.string()), id: v.id("docs"), off: v.optional(v.boolean()), confirm: v.optional(v.boolean()) },
