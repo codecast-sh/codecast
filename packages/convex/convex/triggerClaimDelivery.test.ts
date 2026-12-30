@@ -80,6 +80,26 @@ test("a hand-back settles a firing whose message is in, and gives back one that 
   expect(await s.messages()).toHaveLength(1);
 });
 
+test("a failure report counts a try for its own claim only, and settles a firing whose message is in", async () => {
+  const s = await setup();
+  const row = async () => (await s.t.run(ctx => ctx.db.get(s.task)))!;
+  const fail = (firing_generation?: number) => s.t.mutation(api.agentTasks.failTaskRun, { api_token: TOKEN, task_id: s.task, daemon_id: "same", error: "refused", firing_generation });
+  const first = (await s.claim("same"))!;
+  expect(await fail(first.firing_generation)).toBe(true);
+  expect((await row()).retry_count).toBe(1);
+  // The refused claim is over: its send can no longer queue.
+  expect(await s.send("same", first.firing_generation)).toBeNull();
+  setSystemTime(new Date(NOW + 120_000));
+  const next = (await s.claim("same"))!;
+  expect(await fail(first.firing_generation)).toBe(false);
+  expect((await row()).status).toBe("running");
+  expect(await s.send("same", next.firing_generation)).not.toBeNull();
+  expect(await fail(next.firing_generation)).toBe(true);
+  expect((await row()).status).toBe("completed");
+  expect((await row()).last_run_failed).not.toBe(true);
+  expect(await s.messages()).toHaveLength(1);
+});
+
 test("claim replies are stable on retry and distinct within one clock tick", async () => {
   const s = await setup();
   const first = await s.claim("same");
