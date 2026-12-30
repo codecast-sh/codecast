@@ -168,9 +168,14 @@ the open decisions by `by_task`.
   asking session is told once which pages closed or could not be closed.
   `cast publish set <page> --team` closes a page by hand
   (`audienceChange`; `set -` takes a list, `--dry-run` changes nothing). A list
-  leaves open a page that another decision shows too, or that has more
-  decisions than the twenty a closed page holds, since those decisions'
-  readers would lose it (`lib/pagesShown.ts`).
+  includes decisions addressed directly to the page owner and leaves open a
+  page another readable decision shows too (`lib/pagesShown.ts`). If a team
+  decision is unreadable or the proposed gate drops a decision, the list
+  preflight leaves every page unchanged with the same generic refusal.
+  Named single-page closes are unchanged. The closing mutation checks the
+  limit again, so a late filing can hold a later page after earlier ones
+  closed; each row reports its actual outcome. Older CLIs omit the list
+  flag and keep their old behavior until the CLI release installs it.
   A file published again updates its closed page only from the session that
   filed it; another session's card gets a page of its own (`pageToUpdate`),
   and another session's plain publish a new page that starts closed

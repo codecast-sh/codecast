@@ -919,7 +919,7 @@ export const ownPage = internalQuery({
   },
 });
 
-type AudienceAnswer = Awaited<ReturnType<typeof pageStanding>> & Awaited<ReturnType<typeof audienceChange>>["said"] & { done: boolean };
+type AudienceAnswer = Awaited<ReturnType<typeof pageStanding>> & Omit<Awaited<ReturnType<typeof audienceChange>>["said"], "skip"> & { skip: Awaited<ReturnType<typeof audienceChange>>["said"]["skip"] | "not_known"; done: boolean };
 
 export const applyManage = internalMutation({
   args: {
@@ -944,7 +944,7 @@ export const applyManage = internalMutation({
     // Apart from `card_only`, which a publish sends for every page a decision carries and which leaves an open one open.
     // It is judged and written in this one transaction, and the answer says how the page stood and what was done.
     audience: v.optional(v.union(v.literal("team"), v.literal("public"))),
-    dry_run: v.optional(v.boolean()),
+    dry_run: v.optional(v.boolean()), from_list: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<{ ok: true; page?: AudienceAnswer }> => {
     if (args.dry_run && !args.audience) throw new Error("dry_run goes with audience");
@@ -957,7 +957,9 @@ export const applyManage = internalMutation({
       const refusal = gate ? teamGateRefusal(gate.team_name, access) : null;
       if (refusal) throw new Error(refusal);
       const change = args.audience ? await audienceChange(ctx, row, args.audience, !!gate) : null;
-      if (change) page = { ...(await pageStanding(ctx, row)), ...change.said, done: !!change.patch && !args.dry_run };
+      // A list must not lose a decision, including one filed since its preflight. This check and the write are atomic.
+      const held = args.from_list && args.audience === "team" && !!change?.patch && !!change.said.older_decisions;
+      if (change) page = { ...(await pageStanding(ctx, row)), ...change.said, ...(held ? { skip: "not_known" as const, decisions: [], teams: [], older_decisions: 0 } : {}), done: !!change.patch && !args.dry_run && !held };
       // Said of a page that is open already, it is a choice all the same, and a later decision leaves it open.
       if (args.audience === "public" && page?.skip === "already_open" && !args.dry_run) await ctx.db.patch(row._id, { opened_on_purpose: true });
       if (change && !page?.done) return { ok: true, page };
