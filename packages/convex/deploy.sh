@@ -140,10 +140,8 @@ SOURCES="$(sources_now)"
 # after the push, so each is printed with the recorded push that put it
 # there. It warns: the marker below carries the list, and the server tells
 # whoever's uncommitted push it was. Prod unreadable, the push goes ahead
-# without it. One drop refuses, the held list of the shared folders
-# (scripts/held-list.ts), and so does a prod that cannot be read when this tree
-# lacks that list. The diff also fails over a tree that does not load, so then
-# prod is asked about that list by itself. A refusal takes the file with it, so nobody records a push.
+# without it. A tree without the held list of the shared folders is refused
+# whatever prod has (scripts/held-list.ts). A refusal takes the file with it, so nobody records a push.
 # Under `cast ship checkout` the ship names the file (CAST_PUSH_CHANGES_FILE),
 # reads it after this step and puts it on the deploy it records.
 if [ -n "${CAST_PUSH_CHANGES_FILE:-}" ]; then
@@ -152,24 +150,18 @@ else
     CHANGES="$(mktemp "${TMPDIR:-/tmp}/convex-push-changes.XXXXXX" 2>/dev/null)" || CHANGES=""
     OWN_CHANGES="$CHANGES"
 fi
-refuse_held_list() {
+require_held_list() {
+    bun scripts/held-list.ts && return 0
     [ -z "${CAST_PUSH_CHANGES_FILE:-}" ] || rm -f "$CAST_PUSH_CHANGES_FILE"
-    echo "REFUSING to deploy: the check that keeps the held list on prod did not pass (above). Nothing was pushed." >&2
+    echo "REFUSING to deploy: the check that this tree has the held list did not pass (above). Nothing was pushed." >&2
     exit 1
 }
-# Asks prod as it is now; only a tree without the list has to.
-ask_prod_for_held_list() {
-    bun scripts/held-list.ts --tree >/dev/null 2>&1 && return 0
-    ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scripts/held-list.ts --now || refuse_held_list
-}
+require_held_list
 if [ -z "$CHANGES" ] || ! ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scripts/prod-diff.ts --out "$CHANGES"; then
-    ask_prod_for_held_list
     echo "warning: could not read what this push changes on prod; pushing without that check" >&2
     # The ship still records where the push came from; with no lists in it, nobody reads it as "dropped nothing".
     if [ -n "${CAST_PUSH_CHANGES_FILE:-}" ]; then echo '{}' > "$CAST_PUSH_CHANGES_FILE"; elif [ -n "$CHANGES" ]; then rm -f "$CHANGES"; fi
     CHANGES=""
-else
-    bun scripts/held-list.ts --changes "$CHANGES" || refuse_held_list
 fi
 
 # The whole-program typecheck goes through `cast check convex`, which queues
@@ -193,8 +185,8 @@ fi
 # The typecheck can wait a long time for its turn, and main moves meanwhile:
 # the tree that was fresh above may now delete what landed since.
 require_fresh
-# So may prod: another machine's deploy may have put the held list there since the diff above.
-ask_prod_for_held_list
+# So may the files here.
+require_held_list
 
 # The CLI rewrites convex/_generated as it pushes. A landing's own folder (cli landPlace.ts names it, and releases
 # before it made merge-scratch-*) is pushed as committed and used again by the next landing, and one with a file of
@@ -250,7 +242,7 @@ run_push() {
 ENTRY_FILTER="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$PWD/scripts/entry-filter.cjs\""
 # A push that something else killed is sent again while this deploy still has its turn: on 2026-12-30 a machine short of
 # memory killed the push of three landings CI had passed, and each lost its place in line. Only the
-# tree that was checked goes out, and only while main and prod still allow it: both can move in the wait.
+# tree that was checked goes out, and only while it still holds all of main, which can move in the wait.
 PUSHING=""
 for try in 1 2 3; do
     trap 'stop_push 143' TERM
@@ -267,7 +259,6 @@ for try in 1 2 3; do
         echo "REFUSING to send the push again: the backend's sources here changed since they were checked." >&2
         exit 1
     fi
-    ask_prod_for_held_list
 done
 [ "$code" = 0 ] || exit "$code"
 restore_convex_env
