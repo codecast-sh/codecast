@@ -775,6 +775,9 @@ export const listMessages = query({
     const threads = await threadSummariesFor(ctx, messages);
     const authors = await authorsFor(ctx, messages, userId);
     return {
+      // The room itself, as getMessage answers it: a link can open a room of a
+      // team whose rail this client has never loaded.
+      channel,
       messages,
       reactions,
       threads,
