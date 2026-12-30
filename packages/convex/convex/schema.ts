@@ -8265,6 +8265,14 @@ export default defineSchema({
     .index("by_doc", ["doc_id"])
     .index("by_user_doc", ["user_id", "doc_id"]),
 
+  // Media can connect before joinRoom, and stay connected past a seat lease.
+  // This is a revocation index only. It never grants entry or counts as presence.
+  call_media_grants: defineTable({
+    user_id: v.id("users"),
+    room_key: v.string(),
+    team_id: v.id("teams"),
+  }).index("by_user_room", ["user_id", "room_key"]),
+
   // Huddle roster: one row per (room, member), each member writing ONLY their
   // own row — never a shared room document, so a full room has no hot-document
   // writer pileup. A room is a KEY, not an entity: "dm:<id>:<id>[:<id>…]" (a

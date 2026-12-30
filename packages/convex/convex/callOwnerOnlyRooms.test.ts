@@ -94,7 +94,7 @@ describe("owner-only huddles", () => {
 
         expect((await as(ids.ben).query(api.calls.getLiveRooms, {})).map((r: any) => r.room_key)).not.toContain(room);
         await expect(as(ids.ben).mutation(api.calls.joinRoom, { room_key: room, deliberate: true })).rejects.toThrow("Cannot join room");
-        expect(await as(ids.ben).query(internal.calls.authForToken, { room_key: room })).toBeNull();
+        expect(await as(ids.ben).mutation(internal.calls.authForToken, { room_key: room })).toBeNull();
         expect(await as(ids.ben).query(api.calls.getRoomOccupancy, { room_keys: [room] })).toEqual({});
         expect(await as(ids.ben).query(api.transcripts.getLive, { room_key: room })).toBeNull();
         expect(await as(ids.ben).query(api.transcripts.webGetCall, { transcript_id: transcriptId })).toBeNull();
@@ -115,7 +115,7 @@ describe("owner-only huddles", () => {
         // Ana has all of it.
         const mine = (await as(ids.ana).query(api.calls.getLiveRooms, {})).find((r: any) => r.room_key === room);
         expect(mine).toMatchObject({ can_join: true, private: true, owner_only: true, team_id: String(ids.team) });
-        expect(await as(ids.ana).query(internal.calls.authForToken, { room_key: room })).not.toBeNull();
+        expect(await as(ids.ana).mutation(internal.calls.authForToken, { room_key: room })).not.toBeNull();
         expect(Object.keys(await as(ids.ana).query(api.calls.getRoomOccupancy, { room_keys: [room] }))).toEqual([room]);
         expect((await as(ids.ana).query(api.transcripts.getLive, { room_key: room }))?.transcript_id).toBe(transcriptId);
         expect(await as(ids.ana).query(api.transcripts.webGetCall, { transcript_id: transcriptId })).not.toBeNull();
@@ -276,7 +276,7 @@ describe("review fixes", () => {
     await startHuddle(w, room);
     await t.run(async (ctx) => ctx.db.delete(ids.routed));
     expect((await as(ids.ben).query(api.calls.getLiveRooms, {})).map((r: any) => r.room_key)).not.toContain(room);
-    expect(await as(ids.ben).query(internal.calls.authForToken, { room_key: room })).toBeNull();
+    expect(await as(ids.ben).mutation(internal.calls.authForToken, { room_key: room })).toBeNull();
     expect(await as(ids.ben).query(api.transcripts.getLive, { room_key: room })).toBeNull();
     expect(await as(ids.ben).query(api.callChat.list, { room_key: room })).toBeNull();
   });

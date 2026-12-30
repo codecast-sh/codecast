@@ -23,6 +23,7 @@ import type { MutationCtx } from "../_generated/server";
 import { ConvexError } from "convex/values";
 import { internal } from "../_generated/api";
 import { bumpWindow } from "../ipRateLimit";
+import { endUnprovenAccess } from "./accountAccess";
 import { sha256Hex } from "./hash";
 
 export const CODE_TTL_MS = 15 * 60 * 1000;
@@ -93,6 +94,9 @@ export async function redeemEmailCode(ctx: MutationCtx, user: Doc<"users">, emai
 /** Proves the account email with the code it was sent. */
 export async function confirmEmailCode(ctx: MutationCtx, user: Doc<"users">, code: string): Promise<CodeCheck> {
   const check = await redeemEmailCode(ctx, user, user.email, code);
-  if (check.ok) await ctx.db.patch(user._id, { emailVerificationTime: Date.now() });
+  if (check.ok && user.emailVerificationTime == null) {
+    await endUnprovenAccess(ctx, user);
+    await ctx.db.patch(user._id, { emailVerificationTime: Date.now() });
+  }
   return check;
 }

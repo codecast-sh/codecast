@@ -1375,6 +1375,40 @@ export const enforceGuestRoster = internalAction({
   },
 });
 
+// JWT expiry prevents new joins but does not disconnect an existing participant.
+// Forget only this issuance, after expiry and a confirmed absence from LiveKit.
+export const forgetMediaGrant = internalMutation({
+  args: { grant_id: v.id("call_media_grants") },
+  handler: async (ctx, { grant_id }) => {
+    if (await ctx.db.get(grant_id)) await ctx.db.delete(grant_id);
+  },
+});
+
+export const mediaGrant = internalQuery({
+  args: { grant_id: v.id("call_media_grants") },
+  handler: async (ctx, { grant_id }): Promise<Doc<"call_media_grants"> | null> => ctx.db.get(grant_id),
+});
+
+export const checkMediaGrant = internalAction({
+  args: { grant_id: v.id("call_media_grants") },
+  handler: async (ctx, args): Promise<void> => {
+    const grant: Doc<"call_media_grants"> | null = await ctx.runQuery(internal.callGuests.mediaGrant, args);
+    if (!grant) return;
+    const cfg = livekitConfigFromEnv();
+    if (!cfg) return;
+    try {
+      const roster = await listParticipants(cfg, grant.room_key);
+      if (!roster.some((p) => p.identity === String(grant.user_id))) {
+        await ctx.runMutation(internal.callGuests.forgetMediaGrant, { grant_id: args.grant_id });
+        return;
+      }
+    } catch (err) {
+      console.warn(`[callGuests] media grant check failed for ${grant.room_key}:`, err);
+    }
+    await ctx.scheduler.runAfter(15 * 60_000, internal.callGuests.checkMediaGrant, args);
+  },
+});
+
 /** Put a person whose seat ended (lib/callSeatEnd) out of the media room, now
  *  and down the same tail a guest gets: the token their client holds still
  *  connects. Somebody seated again was let back in and is left alone. */
@@ -1398,6 +1432,10 @@ export const putOutMember = internalAction({
 export const afterSeatEnded = internalMutation({
   args: { room_key: v.string(), user_id: v.id("users") },
   handler: async (ctx, args): Promise<boolean> => {
+    // Removal atomically deleted the old grant. A new one means the person
+    // was readmitted, even if they're only prewarming again.
+    if (await ctx.db.query("call_media_grants")
+      .withIndex("by_user_room", (q) => q.eq("user_id", args.user_id).eq("room_key", args.room_key)).first()) return true;
     if (await liveSeat(ctx, args.user_id, args.room_key)) return true;
     const seated = await ctx.db.query("call_members").withIndex("by_room", (q: any) => q.eq("room_key", args.room_key)).collect();
     if (liveMembers(seated, Date.now()).length === 0) await idleLiveTranscriptsForRoom(ctx, args.room_key, Date.now());

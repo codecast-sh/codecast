@@ -1331,13 +1331,24 @@ export const getLiveRooms = query({
 // authorizeRoom as joinRoom, then we sign a token scoped to that one room.
 // Signed with Web Crypto HMAC-SHA256 — no server SDK dependency.
 
-export const authForToken = internalQuery({
+const MEMBER_TOKEN_SECONDS = 15 * 60;
+
+export const authForToken = internalMutation({
   args: { room_key: v.string() },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const auth = await authorizeRoom(ctx, userId, args.room_key);
     if (!auth.ok) return null;
+    // Serialize issuance with membership removal even when joinRoom hasn't
+    // run or prewarm declined to create a row. A new id fences old cleanup.
+    const prior = await ctx.db.query("call_media_grants")
+      .withIndex("by_user_room", (q) => q.eq("user_id", userId).eq("room_key", args.room_key)).unique();
+    if (prior) await ctx.db.delete(prior._id);
+    const grant_id = await ctx.db.insert("call_media_grants", {
+      user_id: userId, room_key: args.room_key, team_id: auth.teamId,
+    });
+    await ctx.scheduler.runAfter((MEMBER_TOKEN_SECONDS + 60) * 1000, internal.callGuests.checkMediaGrant, { grant_id });
     const user = await ctx.db.get(userId);
     return {
       user_id: String(userId),
@@ -1381,7 +1392,7 @@ export const mintAccessToken = action({
     const livekit = livekitConfigFromEnv();
     if (!livekit) throw new Error("Calling is not configured");
     const { url, apiKey, apiSecret } = livekit;
-    const grant = await ctx.runQuery(internal.calls.authForToken, {
+    const grant = await ctx.runMutation(internal.calls.authForToken, {
       room_key: args.room_key,
     });
     if (!grant) throw new Error("Not authorized for this room");
@@ -1398,7 +1409,7 @@ export const mintAccessToken = action({
       // Short-lived: the SFU trusts the JWT alone, so a long token would keep
       // working after team removal or the session going private. livekit-client
       // reconnects re-mint (callManager), so 15 minutes costs nothing.
-      ttlSeconds: 15 * 60,
+      ttlSeconds: MEMBER_TOKEN_SECONDS,
     });
     return { url, token };
   },
