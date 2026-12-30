@@ -258,6 +258,8 @@ const raws = new Map<string, string>();
 const failed: string[] = [];
 // One tab does everything: the app's shots, then each frame page.
 const tab = await tabOn(origin, `${origin}/inbox?shots-bell=quiet`);
+// A tab somebody left open on this server may have booted with its notifications: load it as the shots want it.
+await tab.send("Page.navigate", { url: `${origin}/inbox?shots-bell=quiet` });
 try {
   const rendered = wanted.filter((s) => s.route);
   if (rendered.length) {
