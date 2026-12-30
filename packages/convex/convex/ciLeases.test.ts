@@ -468,7 +468,7 @@ describe("the order of what waits, and the landing gate", () => {
     expect(pending.leases.map((l: any) => l.sha)).toEqual([SHA, shaN(1), shaN(2)]);
   });
 
-  test("a queued landing a second run asks for is that run's from then on", async () => {
+  test("a queued landing a second run asks for is that run's from then on, under the branch it named", async () => {
     const { t, as, host, team } = await setup();
     const [runA, runB] = await runs(t, host, team, 2);
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "codecast/a", run_id: runA });
@@ -477,7 +477,10 @@ describe("the order of what waits, and the landing gate", () => {
     expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => l.sha)).toEqual([SHA2, SHA]);
     // The holder's batch stacks run-a's landing commit as its first probe and asks for it.
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "line-batch/1/codecast/b", run_id: runB });
-    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => [l.sha, l.asked_run_id])).toEqual([[SHA, runB], [SHA2, runB]]);
+    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => [l.sha, l.asked_run_id, l.landing])).toEqual([[SHA, runB, "line-batch/1/codecast/b"], [SHA2, runB, "codecast/b"]]);
+    // A host has it: the run goes on under the branch it was started with.
+    await as(host).mutation(api.ciLeases.claim, { ...key, event: "pull_request", host: "union-ci-1", run_id: "run-1" });
+    expect(await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "line-batch/2/codecast/b", run_id: runB })).toMatchObject({ requested: false, status: "in_progress", lease: { landing: "line-batch/1/codecast/b" } });
   });
 
   test("a landing whose host died is offered again, after a queued main commit", async () => {

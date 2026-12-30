@@ -286,7 +286,8 @@ export const enqueue = mutation({
  * can open one. Idempotent: a sha already queued, running or finished stands as it is, unless `again` queues a
  * finished one afresh; a running one stays with its holder either way. `run_id` is the flow run asking: a landing run
  * is that run's (the last to ask, when another run's queued row is asked for again), so the repository lease holder's
- * runs are served first (pending).
+ * runs are served first (pending). A queued row takes the branch it was last asked for under too: a batch built again
+ * has the same commit on a new branch, and a host refuses a run whose branch is gone.
  */
 export const request = mutation({
   args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), landing: v.optional(v.string()), again: v.optional(v.boolean()), run_id: v.optional(v.string()) },
@@ -308,8 +309,10 @@ export const request = mutation({
       });
       await postLeaseStatus(ctx, row._id);
       requested = true;
-    } else if (asked.asked_run_id && row.status !== "done" && row.asked_run_id !== asked.asked_run_id) {
-      await ctx.db.patch(row._id, { ...asked, updated_at: now });
+    } else if (row.status !== "done") {
+      const renamed = row.status === "queued" && args.landing && row.landing !== args.landing ? { landing: args.landing } : {};
+      const taken = asked.asked_run_id && row.asked_run_id !== asked.asked_run_id ? asked : {};
+      if (Object.keys({ ...renamed, ...taken }).length) await ctx.db.patch(row._id, { ...renamed, ...taken, updated_at: now });
     }
     const lease = (await leaseAt(ctx, team, repository, sha, l, ev))!;
     return { requested, ...requestStatus(lease, now), lease: view(lease, now) };
