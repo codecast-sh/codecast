@@ -55,10 +55,28 @@ mail_call() {
     case "$2" in /*) ;; *) return 1 ;; esac
     case "$3" in /*) ;; *) return 1 ;; esac
 }
+# The named run that moves the Vault, signing in and the GitHub App to the key service (docs/architecture/vault.md "Moving to the
+# key service"). It works only behind a person's yes, the decision named in CODECAST_PROD_YES (scripts/decision-yes.mjs). It has
+# its reads, its move of what is stored, and `key-move`, which changes the settings scripts/key-move.mjs lists, each once
+# its own conditions hold, and puts each back.
+#   CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=sd-N run.sh connectionKeyRotation:run '{"dry":false}'
+#   CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=sd-N run.sh key-move switch VAULT_KEY_SOURCE
+#   CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=sd-N run.sh key-move retire JWKS /path/to/save/it
+key_move_call() {
+    [ "$NAMED_RUN" = vault-key-move ] || return 1
+    case "$#: $*" in
+        "1: connectionKeyRotation:keyServiceCheck"|"1: connectionKeyRotation:check"|"1: connectionKeyRotation:run"|"1: refreshSecrets:countOld"|"1: mailKey:kind") ;;
+        "2: connectionKeyRotation:check {"*"}"|"2: connectionKeyRotation:run {"*"}") ;; # `resume` and `dry`: the function takes nothing else
+        "2: key-move state"|"2: key-move unsend"|"3: key-move send /"*|"3: key-move switch "*|"3: key-move back "*) ;;
+        "5: key-move replace RESEND_API_KEY /"*|"4: key-move retire "*|"4: key-move restore "*) ;; # the names and files are checked by the script
+        *) return 1 ;;
+    esac
+}
 # The named runs and the exact calls they may make.
 named_run_call() {
     by_hash_call "$@" && return
     mail_call "$@" && return
+    key_move_call "$@" && return
     case "$NAMED_RUN: $*" in
         "product-fit: data teams --limit 5000 --format jsonArray") ;;
         "product-fit: data team_memberships --limit 20000 --format jsonArray") ;;
@@ -121,12 +139,22 @@ case "$*" in
         MAIL_LOG="$(node "$ROOT/packages/convex/scripts/account-mail.mjs" log "$@")" || exit 2
         ;;
 esac
+KEY_MOVE=""
+if [ "${1:-}" = key-move ]; then
+    key_move_call "$@" || { echo "run.sh: settings are only changed by the named run vault-key-move" >&2; exit 2; }
+    KEY_MOVE="$2"
+    node "$ROOT/packages/convex/scripts/key-move.mjs" --local "${@:2}" || exit 2
+fi
+if [ "$NAMED_RUN" = vault-key-move ]; then
+    case "$KEY_MOVE" in state|unsend|back|restore) UNDO=undo ;; *) UNDO="" ;; esac
+    node "$ROOT/packages/convex/scripts/decision-yes.mjs" "${CODECAST_PROD_YES:-}" $UNDO || exit 2
+fi
 cd "$ROOT/packages/convex"
 . "$ROOT/scripts/convex-prod-env.sh"
 hold_convex_env runhold "$ROOT/.env.local" "$PWD/.env.local"
 trap restore_convex_env EXIT
 CMD=run
-[ "${1:-}" = data ] && { CMD=data; shift; }
+case "${1:-}" in data) CMD="$1"; shift ;; esac
 FN="${1:-}"
 FN_ARGS="${2:-}"
 case "$FN_ARGS" in -*) FN_ARGS="" ;; esac
@@ -145,6 +173,13 @@ if [ "$CMD" = data ]; then
     FN="data:${TABLE:-(tables)}"
     FN_ARGS=""
 fi
+if [ -n "$KEY_MOVE" ]; then
+    # What is changed and on whose yes: never a value. The time keeps a switch set, taken back and set
+    # again as three entries: the log drops a repeat.
+    FN="key-move:$KEY_MOVE"
+    case "$KEY_MOVE" in send) WHAT="the key service's settings, from their file" ;; *) WHAT="${3:-}" ;; esac
+    FN_ARGS="{\"setting\":\"$WHAT\",\"decision\":\"$CODECAST_PROD_YES\",\"at\":\"$(date -u +%FT%TZ)\"}"
+fi
 if [ -n "$FN" ] && [ "${FN#-}" = "$FN" ] && [ "$FN" != "accessLog:recordStaffRun" ]; then
     ACTOR="$MARK$(git -C "$ROOT" config user.email 2>/dev/null || whoami) on $(hostname -s)"
     LOG_ARGS="$(node -e 'const [a, f, j] = process.argv.slice(1); console.log(JSON.stringify({ actor: a, fn: f, ...(j ? { args_json: j } : {}) }))' "$ACTOR" "$FN" "$FN_ARGS")"
@@ -153,6 +188,8 @@ if [ -n "$FN" ] && [ "${FN#-}" = "$FN" ] && [ "$FN" != "accessLog:recordStaffRun
         if [ -n "$HASH_COUNT" ] && [ "${3:-}" = confirm ]; then echo "run.sh: stopped, nothing was ended" >&2; exit 2; fi
         # Stopping the send never waits for the log.
         if [ -n "$MAIL_LOG" ] && [ "$FN" != accountNotice:stop ]; then echo "run.sh: stopped, the call was not made" >&2; exit 2; fi
+        # A way back goes on without its entry: it may be needed because something is broken.
+        if [ -n "$KEY_MOVE" ] && [ -z "$UNDO" ]; then echo "run.sh: stopped, nothing was changed" >&2; exit 2; fi
     fi
 fi
 if [ -n "$HASH_COUNT" ]; then
@@ -161,6 +198,11 @@ if [ -n "$HASH_COUNT" ]; then
 fi
 if [ -n "$MAIL_LOG" ]; then
     ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} node scripts/account-mail.mjs call "$@"
+    exit
+fi
+if [ -n "$KEY_MOVE" ]; then
+    shift
+    ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} node scripts/key-move.mjs "$@"
     exit
 fi
 ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex "$CMD" "$@"
