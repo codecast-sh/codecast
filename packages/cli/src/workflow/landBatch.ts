@@ -19,7 +19,7 @@ import os from "node:os";
 import * as path from "node:path";
 import { fetchOrigin, type Exec } from "../lineMerge.js";
 import { mergeTree } from "./gitMergeTree";
-import type { QuickJudge } from "./quickTests";
+import type { QuickJudge, QuickRed } from "./quickTests";
 import { GIT_PUSH } from "../gitPush";
 
 export const RUN_TRAILER = "Codecast-Run";
@@ -364,15 +364,15 @@ const BUILD_MS = 2 * 60_000;
  * among its commits, one that conflicts with what is already stacked, one that would set back what the stack
  * holds (undoneChanges), or one the stack fails a `quick` test with (quickTests.ts) is left out and keeps its place in
  * line. The quick tests run once on the whole stack; when it fails one, halving the stack finds the mate it starts to
- * fail with (`top` alone has passed them), and the rest is stacked again without it. Run after each mate, they took 6
+ * fail with (`own` when it is `top` alone, whose run gets the red), and the rest is stacked again without it. Run after each mate, they took 6
  * of a turn's 19 minutes with 6 landings (2026-12-30, 06:55 UTC). Past BUILD_MS a red ends the building: the mates
  * before it go to CI, and those after it keep their places. Writes commits only: the tree's checkout is as it was.
  */
-export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null; now?: () => number }): Promise<{ top: string; stacked: StackedMate[] }> {
+export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null; now?: () => number }): Promise<{ top: string; stacked: StackedMate[]; own?: QuickRed }> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   const skipped = (mate: Mate, why: string) => o.log(`${mate.task ?? `run ${mate.run}`} stays out of the batch and keeps its place in line: ${why}`);
   const now = o.now ?? Date.now, began = now();
-  let stacked: StackedMate[] = [];
+  let stacked: StackedMate[] = [], ownPasses = false;
   const topOf = () => stacked.at(-1)?.commit ?? o.top;
   const carry = async (mates: Mate[]) => {
     for (const mate of mates) {
@@ -397,6 +397,10 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
     while (o.quick && stacked.length) {
       let red = await o.quick(topOf());
       if (!red) break;
+      // The holder's own change is asked about only now: a stack that passes needs no second run.
+      const own = ownPasses ? null : await o.quick(o.top);
+      if (own) return { top: o.top, stacked: [], own };
+      ownPasses = true;
       // The first `lo` mates pass and the first `hi` fail.
       let lo = 0, hi = stacked.length;
       while (hi - lo > 1) {
@@ -428,8 +432,9 @@ export const batchNames = (runId: string, task: string | undefined, stacked: Sta
  *  (batchMates) stackMates took, checked out at the `top` for CI and the before-merge steps. `gate` is the answer it was made under,
  *  for landingCi to judge it by; `names` says which runs went together (empty with no batch), for the log, the red
  *  brief and the failure line, since until a red batch is split what fails on it may be another landing's. */
-export async function makeBatch(o: { mates: Mate[]; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null }): Promise<{ top: string; stacked: StackedMate[]; names: string } | { failed: string }> {
-  const { top, stacked } = await stackMates({ ...o, top: o.tip });
+export async function makeBatch(o: { mates: Mate[]; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null }): Promise<{ top: string; stacked: StackedMate[]; names: string } | { failed: string } | { own: QuickRed }> {
+  const { top, stacked, own } = await stackMates({ ...o, top: o.tip });
+  if (own) return { own };
   const names = stacked.length ? batchNames(o.runId, o.task, stacked) : "";
   if (stacked.length) {
     o.log(`landing ${stacked.length + 1} together on ${o.into} at ${short(o.onto)}, CI once on ${short(top)}: ${names}`);

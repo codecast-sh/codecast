@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defaultExec } from "../lineMerge";
@@ -8,8 +8,8 @@ import { stackMates } from "./landBatch";
 import { fast, line, mate, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 import { QUICK_TESTS_FILE, readQuickTests } from "./quickTests";
 
-// The repository's quick tests (quickTests.ts), run by `cast ship land` while it builds a batch: on the holder's own
-// rebased tip, then on the stack as each mate joins it, by real `bun test` runs in the station's own tree. A red holder
+// The repository's quick tests (quickTests.ts), run by `cast ship land` while it builds a batch: on the whole stack, and
+// on the holder's own rebased tip when that is red or nothing is stacked, by real `bun test` runs in the station's own tree. A red holder
 // takes a red CI verdict's exit 7 with no CI run spent; a red mate stays out and keeps its place; a test that cannot run
 // or is red on main blames nobody.
 
@@ -111,6 +111,30 @@ describe("cast ship land: the repository's quick tests", () => {
       expect(r.line).toContain("too many items");
       expect(w.pool.asks).toEqual([]);
     } finally { w.s.done(); }
+  }, T);
+
+  test("a batch that passes runs each quick test once, on the whole stack, and all of them at the same time", async () => {
+    // Each test ends only once the other has started, so one after another they would never pass.
+    const meet = (mine: string, other: string) => `import { expect, test } from "bun:test";
+import { existsSync, appendFileSync } from "node:fs";
+test("meets the other", async () => {
+  const at = process.env.QUICK_MEET + "/";
+  appendFileSync(at + "${mine}", "ran\\n");
+  for (let i = 0; i < 400 && !existsSync(at + "${other}"); i++) await Bun.sleep(25);
+  expect(existsSync(at + "${other}")).toBe(true);
+}, 20000);
+`;
+    const s = setup(), meetAt = mkdtempSync(join(tmpdir(), "quick-meet-"));
+    process.env.QUICK_MEET = meetAt;
+    try {
+      s.onMain({ "one.test.ts": meet("one", "two"), "two.test.ts": meet("two", "one"),
+        ".codecast/quick-tests.toml": `[[test]]\nname = "one"\nrun = "bun test ./one.test.ts"\n[[test]]\nname = "two"\nrun = "bun test ./two.test.ts"\n` });
+      const main = s.main(), head = s.branch("feature.txt", "new\n");
+      line(s, [mate(s, "run_2", [["two.txt", "x\n"]]).place, mate(s, "run_3", [["three.txt", "x\n"]]).place]);
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_3: three.txt"]);
+      expect(["one", "two"].map((f) => readFileSync(join(meetAt, f), "utf-8"))).toEqual(["ran\n", "ran\n"]);
+    } finally { delete process.env.QUICK_MEET; rmSync(meetAt, { recursive: true, force: true }); s.done(); }
   }, T);
 
   test("a batch slow to build goes to CI with the mates before its red one, and the ones after keep their places; a quick build takes them all", async () => {

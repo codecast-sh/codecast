@@ -10,9 +10,9 @@
 // Read from the default branch, never from the change, as the generators are (generatedFiles.ts). It has a file of its
 // own because a released cast refuses to land a repository whose [ship] table holds a key it does not know.
 //
-// With the landing gate on, landSplit.ts runs them on the holder's own tip before CI (red there is exit 7, the route of
-// a red CI verdict), and landBatch.ts stackMates runs them on the stack as each mate joins it, since two changes can
-// each pass alone and fail together. `cast ci judge` runs them on a change before it asks for a CI machine (quickCheck):
+// With the landing gate on, landBatch.ts stackMates runs them on the whole stack before CI, since two changes can each
+// pass alone and fail together, and on the holder's own tip when the stack fails one or nothing is stacked (landSplit.ts;
+// red there is exit 7, the route of a red CI verdict). `cast ci judge` runs them on a change before it asks for a CI machine (quickCheck):
 // over half the changes that went red by their own fault on 2026-12-29 failed a test of this kind, and heard so only
 // after the pool's line. CI still judges whatever lands, so a test blames only when it is sure:
 //   - only a failed `expect` is a failure, read from the output by the reader CI's logs go through (ciFailures.ts). A
@@ -108,9 +108,13 @@ export function quickJudge(o: { exec: Exec; at: string; onto: string; tip: strin
   let tests = read.tests;
   const onMain = new Map<QuickTest, Result>();
   const checkout = (sha: string) => o.exec("git", ["checkout", "-q", "--force", "--detach", sha], o.at);
-  const runOn = async (test: QuickTest, sha: string): Promise<Result> => {
+  /** `run` on one checkout of `sha`, side by side: they only read it. One after another they took a busy machine about
+   *  five minutes for a single change (ct-122033, 2026-12-30). */
+  const runOn = async (run: QuickTest[], sha: string): Promise<Result[]> => {
+    if (!run.length) return [];
     const out = checkout(sha);
-    return out.status === 0 ? runTest(test, o.at, o.step) : { unrun: `${sha.slice(0, 10)} could not be checked out (${lastLine(out.stderr)})` };
+    if (out.status !== 0) return run.map(() => ({ unrun: `${sha.slice(0, 10)} could not be checked out (${lastLine(out.stderr)})` }));
+    return Promise.all(run.map((test) => runTest(test, o.at, o.step)));
   };
   const drop = (test: QuickTest, where: string, why: string) => {
     tests = tests.filter((t) => t !== test);
@@ -120,16 +124,21 @@ export function quickJudge(o: { exec: Exec; at: string; onto: string; tip: strin
   return async (sha, only) => {
     const red: Array<{ test: QuickTest; job: Job }> = [];
     try {
-      for (const test of tests.filter((t) => !only || only.includes(t.name))) {
-        const r = await runOn(test, sha);
+      const asked = tests.filter((t) => !only || only.includes(t.name));
+      const failed: Array<{ test: QuickTest; job: Job }> = [];
+      for (const [i, r] of (await runOn(asked, sha)).entries()) {
         if (r === "passed") continue;
-        if ("unrun" in r) { drop(test, sha.slice(0, 10), r.unrun); continue; }
-        const main = onMain.get(test) ?? (await runOn(test, o.onto));
-        onMain.set(test, main);
+        if ("unrun" in r) drop(asked[i], sha.slice(0, 10), r.unrun);
+        else failed.push({ test: asked[i], job: r.failed });
+      }
+      const unread = failed.map((f) => f.test).filter((t) => !onMain.has(t));
+      for (const [i, r] of (await runOn(unread, o.onto)).entries()) onMain.set(unread[i], r);
+      for (const { test, job } of failed) {
+        const main = onMain.get(test)!;
         if (main !== "passed" && "unrun" in main) { drop(test, `main at ${o.onto.slice(0, 10)}`, main.unrun); continue; }
         const known = new Set(main === "passed" ? [] : failureLabels([main.failed]));
-        const failing = r.failed.failing.filter((f) => !known.has(failureLabels([{ ...r.failed, failing: [f] }])[0]));
-        if (failing.length) red.push({ test, job: { ...r.failed, failing } });
+        const failing = job.failing.filter((f) => !known.has(failureLabels([{ ...job, failing: [f] }])[0]));
+        if (failing.length) red.push({ test, job: { ...job, failing } });
         else o.log(`quick test "${test.name}" fails on ${sha.slice(0, 10)} only where main at ${o.onto.slice(0, 10)} fails too; it blames nobody`);
       }
     } finally {
