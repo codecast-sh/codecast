@@ -64,7 +64,7 @@ const ALLOWED: ReadonlyArray<[string, string]> = [
   // Apple's code requirement language (a certificate trust anchor), copied
   // verbatim from codesign into the MDM profile and the imsg and release pins; no person reads it.
   ["packages/convex/convex/managedDevices.ts", "and anchor apple generic and"],
-  ["packages/cli/src/releaseTrust.ts", "DARWIN_RELEASE_REQUIREMENT = `anchor apple generic and certificate leaf[subject.OU]"],
+  ["packages/cli/src/releaseTrust.ts", "DARWIN_RELEASE_REQUIREMENT = `anchor apple generic and identifier \"sh.codecast.cli\" and certificate leaf[subject.OU]"],
   ["packages/cli/src/imsg/pin.ts", "'anchor apple generic and identifier"],
 ];
 
