@@ -12,7 +12,7 @@
 // LOOK_ALERT_MS (ct-119290): with GitHub's own CI off, that look is all that catches a push whose webhook was lost.
 import { internalMutation } from "./functions";
 import type { Doc } from "./_generated/dataModel";
-import { leaseExpired } from "./ciLeases";
+import { leaseExpired, queuedLandings } from "./lib/ciWaiting";
 import { CI_POOL_REPOSITORY, poolSettings, usageMonth, WATCH_COMMITS } from "./ciPool";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { tellRole } from "./pendingMessages";
@@ -50,7 +50,7 @@ async function tell(ctx: any, pool: Doc<"ci_pools">, content: string, id: string
   return reached;
 }
 
-async function alertText(ctx: any, pool: Doc<"ci_pools">, oldest: Doc<"ci_leases">, waiting: number, now: number): Promise<string> {
+async function alertText(ctx: any, pool: Doc<"ci_pools">, oldest: Doc<"ci_leases">, waiting: { count: number; more: boolean }, now: number): Promise<string> {
   const month = usageMonth(now);
   const usage: Doc<"ci_pool_usage"> | null = await ctx.db.query("ci_pool_usage").withIndex("by_repository_month", (q: any) => q.eq("repository", pool.repository).eq("month", month)).first();
   const used = usage?.on_demand_seconds ?? 0;
@@ -60,7 +60,7 @@ async function alertText(ctx: any, pool: Doc<"ci_pools">, oldest: Doc<"ci_leases
     ? `The pool controller's last pass, ${saw}`
     : `The pool controller passes every minute and records each pass while work waits, but has recorded none ${last ? `for ${minutes(now - last.at)}` : "yet"}: it is off, or stops before it can record${saw ? `. Its last, ${saw}` : ""}`;
   return [
-    `No CI host has picked up a ${pool.repository} landing: ${named(oldest)}, asked for ${minutes(now - oldest.queued_at)} ago. ${waiting} landing${waiting === 1 ? "" : "s"} waiting, no run in progress, so nothing lands.`,
+    `No CI host has picked up a ${pool.repository} landing: ${named(oldest)}, asked for ${minutes(now - oldest.queued_at)} ago. ${waiting.more ? "At least " : ""}${waiting.count} landing${waiting.count === 1 ? "" : "s"} waiting, no run in progress, so nothing lands.`,
     `${controller}.`,
     `On-demand hours in ${month}: ${hours(used / 3600)} used of ${poolSettings(process.env, used, month).onDemandHours} approved.`,
     "This is said once; a note follows when a host claims again.",
@@ -88,11 +88,11 @@ async function checkPool(ctx: any, pool: Doc<"ci_pools">, now: number): Promise<
   }
 
   if (running.some((r) => !leaseExpired(r, now)) || ended.some((r) => now - r.updated_at < HANDOFF_MS)) return null;
-  const queued: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status_event", (q: any) => q.eq("repository", pool.repository).eq("lane", LANE).eq("status", "queued").eq("event", "pull_request")).take(200);
-  const waiting = [...queued, ...running].filter((r) => mine(r) && !!r.landing);
+  const queued = await queuedLandings(ctx, { workspace: pool.workspace, repository: pool.repository, lane: LANE });
+  const waiting = [...queued.rows, ...running].filter((r) => mine(r) && !!r.landing);
   const oldest = waiting.sort((a, b) => waitingSince(a) - waitingSince(b))[0];
   if (!oldest || now - waitingSince(oldest) < UNCLAIMED_ALERT_MS) return null;
-  if (!(await tell(ctx, pool, await alertText(ctx, pool, oldest, waiting.length, now), `ci-unclaimed:${oldest._id}:${now}`))) {
+  if (!(await tell(ctx, pool, await alertText(ctx, pool, oldest, { count: waiting.length, more: queued.more }, now), `ci-unclaimed:${oldest._id}:${now}`))) {
     // Not marked told, so the next minute tries again.
     console.error(`ci unclaimed: ${named(oldest)} has waited ${minutes(now - oldest.queued_at)} for a host, and neither @infra nor @release could be reached`);
     return null;
