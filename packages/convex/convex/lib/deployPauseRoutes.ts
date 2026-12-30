@@ -5,6 +5,7 @@ import { registerCliRoute } from "./cliRoute";
 
 export function registerDeployPauseRoutes(http: HttpRouter): void {
   registerCliRoute(http, "/cli/deploys/queue-finalize", async (ctx, body) => ctx.runMutation(api.deployTargetRequest.queueFinalize, body), { forwardDeviceId: true });
+  registerCliRoute(http, "/cli/deploys/release-token", async (ctx, body) => (await import("../releaseToken")).giveReleaseToken(ctx, body));
   registerCliRoute(http, "/cli/deploys/pause/status", async (ctx, body) => ctx.runQuery(api.deployPause.status, body));
   registerCliRoute(http, "/cli/deploys/pause", async (ctx, body) => ctx.runMutation(api.deployPause.pause, body));
   registerCliRoute(http, "/cli/deploys/pause/lift", async (ctx, body) => ctx.runMutation(api.deployPause.lift, body));

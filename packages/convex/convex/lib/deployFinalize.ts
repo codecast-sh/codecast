@@ -45,7 +45,7 @@ async function cancelJob(ctx: any, job: Deploy, now: number, note: string) {
 
 // A failed or stopped Mac cannot revoke a claim already granted. Keep the cut
 // open for Linux and the latest.json reader, even if the Mac never comes back.
-function awaitingPublication(job: Deploy, now: number) {
+export function awaitingPublication(job: Deploy, now: number) {
   return job.send_phase === "publishing" && (OPEN.has(job.status) || job.status === "live") &&
     now < (job.finalize_deadline ?? 0) + FINISH_GRACE;
 }
