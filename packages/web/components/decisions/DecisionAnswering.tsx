@@ -58,7 +58,7 @@ const causeByShortId = (tasks: Record<string, CauseRow> | undefined, ref: string
  * short id ("sd-N") or a Convex id.
  */
 export function useDecisionPage(id: string | undefined) {
-  const { ready, missing, error } = useSyncDecisionDetail(id);
+  const { ready, missing, gone, error } = useSyncDecisionDetail(id);
   const detail = useDecisionDetail(id);
   // The store holds the row before the page's context arrives (the queue, or the team's line decisions): the decision
   // paints from it at once, and the context (its doc, task, ladder) fills in when getWithDoc answers.
@@ -70,7 +70,7 @@ export function useDecisionPage(id: string | undefined) {
   // queue, not out of their hands (onAnswer adopts the detail's copy first).
   const decision: SessionDecisionItem | null = liveRow ?? detail?.decision ?? null;
   const shown = useMemo(() => detail ?? (liveRow ? rowOnlyDetail(liveRow) : null), [detail, liveRow]);
-  return { ready, missing, error: error ?? null, detail: shown, decision, answerable: !!liveRow || (!!detail && mayAnswerFromDocument(detail, meId)) };
+  return { ready, missing, gone, error: error ?? null, detail: shown, decision, answerable: !!liveRow || (!!detail && mayAnswerFromDocument(detail, meId)) };
 }
 
 /** A decision's page before its context arrives: the row alone, nothing yet known around it. */

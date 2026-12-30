@@ -4,6 +4,7 @@ import { useInboxStore, type DecisionDetailItem } from "../store/inboxStore";
 import { DECISION_ANSWER_FIELDS } from "../store/ackSettledLocks";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useServerAuthenticated } from "./useServerAuthSettled";
 
 const api = _api as any;
 
@@ -33,8 +34,12 @@ export function syncDecisionDetails(rows: DecisionDetailItem[]): void {
 // The decision document page's per-view feeder (D4): getWithDoc by short id
 // ("sd-N") or Convex id, stored under the decision's Convex id so the page
 // paints from cache on the next visit. Returns readiness only; the page reads
-// the store (useDecisionDetail).
-export function useSyncDecisionDetail(ref: string | undefined): { ready: boolean; missing: boolean; error?: Error } {
+// the store (useDecisionDetail). `missing` is any empty answer. `gone` is one
+// given to a signed-in reader: the decision was deleted or is no longer theirs,
+// so a page hides the copy it holds. An empty answer while the socket has no
+// identity says nothing about the decision, and the copy stays on screen.
+export function useSyncDecisionDetail(ref: string | undefined): { ready: boolean; missing: boolean; gone: boolean; error?: Error } {
+  const signedIn = useServerAuthenticated();
   const { data, error } = useQueryNoThrow(api.sessionDecisions.getWithDoc, ref ? { decision_id: ref } : "skip");
   useConvexSync(
     data,
@@ -43,7 +48,7 @@ export function useSyncDecisionDetail(ref: string | undefined): { ready: boolean
       syncDecisionDetails([{ _id: payload.decision._id, ...payload }]);
     }, []),
   );
-  return { ready: data !== undefined, missing: data === null, error };
+  return { ready: data !== undefined, missing: data === null, gone: data === null && signedIn, error };
 }
 
 /** Open decisions whose page context the host keeps cached, newest first; getWithDocMany reads at most this many. */
