@@ -41,7 +41,7 @@ import { defaultConfigDir } from "../config/configDir.js";
 import { sshSocketOption, sshSocketPath } from "./sshSocket.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
-import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/apply.js";
+import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/lock.js";
 export { cwdFromTranscript, resolveLocalSession, slugToCwd, type LocalSession } from "./localSession.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { credentialPushScript, replaceFromStdin } from "./credentialPush.js";
