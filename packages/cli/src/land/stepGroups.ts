@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
-import type { ChildProcess } from "../proc.js";
+import { spawn, type ChildProcess } from "../proc.js";
+import { sameProcess, snapshotProcessTableAsync, type ProcRow } from "../processTable.js";
 import { watchSteps } from "./stepProgress.js";
 
 // EPERM: the process lives but belongs to someone else; only "no such process" is dead.
@@ -9,36 +10,54 @@ export const alive = (pid: number) => { try { process.kill(pid, 0); return true;
 export const STOP_GRACE_MS = 60_000;
 
 /** Each ship or Merge station owns its groups. Losing one lease must never stop another checkout's step. */
-export function stepGroups() {
-  const running = new Set<ChildProcess>();
-
+export function stepGroups(o: { readTable?: () => Promise<ProcRow[]> } = {}) {
+  const running = new Map<number, { child: ChildProcess; members: ProcRow[] }>();
+  const readTable = o.readTable ?? (() => snapshotProcessTableAsync({ timeout: 1000 }));
+  let reap: ReturnType<typeof setInterval> | undefined;
+  const prune = () => {
+    for (const pid of running.keys()) if (!alive(-pid)) running.delete(pid);
+    if (!running.size) { clearInterval(reap); reap = undefined; }
+  };
   function trackStep(child: ChildProcess): void {
-    running.add(child);
-    child.once("close", () => running.delete(child));
+    if (!child.pid) return;
+    running.set(child.pid, { child, members: [] });
+    child.once("close", () => {
+      // A closed shell may have redirected descendants. Forget the id only
+      // after the kernel says its group is gone, including normal exits.
+      prune();
+      if (running.size && !reap) { reap = setInterval(prune, 20); reap.unref(); }
+    });
   }
 
-  /** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it), or
-   *  `signal`, and wait until each group is gone. False when one is still running after the grace: its tree must stay. */
+  /** Both passes address the retained groups, never just the shells still open.
+   * A short grace returning true proves the same thing as a long one. */
   async function stopSteps(graceMs = STOP_GRACE_MS, signal: NodeJS.Signals = "SIGTERM"): Promise<boolean> {
-    const live = [...running].filter((c) => c.exitCode === null && c.signalCode === null && c.pid);
-    for (const c of live) { try { process.kill(-c.pid!, signal); } catch {} }
+    prune();
+    if (!running.size) return true;
     const until = Date.now() + graceMs;
-    const ended = await Promise.all(live.map((c) => new Promise<boolean>((resolve) => {
-      if (c.exitCode !== null || c.signalCode !== null) return resolve(true);
-      const timer = setTimeout(() => resolve(false), graceMs);
-      c.once("close", () => { clearTimeout(timer); resolve(true); });
-    })));
-    if (!ended.every(Boolean)) return false;
-    // `close` says only that nothing writes to the step's output any more: a member writing elsewhere may still run,
-    // and one that has exited stays in the group until whatever adopted it reaps it.
-    while (live.some((c) => alive(-c.pid!))) {
-      if (Date.now() >= until) return false;
-      await new Promise((res) => setTimeout(res, 20));
+    const rows = await readTable();
+    for (const [pid, group] of running) {
+      if (!alive(-pid)) { running.delete(pid); continue; }
+      const members = rows.filter(r => r.pgid === pid);
+      const shellOpen = group.child.exitCode === null && group.child.signalCode === null;
+      // While our child lives its pid cannot be recycled. After it closes,
+      // a survivor must match a pre-signal identity before another group
+      // signal is safe. Missing/young/unreadable identities keep the lease.
+      const proven = shellOpen || members.some(r => group.members.some(old => sameProcess(old, r)));
+      if (!proven) continue;
+      group.members = members;
+      try { process.kill(-pid, signal); } catch { /* Probe below, including EPERM. */ }
     }
-    return true;
+    do {
+      prune();
+      if (!running.size) return true;
+      if (Date.now() >= until) return false;
+      await new Promise(resolve => setTimeout(resolve, Math.min(20, until - Date.now())));
+    } while (true);
   }
 
-  const watch = (dir: string) => watchSteps(dir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
+  const watch = (dir: string, graceMs = STOP_GRACE_MS) => watchSteps(dir, trackStep,
+    () => stopSteps(graceMs).then(ok => ok || stopSteps(graceMs, "SIGKILL")));
   return { trackStep, stopSteps, watch };
 }
 
@@ -71,4 +90,22 @@ export async function stopThenRelease(stop: (ms: number) => Promise<boolean>, re
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Run a shell command, streaming nothing, capturing the tail of its output. stderr joins stdout inside the shell, so
+ *  the capture keeps the order the command wrote in (two pipes read separately race). Given `onChild`, the command runs
+ *  in a process group of its own, handed over so a caller can stop the whole group (the Merge station on SIGTERM). */
+export function runShell(command: string, cwd: string, log: (line: string) => void, env: Record<string, string> = {}, onChild?: (child: ChildProcess) => void): Promise<{ code: number; output: string }> {
+  return new Promise((resolve) => {
+    const child = spawn("/bin/bash", ["-c", `exec 2>&1\n${command}`], { cwd, env: { ...process.env, CAST_SHIP: "1", ...env }, ...(onChild ? { detached: true } : {}) });
+    onChild?.(child);
+    let output = "";
+    const take = (b: Buffer) => { output = (output + b.toString()).slice(-200_000); };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    const started = Date.now();
+    const tick = setInterval(() => log(`  ... ${command.split(" ")[0]} still running (${Math.round((Date.now() - started) / 1000)}s)`), 60_000);
+    child.on("close", (code) => { clearInterval(tick); resolve({ code: code ?? 1, output }); });
+    child.on("error", (err) => { clearInterval(tick); resolve({ code: 127, output: String(err) }); });
+  });
 }
