@@ -372,9 +372,10 @@ export function blockedLanes<S extends LaneSession>(input: {
     const holdsUsable = devices.some((d) => d.profiles.some((p) => !!p.email && usableOn(d, p, now)));
     // A meter may be wrong about sessions another error stopped. An account that
     // recovery was refused by takes none of them, whatever stopped them, also
-    // once its login has expired. Nor does a signed-out machine whose own login
-    // is spent: it needs a reset, or a sign-in to another.
-    const loginsRefused = devices.length > 0 && devices.every((d) => refusedAccounts(d, now, modelsOn.get(d)).size > 0 || loginSpent(d, now, modelsOn.get(d)));
+    // once its login has expired. Nor does one that refuses its token, or a
+    // signed-out machine whose own login is spent: it needs a reset, or a
+    // sign-in to another.
+    const loginsRefused = devices.length > 0 && devices.every((d) => accessRefused(d, now) || refusedAccounts(d, now, modelsOn.get(d)).size > 0 || loginSpent(d, now, modelsOn.get(d)));
     // A Codex session runs on its ChatGPT login, which a Claude sign-in does not touch.
     const loginOf = (s: S) => (devices.some((d) => d.codex) ? undefined : input.loginMachineFor?.(s));
     // Nothing runs on a dead login, so a machine a person can sign in on waits for that.

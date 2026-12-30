@@ -295,6 +295,13 @@ test("no session is continued on an account whose token was revoked", () => {
   expect([moves.state, moves.cannotStay, moves.accounts.map((a) => a.name)]).toEqual(["switch", true, ["other"]]);
   const waits = host(revoked, read("other", 100, 1));
   expect([waits.state, waits.signIn, waits.resumesOn]).toEqual(["wait", undefined, "other@x.com"]);
+  // The machine that was refused reports the login expired and drops its token.
+  const dropped = { ...revoked, setup_token: undefined, login_expired_at: NOW - H };
+  const d = tried("host", 0, [dropped], { auto_switch_state: undefined });
+  const [out] = limitLanes([d], ["auth"]);
+  expect([out.state, laneTarget(out, "")]).toEqual(["wait", undefined]);
+  expect(restartBatches([{ _id: "host" }], new Map([["host", out]]), (l) => laneTarget(l, undefined))).toEqual([]);
+  expect(host(dropped, read("other", 30, 1)).state).toBe("switch");
 });
 
 test("an account read between two machines' refusals takes the sessions of the earlier one only", () => {
