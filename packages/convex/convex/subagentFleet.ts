@@ -16,7 +16,7 @@
 // worktree gets a merge_back command on the machine that holds the worktree,
 // which reports back here; blocked and killed workers keep their worktree, and
 // the parent is told either way.
-import { keepRefusedWords, recordsRefusalOn } from "./lib/recordsMachine";
+import { keepRefusedWords, recordsRefusalOn, refuseNewWorkOn, RecordsRefusal } from "./lib/recordsMachine";
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -405,6 +405,12 @@ export async function admitSubagent(
   runnerUserId: Id<"users">,
   opts: { device: string | null; caps: SubagentCaps; start: QueuedStart },
 ): Promise<{ queued: boolean }> {
+  // Admission is the caller's request, even when a full fleet would delay the drain.
+  // Refuse a known closed destination now; later drains keep failures on their own rows.
+  const doc = await ctx.db.get(conversationId);
+  const target = opts.start.targetDeviceId;
+  const station = target && target === opts.start.stationOfRunOn && await liveRunOfSession(ctx, doc?.parent_conversation_id);
+  if (target && target !== doc?.owner_device_id && !station) await refuseNewWorkOn(ctx, runnerUserId, target);
   await ctx.db.patch(conversationId, {
     subagent_slot: "queued",
     subagent_slot_at: Date.now(),
@@ -414,7 +420,9 @@ export async function admitSubagent(
   });
   const started = await drainFleet(ctx, runnerUserId, { reap: "when_blocked" });
   // Refused on a machine reserved for its records, it is neither started nor waiting.
-  const queued = !started.includes(String(conversationId)) && (await ctx.db.get(conversationId))?.subagent_slot === "queued";
+  const row = await ctx.db.get(conversationId);
+  const queued = !started.includes(String(conversationId)) && row?.subagent_slot === "queued";
+  if (!queued && !started.includes(String(conversationId)) && row?.session_error) throw new RecordsRefusal(row.session_error);
   if (queued) await titleWaitingSession(ctx, await ctx.db.get(conversationId));
   return { queued };
 }

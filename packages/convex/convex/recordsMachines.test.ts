@@ -649,13 +649,12 @@ describe("the last review points", () => {
     expect(kept).toBe(30);
   });
 
-  test("a spawned worker refused there is reported neither started nor waiting", async () => {
+  test("an immediate worker refusal reaches its admission caller", async () => {
     const { t, user, livingOn } = await setup();
     const id = await livingOn("lap");
     await t.run((ctx: any) => ctx.db.patch(id, { owner_device_id: undefined }));
-    const out = await t.run((ctx: any) => admitSubagent(ctx, id, user, { device: "rec", caps: { per_session: 4, per_machine: 4 } as any, start: { agentType: "claude", projectPath: PATH, targetDeviceId: "rec", createdAt: 1 } as any }));
-    expect(out).toEqual({ queued: false });
-    expect((await t.run((ctx: any) => ctx.db.get(id))).session_error).toMatch(/reserved for its records/);
+    await expect(t.run((ctx: any) => admitSubagent(ctx, id, user, { device: "rec", caps: { per_session: 4, per_machine: 4 } as any, start: { agentType: "claude", projectPath: PATH, targetDeviceId: "rec", createdAt: 1 } as any }))).rejects.toThrow(/reserved for its records/);
+    expect((await t.run((ctx: any) => ctx.db.get(id))).subagent_slot).toBeUndefined();
   });
 
   test("a session held for a cast machine that is reserved for its records keeps its waiting message on the row", async () => {
@@ -695,5 +694,27 @@ for (const blockedFirst of [false, true]) {
     const row = await t.run((ctx) => ctx.db.get(task));
     expect(row?.last_run_summary).toBe(summary);
     expect(row?.records_refusal_line).toBeUndefined();
+  });
+}
+
+for (const full of [false, true]) {
+  test(`public worker spawn on a records machine is refused even with a full fleet: ${full}`, async () => {
+    const { t, livingOn, rows, starts } = await setup();
+    const parent = await livingOn("lap");
+    const spawn = (device: string) => t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, agent_type: "claude_code", project_path: PATH, git_root: PATH, parent_session: String(parent), device, subagent_caps: { per_session: 1 }, spawn_device_id: "lap" });
+    if (full) await spawn("lap");
+    const before = (await rows()).map((r) => String(r._id));
+    const sent = await starts();
+    await expect(spawn("rec")).rejects.toThrow(/reserved for its records/);
+    expect((await rows()).map((r) => String(r._id))).toEqual(before);
+    expect(await starts()).toEqual(sent);
+  });
+}
+for (const hasSpawner of [false, true]) {
+  test(`foreground registration refuses the actual machine with spawner: ${hasSpawner}`, async () => {
+    const { t, livingOn } = await setup();
+    const spawner = hasSpawner ? await livingOn("lap") : undefined;
+    await expect(t.mutation(api.workflow_runs.createFromCli, { api_token: TOKEN, workflow_name: "script", project_path: PATH, run_on_device: "rec", ...(spawner ? { spawner_session: String(spawner) } : {}) })).rejects.toThrow(/reserved for its records/);
+    expect(await t.run((ctx) => ctx.db.query("workflow_runs").collect())).toEqual([]);
   });
 }

@@ -883,7 +883,7 @@ export const createFromCli = mutation({
     // Execute on this machine's daemon instead of in the calling process
     // (`cast workflow run --detach`), so a caller that cannot wait (a backend
     // over a remote exec) still starts a full run. `run_on_device` is the
-    // caller's own device id, so no other machine of the account takes it.
+    // caller's own device id, also sent by foreground runs for admission before local execution.
     detach: v.optional(v.boolean()),
     run_on_device: v.optional(v.string()),
     // `cast flow run --device` (ct-98920): the whole run goes to this machine of the caller's, in its checkout of
