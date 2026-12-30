@@ -65,13 +65,14 @@ import { envToSecret, planProjectRead, preferredWorkspace, projectVault, unfille
 import { refreshDaemonRedaction } from "./redactionSource.js";
 import { refuseNewSecretFlags, renewRequest } from "./renewRequest.js";
 import { formatSecretLine, formatShow, formatVersions, pickVersion, unmappedLines, type SecretEvent } from "./format.js";
-import { accessJson, formatAccess, formatAdminsOnly, onlyFor, restrictedAccess, teamPeople, type AdminsOnlyPreview } from "./access.js";
+import { onlyFor } from "./access.js";
+import { registerAccessVerbs } from "./accessCommand.js";
 
 const WRITE_TEAM_OPTION = ["--team <name|id|personal>", "Where it goes (default: this session's own; in your own shell the repo profile's team, else your active team, else personal)"] as const;
 /** --team on a verb over secrets you already hold: one workspace's, for a name two workspaces share. */
 const READ_TEAM_OPTION = ["--team <name|id|personal>", "The secret in that workspace (personal: yours alone), for a name more than one holds"] as const;
 const PERSONAL_OPTION = ["--personal", "The same as --team personal"] as const;
-type WorkspacePick = { team?: string; personal?: boolean };
+export type WorkspacePick = { team?: string; personal?: boolean };
 const ONLY_OPTION = ["--only <who>", "Only these people can use it: @handle or name, comma-separated (cast teams members lists them); you keep manage. Groups are given access on the Vault page"] as const;
 /** Ask first's exit, as every read verb's help states it. */
 const ASK_FIRST_EXIT = `  ${NEEDS_APPROVAL_EXIT}  Ask first: a secret marked Ask first has no approval for this session yet. Nothing was read; stderr names the decision. End your turn dormant on it and run this again once the answer wakes you`;
@@ -583,35 +584,7 @@ function registerManageVerbs(vault: Command, deps: PublishDeps): void {
       console.log(formatShow(meta, await scopeOf(deps, meta), events));
     });
 
-  helpText(vault.command("access"), "Who can use a secret and who manages it; a locked one says how to ask",
-    "\n\nRestrict a new secret with --only on add or request. A team admin restricts one still open to the team with cast vault restrict. After that, only a person changes who can use it, on the Vault page.\n\nExample: cast vault access prod-db")
-    .argument("<name>", "Name or sec-N")
-    .option(...READ_TEAM_OPTION)
-    .option(...PERSONAL_OPTION)
-    .option(...JSON_OPTION)
-    .action(async (name: string, o: WorkspacePick & { json?: boolean }) => {
-      const ref = await pinRef(deps, name, o);
-      const meta: SecretMeta = await apiPost(deps, "/cli/vault/show", { ref }, { read: true });
-      if (o.json) return emit(true, accessJson(meta), () => "");
-      console.log(formatAccess(meta, await scopeOf(deps, meta)));
-    });
-
-  helpText(vault.command("restrict"), "Close a secret still open to the team to its admins and the people you name",
-    ". Team admins only. Asks on a terminal; pass --yes otherwise. It never opens one: a secret already restricted is changed by a person, on the Vault page\n\nExample: cast vault restrict prod-db --manage @ana --use @raj --yes")
-    .argument("<name>", "Name or sec-N")
-    .option("--use <people>", "Who keeps using it: @handles or names, comma separated")
-    .option("--manage <people>", "Who keeps managing it, besides the admins")
-    .option("--yes", "Restrict without asking")
-    .option(...READ_TEAM_OPTION)
-    .option(...JSON_OPTION)
-    .action(restrictAction(deps));
-
-  helpText(vault.command("admins-only"), "Close every secret still open to the team to its admins, and new ones too",
-    ". Shows what would change; --yes turns it on. Team admins only. One that is already restricted keeps its people. A person turns it off, in Settings > Vault access\n\nExample: cast vault admins-only --team Acme --yes")
-    .option("--yes", "Turn it on, or resume a closing that stopped")
-    .option(...WRITE_TEAM_OPTION)
-    .option(...JSON_OPTION)
-    .action(adminsOnlyAction(deps));
+  registerAccessVerbs(vault, deps, { helpText, pinRef, scopeOf, writeWhere, confirmed, READ_TEAM_OPTION, WRITE_TEAM_OPTION, PERSONAL_OPTION });
 
   helpText(
     vault.command("rm").alias("remove"),
@@ -816,38 +789,6 @@ function requestAction(deps: PublishDeps) {
       );
       return lines.join("\n");
     });
-  };
-}
-
-function restrictAction(deps: PublishDeps) {
-  return async (name: string, o: WorkspacePick & { use?: string; manage?: string; yes?: boolean; json?: boolean }) => {
-    const ref = await pinRef(deps, name, o);
-    const meta: SecretMeta = await apiPost(deps, "/cli/vault/show", { ref }, { read: true });
-    const scope = await scopeOf(deps, meta);
-    if (!meta.workspace.startsWith("team:")) fail(`${meta.name} is personal: it is yours alone`);
-    const res = restrictedAccess(o, await teamPeople(deps, meta.workspace.slice("team:".length)), scope);
-    if ("error" in res) fail(res.error);
-    const what = `${meta.short_id} ${meta.name} in ${scope} to ${res.who}`;
-    if (!(await confirmed(o, `Restrict ${what}?`, `This restricts ${what}, and everyone else loses it. Re-run with --yes`))) return console.log("Kept");
-    const done = await apiPost(deps, "/cli/vault/restrict", { ref: meta.short_id, access: res.access });
-    emit(o.json, done, () => `${fmt.success("restricted")} ${fmt.id(done.short_id)} ${done.name} to ${res.who}`);
-  };
-}
-
-function adminsOnlyAction(deps: PublishDeps) {
-  return async (o: { team?: string; yes?: boolean; json?: boolean }) => {
-    const where = await writeWhere(deps, o.team);
-    if (!("team_id" in where.body)) fail("Admins only is a team's: name one with --team");
-    const { team_id } = where.body;
-    const look = async (): Promise<AdminsOnlyPreview> =>
-      (await apiPost(deps, "/cli/vault/admins-only-preview", { team_id }, { read: true })) ?? fail(`Only ${where.label}'s admins see or change this`);
-    const before = await look();
-    if (!o.yes || (before.on && !before.closing?.stopped)) {
-      return emit(o.json, before, () => formatAdminsOnly(before, where.label) + (before.on ? "" : "\nTurn it on by running this again with --yes"));
-    }
-    await apiPost(deps, "/cli/vault/admins-only", { team_id, on: true });
-    const after = await look();
-    emit(o.json, after, () => formatAdminsOnly(after, where.label));
   };
 }
 
