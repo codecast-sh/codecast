@@ -67,6 +67,22 @@ test("a Codex park names its own login, window and reset, and no Claude account"
 const PRINTED = "Usage limit · You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 30th, 2099 2:12 PM.";
 const gpt = device.codex_accounts.profiles[0];
 
+test("only a machine login offers another Codex account with room", async () => {
+  device.codex_switchable = true;
+  device.codex_accounts.profiles = [gpt, { name: "next", email: "next@chatgpt.test",
+    usage: { fetched_at: now, weekly: { percent: 10, resets_at: now + HOUR } } }];
+  try {
+    const { text } = await card("codex", PRINTED);
+    expect(text).toContain("Continue on next@chatgpt.test");
+    expect(text).toContain("Auto-switch is on");
+    expect(text).not.toContain("claude.test");
+    expect((await card("codex", PRINTED, { codex_profile: "work" })).text).not.toContain("Continue on");
+  } finally {
+    delete device.codex_switchable;
+    device.codex_accounts.profiles = [gpt];
+  }
+});
+
 test("a session still on the login the machine left reads that login's meter", async () => {
   device.codex_accounts.profiles = [gpt, { name: "old", email: "old@chatgpt.test", usage: { fetched_at: now, session: { percent: 100, resets_at: now + 5.5 * HOUR } } }];
   const { text } = await card("codex", PRINTED, { codex_account: "old" });

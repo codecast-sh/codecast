@@ -106,7 +106,9 @@ export function codexAuthIdentity(home = machineCodexHome()): string | undefined
     if (!auth || typeof auth !== "object") return undefined;
     const accountId = auth.tokens?.account_id;
     if (auth.auth_mode === "chatgpt" || (auth.auth_mode == null && typeof accountId === "string" && accountId)) {
-      return typeof accountId === "string" && accountId ? `chatgpt:${accountId}` : undefined;
+      if (typeof accountId !== "string" || !accountId) return undefined;
+      const email = decodeCodexAuth(raw).email;
+      return `chatgpt:${accountId}${email ? ":" + email : ""}`;
     }
     return typeof auth.auth_mode === "string" ? auth.auth_mode : undefined;
   } catch {

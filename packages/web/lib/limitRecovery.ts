@@ -42,6 +42,8 @@ export function limitRecoveryAction(input: {
   lastAction?: string;
   lastActionAt?: number;
   decision?: RecoveryDecision | null;
+  // The machine's own record of its last automatic Codex switch.
+  codexDecision?: RecoveryDecision | null;
   // A revive this browser asked for, before the server's record of it arrives.
   localRequestAt?: number;
   localTarget?: string;
@@ -58,8 +60,9 @@ export function limitRecoveryAction(input: {
   // A record already too old to be under way yields to a click made since.
   const clickedSince = input.localRequestAt != null && lastActionAt != null && input.localRequestAt - lastActionAt > RECOVERING_MAX_MS;
   if (lastActionAt != null && lastAction && lastActionAt >= parkedAt - SKEW_MS && !clickedSince) {
-    const recorded = !input.codex && decision && decision.at === lastActionAt && (decision.kind === "switch" || decision.kind === "continue")
-      ? decision
+    const ours = input.codex ? input.codexDecision : decision;
+    const recorded = ours && ours.at === lastActionAt && (ours.kind === "switch" || ours.kind === "continue")
+      ? ours
       : null;
     const switchedTo = /^(?:codex_)?switch:(.*)$/.exec(lastAction)?.[1];
     return {

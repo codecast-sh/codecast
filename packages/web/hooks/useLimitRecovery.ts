@@ -10,7 +10,7 @@ import { useCoarseNow } from "./useCoarseNow";
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { peggedWindow } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
-import { codexActiveProfile, codexSessionLogin, isCodexAgent, meterSeenOpenAt } from "../lib/limitContinue";
+import { codexPoolDevice, codexActiveProfile, codexSessionLogin, isCodexAgent, meterSeenOpenAt } from "../lib/limitContinue";
 import { RESUMED_MATCH_MS, limitRecoveryAction, limitRecoveryPhase } from "../lib/limitRecovery";
 
 export function useLimitRecovery(
@@ -40,7 +40,8 @@ export function useLimitRecovery(
   // narration, never the park.
   const roster = useInboxStore((s) => (parkedAt != null && (live || recent) ? accountProfilesOf(s) : undefined));
   const devices = roster?.devices ?? [];
-  const device = devices.find((d) => d.device_id === ownerDeviceId) ?? devices.find((d) => !d.is_remote && d.online);
+  const owner = devices.find((d) => d.device_id === ownerDeviceId);
+  const device = codex && ownerDeviceId ? codexPoolDevice(owner, devices) : owner ?? devices.find((d) => !d.is_remote && d.online);
   const state = device?.auto_switch_state;
   const login = codex && !ownLogin ? codexSessionLogin(device, codexAccount) : undefined;
   const found = limitRecoveryAction({
@@ -48,6 +49,7 @@ export function useLimitRecovery(
     lastAction: ownLogin && state?.last_action !== "manual" ? undefined : state?.last_action,
     lastActionAt: state?.last_action_at,
     decision: state?.last_decision,
+    codexDecision: state?.codex_decision,
     localRequestAt: reviveRequestedAt,
     localTarget,
     codex,
