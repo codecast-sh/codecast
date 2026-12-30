@@ -1325,6 +1325,9 @@ export default defineSchema({
     profile_pinned_at: v.optional(v.number()),
     draft_message: v.optional(v.string()),
     last_user_message_at: v.optional(v.number()),
+    // The newest compaction summary written ahead of its compaction (messages.covers_until),
+    // stamped with the row (lib/conversationRead earlySummaryPatch). The export places it.
+    early_summary: v.optional(v.object({ message_id: v.id("messages"), timestamp: v.number() })),
     // Who started the latest turn: a person's own send ("person") or a
     // machine-delivered one (a wake, a session message, a program's send).
     // Written by messages.ts through lib/userSend.turnOpener; tool results and

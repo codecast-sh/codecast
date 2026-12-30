@@ -140,6 +140,16 @@ describe("advanceForkCopy", () => {
     expect((h.conversations.get("fork1") as Record<string, unknown>).fork_daemon_args).toBeUndefined();
   });
 
+  test("the fork points at its own copy of the newest summary written ahead", async () => {
+    const messages = makeMessages(FORK_BATCH_DOCS + 40);
+    messages[10].covers_until = 5;
+    messages[FORK_BATCH_DOCS + 20].covers_until = 6;
+    const h = makeHarness({ _id: "srcSum", messages }, { _id: "forkSum", user_id: "u1", forked_from: "srcSum", fork_cutoff_timestamp: 9_999_999 });
+    await advanceForkCopy(h.ctx, "forkSum");
+    await h.drain();
+    expect(h.conversations.get("forkSum")!.early_summary as unknown).toEqual({ message_id: `msg_${FORK_BATCH_DOCS + 21}`, timestamp: messages[FORK_BATCH_DOCS + 20].timestamp });
+  });
+
   test("per-message sender attribution (from_user_id) survives the copy", async () => {
     const messages = makeMessages(4);
     // A teammate's send into the source session — attribution must follow the

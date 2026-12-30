@@ -1,6 +1,7 @@
 /** Where a compaction summary is filed (parser.ts) and what it covers, for a transcript rebuilt from stored rows (jsonlGenerator.ts). */
 import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
 import type { ExportedMessage } from "./jsonlGenerator.js";
+import { linesBefore } from "./transcriptLookBack.js";
 
 /** The latest compaction summary, or -1. A rebuild starts there: Claude Code's
  *  own context after compacting was that summary and what followed it. */
@@ -29,4 +30,23 @@ export function summaryCoverageEnd(messages: ExportedMessage[], summaryIndex: nu
  *  covers nothing after it was written, so a rebuild keeps those rows. */
 export function summaryTimes(writtenAt: number, latestEntryAt: number): { timestamp: number; coversUntil?: number } {
   return latestEntryAt > writtenAt ? { timestamp: latestEntryAt, coversUntil: writtenAt } : { timestamp: writtenAt };
+}
+
+const LOOK_BACK_ENTRIES = 20;
+
+/** When the transcript stood just before `offset`: what summaryTimes needs for
+ *  a summary whose boundary an earlier window already read. */
+export async function entryTimeBefore(file: string, offset: number, maxLineBytes?: number): Promise<number> {
+  let latest = 0;
+  let seen = 0;
+  await linesBefore(file, offset, (line) => {
+    if (!line.includes('"timestamp"')) return false;
+    let entry;
+    try { entry = JSON.parse(line); } catch { return false; }
+    const at = typeof entry?.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
+    if (!Number.isFinite(at)) return false;
+    latest = Math.max(latest, at);
+    return entry.subtype === "compact_boundary" || ++seen >= LOOK_BACK_ENTRIES;
+  }, maxLineBytes);
+  return latest;
 }
