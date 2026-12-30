@@ -9467,8 +9467,8 @@ function setSessionSnoozeInDraft(draft: Draft, id: string, until: number) {
     row.inbox_snoozed_until = until;
     row.inbox_stashed_at = null;
     row.inbox_dismissed_at = null;
-    row.inbox_pinned_at = null;
-    if ("is_pinned" in row) row.is_pinned = false;
+    // A pin outlives the snooze: the row files under Sleeping until it is due
+    // (placeInboxRow), then goes back to Pinned once it is dealt with.
   }
   return true;
 }
@@ -9477,6 +9477,9 @@ function setSessionSnoozeInDraft(draft: Draft, id: string, until: number) {
 // children) out of the active buckets, advancing the current selection past the
 // removed set. Stash writes inbox_stashed_at; dismiss writes inbox_dismissed_at
 // and clears any stash (the row MOVES to Dismissed — the buckets are exclusive).
+// A stash keeps the row's pin, as `cast stash` does: placement files it under
+// Stashed while it is away (placeInboxRow) and under Pinned when it comes back.
+// A dismiss is the person done with it, so that clears the pin.
 //
 // Returns the two resolved id sets so the calling action can announce them on
 // the cross-window gesture bridge (gestureBridge.ts): `hidden` are the rows
@@ -9648,7 +9651,7 @@ function hideSessionInDraft(
     }
     hidden.push(sid);
     const sess = draft.sessions[sid];
-    const wasPinned = sess?.is_pinned;
+    const unpins = mode === "kill" && !!sess?.is_pinned;
     // The bridged fields this gesture writes on either twin, with their exact
     // values: a sibling locks these and nothing else (applyGestureInDraft), so
     // every lock it holds is one this write's acknowledgement retires.
@@ -9658,7 +9661,7 @@ function hideSessionInDraft(
       if (sess.inbox_snoozed_until) sess.inbox_snoozed_until = null;
       if (mode === "kill" && sess.inbox_stashed_at) { sess.inbox_stashed_at = null; wrote.inbox_stashed_at = null; }
       if (mode === "stash" || sess.inbox_stash_hidden) { sess.inbox_stash_hidden = stashHiddenValue; wrote.inbox_stash_hidden = stashHiddenValue; }
-      if (wasPinned) {
+      if (unpins) {
         sess.is_pinned = false;
         sess.inbox_pinned_at = null;
         wrote.is_pinned = false;
@@ -9671,7 +9674,7 @@ function hideSessionInDraft(
       if (conv.inbox_snoozed_until) conv.inbox_snoozed_until = null;
       if (mode === "kill" && conv.inbox_stashed_at) { conv.inbox_stashed_at = null; wrote.inbox_stashed_at = null; }
       if (mode === "stash" || conv.inbox_stash_hidden) { conv.inbox_stash_hidden = stashHiddenValue; wrote.inbox_stash_hidden = stashHiddenValue; }
-      if (wasPinned) { conv.inbox_pinned_at = null; wrote.inbox_pinned_at = null; }
+      if (unpins) { conv.inbox_pinned_at = null; wrote.inbox_pinned_at = null; }
     }
     // A kill has the server stamp inbox_killed_at again, so a lock still
     // holding a clear of it (an undone kill's, until its acknowledgement
@@ -10317,8 +10320,8 @@ function applyGestureInDraft(draft: any, msg: GestureMessage) {
           inbox_stash_hidden: msg.mode === "stash" && msg.hidden ? true : null,
           inbox_pinned_at: null,
         },
-        // Both hide modes move the row out of Pinned. Mirrors
-        // hideSessionInDraft, which clears a pre-existing pin for stash too.
+        // That bundle cleared a pre-existing pin for a stash too, and its own
+        // patch says so to the server, so this window follows it.
         sessions: { is_pinned: false },
       })) continue;
     }

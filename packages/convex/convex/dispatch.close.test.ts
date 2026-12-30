@@ -64,6 +64,17 @@ describe("the server sets aside what the client closed while it is in flight", (
     expectAside(await s.read());
   });
 
+  test("a pinned session set aside keeps its pin; one really closed loses it", async () => {
+    for (const agent of ["working", "idle"]) {
+      const s = await setup({ agent, conv: { inbox_pinned_at: 5, ...(agent === "working" ? { updated_at: Date.now() } : {}) } });
+      const t = Date.now();
+      await s.send("closeSession", [String(s.ids.conv)], { [s.ids.conv]: { inbox_dismissed_at: t, inbox_closed_at: t, inbox_pinned_at: null } });
+      const r = await s.read();
+      if (agent === "working") expectAside(r); else expectClosed(r);
+      expect(r.conv.inbox_pinned_at ?? null).toBe(agent === "working" ? 5 : null);
+    }
+  });
+
   test("a pending message row is a wake even when the row's flag says none: the session is stashed", async () => {
     const s = await setup({ queuedRow: true });
     await s.send("closeSession", [String(s.ids.conv)]);
