@@ -82,6 +82,24 @@
       "has_pending_messages": true,
       "pending_since": "E-2m",
       "last_turn_origin": "machine"
+    },
+    {
+      "_id": "hinted",
+      "status": "active",
+      "updated_at": "E-2m",
+      "message_count": 4,
+      "is_idle": true,
+      "agent_status": "idle",
+      "armed_trigger_kind": "once",
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-3m",
+      "last_turn_at": "E-2m",
+      "last_turn_origin": "machine",
+      "settle_verdict": "needs_input",
+      "settle_verdict_at": "E-1m",
+      "settle_ask": {
+        "text": "Resume the work"
+      }
     }
   ],
   "expected": {
@@ -93,7 +111,7 @@
         "new": 0,
         "needs_input": 3,
         "done": 0,
-        "dormant": 2,
+        "dormant": 3,
         "working": 0,
         "idle": 0,
         "snoozed": 0,
@@ -116,8 +134,13 @@
         "hidden": 0
       }
     },
-    "set_digest": "ebcbed2ab10af962",
+    "set_digest": "45659a5eaffbf926",
     "placements": {
+      "hintedz6000000000000000000000000": [
+        "dormant",
+        "dormant",
+        false
+      ],
       "limitedz700000000000000000000000": [
         "dormant",
         "dormant",
@@ -145,6 +168,7 @@
       ]
     },
     "sort_at": {
+      "hintedz6000000000000000000000000": -120000,
       "limitedz700000000000000000000000": -120000,
       "questionz80000000000000000000000": -120000,
       "queuedz6000000000000000000000000": -120000,
@@ -153,6 +177,7 @@
     },
     "sort_order": {
       "dormant": [
+        "hintedz6000000000000000000000000",
         "limitedz700000000000000000000000",
         "watcherz700000000000000000000000"
       ],
