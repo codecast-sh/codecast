@@ -408,34 +408,45 @@ export async function reactivateTasksCanceledOnKill(
   conversationId: Id<"conversations">,
   since = 0,
 ): Promise<number> {
-  return (await bringBackTaken(ctx, userId, conversationId, since)).rearmed;
+  return (await bringBackTaken(ctx, userId, conversationId, since)).armed.length;
 }
 
-/** `left` counts what stays down: an earlier stop's, and anyone else's. */
-async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId: Id<"conversations">, since: number): Promise<{ rearmed: number; left: number }> {
-  let rearmed = 0;
-  let left = 0;
-  const unmark = { canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...clearedFiringLease };
+/** The rows as they were while stopped. `left` stays down: an earlier stop's, and anyone else's. */
+type BroughtBackRows = Record<"armed" | "paused" | "left", Doc<"agent_tasks">[]>;
+
+async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId: Id<"conversations">, since: number): Promise<BroughtBackRows> {
+  const out: BroughtBackRows = { armed: [], paused: [], left: [] };
   for (let task of await tasksOriginatedBy(ctx, conversationId)) {
     if (task.status !== "completed" || !task.canceled_on_kill_at) continue;
     if (String(task.user_id) !== String(userId) || task.canceled_on_kill_at < since) {
-      left++;
+      out.left.push(task);
       continue;
     }
-    if (await firingLanded(ctx, task)) {
-      if (task.schedule_type === "once") {
-        await patchTask(ctx, task, unmark);
-        continue;
-      }
-      const batch = eventBatchAfterFiring(task, Date.now());
-      await patchTask(ctx, task, batch);
-      task = { ...task, ...batch };
-    }
+    const due = await withoutLandedFiring(ctx, task);
+    if (!due) continue;
+    task = due;
     const pause = await pauseOnReturn(ctx, task);
-    if (pause) await patchTask(ctx, task, { status: "paused", ...unmark, ...pause });
-    else if (await applyReactivate(ctx, task)) rearmed++;
+    if (pause) {
+      await patchTask(ctx, task, { status: "paused", ...unmark, ...pause });
+      out.paused.push(task);
+    } else if (await applyReactivate(ctx, task)) out.armed.push(task);
   }
-  return { rearmed, left };
+  return out;
+}
+
+const unmark = { canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...clearedFiringLease };
+
+/** A stopped trigger before it is armed again, less a firing that had landed:
+ *  null for a one-time one, which has had its run and stays ended. */
+export async function withoutLandedFiring(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"agent_tasks"> | null> {
+  if (!(await firingLanded(ctx, task))) return task;
+  if (task.schedule_type === "once") {
+    await patchTask(ctx, task, unmark);
+    return null;
+  }
+  const batch = eventBatchAfterFiring(task, Date.now());
+  await patchTask(ctx, task, batch);
+  return { ...task, ...batch };
 }
 
 /** Whether a one-shot or event firing had its message reach the session,
@@ -507,17 +518,24 @@ export async function rearmStoppedTriggers(
   conv: Pick<Doc<"conversations">, "_id" | "user_id" | "stop_record">,
   wake: { by: Id<"users"> } | { since: number },
 ): Promise<number> {
+  return (await bringBackStoppedTriggers(ctx, conv, wake)).armed.length;
+}
+
+/** rearmStoppedTriggers, naming the triggers for the note a woken session reads (closedTriggers.ts). */
+export async function bringBackStoppedTriggers(
+  ctx: TaskCtx,
+  conv: Pick<Doc<"conversations">, "_id" | "user_id" | "stop_record">,
+  wake: { by: Id<"users"> } | { since: number },
+): Promise<BroughtBackRows> {
   const person = "by" in wake ? wake.by : null;
   const own = await bringBackTaken(ctx, conv.user_id, conv._id, "since" in wake ? wake.since : 0);
-  let rearmed = own.rearmed;
-  let left = own.left;
+  let out = own;
   if (person && String(person) !== String(conv.user_id)) {
     const theirs = await bringBackTaken(ctx, person, conv._id, 0);
-    rearmed += theirs.rearmed;
-    left = theirs.left;
+    out = { armed: [...own.armed, ...theirs.armed], paused: [...own.paused, ...theirs.paused], left: theirs.left };
   }
-  if (conv.stop_record && !left) await ctx.db.patch(conv._id, { stop_record: undefined });
-  return rearmed;
+  if (conv.stop_record && !out.left.length) await ctx.db.patch(conv._id, { stop_record: undefined });
+  return out;
 }
 
 /**

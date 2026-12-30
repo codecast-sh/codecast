@@ -220,6 +220,8 @@ export const agentTaskTables = {
   })
     .index("by_share_token", ["share_token"])
     .index("by_user_status", ["user_id", "status"])
+    // `cast trigger ls --stopped`: what closes stopped, by when.
+    .index("by_user_canceled_on_kill", ["user_id", "canceled_on_kill_at"])
     .index("by_user_run_at", ["user_id", "run_at"])
     // A daemon's poll reads only what is due (getDueTasks).
     .index("by_user_status_run_at", ["user_id", "status", "run_at"])

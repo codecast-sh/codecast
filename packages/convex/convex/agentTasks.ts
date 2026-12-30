@@ -1,5 +1,5 @@
 import { namerFor } from "./lib/personNaming";
-import { closeReturnsOnDone, FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, FINISHED_HISTORY_CAP, triggerStoppedByClose } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { normalizeRepository } from "./lib/gitRefs";
@@ -24,7 +24,8 @@ import { canAccessChannel } from "./chatAccess";
 import { mailFilterAdmits } from "./lib/whiskEvents";
 import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
-import { wakeRearmsSince } from "./lib/seatKill";
+import { currentStop, wakeRearmsSince } from "./lib/seatKill";
+import { closedTriggersNote } from "./lib/closedTriggers";
 import { staysHiddenOnStall, resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation, wakeOfflineDevice } from "./cloudWake";
 import { enqueuePendingMessage } from "./pendingMessages";
@@ -39,7 +40,7 @@ import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, rearmStoppedTriggers, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, bringBackStoppedTriggers, withoutLandedFiring, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
@@ -104,13 +105,20 @@ export async function applyPause(ctx: TaskCtx, task: Doc<"agent_tasks">) {
 }
 
 export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
-  if (task.status !== "paused") return false;
+  // One its session's stop took (`cast trigger ls --stopped`) resumes too, on its own. Under a paused
+  // project or role it stays stopped: the refusal says so, and nothing changed.
+  const stopped = triggerStoppedByClose(task) !== null;
+  if (task.status !== "paused" && !stopped) return false;
   const pause = await currentTriggerPause(ctx, task);
   if (pause) {
-    await patchTask(ctx, task, pause);
+    if (!stopped) await patchTask(ctx, task, pause);
     return false;
   }
   await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
+  if (stopped) {
+    const due = await withoutLandedFiring(ctx, task);
+    return due ? await applyReactivate(ctx, due) : false;
+  }
   // An event trigger stays disarmed until its event: a run_at here would
   // fire it once on resume with nothing behind it.
   await patchTask(ctx, task, {
@@ -159,13 +167,27 @@ export async function applyCancel(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   return true;
 }
 
-/** A message is about to clear this session's stop (pendingMessageWrites.rearmTriggersOnWake). `person` wrote it. */
+/** A message is about to clear this session's stop (pendingMessageWrites.rearmTriggersOnWake). `person` wrote it.
+ *  Returns what to tell the session, and when the stop was. */
 export const rearmOnWake = internalMutation({
   args: { conversation_id: v.id("conversations"), person: v.optional(v.id("users")) },
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
-    if (!conv) return 0;
-    return await rearmStoppedTriggers(ctx, conv, args.person ? { by: args.person } : { since: wakeRearmsSince(conv) });
+    if (!conv) return null;
+    const now = Date.now();
+    // Already open, with triggers still waiting for whoever set them: those were named when it opened.
+    const wasOpen = !conv.inbox_killed_at && !conv.inbox_dismissed_at;
+    const { armed, paused, left } = await bringBackStoppedTriggers(ctx, conv, args.person ? { by: args.person } : { since: wakeRearmsSince(conv) });
+    const isLate = (t: Doc<"agent_tasks">) => t.schedule_type === "once" && (t.run_at ?? 0) <= now;
+    const asNow = (rows: Doc<"agent_tasks">[]) => Promise.all(rows.map(async (t) => (await ctx.db.get(t._id)) ?? t));
+    const at = currentStop(conv)?.at ?? conv.stop_record?.at ?? conv.inbox_dismissed_at;
+    const content = closedTriggersNote({ stoppedAt: at, now, wasOpen }, {
+      armed: await asNow(armed.filter((t) => !isLate(t))),
+      late: armed.filter(isLate),
+      paused: await asNow(paused),
+      left: wasOpen ? [] : left,
+    }, isHostedAgentType(conv.agent_type));
+    return content ? { content, at: at ?? 0 } : null;
   },
 });
 
@@ -662,6 +684,8 @@ type TriggerStatus = Doc<"agent_tasks">["status"];
 const ARMED_TRIGGER_STATUSES: TriggerStatus[] = ["scheduled", "running", "paused"];
 const FINISHED_TRIGGER_STATUSES: TriggerStatus[] = ["completed", "failed", "cancelled"];
 export const FINISHED_LIST_CAP = 500;
+// `cast trigger ls --stopped`: the newest this many in the span asked for.
+export const STOPPED_LIST_CAP = 1000;
 
 export const listTasks = query({
   args: {
@@ -679,10 +703,22 @@ export const listTasks = query({
     // cancelled), the newest FINISHED_LIST_CAP of each. Without it the default
     // list is the armed ones, which is all `cast trigger ls` shows.
     include_finished: v.optional(v.boolean()),
+    // `cast trigger ls --stopped`: the caller's triggers a session's close
+    // stopped in this span and nothing armed since, newest close first.
+    stopped: v.optional(v.object({ since: v.number(), until: v.optional(v.number()), never_ran: v.optional(v.boolean()) })),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+
+    if (args.stopped) {
+      const { since, until, never_ran } = args.stopped;
+      const rows = ctx.db.query("agent_tasks")
+        .withIndex("by_user_canceled_on_kill", (q) => q.eq("user_id", auth.userId).gte("canceled_on_kill_at", since).lte("canceled_on_kill_at", until ?? Date.now()))
+        .order("desc")
+        .filter((q) => q.and(q.eq(q.field("status"), "completed"), never_ran ? q.eq(q.field("run_count"), 0) : true));
+      return await withChannelNames(ctx, auth.userId, await rows.take(STOPPED_LIST_CAP));
+    }
 
     if (args.originating_conversation_id !== undefined || args.refs) {
       const found = new Map<string, Doc<"agent_tasks">>();
