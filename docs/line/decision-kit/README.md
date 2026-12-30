@@ -227,7 +227,7 @@ A number written as a count out of a whole (`57 of 300`) draws its share as a ba
 </dk-tally>
 ```
 
-**Answers.** The decision's options are drawn once, live, by the decision itself: after the page's last section, or, on the web, in place of an element carrying `data-decision-answers` when the choice belongs somewhere else in the page. So a page posted with `cast decide --report` ends on what makes the question open and what you would do, and carries no answers of its own. `<dk-answers>` is for a page read on its own: the decision's options in the same order, `lean` on the one you would pick.
+**Answers.** The decision's options are drawn once, live, by the decision itself, after the page's last section and out of reach of the page's styles. So a page posted with `cast decide --report` ends on what makes the question open and what you would do, and carries no answers of its own. `<dk-answers>` is for a page read on its own: the decision's options in the same order, `lean` on the one you would pick.
 
 ```html
 <dk-answers>
