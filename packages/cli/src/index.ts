@@ -39,7 +39,6 @@ import { fileURLToPath } from "url";
 import { maskToken } from "./redact.js";
 import { parseConversationRef, buildConversationUrl } from "./conversationRef.js";
 import { matchProject, looksLikeConvexId } from "./projectRef.js";
-import { groundUpdateBody } from "@codecast/shared/contracts/goalsBrief";
 import { SOURCE_NEEDED, answerWrite, healthText, initiativeLine, initiativeShowLines, liveSeries, metricRecordLine, milestoneWrite, parseInitiativeHealth, pickRecordEntry, readDayArg, readMilestoneArg, readMomentArg, readSourceArg, recordVerb, recordWriteLines, removeWrite, saidWrite, scopeSentence, sourceFillIn, sourceWrite, unread, type Read, type RecordWrite } from "./initiativeCommand.js";
 import { INITIATIVE_RECORD_LISTS, INITIATIVE_STATUSES, metricReadings, metricTrends, parseMetricSpec, type IntentSource } from "@codecast/shared/contracts/initiative";
 import { metricWindowNoiseError } from "@codecast/shared/contracts/metricStanding";
@@ -18279,6 +18278,7 @@ work
     }
     if (options.predict !== undefined) body.predict = options.predict;
     try {
+      const { groundUpdateBody } = await import("@codecast/shared/contracts/goalsBrief");
       Object.assign(body, groundUpdateBody(options), taskHintBody({ model: options.model, effort: options.effort }));
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
