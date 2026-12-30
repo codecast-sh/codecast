@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { accountHome } from "./agentEnv.js";
-import { defaultConfigDir } from "./config/configDir.js";
+import { defaultConfigDir, homeConfigDir } from "./config/configDir.js";
 import { fillSpecifiers, findSystemDaemonUnit, readSystemDaemonUnit } from "./systemdUnits.js";
 
 /** A folder that is not there yet is named through its parent, so a linked home still compares equal. */
@@ -25,7 +25,7 @@ const real = (p: string): string => {
 export function unitStateDir(content: string): string | null {
   const set = (name: string) => new RegExp(`^\\s*Environment=(?:.*\\s)?"?${name}=([^"\\s]+)`, "m").exec(content)?.[1];
   const home = set("HOME");
-  return set("CODECAST_DIR") ?? (home ? path.join(home, ".codecast") : null);
+  return set("CODECAST_DIR") ?? (home ? homeConfigDir(home) : null);
 }
 
 /** The state folder a LaunchAgent written with a CODECAST_DIR runs on: it logs there. */
@@ -35,7 +35,7 @@ type ServiceFiles = { home?: string | null; systemUnit?: string | null };
 
 /** The state folder this account's daemon service runs on. */
 export function serviceStateDir({ home = accountHome(), systemUnit = readSystemDaemonUnit() }: ServiceFiles = {}): string {
-  const own = path.join(home ?? process.env.HOME ?? "", ".codecast");
+  const own = homeConfigDir(home ?? undefined);
   const unit = systemUnit ?? readUserUnit(home ?? undefined);
   if (unit !== null) return unitStateDir(unit) ?? own;
   const agent = readLaunchAgent(home);
