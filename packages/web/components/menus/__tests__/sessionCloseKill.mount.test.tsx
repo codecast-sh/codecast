@@ -21,11 +21,14 @@ const restoreGlobals = replaceGlobals({
 });
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
+const { getFunctionName } = await import("convex/server");
+const NO_CHANGES: unknown[] = [];
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({
   ...convexReact,
   useQuery: () => undefined,
-  useQueries: () => ({}),
+  // The changes a session made with its team: none, so a move to Personal has nothing to ask about.
+  useQueries: (asked: Record<string, { query: any }>) => Object.fromEntries(Object.entries(asked).map(([k, q]) => [k, getFunctionName(q.query) === "codeChanges:forConversation" ? NO_CHANGES : undefined])),
   useMutation: () => async () => undefined,
   useAction: () => async () => undefined,
   useConvex: () => ({ query: async () => null, mutation: async () => null }),
@@ -139,6 +142,7 @@ describe("Move to workspace", () => {
   test("Personal is one press", async () => {
     await openWorkspaces({ is_private: false, team_id: TEAM });
     await press(itemNamed("Personal")!);
+    for (let i = 0; i < 100 && !calls.length; i++) await tick();
     expect(q("[data-switch-review]")).toBeNull();
     expect(calls).toEqual([`move ${ID} null`]);
   });
