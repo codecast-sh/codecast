@@ -20,6 +20,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { resumeFailedRunCore } from "./failedRunResume";
 import { heldByIncident } from "./flowStops";
 import { resumesItself, resumeStationOf } from "./machineDeaths";
+import { canAccessTask } from "./lib/access";
 import { openBlockersOf } from "./lib/taskGraph";
 import { changeSessionOf, RECENT_ACTIVITY_MS } from "./lib/taskOwner";
 import { runMachine } from "./lib/runMachine";
@@ -28,7 +29,7 @@ import { listResourceSnapshots } from "./lib/startQueue";
 import { changeStands, ownLandedAt } from "./lib/unlandedChange";
 import { LOOK_AGAIN_MS, nextOwedMove, noRestartOn, personIsDue, restartsItself, type CancelThen, type OwedStep } from "./lib/owedRules";
 import { fencedReport, sessionsBehind, tellStop } from "./runStopTell";
-import { insertTaskComment, spawnSessionForTask } from "./tasks";
+import { canLaunchTaskSession, insertTaskComment, spawnSessionForTask } from "./tasks";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 
 /** Owed runs one sweep looks at; the rest wait for the next. */
@@ -121,11 +122,11 @@ export const sweep = internalMutation({
   },
 });
 
-/** The people who asked for a change: its run's account, or its task's when that is a bot. Never a bot. */
+/** The people who asked for a change: its run's account, or its task's when that is a bot or may no longer read the task. */
 async function askerOf(ctx: any, run: Run, task: Task): Promise<Doc<"users"> | null> {
   for (const id of [run.user_id, task.user_id]) {
     const user: Doc<"users"> | null = await ctx.db.get(id);
-    if (user && !user.is_bot) return user;
+    if (user && !user.is_bot && (await canAccessTask(ctx, user._id, task))) return user;
   }
   return null;
 }
@@ -183,12 +184,17 @@ export const look = internalMutation({
       machine: noRestartOn(device as any, sample as any, now), machine_gone: !device, session: !!session, asked_at: run.owed.asked_at, took_over: run.owed.took_over,
     });
 
-    // A session at work on the task, or parked until its account's limit resets, is neither replaced nor given up on.
-    // One that may not hear of the run (sessionsBehind) can still be at work on the task.
-    const holder: Doc<"conversations"> | null = run.owed.asked ? await ctx.db.get(run.owed.asked) : session ?? (await changeSessionOf(ctx, task, []));
-    const givesUp = move.do === "take_over" || (move.do === "wait" && move.decides);
-    if (givesUp && holder && ((await sessionAtWork(ctx, holder, now)) || holder.pending_api_error_kind === "limit")) {
-      move = { do: "wait", step: "session", why: "Its session is still on it" };
+    if (move.do === "take_over" || (move.do === "wait" && move.decides)) {
+      // Whoever may hold the change now, not only the session that was told of the stop: the one bound to the task can be
+      // another, or one that may not hear of the run. At work on it, or parked until its account's limit resets, it keeps it.
+      const holders = [run.owed.asked ? await ctx.db.get(run.owed.asked) : session, await changeSessionOf(ctx, task, [])];
+      for (const h of holders as Array<Doc<"conversations"> | null | undefined>) {
+        if (h && ((await sessionAtWork(ctx, h, now)) || h.pending_api_error_kind === "limit")) move = { do: "wait", step: "session", why: "A session is still on it" };
+      }
+    }
+    // A new session reads the task as the run's account: one that may not start it (a member who left the team) starts none.
+    if (move.do === "take_over" && !(await canLaunchTaskSession(ctx, run.user_id, task))) {
+      move = { do: "wait", step: "session", why: `${move.why}, and the account that ran it may no longer work on the task: a person decides`, decides: true };
     }
     if (move.do === "wait" && move.decides) {
       if (!run.owed.handed_at) {
