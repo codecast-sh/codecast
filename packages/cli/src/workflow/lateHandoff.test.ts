@@ -50,6 +50,7 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
   let pinned: { state: string; status: string };
   // Inbox reads on which the hand sits parked on a usage limit.
   let limitReads: (n: number) => boolean;
+  let limitRow: Record<string, unknown>; // what its row reads beside the limit
   // A jump is time the machine was awake: the node's clock runs on
   // performance.now(), which setSystemTime leaves alone (parkedClock.ts).
   let awakeShift: number;
@@ -72,6 +73,7 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     jumpMs = 0;
     pinned = { state: "", status: "" };
     limitReads = () => false;
+    limitRow = {};
     awakeShift = 0;
     const realAwake = performance.now.bind(performance);
     awakeSpy = spyOn(performance, "now").mockImplementation(() => realAwake() + awakeShift);
@@ -86,7 +88,7 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
         if (reads === jumpAt) jump(jumpMs);
         if (reads === handoffAt) task = { ...task, status: "in_review", execution_status: handoffStatus, verification_evidence: "cannot build: x" };
         // The hand ended its turn on a backgrounded check: live, needs input, nothing pinned.
-        return reply({ sessions: [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 40, ...(limitReads(reads) ? { blocked_on: "limit" } : {}) }] });
+        return reply({ sessions: [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 40, ...(limitReads(reads) ? { blocked_on: "limit", ...limitRow } : {}) }] });
       }
       // Asked for its handoff, the hand pins dormant on its check.
       if (route === "/cli/messages/send") pinned = { state: "Waiting on the project check", status: "dormant" };
@@ -219,6 +221,19 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     expect(reached("verify")).toBe(true);
     expect(logs.some((l) => l.includes("its task waits (until"))).toBe(true);
     expect(failReason()).not.toContain("killed after");
+  }, 30000);
+
+  test("a hand whose process ended on the limit, as Codex's does, is waited out with its clock stopped, not killed at its station's limit", async () => {
+    // Two reviewers stopped seconds into their work and were killed four hours later (ct-121860, ct-121895).
+    limitRow = { is_live: false, agent_status: "stopped" };
+    limitReads = (n) => n >= 3 && n <= 6;
+    jumpAt = 5;
+    jumpMs = 5 * 60 * 60_000;
+    handoffAt = 9;
+    expect(await run(builders[0]!)).toBe("completed");
+    expect(logs.some((l) => l.includes("parked on limit"))).toBe(true);
+    expect(logs.some((l) => l.includes("gone quiet"))).toBe(false);
+    expect(failReason()).toBe("");
   }, 30000);
 
   test.each(builders)("%s: a hand parked on a usage limit outlives the node's timeout and routes on its handoff after", async (id) => {
