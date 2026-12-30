@@ -5,7 +5,7 @@
 // person's answer put on the card the run was paused on (`session_decisions.ci_edit`), never a file in the run's directory.
 import { rowsOfWork } from "./changeKey";
 import { shipCovers, type Shown } from "./shipCover";
-import { byPerson, cardRef, cardsOfChange, isShipAnswer, shipCards, verdictAt, verdictLabel } from "./taskVerdicts";
+import { personVerdict, cardRef, cardsOfChange, isShipAnswer, shipCards, verdictAt, verdictLabel } from "./taskVerdicts";
 
 /** The CI edit a card was answered on: the head CI judged and the CI files it edits (absent when the CI station could not read them). */
 export type CiEditStamp = { head_sha: string; files?: string[] };
@@ -44,7 +44,7 @@ export async function heldCiApproval(ctx: any, run: any): Promise<CiApproval> {
   if (!run.task_id && !run.change_id) return { held: false, why: "The run has no task, so no earlier approval can stand for it." };
   // The change, or for a run with no change, its task.
   const what = run.change_id ? "change" : "task";
-  const verdicts = shipCards(await cardsOfChange(ctx, run, ["answered", "dismissed"])).filter((d) => d.workflow_run_id && byPerson(d));
+  const verdicts = shipCards(await cardsOfChange(ctx, run, ["answered", "dismissed"])).filter((d) => d.workflow_run_id && personVerdict(run, d));
   const at = verdicts.findIndex((d) => isShipAnswer(d) && d.ci_edit);
   if (at < 0) return { held: false, why: `No person has let a CI edit of this ${what} merge.` };
   const approval = verdicts[at];

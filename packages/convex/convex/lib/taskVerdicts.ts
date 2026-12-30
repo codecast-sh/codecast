@@ -23,6 +23,12 @@ export const newestFirst = (a: any, b: any) => verdictAt(b) - verdictAt(a);
 // from a person whose Ship the card does not take is no verdict either (decisionAccess shippedByOutsider).
 export const byPerson = (card: any): boolean =>
   card.answered_by ? card.answered_by.kind === "user" && !shippedByOutsider(card) : card.status === "dismissed" && !!card.resolved_by;
+/** A change can carry a Ship into a later run. Only Ship needs an in-person route.
+ * Old rows have no route marks. A relayed Revise, Drop or dismissal still stops the change. */
+export function personVerdict(run: { change_id?: unknown }, card: any): boolean {
+  const by = card.answered_by;
+  return byPerson(card) && !(run.change_id && isShipAnswer(card) && (by?.by_token || by?.via || by?.agent_tab));
+}
 /** The person who gave a verdict. */
 export const verdictPerson = (card: any): string | null =>
   card.answered_by?.kind === "user" ? String(card.answered_by.id) : card.resolved_by ? String(card.resolved_by) : null;

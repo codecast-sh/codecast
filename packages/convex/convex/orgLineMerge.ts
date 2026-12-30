@@ -32,7 +32,7 @@ import { roleOfRun } from "./lib/actor";
 import { roleMergeAllowance } from "./lib/regretRead";
 import { leadsTo, REVIEWED, reviewersBefore, reviewsOnce, runWorkflowOf } from "./lib/runGraph";
 import { shippedByOutsider } from "./lib/decisionAccess";
-import { byPerson, cardRef, cardsOfChange, isShipAnswer, shipCards, verdictLabel } from "./lib/taskVerdicts";
+import { personVerdict, cardRef, cardsOfChange, isShipAnswer, shipCards, verdictLabel } from "./lib/taskVerdicts";
 import { changeEnforced } from "./lib/changeLock";
 import { mayLand } from "./lib/changeGate";
 import { headOfRun, rebasePath, shipCovers, type RebaseLink, type Shown } from "./lib/shipCover";
@@ -179,12 +179,12 @@ async function answerOn(ctx: any, run: any, { head, merged }: Landing) {
   const rows = await cardsAbout(ctx, run, [...asking, "answered", "dismissed"]);
   const isOwn = (d: any) => isOwnCard(run, d);
   const waiting = rows.find((d) => isOwn(d) && asking.includes(d.status)) ?? null;
-  const decided = shipCards(rows).filter((d) => (d.status === "answered" || d.status === "dismissed") && (isOwn(d) || (!!d.workflow_run_id && byPerson(d))));
+  const decided = shipCards(rows).filter((d) => (d.status === "answered" || d.status === "dismissed") && (isOwn(d) || (!!d.workflow_run_id && personVerdict(run, d))));
   const card = (run.change_id ? decided[0] : decided.find(isOwn) ?? decided[0]) ?? null;
   const own = !!card && isOwn(card);
   // The commit a merge being recorded made is not one any card showed, and the last question before the push asked this.
   const covers = card && run.change_id && !merged && isShipAnswer(card) ? await shipCovers(ctx, run, card, own, head) : { shown: null };
-  return { waiting, card, own, covers, asked: decided.some((d) => isOwn(d) && byPerson(d)) ? decided.find(byPerson)! : null };
+  return { waiting, card, own, covers, asked: decided.some((d) => isOwn(d) && personVerdict(run, d)) ? decided.find((d) => personVerdict(run, d))! : null };
 }
 
 const uncovered = (card: any, head?: string) => `the Ship on ${cardRef(card)} showed ${card.shown_head?.slice(0, 10) ?? "no commit"}, not ${head ? head.slice(0, 10) : "what this run lands"}`;
@@ -206,7 +206,7 @@ export async function personAuthorized(ctx: any, run: any, landing: Landing = {}
   if (refused) throw new Error(`${refused}, ${NOTHING_AUTHORIZES}`);
   const { waiting, card, own, covers } = await answerOn(ctx, run, landing);
   if (waiting) throw new Error(`No role started this run and its card ${cardRef(waiting)} is still waiting on a person, ${NOTHING_AUTHORIZES}`);
-  if (card && isShipAnswer(card) && byPerson(card)) {
+  if (card && isShipAnswer(card) && personVerdict(run, card)) {
     if (covers) return { user_id: String(card.answered_by.id), why: `ship on ${own ? "" : "earlier run's "}card ${cardRef(card)}`, ...(covers.shown ? { shown: covers.shown } : {}) };
     if (own) throw new Error(`No role started this run and ${uncovered(card, landing.head)}, ${NOTHING_AUTHORIZES}`);
   } else if (card) {
@@ -234,8 +234,11 @@ export async function personAuthorized(ctx: any, run: any, landing: Landing = {}
  */
 export async function shipAsked(ctx: any, run: any, head?: string): Promise<{ refused: string | null; shown: Shown | null }> {
   if (!run.change_id) return { refused: null, shown: null };
-  const { waiting, asked } = await answerOn(ctx, run, { head });
+  const { waiting, asked, own, card } = await answerOn(ctx, run, { head });
   if (waiting) return { refused: `its card ${cardRef(waiting)} is still waiting on a person`, shown: null };
+  if (own && isShipAnswer(card) && card.answered_by?.kind === "user" && !personVerdict(run, card)) {
+    return { refused: `its card ${cardRef(card)} needs Ship from a person it asked, in person`, shown: null };
+  }
   if (!asked) return { refused: null, shown: null };
   if (!isShipAnswer(asked)) return { refused: `a person ${verdictWords(asked)}`, shown: null };
   const covers = await shipCovers(ctx, run, asked, isOwnCard(run, asked), head);
@@ -294,7 +297,7 @@ async function ciEditCleared(ctx: any, run: any, attempt: number): Promise<boole
 
 /** A person answered Ship on one of this run's own cards in this attempt. */
 async function personShippedRun(ctx: any, run: any, attempt: number): Promise<boolean> {
-  return (await cardsAbout(ctx, run, ["answered"])).some((d) => isOwnCard(run, d) && isShipAnswer(d) && byPerson(d) && (d.resolved_at ?? 0) >= attempt);
+  return (await cardsAbout(ctx, run, ["answered"])).some((d) => isOwnCard(run, d) && isShipAnswer(d) && personVerdict(run, d) && (d.resolved_at ?? 0) >= attempt);
 }
 
 /** Whether a review of `reviewed` covers `head` in this attempt: that head, or one the recorded rebases lead to from it. */
