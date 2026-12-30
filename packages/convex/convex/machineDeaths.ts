@@ -119,7 +119,9 @@ export const noteMachineDeath = internalMutation({
         : `${label} could not go on on ${machine}: the checkout the run ran from is gone.`;
       const role = await projectLeadRole(ctx, task);
       let refused = death.kind === "machine_gone" ? heldBack(run) : "";
-      if (!refused && role && wf?.slug === lineSlugOf(role)) {
+      // The line's own run: the role's flow, or, for one with nothing made yet, whatever flow its live flow's rules picked.
+      const linesOwn = role && (wf?.slug === lineSlugOf(role) || (death.kind === "machine_gone" && run.org_role_id === role._id));
+      if (!refused && linesOwn) {
         try {
           const { queued } = await requeueCore(ctx, run.user_id, task.short_id!, now);
           await say("note", `${gone} ${queued}`);

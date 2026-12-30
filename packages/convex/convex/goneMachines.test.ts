@@ -26,7 +26,7 @@ async function world(o: { seen?: number } = {}) {
     const role = await ctx.db.insert("org_roles", { name: "Line", handle: "line", host_user_id: bot, team_id: team, scope: { project_ids: [], plan_ids: [] }, status: "active", line_workflow_slug: "onefix", created_at: T0, updated_at: T0 });
     const project = await ctx.db.insert("projects", { user_id: bot, team_id: team, title: "Fixes", status: "active", owner_role_id: role, created_at: T0, updated_at: T0 });
     const flow = (slug: string) => ctx.db.insert("workflows", { user_id: bot, team_id: team, name: slug, slug, nodes: [{ id: "start", label: "Start", type: "start" }, { id: "build", label: "Build", type: "command" }], edges: [{ from: "start", to: "build" }], created_at: T0, updated_at: T0 });
-    return { bot, team, project, onefix: await flow("onefix"), change: await flow("change") };
+    return { bot, team, project, role, onefix: await flow("onefix"), change: await flow("change") };
   });
   let n = 0;
   const newRun = (extra: Record<string, unknown> = {}, taskStatus = "in_progress") => t.run(async (ctx: any) => {
@@ -89,6 +89,17 @@ describe("runs on a machine that is gone", () => {
     expect(await w.end(run, false)).toBe(true);
     expect((await w.get(run)).resume_queued).toBeUndefined();
     expect((await w.get(task)).status).toBe("open");
+  });
+
+  // A live flow picks a run's flow by its rules (workflows.lineRouteFor), so it need not be the one the role names (ct-63281).
+  test("a run the line started on a flow its role does not name goes back to the queue; one a person started does not", async () => {
+    const w = await world();
+    const unclaimed = { workflow_id: w.ids.change, status: "failed", current_node_id: undefined, node_statuses: [], resume_queued: { at: "start", by: w.ids.bot, since: LONG_AGO } };
+    const lines = await w.newRun({ ...unclaimed, org_role_id: w.ids.role });
+    const persons = await w.newRun(unclaimed);
+    for (const { run } of [lines, persons]) expect(await w.end(run, false)).toBe(true);
+    expect([(await w.get(lines.task)).status, (await w.get(persons.task)).status]).toEqual(["open", "in_progress"]);
+    expect(await w.notes(lines.task)).toEqual([expect.stringMatching(/^note: .* is back in the line's queue/)]);
   });
 
   test("a closed problem's run ends without a word", async () => {
