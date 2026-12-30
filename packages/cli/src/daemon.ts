@@ -26377,6 +26377,7 @@ function serializeSessionStatus(sessionId: string, write: () => Promise<boolean>
 
 /** Test seam: one command run as the queue runs it. */
 export const executeRemoteCommandForTests = executeRemoteCommand;
+export const ensureReparentedCheckoutForTests = ensureReparentedCheckout;
 
 export const hibernationConcurrencyForTests = {
   sendAgentStatus, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,

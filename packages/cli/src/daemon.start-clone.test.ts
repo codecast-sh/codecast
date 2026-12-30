@@ -5,7 +5,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
-import { cloneCheckout } from "./daemon.js";
+import { cloneCheckout, ensureReparentedCheckoutForTests, setSyncServiceForTests } from "./daemon.js";
+import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 import { cloneDestination } from "./resumePlacement.js";
 
 function bareRepo(root: string): string {
@@ -54,6 +55,31 @@ test("a GitHub remote the App answers for is cloned from the address the chooser
     expect(asked).toEqual(["git@github.com:acme/app.git"]);
     expect(execFileSync("git", ["-C", dest, "remote", "get-url", "origin"], { encoding: "utf-8" }).trim()).toBe(https);
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a session moved here clones its repository only when the server knows it as this person's", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "start-clone-own-"));
+  const priorDir = process.env.CODECAST_DIR;
+  const remote = bareRepo(root);
+  const dir = path.join(root, "codecast");
+  fs.mkdirSync(dir);
+  pointCodecastDir(dir);
+  setSyncServiceForTests({ getProjectInfo: async () => ({ git_remote_url: remote }) } as never);
+  const clones = () => fs.existsSync(path.join(dir, "reparented")) ? fs.readdirSync(path.join(dir, "reparented")) : [];
+  try {
+    const gone = path.join(root, "not-here", "app");
+    expect(await ensureReparentedCheckoutForTests("conv-own-clone-test", gone, remote, false)).toBe("refused");
+    // A server that says nothing about it is not a yes.
+    expect(await ensureReparentedCheckoutForTests("conv-own-clone-test", gone, remote)).toBe("refused");
+    expect(clones()).toEqual([]);
+    expect(await ensureReparentedCheckoutForTests("conv-own-clone-test", gone, remote, true)).toMatchObject({ cloned: true });
+    expect(clones()).toHaveLength(1);
+  } finally {
+    setSyncServiceForTests(null);
+    if (priorDir === undefined) delete process.env.CODECAST_DIR;
+    else pointCodecastDir(priorDir);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
