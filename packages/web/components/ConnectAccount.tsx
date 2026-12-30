@@ -10,7 +10,7 @@ import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { useT } from "../hooks/useI18n";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { noteConnecting } from "../lib/endedSignIn";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -21,7 +21,7 @@ type Step = { at: "closed" } | { at: "address" } | { at: "code"; sentTo: string 
 
 export function ConnectAccount() {
   const t = useT();
-  const { data: offered } = useQueryNoThrow(api.accountEmail.canConnectAccount, {});
+  const { data: offered } = useStoredQuery(api.accountEmail.canConnectAccount, {});
   const request = useMutation(api.accountEmail.requestAccountConnect);
   const confirm = useMutation(api.accountEmail.confirmAccountConnect);
   const [step, setStep] = useState<Step>({ at: "closed" });

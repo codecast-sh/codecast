@@ -3,7 +3,7 @@ import { ActivityIndicator, StyleSheet, TouchableOpacity } from 'react-native';
 import { useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { humanizeConvexError } from '@codecast/shared/contracts';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { Text } from '@/components/Themed';
 import { FontSize, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { appAlert, appPrompt } from '@/lib/popups';
@@ -16,7 +16,7 @@ import { appAlert, appPrompt } from '@/lib/popups';
  */
 export function ConnectAccount() {
   const Theme = useTheme();
-  const { data: offered } = useQueryNoThrow(api.accountEmail.canConnectAccount, {});
+  const { data: offered } = useStoredQuery(api.accountEmail.canConnectAccount, {});
   const request = useMutation(api.accountEmail.requestAccountConnect);
   const confirm = useMutation(api.accountEmail.confirmAccountConnect);
   const [busy, setBusy] = useState(false);

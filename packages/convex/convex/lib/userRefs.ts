@@ -180,13 +180,15 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
   // What a machine or a connection reports; the machine or connection itself is held.
   "daemon_commands", "daemon_command_claims", "daemon_logs", "execution_daemon_boots", "relay_heartbeats", "machine_resources",
   "harness_changes", "device_account_names", "recovery_passes", "capability_state", "capability_observation", "mcp_bearer_reads",
-  "mcp_calls", "mod_calls", "whisk_mail_receipts", "imsg_event_receipts",
+  "mcp_calls", "mod_calls", "whisk_mail_receipts", "imsg_event_receipts", "account_limits",
+  // A code to pair a phone, until it is used; the paired phone is held.
+  "phone_pair_tokens",
   // Being told things, and looking at them.
   "notifications", "push_outbox", "push_ring", "live_activities", "user_presence", "doc_presence", "view_states",
   "session_views", "session_reads", "session_viewer_triage", "chat_reads", "chat_thread_views", "thread_reads", "call_hangups",
   // What sessions leave behind; the session itself is held.
   "session_metrics", "session_recaps", "thread_state_events", "path_session_stats", "subagent_slots", "stable_context_spool",
-  "conversation_execution_heads", "terminal_frames", "terminal_clipboards", "browser_frames", "session_browser_tabs",
+  "run_failed_tells", "conversation_execution_heads", "terminal_frames", "terminal_clipboards", "browser_frames", "session_browser_tabs",
   // Counts and digests.
   "user_sends", "user_send_daily", "session_send_daily", "user_usage_daily", "user_activity_daily", "weekly_cards", "digests",
   "day_timelines", "suggestion_outcomes", "suggestion_profiles",
