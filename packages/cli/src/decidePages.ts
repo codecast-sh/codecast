@@ -59,8 +59,8 @@ export async function attachOptionPages(
 // url or slug), attached as it is, the way --option-page attaches one.
 //
 // A page this creates opens only for its owner and the card's team. An open one
-// published from this path before is updated, and the server closes it when the
-// decision is posted, unless it was opened on purpose; a closed one is updated
+// published from this path before is updated, and the server may close it when
+// the decision is posted; expiry and other locks can still prevent opening it. A closed one is updated
 // only for the session that filed it, and any other gets a new page.
 // `open` (--public) opens the page to anyone with the link.
 export async function publishReport(deps: PublishDeps, file: string, sessionId: string, open: boolean): Promise<{ slug?: string; url?: string; card_only?: boolean }> {
@@ -96,8 +96,8 @@ export function pageAccessLine(published: Array<{ slug?: string; url?: string; c
   const notOpen = before.filter((p) => !p.slug || !open.includes(p.slug));
   const lines: string[] = [];
   if (files.length && !before.length) lines.push("  Page opens for: you, this card's team (a personal card has none) and anyone it asks, signed in. For anyone else: --public.");
+  else if (notOpen.length) lines.push(`  Published from its file before: ${notOpen.map((p) => p.url).join(", ")}. The link alone did not open it when the decision was posted. Check its access settings and expiry before sharing it.`);
   else if (files.length && asked) lines.push("  Page opens for: anyone with the link (--public), unless it carries another lock.");
-  else if (notOpen.length) lines.push(`  Published from its file before: ${notOpen.map((p) => p.url).join(", ")}. The link alone doesn't open it: it opens for you, this card's team and anyone it asks, signed in, or keeps the password or email check it had. For anyone else: --public.`);
   if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's team can open, attach the file itself, not a link, under a file name never published before.`);
   if (shut.length && asked) lines.push(`  --public opens the pages this command publishes from a file. Attached as already published, and still closed: ${shut.map(pageShareUrl).join(", ")}. To open one to anyone with the link: cast publish set ${shut[0]} --public. A password on it stays.`);
   return lines.join("\n") || null;

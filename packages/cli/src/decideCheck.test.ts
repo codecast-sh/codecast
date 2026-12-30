@@ -50,7 +50,7 @@ describe("each reader's brief", () => {
   test("the command says who a page just published opens for", () => {
     const url = "https://codecast.sh/a/abc123";
     expect(pageAccessLine([{ url, card_only: true }], false)).toContain("you, this card's team");
-    expect(pageAccessLine([{ url, card_only: false }], true)).toContain("anyone with the link (--public)");
+    expect(pageAccessLine([{ slug: "abc123", url, card_only: false }], true, ["abc123"])).toContain("anyone with the link (--public)");
     // A page attached by its link was not published here: nothing to say.
     expect(pageAccessLine([{ url }], false)).toBeNull();
   });
@@ -62,11 +62,13 @@ describe("each reader's brief", () => {
       expect(shut).toEqual([]);
       return pageAccessLine(published, false, open, shut)!;
     };
-    // Posting closed it: the server names no open page.
+    // The server names no open page; its gate and expiry are not established by that absence.
     const closed = line({});
     expect(closed).toContain("/a/file01");
-    expect(closed).toContain("The link alone doesn't open it");
+    expect(closed).toContain("The link alone did not open it when the decision was posted");
     expect(closed).not.toContain("open to anyone");
+    expect(closed).not.toContain("it opens for you");
+    expect(closed).not.toContain("--public");
     // Opened on purpose, or it could not be closed.
     const open = line({ open_pages: ["file01"] });
     expect(open).toContain("stays open to anyone with the link");
