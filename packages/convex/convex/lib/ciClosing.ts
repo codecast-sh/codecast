@@ -2,7 +2,7 @@
 // landing's branch deleted, the flow run that asked for it ends, or the same run asks for a newer commit of it. On
 // 2026-12-28 forty-five requests of this kind had piled up in one queue and were ended by hand.
 //
-// Only a queued row is ever ended: a running one goes on to its verdict. The row reads `superseded: <why>`, never a
+// Only a queued row is ended here: a running one goes on to its verdict, but for a red batch's split (ciLeases.ts endLeftProbe). The row reads `superseded: <why>`, never a
 // pass, and carries `closed_unrun`, so the next plain request or webhook queues it afresh (ciLeases.ts). Nothing goes by
 // age, and nothing sweeps old rows.
 //
@@ -93,7 +93,7 @@ export async function queueAfresh(ctx: any, row: Lease, ask: Ask, now: number): 
   await postLeaseStatus(ctx, row._id);
 }
 
-async function closeUnrun(ctx: any, row: Lease, why: string, now: number): Promise<void> {
+export async function closeUnrun(ctx: any, row: Lease, why: string, now: number): Promise<void> {
   await ctx.db.patch(row._id, { status: "done", conclusion: `superseded: ${why}`, closed_unrun: true, updated_at: now });
   await postLeaseStatus(ctx, row._id);
 }
