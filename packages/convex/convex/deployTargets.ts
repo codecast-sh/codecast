@@ -52,33 +52,7 @@ import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPaus
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import { liveReaderUrlRefusal, readLiveUrl } from "./lib/liveReaderUrl";
 import { getInstallationToken } from "./lib/githubAppToken";
-
-
-const liveReaderValidator = v.union(
-  v.object({ kind: v.literal("marker") }),
-  v.object({ kind: v.literal("github-status"), context: v.string() }),
-  v.object({ kind: v.literal("json"), url: v.string(), sha_field: v.string(), version_field: v.optional(v.string()) }),
-);
-
-const targetValidator = v.object({
-  name: v.string(),
-  command: v.optional(v.string()),
-  runs: v.union(v.literal("here"), v.literal("push")),
-  live: liveReaderValidator,
-  rollback: v.optional(v.string()),
-  policy: v.union(v.literal("press"), v.literal("release"), v.literal("auto")),
-  paths: v.array(v.string()),
-  unless: v.optional(v.array(v.string())),
-  ship_stage: v.optional(v.union(v.literal("before_push"), v.literal("after_push"), v.literal("press"))),
-  workflow: v.optional(v.string()),
-  rollback_inputs: v.optional(v.record(v.string(), v.string())),
-  ci_workflow: v.optional(v.string()),
-  machine: v.optional(v.string()),
-  standby: v.optional(v.array(v.string())),
-  fallback_workflow: v.optional(v.string()),
-  deadline: v.optional(v.number()),
-  start: v.optional(v.literal("merge")),
-});
+import { targetValidator } from "./deploySchema";
 
 // Where a published target runs, and which machines take a send it cannot.
 import { heldPlace, placeStandby, placeTarget, sendersOf } from "./deploySenders";
