@@ -54,7 +54,7 @@ function runsOf(exec: Exec, at: string, rev: string): string[] {
 
 /** Who wrote and who committed `rev`, and when, as the environment that makes git write a commit with the same: a
  *  commit made again from the same tree, parents and message with it is the same sha, on any machine, at any time. */
-function identityOf(exec: Exec, at: string, rev: string): Record<string, string> | null {
+export function identityOf(exec: Exec, at: string, rev: string): Record<string, string> | null {
   const who = exec("git", ["log", "-1", "--date=raw", "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd", rev], at).stdout.replace(/\n$/, "").split("\0");
   if (who.length !== 6) return null;
   const [an, ae, ad, cn, ce, cd] = who;

@@ -5,16 +5,22 @@ import * as path from "node:path";
 import { fetchOrigin, type Exec, type Wait } from "../lineMerge.js";
 import { generatorsFor, readGenerators, type Generator } from "./generatedFiles";
 import { mergeTree } from "./gitMergeTree";
-import { carryCommits } from "./landBatch";
+import { carryCommits, identityOf } from "./landBatch";
 
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 const tail = (text: string) => lines(text).slice(-5).join(" | ");
 
-/** The files HEAD (`head`) and `onto` cannot be merged in, those no generator writes among them; [] when they merge, or
- *  meet only in generated files. Read from objects alone: no tree is made and nothing is checked out. */
+/** `head`'s own commits past `onto`, oldest first, without those whose patch `onto` holds already, which a rebase drops. */
+const ownCommits = (exec: Exec, at: string, onto: string, head: string) => lines(exec("git", ["rev-list", "--reverse", "--topo-order", "--no-merges", "--cherry-pick", "--right-only", `${onto}...${head}`], at).stdout);
+
+/** The files `head` and `onto` conflict in when `head` goes on neither way rebaseOnto has, whole or commit by commit; []
+ *  when one of them works, or when they meet only in generated files. Read from objects alone: no tree is made and
+ *  nothing is checked out. */
 function clashes(exec: Exec, at: string, onto: string, head: string, generators: Generator[]): string[] {
   const merged = mergeTree(exec, at, onto, head);
-  return !merged || !merged.conflicts.length || generatorsFor(generators, merged.conflicts) ? [] : merged.conflicts;
+  if (!merged || !merged.conflicts.length || generatorsFor(generators, merged.conflicts)) return [];
+  const replayed = carryCommits(exec, at, onto, ownCommits(exec, at, onto, head));
+  return !("conflicts" in replayed) || generatorsFor(generators, replayed.conflicts) ? [] : merged.conflicts;
 }
 
 /** Why a change does not go onto the default branch, with the default branch's commits that touched the same files. */
@@ -41,12 +47,14 @@ export function conflictBeforeTree(exec: Exec, repo: string, o: { branch: string
 function asOneCommit(exec: Exec, at: string, onto: string): string | null {
   const git = (...a: string[]) => exec("git", a, at);
   const merged = mergeTree(exec, at, onto, "HEAD");
-  const own = lines(git("rev-list", "--reverse", "--no-merges", "--cherry-pick", "--right-only", `${onto}...HEAD`).stdout);
+  const own = ownCommits(exec, at, onto, "HEAD");
   if (!merged || merged.conflicts.length || !own.length) return null;
   const messages = own.map((c) => git("log", "-1", "--format=%B", c).stdout.trimEnd());
-  const [name, email, date] = git("log", "-1", "--format=%an%x00%ae%x00%ad", "--date=raw", "HEAD").stdout.trim().split("\0");
+  // The last commit's author and committer, dates included: the same change on the same `onto` is the same sha again.
+  const ident = identityOf(exec, at, "HEAD");
   const text = own.length === 1 ? messages[0]! : `${messages.at(-1)!.split("\n")[0]}\n\n${messages.map((m) => `* ${m}`).join("\n\n")}`;
-  const made = exec("git", ["commit-tree", merged.tree, "-p", onto, "-m", text], at, { GIT_AUTHOR_NAME: name!, GIT_AUTHOR_EMAIL: email!, GIT_AUTHOR_DATE: date! });
+  if (!ident) return null;
+  const made = exec("git", ["commit-tree", merged.tree, "-p", onto, "-m", text], at, ident);
   return made.status === 0 ? made.stdout.trim() : null;
 }
 
