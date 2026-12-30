@@ -23,15 +23,22 @@ export function initTailState(conversationId: string): TailState {
 
 /** The newest page of a conversation, read once. The initial transcript must
  *  not queue behind the window's live subscriptions, so it uses the same
- *  one-shot reader as message jumps; before auth is ready, the socket still
- *  owns authentication retries. */
-export function readFirstPage(convex: ConvexReactClient, conversationId: string, numItems: number, token: string | null) {
+ *  one-shot reader as message jumps. That reader asks once, and without this page
+ *  the live tail has no anchor to start from, so a failed read goes to the
+ *  socket, which waits out a lost connection and renews an expired sign-in.
+ *  Before auth is ready the socket is asked straight away. */
+export async function readFirstPage(convex: ConvexReactClient, conversationId: string, numItems: number, token: string | null) {
   const args = {
     conversation_id: conversationId as Id<"conversations">,
     paginationOpts: { numItems, cursor: null },
     ...shareTokenArg(conversationId),
   };
-  return token || args.share_token
-    ? httpQuery(api.conversations.listMessages, args, token, convex.url)
-    : convex.query(api.conversations.listMessages, args);
+  if (token || args.share_token) {
+    try {
+      return await httpQuery(api.conversations.listMessages, args, token, convex.url);
+    } catch (err) {
+      console.warn("[readFirstPage] HTTP read failed, asking over the socket", { conversationId, err });
+    }
+  }
+  return convex.query(api.conversations.listMessages, args);
 }
