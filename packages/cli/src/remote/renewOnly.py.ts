@@ -31,7 +31,8 @@
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
 
 const RECEIVER_MAIN = "\ndef main():\n";
-const HELPERS = AGENT_AUTH_RECEIVER.slice(0, AGENT_AUTH_RECEIVER.indexOf(RECEIVER_MAIN));
+/** The receiver without its main: what else runs on a host shares it. */
+export const HELPERS = AGENT_AUTH_RECEIVER.slice(0, AGENT_AUTH_RECEIVER.indexOf(RECEIVER_MAIN));
 
 export const RENEW_RECEIVER = `${HELPERS}
 class Refused(Exception):

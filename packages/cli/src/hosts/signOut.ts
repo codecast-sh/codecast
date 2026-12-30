@@ -46,7 +46,7 @@ export async function signOut(login: string, deps: SignOutDeps): Promise<{ lines
   const keeps = (h: CloudHost) => copiesToEntry(h).signIns !== "all" || (OPT_IN_LOGINS.has(login) && !takesOptInLogins(h));
   const from = serves.filter((h) => !keeps(h)).map((h) => h.id), stays = serves.filter(keeps).map((h) => h.id);
   const lines = [
-    from.length ? `${login} goes from: ${from.join(", ")}. Only the copy this machine sent there; a machine that is asleep loses it once it wakes.` : `No machine loses ${login}.`,
+    from.length ? `${login} goes from: ${from.join(", ")}. ${login === KEY_STORE ? "The whole key store there goes, keys set on that machine itself too" : "Only the copy this machine sent there"}; a machine that is asleep loses it once it wakes.` : `No machine loses ${login}.`,
     ...(stays.length ? [`It stays on: ${stays.join(", ")} (kept for their records or for CI, shared, or not known to be free).`] : []),
     ...(from.length ? ["It also stays wherever a never-touch list holds it (cast ws hold)."] : []),
   ];
