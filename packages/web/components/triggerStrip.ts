@@ -56,23 +56,23 @@ export function triggerTriageNote(
   if (isLoop) {
     return [
       { text: "The agent set its own wakeup and controls this loop from inside the session — message it to steer or stop it. " },
-      { text: "Stash", strong: true },
-      { text: " keeps it looping quietly out of your queue; " },
-      { text: "dismiss/kill", strong: true },
-      { text: " tears the session — and its loop — down." },
+      { text: "Hide", strong: true },
+      { text: " keeps it looping quietly out of your inbox; " },
+      { text: "Done", strong: true },
+      { text: " ends the session and its loop." },
     ];
   }
   if (primary.originating_conversation_id === conversationId) {
     return [
-      { text: "Stash", strong: true },
-      { text: " keeps this session running quietly — the trigger still fires here, out of your queue. " },
-      { text: "Dismiss/kill", strong: true },
-      { text: " retires the session and cancels this trigger." },
+      { text: "Hide", strong: true },
+      { text: " keeps this session working out of your inbox, and the trigger still fires here. " },
+      { text: "Done", strong: true },
+      { text: " ends the session and cancels this trigger." },
     ];
   }
   if (isRun) {
     return [
-      { text: "Dismissing this run leaves the trigger armed — the next run replaces it. " },
+      { text: "Done on this run leaves the trigger armed, and the next run replaces it. " },
       { text: "Cancel", strong: true },
       { text: " above stops future runs." },
     ];
@@ -88,15 +88,15 @@ export function triggerTriageNote(
         ? "Each run starts in a fresh session and posts its summary here without waking this session. "
         : "Each run starts in a fresh session. ";
     return [
-      { text: `${lead}Dismissing or killing this session leaves the trigger armed — ` },
+      { text: `${lead}Done on this session leaves the trigger armed; ` },
       { text: "Cancel", strong: true },
       { text: " above stops future runs." },
     ];
   }
   return [
-    { text: "Stash", strong: true },
-    { text: " keeps the target session running quietly. " },
-    { text: "Dismiss/kill", strong: true },
+    { text: "Hide", strong: true },
+    { text: " keeps the target session working out of your inbox. " },
+    { text: "Done", strong: true },
     { text: " on it cancels this trigger." },
   ];
 }

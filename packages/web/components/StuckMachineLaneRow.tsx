@@ -343,7 +343,7 @@ export function StuckMachineLaneRow({
                   className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-mark text-sol-text-dim hover:bg-sol-red/10 hover:text-sol-red transition-colors modern:rounded-control"
                   title={t("Stop selected sessions and cancel waiting messages")}
                 >
-                  {t("Kill {count}", { count: selectedIds.size })}
+                  {t("Finish {count}", { count: selectedIds.size })}
                 </button>
               )}
             </div>
@@ -370,7 +370,7 @@ export function StuckMachineLaneRow({
                       className="shrink-0 rounded px-1.5 py-0.5 text-mark text-sol-text-dim hover:bg-sol-red/10 hover:text-sol-red transition-colors modern:rounded-control"
                       title={t("Stop selected sessions and cancel waiting messages")}
                     >
-                      {t("Kill {count}", { count: selectedIds.size })}
+                      {t("Finish {count}", { count: selectedIds.size })}
                     </button>
                   )}
                 </div>
@@ -407,8 +407,8 @@ export function StuckMachineLaneRow({
                       type="button"
                       onClick={() => handleKill([row._id])}
                       className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-sol-text-dim opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-sol-red/10 hover:text-sol-red transition-opacity"
-                      title={t("Kill session (cancels waiting messages)")}
-                      aria-label={t("Kill {title}", { title })}
+                      title={t("Done: stop it and cancel its waiting messages")}
+                      aria-label={t("Finish {title}", { title })}
                     >
                       <X className="h-3 w-3" />
                     </button>
