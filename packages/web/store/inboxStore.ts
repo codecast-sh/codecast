@@ -77,7 +77,7 @@ import { current, isDraft, original } from "mutative";
 import { currentDraft } from "./currentDraft";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
-import { clearDocSyncCache } from "../lib/docSyncCache";
+import { forgetDocBodyInDraft } from "./closedDocCopies";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
 import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
 import {
@@ -10447,30 +10447,6 @@ function dropRowFieldLocks(draft: any, id: string, colls: readonly ("sessions" |
 // One set per page, not per module evaluation: a hot swap keeps the store and
 // its first subscription, which must keep seeing the set the new config writes.
 const deferredDeletedSessions: Set<string> = ((globalThis as any).__deferredDeletedSessions ??= new Set<string>());
-
-// A doc the server no longer shows this person leaves every copy, not only the
-// list: its body (memory and disk, which the exclude authorizes), its row in the
-// mention list, and the editor's own copy.
-function forgetDocBodyInDraft(draft: Draft, id: string, now: number): void {
-  if (draft.docDetails[id]) delete draft.docDetails[id];
-  if (draft.mentionIndex?.docs?.[id]) delete draft.mentionIndex.docs[id];
-  if (isConvexId(id)) (draft.pending as any)[`docDetails:${id}`] = { type: "exclude", ts: now };
-  clearDocSyncCache(id);
-  closeDecisionDocInDraft(draft, id);
-}
-
-// A decision it is attached to stays, with the server's fixed words where the
-// document stood (convex lib/limitedDoc), until the server has answered for it
-// again, which the caller asks at once (refetchDecisionsOfDocs).
-// The reader's own rewrite of the card was made from the text, so it goes too.
-function closeDecisionDocInDraft(draft: Draft, docId: string): void {
-  for (const detail of Object.values(draft.decisionDetails)) {
-    if (detail.doc?._id !== docId) continue;
-    detail.doc = { ...detail.doc, title: CLOSED_DECISION_DOC, content: CLOSED_DECISION_DOC };
-    for (const row of [detail.decision, draft.sessionDecisions[detail._id]] as Array<{ reexplain?: unknown } | undefined>) if (row?.reexplain) row.reexplain = null;
-    for (const card of Object.values(draft.trialCards)) if (card.decision?._id === detail._id && card.doc_md) card.doc_md = CLOSED_DECISION_DOC;
-  }
-}
 
 // The one way a cached session row is dropped by hand: its three twins, its
 // pagination, and the excludes that authorize the IDB delete and block a

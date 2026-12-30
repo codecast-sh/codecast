@@ -33,7 +33,7 @@ export function syncDecisionDetails(rows: DecisionDetailItem[]): void {
 
 /**
  * Docs the server stopped showing this person: the store has closed their words
- * on every decision that carries one (closeDecisionDocInDraft). Somebody who is
+ * on every decision that carries one (store/closedDocCopies.ts). Somebody who is
  * asked may still read the doc through its decision, and only the server knows,
  * so each of those decisions is asked for once and its answer stored: the text
  * and the person's own rewrite again, or the fixed words. No answer leaves the
