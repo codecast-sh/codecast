@@ -95,6 +95,8 @@ const yes = (): Record<"user" | "read" | "access" | "push", Reply> => ({
 });
 let github = yes();
 let seen: { url: string; init: any; question: string }[] = [];
+/** The limit the asked requests share. It runs out once a request hangs, never on a clock a busy machine can outrun. */
+let limit = new AbortController();
 const asked = () => seen.map((r) => r.question);
 
 const realFetch = globalThis.fetch;
@@ -120,7 +122,10 @@ beforeEach(() => {
     const reply = (github as any)[question] as Reply | undefined;
     if (!reply) throw new Error(`unexpected request ${url}`);
     if (reply === "down") throw new Error(`connect failed ${BASIC} ${READ_TOKEN}`);
-    if (reply === "hang") return new Promise((_ok, fail) => init.signal?.addEventListener("abort", () => fail(init.signal.reason)));
+    if (reply === "hang") return new Promise((_ok, fail) => {
+      init.signal?.addEventListener("abort", () => fail(init.signal.reason));
+      limit.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    });
     return new Response(JSON.stringify(reply.json ?? { message: `no ${READ_TOKEN}` }), { status: reply.status ?? 200 });
   }) as any;
 });
@@ -236,7 +241,7 @@ describe("a listed machine asks GitHub with the app's own token", () => {
 
   test("requests that hang end at one shared limit, which leaves the helper time for the login", async () => {
     const limits: number[] = [];
-    AbortSignal.timeout = (ms) => { limits.push(ms); return realTimeout.call(AbortSignal, 20); };
+    AbortSignal.timeout = (ms) => { limits.push(ms); return (limit = new AbortController()).signal; };
     for (const step of ["user", "read", "access"] as const) {
       github = { ...yes(), [step]: "hang" };
       const w = await world();
