@@ -1,6 +1,7 @@
 // Vault access (docs/architecture/vault.md, Access): changing who may use a
-// team secret, ending a session give, and the team's groups. Every write here
-// is a person's, signed in to the app: an api token is what an agent holds.
+// team secret, ending a session give, and the team's groups. A write here is a
+// person's, signed in to the app: an api token is what an agent holds. A team
+// admin's token may only close what is open (setAccess, setAdminsOnly).
 // A widening confirms with a passkey when the secret has Passkey on, when an
 // admin changes a secret they do not manage (the override), and for any group
 // edit that gives someone use of a restricted secret.
@@ -11,6 +12,7 @@ import { internal } from "./_generated/api";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { findSecret } from "./secrets";
+import { getAuthenticatedUserId } from "./pendingMessages";
 import {
   accessForWrite,
   accessInputValidator,
@@ -51,16 +53,25 @@ function keepsManage(input: { grants: { to: { user?: string }; role: string }[] 
  * admin always can (the override, which always takes a passkey). Widening a
  * passkey secret takes one too. A change that would leave nobody able to
  * manage it is refused. The one making it keeps manage when they had it.
+ * A team admin's api token (`cast vault restrict`) may do one thing: restrict
+ * a secret still open to the team, keeping the admins on Can manage, so it
+ * never gives anyone a use they lacked and an admin can always undo it.
  */
 export const setAccess = mutation({
-  args: { ref: v.string(), access: accessInputValidator, grant: v.optional(v.string()) },
+  args: { ref: v.string(), access: accessInputValidator, grant: v.optional(v.string()), api_token: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
+    const person = await getAuthUserId(ctx);
+    const userId = person ?? (args.api_token ? await getAuthenticatedUserId(ctx, args.api_token) : null);
     if (!userId) return { error: PERSON_ONLY };
     const judge = await vaultAccessFor(ctx, userId);
     const row = await findSecret(ctx, userId, args.ref, "see", { judge });
     if ("error" in row) return row;
     if (!teamOfWorkspace(row.workspace)) return { error: `${row.name} is personal: it is yours alone` };
+    if (!person) {
+      if (!judge.isAdminOf(row)) return { error: `${row.name} is restricted from the command line only by the team's admins` };
+      if (isRestricted(row.access as any)) return { error: `${row.name} is already restricted. ${PERSON_ONLY}` };
+      if (args.access.team !== "none" || !args.access.grants.some((g) => g.to.admins && g.role === "manage")) return { error: `From the command line a secret closes to the team and keeps the admins on Can manage. ${PERSON_ONLY}` };
+    }
     const manages = judge.roleOf(row) === "manage";
     if (!manages && !judge.isAdminOf(row)) return { error: `${row.name} is changed by its managers and the team's admins` };
     const now = Date.now();
@@ -230,8 +241,9 @@ export const listGroups = query({
   },
 });
 
-async function requireAdmin(ctx: any, teamId: Id<"teams">): Promise<Id<"users"> | { error: string }> {
-  const userId = await getAuthUserId(ctx);
+/** The admin calling, signed in to the app or, where the caller passes one, through their api token. */
+async function requireAdmin(ctx: any, teamId: Id<"teams">, apiToken?: string): Promise<Id<"users"> | { error: string }> {
+  const userId = apiToken ? await getAuthenticatedUserId(ctx, apiToken) : await getAuthUserId(ctx);
   if (!userId) return { error: "Only a person signed in to the app edits groups" };
   const m = await requireMember(ctx, userId, teamId);
   if (m?.role !== "admin") return { error: "Only the team's admins edit groups" };
@@ -356,9 +368,9 @@ const closingOf = (ctx: any, teamId: Id<"teams">): Promise<Closing | null> =>
  * `shared` names what the whole team can still use. An admin's.
  */
 export const adminsOnlyPreview = query({
-  args: { team_id: v.id("teams") },
+  args: { team_id: v.id("teams"), api_token: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const admin = await requireAdmin(ctx, args.team_id);
+    const admin = await requireAdmin(ctx, args.team_id, args.api_token);
     if (typeof admin !== "string") return null;
     const workspace = `team:${String(args.team_id)}`;
     const rows = (await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).collect()).filter((r) => !r.managed_by);
@@ -393,13 +405,15 @@ export const adminsOnlyPreview = query({
  * nothing further and opens nothing: opening a secret again is a widening,
  * made on the secret itself. The same answer again resumes a closing that
  * stopped, and with none under way changes nothing, so a secret opened since
- * stays open.
+ * stays open. An admin's api token (`cast vault admins-only`) turns it on, never
+ * off.
  */
 export const setAdminsOnly = mutation({
-  args: { team_id: v.id("teams"), on: v.boolean() },
+  args: { team_id: v.id("teams"), on: v.boolean(), api_token: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const admin = await requireAdmin(ctx, args.team_id);
-    if (typeof admin !== "string") return { error: "Only the team's admins, signed in to the app, change who the Vault opens to" };
+    if (!args.on && !(await getAuthUserId(ctx))) return { error: "Only a person turns Admins only off: an admin does it in Settings > Vault access" };
+    const admin = await requireAdmin(ctx, args.team_id, args.api_token);
+    if (typeof admin !== "string") return { error: "Only the team's admins change who the Vault opens to" };
     const actor = admin as Id<"users">;
     const was = !!(await ctx.db.get(args.team_id))?.vault_admins_only;
     if (was !== args.on) {

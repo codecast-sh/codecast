@@ -637,6 +637,8 @@ Subcommands:
   cast vault save-signin vercel.com           save the agent browser's sign-in; cast browser open loads it
   cast vault show|rm <name>                   details and recent use; delete
   cast vault restore <name> [number]          list, or put back, a value rotate replaced in the last 7 days
+  cast vault restrict <name> --use @ana       close one open to the team (team admins)
+  cast vault admins-only                      close every open secret to the admins (team admins)
   cast vault ask-first <name> on              each session's first read waits on a person's approval
 
 Exit 3 from get, run, env or otp: an Ask first secret waits on a person. Nothing was read; stderr names the decision.

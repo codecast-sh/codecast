@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AccessSummary } from "@codecast/shared/contracts/secretAccess";
-import { accessChip, accessText, formatAccess, lockedLine, onlyAccess, type TeamPerson } from "./access.js";
+import { accessChip, accessText, formatAccess, lockedLine, onlyAccess, type TeamPerson, formatAdminsOnly, restrictedAccess } from "./access.js";
 
 const PAYMENTS: AccessSummary = {
   team: "none",
@@ -36,6 +36,7 @@ describe("how access prints", () => {
     const open = formatAccess({ name: "stripe", short_id: "sec-1", workspace: "team:t1", status: "ready" }, "Acme");
     expect(open).toContain("open to the team");
     expect(open).not.toContain("cast vault request");
+    expect(open).toContain("cast vault restrict stripe");
     expect(formatAccess({ name: "mine", short_id: "sec-2", workspace: "user:u1", status: "ready" }, "personal")).toContain("only you can use it");
   });
 });
@@ -61,5 +62,31 @@ describe("--only", () => {
     expect((onlyAccess("ana@acme.com", people, "Acme") as { error: string }).error).toContain("not email");
     expect((onlyAccess("raj", people, "Acme") as { error: string }).error).toContain('"raj" is 2 people in Acme');
     expect(onlyAccess(" , ", people, "Acme")).toHaveProperty("error");
+  });
+});
+
+describe("restrict and admins-only", () => {
+  const people: TeamPerson[] = [{ _id: "u1", name: "Sam Ray", handle: "sam", is_you: true }, { _id: "u2", name: "Ana Diaz", handle: "ana" }, { _id: "u3", name: "Raj", handle: "raj" }];
+  const admins = { to: { admins: true }, role: "manage" };
+
+  test("the admins always manage it; someone on both flags manages, once", () => {
+    expect(restrictedAccess({}, people, "Acme")).toEqual({ access: { team: "none", grants: [admins] }, who: "the team's admins (can manage)" } as any);
+    expect(restrictedAccess({ manage: "@ana", use: "@raj,@ana" }, people, "Acme")).toEqual({
+      access: { team: "none", grants: [admins, { to: { user: "u2" }, role: "manage" }, { to: { user: "u3" }, role: "use" }] },
+      who: "the team's admins (can manage), Ana Diaz (can manage), Raj (can use)",
+    } as any);
+  });
+
+  test("a word that names no one is refused, naming the flag when it is empty", () => {
+    expect((restrictedAccess({ manage: "nobody" }, people, "Acme") as { error: string }).error).toContain('No one in Acme is "nobody"');
+    expect((restrictedAccess({ use: "" }, people, "Acme") as { error: string }).error).toContain("--use takes people");
+  });
+
+  test("the preview says what closes and who loses use; on, what is left", () => {
+    const base = { on: false, closing: null, shared: [], open: 3, asked: 0, restricted: 1, everyone: 0, loses: ["Raj"], stored: true };
+    const off = formatAdminsOnly(base, "Acme");
+    for (const part of ["is off in Acme", "3 secrets", "1 secret", "Raj", "until it is rotated"]) expect(off).toContain(part);
+    expect(formatAdminsOnly({ ...base, on: true, closing: { left: 2, stopped: true } }, "Acme")).toContain("2 secrets still open. It stopped");
+    expect(formatAdminsOnly({ ...base, on: true, open: 0, shared: [{ short_id: "sec-3", name: "wifi" }] }, "Acme")).toContain("sec-3  wifi");
   });
 });
