@@ -466,6 +466,31 @@ describe("the order of what waits, and the landing gate", () => {
     expect(await order()).toEqual([SHA2, WAITER, HOLDER, PROBE]);
   });
 
+  test("a red batch's split runs end once another run has the repository's turn, running or queued", async () => {
+    const { t, as, host, team } = await setup();
+    const me = as(host);
+    const [gone, next] = await runs(t, host, team, 2);
+    const [RUNNING, QUEUED, OWN] = [shaN(0xd), shaN(0xe), shaN(0xf)];
+    const lease = (sha: string) => ({ repository: REPO, sha, lane: "linux" as const, event: "pull_request" as const, host: "ci-1", run_id: `${sha.slice(0, 12)}-a` });
+    const turn = (op: "take" | "release", run: string) => me.mutation(api.repoLeases.lease, { repository: REPO, op, token: `tok-${run}`, holder: "a landing", run_id: run });
+    const row = (sha: string) => t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).find((r) => r.sha === sha)!);
+    await turn("take", gone);
+    await me.mutation(api.ciLeases.request, { repository: REPO, sha: RUNNING, landing: `land-probe/${gone}/1`, run_id: gone });
+    await me.mutation(api.ciLeases.request, { repository: REPO, sha: QUEUED, landing: `land-probe/${gone}/2`, run_id: gone });
+    await me.mutation(api.ciLeases.request, { repository: REPO, sha: OWN, landing: `land/${gone}`, run_id: gone });
+    for (const sha of [RUNNING, OWN]) expect(await me.mutation(api.ciLeases.claim, lease(sha))).toMatchObject({ claimed: true });
+    expect(await me.mutation(api.ciLeases.heartbeat, lease(RUNNING))).toMatchObject({ held: true });
+    // Between two turns nobody holds it, and the landing may still come back.
+    await turn("release", gone);
+    expect(await me.mutation(api.ciLeases.heartbeat, lease(RUNNING))).toMatchObject({ held: true });
+    await turn("take", next);
+    expect(await me.mutation(api.ciLeases.heartbeat, lease(RUNNING))).toEqual({ held: false, holder: null });
+    expect(await me.mutation(api.ciLeases.claim, lease(QUEUED))).toMatchObject({ claimed: false, reason: "done" });
+    for (const sha of [RUNNING, QUEUED]) expect(await row(sha)).toMatchObject({ status: "done", conclusion: "superseded: its landing lost the repository's turn", closed_unrun: true });
+    // Its whole batch's own run is judged as before: a verdict there still counts.
+    expect(await me.mutation(api.ciLeases.heartbeat, lease(OWN))).toMatchObject({ held: true });
+  });
+
   test("the holder's landing is offered first behind more older landings than one read takes", async () => {
     const { t, as, host, team } = await setup();
     const [holderRun] = await runs(t, host, team, 1);

@@ -21,7 +21,7 @@ import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
 import { BENCH_MS, LEASE_TTL_MS, MAX_ATTEMPTS, NO_RUN_MS, POOL_RUNS_PER_HOST, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
-import { askedAgain, closeDeletedLanding, closeOlderOfLanding, onNextHead, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
+import { askedAgain, closeDeletedLanding, closeOlderOfLanding, closeUnrun, onNextHead, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
 import { leaseExpired, oldest, shownOf, waitingOn, WAITING_READ } from "./lib/ciWaiting";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
@@ -418,6 +418,7 @@ export const claim = mutation({
       if (row.host === args.host && row.run_id === args.run_id) return { claimed: true as const, lease: view(row, now) };
       return { claimed: false as const, reason: "held" as const, lease: view(row, now) };
     }
+    if (row.status === "queued" && (await endLeftProbe(ctx, row, now))) return { claimed: false as const, reason: "done" as const, lease: view((await ctx.db.get(row._id))!, now) };
     if (row.status === "done" && !args.again) return { claimed: false as const, reason: "done" as const, lease: view(row, now) };
     if (row.status === "running" && row.attempts >= MAX_ATTEMPTS && !args.again) {
       await takeBack(ctx, row, now);
@@ -495,6 +496,20 @@ export async function runRecorded(ctx: any, team: Id<"teams">, a: { repository: 
 }
 
 /**
+ * End a red batch's split run (cli landingCi.ts, land-probe/<run>/<n>) whose landing no longer has the repository's
+ * turn: another run holds it, so nobody reads the answer. The landing takes its own away as it ends, but one that was
+ * killed cannot: on 2026-12-30 five were left, and the next landing waited for a machine behind them.
+ */
+async function endLeftProbe(ctx: any, row: Doc<"ci_leases">, now: number): Promise<boolean> {
+  if (!row.landing?.startsWith("land-probe/") || !row.asked_run_id || row.askers?.length !== 1) return false;
+  const holder = await leaseHolderRun(ctx, row.repository, now);
+  if (!holder || holder === row.asked_run_id) return false;
+  await closeUnrun(ctx, row, "its landing lost the repository's turn", now);
+  if (row.run_id) await closeRunnerRows(ctx, row.repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
+  return true;
+}
+
+/**
  * The holder's run is alive. `held: false` means the sha is no longer its: the run should stop. Being alive holds a job
  * only for NO_RUN_MS: past that, with no run to show, the job goes back to the queue and the host is benched.
  */
@@ -510,6 +525,7 @@ export const heartbeat = mutation({
       console.warn(`ci pool: ${args.host} held ${row.sha.slice(0, 10)} (${row.lane}) for ${Math.round((now - row.claimed_at!) / 1000)}s with no run to show; taken back`);
       return { held: false, holder: null };
     }
+    if (await endLeftProbe(ctx, row, now)) return { held: false, holder: null };
     await ctx.db.patch(row._id, { heartbeat_at: now, updated_at: now });
     return { held: true, holder: row.host };
   },
