@@ -21,14 +21,20 @@ async function readRows(): Promise<AccountUsageRow[]> {
   return [...buildAccountUsage(await loadUsageProfiles(), now), ...buildCodexUsageRows(loadLocalCodexUsageProfiles(), now)];
 }
 
+/** Whether this machine can work now as `agent` and as the other one it could be moved to (hasRoom); null where nothing says. */
+export async function roomsOf(agent: string, read: () => Promise<AccountUsageRow[]> = readRows): Promise<{ own: boolean | null; other: boolean | null }> {
+  const other = OTHER[agent];
+  if (!other) return { own: null, other: null };
+  const rows = await read().catch(() => []);
+  return { own: hasRoom(agent as Hand, rows), other: hasRoom(other, rows) };
+}
+
 /**
  * The agent to start a hand as: the one its station names, or the other one when the named one is known to be out of
  * usage here and the other is known to have room. With both spent, or nothing known, the named one starts and
  * HandRelay moves it as before.
  */
 export async function agentWithRoom(named: string, read: () => Promise<AccountUsageRow[]> = readRows): Promise<string> {
-  const other = OTHER[named];
-  if (!other) return named;
-  const rows = await read().catch(() => []);
-  return hasRoom(named as Hand, rows) === false && hasRoom(other, rows) === true ? other : named;
+  const rooms = await roomsOf(named, read);
+  return rooms.own === false && rooms.other === true ? OTHER[named]! : named;
 }
