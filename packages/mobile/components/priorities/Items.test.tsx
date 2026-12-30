@@ -260,7 +260,7 @@ describe('ItemList', () => {
     const press = (id: string) => TestRenderer.act(() => { one(root, `priorities-item-menu-${id}`).props.onPress(); });
     for (const id of ['w', 'ct-1', 'pl-3']) press(id);
     expect(sheets).toEqual([
-      { title: 'Session w', labels: ['Snooze…', 'Close', 'Not this priority', 'Move to…'] },
+      { title: 'Session w', labels: ['Snooze…', 'Done', 'Not this priority', 'Move to…'] },
       { title: 'Task ct-1', labels: ['Done', 'Drop', 'Low priority'] },
       { title: 'Plan pl-3', labels: ['Done', 'Drop'] },
     ]);

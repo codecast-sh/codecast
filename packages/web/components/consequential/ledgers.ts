@@ -349,15 +349,16 @@ export function answerRaiseLedger(r: { label: string; from: number; to: number; 
  *  kill cancels. `working` names the sessions in flight and `lost` what the
  *  kill cuts off in them (a live turn by default); `queued` counts the
  *  sessions holding queued messages; `subject` names the one session. */
-export function killSessionsLedger(r: { total: number; working: string[]; lost?: string[]; triggers?: string[]; queued?: number; subject?: string }): SwitchLedger {
+export function killSessionsLedger(r: { total: number; working: string[]; lost?: string[]; triggers?: string[]; queued?: number; unchecked?: string[]; subject?: string }): SwitchLedger {
   const w = r.working.length;
+  const u = r.unchecked?.length ?? 0;
   const triggers = r.triggers ?? [];
   const t = triggers.length;
   const q = r.queued ?? 0;
   const few = (xs: string[]) => xs.slice(0, 4).concat(xs.length > 4 ? [`+${xs.length - 4} more`] : []);
   const one = r.total === 1;
   return {
-    name: one ? "Kill session" : `Kill ${r.total} sessions`,
+    name: one ? "Finish session?" : `Finish ${r.total} sessions?`,
     subject: r.subject ?? (w ? `${w} working now` : `${r.total} sessions`),
     shift: ["Running", "Ended"],
     figures: [
@@ -369,9 +370,10 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
       ...(w ? [{ k: "Working", v: plural(w, "session"), list: few(r.working), tone: "warn" as const }, { k: "Lost", v: (r.lost?.length ? r.lost : ["Unfinished turns"]).join(" · "), tone: "warn" as const }] : []),
       ...(t ? [{ k: "Triggers", v: `${plural(t, "trigger")} canceled`, list: few(triggers), tone: "warn" as const }] : []),
       ...(q ? [{ k: "Unsent", v: one ? "Messages dropped" : `Dropped in ${plural(q, "session")}`, tone: "warn" as const }] : []),
+      ...(u ? [{ k: "Not checked", v: one ? "May still be working" : `${plural(u, "session")} may still be working`, list: one ? undefined : few(r.unchecked!), tone: "warn" as const }] : []),
       { k: "To undo", v: w ? "Restore · that work lost" : "Restore · triggers re-arm" },
     ],
-    confirm: one ? "Kill it" : `Kill ${r.total}`,
+    confirm: one ? "Done" : `Finish ${r.total}`,
     keep: w ? "Keep running" : one ? "Keep it" : "Keep them",
   };
 }
