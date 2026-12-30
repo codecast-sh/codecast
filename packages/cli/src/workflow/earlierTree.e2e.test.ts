@@ -199,4 +199,32 @@ describe("an earlier run's worktree on another branch, taken over by a new run",
     expect(git(w.here, "show", "--name-only", "--format=%s", "other").split("\n").filter(Boolean)).toEqual(["Left uncommitted by an earlier run on ct-1", "a.txt", "b.txt", "c.txt"]);
     expect(git(readState(w.here, slug)!.path, "symbolic-ref", "--short", "HEAD")).toBe("wanted");
   });
+
+  test("a file staged past an ignore rule is kept with the rest", async () => {
+    const w = await world("forced");
+    fs.appendFileSync(path.join(w.here, ".git", "info", "exclude"), "*.log\n");
+    write(w.tree, "keep.log", "kept\n");
+    git(w.tree, "add", "-f", "keep.log");
+    write(w.tree, "noise.log", "left out\n");
+    w.wrote("jx7hand0000", "a.txt", "b.txt", "c.txt", "keep.log");
+    await w.takeOver();
+    expect(git(w.here, "show", "--name-only", "--format=", "other").split("\n")).toEqual(["a.txt", "b.txt", "c.txt", "keep.log"]);
+    expect(git(w.here, "show", "other:keep.log")).toBe("kept");
+  });
+
+  test("on a machine held as a whole a retry on the change's own branch goes on, while a path held by name still refuses it", async () => {
+    const w = await world("line-host");
+    git(w.tree, "reset", "-q", "--hard");
+    git(w.tree, "clean", "-qfd");
+    const list = path.join(process.env.CODECAST_DIR!, "host-trees.json");
+    const again = () => putChangeInWorktree(w.here, slug, w.tree, { branch: "other", tip: git(w.here, "rev-parse", "other") }, "ct-1", async () => { await acquireWorkspace(w.here, slug, { branch: "other", skipPool: true }); }, hands);
+    fs.writeFileSync(list, JSON.stringify({ hold: { host: "line host" } }));
+    await again();
+    expect(readState(w.here, slug)!.path).toBe(w.tree);
+    expect(git(w.tree, "symbolic-ref", "--short", "HEAD")).toBe("other");
+    // Another branch means releasing the tree, which the hold on the host forbids.
+    await expect(w.takeOver()).rejects.toThrow("never-touch list: line host");
+    fs.writeFileSync(list, JSON.stringify({ hold: { host: "line host", paths: [{ path: w.tree, reason: "saved work" }] } }));
+    await expect(again()).rejects.toThrow("never-touch list: saved work");
+  });
 });
