@@ -1,6 +1,8 @@
 // Both halves of a password reset under the real auth root, whose boundary
 // remounts everything when the signed-in account changes.
 import "fake-indexeddb/auto";
+import { PASSWORD_CHANGED } from "@codecast/shared/contracts/signIn";
+import { ConvexError } from "convex/values";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -119,4 +121,16 @@ test("a link that lost its code offers a new one", async () => {
   await show("/reset-password?email=ada%40example.com");
   expect(document.querySelector("form")).toBeNull();
   expect(document.querySelector("a")!.getAttribute("href")).toBe("/forgot-password");
+});
+
+test("a completed reset offers sign-in with the link address without asking for the code again", async () => {
+  await show("/reset-password#email=ada%2Bdev%40example.com&token=X9Y8Z7");
+  await type("newPassword", "correct horse");
+  await type("confirmPassword", "correct horse");
+  answer = new ConvexError(PASSWORD_CHANGED);
+  await submit();
+  expect(document.querySelector("[role=status]")?.textContent).toBe(PASSWORD_CHANGED);
+  expect(document.querySelector("form")).toBeNull();
+  expect(document.querySelector("a")?.getAttribute("href")).toBe("/login?login_hint=ada%2Bdev%40example.com");
+  expect(left).toEqual([]);
 });
