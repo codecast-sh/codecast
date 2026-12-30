@@ -197,6 +197,11 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     expect(g.edges.filter((e) => e.to === "direct_review").map((e) => e.from)).toEqual(["start"]);
     // A finding is always fixed, by the change's session or a hand of the run's own; it never stops the change.
     expect(g.edges.filter((e) => e.from === "direct_review" && /changes/.test(e.condition ?? "")).map((e) => [e.to, e.condition])).toEqual([["direct_revise", "review_verdict = changes"]]);
+    // So are a conflict and a red CI at Land.
+    for (const [to, exit] of [["direct_conflict", "conflict"], ["direct_ci_red", "unshipped"]]) {
+      const into = g.edges.filter((e) => e.to === to).map((e) => e.condition ?? "");
+      expect([to, into.length > 0, into.every((c) => c.includes(`= ${exit}`) && !c.includes("change_conversation"))]).toEqual([to, true, true]);
+    }
     expect(g.edges.filter((e) => e.to === "land").map((e) => [e.from, e.condition])).toEqual([["direct_ci", "outcome = success"]]);
     expect(g.nodes.get("direct_review")!.prompt).toContain("You are the only review.");
     expect(g.nodes.get("direct_review")).toMatchObject({ agent: "codex", reviewer: true, backend: "session" });

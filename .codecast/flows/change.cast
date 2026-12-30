@@ -36,6 +36,11 @@ digraph change {
   direct_ci -> land [condition="outcome = success", label="passed"]
   direct_ci -> checks_fix [condition="outcome = failure and direct_ci.exit_code = 1", label="CI red"]
   direct_ci -> direct_untested [condition="outcome = failure", label="not tested"]
+  // A conflict or a red CI at Land is fixed too on a change from no session: ct-122033 stopped for good on a conflict
+  // in one file (2026-12-30), and nobody was told.
+  land -> direct_deploy [condition="outcome = success"]
+  land -> direct_conflict [condition="outcome = failure and land.exit = conflict", label="conflicts with main"]
+  land -> direct_ci_red [condition="outcome = failure and land.exit = unshipped and land__ship.exit_code = 7", label="CI red on the landing"]
   direct_revise -> direct_ci
   checks_fix -> direct_ci
   direct_conflict -> direct_ci
