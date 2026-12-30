@@ -81,7 +81,9 @@ async function closeOrKeep<P extends ClosePlan>(terminal: string, sessionId: str
   const launchers = new Set<number>();
   for (let p = procs.find((r) => r.pid === agent.ppid); p && p.pid !== panePid && launchers.size < 5; p = procs.find((r) => r.pid === p!.ppid)) launchers.add(p.pid);
   const server = plan.serverPid ? { pid: plan.serverPid, panes: plan.roots.filter((root) => root !== plan.serverPid) } : undefined;
-  if (plan.sideSessions.length || parkTargetsBeyondAgent(plan.targets, procs, { panePid, agentPid, server }).some((p) => !launchers.has(p.pid))) return "something else runs in it";
+  // A command of the agent's that ended since the plan was read is nothing else running.
+  const running = plan.targets.filter((t) => procs.some((p) => p.pid === t.pid));
+  if (plan.sideSessions.length || parkTargetsBeyondAgent(running, procs, { panePid, agentPid, server }).some((p) => !launchers.has(p.pid))) return "something else runs in it";
   const busy = deps.busy((await deps.tmux(["capture-pane", "-p", "-J", "-t", target, "-S", "-25"])).stdout);
   if (busy) return `it is not idle (${busy})`;
   const draft = await deps.draft(terminal);

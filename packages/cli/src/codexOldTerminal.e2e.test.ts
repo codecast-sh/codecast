@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { closeOldCodexTerminals, codexSessionStartMs, stampRunTerminal } from "./codexOldTerminal.js";
 import { hibernationConcurrencyForTests as h } from "./daemon.js";
 import { generateCodexJsonl, writeCodexSession } from "./jsonlGenerator.js";
-import { snapshotProcessTableAsync } from "./processTable.js";
+import { snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { hasTmux, tmuxRun, tmuxRunAsync } from "./tmux.js";
 import { runningTriggerRuns } from "./triggerPane.js";
@@ -24,6 +24,24 @@ const sessionAt = (ms: number) => {
 test("a session's start is read from its id", () => {
   expect(codexSessionStartMs(sessionAt(1798571013000))).toBe(1798571013000);
   expect(codexSessionStartMs("2f1c8a52-9f0e-4c59-8d0c-0d7a5b1c2e3f")).toBeNull();
+});
+
+test("a command that ends while the terminal is checked does not keep it open; one that still runs does", async () => {
+  const row = (pid: number, ppid: number, command: string) => ({ pid, ppid, pgid: pid, startedAt: "Wed Dec 30 16:00:00 2026", command }) as ProcRow;
+  const [shell, codex, ended, server] = [row(100, 1, "bash"), row(200, 100, "codex"), row(300, 200, "sleep 1"), row(400, 1, "vite")];
+  const id = sessionAt(Date.now());
+  const close = async (targets: ProcRow[], processes: ProcRow[]) => {
+    const said: string[] = [];
+    await closeOldCodexTerminals(id, "cx-resume-new", {
+      tmux: async ([verb]) => ({ stdout: verb === "list-sessions" ? `ct-codex-1||${id}\n` : verb === "list-panes" ? `0|0|1|$1|%1|100||${id}\n` : verb === "if-shell" ? "closed\n" : "" }),
+      runGoesOn: () => false, agentPid: async () => 200, processes: async () => processes,
+      plan: async () => ({ targets, complete: true, roots: [100], sideSessions: [] }),
+      busy: () => null, draft: async () => "", locked: (_, fn) => fn(), closed: async () => {}, log: (line) => { said.push(line); },
+    });
+    return said.join();
+  };
+  expect(await close([shell, codex, ended], [shell, codex])).toStartWith("Closed ct-codex-1:");
+  expect(await close([shell, codex, server], [shell, codex, server])).toEndWith("something else runs in it");
 });
 
 describe.skipIf(!hasTmux())("resuming a Codex session whose trigger run left its terminal open", () => {
