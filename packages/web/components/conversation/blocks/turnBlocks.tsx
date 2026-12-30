@@ -501,8 +501,11 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const indent = bubble ? "" : "pl-8";
   const gutter = bubble ? "" : "ml-8";
 
+  // A send during a turn is already in the transcript. The hatch reads as a
+  // message that never went out, for as long as the turn lasts.
+  const pendingChrome = isPending && bannerState !== "in_turn";
   return (
-    <div data-cc-message="user" data-cc-bubble={bubble ? "" : undefined} id={`msg-${messageId}`} className={`group relative scroll-mt-20 ${bubble ? `ml-auto w-fit max-w-[84%] mt-4 mb-2 px-3.5 py-2 rounded-[18px] rounded-br-[5px]` : `-mx-4 px-4 py-4 rounded-lg ${effectivelyCollapsed ? "mb-2" : "mb-6"}`} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/15 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : bubble ? "bg-sol-blue/15" : "bg-sol-blue/10 border border-sol-blue/30 modern:bg-sol-bg-alt modern:border-transparent"} ${isPending ? "opacity-80 pending-stripes" : ""}`} style={{ '--image-fade-bg': 'color-mix(in srgb, var(--sol-blue) 10%, var(--sol-bg))' } as React.CSSProperties} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)}>
+    <div data-cc-message="user" data-cc-bubble={bubble ? "" : undefined} id={`msg-${messageId}`} className={`group relative scroll-mt-20 ${bubble ? `ml-auto w-fit max-w-[84%] mt-4 mb-2 px-3.5 py-2 rounded-[18px] rounded-br-[5px]` : `-mx-4 px-4 py-4 rounded-lg ${effectivelyCollapsed ? "mb-2" : "mb-6"}`} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/15 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : bubble ? "bg-sol-blue/15" : "bg-sol-blue/10 border border-sol-blue/30 modern:bg-sol-bg-alt modern:border-transparent"} ${pendingChrome ? "opacity-80 pending-stripes" : ""}`} style={{ '--image-fade-bg': 'color-mix(in srgb, var(--sol-blue) 10%, var(--sol-bg))' } as React.CSSProperties} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)}>
       {rewinding && conversationId && messageUuid && (
         <RewindReview
           planId={rewinding}

@@ -147,3 +147,29 @@ describe("buildCompositeTimeline", () => {
     expect(typesOf(items)).toEqual(["message", "commit"]);
   });
 });
+
+it("normalizes a user body once while deduplicating and suppressing blank rows", () => {
+  let reads = 0;
+  const user = { ...msg("body", 1), get content() { reads++; return "  Prompt  "; } };
+  const result = buildCompositeTimeline([user], [], []);
+  expect(result).toHaveLength(1);
+  expect(result[0].data).toBe(user);
+  expect(reads).toBe(1);
+});
+
+it("appending a pending prompt does not re-sort the persisted timeline", () => {
+  let reads = 0;
+  const base: TimelineItem[] = Array.from({ length: 500 }, (_, i) => ({ type: "message", data: msg(String(i), i), get timestamp() { reads++; return i; } }));
+  const next = mergeTimelineMessages(base, [msg("pending", 501)]);
+  expect(next).toHaveLength(501);
+  expect(next[500].data._id).toBe("pending");
+  expect(reads).toBe(1);
+  expect(next[0]).toBe(base[0]);
+});
+
+it("a message-only timeline does not scan timestamps for git-window clipping", () => {
+  let reads = 0;
+  const message = { ...msg("assistant", 1), role: "assistant", get timestamp() { reads++; return 1; } };
+  expect(buildCompositeTimeline([message], [], [], [], { hasMoreAbove: true })).toHaveLength(1);
+  expect(reads).toBe(1);
+});
