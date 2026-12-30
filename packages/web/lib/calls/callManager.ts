@@ -454,8 +454,7 @@ const retryJoinHere = (roomKey: string) =>
 async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   if (opts?.intent === "deliberate" && huddleInOtherWindow() && await focusExistingHuddle()) return;
   if (!convex) return opts?.intent === "deliberate" ? failUnready(roomKey, () => joinCallHere(roomKey, { ...opts, micTrack: undefined })) : undefined;
-  const stopping = opts?.intent === "deliberate" ? seatPressed(roomKey) : null;
-  if (stopping && !(await stopping)) return;
+  if (opts?.intent === "deliberate") seatPressed(roomKey);
   // A person stepping into a room the walkie holds IS the upgrade, whichever
   // button they pressed to do it (bindWalkieUpgrade). Decided before either
   // path below, so the engine's clock is stopped before any await.
@@ -1427,6 +1426,12 @@ export function releaseRing(invite: { _id: unknown }): void {
 /** The room of a ring the person has answered and the server has not yet. */
 let answering: { roomKey: string; press: number } | null = null;
 
+// Answering over a listen can leave every field of the call slice unchanged.
+let onAnswerChange: (() => void) | undefined;
+export function bindAnswerChange(cb: () => void): void {
+  onAnswerChange = cb;
+}
+
 /** Is this call the person's by their own press: joined, handed over from
  *  another window, or a ring they are answering? */
 export function callChosen(roomKey: string | null): boolean {
@@ -1453,6 +1458,7 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
   if (!seated) setCall({ phase: "connecting", roomKey, error: null, errorFix: null, speaking: [] });
   const press = newSeatPress();
   answering = { roomKey, press };
+  onAnswerChange?.();
   try {
     const res = await convex.mutation(api.calls.respondInvite, {
       invite_id: inviteId,
@@ -1492,7 +1498,10 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
     setCall({ phase: "error", error: humanizeConvexError(err, "Could not join the huddle") });
     rememberFailedAsk(roomKey, () => acceptInviteHere(inviteId, roomKey, true));
   } finally {
-    if (answering?.press === press) answering = null;
+    if (answering?.press === press) {
+      answering = null;
+      onAnswerChange?.();
+    }
   }
 }
 

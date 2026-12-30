@@ -24,7 +24,7 @@ mock.module("../calls/asrPipe", () => ({
   ...realAsrPipe,
   openAsrPipe: (opts: any) => {
     heard = (text) => opts.events.onUtterance({ text });
-    return { speaking: false, finish: () => finishing, close() {} };
+    return { speaking: false, finish: () => { heard = null; return finishing; }, close() {} };
   },
 }));
 
@@ -32,7 +32,8 @@ const callManager = await import("../calls/callManager");
 const walkie = await import("../calls/walkie");
 const { otherJoinedLive } = await import("../../hooks/useWalkie");
 const { observeWalkieUpgrade } = await import("../../hooks/useWalkieSync");
-const { shell } = await import("../../test-helpers/voiceHostShell");
+const { memberHuddleGesture } = await import("../../components/presence/useMemberHuddle");
+const { shell, ROLE } = await import("../../test-helpers/voiceHostShell");
 
 const A = "dm:me:ann";
 const B = "channel:huddle";
@@ -143,6 +144,59 @@ describe("a listening seat holds nobody back", () => {
     await staysInB();
   });
 });
+
+// Read the card from a remote window using only the host's last report.
+function remoteCard() {
+  let mirror!: import("../desktop").VoiceMirror;
+  host.bridge.voiceMirror = (value: typeof mirror) => { mirror = value; };
+  walkie.publishVoiceMirror();
+  const read = () => {
+    host.bridge.isCallPanelWindow = false;
+    host.role({ ...ROLE, voiceWindow: true });
+    try {
+      walkie.applyVoiceMirror(mirror);
+      return memberHuddleGesture({
+        elsewhere: true, callHere: walkie.walkieCallState().roomKey, callKnown: true,
+        ownCall: walkie.onOwnCall(), ownRoom: null, ownRoomLive: false, myCall: null,
+        addTo: null, inRoomKey: B, lockedRoomKey: undefined, knocked: false, displayName: "Cy",
+      });
+    } finally {
+      host.bridge.isCallPanelWindow = true;
+      host.role(ROLE);
+    }
+  };
+  return read;
+}
+
+for (const choice of ["handoff", "answer"] as const) {
+  test(`the card switches only with visible permission after ${choice} over a listen`, async () => {
+    await listenToAnn();
+    const read = remoteCard();
+    const stale = read();
+    expect(stale.label).toBe("Join huddle");
+    let resolve!: () => void;
+    const held = new Promise<void>((r) => { resolve = r; });
+    callManager.bindConvex({ ...convex, mutation: async (fn: any, args: any) => {
+      if (getFunctionName(fn).endsWith("respondInvite")) await held;
+      return convex.mutation(fn, args);
+    } });
+    const answer = choice === "answer" ? walkie.runVoiceCommand("acceptInvite", ["in1", A]) : null;
+    if (!answer) await callManager.takeOverCall({ roomKey: A, mic: true, camera: false });
+    try {
+      const current = read();
+      expect(current.label).toBe("Switch huddle");
+      for (const card of [stale, current]) {
+        if (card.act.kind !== "join") throw new Error("missing card action");
+        await join(card.act.roomKey, { switchRoom: card.act.switchRoom });
+        if (card === stale) expect(S().call.roomKey).toBe(A);
+      }
+    } finally {
+      resolve();
+      await answer;
+    }
+    await staysInB();
+  });
+}
 
 describe("a call joined on purpose", () => {
   const ways: Array<[string, () => Promise<unknown>]> = [
@@ -363,27 +417,64 @@ describe("a Join pressed while the person is talking into a burst", () => {
     });
   });
 
+  async function holdMessageStart() {
+    let opened!: () => void;
+    const held = new Promise<void>((resolve) => { opened = resolve; });
+    walkie.bindWalkie({ ...convex, mutation: async (fn: any, args: any) => {
+      if (getFunctionName(fn).endsWith("startVoiceBurst")) await held;
+      return convex.mutation(fn, args);
+    } });
+    const starting = walkie.runVoiceCommand("startBurst", ["c1", A, "burst-1"]);
+    await until("heard live", () => !!walkie.getWalkieStatus().sending?.heardLive);
+    return { opened, starting };
+  }
+
+  test("Switch cuts capture and leaves A before the server opens the message", async () => {
+    let stopped = false;
+    let flush = () => {};
+    const restoreMedia = replaceGlobals({
+      MediaStream: class {},
+      MediaRecorder: class {
+        onstop = () => {};
+        start() {}
+        stop() { stopped = true; flush = this.onstop; }
+      },
+    });
+    const { opened, starting } = await holdMessageStart().finally(restoreMedia);
+    heard!("on my way");
+    skew += 2000;
+    const switching = join(B, { switchRoom: true });
+    heard?.("private words in B");
+    try {
+      expect(stopped).toBe(true);
+      expect(S().call.roomKey).toBe(B);
+      expect(FakeRoom.made[0].state).toBe(ConnectionState.Disconnected);
+      expect(walkie.getWalkieStatus().sending).toBeNull();
+      await seatedIn(B);
+    } finally {
+      flush();
+      opened();
+      await Promise.all([starting, switching]);
+    }
+    await until("message landed", () => named("finalizeVoiceBurst").length > 0);
+    expect(named("finalizeVoiceBurst").map((c) => c.args.content)).toEqual(["on my way"]);
+    expect(S().call).toMatchObject({ roomKey: B, muted: false });
+  });
+
   for (const [name, end] of [
     ["End", () => walkie.runVoiceCommand("leaveCall", [A, true])],
     ["End on the walkie's card", () => walkie.runVoiceCommand("endWalkie", [])],
   ] as const) {
-    test(`${name}, pressed while a burst still being set up holds the switch, wins over it`, async () => {
-      let opened!: () => void;
-      const held = new Promise<void>((r) => { opened = r; });
-      callManager.bindConvex(convex);
-      walkie.bindWalkie({ ...convex, mutation: async (fn: any, args: any) => {
-        if (getFunctionName(fn).endsWith("startVoiceBurst")) await held;
-        return convex.mutation(fn, args);
-      } });
-      void walkie.runVoiceCommand("startBurst", ["c1", A, "burst-1"]);
-      await until("heard live", () => !!walkie.getWalkieStatus().sending?.heardLive);
+    test(`${name}, pressed immediately after Switch leaves B even while A is opening its message`, async () => {
+      const { opened, starting } = await holdMessageStart();
       const switching = join(B, { switchRoom: true });
       const ending = end();
       opened();
-      await Promise.all([switching, ending]);
+      await Promise.all([starting, switching, ending]);
       await new Promise((r) => setTimeout(r, 20));
       expect(S().call.phase).toBe("idle");
-      expect(named("joinRoom").map((c) => c.args.room_key)).toEqual([A]);
+      expect(named("joinRoom").map((c) => c.args.room_key)).toEqual([A, B]);
+      expect(named("leaveRoom").at(-1)?.args.room_key).toBe(B);
     });
   }
 });
