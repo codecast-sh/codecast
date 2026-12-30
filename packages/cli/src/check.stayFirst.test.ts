@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { checkProject, COLD_BUILDS_ENV, listQueue, queueDir, readWatchState, STAY_FIRST_ENV, watchDir, watcherIdentity, writeWatchState } from "./check.js";
+import { startWhenSlotFrees } from "./checkCapacity.js";
 import { checkElsewhere } from "./checkElsewhere.js";
 import { leavePlaces, QUEUE_HOLDER_ENV } from "./checkPlaces.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
@@ -162,6 +163,55 @@ describe("the ask first in line stays while a first pass runs", () => {
       finish();
       expect((await ask("second")).kind).toBe("answered");
       expect(line()).toEqual(["first"]);
+    }, 60_000);
+
+    for (const checker of ["bun", "watcher"] as const) test(`${checker}: two holders agree when the first moves to another project`, async () => {
+      const other = Bun.spawn(["sleep", "120"]);
+      const savedCap = process.env.CAST_CHECK_BUN_RUNS;
+      process.env.CAST_CHECK_BUN_RUNS = "1";
+      if (checker === "bun") writeWatchState(watchDir("/tree", "running"), {
+        ...readWatchState(watchDir("/tree", "running"))!, checker: "bun",
+      });
+      const pending: Promise<string>[] = [];
+      const askDirect = (name: string, holder: number, queueWaitMs: number) => {
+        process.env[QUEUE_HOLDER_ENV] = String(holder);
+        const result = startWhenSlotFrees({ name, tsconfig: "x" }, "/tree", {
+          start, note: () => {}, kill: () => {}, maxWatchers: 16,
+          deadline: Date.now() + 30_000, queueWaitMs,
+          ...(checker === "bun" ? { bunRun: 1 } : {}),
+        }).then(() => "answered", (e) => e.kind as string);
+        pending.push(result);
+        return result;
+      };
+      try {
+        expect(await askDirect("first", waiter.pid, 500)).toBe("busy");
+        if (checker === "watcher") {
+          // A place retained by a CLI from before the explicit flag.
+          const file = listQueue()[0]!.file;
+          const ticket = JSON.parse(fs.readFileSync(file, "utf-8"));
+          delete ticket.retained;
+          fs.writeFileSync(file, JSON.stringify(ticket));
+        }
+        const behind = askDirect("behind", other.pid, 12_000);
+        await pollUntil(() => line().join() === "first,behind", "the second holder joining");
+        // Free the one slot, then move the oldest holder onto another project.
+        if (checker === "watcher") finish();
+        if (checker === "bun") fs.rmSync(`${watchDir("/tree", "running")}/state.json`, { force: true });
+        const next = askDirect("second", waiter.pid, 12_000);
+        await pollUntil(() => started.length > 0, "a free slot claimed without the queue deadline", { ms: 5_000 });
+        expect(started[0]).toBe("second");
+        expect(await next).toBe("answered");
+        // A's retained place remains between asks, still before the other holder.
+        expect(line()).toEqual(["first", "behind"]);
+        leavePlaces(() => false, waiter.pid);
+        expect(await behind).toBe("answered");
+      } finally {
+        other.kill();
+        await other.exited;
+        await Promise.all(pending);
+        if (savedCap === undefined) delete process.env.CAST_CHECK_BUN_RUNS;
+        else process.env.CAST_CHECK_BUN_RUNS = savedCap;
+      }
     }, 60_000);
 
     test("it is out of line while a host checks for it, back when the host has no answer, and gone with one", async () => {

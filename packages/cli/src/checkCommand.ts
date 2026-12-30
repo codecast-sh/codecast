@@ -96,6 +96,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       if (short) unfit.push({ project: t.name, failure: new CheckFailure(`this machine cannot hold the ${t.name} typecheck`, "no-room", { short }) });
     }
   }
+  leavePlaces((t) => t.root !== root || !unfit.some((x) => x.project === t.project));
   const over = new AbortController();
   const sent = unfit.length ? sendUnfit(root, unfit, realDeps(root, note, over.signal), needOf) : null;
   const orEnd = sent?.orEnd ?? (<T>(ask: () => Promise<T>) => ask());
@@ -221,7 +222,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // With no verdict, every project still without one, on a line a script can read: the hint names one kind only.
   const unjudged = code !== 0 && code !== 1 ? unjudgedOf(outcomes) : [];
   if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
-  leavePlaces((t) => unjudged.includes(t.project));
+  leavePlaces((t) => unjudged.includes(t.project) && !outcomes.some((x) => x.project === t.project && "failure" in x && x.failure.kind === "no-room"));
   // A pass that runs on is no check that only waits: flow-check.sh puts no mark up for it (stationQueue.ts).
   const here = await noteRunning();
   for (const [line, on] of [[STILL_RUNNING, here], [STILL_ON_HOST, [...queueMark.onHost]]] as const) {

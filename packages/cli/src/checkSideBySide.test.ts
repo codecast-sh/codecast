@@ -152,6 +152,22 @@ describe("the verdicts of programs run side by side", () => {
     }
   });
 
+  test("a no-room answer releases a waiter's earlier place", async () => {
+    const holder = Bun.spawn(["sleep", "60"]);
+    process.env[QUEUE_HOLDER_ENV] = String(holder.pid);
+    try {
+      fs.mkdirSync(queueDir(), { recursive: true });
+      fs.writeFileSync(path.join(queueDir(), "cli.json"), JSON.stringify({
+        pid: holder.pid, holder: holder.pid, root: "/tree", project: "cli", at: 1,
+      }));
+      await run(["cli"], {}, { ask: async () => { throw new CheckFailure("not enough memory here", "no-room"); } });
+      expect(listQueue()).toEqual([]);
+    } finally {
+      delete process.env[QUEUE_HOLDER_ENV];
+      holder.kill();
+    }
+  });
+
   test("one program's errors, and another's failure, leave the rest their verdicts, in the order asked", async () => {
     let flying = 0, most = 0;
     const { code, out } = await run(["cli", "web", "convex"], { json: true }, {
