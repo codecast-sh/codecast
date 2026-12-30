@@ -47,7 +47,9 @@ async function stampedRow(ctx: { db: any }, row: Row, scope: Scope): Promise<Row
  * How the stamp of `card` changes who may open each closed page published with it (lib/cardPages memberGateAdmits: a
  * card_gate page with no team_gate opens to the team decisionPageTeam names for any of its cards). Each page is
  * judged with every card on it as this backfill would leave it, and counted at the first card on it the backfill
- * stamps, so a page is counted once however many of its cards are stamped.
+ * stamps that still names the page (decisionPageSlugs), so a page is counted once however many of its cards are
+ * stamped. A page is found only through a stamped card that names it: pages named by no stamped card any more (republished
+ * for a later card, an option removed) are not counted, though memberGateAdmits asks card_gate alone.
  */
 async function pageChanges(ctx: { db: any }, card: Row, scope: Scope): Promise<{ opens: number; closes: number } | "unread"> {
   const slugs = [...new Set(decisionPageSlugs(card))];
@@ -62,7 +64,7 @@ async function pageChanges(ctx: { db: any }, card: Row, scope: Scope): Promise<{
       const row: Row | null = await ctx.db.get(id);
       if (!row) continue;
       const stamped = await stampedRow(ctx, row, scope);
-      if (stamped && !first) first = row._id;
+      if (stamped && !first && decisionPageSlugs(row).includes(page.slug)) first = row._id;
       const now = await decisionPageTeam(ctx, row);
       const then = stamped ? await decisionPageTeam(ctx, stamped) : now;
       if (now) before.add(String(now));
