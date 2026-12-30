@@ -49,7 +49,8 @@ export function textHash(text: string): string {
 export async function editableGraph(ctx: any, userId: Id<"users">, workflowId: Id<"workflows">): Promise<Doc<"workflows"> & { origin: NonNullable<Doc<"workflows">["origin"]> }> {
   const drawn: Doc<"workflows"> | null = await ctx.db.get(workflowId);
   if (!drawn) throw new ConvexError("This graph is not saved in codecast");
-  const own: Doc<"workflows"> | null = drawn.user_id === userId && (await holdsFlow(ctx, userId, drawn))
+  if (drawn.user_id === userId && !(await holdsFlow(ctx, userId, drawn))) throw new ConvexError("This graph is no longer editable here");
+  const own: Doc<"workflows"> | null = drawn.user_id === userId
     ? drawn
     : await flowBySlug(ctx, userId, drawn.slug);
   // A teammate's graph and the viewer's own row share only a slug: they are one graph when both
@@ -299,7 +300,7 @@ export const versions = query({
     if (!userId) return [];
     const row = await ctx.db.get(args.workflow_id);
     if (!row) return [];
-    if (row.user_id !== userId) {
+    if (row.user_id !== userId || !(await holdsFlow(ctx, userId, row))) {
       const runs = await ctx.db.query("workflow_runs").withIndex("by_workflow_id", (q) => q.eq("workflow_id", args.workflow_id)).order("desc").take(5);
       let readable = false;
       for (const r of runs) if (await canReadRun(ctx, userId, r)) { readable = true; break; }
@@ -348,7 +349,7 @@ async function machineName(ctx: any, userId: Id<"users">, deviceId: string | und
  */
 async function graphHome(ctx: any, userId: Id<"users">, row: Doc<"workflows">) {
   const runs: Doc<"workflow_runs">[] = await ctx.db.query("workflow_runs").withIndex("by_workflow_id", (q: any) => q.eq("workflow_id", row._id)).order("desc").take(5);
-  if (row.user_id !== userId) {
+  if (row.user_id !== userId || !(await holdsFlow(ctx, userId, row))) {
     let readable = false;
     for (const r of runs) if (await canReadRun(ctx, userId, r)) { readable = true; break; }
     if (!readable) return null;

@@ -7,7 +7,6 @@
 // regret-free merge rate and each check station's miss rate.
 
 import { v } from "convex/values";
-import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
@@ -57,18 +56,28 @@ export async function recordCore(ctx: any, userId: Id<"users">, args: { team_id:
   // Who wrote each new change: the blame resolver's tiers (trailer, commits row, stored hash, subject and time).
   const fresh: typeof args.changes = [];
   for (const c of args.changes) if (!(await rowOf(c.sha))) fresh.push(c);
+  // Attribution and main_at lookups spend one transaction budget for commit rows.
+  const caches = newResolveCaches();
+  // Keep only the first matching repository timestamp, never the large patches.
+  const mainAt = new Map<string, number | undefined>();
+  const remember = (row: Doc<"commits">) => {
+    if (row.repository === repository && !mainAt.has(row.sha)) mainAt.set(row.sha, row.main_at);
+  };
   const resolved = fresh.length
-    ? await resolveCommitSessions(ctx, userId, fresh.map((c) => ({ sha: c.sha.toLowerCase(), summary: c.subject, author_time: c.committed_at, ...(c.session ? { session: c.session } : {}) })), newResolveCaches())
+    ? await resolveCommitSessions(ctx, userId, fresh.map((c) => ({ sha: c.sha.toLowerCase(), summary: c.subject, author_time: c.committed_at, ...(c.session ? { session: c.session } : {}) })), caches, remember)
     : {};
   let inserted = 0, linked = 0;
-  const findCommit = finderWithin(PAGE_BYTES);
   for (const c of fresh) {
     const sha = c.sha.toLowerCase();
     const s: any = resolved[sha];
-    const commit = await findCommit<Doc<"commits">>(ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)), (r) => r.repository === repository);
+    // A trailer or another repository's session can end attribution before our row.
+    if (!mainAt.has(sha)) {
+      const commit = await caches.findCommit<Doc<"commits">>(ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)), (r) => r.repository === repository);
+      if (commit) remember(commit);
+    }
     await ctx.db.insert("landed_changes", {
       workspace, team_id: args.team_id, repository, sha, subject: c.subject.slice(0, 300),
-      landed_at: commit?.main_at ?? c.committed_at,
+      landed_at: mainAt.get(sha) ?? c.committed_at,
       ...(s?.conversation_id ? { conversation_id: s.conversation_id } : {}),
       ...(s?.run_id ? { run_id: s.run_id } : {}),
       ...(s?.role_id ? { role_id: s.role_id } : {}),

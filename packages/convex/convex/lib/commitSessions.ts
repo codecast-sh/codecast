@@ -141,6 +141,7 @@ export async function resolveCommitSessions(
   viewer: BlameViewer,
   descriptors: CommitDescriptor[],
   caches: ResolveCaches = newResolveCaches(),
+  onCommit?: (row: Doc<"commits">) => void,
 ): Promise<Record<string, ResolvedSession>> {
   const byKey = new Map<string, CommitDescriptor>();
   for (const d of descriptors) byKey.set(d.sha.toLowerCase(), d);
@@ -160,6 +161,7 @@ export async function resolveCommitSessions(
       via = "commit";
       const named: AsyncIterable<Doc<"commits">> = ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha));
       await caches.findCommit(named, async (row) => {
+        onCommit?.(row);
         if (row.conversation_id) conv = await accessibleConversation(ctx, viewer, caches.conversations, row.conversation_id);
         return !!conv;
       });

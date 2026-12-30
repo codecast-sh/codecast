@@ -23,7 +23,7 @@ export async function rowsWithin<T>(query: AsyncIterable<T>, room: Room, enough?
     rows.push(row);
     room.rows -= 1;
     room.bytes -= getConvexSize(row as any);
-    if (room.rows <= 0 || room.bytes <= 0 || (await enough?.(row))) break;
+    if ((await enough?.(row)) || room.rows <= 0 || room.bytes <= 0) break;
   }
   return rows;
 }
