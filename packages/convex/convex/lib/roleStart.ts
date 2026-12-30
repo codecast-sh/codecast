@@ -84,7 +84,7 @@ export async function gateRoleCaps(ctx: { db: any }, role: any, opts: { review?:
 
 // One row per hand, never a write to the role: concurrent spawns under one
 // role all read the role row (lib/orgCaps addRoleHand).
-async function countHand(ctx: { db: any }, role: any, conversationId: Id<"conversations">): Promise<void> {
+export async function countHand(ctx: { db: any }, role: any, conversationId: Id<"conversations">): Promise<void> {
   await addRoleHand(ctx, role._id, conversationId, Date.now());
 }
 
