@@ -35,7 +35,6 @@ import {
   AUTO_SWITCH_CODEX_CONTINUE_KEY,
   AUTO_SWITCH_ATTEMPT_EVIDENCE_MS,
   AUTO_SWITCH_PROBE_RETRY_MS,
-  AUTO_SWITCH_ATTEMPT_EVIDENCE_MS,
   resetCreditAttemptKey,
   authRestartAttemptKey,
   AUTO_CONTINUE_WINDOW_MS,
@@ -447,9 +446,11 @@ export const requestAccountSwitch = mutation({
         codex_pending: { command, at: now, to, resume, keys: ["codex:" + profile] },
         // A card press belongs to that session's command row. A fleet-wide
         // action would tell every other parked session it was resuming too.
-        ...(resume ? {} : { last_action: "codex_switch:" + profile, last_action_at: now }),
+        // The shared action and timestamp also anchor a manual Claude hold.
+        ...(resume || (current.last_action === "manual" && current.last_decision?.kind === "switch")
+          ? {} : { last_action: "codex_switch:" + profile, last_action_at: now }),
       } });
-      await ctx.scheduler.runAt(retry, internal.accountSwitch.autoSwitchCheck, { user_id: userId });
+      await ctx.scheduler.runAt(retry, internal.accountSwitch.autoSwitchCheck, { user_id: userId, codex_command: command });
       return { devices: 1, conversations: resume ? 1 : 0, unreachable: 0, command_ids: [command] };
     }
     const { masks, wanted } = await requestedLogin(ctx, userId, args);
@@ -1764,12 +1765,25 @@ export const autoSwitchCheck = internalMutation({
   // pass of its own and leaves those hosts' Claude parks to it.
   // due_at: when an event-driven check came due; one pass covers every check
   // due before it (claimRecoveryPass).
-  args: { user_id: v.id("users"), device_id: v.optional(v.string()), due_at: v.optional(v.number()), sweep_at: v.optional(v.number()) },
+  args: { user_id: v.id("users"), device_id: v.optional(v.string()), due_at: v.optional(v.number()), sweep_at: v.optional(v.number()), codex_command: v.optional(v.id("daemon_commands")) },
   handler: async (ctx, args) => {
     const now = Date.now();
     const pass = await claimRecoveryPass(ctx, args, now);
     if (!pass) return { acted: "covered" };
-    const { devices, online, primary: laptop } = await listOnlineDevices(ctx, args.user_id, now);
+    const { devices, online, primary: freshest } = await listOnlineDevices(ctx, args.user_id, now);
+    // device_id selects a cloud fleet. A Codex receipt belongs to the laptop
+    // that queued it, even when another laptop has since sent a heartbeat.
+    const laptop = args.codex_command
+      ? primaryOnlineDevice(online.filter(d => d.cc_auto_switch_state?.codex_pending?.command === args.codex_command))
+      : freshest;
+    if (args.codex_command && !laptop) {
+      const pending = devices.find(d => d.cc_auto_switch_state?.codex_pending?.command === args.codex_command)?.cc_auto_switch_state?.codex_pending;
+      if (pending && now - pending.at < DAEMON_COMMAND_TTL_MS) {
+        await ctx.scheduler.runAfter(5000, internal.accountSwitch.autoSwitchCheck, args);
+        return { acted: "wait" };
+      }
+      return { acted: "stay" };
+    }
     const ownFleetHosts = new Set(online.filter(runsOwnFleet).map((d) => d.device_id));
     const hostPass = !!args.device_id;
     const listedAll = await listBlockedConversations(ctx, args.user_id, false);
@@ -1816,7 +1830,7 @@ export const autoSwitchCheck = internalMutation({
       const ready = command?.executed_at && primary.codex_accounts?.active_email === pendingMove.to &&
         followsCodexLogin(owner, primary, online);
       if (!expired && command && !command.error && !ready) {
-        await ctx.scheduler.runAfter(5000, internal.accountSwitch.autoSwitchCheck, again);
+        await ctx.scheduler.runAfter(5000, internal.accountSwitch.autoSwitchCheck, { ...again, codex_command: pendingMove.command });
         return { acted: "wait" };
       }
       await ctx.db.patch(primary._id, { cc_auto_switch_state: { ...state, codex_pending: undefined } });
@@ -2141,7 +2155,7 @@ export const autoSwitchCheck = internalMutation({
           decision: recoveryDecision(accounts, "switch", followers.length, now, target),
         } };
         await recordAction("codex_switch:" + target.name, [], retryAt);
-        await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, again);
+        await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, { ...again, codex_command: commandId });
         return { acted: "codex_switch", profile: target.name, conversations: followers.length, commandId };
       }
 
