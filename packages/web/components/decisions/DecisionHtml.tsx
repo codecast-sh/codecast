@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { usePageInfo } from "../../hooks/usePageInfo";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { ANSWER_SLOT, decisionPageFragment, heldDecisionPage, loadDecisionPage, type DecisionPage } from "../../lib/decisionPage";
+import { decisionPageFragment, heldDecisionPage, loadDecisionPage, type DecisionPage } from "../../lib/decisionPage";
 import { pagePreviewUrl } from "../../lib/publishedPageUrls";
 import { ShadowCanvas } from "../HtmlSnippet";
 import { PageNote, PreloadPublishedPage, PublishedPageEmbed } from "../PublishedPageEmbed";
@@ -43,9 +43,8 @@ function useDecisionPage(slug: string, decision?: string | null) {
 }
 
 /** The report is the card's content, in the same scroll and theme as its answers.
- * Authors place data-decision-answers where the live controls belong. Existing
- * decision-kit dk-answers blocks receive the controls in place of static choices;
- * older reports without either receive them at the end.
+ * The answers follow it, outside its shadow tree and the box that clips it: a
+ * page's styles never hide, move or restyle the controls that act.
  *
  * `words` is what the asker wrote on the decision itself. A page is written to
  * be read without them, so beside it they wait behind one press; without a page
@@ -55,12 +54,9 @@ export function DecisionHtml({ slug, decision, words }: { slug: string; decision
   const { html, page, unavailable } = useDecisionPage(slug, decision);
   if (html) return (
     <div data-decision-html>
-      <ShadowCanvas html={html} onDraw={(root) => page?.kit.draw(root, window.location.origin)}>
-        <div slot={ANSWER_SLOT} style={{ gridColumn: "1 / -1" }}>
-          <AskersWords words={words} />
-          {layout && <div ref={layout.setTarget} className="mt-6" />}
-        </div>
-      </ShadowCanvas>
+      <ShadowCanvas html={html} onDraw={(root) => page?.kit.draw(root, window.location.origin)} />
+      <AskersWords words={words} />
+      {layout && <div ref={layout.setTarget} className="mt-6" />}
     </div>
   );
   if (html === null) return (

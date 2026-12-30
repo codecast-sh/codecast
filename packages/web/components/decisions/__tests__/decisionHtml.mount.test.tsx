@@ -153,18 +153,34 @@ test("a page that failed, is locked or is gone says so with its link, over the a
   }
 });
 
-test("answer controls move into the page once, where it asks for them, and keep their click handler", async () => {
-  let answers = 0;
-  const { pane, page, close } = await show(plain("<div data-decision-answers><p>Static choices</p></div><footer>End</footer>"), (slug) => (
-    <DecisionHtmlLayout><DecisionHtml slug={slug} /><DecisionHtmlAnswers><button data-answer onClick={() => answers++}>Answer</button></DecisionHtmlAnswers></DecisionHtmlLayout>
-  ));
-  expect(page.querySelectorAll("slot").length).toBe(1);
-  expect(page.querySelector("[data-decision-answers] > slot")).not.toBeNull();
-  expect(page.textContent).not.toContain("Static choices");
-  expect(pane.querySelectorAll("[data-answer]").length).toBe(1);
-  const button = pane.querySelector<HTMLButtonElement>("[data-answer]")!;
-  expect(button.closest('[slot="decision-answers"]')).not.toBeNull();
-  await act(() => button.click());
-  expect(answers).toBe(1);
-  await close();
+test("the live answers follow the page, once, where none of its styles or placeholders reach them", async () => {
+  for (const page of [
+    plain("<p>Why</p>"),
+    plain("<div hidden><div data-decision-answers><p>Placeholder</p></div></div><footer>End</footer>"),
+    plain('<div style="display:none"><dk-answers><dk-answer><h3>Static choice</h3></dk-answer></dk-answers></div>'),
+    plain("<p>Why</p>", "<style>::slotted(*){display:none!important}:host{display:none!important}button,[data-answer]{opacity:0}*{pointer-events:none}</style>"),
+    plain('<div style="position:fixed;inset:0;z-index:99999">Cover</div>'),
+  ]) {
+    let answers = 0;
+    const { pane, page: root, close } = await show(page, (slug) => (
+      <DecisionHtmlLayout><DecisionHtml slug={slug} /><DecisionHtmlAnswers><button data-answer onClick={() => answers++}>Answer</button></DecisionHtmlAnswers></DecisionHtmlLayout>
+    ));
+    expect(root).toBeDefined();
+    expect(root.querySelector("slot")).toBeNull();
+    expect(root.textContent).not.toContain("Static choice");
+    expect(pane.querySelectorAll("[data-answer]").length).toBe(1);
+    const button = pane.querySelector<HTMLButtonElement>("[data-answer]")!;
+    // Not a light child of the page's host, which `:host` hides and a missing slot drops.
+    expect(root.host.contains(button)).toBe(false);
+    // The box that clips the page and holds its fixed and stacked parts ends before the answers.
+    const box = root.host.parentElement!;
+    expect(box.style.contain).toBe("layout paint");
+    expect(box.style.isolation).toBe("isolate");
+    expect(box.contains(button)).toBe(false);
+    expect(box.compareDocumentPosition(button) & w.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (let el: HTMLElement | null = button; el && el !== pane; el = el.parentElement) expect(getComputedStyle(el).display).not.toBe("none");
+    await act(() => button.click());
+    expect(answers).toBe(1);
+    await close();
+  }
 });

@@ -3,7 +3,8 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 mock.module('react-native', () => ({ View: 'View', Pressable: 'Pressable', ActivityIndicator: 'ActivityIndicator', StyleSheet: { create: (x: any) => x, hairlineWidth: 1 } }));
-mock.module('expo-router', () => ({ useRouter: () => ({ push() {} }) }));
+const pushed: string[] = [];
+mock.module('expo-router', () => ({ useRouter: () => ({ push: (href: string) => pushed.push(href) }) }));
 mock.module('convex/react', () => ({ useConvexAuth: () => ({ isAuthenticated: true }) }));
 mock.module('@expo/vector-icons/Feather', () => ({ default: 'Icon' }));
 mock.module('@/components/Themed', () => ({ Text: 'Text' }));
@@ -16,6 +17,7 @@ mock.module('@codecast/web/hooks/pageEmbedQuery', () => ({ pageGateKeys: () => '
 mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: (select: any) => select({ pageEmbeds: { report: pageInfo } }) }));
 let pageInfo: Record<string, unknown> = { version: 1, title: 'Report' };
 const { PageEmbed } = await import('./PageEmbed');
+const { MAX_PAGE_HEIGHT } = await import('../lib/decisionPageFrame');
 test('whole report follows content height, keeps the asker\'s words a tap away, and says when it did not load', () => {
   let tree: any;
   act(() => { tree = create(<PageEmbed slug="report" whole words={<React.Fragment>Context</React.Fragment>} />); });
@@ -29,6 +31,15 @@ test('whole report follows content height, keeps the asker\'s words a tap away, 
   expect(tree.root.findByProps({ testID: 'decision-html' }).props.style.height).toBe(1400);
   act(() => web().props.onMessage({ nativeEvent: { data: '{"type":"decision-height","height":-1}' } }));
   expect(tree.root.findByProps({ testID: 'decision-html' }).props.style.height).toBe(1400);
+  const opener = () => tree.root.findByProps({ testID: 'decision-page-open' });
+  expect(opener().props.accessibilityLabel).toBe('Open: Report');
+  act(() => opener().props.onPress());
+  expect(pushed).toEqual(['/page/report']);
+  act(() => web().props.onMessage({ nativeEvent: { data: '{"type":"decision-height","height":900,"cut":true}' } }));
+  expect(opener().props.accessibilityLabel).toBe('Read the rest: Report');
+  act(() => web().props.onMessage({ nativeEvent: { data: '{"type":"decision-height","height":9000000}' } }));
+  expect(tree.root.findByProps({ testID: 'decision-html' }).props.style.height).toBe(MAX_PAGE_HEIGHT);
+  expect(opener().props.accessibilityLabel).toBe('Read the rest: Report');
   act(() => web().props.onError());
   expect(tree.root.findAllByType('WebView')).toHaveLength(0);
   expect(shown()).toContain('Context');
