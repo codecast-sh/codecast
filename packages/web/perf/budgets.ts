@@ -693,8 +693,8 @@ await test("priorities-pick", "a pick from the unfocused Priorities pane does no
   for (const r of await twice()) {
     expect({ ...pick(r, ["pressCommits", "pressStoreWrites", "storeWrites"]), keys: r.detail.storeKeys, press: renders({ ...r, detail: { ...r.detail, rendered: r.detail.pressRendered } }, ROWS), rendered: renders(r, ROWS) }).toEqual({
       pressCommits: 0, pressStoreWrites: 0, press: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
-      // The click's focus and navigation: five writes, every one to tabs.
-      storeWrites: 5, keys: ["tabs"],
+      // The click's focus and navigation: three writes, and only tabs changes.
+      storeWrites: 3, keys: ["tabs"],
       // Once for the pick. The 7 item lines are the same 7 as before (6 on the press, 1 on the click).
       rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 7, DayStrip: 2 },
     });

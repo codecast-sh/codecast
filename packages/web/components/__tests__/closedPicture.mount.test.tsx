@@ -233,7 +233,7 @@ test("a canvas with a script never gets a closed picture, whoever reads it", asy
   const { HtmlSnippet } = await import("../HtmlSnippet");
   const { ThemeContext } = await import("../ThemeProvider");
   const { MemoryRouter } = await import("react-router");
-  const restore = replaceGlobals({ getComputedStyle: dom.window.getComputedStyle.bind(dom.window), DOMParser: dom.window.DOMParser, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: dom.window.MutationObserver, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} });
+  const restore = replaceGlobals({ getComputedStyle: dom.window.getComputedStyle.bind(dom.window), DOMParser: dom.window.DOMParser, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, MutationObserver: dom.window.MutationObserver, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} });
   try {
     const src = address(next++);
     await render(
