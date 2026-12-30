@@ -67,7 +67,7 @@ digraph change {
   // On success stdout is merge.json alone, so the run reads $merge.json.sha; a merge with no sha on main refuses (exit 2).
   // Its timeout is its 40 minutes in line for the repository's lease (exit 4 past them) and the hour the merge takes.
   // Still in line, it runs again in the place it kept, three times at most (free visits: merge -> merge).
-  merge [label="Merge", shape=parallelogram, timeout=6000, max_free_visits=3,
+  merge [label="Merge", shape=parallelogram, timeout=6000, max_free_visits=24,
     script="d=\"$run_dir\"; rm -f \"$d/merge.json\"; cast flow merge --pr \"$pr.json.number\" --branch \"$branch\" --dir \"$d\" > \"$d/merge.out\" 2> \"$d/merge.log\"; code=$?; if [ \"$code\" -eq 0 ]; then cat \"$d/merge.log\" \"$d/merge.out\" >&2; cat \"$d/merge.json\" || exit 2; else cat \"$d/merge.out\" \"$d/merge.log\"; fi; exit \"$code\""]
   // Someone pushed to the branch after this round pushed it: a new round reviews what is there, three times at most.
   moved [label="Branch moved", shape=parallelogram, timeout=60, script="echo \"$verdicts.json.why\""]
@@ -184,7 +184,7 @@ digraph change {
   merge -> fix_conflict [condition="outcome = failure and merge.exit_code = 1 and (merge.output contains \" conflicts with \" or merge.output contains \"rebuild the change on\") and change_conversation", label="conflict"]
   merge -> retest       [condition="outcome = failure and merge.exit_code = 3 and retest.visits < 3", label="retest"]
   merge -> moving       [condition="outcome = failure and merge.exit_code = 3", label="main keeps moving"]
-  merge -> merge        [condition="outcome = failure and merge.exit_code = 4 and merge.free.visits < 3", label="still in line", free_visit="merge"]
+  merge -> merge        [condition="outcome = failure and merge.exit_code = 4 and merge.free.visits < 24", label="still in line", free_visit="merge"]
   merge -> in_line      [condition="outcome = failure and merge.exit_code = 4", label="line still long"]
   merge -> handed       [condition="outcome = failure and merge.exit_code = 5", label="the role merges"]
   merge -> unshipped    [label="not merged"]

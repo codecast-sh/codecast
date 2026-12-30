@@ -192,7 +192,7 @@ digraph line {
 
   // A ship command that lands through a pull request waits on its CI (8 to 25 minutes), and Land then waits up to
   // an hour for the merge: the station parks.
-  ship [label="Ship", shape=parallelogram, parks=true, max_free_visits=3, timeout=4500, script="@line/ship.sh"]
+  ship [label="Ship", shape=parallelogram, parks=true, max_free_visits=24, timeout=4500, script="@line/ship.sh"]
 
   watch [label="Watch", shape=parallelogram, script="cast task update $task_id --watch-days $line.watch_days"]
 
@@ -279,8 +279,8 @@ digraph line {
   ship -> implement_line [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3 and category = line", label="CI red", free_visit="implement_line"]
   ship -> ci_red [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", label="CI stayed red"]
   // Still in line for the lease: straight back to ship, which asks in the place it kept.
-  ship -> ship      [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", label="still in line", free_visit="ship"]
-  ship -> in_line   [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits >= 3", label="line still long"]
+  ship -> ship      [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits < 24", label="still in line", free_visit="ship"]
+  ship -> in_line   [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits >= 24", label="line still long"]
   // A pull request still open after the wait has its own session to land it, so the run ends with no fault raised.
   ship -> exit      [condition="outcome = failure and ship.exit_code = 5", label="pull request still open"]
   ship -> unshipped [condition="outcome = failure and ship.exit_code != 3 and ship.exit_code != 4 and ship.exit_code != 5 and ship.exit_code != 7", label="not merged"]

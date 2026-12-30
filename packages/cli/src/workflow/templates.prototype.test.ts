@@ -103,7 +103,7 @@ describe("prototype.cast template", () => {
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "7", "ship.json": '{"ci_red_rounds":1}' })).toEqual(["implement"]);
     // An approved change that did not land ends where the line's does (unlandedShip.test.ts runs both).
     const ends = (code: string, more = {}) => fired("ship", { outcome: "failure", "ship.exit_code": code, ...more });
-    expect([ends("1"), ends("3"), ends("4"), ends("4", { "ship.free.visits": "3" }), ends("5")]).toEqual([["unshipped"], ["rebase"], ["ship"], ["in_line"], ["exit"]]);
+    expect([ends("1"), ends("3"), ends("4"), ends("4", { "ship.free.visits": "24" }), ends("5")]).toEqual([["unshipped"], ["rebase"], ["ship"], ["in_line"], ["exit"]]);
   });
 
   describe("station scripts", () => {
