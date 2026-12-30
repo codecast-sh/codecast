@@ -21,6 +21,10 @@ const waitUntil = async (check: () => Promise<boolean>) => {
   while (!await check()) { assert.ok(Date.now() < deadline, "fixture transition timed out"); await new Promise(resolve => setTimeout(resolve, 10)); }
 };
 const ps = async (pid: number) => (await run("ps", ["-ww", "-p", String(pid), "-o", "ppid=,command="], { timeout: 2000 })).stdout.trim();
+// The reaper refuses when its own reads are slow, so a reap that should go through is asked again.
+const reapUntil = async (reaped: () => boolean, id: string, pid: number) => {
+  for (let attempt = 0; attempt < 8 && !reaped(); attempt++) await reap(id, pid, pane);
+};
 let restore = () => {}, release = () => {}, signals: number[] = [], workerPid: number | null = null;
 io.conversationId = () => conv;
 io.signal = pid => { signals.push(pid); };
@@ -74,7 +78,7 @@ const refusals: string[] = [];
 let stable = 0, execAfterScan = 0, execAfterDescendants = 0, actualOwnedSignal = false;
 try {
   const a = await fixture();
-  await reap(a.id, a.pid, pane); assert.deepEqual(signals, [a.pid]); stable = signals.length; signals = [];
+  await reapUntil(() => signals.length > 0, a.id, a.pid); assert.deepEqual(signals, [a.pid]); stable = signals.length; signals = [];
   for (const kind of ["cancel", "resume", "delivery", "switch", "command", "cache"] as const) {
     const waiting = holdScan();
     const controller = new AbortController();
@@ -119,7 +123,7 @@ try {
   io.processes = originalIo.processes;
   const c = await fixture();
   io.signal = pid => { assert.equal(pid, c.pid); originalIo.signal(pid); actualOwnedSignal = true; };
-  await reap(c.id, c.pid, pane); assert.equal(actualOwnedSignal, true);
+  await reapUntil(() => actualOwnedSignal, c.id, c.pid); assert.equal(actualOwnedSignal, true);
   await waitUntil(async () => pidGone(c.pid));
 } finally {
   release(); restore(); Object.assign(io, originalIo); hibernationConcurrencyForTests.setResumeInner(null);

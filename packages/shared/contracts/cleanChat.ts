@@ -27,3 +27,8 @@ export const SESSION_REPLY_GUIDANCE =
 /** The note a session gets with its next message once its person has turned clean chat on or off, from codecast itself (`sender`). */
 export const cleanChatNote = (on: boolean, sender: string): string =>
   formatSessionMessage("unknown", on ? SESSION_SAY_GUIDANCE : SESSION_REPLY_GUIDANCE, { name: sender, intent: "inform" });
+
+/** What a fork keeps of its source's clean chat: a fork of your own session reads as that one does, and a fork of someone else's does not take on a view its owner never chose. */
+export function cleanChatCarry(source: { user_id: unknown; clean_chat?: boolean }, forkerId: unknown): { clean_chat?: boolean } {
+  return source.clean_chat && String(source.user_id) === String(forkerId) ? { clean_chat: true } : {};
+}
