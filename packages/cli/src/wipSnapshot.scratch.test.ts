@@ -78,6 +78,10 @@ test("work brought home that names a place outside the folder changes nothing, a
   expect(await bring(["40000", "..", tree([["100644", "outside.txt", body]])])).toMatchObject({ ok: false });
   expect(fs.readFileSync(outside, "utf8")).toBe("mine\n");
 
+  const config = fs.readFileSync(path.join(local, ".git/config"), "utf8");
+  expect(await bring(["40000", ".git", tree([["100644", "config", body]])])).toMatchObject({ ok: false });
+  expect(fs.readFileSync(path.join(local, ".git/config"), "utf8")).toBe(config);
+
   fs.symlinkSync(outside, path.join(local, "link.txt"));
   expect(await bring(["100644", "link.txt", body])).toMatchObject({ ok: true, kept: ["link.txt"] });
   fs.symlinkSync(base, path.join(local, "dir"));
