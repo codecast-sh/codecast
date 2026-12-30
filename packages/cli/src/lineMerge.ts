@@ -287,6 +287,17 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
   return dropped.filter((d) => !deleted.has(d.file)).slice(0, most);
 }
 
+/** What a change that would set main's work back is told, or null when it sets nothing back: said by Rebase before the
+ *  change joins the landing line (`cast flow set-back`), and by Land against the main it lands on. A change that means
+ *  to undo a commit of main's gets through by naming it (branchReverts). */
+export function setBackLine(exec: Exec, cwd: string, o: { branch: string; into: string; onto: string; tip: string }): string | null {
+  const undone = undoneChanges(exec, cwd, o.onto, o.tip);
+  if (!undone.length) return null;
+  const theirs = undone.map((u) => `${u.file} from ${exec("git", ["log", "-1", "--format=%h %s", u.commit], cwd).stdout.trim()}`);
+  const reverts = [...new Set(undone.map((u) => `This reverts commit ${u.commit}.`))];
+  return `${o.branch} would set back what ${o.into} changed after it was built: ${theirs.join("; ")}; rebuild the change on ${o.into}, or, where undoing it is the point, say so in one of the change's commit messages: ${reverts.join(" ")}`;
+}
+
 /** The commits the branch's own commits revert on purpose, from where `head` left `onto`: `git revert` names each in
  *  its message ("This reverts commit <sha>."). Setting a file back to before one of them is the branch's point, not a
  *  stale tree, so the guard lets the undoing through while the branch reverts every change main made to the file from
