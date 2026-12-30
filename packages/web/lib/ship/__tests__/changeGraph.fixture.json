@@ -1221,7 +1221,7 @@
       "from": "land__ship",
       "to": "land__ship",
       "label": "still in line",
-      "condition": "outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 3"
+      "condition": "outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 36"
     },
     {
       "from": "land__ship",
