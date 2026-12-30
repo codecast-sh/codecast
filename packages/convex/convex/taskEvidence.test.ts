@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
 import { attachFromCLI, upsertFromPublish } from "./artifacts";
-import { computeTaskEvidence, get, prUrlFromComments, resolveEvidenceBinding } from "./taskEvidence";
+import { computeTaskEvidence, get, movesOthersPage, prUrlFromComments, resolveEvidenceBinding } from "./taskEvidence";
 
 const OWNER = "users_owner" as any;
 const MATE = "users_mate" as any;
@@ -270,4 +270,14 @@ describe("L6 tasks.evidence (taskEvidence.get)", () => {
     ])).toBe("https://x/2");
     expect(prUrlFromComments([])).toBeNull();
   });
+});
+
+test("someone else's page moves only when it is on no work yet, or stays where it is", () => {
+  const moves = (page: Record<string, string>, binding: Record<string, string>, who = MATE) => movesOthersPage({ user_id: OWNER, ...page } as any, who as any, binding as any);
+  expect(moves({}, { task_id: "t2" })).toBe(false);
+  expect(moves({ task_id: "t1" }, { task_id: "t1" })).toBe(false);
+  expect(moves({ task_id: "t1" }, { task_id: "t2" })).toBe(true);
+  expect(moves({ plan_id: "p1" }, { plan_id: "p2" })).toBe(true);
+  expect(moves({ task_id: "t1", plan_id: "p1" }, { task_id: "t1", plan_id: "p2" })).toBe(false);
+  expect(moves({ task_id: "t1" }, { task_id: "t2" }, OWNER)).toBe(false);
 });

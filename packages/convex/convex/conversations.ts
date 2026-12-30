@@ -120,7 +120,6 @@ import {
   resolveTeamForPath,
   resolveCreationPrivacy, fallbackTeamForNoRules,
   inheritedChildPrivacy,
-  copyPrivacy,
   isConversationOwner,
   resolveVisibilityMode,
   buildShareUpdate,
@@ -142,7 +141,7 @@ import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
 import { resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
-import { patchConversationVisibility } from "./lib/conversationVisibility";
+import { copyPrivacy, patchConversationVisibility } from "./lib/conversationVisibility";
 import { isStaff } from "./lib/staff";
 import { batchScanConversations, paginateTeamFeed } from "./feedPagination";
 import { mergeUserMessageFeed, type FeedCandidate } from "./messageFeed";

@@ -36,7 +36,7 @@ import { kickShareFeed } from "./callShareFeed";
 import { grantRoomBoard } from "./callStage";
 import { admittedGuests, guestKnocks, projectGuest } from "./callGuests";
 import { endGuestAdmissions } from "./lib/callGuestAdmission";
-import { endCallSeats } from "./lib/callSeatEnd";
+import { issueMediaGrant, MEMBER_TOKEN_SECONDS, standingSeat } from "./lib/callSeatEnd";
 import { signLivekitJwt } from "./lib/livekitJwt";
 import { livekitConfigFromEnv, removeParticipant } from "./lib/livekitServer";
 import { publicPersonLabel } from "./lib/personLabel";
@@ -480,17 +480,8 @@ export const heartbeat = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
-    let row = await ctx.db
-      .query("call_members")
-      .withIndex("by_user_room", (q) =>
-        q.eq("user_id", userId).eq("room_key", args.room_key),
-      )
-      .unique();
+    const row = await standingSeat(ctx, userId, args.room_key, seatStands);
     const now = Date.now();
-    if (row && !(await seatStands(ctx, row))) {
-      await endCallSeats(ctx, userId, (seat) => seat.room_key === args.room_key);
-      row = null;
-    }
     // A heartbeat for a row the sweep already removed is a no-op, not an
     // error: the client will notice via getMyCalls and reconnect or leave.
     if (row) {
@@ -1331,8 +1322,6 @@ export const getLiveRooms = query({
 // authorizeRoom as joinRoom, then we sign a token scoped to that one room.
 // Signed with Web Crypto HMAC-SHA256 — no server SDK dependency.
 
-const MEMBER_TOKEN_SECONDS = 15 * 60;
-
 export const authForToken = internalMutation({
   args: { room_key: v.string() },
   handler: async (ctx, args) => {
@@ -1340,15 +1329,7 @@ export const authForToken = internalMutation({
     if (!userId) return null;
     const auth = await authorizeRoom(ctx, userId, args.room_key);
     if (!auth.ok) return null;
-    // Serialize issuance with membership removal even when joinRoom hasn't
-    // run or prewarm declined to create a row. A new id fences old cleanup.
-    const prior = await ctx.db.query("call_media_grants")
-      .withIndex("by_user_room", (q) => q.eq("user_id", userId).eq("room_key", args.room_key)).unique();
-    if (prior) await ctx.db.delete(prior._id);
-    const grant_id = await ctx.db.insert("call_media_grants", {
-      user_id: userId, room_key: args.room_key, team_id: auth.teamId,
-    });
-    await ctx.scheduler.runAfter((MEMBER_TOKEN_SECONDS + 60) * 1000, internal.callGuests.checkMediaGrant, { grant_id });
+    await issueMediaGrant(ctx, userId, args.room_key, auth.teamId);
     const user = await ctx.db.get(userId);
     return {
       user_id: String(userId),

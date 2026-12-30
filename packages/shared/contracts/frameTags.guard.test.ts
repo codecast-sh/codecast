@@ -53,5 +53,5 @@ test("no file outside the formatters opens a frame by hand", () => {
 
 test("a composer send goes through personSendContent, which names a sender who is not an owner", () => {
   const callers = [...sources()].filter((f) => f.startsWith("convex/") && /\bcomposerSendContent\(/.test(readFileSync(join(PACKAGES, f), "utf8")));
-  expect(callers.sort()).toEqual(["convex/convex/pendingMessages.ts", "convex/convex/sendAttribution.ts"]);
+  expect(callers.sort()).toEqual(["convex/convex/sendAttribution.ts", "convex/convex/teamSuggestions.ts"]);
 }, 30_000);

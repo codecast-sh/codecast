@@ -68,6 +68,7 @@ import type * as callChat from "../callChat.js";
 import type * as callFace from "../callFace.js";
 import type * as callGuests from "../callGuests.js";
 import type * as callNotesRun from "../callNotesRun.js";
+import type * as callMediaGrants from "../callMediaGrants.js";
 import type * as callReads from "../callReads.js";
 import type * as callScribe from "../callScribe.js";
 import type * as callRecordingStart from "../callRecordingStart.js";
@@ -1321,6 +1322,7 @@ declare const fullApi: ApiFromModules<{
   callFace: typeof callFace;
   callGuests: typeof callGuests;
   callNotesRun: typeof callNotesRun;
+  callMediaGrants: typeof callMediaGrants;
   callReads: typeof callReads;
   callScribe: typeof callScribe;
   callRecordingStart: typeof callRecordingStart;
