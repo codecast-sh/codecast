@@ -34,7 +34,7 @@ import { applyPersonMove, goalsOnlyFor, managersOfPerson, orgRoleReparentMakesCy
 import { applyPersonProfile, orgPersonDetailId, personProfileIntent, personProfileSatisfied, revertPersonProfile, shortProfileKeys, type OrgPersonDetail, type PersonProfileIntent, type PersonShortProfile } from "./orgProfile";
 import { cleanProfilePatch, type PersonProfile } from "@codecast/shared/contracts/personProfile";
 import { applyRoleManagers, revertRoleManagers, roleManagersIntent, roleManagersSatisfied, type RoleManagersIntent } from "./orgRoleManagers";
-export { drawnManager, goalsOnlyFor, managersAfterMove, orgPersonReparentMakesCycle, orgRoleReparentMakesCycle, rolePeopleOnTree } from "./orgTreeMoves";
+export { drawnManager, goalsOnlyFor, managersAfterMove, orgPersonReparentMakesCycle, orgRoleReparentMakesCycle, reparentToastLine, rolePeopleOnTree } from "./orgTreeMoves";
 import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole, type OrgChangeStatus, type OrgHealth, type OrgProposalChange, type OrgProposalListRow } from "../components/org/orgStaffingTypes";
 import { closeHeldChanges } from "./closedProposalCopies";
 import { andList, changeSentence, describeOrgChange, isOrgChangeApprovable, isOrgChangeDecidable, proposalReplyText, ORG_VERDICT_REVISED, type OrgChangeReply, type OrgProposalReply, type OrgReplyVerdict, type OrgTenureSpec, type OrgVerdictSeen } from "@codecast/shared/contracts/orgProposal";
@@ -108,35 +108,6 @@ export type ReparentResult = {
    *  is parked and it reads it when it next runs. Never "was told". */
   told?: { sessions: number; roles: number; deferred?: number };
 };
-
-/**
- * The one toast a reparent shows (S11). It must say only what actually
- * happened, because the three deliveries differ:
- *
- * - A SESSION move enqueues a real message into that session (tellSession), so
- *   "the session was told" is literally true: it arrives in its transcript.
- * - A session too stale to wake for one sentence is DEFERRED instead: the line
- *   is parked and it reads it on its next turn. Saying "was told" there would
- *   have someone open a transcript that has not received anything yet, so it
- *   says when it will arrive instead.
- * - A ROLE move wakes the role once and files one PASSIVE fact per live hand
- *   into the ROLE's own next frame (tellRoleMoved enqueues against role._id,
- *   not against the hand). Nothing reaches a hand's transcript, so calling them
- *   "told" would send a founder hunting for a line that was never written.
- *   They are noted in the role's frame, and that is what this says.
- */
-export function reparentToastLine(subject: string, parentName: string, kind: "session" | "role", told?: { sessions: number; roles: number; deferred?: number }): string {
-  const head = `${subject} now reports to ${parentName}`;
-  if (kind === "session") {
-    if (told?.sessions) return `${head}; the session was told.`;
-    if (told?.deferred) return `${head}; it will be told when it next runs.`;
-    return `${head}.`;
-  }
-  const hands = told?.sessions ?? 0;
-  const noted = hands ? `${hands} hand${hands === 1 ? "" : "s"} noted in its frame` : "";
-  if (told?.roles) return noted ? `${head}; the role was told, ${noted}.` : `${head}; the role was told.`;
-  return noted ? `${head}; ${noted}.` : `${head}.`;
-}
 
 /** An intent older than this is abandoned: the dispatch failed or was
  *  rejected and no echo will ever agree with it. */
@@ -290,6 +261,8 @@ export type OrgUpdateRoleInput = {
   hires_freely?: boolean;
   // Containment; dispatch routes it to orgRoles.setKeepsReportsInside.
   keeps_reports_inside?: boolean;
+  // Whether the failover leaves it where it is; dispatch routes it to roleFailover.setStaysPut.
+  stays_put?: boolean;
 };
 
 export type OrgSliceActions = DecisionAreasSliceActions & {
@@ -389,6 +362,8 @@ type OrgServerVerbs<R> = {
   provisionOrgRole: (roleId: string) => R;
   /** Return a failed-over role to the host it left: roleFailover.moveBack. */
   moveOrgRoleBack: (roleId: string) => void;
+  /** Take a role that stays on its machine to the one its line names: roleFailover.moveNow. */
+  moveOrgRoleNow: (roleId: string, deviceId: string) => void;
   /** Leave a failed-over role where the move put it and clear its line: roleFailover.keepHere. */
   keepOrgRoleHere: (roleId: string) => void;
   /** A template role's setup item (H3): orgTemplates.setup. */
@@ -941,7 +916,7 @@ export function orgIntentNoticeText(intent: OrgIntent, reason: "refused" | "expi
     // server's value either way).
     case "line": return reason === "refused" ? `Setting the line to ${intent.slug} ${tail}; put back.` : "";
     case "retireRole": return `Retiring @${intent.handle} ${tail}; the role is back.`;
-    case "moveBack": return intent.keep ? `Keeping @${intent.handle} on ${intent.from.to?.label ?? "its new host"} ${tail}.` : `Moving @${intent.handle} back to ${intent.from.from.label} ${tail}.`;
+    case "moveBack": return intent.now ? `Moving @${intent.handle} to ${intent.from.next?.label ?? "its new machine"} ${tail}.` : intent.keep ? `Keeping @${intent.handle} on ${intent.from.to?.label ?? "its new host"} ${tail}.` : `Moving @${intent.handle} back to ${intent.from.from.label} ${tail}.`;
     case "moveSession": return `Moving the session ${tail}; it is back where it was.`;
     case "moveRole": return `Moving the role ${tail}; it is back where it was.`;
     case "movePerson": return `Moving the person ${tail}; they are back where they were.`;
@@ -1062,7 +1037,7 @@ export function dropRejectedOrgIntent(state: { orgIntents: OrgIntent[]; dropOrgI
     (action === "setOrgPersonProfile" && i.kind === "personProfile" && i.user_id === args[1] && sameValue(shortProfileKeys(i.fields), shortProfileKeys((args[2] as PersonShortProfile | undefined) ?? {}))) ||
     (action === "setOrgRoleManagers" && i.kind === "roleManagers" && i.role_id === args[0]) ||
     (action === "setRoleLine" && i.kind === "line" && i.role_id === args[0] && i.slug === args[1]) ||
-    ((action === "moveOrgRoleBack" || action === "keepOrgRoleHere") && i.kind === "moveBack" && i.role_id === args[0] && !!i.keep === (action === "keepOrgRoleHere")) ||
+    (i.kind === "moveBack" && i.role_id === args[0] && action === (i.now ? "moveOrgRoleNow" : i.keep ? "keepOrgRoleHere" : "moveOrgRoleBack")) ||
     ((action === "undoOrgChange" || action === "redoOrgChange") && i.kind === "undoChange" && i.batch === args[0] && i.redo === (action === "redoOrgChange")));
   for (const i of reverts) { state.revertOrgIntent(i.id); notices.push(orgIntentNoticeText(i, "refused")); }
   const revised = orgVerdictRevisedNotice(error);
@@ -1144,6 +1119,12 @@ let intentSeq = 0;
 function intentId(): string {
   intentSeq += 1;
   return `oi-${Date.now().toString(36)}-${intentSeq}`;
+}
+
+/** Move back, Keep here or Move now, pressed on a role's failover line. */
+function pushMoveBack(draft: OrgDraft, roleId: string, how?: "keep" | "now"): void {
+  const intent = draft.orgTree && moveBackIntent(draft.orgTree, roleId, intentId(), how);
+  if (intent) { applyOrgIntent(draft.orgTree!, intent); pushIntent(draft, intent); }
 }
 
 /** Record an intent, replacing an earlier one on the same subject. */
@@ -1572,13 +1553,15 @@ export function createOrgSlice(): OrgSliceImpl {
     }),
 
     moveOrgRoleBack: action(function (this: OrgDraft, roleId: string) {
-      const intent = this.orgTree && moveBackIntent(this.orgTree, roleId, intentId());
-      if (intent) { applyOrgIntent(this.orgTree!, intent); pushIntent(this, intent); }
+      pushMoveBack(this, roleId);
     }),
 
     keepOrgRoleHere: action(function (this: OrgDraft, roleId: string) {
-      const intent = this.orgTree && moveBackIntent(this.orgTree, roleId, intentId(), true);
-      if (intent) { applyOrgIntent(this.orgTree!, intent); pushIntent(this, intent); }
+      pushMoveBack(this, roleId, "keep");
+    }),
+
+    moveOrgRoleNow: action(function (this: OrgDraft, roleId: string, _deviceId: string) {
+      pushMoveBack(this, roleId, "now");
     }),
 
     // The retire body lives in applyOrgIntent so a heartbeat push between the
