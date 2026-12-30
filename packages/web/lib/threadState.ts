@@ -229,3 +229,19 @@ export function threadStateView(
     stamp: stamp.join(" · "),
   };
 }
+
+/**
+ * Every ask in the state, one item each. An agent writes one `You:` line per
+ * ask; older notes run a list together in one line with semicolons. Two or more
+ * semicolons make a list; a single one is punctuation inside an ask.
+ */
+export function threadStateAskItems(rows: ThreadStateRow[]): string[] {
+  return rows
+    .filter((r) => r.label === "You" || r.label === "Blocked")
+    .flatMap((r) => {
+      const parts = r.text.includes("`") ? [] : r.text.split(/;\s+/).map((p) => p.trim()).filter(Boolean);
+      if (parts.length <= 2) return [r.text];
+      // Cut out of a sentence, each part stands as a line of its own.
+      return parts.map((p) => p.replace(/^[a-z]+(?=\s)/, (w) => w[0].toUpperCase() + w.slice(1)).replace(/(?<!\.)\.$/, ""));
+    });
+}
