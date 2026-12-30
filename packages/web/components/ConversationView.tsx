@@ -4473,7 +4473,7 @@ const ConversationViewInner = (
         messageCount={conversation.message_count}
         canClear={effectiveIsOwner}
       />
-      {ownerComposerMounted && canAnswerSession && !guest && !decisionItem && !isThinking && (
+      {ownerComposerMounted && canAnswerSession && !guest && !decisionItem && (
         <ContinueSession id={conversation._id.toString()} send={handleSendInlineMessage} />
       )}
     </div>
