@@ -1,6 +1,7 @@
 #!/bin/bash
-# Sets up the Vault's key service in AWS: one KMS key, one user that may only
-# make and unwrap data keys with it from the backend's address, and the alarms.
+# Sets up the key service in AWS: a KMS key for the Vault, a KMS key that signs
+# sign-in tokens, one user that may only make and unwrap data keys with the
+# first and sign with the second, from the backend's address, and the alarms.
 # docs/architecture/vault.md "Moving to the key service" says when to run it.
 #
 #   scripts/vault-kms-setup.sh --profile <aws profile> --account <12 digits> --ip <backend address> --alarm-email <address> --env-file <new file> [--apply]
@@ -13,11 +14,14 @@
 set -euo pipefail
 
 NAME=codecast-vault
+SIGN_NAME=codecast-sign-in
 REGION=us-east-1
 PROFILE="" ACCOUNT="" IP="" EMAIL="" ENV_FILE="" APPLY=no
 # Unwraps in five minutes that set off the volume alarm. A guess until a week of
 # real use is on the graph: then set it to about three times the busiest five minutes.
 VOLUME=20000
+# The same for sign-ins and refreshes, a guess too: each open window refreshes when it connects again.
+SIGNING=20000
 usage() { sed -n '2,16p' "$0" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -28,6 +32,7 @@ while [ $# -gt 0 ]; do
         --env-file) ENV_FILE="${2:-}"; shift 2 ;;
         --region) REGION="${2:-}"; shift 2 ;;
         --volume) VOLUME="${2:-}"; shift 2 ;;
+        --signing) SIGNING="${2:-}"; shift 2 ;;
         --apply) APPLY=yes; shift ;;
         *) usage ;;
     esac
@@ -36,7 +41,7 @@ done
 [[ "$ACCOUNT" =~ ^[0-9]{12}$ ]] || { echo "--account takes the 12 digit account the key goes in" >&2; exit 2; }
 [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "--ip takes one IPv4 address" >&2; exit 2; }
 [[ "$EMAIL" == *@*.* ]] || { echo "--alarm-email takes an address" >&2; exit 2; }
-[[ "$VOLUME" =~ ^[0-9]+$ ]] || { echo "--volume takes a number" >&2; exit 2; }
+[[ "$VOLUME$SIGNING" =~ ^[0-9]+$ ]] || { echo "--volume and --signing take a number" >&2; exit 2; }
 [ ! -e "$ENV_FILE" ] || { echo "$ENV_FILE exists: name a new file" >&2; exit 2; }
 if git -C "$(dirname "$ENV_FILE")" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "--env-file is inside a checkout, where a commit could publish it" >&2; exit 2
@@ -51,7 +56,7 @@ USER_ARN="arn:aws:iam::$ACCOUNT:user/$NAME"
 TRAIL="$NAME" LOGS="/$NAME/cloudtrail" BUCKET="$NAME-trail-$ACCOUNT" TOPIC_ARN="arn:aws:sns:$REGION:$ACCOUNT:$NAME"
 TRAIL_ARN="arn:aws:cloudtrail:$REGION:$ACCOUNT:trail/$TRAIL"
 
-# The key's own policy is the whole grant: the user has no IAM policy, and the
+# Each key's own policy is the whole grant: the user has no IAM policy, and the
 # account's administrators can manage the key but not use it. An administrator
 # can still rewrite this policy, which sets off an alarm.
 cat > "$work/key.json" <<EOF
@@ -69,6 +74,21 @@ cat > "$work/key.json" <<EOF
       "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": ["app", "workspace", "purpose"] } } }
 ] }
 EOF
+# The same for the signing key. Signing takes no encryption context, so who may
+# ask, from where and for which kind of signature is all a policy can say.
+cat > "$work/sign.json" <<EOF
+{ "Version": "2012-10-17", "Statement": [
+  { "Sid": "ManageNotUse", "Effect": "Allow", "Principal": { "AWS": "arn:aws:iam::$ACCOUNT:root" }, "Resource": "*",
+    "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:PutKeyPolicy", "kms:EnableKey", "kms:DisableKey",
+      "kms:UpdateKeyDescription", "kms:CreateAlias", "kms:UpdateAlias", "kms:DeleteAlias", "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion"] },
+  { "Sid": "BackendSignIns", "Effect": "Allow", "Principal": { "AWS": "$USER_ARN" }, "Resource": "*",
+    "Action": "kms:Sign",
+    "Condition": {
+      "IpAddress": { "aws:SourceIp": "$IP/32" },
+      "Bool": { "aws:SecureTransport": "true" },
+      "StringEquals": { "kms:SigningAlgorithm": "RSASSA_PKCS1_V1_5_SHA_256", "kms:MessageType": "RAW" } } }
+] }
+EOF
 cat > "$work/bucket.json" <<EOF
 { "Version": "2012-10-17", "Statement": [
   { "Effect": "Allow", "Principal": { "Service": "cloudtrail.amazonaws.com" }, "Action": "s3:GetBucketAcl", "Resource": "arn:aws:s3:::$BUCKET", "Condition": { "StringEquals": { "aws:SourceArn": "$TRAIL_ARN" } } },
@@ -83,24 +103,38 @@ cat > "$work/logs.json" <<EOF
 EOF
 
 if [ "$APPLY" = no ]; then
-    echo "Account $ACCOUNT, region $REGION. Nothing was created. The key's policy:"
+    echo "Account $ACCOUNT, region $REGION. Nothing was created. The Vault key's policy:"
     cat "$work/key.json"
-    echo "Also: user $NAME with one access key, trail $TRAIL to bucket $BUCKET and log group $LOGS, topic $NAME to the address given, and four alarms: refused, elsewhere, changed, volume (over $VOLUME unwraps in 5 minutes)."
+    echo "The signing key's policy:"
+    cat "$work/sign.json"
+    echo "Also: user $NAME with one access key, trail $TRAIL to bucket $BUCKET and log group $LOGS, topic $NAME to the address given, and five alarms: refused, elsewhere, changed, volume (over $VOLUME unwraps in 5 minutes), signing (over $SIGNING tokens in 5 minutes)."
     exit 0
 fi
 
 echo "user"
 cloud iam get-user --user-name "$NAME" >/dev/null 2>&1 || { cloud iam create-user --user-name "$NAME" >/dev/null; cloud iam wait user-exists --user-name "$NAME"; sleep 15; }
 
-echo "key"
-KEY_ID=$(cloud kms list-aliases --query "Aliases[?AliasName=='alias/$NAME'].TargetKeyId | [0]")
-if [ "$KEY_ID" = None ]; then
-    KEY_ID=$(cloud kms create-key --description "Codecast Vault master key" --policy "file://$work/key.json" --query KeyMetadata.KeyId)
-    cloud kms create-alias --alias-name "alias/$NAME" --target-key-id "$KEY_ID"
-fi
+key() { # alias, description, policy file, more options: the key's id, made unless the alias exists
+    local id
+    id=$(cloud kms list-aliases --query "Aliases[?AliasName=='alias/$1'].TargetKeyId | [0]")
+    if [ "$id" = None ]; then
+        id=$(cloud kms create-key --description "$2" --policy "file://$3" "${@:4}" --query KeyMetadata.KeyId)
+        cloud kms create-alias --alias-name "alias/$1" --target-key-id "$id"
+    fi
+    echo "$id"
+}
+echo "keys"
+KEY_ID=$(key "$NAME" "Codecast Vault master key" "$work/key.json")
+SIGN_ID=$(key "$SIGN_NAME" "Codecast sign-in tokens" "$work/sign.json" --key-spec RSA_2048 --key-usage SIGN_VERIFY)
 # AWS replaces the key's material each year under the same id: nothing stored changes.
 cloud kms enable-key-rotation --key-id "$KEY_ID"
 KEY_ARN="arn:aws:kms:$REGION:$ACCOUNT:key/$KEY_ID"
+SIGN_ARN="arn:aws:kms:$REGION:$ACCOUNT:key/$SIGN_ID"
+# The signing key's public half, as the key set the backend publishes.
+JWKS=$(cloud kms get-public-key --key-id "$SIGN_ID" --query PublicKey | node -e '
+    const der = Buffer.from(require("fs").readFileSync(0, "utf8").trim(), "base64");
+    const jwk = require("crypto").createPublicKey({ key: der, format: "der", type: "spki" }).export({ format: "jwk" });
+    console.log(JSON.stringify({ keys: [{ kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", use: "sig", kid: process.argv[1] }] }));' "$SIGN_ID")
 
 echo "trail"
 if ! cloud s3api head-bucket --bucket "$BUCKET" >/dev/null 2>&1; then
@@ -129,10 +163,11 @@ alarm() { # name, threshold, filter pattern
 }
 # The user's key tried from another address, on another key, or for anything else.
 alarm refused 0 "{ (\$.userIdentity.arn = \"$USER_ARN\") && (\$.errorCode = \"*AccessDenied*\") }"
-# Anyone else unwrapping with this key.
-alarm elsewhere 0 "{ (\$.eventSource = \"kms.amazonaws.com\") && (\$.eventName = \"Decrypt\") && (\$.resources[0].ARN = \"$KEY_ARN\") && (\$.userIdentity.arn != \"$USER_ARN\") }"
-# The key's policy or life, the user's access keys, or the trail itself changed.
+# Anyone else unwrapping or signing with these keys.
+alarm elsewhere 0 "{ (\$.eventSource = \"kms.amazonaws.com\") && (\$.eventName = \"Decrypt\" || \$.eventName = \"Sign\") && (\$.resources[0].ARN = \"$KEY_ARN\" || \$.resources[0].ARN = \"$SIGN_ARN\") && (\$.userIdentity.arn != \"$USER_ARN\") }"
+# A key's policy or life, the user's access keys, or the trail itself changed.
 alarm changed 0 "{ (\$.eventName = \"PutKeyPolicy\") || (\$.eventName = \"DisableKey\") || (\$.eventName = \"ScheduleKeyDeletion\") || (\$.eventName = \"CreateGrant\" && \$.eventSource = \"kms.amazonaws.com\") || (\$.eventName = \"CreateAccessKey\" && \$.requestParameters.userName = \"$NAME\") || (\$.eventName = \"StopLogging\") || (\$.eventName = \"DeleteTrail\") || (\$.eventName = \"UpdateTrail\") }"
+alarm signing "$SIGNING" "{ (\$.eventName = \"Sign\") && (\$.userIdentity.arn = \"$USER_ARN\") }"
 alarm volume "$VOLUME" "{ (\$.eventName = \"Decrypt\") && (\$.userIdentity.arn = \"$USER_ARN\") }"
 
 echo "access key"
@@ -140,10 +175,10 @@ HELD=$(cloud iam list-access-keys --user-name "$NAME" --query "length(AccessKeyM
 if [ "$HELD" != 0 ]; then
     echo "The user already has an access key, so none was made and $ENV_FILE was not written. To replace it, follow \"Replacing the access key\" in the document."
 else
-    (umask 077; printf "VAULT_KMS_KEY_ARN='%s'\n" "$KEY_ARN" > "$ENV_FILE"
+    (umask 077; printf "VAULT_KMS_KEY_ARN='%s'\nSIGN_IN_KMS_KEY_ARN='%s'\nSIGN_IN_JWKS='%s'\n" "$KEY_ARN" "$SIGN_ARN" "$JWKS" > "$ENV_FILE"
      cloud iam create-access-key --user-name "$NAME" --query "AccessKey.[AccessKeyId,SecretAccessKey]" |
         while IFS=$'\t' read -r id secret; do printf "VAULT_KMS_ACCESS_KEY_ID='%s'\nVAULT_KMS_SECRET_ACCESS_KEY='%s'\n" "$id" "$secret"; done >> "$ENV_FILE")
-    [ "$(grep -c "='..*'$" "$ENV_FILE")" = 3 ] || { echo "$ENV_FILE is incomplete: delete the user's access key and run this again" >&2; exit 1; }
-    echo "Wrote VAULT_KMS_KEY_ARN and the access key to $ENV_FILE. Delete it once it is set."
+    [ "$(grep -c "='..*'$" "$ENV_FILE")" = 5 ] || { echo "$ENV_FILE is incomplete: delete the user's access key and run this again" >&2; exit 1; }
+    echo "Wrote the two keys' addresses, the public signing key and the access key to $ENV_FILE. Delete it once it is set."
 fi
 echo "Done. Confirm the subscription AWS just mailed to $EMAIL, or the alarms reach nobody."
