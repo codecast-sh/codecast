@@ -13,6 +13,10 @@
 // an argument or printed: only names, lengths and fingerprints are. What is
 // taken away is saved, and read back, before production changes. With --local
 // it stops after what can be checked without production's key.
+//
+// Every verb can be run again as it was: it changes only what is still missing,
+// and goes on from the file it saved. After a change it says what production has,
+// as read back, or that it cannot be told.
 import { createHash, createHmac, createPrivateKey, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, openSync, realpathSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -58,37 +62,61 @@ const [verb, ...rest] = args;
 const { CONVEX_SELF_HOSTED_URL: url, CONVEX_SELF_HOSTED_ADMIN_KEY: adminKey } = process.env;
 if (!local && (!url || !adminKey)) stop("no server or key to call with");
 
-async function post(path, body) {
+/** The answer, or `why` there is none. `refused`: the server said no, so nothing came of it. */
+async function send(path, body, timeout = 150_000) {
   const res = await fetch(`${url.replace(/\/+$/, "")}${path}`, {
     method: "POST",
     redirect: "error",
     headers: { "Content-Type": "application/json", Authorization: `Convex ${adminKey}` },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(150_000),
+    signal: AbortSignal.timeout(timeout),
   }).catch(() => null);
   // The server's own message can quote what it was sent, so only the status is shown.
-  if (!res?.ok) stop(`production did not take the call (${res ? `HTTP ${res.status}` : "no answer"})${res && res.status < 500 ? "" : ". A change may have gone through: run \`state\`"}`);
-  return res;
+  return res?.ok ? { res } : { why: res ? `HTTP ${res.status}` : "no answer", refused: !!res && res.status >= 400 && res.status < 500 && res.status !== 408 };
 }
-async function call(kind, path, args = {}) {
-  const body = await (await post(`/api/${kind}`, { path, args, format: "json" })).json().catch(() => null);
-  if (body?.status !== "success") stop(`${path} failed in production`);
-  return body.value;
+async function ask(kind, path, args = {}, timeout) {
+  const { res, why } = await send(`/api/${kind}`, { path, args, format: "json" }, timeout);
+  if (!res) return { why };
+  const body = await res.json().catch(() => null);
+  return body?.status === "success" ? { value: body.value } : { why: "it failed there" };
+}
+/** For what is read before a change. */
+async function call(kind, path, args) {
+  const { value, why } = await ask(kind, path, args);
+  if (why) stop(`production did not answer ${path} (${why}). This command changed nothing`);
+  return value;
 }
 
+const SETTINGS = "_system/cli/queryEnvironmentVariables";
+const byName = (rows) => Object.fromEntries(rows.map((r) => [r.name, { value: r.value, days: (Date.now() - r._creationTime) / DAY }]));
 /** Production's settings: each value, and when it was last written. */
-async function settings() {
-  const rows = await call("query", "_system/cli/queryEnvironmentVariables");
-  return Object.fromEntries(rows.map((r) => [r.name, { value: r.value, days: (Date.now() - r._creationTime) / DAY }]));
+const settings = async () => byName(await call("query", SETTINGS));
+
+let unanswered = false; // a change was sent and its answer did not come
+const late = () => (unanswered ? ". A change had no answer and may still arrive: run `state` again in a few minutes" : "");
+/** Sends the change (null removes) and reads what production has then: null when no read answers. */
+async function write(changes) {
+  const { why, refused } = await send("/api/update_environment_variables", { changes: Object.entries(changes).map(([name, value]) => ({ name, value })) });
+  if (why && !refused) unanswered = true;
+  for (const wait of [0, 1000, 3000]) {
+    await new Promise((done) => setTimeout(done, wait));
+    const { value } = await ask("query", SETTINGS, {}, 20_000);
+    if (Array.isArray(value)) return { now: byName(value), why };
+  }
+  return { now: null, why };
 }
-/** Writes and reads back; null removes. */
+const AGAIN = "Running the same command again is safe: it changes only what is still missing";
+/** Changes settings, and goes on only when production is seen to have every one. */
 async function change(changes) {
-  await post("/api/update_environment_variables", { changes: Object.entries(changes).map(([name, value]) => ({ name, value })) });
-  const now = await settings();
-  for (const [name, value] of Object.entries(changes)) if ((now[name]?.value ?? null) !== value) stop(`${name} is not as it was just written: run \`state\``);
+  const names = Object.keys(changes);
+  const { now, why } = await write(changes);
+  if (!now) stop(`It cannot be told whether production has the change of ${names.join(", ")}: it did not answer when asked${late()}. ${AGAIN}`);
+  if (names.some((name) => (now[name]?.value ?? null) !== changes[name])) stop(`the change is not there${why ? ` (${why})` : ""}. Production now has: ${names.map((name) => shown(now, name)).join("; ")}${late()}. ${AGAIN}`);
 }
 const isOn = (now, name) => now[name]?.value === SWITCHES[name].on;
 const stands = (now, name) => !!now[name] && !(name === "JWKS" && now[name].value === NO_KEYS);
+/** What a setting is, without its value. */
+const shown = (now, name) => (!now[name] ? `${name}: not set` : name in SWITCHES ? `${name}: ${isOn(now, name) ? "on" : "set to something else"}` : stands(now, name) ? told(name, now[name].value) : `${name}: empty`);
 
 /** Refuses unless the key service answers from production with every key named. */
 async function works(...names) {
@@ -134,13 +162,25 @@ function save(file, setting, values, replaced_by) {
   if (privateFile(file, 65_536, stop) !== text) stop("the saved file does not read back. Nothing was changed");
   for (const [name, value] of Object.entries(values)) console.log(`saved ${told(name, value)}`);
 }
-function savedIn(file, setting) {
+function savedIn(file, setting, not = (why) => stop(why ?? `the file holds no saved ${setting}`)) {
   let kept;
   try {
-    kept = JSON.parse(privateFile(file, 65_536, stop));
+    kept = JSON.parse(privateFile(file, 65_536, not));
   } catch {}
-  if (kept?.setting !== setting || typeof kept.values?.[setting] !== "string") stop(`the file holds no saved ${setting}`);
+  if (kept?.setting !== setting || typeof kept.values?.[setting] !== "string") not();
   return kept;
+}
+/** What this command saved there when it was run before, or null for a new file. */
+function savedBefore(file, setting) {
+  if (!isAbsolute(file ?? "") || !existsSync(file)) {
+    newFile(file);
+    return null;
+  }
+  return savedIn(file, setting, () => stop("the file to save to is there already, and is not this command's own: name a new one"));
+}
+function ours(kept) {
+  const sealed = Buffer.from(seal(kept)), theirs = Buffer.from(String(kept.seal));
+  if (sealed.length !== theirs.length || !timingSafeEqual(sealed, theirs)) stop("the file is not what this run saved from this production");
 }
 
 // ── The mail key ─────────────────────────────────────────────────────────────
@@ -154,6 +194,16 @@ async function onlySends(key) {
   // Resend's own address for this: the mail reaches nobody.
   const sent = await resend(key, "/emails", { method: "POST", body: JSON.stringify({ from: MAIL_FROM, to: "delivered@resend.dev", subject: "Mail key check", text: "The new mail key can send." }) });
   if (!sent?.ok) stop(`the new key cannot send codecast's mail (${sent ? `HTTP ${sent.status}` : "no answer"}). Nothing was changed`);
+}
+/** Ends a replacement that did not hold: the old key goes back, and which key production has then is read. */
+async function putBack(why, old, key, file) {
+  const { now, why: failed } = await write({ [MAIL]: old });
+  const has = now?.[MAIL]?.value;
+  if (has === old) stop(`${why}. The old mail key was put back. Production now has ${told(MAIL, old)}${late()}`);
+  const restore = `Put the old one back with: CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=${process.env.CODECAST_PROD_YES || "sd-N"} packages/convex/run.sh key-move restore ${MAIL} '${file}'`;
+  if (!now) stop(`${why}. It cannot be told which mail key production now has. ${restore}${late()}`);
+  if (has === key) stop(`${why}. Production now has the new mail key, ${told(MAIL, key)}: the old one did not go back${failed ? ` (${failed})` : ""}. ${restore}`);
+  stop(`${why}. Production now has another mail key, from somebody else: ${shown(now, MAIL)}`);
 }
 
 // ── The verbs ────────────────────────────────────────────────────────────────
@@ -176,8 +226,7 @@ const VERBS = {
   state: [0, async () => {
     const now = await settings();
     for (const name of [...Object.keys(SWITCHES), ...KEY_SERVICE_SETTINGS, ...Object.entries(OLD_KEYS).flatMap(([n, o]) => [n, ...(o.with ?? [])]), MAIL]) {
-      const at = now[name];
-      console.log(!at ? `${name}: not set` : `${name in SWITCHES ? `${name}: ${isOn(now, name) ? "on" : "set to something else"}` : stands(now, name) ? told(name, at.value) : `${name}: empty`}, since ${at.days.toFixed(1)} days`);
+      console.log(`${shown(now, name)}${now[name] ? `, since ${now[name].days.toFixed(1)} days` : ""}`);
     }
   }],
   send: [1, async (file) => {
@@ -220,9 +269,9 @@ const VERBS = {
     if (!Object.hasOwn(SWITCHES, name)) stop("that is no switch of this run");
     return async () => {
       const now = await settings();
-      const gone = SWITCHES[name].old.filter((n) => !stands(now, n));
+      const gone = now[name] ? SWITCHES[name].old.filter((n) => !stands(now, n)) : [];
       if (gone.length) stop(`${gone.join(" and ")} has been retired, and nothing works without it: restore it first`);
-      await change({ [name]: null });
+      if (now[name]) await change({ [name]: null });
       console.log(`${name} is off${name === "VAULT_KEY_SOURCE" ? ". Now call connectionKeyRotation:run with {\"dry\":false}" : ""}`);
     };
   }],
@@ -230,50 +279,69 @@ const VERBS = {
     if (name !== MAIL) stop("only the mail key is replaced here");
     const key = privateFile(file, 512, stop).trim();
     if (!mailKeyLike(key)) stop("the file does not hold a Resend key alone");
-    newFile(to);
+    const kept = savedBefore(to, MAIL);
+    if (kept && kept.replaced_by !== print(key)) stop("the file to save to is there already, from another new key: name a new one");
     return async () => {
-      const old = (await settings())[MAIL]?.value;
-      if (!old) stop(`${MAIL} is not set`);
-      if (old === key) stop("that key is set already");
-      await onlySends(key);
-      save(to, MAIL, { [MAIL]: old }, print(key));
-      await change({ [MAIL]: key });
-      console.log(`set ${told(MAIL, key)}`);
-      const { kind } = await call("action", "mailKey:kind");
-      if (kind !== "sending") stop(`production's own check of the new key says ${kind}. Undo: restore ${MAIL} <the saved file>`);
+      if (kept) ours(kept);
+      const has = (await settings())[MAIL]?.value;
+      if (!has) stop(`${MAIL} is not set`);
+      if (has === key && !kept) stop("that key is set already");
+      const old = kept?.values[MAIL] ?? has;
+      if (has !== key && has !== old) stop(`${MAIL} has been set since the file was saved. Nothing was changed`);
+      if (has !== key) {
+        await onlySends(key);
+        if (!kept) save(to, MAIL, { [MAIL]: old }, print(key));
+        const { now, why } = await write({ [MAIL]: key });
+        if (!now) await putBack("production did not answer when asked which mail key it has", old, key, to);
+        const got = now[MAIL]?.value;
+        if (got === old) stop(`the new key is not there${why ? ` (${why})` : ""}. Production still has the old mail key, ${told(MAIL, old)}${late()}. ${AGAIN}`);
+        if (got !== key) stop(`Production now has another mail key, from somebody else: ${shown(now, MAIL)}`);
+        console.log(`set ${told(MAIL, key)}`);
+      }
+      const { value, why } = await ask("action", "mailKey:kind");
+      if (value?.kind !== "sending") await putBack(`production's own check of the new key ${why ? `gave no answer (${why})` : `says ${value?.kind}`}`, old, key, to);
       console.log("production's own check: sending");
     };
   }],
   retire: [2, async (name, to) => {
     if (!Object.hasOwn(OLD_KEYS, name)) stop("that is no old key of this run");
-    newFile(to);
+    const kept = savedBefore(to, name);
     return async () => {
+      const { leaves = null, with: more = [] } = OLD_KEYS[name];
+      const names = [name, ...more];
+      if (kept) ours(kept);
       const now = await settings();
+      if (kept) {
+        const newer = names.find((n) => stands(now, n) && now[n].value !== kept.values[n]);
+        if (newer) stop(`${newer} has been set since the file was saved. Nothing was changed`);
+      }
+      const left = names.filter((n) => stands(now, n));
+      if (kept && !left.length) return console.log(`${names.map((n) => shown(now, n)).join(", ")}. It was retired already, and the file holds it`);
       if (!stands(now, name)) stop(`${name} is not set, or retired already`);
       await mayGo(now, name);
-      const { leaves = null, with: more = [] } = OLD_KEYS[name];
-      const names = [name, ...more.filter((n) => now[n])];
-      save(to, name, Object.fromEntries(names.map((n) => [n, now[n].value])));
-      await change(Object.fromEntries(names.map((n) => [n, leaves])));
-      console.log(`${leaves === null ? "removed" : "emptied"} ${names.join(", ")}`);
+      if (!kept) save(to, name, Object.fromEntries(left.map((n) => [n, now[n].value])));
+      await change(Object.fromEntries(left.map((n) => [n, leaves])));
+      console.log(`${leaves === null ? "removed" : "emptied"} ${left.join(", ")}`);
     };
   }],
   restore: [2, async (name, file) => {
     if (name !== MAIL && !Object.hasOwn(OLD_KEYS, name)) stop("that is no key this run takes away");
     const kept = savedIn(file, name);
     return async () => {
-      const sealed = Buffer.from(seal(kept)), theirs = Buffer.from(String(kept.seal));
-      if (sealed.length !== theirs.length || !timingSafeEqual(sealed, theirs)) stop("the file is not what this run saved from this production");
+      ours(kept);
       let like = false;
       try {
         like = name === MAIL ? mailKeyLike(kept.values[name]) : OLD_KEYS[name].like(kept.values[name]);
       } catch {}
       if (!like) stop(`what was saved does not look like ${name}`);
       const now = await settings();
+      const missing = Object.entries(kept.values).filter(([n, value]) => now[n]?.value !== value);
+      if (!missing.length) return console.log(`production has it already: ${Object.keys(kept.values).map((n) => shown(now, n)).join("; ")}`);
       // Never over something newer.
-      if (name === MAIL ? now[MAIL] && print(now[MAIL].value) !== kept.replaced_by : stands(now, name)) stop(`${name} has been set since. Nothing was changed`);
-      await change(kept.values);
-      for (const [n, value] of Object.entries(kept.values)) console.log(`restored ${told(n, value)}`);
+      const newer = missing.find(([n]) => (name === MAIL ? now[n] && print(now[n].value) !== kept.replaced_by : stands(now, n)));
+      if (newer) stop(`${newer[0]} has been set since. Nothing was changed`);
+      await change(Object.fromEntries(missing));
+      for (const [n, value] of missing) console.log(`restored ${told(n, value)}`);
     };
   }],
 };

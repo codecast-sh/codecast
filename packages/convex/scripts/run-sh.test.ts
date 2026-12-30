@@ -423,9 +423,19 @@ function production(values: Record<string, string>, days = 30) {
     service: { ok: true, checked: ["vault", "sign-in", "github-app"] } as any,
     stored: [{ target: "kms", done: true, needs_older: 0, unreadable: 0, safe_to_remove: true }] as any[],
     resend: (key: string) => (key === NEW_MAIL ? "sending" : "full") as string,
+    // What goes wrong with a call, by its path. A write can be `refused`, `dropped` (no answer, not made) or `lost`
+    // (made, and its answer did not arrive); a read just fails.
+    trip: (() => undefined) as (path: string) => "refused" | "dropped" | "lost" | undefined,
   };
 }
 type Production = ReturnType<typeof production>;
+const WRITE = "write", READ = "_system/cli/queryEnvironmentVariables";
+/** From the nth write on, reading the settings fails. */
+const blindAfter = (prod: Production, n: number, write?: "lost" | "dropped") => {
+  let writes = 0;
+  prod.trip = (path) => (path === WRITE ? (++writes, write) : path === READ && writes >= n ? "dropped" : undefined);
+};
+const SAFE = "Running the same command again is safe";
 
 /** The run's call against that production, behind the decision given; no real server, key or mail. */
 async function move(prod: Production, args: string[], { decision = YES as any, yes = "sd-7", log = true, named = "vault-key-move" } = {}) {
@@ -445,11 +455,15 @@ async function move(prod: Production, args: string[], { decision = YES as any, y
     if (key !== "example") return new Response("", { status: 403 });
     const body = (await req.json()) as any;
     if (path === "/api/update_environment_variables") {
+      const trip = prod.trip(WRITE);
+      if (trip === "refused") return new Response("", { status: 403 });
+      if (trip === "dropped") return new Response("", { status: 502 });
       prod.writes++;
       for (const { name, value } of body.changes) value === null ? prod.env.delete(name) : prod.env.set(name, { value, at: Date.now() });
-      return new Response("");
+      return new Response("", { status: trip === "lost" ? 502 : 200 });
     }
     prod.asked.push(body.path);
+    if (prod.trip(body.path)) return new Response("", { status: 502 });
     if (body.path === "_system/cli/queryEnvironmentVariables") return ok([...prod.env].map(([name, v]) => ({ _creationTime: v.at, _id: name, name, value: v.value })));
     if (body.path === "connectionKeyRotation:keyServiceCheck") return ok(prod.service);
     if (body.path === "connectionKeyRotation:check") return ok(prod.stored.length > 1 ? prod.stored.shift() : prod.stored[0]);
@@ -639,7 +653,12 @@ test("key-move takes an old key away only once its conditions hold, saved first,
   for (const name of ["JWT_PRIVATE_KEY", "JWKS", "GITHUB_APP_PRIVATE_KEY", "CONNECTION_SECRETS_KEY"]) {
     expect((await move(prod, ["key-move", "restore", name, join(dir, name)])).code).toBe(0);
     prod.writes = 0;
+    const again = await move(prod, ["key-move", "restore", name, join(dir, name)]);
+    expect([again.code, again.out, prod.writes]).toEqual([0, expect.stringContaining("production has it already"), 0]);
+    const back = prod.env.get(name)!;
+    prod.env.set(name, { value: "something newer", at: 0 });
     await held(prod, ["key-move", "restore", name, join(dir, name)], "has been set since");
+    prod.env.set(name, back);
   }
   for (const [name, value] of Object.entries(OLD)) expect(prod.value(name)).toBe(value);
 }, MANY_RUNS_MS);
@@ -684,11 +703,158 @@ test("key-move replaces the mail key with one that can only send, and can", asyn
   expect(new Set(prod.mail)).toEqual(new Set(["delivered@resend.dev"]));
   expect((await move(prod, ["key-move", "restore", "RESEND_API_KEY", join(dir, "old")])).code).toBe(0);
   expect(prod.value("RESEND_API_KEY")).toBe(OLD.RESEND_API_KEY);
+  prod.env.set("RESEND_API_KEY", { value: "re_inventedThirdKey_0123456789", at: 0 });
   prod.writes = 0;
   await held(prod, ["key-move", "restore", "RESEND_API_KEY", join(dir, "old")], "has been set since");
   // The address the check sends from is the one codecast sends from.
   const { EMAIL_FROM } = await import("../convex/emails/send");
   expect(readFileSync(join(import.meta.dir, "key-move.mjs"), "utf-8")).toContain(`const MAIL_FROM = "${EMAIL_FROM}";`);
+}, MANY_RUNS_MS);
+
+test("key-move puts the old mail key back by itself when production's own check fails, and says which key is there", async () => {
+  const print = (v: string) => new Bun.CryptoHasher("sha256").update(v).digest("hex").slice(0, 12);
+  const mail = "RESEND_API_KEY", old = OLD[mail]!;
+  const run = async (trip: (prod: Production) => void) => {
+    const prod = production(OLD), to = join(folder(), "old");
+    trip(prod);
+    const args = ["key-move", "replace", mail, listFile(NEW_MAIL), to];
+    const r = await move(prod, args);
+    expect(r.code).toBe(2);
+    return { prod, to, args, ...r };
+  };
+  // The check says something else, or nothing.
+  for (const [trip, why] of [
+    [(p: Production) => { let asked = 0; p.resend = (key) => (key !== NEW_MAIL ? "full" : ++asked > 2 ? "full" : "sending"); }, "says full"],
+    [(p: Production) => { p.trip = (path) => (path === "mailKey:kind" ? "dropped" : undefined); }, "gave no answer"],
+  ] as const) {
+    const r = await run(trip);
+    expect(r.err).toContain(why);
+    expect(r.err).toContain(`The old mail key was put back. Production now has ${mail}, ${old.length} characters, fingerprint ${print(old)}`);
+    expect([r.prod.value(mail), r.prod.writes]).toEqual([old, 2]);
+    // The same command goes through once the check answers.
+    r.prod.trip = () => undefined;
+    r.prod.resend = (key) => (key === NEW_MAIL ? "sending" : "full");
+    expect([(await move(r.prod, r.args)).code, r.prod.value(mail)]).toEqual([0, NEW_MAIL]);
+  }
+  // The new key went in and could not be read back: the old one goes back too, and that is read.
+  let reads = 0, writes = 0;
+  const unread = await run((p) => { p.trip = (path) => (path === WRITE ? (++writes, undefined) : path === READ && writes === 1 && ++reads ? "dropped" : undefined); });
+  expect(reads).toBeGreaterThan(1);
+  expect([unread.prod.value(mail), unread.err.includes("The old mail key was put back. Production now has")]).toEqual([old, true]);
+  // Putting it back is refused: production is known to have the new one.
+  writes = 0;
+  const refusedBack = await run((p) => { p.trip = (path) => (path === "mailKey:kind" ? "dropped" : path === WRITE && ++writes === 2 ? "refused" : undefined); });
+  expect(refusedBack.prod.value(mail)).toBe(NEW_MAIL);
+  expect(refusedBack.err).toContain(`Production now has the new mail key, ${mail}, ${NEW_MAIL.length} characters, fingerprint ${print(NEW_MAIL)}`);
+  // Nothing can be read any more.
+  const blind = await run((p) => blindAfter(p, 1));
+  expect(blind.err).not.toContain("Production now has");
+  for (const r of [refusedBack, blind]) expect(r.err).toContain(`packages/convex/run.sh key-move restore ${mail} '${r.to}'`);
+  expect(blind.err).toContain("It cannot be told which mail key production now has.");
+  // Whichever it has, the command it named ends with the old one.
+  for (const has of [old, NEW_MAIL]) {
+    blind.prod.trip = () => undefined;
+    blind.prod.env.set(mail, { value: has, at: 0 });
+    expect([(await move(blind.prod, ["key-move", "restore", mail, blind.to])).code, blind.prod.value(mail)]).toEqual([0, old]);
+  }
+  // Refused at once: the old key never left, and nothing is written twice.
+  const never = await run((p) => { p.trip = (path) => (path === WRITE ? "refused" : undefined); });
+  expect([never.prod.value(mail), never.prod.writes, never.err.includes("Production still has the old mail key")]).toEqual([old, 0, true]);
+  // Somebody else's key is not written over.
+  const third = "re_inventedThirdKey_0123456789";
+  const other = await run((p) => { let n = 0; p.trip = (path) => { if (path === WRITE) n++; else if (n) p.env.set(mail, { value: third, at: 0 }); return undefined; }; });
+  expect([other.prod.value(mail), other.prod.writes, other.err.includes("another mail key")]).toEqual([third, 1, true]);
+}, MANY_RUNS_MS);
+
+/** Every verb that writes, from a production where it is due, and what stands there once it is done. */
+const WRITES: [string[], Record<string, string>, Record<string, string | undefined>][] = [
+  [["send", "FILE"], OLD, HELD],
+  [["unsend"], { ...OLD, ...HELD }, { VAULT_KMS_KEY_ARN: undefined, SIGN_IN_JWKS: HELD.SIGN_IN_JWKS }],
+  [["switch", "VAULT_KEY_SOURCE"], { ...OLD, ...HELD }, { VAULT_KEY_SOURCE: "kms" }],
+  [["back", "VAULT_KEY_SOURCE"], { ...OLD, ...HELD, ...ALL_ON }, { VAULT_KEY_SOURCE: undefined }],
+  [["retire", "CONNECTION_SECRETS_KEY", "SAVE"], { ...OLD, ...HELD, ...ALL_ON }, { CONNECTION_SECRETS_KEY: undefined, CONNECTION_SECRETS_KEY_PREVIOUS: undefined }],
+  [["retire", "JWKS", "SAVE"], { ...OLD, ...HELD, ...ALL_ON }, { JWKS: NO_KEYS }],
+  [["restore", "JWKS", "SAVED"], { ...OLD, ...HELD, ...ALL_ON }, { JWKS: OLD.JWKS }],
+];
+for (const [verb, values, after] of WRITES) {
+  test(`key-move ${verb.slice(0, 2).join(" ").replace(" FILE", "")} says what production has when the change or its reading fails, and can be run again`, async () => {
+    const begin = async () => {
+      const prod = production(values), dir = folder();
+      if (verb.includes("unsend")) prod.stored = [{ done: true, needs_older: 0 }];
+      if (verb.includes("SAVED")) expect((await move(prod, ["key-move", "retire", verb[1]!, join(dir, "kept")])).code).toBe(0);
+      prod.writes = 0;
+      return { prod, args: ["key-move", ...verb.map((v) => (v === "FILE" ? keyFile() : v === "SAVE" || v === "SAVED" ? join(dir, "kept") : v))] };
+    };
+    const has = (prod: Production) => Object.fromEntries(Object.keys(after).map((n) => [n, prod.value(n)]));
+    const finish = async (prod: Production, args: string[]) => {
+      prod.trip = () => undefined;
+      for (let i = 0; i < 2; i++) expect([(await move(prod, args)).code, has(prod)]).toEqual([0, after]);
+      expect(prod.writes).toBe(1); // once in all, however often it is run
+    };
+    await Promise.all([
+      // Made, and no read answers: it says that it cannot tell.
+      (async () => {
+        const { prod, args } = await begin();
+        blindAfter(prod, 1);
+        const r = await move(prod, args);
+        expect([r.code, r.err.includes("It cannot be told whether production has the change"), r.err.includes(SAFE)]).toEqual([2, true, true]);
+        await finish(prod, args);
+      })(),
+      // Not made: it reads, and says that production is as it was.
+      (async () => {
+        const { prod, args } = await begin();
+        const before = has(prod);
+        prod.trip = (path) => (path === WRITE ? "dropped" : undefined);
+        const r = await move(prod, args);
+        expect([r.code, has(prod), r.err.includes("Production now has"), r.err.includes(SAFE), r.err.includes("may still arrive")]).toEqual([2, before, true, true, true]);
+        await finish(prod, args);
+      })(),
+      // Made, and only the answer was lost: the read proves it.
+      (async () => {
+        const { prod, args } = await begin();
+        prod.trip = (path) => (path === WRITE ? "lost" : undefined);
+        expect([(await move(prod, args)).code, has(prod)]).toEqual([0, after]);
+        await finish(prod, args);
+      })(),
+      // One read that fails is asked again.
+      (async () => {
+        const { prod, args } = await begin();
+        let wrote = false, failed = false;
+        prod.trip = (path) => { if (path === WRITE) wrote = true; else if (wrote && !failed) { failed = true; return "dropped"; } return undefined; };
+        expect([(await move(prod, args)).code, failed]).toEqual([0, true]);
+        await finish(prod, args);
+      })(),
+      // Production answers nothing at all: nothing was sent, and it says so.
+      (async () => {
+        const { prod, args } = await begin();
+        prod.trip = () => "dropped";
+        await held(prod, args, "This command changed nothing");
+      })(),
+    ]);
+  }, MANY_RUNS_MS);
+}
+
+test("key-move goes on from its own saved file, and from no other", async () => {
+  const prod = production({ ...OLD, ...HELD, ...ALL_ON }), file = join(folder(), "kept");
+  const retire = ["key-move", "retire", "CONNECTION_SECRETS_KEY", file];
+  prod.trip = (path) => (path === WRITE ? "dropped" : undefined);
+  expect((await move(prod, retire)).code).toBe(2);
+  prod.trip = () => undefined;
+  // Its conditions are asked again.
+  prod.aged("VAULT_KEY_SOURCE", 1);
+  await held(prod, retire, "7 are needed");
+  prod.aged("VAULT_KEY_SOURCE", 30);
+  // What stands there now is not what was saved.
+  const { CONNECTION_SECRETS_KEY: key, CONNECTION_SECRETS_KEY_PREVIOUS: previous } = Object.fromEntries(prod.env);
+  prod.env.set("CONNECTION_SECRETS_KEY_PREVIOUS", { value: "newer-than-the-file-by-somebody-else-0123", at: 0 });
+  await held(prod, retire, "CONNECTION_SECRETS_KEY_PREVIOUS has been set since");
+  prod.env.set("CONNECTION_SECRETS_KEY_PREVIOUS", previous!);
+  // Another production's file, or one that was changed.
+  const kept = JSON.parse(readFileSync(file, "utf-8"));
+  await held(prod, [...retire.slice(0, 3), listFile(JSON.stringify({ ...kept, seal: "0".repeat(64) }))], "not what this run saved");
+  await held(prod, [...retire.slice(0, 3), listFile("half a fi")], "there already");
+  expect(prod.env.get("CONNECTION_SECRETS_KEY")).toEqual(key);
+  expect((await move(prod, retire)).code).toBe(0);
 }, MANY_RUNS_MS);
 
 test("key-move state shows what is set and since when, and nothing of it", async () => {

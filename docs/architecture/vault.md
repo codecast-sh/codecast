@@ -359,6 +359,11 @@ read it back before production changes. `restore` takes only such a file, unalte
 overwrites something newer. Give the files and `<save-to>` by full path. No value is in an
 argument, the output or the access log, which gets each change and its decision.
 
+After each change `key-move` reads production again and says what it has now, or that it cannot be
+told. Every verb can then be run again as it was, with the same files: it changes only what is still
+missing. When production's own check of a new mail key fails or does not answer, `replace` puts the
+old key back by itself and says which one production has.
+
 Everything in AWS and at GitHub happens outside this run. A running action keeps the settings
 it started with for up to 30 minutes, which is why the steps wait. Every value is readable at
 every step, and nobody is signed out before the last step.
