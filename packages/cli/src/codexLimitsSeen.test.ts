@@ -3,13 +3,16 @@
  * review went on being started on an account that had just refused one (ct-121951). Invented accounts throughout.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { codexRefusalReset, invalidateCodexAccountsCache, readUsageCache, recordCodexLimits } from "./codexAccounts";
+import { codexRefusalReset, heardCodexLimits, recordCodexLimits } from "./codexAccounts";
 import { CodexAppServer } from "./codexAppServer";
 import { codexAuthIdentity } from "./codexAuthDecode";
 import { buildCodexUsageRows, loadLocalCodexUsageProfiles } from "./codexUsageRows";
+import { AGENT_AUTH_RECEIVER } from "./remote/agentAuthReceiver.py";
+import { parseAgentAuthReceiverOutput } from "./remote/session-move";
 
 const NOW = new Date(2026, 11, 30, 16, 2, 0).getTime();
 const RESET = new Date(2027, 0, 6, 1, 50, 48).getTime();
@@ -22,27 +25,39 @@ let root: string;
 const saved: Record<string, string | undefined> = {};
 const ENV = ["HOME", "CODECAST_CONFIG_DIR", "CODECAST_DIR", "CODECAST_CODEX_HOME", "CODEX_HOME"];
 
-function signIn(accountId: string, email: string): string {
+function authJson(accountId: string, email: string | undefined, refreshed = "2026-12-30T10:00:00Z"): string {
   const jwt = (o: unknown) => `h.${Buffer.from(JSON.stringify(o)).toString("base64url")}.s`;
-  fs.writeFileSync(path.join(root, ".codex", "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: accountId, access_token: "at", refresh_token: "rt", id_token: jwt({ email }) } }));
-  return codexAuthIdentity(path.join(root, ".codex"))!;
+  return JSON.stringify({ auth_mode: "chatgpt", last_refresh: refreshed, tokens: { account_id: accountId, access_token: `at ${refreshed}`, refresh_token: "rt", id_token: jwt({ email }) } });
 }
+const identity = () => codexAuthIdentity(path.join(root, ".codex"))!;
+function signIn(accountId: string, email?: string): string {
+  fs.writeFileSync(path.join(root, ".codex", "auth.json"), authJson(accountId, email));
+  return identity();
+}
+/** The laptop's push as it reaches a cloud host: the real receiver, against this HOME. */
+function push(bundle: { files?: object[]; absent?: string[] }) {
+  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", AGENT_AUTH_RECEIVER], {
+    input: JSON.stringify({ origin: { user_id: "U", device_id: "D", pushed_at: "2026-12-30T12:00:00Z" }, files: [], absent: [], codexTrustPaths: [], ...bundle }),
+    encoding: "utf-8", env: { ...process.env, HOME: root, CAST_MIRROR_LOCK_WAIT: "2" }, timeout: 15_000,
+  });
+  return parseAgentAuthReceiverOutput(r.stdout ?? "", r.status, r.stderr ?? "");
+}
+const pushLogin = (content: string) => push({ files: [{ path: "~/.codex/auth.json", content, mode: 0o600, last_refresh: Date.parse(JSON.parse(content).last_refresh) }] });
 const row = (now = NOW) => buildCodexUsageRows(loadLocalCodexUsageProfiles(), now)[0];
 
 beforeEach(() => {
   for (const k of ENV) saved[k] = process.env[k];
   root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-limits-"));
   fs.mkdirSync(path.join(root, ".codex"));
-  fs.mkdirSync(path.join(root, "config"));
+  fs.mkdirSync(path.join(root, ".codecast"));
+  fs.writeFileSync(path.join(root, ".codecast", "config.json"), JSON.stringify({ user_id: "U", auth_token: "t" }));
   process.env.HOME = root;
-  process.env.CODECAST_CONFIG_DIR = path.join(root, "config");
-  process.env.CODECAST_DIR = path.join(root, "config");
+  process.env.CODECAST_CONFIG_DIR = path.join(root, ".codecast");
+  process.env.CODECAST_DIR = path.join(root, ".codecast");
   process.env.CODECAST_CODEX_HOME = path.join(root, ".codex");
-  invalidateCodexAccountsCache();
 });
 afterEach(() => {
   for (const k of ENV) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]);
-  invalidateCodexAccountsCache();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -69,18 +84,18 @@ describe("Codex limits seen while turns run", () => {
     const login = signIn("acct-a", "a@example.com");
     recordCodexLimits(login, { rateLimits: report(40) }, NOW);
     recordCodexLimits(login, { refusal: refusal("6:30 PM") }, NOW);
-    expect(readUsageCache().accounts["acct-a"]).toMatchObject({ session: { percent: 100 }, weekly: { percent: 40 } });
+    expect(heardCodexLimits()).toMatchObject({ session: { percent: 100 }, weekly: { percent: 40 } });
   });
 
   it("a refusal that names no time ahead, and the empty report beside it, change nothing", () => {
     const login = signIn("acct-a", "a@example.com");
     recordCodexLimits(login, { rateLimits: report(77) }, NOW);
-    const before = readUsageCache();
+    const before = heardCodexLimits();
     for (const message of ["You’ve hit your usage limit.", refusal("Dec 29th, 2026 1:50 AM").message, refusal("Foo 6th, 2027 1:50 AM").message, undefined])
       expect(recordCodexLimits(login, { refusal: { message } }, NOW)).toBe(false);
     expect(recordCodexLimits(login, { rateLimits: { limitId: "codex", primary: null, secondary: null } }, NOW + HOUR)).toBe(false);
     expect(recordCodexLimits(login, { rateLimits: undefined }, NOW + HOUR)).toBe(false);
-    expect(readUsageCache()).toEqual(before);
+    expect(heardCodexLimits()).toEqual(before!);
   });
 
   it("a turn that was still running does not reopen a refused window, a new window does", () => {
@@ -103,9 +118,37 @@ describe("Codex limits seen while turns run", () => {
     expect(row()).toMatchObject({ email: "a@example.com", has_room: false });
   });
 
-  it("an API key login saves nothing", () => {
-    expect(recordCodexLimits("apikey", { rateLimits: report(50) }, NOW)).toBe(false);
-    expect(readUsageCache().accounts).toEqual({});
+  it("a login that names no member saves nothing: an API key, or one whose email cannot be read", () => {
+    for (const login of ["apikey", "signed-out", signIn("acct-a")]) expect(recordCodexLimits(login, { rateLimits: report(50) }, NOW)).toBe(false);
+    expect(row()).toMatchObject({ reading: "unknown", has_room: null });
+  });
+
+  it("two members of one workspace never share a reading, with no saved profile to tell them apart", () => {
+    expect(pushLogin(authJson("acct-w", "a@example.com")).files).toBe(1);
+    const a = identity();
+    expect(pushLogin(authJson("acct-w", "b@example.com", "2026-12-30T11:00:00Z")).files).toBe(1);
+    recordCodexLimits(a, { refusal: WEEK_REFUSED }, NOW);
+    expect(row()).toMatchObject({ email: "b@example.com", reading: "unknown", has_room: null });
+    recordCodexLimits(identity(), { rateLimits: report(14) }, NOW);
+    expect(row()).toMatchObject({ email: "b@example.com", has_room: true, worst: 14 });
+  });
+
+  it("a push of the same member's newer token keeps the reading, and a sign-out shows none", () => {
+    pushLogin(authJson("acct-a", "a@example.com"));
+    recordCodexLimits(identity(), { refusal: WEEK_REFUSED }, NOW);
+    expect(pushLogin(authJson("acct-a", "a@example.com", "2026-12-30T15:00:00Z")).files).toBe(1);
+    expect(fs.readFileSync(path.join(root, ".codex", "auth.json"), "utf-8")).toContain("at 2026-12-30T15:00:00Z");
+    expect(row()).toMatchObject({ email: "a@example.com", has_room: false });
+    expect(push({ absent: ["~/.codex/auth.json"] }).deleted).toBe(1);
+    expect(heardCodexLimits()).toBeUndefined();
+    expect(loadLocalCodexUsageProfiles()).toEqual([]);
+    expect(fs.readFileSync(path.join(root, ".codecast", "codex-limits-heard.json"), "utf-8")).not.toContain("example.com");
+  });
+
+  it("an account whose windows have all reset is dropped when another is saved", () => {
+    recordCodexLimits(signIn("acct-a", "a@example.com"), { refusal: WEEK_REFUSED }, NOW);
+    recordCodexLimits(signIn("acct-b", "b@example.com"), { rateLimits: report(3, RESET + 100 * HOUR) }, RESET + HOUR);
+    expect(Object.keys(JSON.parse(fs.readFileSync(path.join(root, ".codecast", "codex-limits-heard.json"), "utf-8")).accounts)).toHaveLength(1);
   });
 
   it("reads noon and midnight as Codex writes them", () => {
