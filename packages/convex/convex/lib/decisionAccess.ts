@@ -11,6 +11,7 @@ import { isTeamAdmin } from "../privacy";
 import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
 import { conversationOfSessionRef } from "../conversationSessionLookup";
 import { answerLabel } from "./decisionVerdict";
+import { carriedByAgent } from "./answerRoute";
 import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer";
 import { verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
@@ -225,15 +226,18 @@ export function answersShip(row: Shippable, verdict: { status: string; answer_in
   if (verdict.status !== "answered") return false;
   const typed = verdict.answer_index === undefined ? verdict.answer_text ?? "" : "";
   const edge = matchGateChoice(gate?.response ?? (namesGateKey(typed) ? typed : ""), [...(gate?.edges ?? []), ...(gate || canShip(row) ? SHIP_EDGE : [])]);
-  return ships(row.options[verdict.answer_index ?? -1]) || ships(edge);
+  // Gate keys use the runner's matcher above. Free text must name the whole choice.
+  const words = typed.trim().toLowerCase();
+  return ships(row.options[verdict.answer_index ?? -1]) || ships(edge) ||
+    (!!words && canShip(row) && (words === "ship" || row.options.some((o) => o.label.trim().toLowerCase() === words && ships(o))));
 }
 
 /**
  * Whether a person gave this answer themself: signed in on the web or the phone, or by a text from their own number.
  * An api token alone says only whose machine asked, and every agent on that machine holds it.
  */
-export const answeredInPerson = (by: { kind: string; user_id?: Id<"users">; via?: unknown; signed_in?: boolean; texted?: boolean }): boolean =>
-  by.kind === "user" && !!by.user_id && !by.via && (!!by.signed_in || !!by.texted);
+export const answeredInPerson = (by: { kind: string; user_id?: Id<"users">; via?: unknown; agent_tab?: boolean; signed_in?: boolean; texted?: boolean }): boolean =>
+  by.kind === "user" && !!by.user_id && !carriedByAgent(by) && (!!by.signed_in || !!by.texted);
 
 /**
  * Whether an answer to a run's gate card is a merge yes from someone outside the card's owner set
