@@ -9,7 +9,7 @@ import { checkout, listFile, made, ok, refused, REPO, run } from "./run-sh.testk
 afterAll(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
 
 // Each of these starts the whole script a dozen times or more.
-const MANY_RUNS_MS = 60_000;
+const MANY_RUNS_MS = 240_000; // each command starts bash and node, a second or more on a loaded machine
 const KEY_ID = (n: number) => `${String(n).repeat(8)}-0000-0000-0000-000000000000`;
 const HELD: Record<string, string> = {
   VAULT_KMS_KEY_ARN: `arn:aws:kms:us-east-1:000000000000:key/${KEY_ID(1)}`,
@@ -57,10 +57,11 @@ function production(values: Record<string, string>, days = 30) {
     // What goes wrong with a call, by its path, asked before the call is served. A write can be `refused`, `dropped` (no
     // answer, not made), `lost` (made, and its answer did not arrive) or made that many ms after no answer came; a read
     // just fails.
-    trip: (() => undefined) as (path: string) => "refused" | "dropped" | "lost" | number | undefined,
+    trip: (() => undefined) as (path: string) => Trip | Promise<Trip>,
   };
 }
 type Production = ReturnType<typeof production>;
+type Trip = "refused" | "dropped" | "lost" | number | undefined;
 const WRITE = "write", READ = "_system/cli/queryEnvironmentVariables";
 /** From the nth write on, reading the settings fails. */
 const blindAfter = (prod: Production, n: number, write?: "lost" | "dropped") => {
@@ -96,7 +97,7 @@ async function move(prod: Production, args: string[], { decision = YES as any, y
     if (key !== "example") return new Response("", { status: 403 });
     const body = (await req.json()) as any;
     if (path === "/api/update_environment_variables") {
-      const trip = prod.trip(WRITE);
+      const trip = await prod.trip(WRITE);
       if (trip === "refused") return new Response("", { status: 403 });
       if (trip === "dropped") return new Response("", { status: 502 });
       const make = () => {
@@ -108,7 +109,7 @@ async function move(prod: Production, args: string[], { decision = YES as any, y
       return new Response("", { status: trip === "lost" ? 502 : 200 });
     }
     prod.asked.push(body.path);
-    if (prod.trip(body.path)) return new Response("", { status: 502 });
+    if (await prod.trip(body.path)) return new Response("", { status: 502 });
     if (body.path === "_system/cli/queryEnvironmentVariables") return ok([...prod.env].map(([name, v]) => ({ _creationTime: v.at, _id: name, name, value: v.value })));
     if (body.path === "_system/frontend/paginatedDeploymentEvents") {
       const { filters: { minDate }, paginationOpts: { cursor } } = body.args, page = prod.changed.map((c) => ({ _creationTime: Date.now() - c.ago * 60_000, action: "delete_environment_variable", metadata: { variable_name: c.name } })).filter((e) => e._creationTime >= minDate);
@@ -552,12 +553,14 @@ test("one verb at a time on a machine: the next is refused at once, and told by 
   // While the first one reads, the others are started, from checkouts of their own.
   const others: Awaited<ReturnType<typeof move>>[] = [];
   const slow = production({ ...OLD, ...HELD });
-  slow.trip = (path) => (path === WRITE ? 800 : undefined); // it waits for an answer meanwhile
+  const refused = Promise.withResolvers<undefined>();
+  slow.trip = (path) => (path === WRITE ? refused.promise : undefined); // its write is answered once the others are done
   const running = move(slow, on, { env });
   for (let i = 0; i < 300 && !existsSync(lock); i++) await Bun.sleep(10);
   await Bun.sleep(100);
   expect(JSON.parse(readFileSync(lock, "utf-8"))).toMatchObject({ what: "switch VAULT_KEY_SOURCE", decision: "sd-7" });
   for (const args of [on, off, run]) others.push(await move(prod, args, { env }));
+  refused.resolve(undefined);
   for (const r of others) {
     expect([r.code, prod.writes]).toEqual([2, 0]);
     expect(r.err).toMatch(/held by switch VAULT_KEY_SOURCE \(pid \d+, sd-7, since \d{4}-.*\)/);
