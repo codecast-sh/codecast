@@ -447,8 +447,8 @@ every step, and nobody is signed out before the last step.
    where they are. Have each saved again or deleted now, since step 10 is refused while there is one. Then
    `key-move switch VAULT_KEY_SOURCE`. New values are sealed under KMS from here. Save a test
    secret in the Vault, reveal it, and delete it. Wait 35 minutes. Undo: `key-move back`,
-   then run `run` with `{"dry":false}`, which writes what was sealed back in the
-   old format. Do that before redeploying older code, which cannot read the new one.
+   wait 35 minutes, then run `run` with `{"dry":false}`, which writes what was sealed back in the
+   old format, and `check` until `needs_older` is 0. Do that before redeploying older code, which cannot read the new one.
 7. Three things, one after the other:
 
    **Signing in.** `key-move switch SIGN_IN_KEY_SOURCE`. Sign out and in again in one browser and on one phone,
@@ -493,7 +493,7 @@ every step, and nobody is signed out before the last step.
     and in each nightly backup for 14 days after that. Then destroy the saved files. **This has
     no undo**: a backup from before the move cannot be opened afterwards.
 12. Stop taking refresh tokens from before. This does not wait for step 11: do it two
-    weeks after step 1, once step 10 has closed the open connections, since each client
+    weeks after step 4, once step 10 has closed the open connections, since each client
     gets a new one as it connects again. Until this step, whoever holds a copy of the
     database, an old backup included, can still make one for each session that has not
     used a new one. `refreshSecrets:countOld` prints numbers only: `old` is how many sessions would have to sign in again, and `old_seen_7_days`,

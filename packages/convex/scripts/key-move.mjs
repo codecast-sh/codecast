@@ -368,6 +368,7 @@ async function mayGo(now, name) {
   const { by } = OLD_KEYS[name];
   if (!isOn(now, by)) stop(`${by} is not on, so ${name} is still in use`);
   if (now[by].days < DAYS_IN_USE) stop(`${by} has been on for ${now[by].days.toFixed(1)} days, and ${DAYS_IN_USE} are needed`);
+  if (name === "JWT_PRIVATE_KEY" && (now.JWKS?.value !== NO_KEYS || now.JWKS.days < DAYS_EMPTY)) stop(`JWKS has to be retired for ${DAYS_EMPTY} day first`);
   await works(SWITCHES[by].proves);
   const got = await stored();
   allOpen(got);
@@ -375,7 +376,6 @@ async function mayGo(now, name) {
     if (!now.VAULT_RECOVERY_PUBLIC_KEY) stop("no recovery key is set");
     if (got.target !== "kms" || got.safe_to_remove !== true) stop(`the check does not say safe_to_remove (${got.needs_older} still need the old key, ${got.unreadable} open under none)`);
   }
-  if (name === "JWT_PRIVATE_KEY" && (now.JWKS?.value !== NO_KEYS || now.JWKS.days < DAYS_EMPTY)) stop(`JWKS has to be retired for ${DAYS_EMPTY} day first`);
 }
 
 const VERBS = {
@@ -402,12 +402,13 @@ const VERBS = {
   unsend: [0, async () => {
     const now = await settings();
     for (const name of Object.keys(SWITCHES)) if (SWITCHES[name].on === "kms" && now[name]) stop(`${name} is on: take it back first`);
+    // Before the look at what is stored: what is written during it may not be seen.
+    await finished("VAULT_KEY_SOURCE");
     const got = await stored();
     allOpen(got);
     const busy = Object.values(got.places ?? {}).reduce((n, c) => n + (c.changed ?? 0), 0);
     if (busy) stop(`${busy} stored ${busy === 1 ? "value was" : "values were"} being written during the check: try again in half an hour`);
     if (got.needs_older !== 0) stop(`${got.needs_older} stored values are still under the key service: call connectionKeyRotation:run first`);
-    await finished("VAULT_KEY_SOURCE");
     // SIGN_IN_JWKS is public, and tokens signed by its key may still be out.
     const gone = KEY_SERVICE_SETTINGS.filter((n) => n !== "SIGN_IN_JWKS" && now[n]);
     if (gone.length) await change(now, Object.fromEntries(gone.map((n) => [n, null])), Object.keys(SWITCHES));

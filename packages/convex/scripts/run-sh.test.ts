@@ -1017,6 +1017,32 @@ test("key-move unsend waits 35 minutes after the switch went off, by production'
   expect((await move(prod, ["key-move", "unsend"])).code).toBe(0);
 }, MANY_RUNS_MS);
 
+test("key-move judges each wait before it looks at what is stored, however long that look takes", async () => {
+  const crossing = (values: Record<string, string>, late: (prod: Production) => void) => {
+    const prod = production(values);
+    const seen = { scans: 0 };
+    prod.trip = (path) => { if (path === "connectionKeyRotation:check") { seen.scans++; late(prod); } return undefined; };
+    return { prod, seen };
+  };
+  // Minute 28 when it starts, minute 36 when the look is over: a value written in between was not seen.
+  const off = crossing({ ...OLD, ...HELD }, (prod) => { prod.changed = [{ name: "VAULT_KEY_SOURCE", ago: 36 }]; });
+  off.prod.stored = [{ target: "legacy", done: true, needs_older: 0, unreadable: 0 }];
+  off.prod.changed = [{ name: "VAULT_KEY_SOURCE", ago: 28 }];
+  await held(off.prod, ["key-move", "unsend"], "VAULT_KEY_SOURCE was changed 28 minutes ago, and 35 are needed");
+  expect(off.seen.scans).toBe(0);
+  for (const [name, by, before, after, why] of [
+    ["CONNECTION_SECRETS_KEY", "VAULT_KEY_SOURCE", 6.99, 7.01, "has been on for 7.0 days, and 7 are needed"],
+    ["JWKS", "SIGN_IN_KEY_SOURCE", 6.99, 7.01, "has been on for 7.0 days, and 7 are needed"],
+    ["GITHUB_APP_PRIVATE_KEY", "GITHUB_APP_KEY_SOURCE", 6.99, 7.01, "has been on for 7.0 days, and 7 are needed"],
+    ["JWT_PRIVATE_KEY", "JWKS", 0.99, 1.01, "JWKS has to be retired for 1 day first"],
+  ] as const) {
+    const { prod, seen } = crossing({ ...OLD, ...HELD, ...ALL_ON, ...(by === "JWKS" ? { JWKS: NO_KEYS } : {}) }, (p) => p.aged(by, after));
+    prod.aged(by, before);
+    await held(prod, ["key-move", "retire", name, join(folder(), "kept")], why);
+    expect([name, seen.scans]).toEqual([name, 0]);
+  }
+}, MANY_RUNS_MS);
+
 /** Every verb that writes, from a production where it is due, and what stands there once it is done. */
 const WRITES: [string[], Record<string, string>, Record<string, string | undefined>][] = [
   [["send", "FILE"], OLD, HELD],
