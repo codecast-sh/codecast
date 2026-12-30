@@ -79,7 +79,7 @@ import type { LoopState as ParkLoop } from "@codecast/shared/contracts";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
 import { resolveAgentPid } from "./paneAgent.js";
-import type { SwitchContinueQueue, SwitchPark } from "./switchContinues.js";
+import type { OfferResult, SwitchContinueQueue, SwitchPark } from "./switchContinues.js";
 import { governor, sampleLoad, describeLoad, readGovernorState, writeGovernorState, SAMPLE_INTERVAL_MS as GOVERNOR_SAMPLE_INTERVAL_MS } from "./loadGovernor.js";
 import { REVIVE_CANDIDATE_STATUSES, REVIVE_MAX_PER_PASS, recentRevives, isStationHandOpening, stationHandsFirst, REVIVE_MESSAGE, lastSignOfLifeMs, midWorkReviveDecision, priorRevives, recordRevive, unrecordRevive, reviveClientId, statusFileExpired } from "./midWorkRevive.js";
 import { TurnClaimLedger, TurnClaimRecovery, awaitingResume, claimTransition, type ClaimFacts, type TurnClaim } from "./turnClaims.js";
@@ -8860,7 +8860,7 @@ async function executeRemoteCommand(
             }
           }
           let continued = 0;
-          let offered = { queued: 0, finished: 0, already: 0 };
+          let offered: OfferResult = { queued: 0, finished: 0, already: 0, continues: [] };
           if (sendContinue && syncServiceRef) {
             // Each continue resumes a whole process, so they go out one at a
             // time when the machine has room by the work queue's rule (free
@@ -8877,7 +8877,7 @@ async function executeRemoteCommand(
             continued = await continues.drain();
           }
           // admission: the server's backup continue (enqueueSwitchContinue) leaves these to this queue.
-          result = JSON.stringify({ switched, killed, held: held.size, continued, queued: offered.queued, finished: offered.finished, already: offered.already, admission: "room" });
+          result = JSON.stringify({ switched, killed, held: held.size, continued, queued: offered.queued, finished: offered.finished, already: offered.already, continues: offered.continues, admission: "room" });
           log(`[ACCOUNTS] switch_account done: switched=${switched ?? "none"} killed=${killed}/${conversationIds.length} continued=${continued} queued=${offered.queued} finished=${offered.finished} already=${offered.already} waiting=${continues.waiting.length}`);
         } finally {
           untrackSwitchQueue(beforeQueue);

@@ -236,7 +236,7 @@ describe("Codex limit parks through the backend handler", () => {
     Object.assign(f.device.cc_auto_switch_state, hold);
     await approve();
     await approve();
-    expect(commandArgs(f)).toEqual([{ codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.org" }, continue_blocked: false }]);
+    expect(commandArgs(f)).toEqual([{ codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.org" }, continue_blocked: false, cause: "app" }]);
     expect(f.device.cc_auto_switch_state.codex_proposal).toBeUndefined();
     expect(f.device.cc_auto_switch_state).toMatchObject(hold);
   });
@@ -272,7 +272,7 @@ describe("Codex limit parks through the backend handler", () => {
     expect(await f.run()).toMatchObject({ acted: "codex_switch", profile: "next" });
     expect(commandArgs(f)).toEqual([expect.objectContaining({
       codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.com" },
-      continue_blocked: false,
+      continue_blocked: false, cause: "automatic: limit check",
     })]);
     expect(f.device.cc_auto_switch_state.codex_decision).toBeUndefined();
     expect(f.device.cc_auto_switch_state.codex_pending.keys).toContain("codex:next");

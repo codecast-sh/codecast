@@ -158,13 +158,14 @@ export async function continueLimitParks(
   const bucket = probe?.bucket ?? Math.floor(now / 60_000);
   const sending = probe ? blocked.filter((c) => c._id === probe.conversation_id) : blocked;
   const res = await insertSwitchCommands(ctx, userId, {
+    origin: "automatic: limit check",
     profile: undefined,
     blocked: sending,
     online,
     primary,
     continueBlocked: true,
     now,
-    continueClientIds: limitContinueClientIds(sending, bucket),
+    loopContinueIds: limitContinueClientIds(sending, bucket),
   });
   if (!probe) return { ...res, probe: null };
   const at = now + THROTTLE_CONTINUE_SPACING_MS;

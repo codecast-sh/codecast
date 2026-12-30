@@ -31,7 +31,7 @@ import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { keepsLateContinue, noteKept } from "./lib/recordsHold";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, endedByDone, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
+import { switchOfResumeSend, type ResumeMark, composerChannel, endedByDone, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -401,6 +401,9 @@ export async function enqueuePendingMessage(
     channel?: "composer";
     // With channel: what the person typed in the box (composerChannel).
     typed_text?: string;
+    // Codecast's own "continue" to a stopped session. Never a caller's word: true where
+    // the server sends it, else the switch the server traced it to (pendingMessageWrites.ts).
+    codecast_resume?: ResumeMark;
     // A note the session reads on its NEXT turn, never a turn of its own: the
     // row is parked as "held" (the daemon and the retry cron read "pending"
     // only) and nothing about the conversation moves, so a session whose
@@ -574,6 +577,7 @@ export async function enqueuePendingMessage(
     human: fields.human,
     channel: fields.channel,
     typedText: fields.typed_text,
+    codecastResume: fields.codecast_resume,
     createdAt: Date.now(),
     quiet: fields.quiet,
     recovery: fields.recovery,
@@ -773,6 +777,7 @@ export const sendMessageToSession = mutation({
       client_id: firing.clientId ?? args.client_id,
       origin: args.origin,
       human: args.human === true && args.origin !== "scheduler",
+      codecast_resume: await switchOfResumeSend(ctx, authUserId, conversation._id, args),
     });
     if (firing.taskId) await ctx.db.patch(firing.taskId, { firing_message_id: messageId });
     return messageId;
@@ -1536,6 +1541,7 @@ export async function mergeQueuedForUser(
     // The joint message carries both rows' words, so neither person's typed mark stands (lib/messageProvenance).
     channel: undefined,
     typed_text: undefined,
+    codecast_resume: undefined,
   });
   await ctx.db.patch(absorb._id, { status: "cancelled" as const, merged_into: keep._id });
   return "merged";

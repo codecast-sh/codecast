@@ -96,7 +96,7 @@ test("a restarted daemon takes up the waiting continues one at a time, never as 
   try {
     const h = host(path.join(dir, "queue.json"));
     const before = h.make();
-    expect(before.offer(offers(["a", "b", "c", "d"]))).toEqual({ queued: 4, finished: 0, already: 0 });
+    expect(before.offer(offers(["a", "b", "c", "d"]))).toEqual({ queued: 4, finished: 0, already: 0, continues: ["a", "b", "c", "d"] });
     expect(await before.drain()).toBe(1);
 
     const after = h.make();
@@ -104,7 +104,7 @@ test("a restarted daemon takes up the waiting continues one at a time, never as 
     // Inside the spacing of the start before the restart: nothing goes out.
     expect(await after.drain()).toBe(0);
     // A switch re-sent after the restart adds nothing it already holds or sent.
-    expect(after.offer(offers(["a", "b"]))).toEqual({ queued: 0, finished: 0, already: 2 });
+    expect(after.offer(offers(["a", "b"]))).toEqual({ queued: 0, finished: 0, already: 2, continues: [] });
     for (let i = 0; i < 3; i++) {
       h.state.now += QUEUE_START_SPACING_MS;
       expect(await after.drain()).toBe(1);
@@ -126,10 +126,10 @@ test("a session answered while it waited is dropped; one that parks again later 
   expect(q.waiting).toEqual([]);
 
   // a's continue went out, but its transcript has not moved: the same park.
-  expect(q.offer(offers(["a"]))).toEqual({ queued: 0, finished: 0, already: 1 });
+  expect(q.offer(offers(["a"]))).toEqual({ queued: 0, finished: 0, already: 1, continues: [] });
   // It resumed and hit a limit again: a new park, owed a new continue.
   h.state.parks.set("a", { owed: true, mark: "limit:a:2" });
-  expect(q.offer(offers(["a"]))).toEqual({ queued: 1, finished: 0, already: 0 });
+  expect(q.offer(offers(["a"]))).toEqual({ queued: 1, finished: 0, already: 0, continues: ["a"] });
   expect(await q.drain()).toBe(1);
   expect(h.state.sent).toEqual(["a", "a"]);
 });
@@ -173,7 +173,8 @@ test("a held session never blocks the others, survives a daemon restart, and is 
   try {
     const h = host(path.join(dir, "queue.json"));
     h.state.held.add("a");
-    h.make().offer([{ ...offers(["a"])[0], held: true }, ...offers(["b"])]);
+    // The switch's report names a held session too: its continue still goes out under this switch.
+    expect(h.make().offer([{ ...offers(["a"])[0], held: true }, ...offers(["b"])]).continues).toEqual(["a", "b"]);
     const q = h.make();
     expect(await q.drain()).toBe(1);
     expect(h.state.sent).toEqual(["b"]);
