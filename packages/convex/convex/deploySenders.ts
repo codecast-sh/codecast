@@ -36,6 +36,12 @@ export function placeTarget(declared: string | undefined, row: { machine?: strin
   return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root, kept: true } : { machine: pin };
 }
 
+/** What a target holds for placeTarget. The machine of a publisher who left the workspace keeps nothing: the pin stays, and
+ *  the target waits for its machine to publish. */
+export async function heldPlace<R extends Pick<Doc<"deploy_targets">, "machine" | "publisher_user_id">>(ctx: any, workspace: string, row: R | undefined): Promise<R | { machine?: string } | undefined> {
+  return row && !(await runsForWorkspace(ctx, row.publisher_user_id, workspace)) ? { machine: row.machine } : row;
+}
+
 /**
  * A target's standby machines after a publish, each with the device and checkout it published from once it has. The
  * file's list stands, `standby = []` clearing it; a publish without the key (an older cast reads past it) keeps the
