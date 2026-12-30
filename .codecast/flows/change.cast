@@ -41,13 +41,10 @@ digraph change {
   land -> direct_deploy [condition="outcome = success"]
   land -> direct_conflict [condition="outcome = failure and land.exit = conflict", label="conflicts with main"]
   land -> direct_ci_red [condition="outcome = failure and land.exit = unshipped and land__ship.exit_code = 7", label="CI red on the landing"]
+  // A landing with no verdict stops: nothing leads back to the review.
+  land -> direct_unreviewed [condition="outcome = failure and land.exit = unreviewed", label="no verdict"]
   direct_revise -> direct_ci
   checks_fix -> direct_ci
   direct_conflict -> direct_ci
   direct_ci_red -> direct_ci
-  // The library's own ways out of Land. A landing with no verdict stops: nothing leads back to the review.
-  land -> direct_deploy [condition="outcome = success"]
-  land -> direct_conflict [condition="outcome = failure and land.exit = conflict and change_conversation", label="conflicts with main"]
-  land -> direct_ci_red [condition="outcome = failure and land.exit = unshipped and land__ship.exit_code = 7 and change_conversation", label="CI red on the landing"]
-  land -> direct_unreviewed [condition="outcome = failure and land.exit = unreviewed", label="no verdict"]
 }
