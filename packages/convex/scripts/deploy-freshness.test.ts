@@ -39,6 +39,7 @@ afterAll(() => prodServer?.kill());
  *  CI passed, and `dirty` leaves an uncommitted backend file in the tree. With `signInHangs`, cast never says who is signed
  *  in, and the key comes from the vault. With `tree` and `prod`, the real diff and held list check run, on a schema with
  *  or without the held list and a stand-in prod that has it, lacks it or cannot be read;
+ *  `patches: "fail"` makes the patches to the sign-in library fail;
  *  `moduleThrows` puts a module in the tree that fails to load, so the diff cannot read the tree. `folder` is where the
  *  checkout stands, `args` what the script is called with, and `env` what is added to its environment. With `upstream`
  *  (a string is how its address ends)
@@ -46,7 +47,7 @@ afterAll(() => prodServer?.kill());
  *  with `"lost"` takes back during the push, stopping the script as the real one does (`"killed"`: with a SIGKILL, which
  *  no trap sees; `"orphaned"`: by a SIGKILL of the lease's own process) and then waiting long enough for a push left behind to finish. That push is a child of npx's child, and
  *  every process lookup fails; `leased` is how it was asked for. The first `kills` pushes die of `signal`, and with `fails` every one ends on an error, and `meanwhile` runs in another checkout in the wait before a killed one is sent again (`$WORK` is this one); `pushes` counts them all. `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean; patchFails?: boolean; meanwhile?: string } = {}) {
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable"; moduleThrows?: boolean; patches?: "fail"; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean; patchFails?: boolean; meanwhile?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -64,10 +65,11 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   git(dir, "clone", "-q", join(dir, origin), work);
   git(work, "checkout", "-q", "-B", "main");
   if (typeof o.upstream === "string") git(work, "remote", "set-url", "origin", join(dir, "codecast-sh") + o.upstream);
-  for (const f of ["packages/convex/deploy.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh", "patches/convex-auth-tool-sessions.mjs", "patches/convexAuthFiles.mjs"]) {
+  for (const f of ["packages/convex/deploy.sh", "patches/convex-auth-iss-fix.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
     mkdirSync(join(work, f, ".."), { recursive: true });
     cpSync(join(REPO, f), join(work, f));
   }
+  if (o.patches) writeFileSync(join(work, "patches/convex-auth-iss-fix.sh"), "exit 1\n");
   const onProd = join(dir, "on-prod");
   if (o.prod) {
     for (const f of ["held-list.ts", "prod-diff.ts"]) {
@@ -92,7 +94,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   // A link to a folder among the untracked files, as a worktree's node_modules is, has no content to hash.
   if (o.kills) { mkdirSync(join(work, "packages/shared"), { recursive: true }); symlinkSync(bin, join(work, "packages/shared/node_modules")); }
   if (o.dirty) { mkdirSync(join(work, "packages/convex/convex"), { recursive: true }); writeFileSync(join(work, "packages/convex/convex/x.ts"), "export {}\n"); }
-  shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.patchFails ? "patches/*) exit 1 ;; " : ""}${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
+  shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.patchFails ? "*patches/*) exit 1 ;; " : ""}${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
   const pushing = join(dir, "pushing");
   const deep = o.lease === "lost" || o.lease === "killed" || o.lease === "orphaned";
   shim("npx", deep ? "push-1; :" : `echo x >> '${pushed}.count'; [ "$(wc -l < '${pushed}.count')" -le ${o.kills ?? 0} ] && kill -${o.signal ?? "TERM"} $$; ${o.fails ? "exit 1; " : ""}echo "$@" > '${pushed}'; echo "$NODE_OPTIONS|$CONVEX_DEPLOY_ALL_FILES" > '${pushed}.filter'`);
@@ -278,6 +280,12 @@ describe("deploy.sh and a main that moves", () => {
     expect(r.stderr).toContain("BEHIND origin/main");
     expect(r.stderr).toContain("landed unseen");
   });
+});
+
+test("a tree whose sign-in library cannot take our patches is not pushed", () => {
+  const r = deploy("true", { patches: "fail" });
+  expect(r).toMatchObject({ code: 1, pushed: false });
+  expect(r.stderr).toContain("patches to @convex-dev/auth do not apply");
 });
 
 test("deploy.sh goes on when who is signed in to cast cannot be read: run.sh's refusal is not its own", () => {
