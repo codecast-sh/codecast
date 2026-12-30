@@ -27167,7 +27167,10 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       tmux: tmuxExec, log: logDelivery, locked: withTmuxLock, agentPid: findAgentPidInTree, processes: () => snapshotProcessTableAsync({ timeout: 3000 }),
       runGoesOn: (terminal) => runningTriggerRuns.has(terminal), plan: (terminal) => tmuxSessionReapPlan(terminal, "continues"),
       busy: (screen) => paneTeardownBlock("codex", screen), draft: (terminal) => tmuxComposerDraft(terminal),
-      close: (terminal) => killTmuxSessionAndTree(terminal, "continues", "resumed-elsewhere"),
+      closed: async (terminal, plan) => {
+        launchTokenLedger().retirePane(terminal); markCodexPaneEnded(terminal);
+        await stopReapPlan(plan, { recheck: true });
+      },
     });
 
     // Inject the message (skip if empty — resume-only mode)
