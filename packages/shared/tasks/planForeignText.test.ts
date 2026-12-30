@@ -51,8 +51,8 @@ describe("renderFencedPlanRecord", () => {
     ].join("\n");
     const block = renderFencedPlanRecord({ ...plan, doc_content: forgery })!;
     const nonce = block.match(/<untrusted-([0-9a-f]{8}) source=/)![1];
-    expect(block).toContain("</untrusted-00000000>"); // survives AS TEXT
-    expect(block.split(`</untrusted-${nonce}>`).length).toBe(2); // one real closer
+    expect(block).toContain("&lt;/untrusted-00000000>");
+    expect(block.split("</untrusted-")).toHaveLength(2);
     expect(block.endsWith(`</untrusted-${nonce}>`)).toBe(true);
   });
 
