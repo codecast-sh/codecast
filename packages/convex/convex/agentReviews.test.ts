@@ -251,8 +251,8 @@ describe("agent reviews", () => {
     expect(mine()).toHaveLength(3);
     await lease();
     expect(await done(r.review, { refused: true, error: "left out" })).toMatchObject({ status: "cancelled" });
-    // The one running meanwhile files nothing and leaves nothing.
-    await done("rv-92", { ok: true, findings_text: FINDINGS, transcript_gz: gz("third") });
+    // The one running meanwhile was cancelled with it: it files nothing and leaves nothing.
+    await expect(done("rv-92", { ok: true, findings_text: FINDINGS, transcript_gz: gz("third") })).rejects.toThrow("not running on this machine");
     await filing(t);
     expect(mine()).toEqual([]);
     expect(await t.run((ctx) => ctx.db.query("signals").collect())).toEqual([]);
@@ -283,7 +283,7 @@ describe("agent reviews", () => {
       await expect(refuse("x".repeat(64))).rejects.toThrow("Unauthorized");
       for (let i = 0; i < 2; i++) expect(await refuse()).toMatchObject({ status: "cancelled" });
       expect(await refuse(TOKEN, "rv-none")).toMatchObject({ status: "gone" });
-      if (elsewhere) await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-2", review: r.review, ok: true, findings_text: FINDINGS });
+      if (elsewhere) await expect(t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-2", review: r.review, ok: true, findings_text: FINDINGS })).rejects.toThrow("not running on this machine");
       await filing(t);
       const rows = await t.run((ctx) => ctx.db.query("agent_reviews").collect());
       expect(rows.find((x) => x.short_id === r.review)).toMatchObject({ status: "cancelled", refused: true });
@@ -296,7 +296,8 @@ describe("agent reviews", () => {
     }
   }, 120_000);
 
-  test("a late refusal from someone who does not publish the judge changes nothing", async () => {
+  test("a refusal from someone who does not publish the judge changes nothing, also when they name the machine that runs it", async () => {
+    textDeletion.on = true;
     const { t, scope, extract } = await setup();
     await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
     await extract();
@@ -305,10 +306,70 @@ describe("agent reviews", () => {
       const user = await ctx.db.insert("users", { name: "Bo" } as any);
       await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(other), name: "cli", created_at: T0, last_used_at: T0 } as any);
     });
-    const review = (await t.run((ctx) => ctx.db.query("agent_reviews").collect()))[0]!;
-    await expect(t.action(api.agentReviews.doneForCli, { api_token: other, device_id: "host-1", review: review.short_id, ok: false, refused: true })).rejects.toThrow("Unauthorized");
-    expect((await t.run((ctx) => ctx.db.query("agent_reviews").collect()))[0]).toMatchObject({ status: "queued" });
-    expect((await t.run((ctx) => ctx.db.query("moments").collect()))[0]!.body_key).toBeDefined();
+    const key = "moments/kept.json.gz";
+    s.objects.set(key, new Uint8Array([1]));
+    const rows = () => t.run(async (ctx) => ({ reviews: await ctx.db.query("agent_reviews").collect(), moments: await ctx.db.query("moments").collect() }));
+    for (const running of [false, true]) {
+      if (running) expect(await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 })).toHaveLength(1);
+      await t.run(async (ctx) => ctx.db.patch((await ctx.db.query("agent_reviews").collect())[0]!._id, { transcript_key: key }));
+      const before = await rows();
+      expect(before.reviews[0]).toMatchObject(running ? { status: "running", claim_device: "host-1" } : { status: "queued" });
+      await expect(t.action(api.agentReviews.doneForCli, { api_token: other, device_id: "host-1", review: before.reviews[0]!.short_id, ok: false, refused: true })).rejects.toThrow("Unauthorized");
+      await filing(t);
+      expect(await rows()).toEqual(before);
+      expect(s.objects.has(before.moments[0]!.body_key!)).toBe(true);
+      expect(s.objects.has(key)).toBe(true);
+    }
+  }, 120_000);
+
+  test("a refusal ends a review another machine runs, though that machine never answers again and the moment is read anew", async () => {
+    const { t, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...fields } = (await ctx.db.query("agent_reviews").collect())[0]! as any;
+      await ctx.db.insert("agent_reviews", { ...fields, short_id: "rv-92", created_at: fields.created_at + 1000 });
+    });
+    const claim = (device_id: string, slots = 1) => t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id, slots });
+    const [mine] = await claim("host-1");
+    const [theirs] = await claim("host-2");
+    expect(theirs.review).toBe("rv-92");
+    await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review: mine.review, ok: false, refused: true, error: "left out" });
+    const sibling = () => t.run(async (ctx) => (await ctx.db.query("agent_reviews").collect()).find((r) => r.short_id === "rv-92")!);
+    const over = await sibling();
+    expect(over).toMatchObject({ status: "cancelled", refused: true, error: "left out" });
+    expect([over.claim_device, over.lease_until]).toEqual([undefined, undefined]);
+    // Were the other machine still there, its next renewal would tell it to stop.
+    expect(await t.mutation(api.agentReviews.renewForCli, { api_token: TOKEN, device_id: "host-2", reviews: ["rv-92"] })).toEqual({ lost: ["rv-92"] });
+
+    // The moment is read again and has text. No review of it runs, whatever state a refused row was left in before this.
+    const m = (await t.run((ctx) => ctx.db.query("moments").collect()))[0]!;
+    expect(m.body_key).toBeUndefined();
+    await t.run((ctx) => ctx.db.patch(m._id, { status: "extracting" }));
+    s.objects.set("moments-30d/again", new Uint8Array([1]));
+    expect(await t.mutation(internal.moments.markReady, { moment_id: m._id, extractor_version: "b".repeat(40), extracted_at: Date.now(), gap_ms: 0, blocks: 1, body_bytes: 1, body_key: "moments-30d/again" })).toBe(true);
+    for (const left of [{}, { status: "queued" as const }, { status: "running" as const, claim_device: "host-2", lease_until: Date.now() - 1 }]) {
+      await t.run((ctx) => ctx.db.patch(over._id, left));
+      expect((await claim("host-1", 5)).filter((c) => c.review === "rv-92" || c.review === mine.review)).toEqual([]);
+      expect(await sibling()).toMatchObject({ status: "cancelled", refused: true });
+    }
+  }, 120_000);
+
+  test("a review whose judge has a gateway goes only to a machine that asks it, and waits unspent for one", async () => {
+    const { t, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    await t.run(async (ctx) => {
+      const judge = (await ctx.db.query("judges").collect())[0]!;
+      await ctx.db.patch(judge._id, { agent: { ...judge.agent!, gateway: "gateway.ts" } });
+    });
+    const row = () => t.run(async (ctx) => (await ctx.db.query("agent_reviews").collect())[0]!);
+    // The claim an older cast sends says nothing about gateways.
+    expect(await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 5 })).toEqual([]);
+    expect(await row()).toMatchObject({ status: "queued", attempts: 0 });
+    const claimed = await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-2", slots: 5, asks_gateway: true });
+    expect(claimed.map((c) => [c.subject, c.judge.agent.gateway])).toEqual([["c_1", "gateway.ts"]]);
+    expect(await row()).toMatchObject({ status: "running", claim_device: "host-2", attempts: 1 });
   }, 120_000);
 
   test("a moment read again keeps only its newest body", async () => {

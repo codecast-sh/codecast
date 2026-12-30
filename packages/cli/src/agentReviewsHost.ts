@@ -683,7 +683,7 @@ export async function tickReviews(deps: ReviewsTickDeps): Promise<{ handed: numb
   })();
   const want = Math.min(free, room);
   if (!want) return { handed, started: 0, running: held.length };
-  const claims: ReviewClaim[] = (await deps.post("/cli/reviews/claim", { device_id: deps.deviceId, slots: want })) ?? [];
+  const claims: ReviewClaim[] = (await deps.post("/cli/reviews/claim", { device_id: deps.deviceId, slots: want, asks_gateway: true })) ?? [];
   const inUse = new Set(held.map((r) => r.checkout));
   const rootOf = (claim: ReviewClaim) => cfg.roots?.[claim.source] ?? claim.judge.root;
   const started = await startClaims(claims, deps, {
