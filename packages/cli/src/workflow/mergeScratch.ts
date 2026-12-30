@@ -170,6 +170,23 @@ export async function treeWithRetries(make: () => Promise<ScratchTree>, why: str
   }
 }
 
+/**
+ * The tree to go on in after a step was killed from outside (a host's memory guard). What the step started can outlive
+ * its shell, and beside it a second deploy would write to production; and its tree holds whatever it half wrote, which
+ * a second run would deploy as if CI had passed it. So once nothing of the step's process group is left, the tree
+ * `make` gives is set up and the old one goes. "running": something is still there after `drainMs`.
+ */
+export async function treeAfterKill(old: ScratchTree, make: () => Promise<ScratchTree | { error: string }>, drainMs = STOP_GRACE_MS): Promise<ScratchTree | { error: string } | "running"> {
+  if (!(await stopSteps(drainMs))) return "running";
+  const fresh = await make();
+  if ("error" in fresh) return fresh;
+  // Its own scratch tree: put back, or the release keeps a changed one as somebody's work.
+  defaultExec("git", ["reset", "-q", "--hard"], old.path);
+  defaultExec("git", ["clean", "-fdq"], old.path);
+  await old.release();
+  return fresh;
+}
+
 /** A worktree acquired the way a run's is (`cast ws`), marked as the station's own, without its setup until `setup`
  *  asks for it. Released on SIGTERM or SIGINT once its step has stopped; a SIGKILL leaves it to the sweep. The Merge
  *  station's trees. */

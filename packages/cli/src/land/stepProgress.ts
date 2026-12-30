@@ -152,5 +152,6 @@ export function watchSteps(dir: string, track: (child: ChildProcess) => void, st
   };
 }
 
-/** What a station may shorten in tests: how long a step may show no progress (default STALL_MS) and how often the lease renews. */
-export type StepTiming = { stallMs?: number; renewMs?: number };
+/** What a station may shorten in tests: how long a step may show no progress (default STALL_MS), how often the lease
+ *  renews, and how long what a killed step left running gets to end (default STOP_GRACE_MS). */
+export type StepTiming = { stallMs?: number; renewMs?: number; drainMs?: number };

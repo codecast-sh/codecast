@@ -85,6 +85,55 @@ describe("cast flow merge: before-merge steps", () => {
     }
   }, T);
 
+  test("what a killed step left running ends before it runs again; while it does not, nothing merges and the turn is not handed on", async () => {
+    for (const [lasts, drainMs] of [["1", undefined], ["30", 300]] as const) {
+      const s = setup();
+      try {
+        const ran = join(s.root, "ran"), child = join(s.root, "child"), seen = join(s.root, "seen");
+        // The child's output is redirected, so the step's shell closes without it.
+        s.profile(`echo x >> ${ran}; if [ -f ${child} ]; then kill -0 $(cat ${child}) 2>/dev/null && echo alive > ${seen}; exit 0; fi; sleep ${lasts} >/dev/null 2>&1 & echo $! > ${child}; kill -KILL $$`);
+        const head = s.branch("api/route.ts", "export {}\n");
+        s.ci(head);
+        const ops: string[] = [];
+        s.answers["/cli/repo-lease"] = (body) => { ops.push(body.op); return body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 }; };
+        const r = await s.run({ drainMs });
+        const pid = Number(readFileSync(child, "utf-8"));
+        if (drainMs) process.kill(pid, "SIGKILL");
+        expect(existsSync(seen)).toBe(false);
+        expect(r.code, r.line).toBe(drainMs ? 2 : 0);
+        expect(s.merged()).toBe(!drainMs);
+        expect(readFileSync(ran, "utf-8").trim().split("\n")).toHaveLength(drainMs ? 1 : 2);
+        expect(ops.includes("release")).toBe(!drainMs);
+        if (drainMs) expect(r.line).toContain("what it started still runs");
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("a killed step runs again from the tested commit, never from what it half wrote, also onto a main that moved", async () => {
+    for (const moves of [false, true]) {
+      const s = setup();
+      try {
+        const sent = join(s.root, "sent");
+        s.profile("deploy");
+        const head = s.branch("api/route.ts", "export {}\n");
+        s.ci(head);
+        const dirs: string[] = [];
+        const r = await s.run({ runStep: async (_cmd, cwd, log, env, onChild) => {
+          dirs.push(cwd);
+          if (dirs.length === 1) {
+            if (moves) s.advanceMain("api/other.ts", "export {}\n");
+            return runShell("echo partial > api/route.ts; echo partial > api/stray.ts; kill -TERM $$", cwd, log, env, onChild);
+          }
+          return runShell(`cat api/*.ts > ${sent}; git status --porcelain >> ${sent}`, cwd, log, env, onChild);
+        } });
+        expect(r.code, r.line).toBe(0);
+        expect(readFileSync(sent, "utf-8")).toBe("export {}\n".repeat(moves ? 2 : 1));
+        expect(dirs[1]).not.toBe(dirs[0]);
+        expect(existsSync(dirs[0])).toBe(false);
+      } finally { s.done(); }
+    }
+  }, T);
+
   test("main moving under a killed step: it is sent again from the new main only", async () => {
     const s = setup();
     try {

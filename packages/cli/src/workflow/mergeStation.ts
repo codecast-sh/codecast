@@ -63,7 +63,7 @@ import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
 import { uncommittedContents } from "./uncommittedContents.js";
 import { LEASE_LINE_MS, LeaseLineWait, LeftLine, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
-import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
+import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeAfterKill, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
@@ -279,16 +279,16 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   try { unlock = await takeMergeLock(args.cwd, log); } catch (err) { await lease.release(); offSignals(); throw err; }
   // The steps that went out and the tree each deployed: a failure after one sends them again from main.
   const deployed = new Map<string, { step: ShipDeployStep; tip: string }>();
-  let tree: ScratchTree | null = null;
+  let tree: ScratchTree | null = null, stray = false; // stray: what a killed step started still runs
   const leaseHeld = () => lease.assertHeld();
   const lostLease = (before: string, during = false) => stepWatch.lostLine(args.repository, before, during);
   try {
     if (!args.scratch) await sweepScratchTrees(repo);
-    const made = await treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, already ?? head), "to rebase in", log, args.wait);
+    const makeTree = (from: string) => treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, from), "to rebase in", log, args.wait);
+    const made = await makeTree(already ?? head);
     if ("error" in made) return refuse(made.error);
     tree = made;
-    const work = tree;
-    const at = work.path;
+    let work = tree, at = work.path;
     const runStep = args.runStep ?? runShell;
     const latest = () => {
       const r = fetchOrigin(exec, at, [into], args.wait);
@@ -495,13 +495,22 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: top, ...(gated ? { CAST_LANDING_CI_SHA: top } : {}), ...env }, onChild));
         if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
         if (r.code !== 0) {
-          if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }
           // Killed from outside (a host's memory guard, 2026-12-30), which says nothing about the change: once more, past the same checks.
-          if ((r.code === 143 || r.code === 137) && !killed.has(step) && !stopping.signal.aborted) {
+          const kill = (r.code === 143 || r.code === 137) && !stopping.signal.aborted;
+          if (kill) {
+            const next = await treeAfterKill(work, () => makeTree(top), args.drainMs);
+            if (next === "running") {
+              stray = true;
+              return refuse(`${step.name} was killed (exit ${r.code}) and what it started still runs, so nothing merged and the turn to deploy is left to lapse${deployed.size ? `; ${[...deployed.keys()].join(", ")} went out before it` : ""}`);
+            }
+            if ("error" in next) return await fail(2, `${step.name} was killed (exit ${r.code}), and ${next.error}`);
+            tree = work = next; at = work.path;
+            await work.setup(); setUpFrom = top;
+          }
+          if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }
+          if (kill && !killed.has(step)) {
             log(`${step.name} was killed (exit ${r.code}), not by this landing; it runs once more`);
-            killed.add(step);
-            i--;
-            continue;
+            killed.add(step); i--; continue;
           }
           return await fail(2, `before-merge step ${step.name} failed (exit ${r.code})${names ? ` (on a batch of ${batch.length + 1} landings: ${names}; it may be another landing's)` : ""}: ${tail(r.output) || "no output"}`);
         }
@@ -561,9 +570,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     return await recordLanded(args, afterLease, landedUrl, mine, outcomes, { from: pr === null ? landedOnto : `${landed.sha}^` },
       batchPass(exec, at, { tip, onto: landedOnto, runId: args.runId, task: process.env.task_id }, carried, landed.sha));
   } finally {
-    await lease.release();
+    if (!stray) await lease.release();
     offSignals();
-    if (tree) await tree.release();
+    if (tree && !stray) await tree.release();
     unlock();
   }
 }
