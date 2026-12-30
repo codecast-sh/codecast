@@ -18,6 +18,7 @@ setDefaultTimeout(60_000);
 
 let repoRoot: string;
 let savedDir: string | undefined;
+let savedLockDir: string | undefined;
 const git = (...args: string[]) => execFileSync("git", ["-C", repoRoot, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const worktrees = () => path.join(repoRoot, ".codecast", "worktrees");
 const trash = () => fs.readdirSync(worktrees()).filter((n) => n.startsWith("_trash-"));
@@ -26,6 +27,10 @@ beforeEach(() => {
   repoRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ws-destroy-")));
   savedDir = process.env.CODECAST_DIR;
   process.env.CODECAST_DIR = path.join(repoRoot, "host-state");
+  // A sweep starts nothing while another delete holds the lock, and other test files delete beside this one.
+  savedLockDir = process.env.CODECAST_TRASH_SWEEP_LOCK_DIR;
+  process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = process.env.CODECAST_DIR;
+  fs.mkdirSync(process.env.CODECAST_DIR);
   git("init", "-q", "-b", "main");
   git("config", "user.email", "t@t.t");
   git("config", "user.name", "t");
@@ -39,6 +44,8 @@ afterEach(() => {
   fs.rmSync(repoRoot, { recursive: true, force: true });
   if (savedDir === undefined) delete process.env.CODECAST_DIR;
   else process.env.CODECAST_DIR = savedDir;
+  if (savedLockDir === undefined) delete process.env.CODECAST_TRASH_SWEEP_LOCK_DIR;
+  else process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = savedLockDir;
 });
 
 /** `cast ws destroy <name>` as a person runs it, in the checkout (or in another worktree of it). */
