@@ -6,7 +6,7 @@
  * heredoc because the heredoc would take the stdin the bundle needs.
  *
  * What it does, in order, and only under ~/.codecast/mirror.lock (the same
- * O_EXCL pid+token protocol as cloud/mirror/apply.ts withMirrorLock and the
+ * O_EXCL pid+token protocol as cloud/mirror/lock.ts withMirrorLock and the
  * host git script, since settings.json and config.toml have other writers):
  *   1. identity: the bundle's user_id must match `user_id` in the host's
  *      ~/.codecast/config.json (the identity the daemon runs as); when that
