@@ -14,7 +14,8 @@
 # wait; 2 naming every machine tried) is asked again after a pause, and so is
 # a cast check something killed. The pause counts from the start of the ask: one
 # that waited its minutes in the queue asks again at once, since a slot that
-# frees while nobody asks for it goes to whoever is next in line (ct-119430). 70 (a watcher died, bun or tsc missing) and
+# frees while nobody asks for it goes to whoever is next in line (ct-119430). Between asks this script's own process
+# holds its place there (CAST_QUEUE_HOLDER, checkPlaces.ts), until it ends. 70 (a watcher died, bun or tsc missing) and
 # any exit not named here get one more ask only: waiting does not install a
 # tool. A watcher that ran out of heap is asked again as cast check's
 # hint says, with the raised cap and --fresh. Asks stop at FLOW_CHECK_WAIT_S, inside
@@ -87,7 +88,7 @@ ask() {
   still_running && mark=""
   set -m
   : > "$err.out"
-  ( { { CAST_QUEUE_MARK="$mark" CAST_QUEUE_PASSED="$passed" CAST_QUEUE_STAY_FIRST=1 cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
+  ( { { CAST_QUEUE_MARK="$mark" CAST_QUEUE_PASSED="$passed" CAST_QUEUE_STAY_FIRST=1 CAST_QUEUE_HOLDER=$$ cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
   local pid=$!
   set +m
   ( while kill -0 "$pid" 2>/dev/null; do
