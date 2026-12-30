@@ -753,5 +753,7 @@ crons.interval("reconcile linq line", { minutes: 10 }, internal.channels.linqInb
 
 // Clears of a page's held copies that a died run left waiting (pageClears.ts).
 crons.interval("resume page clears", { minutes: 1 }, internal.pageClears.sweep, {});
+// A landing of a code change that no event told of, and a task its changes finished (codeChangesSweep.ts).
+crons.interval("repair code changes", { hours: 24 }, internal.codeChangesSweep.repair, {});
 
 export default crons;

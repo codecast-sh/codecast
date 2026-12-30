@@ -91,6 +91,7 @@ import { deliverCard } from "./decisionReaders";
 import { optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { AGENT_TAB_REFUSED, answeredByStamp, carriedByAgent, HOSTED_ANSWER_IN_PERSON, newAnswerDetail, refusalOnRoute } from "./lib/answerRoute";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
+import { GATE_PRESENT_AGAIN } from "./lib/runLive";
 
 export const optionValidator = v.object({
   label: v.string(),
@@ -940,6 +941,8 @@ async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by
   await settleCardApproval(ctx as any, row as any, verdict, by, now);
   // Tasks waiting on this decision settle (task-graph.md TG2).
   await scheduleDecisionSettle(ctx as any, row, by);
+  // A task its changes had finished but for this question closes now (changes.md CH8).
+  if (row.change_id || (row.task_id && (await ctx.db.query("code_changes").withIndex("by_task", (q: any) => q.eq("task_id", row.task_id)).first()))) await ctx.scheduler.runAfter(0, internal.codeChangesSweep.settle, { ...(row.change_id ? { change_id: row.change_id } : {}), ...(row.task_id ? { task_id: row.task_id } : {}) });
   // A dormant pin waiting on a person ends with its card, or acts on the card that asked its own person about it (lib/personWait.ts).
   await settlePersonWaitCard(ctx as any, row, verdict, by, now);
   // A dismissal delivers no message, so a hosted turn parked on this
@@ -1693,8 +1696,7 @@ export const withdraw = mutation({
   },
 });
 
-/** A gate card taken back with `cast decide cancel`: its run's runner sends the run back to the station that presents the card (runner.ts pollGate). */
-export const GATE_PRESENT_AGAIN = "gate withdrawn: back to the presenter";
+export { GATE_PRESENT_AGAIN };
 
 // The one withdraw for every path (`cast decide cancel`, workflow_runs.cancel
 // taking back its open gate). A gate decision (the-line.md L4) fails its run

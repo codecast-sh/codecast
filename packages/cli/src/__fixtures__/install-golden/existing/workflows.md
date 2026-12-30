@@ -26,6 +26,7 @@ Every codecast object has a short ID. Written anywhere (a message, comment, doc 
 - Doc `doc:<id>`: `cast doc ls`, `cast doc search`
 - Call `cl-42`: `cast calls`
 - Flow `flow:change`: `cast flow ls`
+- Change `chg-12`: `cast change ls`
 - Deploy `dp-1972`: `cast line deploy targets`
 - Issue `eg-2242`: `cast events groups`
 - Metric `mw-12`: `cast metrics ls`
@@ -45,10 +46,10 @@ block by "everything to end of file" destroys this paragraph.
 Workflows are DOT graphs with loops, conditions and approval gates, bound to a task or plan (`cast workflow run flow.cast --task ct-N`). Flows are the team's library of them: whole flows that take a change to done, and segments (check, review, eval, decide, ship). Run a library flow that fits; extend one and fill its slots when a step needs this change's own work; write a whole flow only when nothing fits.
 
 ```bash
-cast flow ls                        # the library, the workspace's default flow marked
-cast flow run                       # this session's own edits through the default flow
-cast flow run change                # or through a library flow by name
-cast flow run - <<'EOF' … EOF       # a flow written here (extends a backbone, or whole)
+cast flow ls                    # the library, the workspace's default flow marked
+cast flow run --summary "<why>"  # this session's edits, default flow
+cast flow run change            # or through a library flow by name
+cast flow run - <<'EOF' … EOF   # a flow written here (extends a backbone, or whole)
 ```
 
 To add a check to the project's pipeline or tweak a station's prompt (Review's, say), run `cast flow edit` (`cast flow edit change add lint --after pr --fix brief --run "bun run lint"`), never a rewrite of the flow file.

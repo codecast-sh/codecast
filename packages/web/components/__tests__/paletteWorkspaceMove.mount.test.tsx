@@ -3,16 +3,19 @@ import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
+import { getFunctionName } from "convex/server";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 // Moving a session into a team shares it with that team, so the command menu's
-// Move to workspace asks first; the move to Personal takes access away and does not.
+// Move to workspace asks first; the move to Personal takes access away and does
+// not, unless the team keeps changes the session made.
 // Run: bun test components/__tests__/paletteWorkspaceMove.mount.test.tsx
 
+const NO_CHANGES: unknown[] = [];
 const realConvexReact = { ...(await import("convex/react")) };
 mock.module("convex/react", () => ({
   ...realConvexReact,
-  useQueries: () => ({}),
+  useQueries: (asked: Record<string, { query: any }>) => Object.fromEntries(Object.entries(asked).map(([k, q]) => [k, getFunctionName(q.query) === "codeChanges:forConversation" ? NO_CHANGES : undefined])),
   useQuery: () => undefined,
   useMutation: () => async () => {},
   useAction: () => async () => {},
@@ -83,6 +86,7 @@ test("a team asks first: cancel moves nothing, confirm moves it once", async () 
 test("Personal is one press", async () => {
   await open({ is_private: false, team_id: TEAM });
   await press(row("Personal"));
+  for (let i = 0; i < 60 && !moved.length; i++) await act(async () => { await new Promise((r) => setTimeout(r, 25)); });
   expect(q("[data-switch-review]")).toBeNull();
   expect(moved).toEqual([[ID, null]]);
 });

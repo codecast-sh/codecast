@@ -55,7 +55,7 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
   const ctx = useMemo(() => flowContext(run, graph, focus), [run, graph, focus?.conversationId, focus?.decisionId, focus?.nodeId]);
   const originId: string | undefined = run.task_origin_conversation_id;
   const originTitle = useInboxStore((s) => (originId ? ((s.sessions as any)[originId]?.title ?? (s.conversations as any)[originId]?.title) : undefined) as string | undefined);
-  const origin = useMemo(() => flowOrigin(run, originTitle), [run.task_short_id, run.task_title, originId, originTitle]);
+  const origin = useMemo(() => flowOrigin(run, originTitle), [run.change_short_id, run.change_title, run.task_short_id, run.task_title, originId, originTitle]);
   // A station that ran no session (a command, a check) opens here, under the strip; one that did opens its page.
   const [peek, setPeek] = useState<number | null>(null);
   const [showAhead, setShowAhead] = useState(false);

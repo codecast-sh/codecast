@@ -329,3 +329,16 @@ test("an opened that arrives in time is stored from the delivery, even with GitH
   expect(await w.row()).toMatchObject({ state: "open", head_sha: "old-head" });
   expect(await w.openedTriggers()).toHaveLength(1);
 });
+
+test("an opened one gets its code change, and stores whose repository its head is in: a fork's branch says its owner", async () => {
+  for (const [full_name, branch] of [["Acme/App", "fix-thing"], ["someone/app", "someone:fix-thing"]] as const) {
+    const w = await world(null);
+    await w.linkAna();
+    await w.t.run((ctx) => ctx.db.insert("system_config", { key: "change_minting", value: "on", updated_at: 1 } as any));
+    const sent = new Date().toISOString();
+    expect(await w.deliver("opened", pull({ created_at: sent, updated_at: sent, head: { sha: "old-head", ref: "fix-thing", repo: { full_name } } }))).toMatchObject({ success: true });
+    expect(await w.row()).toMatchObject({ head_repository: full_name.toLowerCase() });
+    const changes = await w.t.run((ctx) => ctx.db.query("code_changes").collect());
+    expect(changes.map((c) => [c.source, c.repository, c.pr_number, c.branch, c.title, c.workspace])).toEqual([["pr", REPO, 12, branch, "A change", `team:${w.team}`]]);
+  }
+});

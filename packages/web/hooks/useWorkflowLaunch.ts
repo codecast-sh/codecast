@@ -2,6 +2,7 @@ import { useState, useCallback } from "react";
 import { toast } from "sonner";
 import { useMutation } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
+import { serverErrorText } from "../lib/errorCause";
 import { useWorkflows } from "./useSyncWorkflows";
 import { useInboxStore } from "../store/inboxStore";
 import type { ConversationData } from "../components/conversation/types";
@@ -37,7 +38,7 @@ export function useWorkflowLaunch({ workflowRun, conversation }: {
       setShowWorkflow(false);
       setSelectedWorkflowId("");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to start workflow");
+      toast.error("Couldn't start the run", { description: serverErrorText(err) });
     }
   }, [selectedWorkflowId, createWorkflowRun, conversation?.project_path, conversation?._id]);
 

@@ -1,12 +1,13 @@
-// A person's answers to decision cards: the task's approval cards (the gate cards a
+// A person's answers to decision cards: a change's approval cards (the gate cards a
 // run posted that offered Ship, answered or dismissed by a person), and the
-// cards a session asked. Land reads the task's to know who authorizes a merge
+// cards a session asked. Land reads the change's to know who authorizes a merge
 // (orgLineMerge.personAuthorized); the intent segment reads both beside the
 // person's typed lines (/cli/sessions/originator, /cli/intent/verify), where a
 // Revise on a card undoes an earlier "ship it" and a later "ship it" outranks it.
 import type { Id } from "../_generated/dataModel";
 import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer";
 import { shippedByOutsider } from "./decisionAccess";
+import { rowsOfWork } from "./changeKey";
 import { isPriorityCard } from "./priorityCardAccess";
 
 // "Approve merge" is the approval card's button and means what "Ship" did (shared/contracts/shipAnswer).
@@ -29,19 +30,24 @@ export const verdictPerson = (card: any): string | null =>
 export const verdictLabel = (card: any): string =>
   card.status === "dismissed" ? "Dismissed" : String(card.options?.[card.answer_index ?? -1]?.label ?? card.answer_text ?? "something other than Ship").trim();
 
-/** A task's approval cards that are not a trial's, newest first, in the statuses given. */
-export async function taskShipCards(ctx: any, taskId: Id<"tasks">, statuses: string[]): Promise<any[]> {
-  const rows = await Promise.all(statuses.map((status) =>
-    ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", taskId).eq("status", status)).order("desc").take(100)));
-  return rows.flat().filter((d: any) => !d.trial && offersShip(d)).sort(newestFirst);
-}
+/** The newest cards of each status, by the task's index or the change's. */
+const cardsBy = (ctx: any, index: "by_task" | "by_change", id: string, statuses: string[]): Promise<any[]> =>
+  Promise.all(statuses.map((status) => ctx.db.query("session_decisions").withIndex(index, (q: any) => q.eq(index === "by_task" ? "task_id" : "change_id", id).eq("status", status)).order("desc").take(100))).then((rows) => rows.flat());
+
+/** The cards about the change a run carries, in the statuses given, in no order: never one of the task's other changes (lib/changeKey rowsOfWork). */
+export const cardsOfChange = (ctx: any, run: any, statuses: string[]): Promise<any[]> =>
+  rowsOfWork(run, { change: (id) => cardsBy(ctx, "by_change", id, statuses), task: (id) => cardsBy(ctx, "by_task", id, statuses) });
+
+/** Approval cards that are not a trial's, newest first. */
+export const shipCards = (rows: any[]): any[] => rows.filter((d) => !d.trial && offersShip(d)).sort(newestFirst);
 
 export type PersonVerdict = { ref: string; at: number; ship: boolean; label: string; note?: string; user_id: string; question: string };
 
-/** A person's verdicts on the task's approval cards of its runs, newest first. */
-export async function personVerdicts(ctx: any, taskId: Id<"tasks">): Promise<PersonVerdict[]> {
-  const cards = await taskShipCards(ctx, taskId, ["answered", "dismissed"]);
-  return cards.filter((d) => d.workflow_run_id && byPerson(d)).map((d) => ({
+/** A person's verdicts on the approval cards of runs, newest first: those about one run's change, else every one of a task's. */
+export async function personVerdicts(ctx: any, of: { run: any } | { task: Id<"tasks"> }): Promise<PersonVerdict[]> {
+  const statuses = ["answered", "dismissed"];
+  const cards = "run" in of ? await cardsOfChange(ctx, of.run, statuses) : await cardsBy(ctx, "by_task", of.task, statuses);
+  return shipCards(cards).filter((d) => d.workflow_run_id && byPerson(d)).map((d) => ({
     ref: cardRef(d),
     at: verdictAt(d),
     ship: isShipAnswer(d),

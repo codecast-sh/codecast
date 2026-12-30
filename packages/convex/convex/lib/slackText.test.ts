@@ -7,6 +7,7 @@ import {
   shortcodeToEmoji,
   slackAttachmentsToMarkdown,
   slackDisplayName,
+  slackEntityUrl,
   slackToMarkdown,
   slackUserIdsIn,
   inboundTextParts,
@@ -187,6 +188,22 @@ describe("markdownToSlack", () => {
   });
   test("entity ids become links", () => {
     expect(markdownToSlack("see ct-12 and ct-99", out)).toBe("see <https://codecast.sh/tasks/ct-12|ct-12> and ct-99");
+  });
+  test("a change links as a task, a plan and a trigger do, and no other prefix does", () => {
+    const linked = (text: string) => markdownToSlack(text, { ...out, entityUrl: (id) => slackEntityUrl(id, "https://codecast.sh") });
+    expect(linked("chg-7 for ct-3, live on dp-9")).toBe("<https://codecast.sh/changes/chg-7|chg-7> for <https://codecast.sh/tasks/ct-3|ct-3>, live on dp-9");
+    expect(linked("build in-3 days, sec-808, sd-12")).toBe("build in-3 days, sec-808, sd-12");
+    expect(linked("a 2-in-1 laptop, chg-over, tr-42-draft")).toBe("a 2-in-1 laptop, chg-over, tr-42-draft");
+  });
+  test("an id inside a bare address stays part of the address, in ours and in anybody's", () => {
+    const linked = (text: string) => markdownToSlack(text, { ...out, entityUrl: (id) => slackEntityUrl(id, "https://codecast.sh") });
+    for (const url of [
+      "https://codecast.sh/changes/chg-7", "https://codecast.sh/tasks/ct-12", "https://codecast.sh/deploys?deploy=dp-9",
+      "https://x.com/rp-4/a", "https://x.com/?to=@ashot", "codecast.sh/changes/chg-7",
+    ]) expect(linked(url)).toBe(url);
+    expect(linked("(see https://codecast.sh/changes/chg-7), for ct-3")).toBe("(see https://codecast.sh/changes/chg-7), for <https://codecast.sh/tasks/ct-3|ct-3>");
+    expect(linked("**https://codecast.sh/decisions/sd-12** <https://a.b/dp-9?x=1&y=2> chg-7")).toBe("*https://codecast.sh/decisions/sd-12* &lt;https://a.b/dp-9?x=1&amp;y=2&gt; <https://codecast.sh/changes/chg-7|chg-7>");
+    expect(linked("ct-3/chg-7")).toBe("<https://codecast.sh/tasks/ct-3|ct-3>/<https://codecast.sh/changes/chg-7|chg-7>");
   });
   test("code is protected and escaped", () => {
     expect(markdownToSlack("run `a && b` then\n```\n**not bold** <x>\n```", out))

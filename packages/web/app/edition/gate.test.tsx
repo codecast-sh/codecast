@@ -10,7 +10,7 @@ import { realInboxStore, restoreInboxStoreAfterAll } from "../../components/__te
 // off landing, and only a team with it on reaches the page.
 // Link the page before substituting the store (see OrgIntro.mount.test.tsx):
 // the substitution mutates the live module, so the linked page reads the stub.
-const { ChangesGate } = await import("./page");
+const { EditionGate } = await import("./page");
 const fake = { state: {} as any };
 mock.module("../../store/inboxStore", () => ({
   ...realInboxStore,
@@ -24,12 +24,12 @@ restoreInboxStoreAfterAll();
 
 function render(team: { _id: string; features?: Record<string, boolean> } | null) {
   fake.state = { teams: team ? [team] : [], clientState: { ui: { active_team_id: team?._id } } };
-  return renderToStaticMarkup(<ChangesGate><span>changes-page</span></ChangesGate>);
+  return renderToStaticMarkup(<EditionGate><span>changes-page</span></EditionGate>);
 }
 
 test("no team: the team line, never the page", () => {
   const html = render(null);
-  expect(html).toContain("Changes is written for a team");
+  expect(html).toContain("The daily edition is written for a team");
   expect(html).not.toContain("changes-page");
 });
 

@@ -614,7 +614,7 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
       if (!opts.run) console.log(text);
       else if (opts.node) void env.post("/cli/workflow-runs/progress", { run_id: opts.run, current_node_id: opts.node, node_id: opts.node, node_status: "running", result_preview: text }).catch(() => {});
     },
-    block: async (text) => { if (opts.task) await env.cast(["task", "comment", opts.task, text, "-t", "blocker"], here()); },
+    block: async (text) => { const on = process.env.change_id || opts.task; if (on) await env.cast((await import("./runNoteCmd.js")).noteCommand(on, text, "blocker"), here()); },
     clock: {
       // A handed clock first: without a merge file there is no clock file to read it back from.
       load: () => { if (back) return back.clock; try { return clockFile ? JSON.parse(fs.readFileSync(clockFile, "utf-8")) : null; } catch { return null; } },

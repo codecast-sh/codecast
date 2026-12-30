@@ -31,7 +31,7 @@ import { cliAuthRequest } from "./cliAuthHttp";
 import { CLI_CORS_HEADERS, registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
 import { registerVaultRoutes } from "./lib/vaultRoutes";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
-import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
+import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes"; import { registerCodeChangeRoutes } from "./lib/codeChangeRoutes";
 import { registerAgentTaskRoutes } from "./lib/agentTaskRoutes";
 import { registerCiRoutes } from "./lib/ciRoutes";
 import { registerDecisionReaderRoutes } from "./lib/decisionReaderRoutes";
@@ -2959,7 +2959,7 @@ cliRoute("/cli/line/merge/check", async (ctx, body) => ctx.runQuery(api.orgLineM
 cliRoute("/cli/line/merge/record", async (ctx, body) => ctx.runMutation(api.orgLineMerge.record, body));
 // The Merge station: the run's own graph cleared it to land with no card, on the proof the server recorded.
 cliRoute("/cli/workflow-runs/clear", async (ctx, body) => ctx.runMutation(api.orgLineMerge.clearForMerge, body));
-for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/landing", api.orgLineMerge.recordRunLanding, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease", api.repoLeases.lease, true], ["repo-lease/place", api.repoLeases.runPlace, false], ["repo-lease/history", api.repoLeases.history, false], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
+for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/ask-landing", api.orgLineMerge.askLanding, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/landing", api.orgLineMerge.recordRunLanding, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease", api.repoLeases.lease, true], ["repo-lease/place", api.repoLeases.runPlace, false], ["repo-lease/history", api.repoLeases.history, false], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
 cliRoute("/cli/line/requeue", async (ctx, body) => ctx.runMutation(api.orgLine.requeueFromCli, body));
 // `cast flow show|on|off` on a team's live flow (liveFlows.ts). on and off are a person's, on the web: the CLI's are refused with that reason.
 cliRoute("/cli/flow/live/show", async (ctx, body) => ctx.runQuery(api.liveFlows.showFromCli, body));
@@ -2991,7 +2991,7 @@ cliRoute("/cli/pipelines", async (ctx, body) => ctx.runQuery(api.pipelines.forTe
 cliRoute("/cli/checkouts/report", async (ctx, body) => ctx.runMutation(api.checkouts.report, body), { forwardDeviceId: true });
 cliRoute("/cli/checkouts", async (ctx, body) => ctx.runQuery(api.checkouts.forTeam, body));
 cliRoute("/cli/deploys/target/request", async (ctx, body) => ctx.runMutation(api.deployTargets.request, body));
-registerDeployPauseRoutes(http); registerCiRoutes(http); registerDecisionReaderRoutes(http); registerLazyRoutes(http, LAZY_ROUTE_GROUPS.pushRelay.routes, LAZY_ROUTE_GROUPS.pushRelay.load); // self-hosted pushes and Live Activities (lib/pushRelayRoutes.ts)
+registerDeployPauseRoutes(http); registerCodeChangeRoutes(http); registerCiRoutes(http); registerDecisionReaderRoutes(http); registerLazyRoutes(http, LAZY_ROUTE_GROUPS.pushRelay.routes, LAZY_ROUTE_GROUPS.pushRelay.load); // self-hosted pushes and Live Activities (lib/pushRelayRoutes.ts)
 cliRoute("/cli/deploys/target/for-deploy", async (ctx, body) => ctx.runQuery(api.deployTargets.forDeploy, body));
 cliRoute("/cli/deploys/main-commits", async (ctx, body) => ctx.runMutation(api.deployTargets.reportMainCommits, body));
 cliRoute("/cli/deploys/ship-pass", async (ctx, body) => ctx.runMutation(api.deployTargets.recordShipPass, body), { forwardDeviceId: true });

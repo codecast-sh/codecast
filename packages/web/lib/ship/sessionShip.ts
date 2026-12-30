@@ -13,13 +13,15 @@ import { canAnswer, deployHold, gateOpen, holderOf, type GateDecision, type Targ
 import { gateWaitWords, holdWords } from "./journeyWords";
 import { landedSha as mergedSha } from "./runRecord";
 import { runAskOf, type AskRow, type SessionAsk } from "./sessionAsk";
+import type { ShipNow } from "./shipNow";
 
 export type ShipTone = "working" | "agent" | "session" | "you" | "ok" | "bad" | "wait";
-/** `sha`: the commit the run landed on main, and `team` the run's team, so a word about deploying it opens that team's Deploys page at the commit. */
-export type SessionShip = { words: string; tone: ShipTone; deploy?: string | null; run?: string | null; sha?: string | null; team?: string | null };
+/** `sha`: the commit the run landed on main, and `team` the run's team, so a word about deploying it opens that team's Deploys page at the commit. `change`: the change it speaks of (chg-N), and `now` where that is, in the change's own word and tone (shipNow.ts), which is what a chip draws. */
+export type SessionShip = { words: string; tone: ShipTone; deploy?: string | null; run?: string | null; sha?: string | null; team?: string | null; change?: string | null; now?: ShipNow | null };
 
-/** Where a card's ship word opens: the deploy it names, else its team's Deploys page at the commit it landed (a personal run has none); otherwise it stays put. */
-export function shipHref(ship: Pick<SessionShip, "deploy" | "sha" | "team">): string | null {
+/** Where a card's ship word opens: the change it speaks of; with no record of one, the deploy it names, else its team's Deploys page at the commit it landed (a personal run has none); otherwise it stays put. */
+export function shipHref(ship: Pick<SessionShip, "deploy" | "sha" | "team" | "change">): string | null {
+  if (ship.change) return entityRoute("change", ship.change);
   if (ship.deploy) return entityRoute("deploy", ship.deploy);
   return ship.sha && ship.team ? deploysFocusHref({ team: ship.team, focus: { kind: "sha", sha: ship.sha.toLowerCase() } }) : null;
 }
@@ -30,6 +32,8 @@ type Run = {
   spawner_conversation_id?: string | null;
   /** Stamped by the server: the run's flow takes a session's change and lands it. A session's other runs (a deploy, an eval) are not its ship. */
   takes_change?: boolean;
+  /** The change this run is an attempt at, when it has a record the reader may see. */
+  change_short_id?: string | null;
   status: string;
   user_id?: string | null;
   current_node_id?: string | null;
@@ -206,6 +210,12 @@ export function sessionShips(runs: ReadonlyArray<Run>, deploys: ReadonlyArray<Te
     const f = [failed.get(id)].find((d) => d && d.created_at >= since);
     if (f && (!l || f.created_at > (l.live_at ?? l.created_at))) out.set(id, { words: `Deploy failed · ${f.target}`, tone: "bad", deploy: f.short_id });
     else if (l) out.set(id, { words: `Live · ${l.target}`, tone: "ok", deploy: l.short_id });
+  }
+  // Each word opens the change its run is an attempt at. A deploy that overtook the run carried that change only when the
+  // run landed it: a stopped run's change, or one its card dropped, is not what went out.
+  for (const [id, r] of newestRun) {
+    const ship = r.change_short_id ? out.get(id) : undefined;
+    if (ship && (ship.run === r._id || mergedSha(r))) ship.change = r.change_short_id;
   }
   return out;
 }

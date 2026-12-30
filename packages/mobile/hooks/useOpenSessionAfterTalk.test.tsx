@@ -40,7 +40,7 @@ mock.module('expo-router', () => ({
 }));
 mock.module('@/components/KeyboardAvoidingView', () => ({ KeyboardAvoidingView: host('KeyboardAvoidingView') }));
 mock.module('react-native', () => ({
-  View: host('View'), Pressable: host('Pressable'), ScrollView: host('ScrollView'), TouchableOpacity: host('TouchableOpacity'), KeyboardAvoidingView: host('KeyboardAvoidingView'),
+  ActivityIndicator: host('ActivityIndicator'), View: host('View'), Pressable: host('Pressable'), ScrollView: host('ScrollView'), TouchableOpacity: host('TouchableOpacity'), KeyboardAvoidingView: host('KeyboardAvoidingView'),
   Platform: { OS: 'ios' }, StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1 },
 }));
 mock.module('expo-haptics', () => ({ notificationAsync: async () => {}, NotificationFeedbackType: { Success: 's' } }));

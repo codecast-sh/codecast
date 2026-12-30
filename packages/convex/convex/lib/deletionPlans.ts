@@ -122,6 +122,8 @@ function plans() {
     under("authority_events", "by_conversation_created", "conversation_id"),
     // A Ship press names its session and the files it approved (changeApprovals.ts).
     under("change_approvals", "by_conversation", "conversation_id"),
+    // The files it wrote of a code change, and its commit's subject (codeChangesSchema.ts).
+    under("code_change_writers", "by_conversation", "conversation_id"),
     // The browser tabs a session has open name their titles and URLs (browserTabs.ts).
     under("session_browser_tabs", "by_conversation", "conversation_id"),
     // Pages published from the session carry its content.
@@ -247,6 +249,7 @@ function plans() {
     }),
     byTeam("decision_stacks", "by_team"),
     byTeam("commits", "by_team_timestamp"),
+    byTeam("commit_reverts", "by_team"),
     byTeam("pull_requests", "by_team_id", { children: [under("pull_request_parts", "by_pr_part", "pr_id")] }),
     byTeam("pr_guides", "by_team_created"),
     byTeam("team_activity_events", "by_team_id"),
@@ -289,6 +292,7 @@ function plans() {
     byWorkspace("priority_corrections", "by_workspace"),
     byWorkspace("priority_rechecks", "by_workspace"),
     byWorkspace("landed_changes", "by_workspace_landed"),
+    byWorkspace("code_changes", "by_workspace_updated", { children: [under("code_change_writers", "by_change", "change_id"), under("change_notes", "by_change", "change_id")] }),
     byWorkspace("project_memory", "by_workspace_project"),
     byWorkspace("project_expectations", "by_workspace_prefix"),
     byWorkspace("signals", "by_workspace_created"),

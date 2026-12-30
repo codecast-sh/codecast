@@ -32,6 +32,7 @@ import { isConvexId } from "./entityLinks";
 import { deployMatchesRef } from "./deploys/deployPill";
 import { teamMembersOf } from "./activeTeam";
 import { priorityInStore } from "./priorityDetail";
+import { codeChangeInStore } from "./changes/inStore";
 import type { SessionRoleSnapshot } from "../store/inboxStore";
 
 type Member = { _id: string; name?: string | null; display_name?: string | null; email?: string | null; image?: string | null; github_avatar_url?: string | null; github_username?: string | null };
@@ -592,6 +593,8 @@ const TYPE_BY_COLLECTION: Array<[string, EntityType]> = [
   ["opsReplays", "replay"],
   ["priorityDetails", "priority"],
   ["priorities", "priority"],
+  ["codeChangeDetails", "change"],
+  ["codeChanges", "change"],
 ];
 
 export function entityTypeInStore(state: any, convexId: string): EntityType | undefined {
@@ -684,6 +687,9 @@ export function findEntityInStore(
     case "priority":
       // The workspace list's row with what only `show` has laid on (lib/priorityDetail), by `pri-N` or Convex id.
       return priorityInStore(state, rawId);
+    case "change":
+      // The record with what its own read has laid on (lib/changes/record), by `chg-N` or Convex id.
+      return codeChangeInStore(state, rawId);
     case "trigger":
       // The viewer's own triggers (agentTasks) resolve locally by Convex id or
       // short id; a foreign (bot-owned) trigger waits for webGet.

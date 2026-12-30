@@ -1,0 +1,38 @@
+/* A change as a row of another object's page (RecordRow.tsx). Colors are the theme's; the state's tone is the chip's. */
+.chrw-list { list-style: none; margin: 0; padding: 0; container-type: inline-size; border: 1px solid color-mix(in srgb, var(--sol-border) 30%, transparent); border-radius: 8px; overflow: hidden; }
+.chrw-list > li + li { border-top: 1px solid color-mix(in srgb, var(--sol-border) 20%, transparent); }
+.chrw {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) fit-content(45%);
+  column-gap: 9px;
+  row-gap: 3px;
+  align-items: center;
+  padding: 9px 12px;
+  color: var(--sol-text);
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+.chrw:hover { background: color-mix(in srgb, var(--sol-text-dim) 8%, transparent); }
+.chrw:focus-visible { outline: 2px solid var(--sol-blue); outline-offset: -2px; border-radius: 7px; }
+.chrw-glyph { width: 14px; height: 14px; color: var(--sol-text-muted); }
+.chrw-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-ui); font-weight: 500; }
+.chrw[data-tone="dim"] .chrw-title { color: var(--sol-text-muted); }
+.chrw-state { justify-self: end; min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-ui); }
+.chrw-meta { grid-column: 2 / -1; min-width: 0; display: flex; align-items: baseline; gap: 10px; font-size: var(--fs-meta); color: var(--sol-text-dim); white-space: nowrap; }
+.chrw-id, .chrw-pr { flex: none; font-variant-numeric: tabular-nums; }
+.chrw-repo { flex: none; color: var(--sol-text-muted); }
+.chrw-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
+/* When it ended, beside how it ended, as the state's own time is. */
+.chrw-when { flex: none; font-size: var(--fs-meta); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The row that heads its page (a task that only carried a run): the change named as a page names itself. */
+.chrw-list[data-large] .chrw { padding: 14px 16px; row-gap: 5px; }
+.chrw-list[data-large] .chrw-title { font-size: var(--fs-read); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.chrw-list[data-record-row-place] .chrw { pointer-events: none; }
+/* Narrow: the title takes two lines and the state goes under it, before the facts. */
+@container (max-width: 420px) {
+  .chrw { align-items: start; grid-template-columns: 14px minmax(0, 1fr); }
+  .chrw-glyph { margin-top: 2px; }
+  .chrw-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .chrw-state { grid-column: 2; justify-self: start; }
+}
+@media (prefers-reduced-motion: reduce) { .chrw { transition: none; } }

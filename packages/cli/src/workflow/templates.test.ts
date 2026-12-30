@@ -18,6 +18,7 @@ import { JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
 import type { WorkflowGraph } from "./types";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { ACME_PROFILE } from "../test-helpers/acmeLineProfile";
+import { runRefVars } from "./runChange";
 isolateCodecastDirEachTest("cast-wf-state-");
 
 const TEMPLATE_DIR = path.join(import.meta.dir, "templates");
@@ -113,7 +114,7 @@ describe("line.cast template", () => {
       // P4: no history.
       expect(prompt).not.toMatch(/no longer|used to|previously/i);
       // A hand that routes the run says how it ends.
-      expect(prompt).toMatch(/cast state --status done|cast task handoff|cast task verdict/);
+      expect(prompt).toMatch(/cast state --status done|cast task handoff|\$verdict_command/);
       expect(prompt).not.toContain("—");
     }
   });
@@ -125,7 +126,7 @@ describe("line.cast template", () => {
       "task_id", "task_title", "task_description", "acceptance_criteria", "task_status", "execution_status",
       "review_verdict", "review_note", "handoff", "handoff_note", "goal_ref", "category", "risk", "readiness", "readiness_note",
       "assignee", "project_path", "default_branch", "run_id", "run_date", "worktree", "branch", "human_message", "goal", "outcome",
-      "run_dir", "cause_history", "last_error", "sent_back", "diff_base", ...Object.keys(EMPTY_VARS),
+      "run_dir", "cause_history", "last_error", "sent_back", "diff_base", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS),
       // What the checkout says before the run (startFacts.ts).
       "ship_mode",
       // A change frozen from a session (frozenChangeContext): empty on a run with none.
@@ -404,7 +405,7 @@ describe("line.cast template", () => {
     expect(review).toContain("$acceptance_criteria");
     expect(review).toContain("$diff_base...$branch");
     expect(review).not.toContain("$task_description");
-    expect(review).toContain("cast task verdict $task_id approve|changes|reject --note -");
+    expect(review).toContain("$verdict_command");
     expect(graph.nodes.get("analyze")?.prompt).toContain("cast task update $task_id --steps -");
     expect(graph.nodes.get("implement")?.prompt).toContain("cast task handoff $task_id");
     // A line cause (LX6) has its own prompts: the builder knows the line's own files are the change, and prove leaves a proof the line checks.
@@ -454,7 +455,7 @@ describe("prototype.cast template", () => {
       expect(prompt).toMatch(/cast state --status done|cast task handoff/);
       expect(prompt).not.toContain("—");
     }
-    const known = new Set(["task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(EMPTY_VARS)]);
+    const known = new Set(["task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS)]);
     const texts = [...graph.nodes.values()].flatMap((n) => [n.prompt, n.script, n.doc, n.card]).filter(Boolean) as string[];
     const unknown = new Set<string>();
     for (const text of texts) {

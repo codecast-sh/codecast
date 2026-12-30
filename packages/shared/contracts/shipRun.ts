@@ -86,6 +86,45 @@ export function shipStageOfNode(nodeId: string | null | undefined, label?: strin
   return "ci";
 }
 
+/** Whether a station is the session's own turn to fix what a stage found: a brief of findings, a conflict, a red landing. */
+export const isFixStation = (nodeId: string | null | undefined): boolean =>
+  /^(brief|fix_\w+|(?!after_fix$)\w+_(fix|revise|conflict)|direct_ci_red)$/.test((nodeId ?? "").split("__").pop()!);
+
+/** Which of a run's own verdicts a station gives: CI's or the reviewer's, under the names the library's two ways to main use (`ci`, `direct_ci`), in a segment or out of one. */
+export function verdictStation(nodeId: string | null | undefined): "ci" | "review" | null {
+  const own = (nodeId ?? "").split("__").pop()!.replace(/^direct_/, "");
+  return own === "ci" || own === "review" ? own : null;
+}
+
+// ── Landed ──────────────────────────────────────────────────────────────────
+
+/** The runner's merge step and its landing steps (runner.ts): what one reports when it passes is the commit it put on main. */
+const MERGING_STEP = /(^|__)(merge|shipped|landed)$/;
+/** Deploy's stop for a commit it did not find on main (`cast flow await-deploy` exit 4). */
+const UNMERGED_STEP = /(^|__)unmerged$/;
+const SHA_OUT = /"sha"\s*:\s*"([0-9a-f]{7,40})"/;
+
+/** What says a run landed: its merge record, and its steps. */
+export type LandedRunFacts = {
+  merge?: { sha?: string | null } | null;
+  current_node_id?: string | null;
+  node_statuses?: ReadonlyArray<{ node_id: string; status?: string; result_preview?: string | null; started_at?: number }> | null;
+};
+
+/**
+ * The landed fact: the sha a merge recorded on the run (`/cli/line/merge/record`), else the sha a merge or landing step
+ * reported when it passed, as await-deploy reads a merge station's merge.json (a flow's own merge script, a run from a
+ * CLI that recorded nothing), unless Deploy then stopped finding it not on main. Nothing else means landed.
+ */
+export function landedSha(run: LandedRunFacts | null | undefined): string | null {
+  if (run?.merge?.sha) return run.merge.sha;
+  const statuses = run?.node_statuses ?? [];
+  const step = [...statuses].reverse().find((n) => n.status === "completed" && MERGING_STEP.test(n.node_id) && SHA_OUT.test(n.result_preview ?? ""));
+  if (!step) return null;
+  const refuted = UNMERGED_STEP.test(run?.current_node_id ?? "") || statuses.some((n) => UNMERGED_STEP.test(n.node_id) && (n.started_at ?? 0) >= (step.started_at ?? 0));
+  return refuted ? null : step.result_preview!.match(SHA_OUT)![1];
+}
+
 // ── Holds ───────────────────────────────────────────────────────────────────
 
 /** Who may answer a run's approval card (a decisions row). */

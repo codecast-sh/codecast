@@ -8,7 +8,7 @@ import { extractJsonOutput } from "./condition.js";
 
 // The line's rebase station (templates/line/rebase.sh) against real
 // repositories: an origin, the run's worktree on its branch, and a fake
-// `cast` that answers `ws path` and records task comments.
+// `cast` that answers `ws path` and records what the run says of its work.
 
 const SCRIPT = fs.readFileSync(path.join(import.meta.dir, "templates/line/rebase.sh"), "utf-8");
 const SHIP = fs.readFileSync(path.join(import.meta.dir, "templates/line/ship.sh"), "utf-8");
@@ -75,7 +75,7 @@ if (line) { console.log(line); process.exit(5); }
     fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash
 if [ "$1 $2" = "ws path" ]; then echo "${work}"; exit 0; fi
 if [ "$1 $2" = "ws free-index" ]; then exec bun "${root}/free-index.ts" "$3"; fi
-if [ "$1 $2" = "task comment" ]; then printf '%s\\n' "$4" >> "${comments}"; echo "ok Comment added to $3"; exit 0; fi
+if [ "$1 $2" = "flow note" ]; then printf '%s\\n' "$3" >> "${comments}"; echo "Noted on ct-1"; exit 0; fi
 if [ "$1 $2" = "ci gate" ]; then [ -f "${root}/gate-on" ] && { printf '{\\n  "repository": "o/r",\\n  "name": "codecast-ci",\\n  "on": true\\n}\\n'; exit 0; }; printf '{\\n  "repository": "o/r",\\n  "on": false\\n}\\n'; exit 0; fi
 if [ "$1 $2" = "flow set-back" ]; then shift 2; exec bun "${root}/set-back.ts" "$@"; fi
 if [ "$1 $2" = "flow landed" ]; then printf '%s\\n' "$@" > "${root}/landed-args"; [ -n "$REAL_LANDED" ] && { shift 2; exec bun "${root}/landed-shim.ts" "$@"; }; exit 0; fi

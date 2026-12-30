@@ -5,13 +5,13 @@
 // right there: an answer at Decide, the session's fix when a stage sent work
 // back, the deploy when it has landed. The Ship panel previews a flow with it
 // and the run's card in the thread draws the run with it.
-import { createContext, memo, useContext, useId, useMemo, useState } from "react";
+import { createContext, memo, useContext, useId, useState } from "react";
 import Link from "next/link";
 import { useInboxStore } from "../../store/inboxStore";
 import { roleRowsOf } from "../../lib/roleRows";
 import { ArrowRight, Check, ChevronDown, CornerDownLeft, Loader2, Minus, AlertTriangle, X } from "lucide-react";
-import { insideWords, targetsFromLine, withRunDeploys, type InsideRoute, type Journey as JourneyModel, type JourneyStage, type JourneyNow, type JourneyWait, type TargetState } from "../../lib/ship/journey";
-import { WHO_WORDS, gateWaitWords, holdWords, outputSummary, plainNote, sentBackWords, stopTitle, waitWords } from "../../lib/ship/journeyWords";
+import { insideWords, targetsFromLine, type InsideRoute, type Journey as JourneyModel, type JourneyStage, type JourneyNow, type JourneyWait, type TargetState } from "../../lib/ship/journey";
+import { WHO_WORDS, gateWaitWords, holdWords, outputSummary, plainNote, sentBackWords, stopTitle, waitWords, whoActs } from "../../lib/ship/journeyWords";
 import { approvalWords } from "../../lib/ship/approval";
 import { ageShort } from "../../lib/lineFlow";
 import { leftWords } from "../../lib/ship/stationResult";
@@ -20,13 +20,9 @@ import { useResumeAt } from "../../hooks/useResumeAt";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { resumeAtLedger } from "../consequential/resumeLedger";
 import { RunGate } from "../WorkflowContextPanel";
-import { useDeployTargets } from "../../hooks/useSyncDeployTargets";
+import { useSessionTargets } from "../../hooks/useSessionTargets";
 import { teamWorkspaceKey } from "../../lib/workspaceScope";
-import { sessionTargets, targetNow } from "../../lib/deploys/targets";
-import { commitMatches, deploysFocusHref, deploysHref, runFocus, type DeployFocus } from "../../lib/deploys/focus";
-import { queueCommits } from "../../lib/deploys/board";
-import { openTakes } from "../../lib/deploys/spot";
-import { useDeployPress } from "../../hooks/useDeployPress";
+import { deploysFocusHref, deploysHref, runFocus, type DeployFocus } from "../../lib/deploys/focus";
 import { useJourneyViewer } from "../../hooks/useJourneyViewer";
 import type { SessionAsk } from "../../lib/ship/sessionAsk";
 import "./ship.css";
@@ -75,7 +71,7 @@ export const JourneyTrack = memo(function JourneyTrack({ stages, compact = false
 
 function StageFace({ s, finished = false }: { s: JourneyStage; finished?: boolean }) {
   const subject = capital(useContext(SessionWord));
-  const who = s.state === "nothing" ? "Skipped" : finished ? (s.round ? `round ${s.round}` : "") : s.state === "back" ? subject : s.role === "live" || s.state === "skipped" ? "" : s.who === "session" ? subject : WHO_WORDS[s.who];
+  const who = s.state === "nothing" ? "Skipped" : finished ? (s.round ? `round ${s.round}` : "") : s.state === "back" ? subject : s.role === "live" || s.state === "skipped" ? "" : s.who === "session" ? subject : whoActs(s);
   return (
     <>
       <span className="sj-node" aria-hidden><Mark state={s.state} /></span>
@@ -383,13 +379,14 @@ export function JourneyNowBar({ now, run, now_ms, children, again, personal = fa
 
 /** Resume a stopped run at the station its reason names (lib/ship/resumeAt.ts), after its review (resumeLedger): pending while the server takes it, then
  *  the run moves on and this bar with it; a refusal says the server's own words. */
-function ResumeAtPress({ runId, resume }: { runId: string; resume: ResumeAt }) {
+/** `className`: the host's own button face, in place of the card's. */
+export function ResumeAtPress({ runId, resume, className = "sj-act" }: { runId: string; resume: ResumeAt; className?: string }) {
   const { state, press } = useResumeAt(runId, resume.at);
   const [reviewing, setReviewing] = useState(false);
   const pending = state.kind === "pending";
   return (
     <>
-      <button type="button" className="sj-act" data-primary disabled={pending} aria-busy={pending || undefined} onClick={() => setReviewing(true)} data-journey-resume={resume.at}>{pending ? "Resuming…" : resumeWords(resume)}</button>
+      <button type="button" className={className} data-primary disabled={pending} aria-busy={pending || undefined} onClick={() => setReviewing(true)} data-journey-resume={resume.at}>{pending ? "Resuming…" : resumeWords(resume)}</button>
       {reviewing ? <SwitchReview ledger={resumeAtLedger(resume)} onClose={() => setReviewing(false)} onConfirm={() => { setReviewing(false); void press(); }} /> : null}
       {state.kind === "refused" ? <p className="sj-note" role="alert" data-journey-resume-refused>Could not resume: {state.why}</p> : null}
     </>
@@ -455,37 +452,18 @@ export function JourneyView({ journey, run, now_ms, compact, actions, again, tar
  *  landed commit when the caller knows it, else the session, highlighted there), with the press that sends it where it
  *  waits on a person. */
 export function SessionTargets({ teamId, conversationId, line, known: reached, focus }: { teamId: string; conversationId: string; line?: string | null; known?: ReadonlyArray<TargetState>; focus?: DeployFocus | null }) {
-  const { targets, deploys, productions } = useDeployTargets(teamWorkspaceKey(teamId));
-  // What the store knows about the session's commits, then whatever else the Deploy stage's own line names.
-  const mine = useMemo(() => {
-    // The landed commit's own reach is the answer: an open deploy is not proof it carries the change.
-    if (reached) return withRunDeploys(reached, line);
-    const known = sessionTargets(conversationId, targets, deploys);
-    const all = [...known, ...targetsFromLine(line).filter((t) => !known.some((k) => k.name === t.name))];
-    // A deploy going out takes the change only when it was cut at or after the change's commits: an open request with
-    // no commit, or one older than the change, is not carrying it (a stale requested deploy once read "going out" forever).
-    return all.map((t) => {
-      const row = targets.find((x) => x.name === t.name);
-      const open = t.state === "waiting" && row ? targetNow(row, deploys).open : null;
-      const queue = row ? queueCommits(row.queue.groups) : [];
-      const change = queue.filter((c) => (focus ? commitMatches(c, focus) : c.session?.conversation_id === conversationId));
-      return open && openTakes(open, queue, change) ? { ...t, state: "deploying" as const, deploy: open.short_id || null, at: open.created_at } : t;
-    });
-  }, [conversationId, targets, deploys, line, reached, focus]);
-  const press = useDeployPress(teamId, deploys, productions);
+  const { mine, press } = useSessionTargets({ workspace: teamWorkspaceKey(teamId), conversationId, line, known: reached, focus });
   if (!mine.length) return null;
   return (
     <ul className="sj-targets" data-session-targets>
       {mine.map((t) => {
-        const row = targets.find((x) => x.name === t.name);
-        // Red CI on what a deploy would send is never offered as the press here; the target's link opens the Deploys page.
-        const canPress = t.state === "waiting" && !!row && row.runs === "here" && row.can_deploy && row.queue.head_ci !== "failed" && !row.queue.reading && !targetNow(row, deploys).open;
+        // Red CI on what a deploy would send is never offered as the press here (deployBlock); the target's link opens the Deploys page.
         return (
           <li key={t.name} className="sj-target-item">
             <Link className="sj-target" data-state={t.state} href={deploysFocusHref({ team: teamId, target: t.name, focus: focus ?? { kind: "session", id: conversationId }, open: t.deploy })} data-session-target={t.name}>
               <i aria-hidden />{t.name}<span>{t.state === "live" ? t.deploy ?? "live" : t.state === "deploying" ? `going out${t.deploy ? ` · ${t.deploy}` : ""}` : t.state === "failed" ? "failed" : "waiting"}</span>
             </Link>
-            {canPress ? <button type="button" className="sj-btn" data-primary onClick={() => press.open({ target: row!, action: "deploy", of: null })} data-session-deploy={t.name}>Deploy</button> : null}
+            {!t.block && t.row ? <button type="button" className="sj-btn" data-primary onClick={() => press.open({ target: t.row!, action: "deploy", of: null })} data-session-deploy={t.name}>Deploy</button> : null}
           </li>
         );
       })}

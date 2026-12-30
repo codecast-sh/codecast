@@ -5,6 +5,7 @@ import { runSenderName } from "@codecast/shared/contracts/runSender";
 import type { Doc } from "../_generated/dataModel";
 import { distinctShortRef } from "../conversationSessionLookup";
 import { enqueuePendingMessage } from "../pendingMessages";
+import { resolveWorkspaceKey, workspaceGrantsAccess } from "./accessKeys";
 import { runWorkflowOf } from "./runGraph";
 
 /**
@@ -18,10 +19,25 @@ export async function spawnerToTell(ctx: { db: any }, run: Doc<"workflow_runs">)
   return spawner && !spawner.inbox_killed_at ? spawner : null;
 }
 
+/**
+ * The session that hears what became of a run nobody's session started, or whose starter cannot hear it: the one that
+ * wrote its change, else the one that asked for it (changes.md CH11). A role's line looks after its own runs. One whose
+ * person may not read the run hears nothing: a teammate's private task may hold the change by now.
+ */
+export async function changeSessionToTell(ctx: { db: any }, run: Pick<Doc<"workflow_runs">, "change_id" | "org_role_id" | "workspace" | "user_id">): Promise<Doc<"conversations"> | null> {
+  const change: Doc<"code_changes"> | null = run.change_id && !run.org_role_id ? await ctx.db.get(run.change_id) : null;
+  for (const id of [change?.writer_conversation_id, change?.asked_by_conversation_id]) {
+    const conv: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;
+    if (conv && !conv.inbox_killed_at && (await workspaceGrantsAccess(ctx, conv.user_id, await resolveWorkspaceKey(ctx, run)))) return conv;
+  }
+  return null;
+}
+
 /** The name the run's messages go out under, as its runner signs them. */
 export async function runNameOf(ctx: { db: any }, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null): Promise<string> {
   const wf = await runWorkflowOf(ctx, run);
-  return runSenderName(wf?.label || wf?.name || run.workflow_name || "flow", task?.short_id);
+  const change: Doc<"code_changes"> | null = !task && run.change_id ? await ctx.db.get(run.change_id) : null;
+  return runSenderName(wf?.label || wf?.name || run.workflow_name || "flow", task?.short_id ?? change?.short_id);
 }
 
 /**

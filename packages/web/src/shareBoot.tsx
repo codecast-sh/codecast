@@ -17,6 +17,7 @@ import SharedStack from "../app/share/stack/[token]/page";
 import SharedTrigger from "../app/share/trigger/[token]/page";
 import SharedRun from "../app/share/run/[token]/page";
 import SharedCard from "../app/share/card/[token]/page";
+import SharedChange from "../app/share/change/[token]/page";
 import type { ComponentType } from "react";
 
 // A guest's meeting page (/meet/<token>) rides this boot for the same reason
@@ -58,6 +59,7 @@ const SHARE_PAGES: Record<SharedObjectKind, ComponentType> = {
   trigger: SharedTrigger,
   run: SharedRun,
   card: SharedCard,
+  change: SharedChange,
 };
 
 const convex = new ConvexReactClient(CONVEX_URL, { webSocketConstructor: recoveringWebSocket() });

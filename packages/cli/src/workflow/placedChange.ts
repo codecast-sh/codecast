@@ -13,6 +13,8 @@ import { isCiReservation, isRecordsReservation, normalizeGitOrigin } from "@code
 import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 import { runLiveVia, type RunLive } from "./liveRuns.js";
 import type { RunHands } from "../lineTrialBranch.js";
+import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
+import { compareVersions } from "@platform/cli-kit/update";
 
 /** The words that keep a run on the asking machine, whatever default is set. */
 const HERE = new Set(["here", "local", "this"]);
@@ -54,7 +56,7 @@ export const placeOrigin = (dir: string, device: string): string | undefined => 
 
 /** What choosing a machine reads of a `devices.listDevices` row. */
 export type RunDevice = {
-  device_id: string; label?: string | null; display_name?: string | null; hostname?: string | null; online?: boolean; reserved_for?: string | null;
+  device_id: string; label?: string | null; display_name?: string | null; hostname?: string | null; online?: boolean; reserved_for?: string | null; cli_version?: string | null;
   git_plane?: ReadonlyArray<{ root: string; origin?: string | null; fetch_ok?: boolean }> | null;
 };
 const deviceName = (d: RunDevice) => d.display_name || d.label || d.hostname || d.device_id.slice(0, 8);
@@ -141,7 +143,7 @@ export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; o
  * Throws with why, which the run fails with; a flow that lands the branch (`placed.lands`) fails here on one with
  * nothing main lacks. Only a run's first start comes here: one resumed after its change landed never asks.
  */
-export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { task?: string; hands?: RunHands; claim?: ClaimBranch } = {}): Promise<FrozenChange> {
+export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { ref?: string; hands?: RunHands; claim?: ClaimBranch } = {}): Promise<FrozenChange> {
   if (!fs.existsSync(projectPath)) throw new Error(`The run's checkout ${projectPath} is not on this machine`);
   const { fetchBranch, nothingBeyondMain, UnpushedCommitsError } = await import("./originBranch.js");
   const { writeFrozenChange, acquireFailureWords, acquireStoppedWords } = await loadHelpers();
@@ -176,7 +178,7 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
   // as the worktree's own work (flowChange.ts branchCarry, ct-116871).
   const change: FrozenChange = { ...placed, tip, remote_tip: tip, pushed: true, ...(runId ? { run: runId } : {}) };
   const { putChangeInWorktree } = await import("./flowChange.js");
-  await putChangeInWorktree(projectPath, change.worktree, earlier, change, opts.task ?? change.worktree, async () => {
+  await putChangeInWorktree(projectPath, change.worktree, earlier, change, opts.ref ?? change.worktree, async () => {
     // No port: no station of a change runs a dev server of its own, and `cast dev` takes a free one if asked (ct-101923).
     const ws = await cast(["ws", "acquire", change.worktree, "--branch", change.branch, "--skip-pool", "--no-ports", "--json"], projectPath);
     if (ws.stopped) throw new Error(acquireStoppedWords(change.worktree, ws.stopped));
@@ -205,17 +207,20 @@ async function loadHelpers() {
   return { writeFrozenChange, acquireFailureWords: acquireFailureLine, acquireStoppedWords: acquireStoppedLine };
 }
 
+/** Whether a machine's CLI finds a run by its change, and so can hold one with no task (changes.md CH15). */
+export const knowsChanges = (version: string | null | undefined): boolean => !!version && compareVersions(version, CHANGE_MIN_CLI) >= 0;
+
 /**
  * The one machine of the caller's that `name` names (a device id prefix, label or hostname), with whether it is
  * online; exits listing the candidates when it names none or several, and says so when it names a teammate's machine.
  */
-export async function resolveOwnDevice(name: string, what = "--device"): Promise<{ device_id: string; name: string; online: boolean; row: RunDevice; devices: RunDevice[] }> {
+export async function resolveOwnDevice(name: string, what = "--device"): Promise<{ device_id: string; name: string; online: boolean; knows_changes: boolean; row: RunDevice; devices: RunDevice[] }> {
   const { convexClient } = await import("../remote/cli.js");
   const { pickOwnDevice } = await import("../migrate/pickDevice.js");
   const { client, token, api } = await convexClient();
   const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
   const d: any = await pickOwnDevice(devices, name, what, () => client.query(api.devices.listAgentBoxes, { api_token: token }));
-  return { device_id: d.device_id, name: deviceName(d), online: d.online !== false, row: d, devices };
+  return { device_id: d.device_id, name: deviceName(d), online: d.online !== false, knows_changes: knowsChanges(d.cli_version), row: d, devices };
 }
 
 /**
@@ -248,14 +253,14 @@ export async function refreezePlacedChange(top: string, placed: FrozenChange, si
  * swapped. With none named or configured, any machine codecast picks (`anywhere` asks whether one can take this graph), and
  * here when none can. Exits with why when no machine can, or when --foreground (which runs here) meets a placement.
  */
-export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground: boolean | undefined, recentRuns: () => Promise<any[]>, anywhere?: (origin: string) => Promise<any>): Promise<{ device_id: string; name: string; from: string } | null> {
+export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground: boolean | undefined, recentRuns: () => Promise<any[]>, anywhere?: (origin: string) => Promise<any>): Promise<{ device_id: string; name: string; from: string; knows_changes: boolean } | null> {
   const origin = originOf(top);
   const choice = flowDeviceChoice(explicit, config, origin);
   if (!choice) {
     if (!anywhere || foreground || !origin || explicit !== undefined || config?.device || Object.keys(config?.devices ?? {}).some((k) => repoKeyMatches(k, normalizeGitOrigin(origin) ?? ""))) return null;
     const repo = normalizeGitOrigin(origin);
     const place = repo ? await anywhere(repo).catch(() => null) : null;
-    return place?.project_path ? { device_id: ANY_MACHINE, name: "codecast's machines", from: "picked by codecast" } : null;
+    return place?.project_path ? { device_id: ANY_MACHINE, name: "codecast's machines", from: "picked by codecast", knows_changes: true } : null;
   }
   let target = await resolveOwnDevice(choice.name, choice.from);
   const repo = origin ? normalizeGitOrigin(origin) : null;
@@ -264,13 +269,13 @@ export async function runDeviceFor(explicit: string | undefined, config: FlowDev
     const other = standInDevice(target.devices, await recentRuns(), repo!);
     if (!other) { console.error(`${target.name} (${choice.from}) ${unfit}, and no other machine of yours has finished a run of ${repo} lately: name one with --device, or run with --device here`); process.exit(1); }
     console.error(`${target.name} (${choice.from}) ${unfit}, so this runs on ${deviceName(other)}`);
-    target = { ...target, device_id: other.device_id, name: deviceName(other), online: true, row: other };
+    target = { ...target, device_id: other.device_id, name: deviceName(other), online: true, knows_changes: knowsChanges(other.cli_version), row: other };
   }
   const { deviceId } = await import("../remote/device.js");
   if (target.device_id === deviceId()) return null;
   if (foreground) { console.error(`--foreground runs here, and ${choice.from} places the run on ${target.name}: pass --device here to run it here`); process.exit(1); }
   if (!target.online) { console.error(`${target.name} is offline, so the run cannot start there (${choice.from}): bring its daemon back, or run with --device here`); process.exit(1); }
-  return { device_id: target.device_id, name: target.name, from: choice.from };
+  return { device_id: target.device_id, name: target.name, from: choice.from, knows_changes: target.knows_changes };
 }
 
 /** The change sent to the run's machine: its branch pushed to origin, and the change left in a file `cast workflow run --change` reads. Exits with why a push is refused. */

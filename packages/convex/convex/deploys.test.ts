@@ -206,6 +206,14 @@ describe("the line's deploy stage (DP2)", () => {
     expect(narrower.waiting.map((w: any) => w.task_short_id)).toEqual(["ct-1"]);
   });
 
+  test("a waiting fix whose task went to another workspace still waits, and says nothing of the task, its id included", async () => {
+    const t = await seed();
+    Object.assign(t.tasks[0], { user_id: "someone-else", team_id: undefined, workspace: "user:someone-else" });
+    const s = await (stage as any)._handler(ctxFor(t), { project_id: PROJECT, api_token: TOKEN });
+    expect(s.waiting.map((w: any) => [w.run_id, w.task_id, w.task_short_id, w.task_title])).toEqual([["run_a", undefined, null, null], ["run_b", "task_b", "ct-2", "Coupon ignored"]]);
+    expect("task_id" in s.waiting[0]).toBe(false);
+  });
+
   // ct-114502: production ran 149e059b78 for ten hours with 58 commits waiting on main while 29 deploys failed at Gate,
   // and the stage, holding no waiting fix, said every shipped fix was live.
   test("the stage reads the sha production runs against main and names the deploys that failed since it went live", async () => {

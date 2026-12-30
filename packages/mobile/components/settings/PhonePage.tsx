@@ -12,6 +12,7 @@ import {
   AGENT_BLOCK_LABEL,
   agentRowLabel,
   agentFixable,
+  agentLeavesTeam,
   formatHandle,
   liveAgentBlock,
   makeAgentPrivate,
@@ -27,6 +28,7 @@ import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
 import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
+import { HideSession } from '@/components/session/HideSession';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, settingsStyles } from './SettingsUI';
 
 export const PHONE_TITLE = 'Text messages';
@@ -152,7 +154,9 @@ function Paired({ optedOut, replace }: { optedOut: boolean; replace: () => void 
       { text: 'Unpair', style: 'destructive', onPress: () => void useInboxStore.getState().unpairPhone().catch(failed) },
     ]);
   const setKind = (key: (typeof KINDS)[number]['key'], on: boolean) => void useInboxStore.getState().setPhoneTextKinds({ [key]: on }).catch(failed);
-  const fix = () => makeAgentPrivate(useInboxStore.getState() as any, phone.agent_id!, block);
+  const [hiding, setHiding] = useState(false);
+  const makePrivate = () => makeAgentPrivate(useInboxStore.getState() as any, phone.agent_id!, block);
+  const fix = () => (agentLeavesTeam(useInboxStore.getState() as any, phone.agent_id!, block) ? setHiding(true) : makePrivate());
 
   return (
     <>
@@ -198,6 +202,7 @@ function Paired({ optedOut, replace }: { optedOut: boolean; replace: () => void 
         {phone.line && <NavRow label="Replace phone" trailingIcon="exchange" onPress={replace} />}
         <NavRow label="Unpair" tone="danger" trailingIcon="chain-broken" onPress={unpair} />
       </SettingsGroup>
+      {hiding && phone.agent_id ? <HideSession conversationId={phone.agent_id} title={String((conv as { title?: string | null } | null)?.title ?? '')} act={makePrivate} onClose={() => setHiding(false)} /> : null}
     </>
   );
 }

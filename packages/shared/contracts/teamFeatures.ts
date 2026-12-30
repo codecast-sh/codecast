@@ -85,7 +85,7 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   },
   {
     key: "changes",
-    name: "Changes",
+    name: "Daily edition",
     desc: "A daily edition of what the team shipped and why, written from commits and team-visible sessions. In development.",
     short: "A daily edition of what the team shipped",
     snippets: [],

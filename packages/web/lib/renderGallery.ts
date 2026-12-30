@@ -43,6 +43,7 @@ import { formatJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { LINE_FENCE_LANG } from "@codecast/shared/contracts/lineChat";
 import { FLOW_FENCE_LANG } from "./line/flowFence";
 import { EDIT_ADD, EDIT_GUIDE, GALLERY_PIPELINE_REPO, PIPELINE, PIPELINE_TEXT } from "./renderGalleryPipeline.generated";
+import { galleryChangeRecords, GALLERY_CHANGE_COMMANDS, GALLERY_CHANGES_TEXT } from "./renderGalleryChanges";
 import { EDIT_SKIP_FENCE, FLOW_EDGES, FLOW_NODES, FLOW_SOURCE, GALLERY_FLOW, shipGraphs, shipRuns } from "./renderGalleryFlows";
 
 export { GALLERY_FLOW };
@@ -265,6 +266,7 @@ export function renderGalleryRecords(now: number, viewerId: string, workspace: s
       options: [{ label: "Keep it", description: "One release, then delete" }, { label: "Delete now", description: "No fallback" }],
     }],
     ...deployRecords(now, workspace, conversationId),
+    ...galleryChangeRecords(now, viewerId, workspace, { conversation: conversationId, decision: { id: GALLERY_ORG.decision, short: GALLERY_ORG.decisionShort }, ask: { id: GALLERY_ORG.decision2, short: GALLERY_ORG.decision2Short } }),
     messageGists: galleryGists(now, conversationId),
     priorityDetails: [priorityRecord(now, viewerId, workspace)],
     pipelines: [{ ...PIPELINE, _id: GALLERY_FLOW.pipeline, workspace, published_at: now - 3_600_000 }],
@@ -470,6 +472,8 @@ export function renderGalleryMessages(now: number): Row[] {
   asst(REFS);
   asst(ISSUE_LINKS);
   asst(`A proposal and a decision alone on their lines draw with their answers, and one change of a proposal is its pill.\n\n${GALLERY_ORG.proposalShort}\n\n${GALLERY_ORG.decisionShort}\n\nThe role in ${GALLERY_ORG.proposalShort}#1 is new.\n\n${GALLERY_ORG.proposalShort}#2`);
+  asst(GALLERY_CHANGES_TEXT);
+  for (const c of GALLERY_CHANGE_COMMANDS) sh(c.command, c.output, { error: c.output.startsWith("error:") });
   asst(`A priority in a sentence is its pill, with its critical meter: can you pick up ${GALLERY_PRIORITY.short} next? Alone on its line in a transcript it is still the pill (team chat draws its card):\n\n${GALLERY_PRIORITY.short}`);
   asst(`A message naming two open decisions gets one review under it: ${GALLERY_ORG.decisionShort} first, then ${GALLERY_ORG.decision2Short}.`);
   asst(FENCES);

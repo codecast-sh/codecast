@@ -350,7 +350,7 @@ export function loadLineProfile(cwd: string = process.env.CODECAST_CWD || proces
  * hands them to every station script as environment variables, so a command
  * such as `line.ts prove --dir $run_dir` expands them in its own shell.
  */
-export const LINE_COMMAND_VARS = ["task_id", "branch", "default_branch", "run_dir", "run_id", "project_path", "worktree"] as const;
+export const LINE_COMMAND_VARS = ["task_id", "change_id", "run_ref", "branch", "default_branch", "run_dir", "run_id", "project_path", "worktree"] as const;
 
 /** The environment a station script runs a profile command in: LINE_COMMAND_VARS from the run's context, the ones it has. */
 export function lineCommandEnv(context: Record<string, string>): Record<string, string> {

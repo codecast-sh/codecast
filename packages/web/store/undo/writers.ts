@@ -259,6 +259,9 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   capabilityBindings: "Written only by bindCapability, a create; creates are never undoable.",
   checkouts: "Written only by askCheckout, which sends a message or files a finding and is never undoable.",
   deployProductions: "Written only by pauseProduction, liftProductionPause and rollbackProduction, which stop, start or roll back production and are never undoable.",
+  codeChanges:
+    "Written by updateCodeChange and linkCodeChangeTask, whose specs carry an inverse naming the prior words or task; dropCodeChange is never undoable.",
+  codeChangeDetails: "Written only by shareCodeChange and setObjectShareLink, sharing changes; never undoable.",
   decisionStacks:
     "Written by reorderStack and setStackPolicy, whose specs carry an inverse naming the prior order or policy; removeFromStack and the stack creates are never undoable.",
   handledDecisions:

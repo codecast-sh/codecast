@@ -7,7 +7,6 @@
 import { publicPersonName } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
-import { insertTaskComment } from "./tasks";
 import type { Doc, Id } from "./_generated/dataModel";
 import { readableConversation, streamMessageRows } from "./conversations";
 import { canOwnerOrTeamAccess } from "./privacy";
@@ -21,6 +20,7 @@ import { chainLoader, walkOriginatorChain, type CardFacts, type ChainLink, type 
 import { verifyApiToken } from "./apiTokens";
 import { canReadRun } from "./workflow_runs";
 import { cardRef, personAnswersIn, personVerdicts, verdictLabel, type PersonVerdict } from "./lib/taskVerdicts";
+import { noteOnRun } from "./lib/runNotes";
 import { boundSessionsOf, handoffSessionsOf } from "./lib/taskOwner";
 
 type Conv = Doc<"conversations">;
@@ -192,7 +192,9 @@ export const chain = internalQuery({
     for (const [conversationId, shortId] of sessions) {
       for (const v of await personAnswersIn(ctx, conversationId as Id<"conversations">)) answers.set(v.ref, { v, session: shortId });
     }
-    if (task) for (const v of await personVerdicts(ctx, task._id)) answers.set(v.ref, { ...answers.get(v.ref), v, on_task: true });
+    // With a run named, the verdicts on its own change: the task's other changes were judged apart.
+    const verdictsOf = run && (!task || String(run.task_id) === String(task._id)) ? { run } : task ? { task: task._id } : null;
+    if (verdictsOf) for (const v of await personVerdicts(ctx, verdictsOf)) answers.set(v.ref, { ...answers.get(v.ref), v, on_task: true });
     const names = new Map<string, string | null>();
     for (const { v, session, on_task } of answers.values()) {
       if (!names.has(v.user_id)) names.set(v.user_id, nameOf(await ctx.db.get(v.user_id as Id<"users">)));
@@ -208,8 +210,8 @@ export const chain = internalQuery({
 
 /**
  * What a cited word (`cast flow intent-verify`, /cli/intent/verify) is checked against: who started the run, every session its
- * change came through as the run's own runner may read them, and the newest verdict a person gave on the task's
- * approval cards. The chain is walked up from anchors the server reads off the run and its task, never from a session
+ * change came through as the run's own runner may read them, and the newest verdict a person gave on its
+ * change's approval cards. The chain is walked up from anchors the server reads off the run and its task, never from a session
  * the caller names: the session that started the run (startingSession: its spawner, unless that is only the project
  * lead's stand-in, spawner_stand_in, which no walk climbs to either) and the one that filed its task
  * (created_from_conversation). For a run no session started (a plain
@@ -236,7 +238,7 @@ export const citeRun = internalQuery({
     // A run no session started (a plain shell) takes its task's working sessions as its line of work.
     if (task) for (const hop of (await taskChains(ctx, run.user_id, task, noSessionStarted(run))).chain) chain.set(hop.conversation_id, hop);
     const starter = await starterOf(ctx, run);
-    const [verdict] = task ? await personVerdicts(ctx, task._id) : [];
+    const [verdict] = await personVerdicts(ctx, { run });
     return {
       ...starter,
       ...(task ? { task_id: String(task._id) } : {}),
@@ -246,15 +248,15 @@ export const citeRun = internalQuery({
   },
 });
 
-/** The one line a verified word leaves: on the run's task, for the run's own runner. Nothing on the run itself. */
+/** The one line a verified word leaves: on the run's change and its task, for the run's own runner. Nothing on the run itself. */
 export const noteIntent = internalMutation({
   args: { api_token: v.string(), run_id: v.string(), text: v.string() },
   handler: async (ctx, args): Promise<void> => {
     const auth = await verifyApiToken(ctx, args.api_token);
     const runId = ctx.db.normalizeId("workflow_runs", args.run_id);
     const run = runId ? await ctx.db.get(runId) : null;
-    if (!auth || !run || String(run.user_id) !== String(auth.userId) || !run.task_id) return;
-    await insertTaskComment(ctx, run.task_id, { author: "line", text: args.text, comment_type: "progress", conversation_id: run.primary_conversation_id ?? undefined });
+    if (!auth || !run || String(run.user_id) !== String(auth.userId)) return;
+    await noteOnRun(ctx, run, { kind: "progress", author: "line", text: args.text, copy: true });
   },
 });
 

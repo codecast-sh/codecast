@@ -39,7 +39,7 @@ type SearchCtxPayload =
 
 /** What the results list: everything, one kind of object, conversations or chat. */
 type Tab = "all" | "sessions" | "chat" | ObjectKind;
-const OBJECT_KINDS: ObjectKind[] = ["task", "plan", "doc", "trigger", "project", "initiative", "role", "person", "page"];
+const OBJECT_KINDS: ObjectKind[] = ["task", "change", "plan", "doc", "trigger", "project", "initiative", "role", "person", "page"];
 const TABS = new Set<string>(["all", "sessions", "chat", ...OBJECT_KINDS]);
 
 /** Rows each kind shows under All before its "all N" link. */

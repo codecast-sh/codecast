@@ -332,7 +332,7 @@ describe("a merge no role is behind", () => {
       recordReviewVerdictCore(s.ctx, HOST as any, { session_id: "rev-agent-uuid", verdict: "ship", head_sha: HEAD, round: "r2", ...over }, NOW + 2);
     // Neither run nor node named: the server finds them from the session, composed node id and all.
     const ok = reviewing();
-    expect(await say(ok)).toEqual({ run_id: "workflow_runs_1", node_id: "review__review", attempt: NOW });
+    expect(await say(ok)).toEqual({ run_id: "workflow_runs_1", node_id: "review__review", attempt: NOW, task_id: "tasks_1" });
     expect(ok.run().review_verdict).toEqual({ node_id: "review__review", verdict: "ship", head_sha: HEAD, round: "r2", at: NOW + 2, attempt: NOW });
     // The conversation's own id works too; a prefix of its short id, another session, or none does not.
     expect(await say(reviewing(), { session_id: "conversations_rev" })).toMatchObject({ node_id: "review__review" });
@@ -565,7 +565,7 @@ describe("a merge no role is behind", () => {
     s.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_0", answer_index: 1 }), card("sd_2", outsider));
     await expect(clear(s.ctx)).rejects.toThrow("a person must answer Ship on this run's card");
     expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ ci_shipped: false });
-    const seen = async () => [await personVerdicts(s.ctx, "tasks_1" as any), await personAnswersIn(s.ctx, "conversations_hand" as any)].map((vs) => vs.map((v) => [v.ref, v.ship]));
+    const seen = async () => [await personVerdicts(s.ctx, { task: "tasks_1" as any }), await personAnswersIn(s.ctx, "conversations_hand" as any)].map((vs) => vs.map((v) => [v.ref, v.ship]));
     expect(await seen()).toEqual([[["sd-1", false]], [["sd-1", false]]]);
     // The same Ship from the person it was asked of is one, everywhere.
     s.tables.session_decisions[1].answered_by = { kind: "user", id: HOST };

@@ -1,6 +1,6 @@
 "use client";
-// /changes: one timeline of what the team shipped, newest day first
-// (docs/proposals/changes-page.md). The route (app/changes/page) holds the
+// /edition: one timeline of what the team shipped, newest day first
+// (docs/proposals/changes-page.md). The route (app/edition/page) holds the
 // team and feature gates; this page reads the store only. The newest week is
 // fed by useSyncChangesTimeline, and each older week by a ChangesChunkFeed the
 // page mounts as the reader scrolls to it.
@@ -404,7 +404,7 @@ export function ChangesPage() {
           {Array.from({ length: Math.max(0, chunks - 1) }, (_, i) => (
             <ChangesChunkFeed key={i + 1} teamId={teamId} repository={repo} today={today} k={i + 1} />
           ))}
-          {feed.error && cold && <p className="mt-6 font-mono text-meta text-sol-text-muted">Changes could not load: {feed.error.message}</p>}
+          {feed.error && cold && <p className="mt-6 font-mono text-meta text-sol-text-muted">The daily edition could not load: {feed.error.message}</p>}
         </StoryCtx.Provider>
   );
 

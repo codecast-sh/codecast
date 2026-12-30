@@ -69,7 +69,7 @@ function graph() {
 
 let worlds = 0;
 /** A repository that ships straight to main, with a ship command of its own; the change makes a.txt bad. */
-function world(o: { verdicts: string[] }) {
+function world(o: { verdicts: string[]; ship?: string }) {
   const n = ++worlds;
   const origin = path.join(sandbox, `origin-${n}.git`);
   const root = path.join(sandbox, `repo-${n}`);
@@ -81,7 +81,7 @@ function world(o: { verdicts: string[] }) {
   git(root, "checkout", "-q", "-b", "main");
   fs.mkdirSync(path.join(root, ".codecast"));
   fs.writeFileSync(path.join(root, ".codecast", "workspace.toml"), `[ship]\nmode = "direct"\n`);
-  const ship = `git push -q origin HEAD:main && echo "Landed $(git rev-parse --short HEAD) on main"`;
+  const ship = o.ship ?? `git push -q origin HEAD:main && echo "Landed $(git rev-parse --short HEAD) on main"`;
   fs.writeFileSync(path.join(root, ".codecast", "line.toml"), `[line.commands]\ncheck = "true"\nship = ${JSON.stringify(ship)}\n`);
   fs.writeFileSync(path.join(root, ".gitignore"), ".codecast/worktrees/\n");
   fs.writeFileSync(path.join(root, "a.txt"), "base\n");
@@ -168,6 +168,16 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(s.spawned.map((b) => b.agent_type)).toEqual(["codex"]);
     expect(s.ends("direct_ci")).toBe(1);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+  }, 120_000);
+
+  test("a Land no verdict covers stops there: nothing leads back to the review", async () => {
+    const w = world({ verdicts: ["approve"], ship: `echo "no review covers it"; exit 8` });
+    fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n");
+    git(w.wt, "commit", "-qam", "good from the start");
+    const s = server(w);
+    expect(await run(w)).toBe("failed");
+    expect([s.last(), s.spawned.length, s.briefs()]).toEqual(["direct_unreviewed", 1, []]);
+    expect(git(w.origin, "show", "main:a.txt")).toBe("base");
   }, 120_000);
 
   test("a review's changes reach the session once; the fix goes to CI and lands with no second review", async () => {

@@ -15,12 +15,13 @@ import { ownersModelOn } from "./sessionOwners";
 import { retainSessionCreator } from "./sessionLaunch";
 import { insertTaskComment, moveTaskStatus } from "./tasks";
 import { RUN_RELEASED } from "./lib/runHold";
-import { createRunCore, isLiveRunStatus, queueRunOnDaemon } from "./workflow_runs";
+import { checkoutDevice, createRunCore, isLiveRunStatus, queueRunOnDaemon } from "./workflow_runs";
 import { planQueuedResumes, resumePlanned } from "./orgLineResumes";
 import { verifyApiToken } from "./apiTokens";
 import { lineSlugOf } from "./orgRoles";
 import { flowsOf, isLineRunSlug, lineRouteFor, liveFlowOn, workspaceFlows } from "./workflows";
 import { seatPlace } from "./lib/seatPlace";
+import { knowsChanges } from "./lib/runChange";
 import { deviceWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns } from "./lib/linePlacement";
 import { askOfFlow, claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineTakes, seatOf, type LineLoad, type LineLoads, type RunAsk, type RunPlace } from "./lib/lineLoad";
 import { flowRepository } from "./lib/flowRoute";
@@ -31,6 +32,7 @@ import { chainHeadOf } from "@codecast/shared/contracts/orgAssignee";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { readyWithGoal } from "@codecast/shared/contracts/goalsBrief";
 import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
+import { asksAmong, type LineAsk } from "./lib/lineAsks";
 import { byStartOrder, startValue } from "./lib/linePriority";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { accessJudgeFor, canAccessTask } from "./lib/access";
@@ -364,6 +366,9 @@ export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?
   // Every caller admits the run first, which gives it a machine or keeps it waiting.
   if (!o.place && !(await ownMachineTakes(ctx, role, now, flowRepository(workflow)))) throw new ConvexError(`${workflow.name} runs in ${flowRepository(workflow)}, and no machine offering it was picked for this run`);
 
+  const project_path = o.place?.project_path ?? place.project_path;
+  const device = o.place?.device ?? (await checkoutDevice(ctx, hostId, { project_path, spawner_conversation_id: anchor?.conversation_id }));
+
   // L8 is createRunCore's: the run's ACCESS key comes from the task's own
   // workspace, so a task private to its owner inside a team keeps a private
   // run. The task leaves `open` the moment its run exists, which is also
@@ -373,12 +378,16 @@ export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?
     workflow_id: workflow?._id,
     task,
     goal_override: o.goal,
-    project_path: o.place?.project_path ?? place.project_path,
+    project_path,
     spawner_conversation_id: anchor?.conversation_id ?? undefined,
     org_role_id: role._id,
     fallback_team_id: role.team_id ?? undefined,
     fresh_branch: isLineRunSlug(slug),
     now,
+    // A line whose flow ships a branch starts on its task's change (changes.md CH7).
+    caller: seatId,
+    says: task ? { find: { source: "named", task_id: String(task._id), task_named: true, project_path } } : {},
+    knows_changes: await knowsChanges(ctx, hostId, device),
   });
 
   // Under the session_owners feature the role started it, so no person owns it: it is the role's.
@@ -386,7 +395,7 @@ export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?
   // A placed run names its machine from the start, so the pool counts it
   // there before a runner claims it.
   if (o.place) await ctx.db.patch(runId, { runner_device: o.place.device });
-  await queueRunOnDaemon(ctx, hostId, runId, { slug: workflow?.slug ?? slug, now, ...(o.place ? { device: o.place.device } : {}) });
+  await queueRunOnDaemon(ctx, hostId, runId, { slug: workflow?.slug ?? slug, now, device });
 
   // The run's primary session is a hand of the role: it counts against
   // caps.hands_per_day and carries org_role_id, the same as a spawn.
@@ -581,7 +590,11 @@ export const sweep = internalAction({
     }
     const started: SweepResult["started"] = [];
     for (const s of planned.started) {
-      const runId: string | null = await ctx.runMutation(internal.orgLine.startOne, { role_id: s.role_id as Id<"org_roles">, task_id: s.task_id as Id<"tasks">, ...(s.place ? { place: s.place } : {}), ...(s.live_flow_id ? { live_flow_id: s.live_flow_id as Id<"live_flows"> } : {}) });
+      // A start that is refused (its change is taken, or cannot be) writes nothing, and the others still go.
+      const runId: string | null = await ctx.runMutation(internal.orgLine.startOne, { role_id: s.role_id as Id<"org_roles">, task_id: s.task_id as Id<"tasks">, ...(s.place ? { place: s.place } : {}), ...(s.live_flow_id ? { live_flow_id: s.live_flow_id as Id<"live_flows"> } : {}) }).catch((error): null => {
+        console.error(`[line sweep] ${s.task_id} did not start: ${error?.data?.message ?? error?.message ?? error}`);
+        return null;
+      });
       if (runId) started.push({ ...s, run_id: runId });
     }
     return { ...planned, started, resumed };
@@ -595,30 +608,15 @@ export const explain = internalQuery({
 });
 
 export type LineQueueItem = { task_id: string; short_id: string | null; title: string; cause: boolean; priority: number; waiting: string | null };
-/** A cause the role leads that grounding held on a fact (readiness needs_context): the lead's to answer, never a
- *  person's For you. `note` is grounding's own words, the question inside them. */
-export type LineAsk = { task_id: string; short_id: string | null; title: string; note: string | null; findings: number };
 export type LineQueue = { role_id: string; working: number; runs_cap: number; hands: number; hands_cap: number | null; waiting: string | null; items: LineQueueItem[]; asks: LineAsk[] };
-
-/** A note that parks a cause until more findings come asks nobody anything (web lineInbox waitsForFindings). */
-const WAITS_FOR_FINDINGS = /\bwaits? (?:for|on) more (?:signals|findings)\b/i;
 
 // A run's grounding asks no person: a cause it held on a fact waits for the
 // role whose area holds its project (the lead its line runs as), oldest
 // first. These are the role's asks, beside the queue it would start.
-export async function lineAsksFor(ctx: Ctx, role: any): Promise<LineAsk[]> {
+async function lineAsksFor(ctx: Ctx, role: any): Promise<LineAsk[]> {
   const roles = await allRolesInBoundary(ctx, role);
-  const seen = new Set<string>();
-  const out: Array<LineAsk & { at: number }> = [];
-  for (const task of await linePool(ctx, role, new Set([agentAssignee(role), String(role._id)]), "needs_context")) {
-    if (seen.has(String(task._id))) continue;
-    seen.add(String(task._id));
-    if (task.source !== "signal" || task.status !== "open" || task.workflow_run_id || task.readiness !== "needs_context") continue;
-    if (WAITS_FOR_FINDINGS.test(task.readiness_note ?? "")) continue;
-    if (!(await lineOwns(ctx, role, task, roles))) continue;
-    out.push({ task_id: String(task._id), short_id: task.short_id ?? null, title: task.title, note: task.readiness_note?.trim() || null, findings: task.cause?.signal_count ?? 0, at: task.created_at ?? task._creationTime ?? 0 });
-  }
-  return out.sort((a, b) => a.at - b.at).map(({ at: _at, ...a }) => a);
+  const held = await linePool(ctx, role, new Set([agentAssignee(role), String(role._id)]), "needs_context");
+  return asksAmong(held, (task) => lineOwns(ctx, role, task, roles));
 }
 
 // LE6: the line page's queue for one role: its candidates in admission order,

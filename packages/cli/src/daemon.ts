@@ -9898,10 +9898,10 @@ async function executeRemoteCommand(
       case "run_reask": {
         // "Re-ask" on a decision's page whose run waits at a step its flow
         // renamed or dropped: the same re-ask the CLI does, run here because it
-        // stops the run's runner and reads its graph on this machine. args: { task, run, project_path? }.
+        // stops the run's runner and reads its graph on this machine. args: { task, run, project_path? }, `task` a chg-N for a change's run.
         try {
           const args = commandArgs ? JSON.parse(commandArgs) : {};
-          if (typeof args.task !== "string" || !/^ct-\d+$/.test(args.task)) throw new Error("run_reask needs the problem's ref");
+          if (typeof args.task !== "string" || !/^(?:ct|chg)-\d+$/.test(args.task)) throw new Error("run_reask needs the problem's or the change's ref");
           const cwd = typeof args.project_path === "string" && fs.existsSync(args.project_path) ? args.project_path : undefined;
           if (args.run !== undefined && (typeof args.run !== "string" || !/^[a-z0-9]+$/.test(args.run))) throw new Error("run_reask names no valid run");
           const run = typeof args.run === "string" ? ["--run", args.run] : [];

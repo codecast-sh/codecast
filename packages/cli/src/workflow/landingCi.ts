@@ -20,6 +20,7 @@
 import { GIT_PUSH } from "../gitPush.js";
 import { jobFamily, realFailures } from "../ciFailures.js";
 import type { Exec } from "../lineMerge.js";
+import { noteCommand } from "./runNoteCmd.js";
 
 export type LandingCiArgs = {
   repository: string | null | undefined;
@@ -44,7 +45,7 @@ export type LandingCiArgs = {
   post: (path: string, body: Record<string, unknown>) => Promise<any>;
   exec: Exec;
   log: (line: string) => void;
-  /** The task a red verdict is a blocker on. */
+  /** What a red verdict is a blocker on: the run's change (chg-N), else its task. */
   taskId?: string;
   /** The branch the tip is tested from: `land/<runId>`, Land's own, unless named (the round's early run, checkCi.ts). */
   branch?: string;
@@ -170,7 +171,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   const now = a.now ?? Date.now;
   const refuse = (line: string): LandingCiResult => ({ code: 2, line: `${line}; nothing landed` });
   const hold = (line: string): LandingCiResult => ({ code: 4, line: `${line}; nothing landed` });
-  const comment = (text: string, kind: string) => { if (a.taskId) a.exec("cast", ["task", "comment", a.taskId, text, "-t", kind], a.at); };
+  const comment = (text: string, kind: string) => { if (a.taskId) a.exec("cast", noteCommand(a.taskId, text, kind), a.at); };
 
   const read = a.gate ?? (await readGate(a.post, repository));
   if ("refused" in read) return { code: 2, line: read.refused };

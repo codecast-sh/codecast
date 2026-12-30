@@ -7135,6 +7135,11 @@ p:has(.object-reveal-slot[data-reveal-inline])::after, li:has(.object-reveal-slo
   box-decoration-break: clone;
 }
 .entity-ref--flow .entity-ref__label { white-space: normal; }
+/* A state after the name is a mark, and a line may break on either side of
+   one: the joiners keep it with the title's last word, and the full stop that
+   follows with it. */
+.entity-ref--flow .entity-ref__label:has(+ .chg-seg)::after,
+.entity-ref--flow:has(> .chg-seg)::after { content: "\2060"; white-space: nowrap; }
 .entity-ref--flow .entity-ref__icon {
   vertical-align: -0.125em;
   height: 1em;
@@ -7186,6 +7191,17 @@ p:has(.object-reveal-slot[data-reveal-inline])::after, li:has(.object-reveal-slo
 .entity-ref__expand[aria-expanded="true"] .entity-ref__caret {
   opacity: 1;
   transform: rotate(180deg);
+}
+/* A pill that says its state after its name keeps the caret out of the line,
+   where it would be a third mark and a gap before the full stop: it takes room
+   once the keyboard is on it or its band is open. */
+.entity-ref__expand--quiet:not(:focus-visible, [aria-expanded="true"]) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 /* The open pill is the band's handle: outlined in its colour, the one
    reference on the page that says "open below". */
@@ -7563,17 +7579,18 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    reads in the sans at 15/24, each text block held to about 80 characters
    (68ch of Instrument Sans) inside the one column token (.conv-col); code,
    tables and images keep the column's width. [data-sv-feed] lifts these
-   above simple view's own sizes, which Modern sits on. A run card (.sj) drawn
-   in a reply keeps its own lists and spacing: a prose indent on its stages
-   put step names under their marks. */
+   above simple view's own sizes, which Modern sits on. A run card (.sj) and a
+   change's card (.chr-body) drawn in a reply keep their own lists and spacing:
+   a prose indent on a run's stages put step names under their marks. Any
+   object's card (.entity-card) fills its own width rather than the measure. */
 .modern-style [data-sv-feed] [data-cc-prose] {
   font-size: var(--fs-read);
   line-height: 24px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, dl):where(:not(.sj *)) {
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, dl):where(:not(.sj *, .entity-card *)) {
   max-width: 68ch;
 }
-.modern-style [data-sv-feed] [data-cc-prose] p:where(:not(.sj *)) {
+.modern-style [data-sv-feed] [data-cc-prose] p:where(:not(.sj *, .chr-body *)) {
   margin: 0 0 12px;
 }
 .modern-style [data-sv-feed] [data-cc-prose] :is(h1, h2, h3, h4, h5, h6) {
@@ -7590,16 +7607,16 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   line-height: 20px;
   color: var(--sol-text-secondary);
 }
-.modern-style [data-sv-feed] [data-cc-prose] :is(ul, ol):where(:not(.sj *)) {
+.modern-style [data-sv-feed] [data-cc-prose] :is(ul, ol):where(:not(.sj *, .chr-body *)) {
   margin: 0 0 12px;
   padding-left: 22px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] li:where(:not(.sj *)) {
+.modern-style [data-sv-feed] [data-cc-prose] li:where(:not(.sj *, .chr-body *)) {
   margin: 4px 0;
   padding-left: 2px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] li > :is(ul, ol):where(:not(.sj *)) { margin: 4px 0 0; }
-.modern-style [data-sv-feed] [data-cc-prose] li > p:where(:not(.sj *)) { margin: 0 0 4px; }
+.modern-style [data-sv-feed] [data-cc-prose] li > :is(ul, ol):where(:not(.sj *, .chr-body *)) { margin: 4px 0 0; }
+.modern-style [data-sv-feed] [data-cc-prose] li > p:where(:not(.sj *, .chr-body *)) { margin: 0 0 4px; }
 .modern-style [data-sv-feed] [data-cc-prose] li::marker { color: var(--sol-text-dim); }
 .modern-style [data-sv-feed] [data-cc-prose] strong { color: var(--sol-text); font-weight: 600; }
 .modern-style [data-sv-feed] [data-cc-prose] blockquote {
@@ -7610,8 +7627,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   font-style: normal;
 }
 .modern-style [data-sv-feed] [data-cc-prose] hr { margin: 20px 0; border-color: var(--sol-border); }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table, h1, h2, h3, h4, h5, h6):first-child:where(:not(.sj *)) { margin-top: 0; }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table):last-child:where(:not(.sj *)) { margin-bottom: 0; }
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table, h1, h2, h3, h4, h5, h6):first-child:where(:not(.sj *, .chr-body *)) { margin-top: 0; }
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table):last-child:where(:not(.sj *, .chr-body *)) { margin-bottom: 0; }
 /* Inline code: mono, one step under its sentence, on a faint tint. */
 .modern-style [data-sv-feed] [data-cc-prose] :not(pre) > code {
   font-family: var(--font-mono), monospace;

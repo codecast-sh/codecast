@@ -2,6 +2,7 @@ import { CallsNavRow } from "./sidebar/CallsNav";
 import { workspaceNameOf, workspaceColorOf } from "../lib/projectColors";
 import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../lib/teamFeatures";
 import { usePathname, useRouter } from "next/navigation";
+import { useRailPath } from "../hooks/usePlace";
 import { Suspense, useState, useMemo, useCallback, useRef, memo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { railFocused, railFocusOffered } from "../lib/railFocus";
@@ -178,7 +179,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const orgOffer = useWorkspaceFeatureState("org") === "offer";
   const flowsOn = useWorkspaceFeature("line");
   const flowsOffer = useWorkspaceFeatureState("line") === "offer";
-  const changesOn = useTeamFeature("changes");
+  const editionOn = useTeamFeature("changes");
   const prioritiesOn = useAnyWorkspaceFeature("priorities");
   const chatOn = useTeamFeature("chat");
   const callsOn = useCallsAvailable();
@@ -189,7 +190,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const isPages = pathname === "/pages" || pathname?.startsWith("/pages/") ||
     pathname === "/artifacts" || pathname?.startsWith("/artifacts/"); // /artifacts = pre-rename alias
   // One Workflows entry, at /routines (the-line.md L10); /workflows is the older address of the same page.
-  const isWorkflows = pathname === "/workflows" || pathname?.startsWith("/workflows/") ||
+  const railPath = useRailPath(pathname);
+  const isWorkflows = railPath === "/workflows" || railPath?.startsWith("/workflows/") ||
     pathname === "/routines" || pathname?.startsWith("/routines/");
   const isTriggers = pathname === "/triggers" || pathname?.startsWith("/triggers/") ||
     pathname === "/schedules" || pathname?.startsWith("/schedules/"); // /schedules = pre-rename alias
@@ -659,7 +661,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
             triggers: isTriggers,
             ...orgRows,
             priorities: pathname === "/priorities",
-            changes: pathname === "/changes",
+            changes: railPath === "/changes" || !!railPath?.startsWith("/changes/"),
+            edition: pathname === "/edition",
             deploys: pathname === "/deploys",
             windows: !!isWindows,
           }}
@@ -667,7 +670,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
           docs={{ items: docViewItems, expanded: viewSectionOverride.docs ?? (isDocs || isPlans), onToggle: () => setViewSectionOverride((o) => ({ ...o, docs: !(o.docs ?? (isDocs || isPlans)) })) }}
           orgOn={orgOn}
           offers={{ org: orgOffer, line: flowsOffer }}
-          changesOn={changesOn}
+          editionOn={editionOn}
           prioritiesOn={prioritiesOn}
           // A person in no team has one workspace and nothing to switch: no block.
           workspaceHeader={teams && teams.length > 0 ? (

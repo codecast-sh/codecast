@@ -4,7 +4,6 @@
 // carries out ahead of new starts: orgLine.planSweep).
 import { ConvexError, v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -12,6 +11,7 @@ import { verifyApiToken } from "./apiTokens";
 import { trialProjectOf } from "./lineTrial";
 import { repinRunForResume } from "./flowVersions";
 import { canReadRun, ownsRun, resumeRunAt } from "./workflow_runs";
+import { goesOnRefusal } from "./lib/changeLock";
 import { keptForRecords, runMachine } from "./lib/runMachine";
 import { resumableRun } from "./lib/runHold";
 
@@ -31,7 +31,8 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
   if (!run || !(await canReadRun(ctx, userId, run))) throw new ConvexError("Run not found");
   if (!(await ownsRun(ctx, userId, run))) throw new ConvexError("Only the run's owner resumes it");
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
-  if (task && isTerminalTaskStatus(task.status)) throw new ConvexError(`${task.short_id} is ${task.status}: a closed problem is not resumed`);
+  const over = await goesOnRefusal(ctx, run, task, at.trim());
+  if (over) throw new ConvexError(`${over}, so this run is not resumed`);
   if (task && (await trialProjectOf(ctx, task))) throw new ConvexError(`${task.short_id} is a trial problem: cast flow trial rerun ${task.short_id} --at <station> resumes it under the trial's budget`);
   if (!resumableRun(run)) throw new ConvexError(`The run is ${run.status}: only a failed run, or an approved one whose merge was left to a person, is resumed at a station (a run waiting on a decision is asked again with cast workflow reask)`);
   const node = at.trim();
@@ -60,7 +61,8 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
 /**
  * A queued resume (resumeFailedRunCore's `queue`), carried out by the line's sweep once the run's machine has a free
  * slot; on a machine kept for its records it stays queued. It no longer applies to a run that moved since (resumed
- * some other way, or its problem closed): the queue is cleared and nothing starts. A current flow that lost the station also clears it, and the run stays failed.
+ * some other way, or its change or problem closed), or whose change another run is shipping by now: the queue is
+ * cleared and nothing starts. A current flow that lost the station also clears it, and the run stays failed.
  */
 export async function resumeQueuedRun(ctx: Ctx, runId: Id<"workflow_runs">, now = Date.now()): Promise<string | null> {
   const run: Doc<"workflow_runs"> | null = await ctx.db.get(runId);
@@ -70,7 +72,7 @@ export async function resumeQueuedRun(ctx: Ctx, runId: Id<"workflow_runs">, now 
   if (machine && (await keptForRecords(ctx, run.user_id, machine))) return null;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   const drop = async () => { await ctx.db.patch(run._id, { resume_queued: undefined }); return null; };
-  if (!resumableRun(run) || !machine || (task && isTerminalTaskStatus(task.status))) return drop();
+  if (!resumableRun(run) || !machine || (await goesOnRefusal(ctx, run, task, queued.at))) return drop();
   if (queued.current_flow) {
     try {
       await repinRunForResume(ctx, run, queued.at);

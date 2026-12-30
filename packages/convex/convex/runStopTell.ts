@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./functions";
+import { sameRunWork } from "./lib/changeKey";
 import { LIVE_RUN_STATUSES, runParksSpawner } from "./lib/parkedWake";
 import { fenceForeignText } from "@codecast/shared/contracts";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
@@ -67,8 +68,13 @@ async function whatIsLeft(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks"
 /**
  * The tell, once the stop's transaction has committed: a caller that restarts the run (lineTrial rerunFromMainCore
  * cancels, then queues its replacement) has inserted the new run by now. A session with another live run for the same
- * task hears nothing: that run's end is its wake. One for another task says nothing about this one.
+ * change, or for the same task where neither has one, hears nothing: that run's end is its wake. So does one whose other
+ * run has neither, as the stopped one has neither: nothing tells two of those apart. One for another says nothing about
+ * this one.
  */
+const sameWait = (a: Doc<"workflow_runs">, b: Doc<"workflow_runs">): boolean => sameRunWork(a, b) || ![a, b].some((r) => r.task_id || r.change_id);
+
+/** The tell itself. Runs through the scheduler alone (tellSpawnerRunStopped). */
 export const tell = internalMutation({
   args: { run: v.id("workflow_runs"), reason: v.string() },
   handler: async (ctx, args) => {
@@ -77,7 +83,7 @@ export const tell = internalMutation({
     if (!spawner) return;
     for (const status of LIVE_RUN_STATUSES) {
       const live: any[] = await ctx.db.query("workflow_runs").withIndex("by_spawner_status", (q: any) => q.eq("spawner_conversation_id", spawner._id).eq("status", status)).take(50);
-      if (live.some((r) => String(r._id) !== String(run._id) && String(r.task_id ?? "") === String(run.task_id ?? "") && runParksSpawner(r, spawner))) return;
+      if (live.some((r) => String(r._id) !== String(run._id) && sameWait(r, run) && runParksSpawner(r, spawner))) return;
     }
     const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
     const name = await runNameOf(ctx, run, task);

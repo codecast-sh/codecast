@@ -32,11 +32,13 @@
 //   exit 3  retest: CI tested another head, or the default branch's changes interact with the change
 //   exit 4  still in line for the repository's lease after LEASE_LINE_MS, or (landing gate on) the CI pool gave no verdict
 //           and the lease went to the next in line: nothing landed, the place in line is kept in $run_dir for the graph
-//   exit 5  handed to the role behind the run: its merge is off, so the role merges the change itself (by design: a
-//           Release Captain's hands leave the merge to the Captain); the last line names the role
+//   exit 5  handed to the role behind the run, whose merge is off by design: the last line names the role
 //   exit 7  (no pull request) with the landing gate on, a quick test (quickTests.ts) or CI twice (landingCi.ts) red, or a
-//           red marker a batch ahead in line left for this landing (landBatch.ts): the last line is the brief, also the
-//           task's blocker
+//           red marker a batch ahead in line left for this landing (landBatch.ts): the last line is the brief, also a blocker
+//   exit 8  (no pull request) no ship verdict covers the commit to land (directReview.ts)
+//
+// Straight before the push or the merge it asks the server once more whether each run it lands may still land
+// (landingAsk.ts), which also holds off a Drop until the station ends. A batch goes again without a run that may not.
 //
 // With no pull request (`cast ship land`, a direct repository's ship command, flows.md FL4) the same station lands
 // the run's checked and reviewed commit straight onto the default branch: no PR, no ci.json, no merge authority (the
@@ -56,27 +58,32 @@ import os from "node:os";
 import * as path from "node:path";
 import { onStepSignal, stopThenRelease } from "../land/stepGroups.js";
 import type { EventEmitter } from "node:events";
-import { defaultExec, fetchOrigin, landedSha, mergePullRequest, setBackLine, type Exec, type Wait } from "../lineMerge.js";
+import { defaultExec, fetchOrigin, isMerged, mergePullRequest, setBackLine, type Exec, type Wait } from "../lineMerge.js";
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
 import type { ShipDeployStep } from "../workspace/types.js";
 import { readFrozenChange } from "./flowChangeFile";
-import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
 import { uncommittedContents } from "./uncommittedContents.js";
 import { LEASE_LINE_MS, LeaseLineWait, LeftLine, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
 import { landPlace } from "./landPlace";
 import { holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, takeMergeLock, trackStep, treeAfterKill, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
-import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
+import { recordRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
 import { conflictBeforeTree, conflictLine, rebaseOnto } from "./rebaseOnto";
 import { diffsInteract } from "./diffsInteract";
+import { clearDirect } from "./directReview";
+import { clearPullRequest } from "./pullReview";
+import { askLanding, takeLandingBack } from "./landingAsk";
+import { stationRef } from "./runNoteCmd";
 import type { LandingCiArgs } from "./landingCi";
 import { gateCameOn, judgeLanding, landingRound } from "./landSplit";
-import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
+import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, runName, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
 
-export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7; line: string };
+export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7 | 8; line: string };
 
 export type MergeStationArgs = StepTiming & {
+  /** The run has a change, and so its own review verdict: a direct landing asks what it covers. */
+  stamped?: boolean;
   /** The run's checkout: the repository whose land place (landPlace.ts) the station works in. */
   cwd: string;
   /** The pull request that merges; null lands `head` straight onto `into` with no pull request. */
@@ -122,13 +129,9 @@ const ROUNDS = 3;
 const DEPENDENCY_FILE = /(^|\/)(package\.json|bun\.lockb?|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/;
 
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
-const tail = (text: string) => lines(text).slice(-5).join(" | ");
-const short = (sha: string) => sha.slice(0, 10);
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
-function readJson(file: string): any {
-  try { return JSON.parse(fs.readFileSync(file, "utf-8")); } catch { return null; }
-}
+export const tail = (text: string) => lines(text).slice(-5).join(" | ");
+export const short = (sha: string) => sha.slice(0, 10);
+export const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The station, with any crash turned into a refusal: the graph reads exit 1 as a rebase conflict, and bun exits 1
  *  on an uncaught error, which would brief the change's session to resolve a conflict that is not there. */
@@ -173,9 +176,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const refuse = (line: string): MergeStationResult => ({ code: 2, line });
 
   // What cleared the run to get here: a pull request's green CI and recorded review, or, with none, the graph itself.
-  const cleared = pr === null ? clearDirect(args, exec) : await clearPullRequest(args, exec, pr);
+  const cleared = pr === null ? await clearDirect(args, exec) : await clearPullRequest(args, exec, pr);
   if ("code" in cleared) return cleared;
-  const { head, url, merged, ci } = cleared;
+  const { head, url, merged, ci, confirm } = cleared;
 
   // A merge an earlier attempt made whose station ended before it said so: what landed, and its deploys again.
   let already: string | null = null;
@@ -185,11 +188,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     writeMergeJson(args, url, head);
     return { code: 0, line: head };
   }
-  if (merged) {
-    const landed = landedSha(exec, args.cwd, String(pr), into, args.wait);
-    if ("reason" in landed) return refuse(landed.reason);
-    writeMergeJson(args, url, landed.sha);
-    already = landed.sha;
+  if (cleared.landed) {
+    already = cleared.landed;
+    writeMergeJson(args, url, already);
   }
   const first = git(args.cwd, "rev-parse", `origin/${into}`).stdout.trim();
   const fork = already ? "" : git(args.cwd, "merge-base", head, first).stdout.trim();
@@ -207,7 +208,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
   const kept = takeKeptPlace(tokenFile);
   // A landing that waits in line leaves its head for the holder to land in its batch, and watches for that (landBatch.ts).
-  const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: process.env.task_id, log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}) }) : null;
+  const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: stationRef(), log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}) }) : null;
   const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
   const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); line?.cleanup(); });
@@ -336,26 +337,38 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       return { code, line: `${line}; nothing merged, and ${bad.map((o) => o.step.name).join(", ")} failed to go out again from ${into} at ${short(sent.sha)} (${tail(bad[0].output ?? "")}): ${where}` };
     };
 
-    // A merge already landed: the steps its files call for go out from main, which holds it.
-    if (already) {
+    // A merge already landed: the steps its files call for, and any this station sent out before it knew, go out from
+    // main, which holds it.
+    const goOnFrom = async (sha: string): Promise<MergeStationResult> => {
       const fresh = latest();
-      if (!fresh) return refuse(`merged as ${short(already)}, but git fetch origin ${into} failed, so its before-merge deploys were not checked`);
-      const files = lines(git(at, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", `${already}^`, already).stdout);
+      if (!fresh) return refuse(`merged as ${short(sha)}, but git fetch origin ${into} failed, so its before-merge deploys were not checked`);
+      const files = lines(git(at, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", `${sha}^`, sha).stdout);
       const main = mainSteps(exec, at, fresh);
-      if (main.refused) return refuse(`merged as ${short(already)}, but its before-merge deploys were not checked: ${main.refused}`);
-      const steps = deploysFor(main.steps, files);
-      if (steps.length && unleased) return refuse(`merged as ${short(already)}, but ${needsLease(steps)}`);
-      if (steps.length) {
-        const sent = await sendFromMain(steps, already);
-        return await recordLanded(args, afterLease, url, already, sent.outcomes, { from: `${already}^` });
-      }
-      return await recordLanded(args, afterLease, url, already, [], { from: `${already}^` });
-    }
+      if (main.refused) return refuse(`merged as ${short(sha)}, but its before-merge deploys were not checked: ${main.refused}`);
+      const due = deploysFor(main.steps, files);
+      const steps = [...due, ...[...deployed.values()].map((d) => d.step).filter((s) => !due.some((x) => x.name === s.name))];
+      if (steps.length && unleased) return refuse(`merged as ${short(sha)}, but ${needsLease(steps)}`);
+      const sent = steps.length ? await sendFromMain(steps, sha) : null;
+      return await recordLanded(args, afterLease, url, sha, sent?.outcomes ?? [], { from: `${sha}^` });
+    };
+    if (already) return await goOnFrom(already);
+    /** A person merged the pull request while this station waited or worked: cleared again as merged, it goes on from there. Null when nobody did. */
+    const mergedMeanwhile = async (): Promise<MergeStationResult | null> => {
+      if (pr === null || !isMerged(exec, args.cwd, String(pr))) return null;
+      const found = await clearPullRequest(args, exec, pr);
+      if ("code" in found || !found.landed) return null;
+      log(`pull request #${pr} was merged as ${short(found.landed)} while this waited`);
+      writeMergeJson(args, url, found.landed);
+      return await goOnFrom(found.landed);
+    };
 
     let tip = head;
     let pushedDirect = "";
     let landedOnto = "";
     let carried: StackedMate[] = []; // the landings that went with this one (landBatch.ts), for the deploy record
+    // The runs told they may land, and the mates told they may not (changes.md CH10, rules 8 and 9).
+    const going: Array<{ run: string; sha: string; mark?: number }> = [], refused = new Set<string>();
+    const takeBack = async () => { for (const l of going.splice(0)) await takeLandingBack(args.post, l.run, l.sha, l.mark); };
     rounds: for (let round = 1; ; round++) {
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
@@ -379,7 +392,12 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       const generated = readGenerators(exec, at, onto);
       if (generated.error) log(`${generated.error}: a conflict in generated files goes to the change's session`);
       const rebased = rebaseOnto(exec, at, repo, onto, generated.generators);
-      if ("conflicted" in rebased) return await fail(1, conflictLine(exec, at, { branch, into, head: "HEAD", onto, files: rebased.conflicted }));
+      if ("conflicted" in rebased) {
+        // The change's own commits do not replay over the squash GitHub made of them.
+        const gone = await mergedMeanwhile();
+        if (gone) return gone;
+        return await fail(1, conflictLine(exec, at, { branch, into, head: "HEAD", onto, files: rebased.conflicted }));
+      }
       if ("reason" in rebased) return await fail(2, rebased.reason);
       if (rebased.taken.length) {
         // Conflicts only in files a generator writes: main's side was taken, and the generators write them anew
@@ -463,7 +481,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       // With the landing gate on, the landings behind this one go with it, judged by CI before any step goes out (landSplit.ts).
       let top = tip, batch: StackedMate[] = [], names = "";
       if (pr === null) {
-        const judged = await judgeLanding({ batching: !unleased, gate, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: process.env.task_id, log, ci: args.landingCi, runDir, requeue: () => lease.requeue?.(tokenFile),
+        const judged = await judgeLanding({ batching: !unleased, gate, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: stationRef(), refused, log, ci: args.landingCi, runDir, requeue: () => lease.requeue?.(tokenFile),
           step: (name, run, mine) => stepWatch.run(name, (env, onChild) => runStep(run, at, log, env, (c) => { onChild(c); mine(c); })) });
         if ("code" in judged) return await fail(judged.code, judged.line);
         ({ top, stacked: batch, names } = judged);
@@ -525,8 +543,18 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if (unleased) log(`warning: landing without the repository's turn: ${unleased}`);
         const withdrawn = batchWithdrawn(exec, at, batch);
         if (withdrawn) { log(withdrawn); continue; }
+        // The last question before the push, for this run and each one it carries.
+        const { no, mark } = await askLanding(args.post, args.runId, head, confirm);
+        if (no) return await fail(2, `${no}, so nothing of it lands`);
+        going.push({ run: args.runId, sha: head, mark });
+        for (const { mate } of batch) {
+          const { no: held, mark } = await askLanding(args.post, mate.run, mate.sha);
+          if (held) { refused.add(mate.run); log(`${runName(mate.run, mate.task)} stays out of the batch: ${held}`); } else going.push({ run: mate.run, sha: mate.sha, mark });
+        }
+        if (batch.some((b) => refused.has(b.mate.run))) { await takeBack(); continue; }
         const push = pushDefaultBranch(exec, at, { tip: top, into, repository: args.repository, tokenCommand: args.pushTokenCommand });
         if (push.status !== 0) {
+          await takeBack();
           // Matched against the whole refusal: git prints the line naming a non-fast-forward before four advice hints,
           // so the tail the failure quotes never holds it. A push racing another comes back "cannot lock ref" (ct-112206).
           const said = tail(push.stderr || push.stdout);
@@ -542,8 +570,13 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
 
     if (!(await leaseHeld())) return await fail(2, lostLease("the merge"));
     if (unleased && pr !== null) log(`warning: merging without the repository's turn: ${unleased}`);
+    const asked: Awaited<ReturnType<typeof askLanding>> = pr === null ? { no: null } : await askLanding(args.post, args.runId, head, confirm);
+    if (asked.no) return (await mergedMeanwhile()) ?? (await fail(2, `${asked.no}, so nothing of it lands`));
     const landed = pr === null ? { sha: pushedDirect } : mergePullRequest(exec, at, { pr: String(pr), branch, head, into, wait: args.wait });
-    if ("reason" in landed) return await fail(2, landed.reason);
+    if ("reason" in landed) {
+      await takeLandingBack(args.post, args.runId, head, asked.mark);
+      return await fail(2, landed.reason);
+    }
     // In a batch this landing's own commit is its tip, under the mates' on the pushed top: merge.json names it.
     const mine = pr === null ? tip : landed.sha;
     const landedUrl = pr === null ? commitUrl(args.repository, mine) : url;
@@ -565,7 +598,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       outcomes.push(...sent.outcomes);
     }
     return await recordLanded(args, afterLease, landedUrl, mine, outcomes, { from: pr === null ? landedOnto : `${landed.sha}^` },
-      batchPass(exec, at, { tip, onto: landedOnto, runId: args.runId, task: process.env.task_id }, carried, landed.sha));
+      batchPass(exec, at, { tip, onto: landedOnto, runId: args.runId, task: stationRef() }, carried, landed.sha));
   } finally {
     if (!stray) { back ? keepPlaceIn(tokenFile, await lease.park()) : await lease.release(); }
     offSignals();
@@ -598,115 +631,7 @@ export function stopOnSignal(args: MergeStationArgs, stopping: AbortController, 
   });
 }
 
-type Cleared = { head: string; url: string; merged: boolean; ci: any };
-
-/** A pull request's clearance, read from the run's directory and the server: green CI on the head, the reviewer's
- *  recorded ship on it (or a chain of recorded rebases of it), and the server's leave to merge. */
-async function clearPullRequest(args: MergeStationArgs, exec: Exec, pr: number): Promise<Cleared | MergeStationResult> {
-  const { branch, into, runDir } = args;
-  const git = (cwd: string, ...a: string[]) => exec("git", a, cwd);
-  const refuse = (line: string): MergeStationResult => ({ code: 2, line });
-  // What cleared the run to get here, read from the run's directory alone.
-  const ci = readJson(path.join(runDir, "ci.json"));
-  if (!ci) return refuse(`no ci.json in ${runDir}: Merge runs after the CI station`);
-  if (ci.green !== true) return refuse("ci.json says CI is not green, so nothing clears the merge");
-  if (typeof ci.head_sha !== "string" || !ci.head_sha) return refuse("ci.json names no head_sha, so nothing says which head CI tested");
-  const review = readJson(path.join(runDir, "review.json"));
-  if (!review) return refuse(`no review.json in ${runDir}: Merge runs after the review station`);
-  if (review.verdict !== "ship") return refuse(`review.json says ${review.verdict ?? "nothing"}, so nothing clears the merge`);
-  if (typeof review.head_sha !== "string" || !review.head_sha) return refuse("review.json names no head_sha, so nothing says which head the reviewer read");
-
-  const view = exec("gh", ["pr", "view", String(pr), "--json", "state,headRefOid,url"], args.cwd);
-  let info: { state?: string; headRefOid?: string; url?: string };
-  try { info = JSON.parse(view.stdout); } catch { return refuse(`gh pr view ${pr} failed: ${tail(view.stderr || view.stdout)}`); }
-  const url = info.url ?? `#${pr}`;
-  const merged = info.state === "MERGED";
-  if (!merged && (info.state !== "OPEN" || !info.headRefOid)) return refuse(`pull request #${pr} is ${String(info.state ?? "unreadable").toLowerCase()}`);
-  // Only the head CI tested merges, and a run resumed on an older ci.json is never cleared on it.
-  const head: string = ci.head_sha;
-  if (!merged && info.headRefOid !== head) return { code: 3, line: `pull request #${pr} is at ${short(info.headRefOid!)}, but CI tested ${short(head)}; test the new head` };
-  // Only a head the reviewer read merges: the head the server recorded the reviewer reading, or a chain of recorded
-  // rebases of it, each link re-derived here, since a record proves nothing by itself. review.json routes the graph;
-  // it is never what binds the review to a head.
-  let proof: { review: { verdict: string; head_sha: string } | null; rebases: RebaseLink[] };
-  try { proof = await args.post("/cli/workflow-runs/merge-proof", { run_id: args.runId }); } catch (err) { return refuse(message(err)); }
-  if (!proof?.review) return refuse("no reviewer verdict was recorded on the run in this attempt");
-  if (proof.review.verdict !== "ship") return refuse(`the reviewer recorded ${proof.review.verdict} on the run, so nothing clears the merge`);
-  const reviewed = proof.review.head_sha;
-  if (!merged) {
-    const fetch = fetchOrigin(exec, args.cwd, [into, branch], args.wait);
-    if (fetch.status !== 0) return refuse(`git fetch origin ${into} ${branch} failed: ${tail(fetch.stderr)}`);
-    const pushed = git(args.cwd, "rev-parse", `origin/${branch}`).stdout.trim();
-    if (pushed !== head) return { code: 3, line: `origin/${branch} is at ${short(pushed) || "nothing"}, but CI tested ${short(head)}; test the new head` };
-    const regenerated: RegeneratedRebase[] = [];
-    const unbound = verifyRebaseChain(exec, args.cwd, into, proof.rebases ?? [], reviewed, head, regenerated);
-    if (unbound) return refuse(unbound);
-    for (const r of regenerated) {
-      const why = await proveRegenerated(args, exec, r);
-      if (why) return refuse(`the recorded rebase of ${short(r.link.from)} into ${short(r.link.to)} differs from the plain rebase in ${r.files.join(", ")}, but ${why}; it must be reviewed again`);
-    }
-  } else if (reviewed !== head && !chainBetween(proof.rebases ?? [], reviewed, head)) {
-    return refuse(`the reviewer read ${short(reviewed)}, not the head that merged (${short(head)})`);
-  }
-
-  try {
-    await args.post("/cli/workflow-runs/clear", {
-      run_id: args.runId, head_sha: head, ...(ci.ci_changed === true ? { ci_changed: true } : {}),
-      why: `CI green on ${short(head)}${ci.tested_main_sha ? ` against ${short(String(ci.tested_main_sha))}` : ""} and the review said ship`,
-    });
-    const check = await args.post("/cli/line/merge/check", { run_id: args.runId });
-    const role = check?.role?.handle;
-    if (role && check.on === false && mergeOffRole(check.reason) === role) return { code: 5, line: handedWords(role, check.reason) };
-    if (!check?.allowed) return refuse(check?.reason ?? "the server did not allow the merge");
-  } catch (err) {
-    return refuse(message(err));
-  }
-  return { head, url, merged, ci };
-}
-
-/** With no pull request the graph is the clearance: Land is reached only on the check's pass and the reviewer's
- *  approve, and its command is the default branch's own (startFacts.ts pinDirectCommands). What lands is `head`, the
- *  commit the run checked, sitting on the default branch; one origin already holds landed before. */
-function clearDirect(args: MergeStationArgs, exec: Exec): Cleared | MergeStationResult {
-  const head = args.head?.trim() ?? "";
-  if (!/^[0-9a-f]{40}$/.test(head)) return { code: 2, line: `no commit to land: ${head ? `${head} is not a full sha` : "pass the checked commit"}` };
-  const fetch = fetchOrigin(exec, args.cwd, [args.into], args.wait);
-  if (fetch.status !== 0) return { code: 2, line: `git fetch origin ${args.into} failed: ${tail(fetch.stderr)}` };
-  if (exec("git", ["cat-file", "-e", `${head}^{commit}`], args.cwd).status !== 0) return { code: 2, line: `${short(head)} is not in ${args.cwd}` };
-  const merged = exec("git", ["merge-base", "--is-ancestor", head, `origin/${args.into}`], args.cwd).status === 0;
-  return { head, url: commitUrl(args.repository, head), merged, ci: null };
-}
-
-const commitUrl = (repository: string | null | undefined, sha: string) => (repository ? `https://github.com/${repository}/commit/${sha}` : sha);
-
-/** Why a regenerated rebase's generated files are not what main's generators write at its head, or null when they
- *  are: the generators run in a worktree of the head, set up as the station's own, and must write nothing new. A tree
- *  that cannot be made, a generator that fails or one that moves the tree fails closed. */
-async function proveRegenerated(args: MergeStationArgs, exec: Exec, r: RegeneratedRebase): Promise<string | null> {
-  const log = args.log ?? (() => {});
-  const git = (cwd: string, ...a: string[]) => exec("git", a, cwd);
-  let tree: ScratchTree;
-  try { tree = await (args.scratch ?? landPlace({ log, park: `origin/${args.into}` }))(mainCheckout(args.cwd), r.link.to); } catch (err) {
-    return `no worktree could be made to run their generators in (${message(err)})`;
-  }
-  try {
-    log(`checking that ${r.files.join(", ")} at ${short(r.link.to)} are what ${r.generators.map((g) => g.run).join(", ")} write`);
-    await tree.setup();
-    const before = uncommittedContents(exec, tree.path);
-    for (const g of r.generators) {
-      const run = await (args.runStep ?? runShell)(g.run, tree.path, log, {}, trackStep);
-      if (run.code !== 0) return `${g.run} failed there (exit ${run.code}): ${tail(run.output) || "no output"}`;
-    }
-    if (git(tree.path, "rev-parse", "HEAD").stdout.trim() !== r.link.to) return "a generator moved the tree off it";
-    const after = uncommittedContents(exec, tree.path);
-    const written = [...new Set([...before.keys(), ...after.keys()])].filter((f) => before.get(f) !== after.get(f));
-    return written.length ? `their generators write ${written.slice(0, 5).join(", ")} differently` : null;
-  } catch (err) {
-    return `their generators could not be run (${message(err)})`;
-  } finally {
-    await tree.release();
-  }
-}
+export const commitUrl = (repository: string | null | undefined, sha: string) => (repository ? `https://github.com/${repository}/commit/${sha}` : sha);
 
 /** merge.json, written the moment the merge lands, before anything else can stop the station. */
 function writeMergeJson(args: MergeStationArgs, url: string, sha: string): void {
@@ -749,6 +674,7 @@ async function recordLanded(args: MergeStationArgs, afterLease: Array<() => Prom
   await recordDeploys(args, url, steps, log, batch);
   afterLease.push(async () => (await import("../land/guardNotify.js")).notifyLanded({ from: landed.from, at: mainCheckout(args.cwd), sha, change: readFrozenChange(args.runDir), exec: args.exec ?? defaultExec,
     post: args.post, log, repository: args.repository ?? null, runId: args.runId, into: args.into }));
+  afterLease.push(async () => (await import("./replacedChanges.js")).tellReplaced({ top: mainCheckout(args.cwd), sha, landed: readFrozenChange(args.runDir), post: args.post, exec: args.exec ?? defaultExec, log }));
   // The checkout the change came from moves onto what landed now, its copies of the change replaced by it.
   const { levelAfterLand } = await import("../land/levelSweep.js");
   const levelled = await levelAfterLand(mainCheckout(args.cwd), readFrozenChange(args.runDir), sha).catch((err) => `the checkout was not levelled: ${message(err)}`);
@@ -770,7 +696,7 @@ export async function landCommand(opts: { head?: string; dir?: string; run?: str
   const branch = process.env.branch || defaultExec("git", ["symbolic-ref", "-q", "--short", "HEAD"], opts.cwd).stdout.trim() || "HEAD";
   let repository: string | null = null;
   try { repository = (await import("../prCommand.js")).readLocalGitContext(opts.cwd).repository; } catch {}
-  const r = await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), pushTokenCommand: opts.pushTokenCommand ?? null, branch, runDir, runId, into, repository, post: opts.post, log: (l) => console.error(`${new Date().toISOString().slice(11, 19)} ${l}`) });
+  const r = await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), pushTokenCommand: opts.pushTokenCommand ?? null, branch, runDir, runId, into, repository, stamped: !!process.env.change_id, post: opts.post, log: (l) => console.error(`${new Date().toISOString().slice(11, 19)} ${l}`) });
   return say(landExit(r));
 }
 

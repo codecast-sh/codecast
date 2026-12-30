@@ -10,6 +10,7 @@ import Link from "next/link";
 import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { isExpectationId } from "@codecast/shared/contracts/expectations";
+import { fixHref } from "../../lib/tasks/fixHref";
 import { findingConversation } from "@codecast/shared/contracts/judges";
 import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useSyncSignals, useSyncTaskSignals, useWorkspaceSignals } from "../../hooks/useSyncSignals";
@@ -107,7 +108,8 @@ function collapseAlike(signals: LineSignal[]): LineSignal[][] {
   return out.map((g) => g.rows).sort((a, b) => b.length - a.length || b[0].observed_at - a[0].observed_at);
 }
 
-export function ProblemSummary({ task }: { task: ProblemTask }) {
+/** `flow`: draw the run's flow strip, which the page leaves out when the task's changes are listed under this. */
+export function ProblemSummary({ task, flow = true }: { task: ProblemTask; flow?: boolean }) {
   const workspace = task.workspace ?? null;
   useSyncSignals(workspace);
   // Its own findings whatever their age: a busy workspace's two-week feed can hold none of them.
@@ -166,15 +168,15 @@ export function ProblemSummary({ task }: { task: ProblemTask }) {
     : queueCard
       ? { href: `/decisions/${queueCard.gate_decision_short_id}`, label: "Review the fix", primary: true }
       : liveRun
-        ? { href: `/workflows/runs/${liveRun._id}`, label: "Watch the fix", primary: false }
+        ? { href: fixHref(liveRun), label: "Watch the fix", primary: false }
         : latest && latest.status === "failed" && !isClosed
-          ? { href: `/workflows/runs/${latest._id}`, label: "See what failed", primary: false }
+          ? { href: fixHref(latest), label: "See what failed", primary: false }
         : untouched && a && !a.noProject && (!a.role || a.role.paused) && task.project_id
           ? { href: `/projects/${task.project_id}`, label: a.role ? "Open the project" : "Assign an owner", primary: false }
           : untouched && a?.role && !a.on
             ? { onClick: () => { useInboxStore.getState().startLineCause(task._id).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e))); }, label: "Start a fix", primary: false }
             : shippedRun
-              ? { href: shippedRun.gate_decision_short_id ? `/decisions/${shippedRun.gate_decision_short_id}` : `/workflows/runs/${shippedRun._id}`, label: "See the change", primary: false }
+              ? { href: fixHref(shippedRun, shippedRun.gate_decision_short_id), label: "See the change", primary: false }
             : null;
   // The fix waiting here, read the way /trial reads it (cardAsRead): its recommendation and what holds it back say its state.
   const read = trialCard ? cardAsRead(trialCard) : undefined;
@@ -241,7 +243,7 @@ export function ProblemSummary({ task }: { task: ProblemTask }) {
       </div>
 
       {/* The run on it, station by station, each a click from its page. */}
-      {task.workflow_run_id && <FlowContext runId={task.workflow_run_id} className="mt-2" />}
+      {flow && task.workflow_run_id && <FlowContext runId={task.workflow_run_id} className="mt-2" />}
 
       {signals.length > 0 && !request && <ElsewhereContext.Provider value={elsewhere}><Findings signals={signals} ruleText={rule} /></ElsewhereContext.Provider>}
       {signals.length === 0 && evidence?.gone?.length ? <Withdrawn gone={evidence.gone} /> : null}

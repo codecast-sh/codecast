@@ -197,3 +197,15 @@ export function holdUntil(raw: string, now = Date.now()): number | { error: stri
   if (at - now > HOLD_MAX_MS) return { error: `A hold lasts at most 48 hours; ${clock(at)} is further out` };
   return at;
 }
+
+/** A flow's slots: each one's id, what it must do, and how it is filled. An empty one makes the flow a backbone to extend. */
+export function slotLines(f: Pick<PoolFlow, "stations" | "slug">, { bold, dim }: { bold: (s: string) => string; dim: (s: string) => string }): string[] {
+  const slots = f.stations.filter((s) => s.slot);
+  if (!slots.length) return [];
+  const how = { empty: "empty", default: "default steps", generated: "filled here" } as const;
+  return [
+    bold("\nslots"),
+    ...slots.map((s) => `  ${s.id.padEnd(16)} ${how[s.slot!.filled].padEnd(14)} ${dim(s.slot!.does)}`),
+    ...(slots.some((s) => s.slot!.filled === "empty") ? [dim(`  fill them from a flow with graph [extends="${f.slug}"] and subgraph <slot> { ... }`)] : []),
+  ];
+}

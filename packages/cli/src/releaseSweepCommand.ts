@@ -20,11 +20,11 @@ export const SWEEP_ERROR_EXIT = 2;
 // shas, versions, times, states and the commands that act, as the server sends them (convex releaseSweep.ts). Free
 // text other people write (titles, stop reasons, device labels, names) never does: `project` keeps only these fields,
 // whatever a server answers, and each line points at the command that shows the rest.
-type Run = { task_short_id: string | null; station: string | null };
+type Run = { task_short_id: string | null; change_short_id?: string | null; station: string | null };
 export type Sweep = {
   incidents: Array<{ short_id: string; status: string; runs: Run[] }>;
   late_targets: Array<{ target: string; repository: string; commits: number; oldest_sha: string; waiting_since: number; deadline_ms: number; open: { short_id: string; status: string } | null }>;
-  failed_runs: Array<{ task_short_id: string; flow: string; station: string | null; failed_at: number }>;
+  failed_runs: Array<{ task_short_id: string | null; change_short_id?: string; flow: string; station: string | null; failed_at: number }>;
   laggards: Array<{ device: string; device_id: string | null; own: boolean; owner_id: string; cli_version: string | null; floor: string; floor_set_at: number | null }>;
   unretired: Array<{ short_id: string }>;
   /** The live CLI release, once it has soaked 8h above the workspace's floor (`floor` null when none is set). */
@@ -44,9 +44,9 @@ type SweepKind = (typeof SWEEP_KINDS)[number];
 /** The sweep's own fields and nothing else a server sent. */
 export function project(s: Sweep): Sweep {
   return {
-    incidents: s.incidents.map((i) => ({ short_id: i.short_id, status: i.status, runs: (i.runs ?? []).map((r) => ({ task_short_id: r.task_short_id, station: r.station })) })),
+    incidents: s.incidents.map((i) => ({ short_id: i.short_id, status: i.status, runs: (i.runs ?? []).map((r) => ({ task_short_id: r.task_short_id, ...(r.change_short_id ? { change_short_id: r.change_short_id } : {}), station: r.station })) })),
     late_targets: s.late_targets.map((t) => ({ target: t.target, repository: t.repository, commits: t.commits, oldest_sha: t.oldest_sha, waiting_since: t.waiting_since, deadline_ms: t.deadline_ms, open: t.open ? { short_id: t.open.short_id, status: t.open.status } : null })),
-    failed_runs: s.failed_runs.map((r) => ({ task_short_id: r.task_short_id, flow: r.flow, station: r.station, failed_at: r.failed_at })),
+    failed_runs: s.failed_runs.map((r) => ({ task_short_id: r.task_short_id, ...(r.change_short_id ? { change_short_id: r.change_short_id } : {}), flow: r.flow, station: r.station, failed_at: r.failed_at })),
     laggards: s.laggards.map((l) => ({ device: l.device, device_id: l.device_id, own: l.own, owner_id: l.owner_id, cli_version: l.cli_version, floor: l.floor, floor_set_at: l.floor_set_at })),
     unretired: s.unretired.map((u) => ({ short_id: u.short_id })),
     soaked: s.soaked.map((r) => ({ short_id: r.short_id, version: r.version, live_at: r.live_at, floor: r.floor })),
@@ -70,11 +70,14 @@ export const sweepCount = (s: Sweep) => s.incidents.length + s.late_targets.leng
 const isSweep = (s: unknown): s is Sweep =>
   !!s && typeof s === "object" && SWEEP_KINDS.every((k) => Array.isArray((s as any)[k]));
 
+/** What names a run: its task, else its change (docs/architecture/changes.md CH11). */
+const refOf = (r: { task_short_id: string | null; change_short_id?: string | null }) => r.task_short_id ?? r.change_short_id ?? null;
+
 /** One line per exception: what it is, then the command that acts on it. */
 export function formatSweep(s: Sweep, now: number): string[] {
   const lines: string[] = [];
   for (const i of s.incidents) {
-    const runs = i.runs.map((r) => `${r.task_short_id ?? "a run"}${r.station ? ` at ${r.station}` : ""}`).join(", ");
+    const runs = i.runs.map((r) => `${refOf(r) ?? "a run"}${r.station ? ` at ${r.station}` : ""}`).join(", ");
     lines.push(`${i.short_id}  incident holding ${i.runs.length} run${i.runs.length === 1 ? "" : "s"} (${runs})  what broke: cast task show ${i.short_id}; fix the cause, then: cast task done ${i.short_id} (its runs resume)`);
   }
   for (const t of s.late_targets) {
@@ -82,8 +85,9 @@ export function formatSweep(s: Sweep, now: number): string[] {
     lines.push(`${t.target}  ${t.commits} commit${t.commits === 1 ? "" : "s"} not live ${span(now - t.waiting_since)} after merging (deadline ${span(t.deadline_ms)}), oldest ${t.oldest_sha.slice(0, 10)}  ${act}`);
   }
   for (const r of s.failed_runs) {
-    const resume = r.station ? `resume once fixed: cast workflow resume ${r.task_short_id} --at ${r.station}` : `resume once fixed: cast workflow resume ${r.task_short_id}`;
-    lines.push(`${r.task_short_id}  ${r.flow} run failed${r.station ? ` at ${r.station}` : ""} ${span(now - r.failed_at)} ago  why: cast task show ${r.task_short_id}; ${resume}`);
+    const ref = refOf(r);
+    const resume = `resume once fixed: cast workflow resume ${ref}${r.station ? ` --at ${r.station}` : ""}`;
+    lines.push(`${ref}  ${r.flow} run failed${r.station ? ` at ${r.station}` : ""} ${span(now - r.failed_at)} ago  why: cast ${r.task_short_id ? "task" : "change"} show ${ref}; ${resume}`);
   }
   for (const l of s.laggards) {
     const since = l.floor_set_at ? ` for ${span(now - l.floor_set_at)}` : "";
@@ -112,7 +116,7 @@ export function sweepKeys(s: Sweep): string[] {
   return [
     ...s.incidents.map((i) => `incident ${i.short_id}`),
     ...s.late_targets.map((t) => `late ${t.target} ${t.oldest_sha.slice(0, 10)}`),
-    ...s.failed_runs.map((r) => `failed ${r.task_short_id} ${r.station} ${r.failed_at}`),
+    ...s.failed_runs.map((r) => `failed ${refOf(r)} ${r.station} ${r.failed_at}`),
     ...s.laggards.map((l) => `lagging ${l.device} below ${l.floor}`),
     ...s.unretired.map((u) => `unretired ${u.short_id}`),
     ...s.soaked.map((r) => `soaked ${r.short_id}`),

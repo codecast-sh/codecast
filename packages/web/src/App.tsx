@@ -46,6 +46,8 @@ const JoinTeam = lazy(() => import("@/app/join/[code]/page"));
 const Inbox = lazy(() => import("@/app/inbox/page"));
 const Feed = lazy(() => import("@/app/feed/page"));
 const Changes = lazy(() => import("@/app/changes/page"));
+const ChangeObject = lazy(() => import("@/app/changes/[id]/page"));
+const Edition = lazy(() => import("@/app/edition/page"));
 const Deploys = lazy(() => import("@/app/deploys/page"));
 const Prompts = lazy(() => import("@/app/prompts/page"));
 const Mods = lazy(() => import("@/app/mods/page"));
@@ -97,6 +99,7 @@ const ShareStack = lazy(() => import("@/app/share/stack/[token]/page"));
 const ShareTrigger = lazy(() => import("@/app/share/trigger/[token]/page"));
 const ShareRun = lazy(() => import("@/app/share/run/[token]/page"));
 const ClosedPicturePage = lazy(() => import("@/app/i/[token]/page"));
+const ShareChange = lazy(() => import("@/app/share/change/[token]/page"));
 const PublicProfile = lazy(() => import("@/app/u/[username]/page"));
 
 const CommitView = lazy(() => import("@/app/commit/[owner]/[repo]/[sha]/page"));
@@ -265,6 +268,8 @@ export function App() {
               <Route path="inbox" element={<E name="Inbox"><Inbox /></E>} />
               <Route path="feed" element={<E name="Feed"><Feed /></E>} />
               <Route path="changes" element={<E name="Changes"><Changes /></E>} />
+              <Route path="changes/:id" element={<E name="Change"><ChangeObject /></E>} />
+              <Route path="edition" element={<E name="Daily edition"><Edition /></E>} />
               <Route path="deploys" element={<E name="Deploys"><Deploys /></E>} />
               <Route path="prompts" element={<E name="Prompts"><Prompts /></E>} />
               <Route path="mods" element={<E name="Mods"><Mods /></E>} />
@@ -385,6 +390,7 @@ export function App() {
             <Route path="share/trigger/:token" element={<E name="ShareTrigger"><ShareTrigger /></E>} />
             <Route path="i/:token" element={<E name="ClosedPicturePage"><ClosedPicturePage /></E>} />
             <Route path="share/run/:token" element={<E name="ShareRun"><ShareRun /></E>} />
+            <Route path="share/change/:token" element={<E name="ShareChange"><ShareChange /></E>} />
             {/* A guest's meeting page boots standalone (shareBoot), never inside
                 the app: a full load of /meet/<token> never reaches this router.
                 A navigation from INSIDE the app does (a member following their

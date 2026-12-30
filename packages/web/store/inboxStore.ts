@@ -430,6 +430,7 @@ import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSet
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
+import { createCodeChangesSlice, type CodeChangesSliceActions } from "./codeChangesSlice";
 import { createTrialSlice, type TrialSliceActions } from "./trialSlice";
 import { taskCreateStub, taskStubId } from "./taskStub";
 import { createExpectationsSlice, type ExpectationsSliceActions } from "./expectationsSlice";
@@ -1492,6 +1493,7 @@ const SHARE_COLLECTIONS: Record<PublicShareKind, string[]> = {
   trigger: ["agentTasks", "foreignTriggers"],
   run: ["workflowRuns"],
   card: ["weeklyCards"],
+  change: ["codeChangeDetails"],
 };
 
 /** A close parked behind the open-subtasks dialog (lib/taskActions closeTaskWithGuard). */
@@ -6573,7 +6575,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, ClosedDocsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, CodeChangesSliceActions, TrialSliceActions, ExpectationsSliceActions, ClosedDocsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -16886,6 +16888,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createLineSlice(),
   // A person's priorities (store/prioritiesSlice.ts): rank, tier, set aside, restore.
   ...createPrioritiesSlice(),
+  // A code change's words, its task, a drop and its link (store/codeChangesSlice.ts).
+  ...createCodeChangesSlice(),
   // Trial cards (store/trialSlice.ts): a trial run's gate, answered on /trial.
   ...createTrialSlice(),
   ...createExpectationsSlice(answerDecisionDraft),

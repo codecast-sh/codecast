@@ -8,6 +8,7 @@ import type { AgentMachine } from '@codecast/web/lib/installedAgents';
 import { forkSessionAsAgent, sessionRowFor, switchSessionAgent } from '@codecast/web/lib/sessionAgentActions';
 import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
+import { HideSession } from '@/components/session/HideSession';
 import { TagRequests } from '@/components/session/TagRequests';
 import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/ConversationSlideOut';
 import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, Platform, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
@@ -3360,7 +3361,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const toggleFavorite = useInboxStore((s) => s.toggleFavorite);
   const updateClientUI = useInboxStore((s) => s.updateClientUI);
   const tabPin = useInboxStore((s) => s.clientState?.ui?.mobile_tab_session ?? null);
-  const setPrivacy = useInboxStore((s) => s.setPrivacy);
+  const [hiding, setHiding] = useState(false);
   const setTeamVisibility = useInboxStore((s) => s.setTeamVisibility);
 
   // How loudly this session reaches the person, and the broader mutes that
@@ -3425,7 +3426,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         label: 'Private',
         icon: 'lock',
         selected: isPrivate,
-        onPress: () => { if (!isPrivate) { setPrivacy(convId, true); showToast('Made private'); } },
+        onPress: () => { if (!isPrivate) setHiding(true); },
       });
       if (hasTeam && !teamSession) {
         items.push(
@@ -3494,7 +3495,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       },
     );
     showActionSheet('Sharing', items);
-  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setPrivacy, setTeamVisibility, setShareLink, showToast, messageLinksItem]);
+  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setTeamVisibility, setShareLink, showToast, messageLinksItem]);
 
   const searchLower = searchQuery.toLowerCase();
   const searchMatchList = useMemo(() => {
@@ -5191,6 +5192,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           onJump={jumpToMessage}
         />
       )}
+      {hiding ? <HideSession conversationId={String(conversation._id)} title={conversation.title || ''} onHidden={() => showToast('Made private')} onClose={() => setHiding(false)} /> : null}
       <RenameSessionSheet
         conversationId={String(conversation._id)}
         title={conversation.title || ''}

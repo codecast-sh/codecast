@@ -2,10 +2,12 @@
 // submenu: which workspace, which priority, how loudly it notifies, and when
 // "Since you looked" shows. Each reads the store once when the list opens and
 // writes through the action its submenu uses. Press a row through
-// useReviewedPick: one that shares the session carries the review to show first.
+// useReviewedPick: one that shares the session carries the review to show first,
+// and one that takes it from a team says so, for the changes that team keeps.
 import type { ComponentType } from "react";
 import { Bell, ListRestart, Lock, Target, Users, X } from "lucide-react";
 import type { SwitchLedger } from "../components/consequential/ConsequentialSwitch";
+import type { LeavingTeam } from "../hooks/useReviewedPick";
 import { workspaceMoveLedger } from "../components/consequential/workspaceMoveLedger";
 import { useInboxStore } from "../store/inboxStore";
 import { gestureToast } from "../store/undoStack";
@@ -14,11 +16,11 @@ import { moveSessionToPriority, priorityTargetsNow, sessionPriorityOf, takeSessi
 import { recapPrefsOf, sessionChoicePatch, type RecapSessionChoice } from "./recapSetting";
 import { sessionWorkspaceOf } from "./sessionFlowWorkspace";
 import { NOTIFY_LEVELS, type NotifyLevelChoice } from "./sessionNotify";
-import { workspaceChoices } from "./sessionWorkspace";
+import { leavesTeam, workspaceChoices } from "./sessionWorkspace";
 import { workspaceKeyHasFeatureIn } from "./teamFeatureRule";
 
 export type SessionPickMode = "session_workspace" | "session_priority" | "session_notify" | "session_recap";
-type Pick = { key: string; label: string; active?: boolean; section?: string; icon?: ComponentType<{ className?: string }>; review?: SwitchLedger | null; run: () => void };
+type Pick = { key: string; label: string; active?: boolean; section?: string; icon?: ComponentType<{ className?: string }>; review?: SwitchLedger | null; leaves?: LeavingTeam; run: () => void };
 
 const TITLE: Record<SessionPickMode, string> = {
   session_workspace: "Move to workspace…",
@@ -46,6 +48,7 @@ export function sessionPicks(mode: SessionPickMode, session: any): Pick[] {
     return choices.map((c) => ({
       key: c.teamId ?? "personal", label: c.name, active: c.current, icon: c.teamId ? Users : Lock,
       review: workspaceMoveLedger(session, from, c),
+      ...(!c.current && leavesTeam(session, c.teamId) ? { leaves: { conversationId: id, move: c } } : {}),
       run: () => { if (!c.current) gestureToast(`Moved to ${c.name}`, () => useInboxStore.getState().moveSessionToWorkspace(id, c.teamId)); },
     }));
   }

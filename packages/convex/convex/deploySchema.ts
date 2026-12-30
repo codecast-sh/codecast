@@ -52,6 +52,7 @@ export const mainRedPayloadValidator = v.object({
   culprit_session: nullableString,
   culprit_run: nullableString,
   culprit_task: nullableString,
+  culprit_change: v.optional(v.string()),
   red_shas: v.array(v.string()),
   first_red_at: v.number(),
   ci_run_url: nullableString,

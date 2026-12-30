@@ -428,8 +428,8 @@ describe("mergeBranch", () => {
       expect(create.slice(0, 8)).toEqual(["pr", "create", "--head", "b", "--base", "main", "--title", "Add"]);
       expect(create[9]).toContain("GitHub protects main");
       // Left, so the task says where it stands, naming the pull request; nothing is recorded as merged.
-      expect(posts.map((p) => p.path)).toEqual(["/cli/line/merge/check", "/cli/work/comment"]);
-      expect(posts[1].body.text).toContain("https://github.com/acme/app/pull/9");
+      expect(posts.map((p) => p.path)).toEqual(["/cli/line/merge/check", "/cli/line/merge/check", "/cli/workflow-runs/ask-landing", "/cli/workflow-runs/ask-landing", "/cli/work/comment"]);
+      expect(posts[4].body.text).toContain("https://github.com/acme/app/pull/9");
     } finally { r.done(); }
   });
 
@@ -542,7 +542,8 @@ describe("runMergeStep", () => {
     const lines: string[] = [];
     const out = await runMergeStep({ cwd: "/repo", run_id: "run_1", branch: "b", into: "main", post, exec, log: (l) => lines.push(l) });
     expect(out.outcome.kind).toBe("merged");
-    expect(posts[1]).toEqual({ path: "/cli/line/merge/record", body: { run_id: "run_1", sha: "abc123", branch: "b", into: "main" } });
+    expect(posts[1]).toEqual({ path: "/cli/line/merge/check", body: { run_id: "run_1", head_sha: "abc123" } });
+    expect(posts[3]).toEqual({ path: "/cli/line/merge/record", body: { run_id: "run_1", sha: "abc123", branch: "b", into: "main" } });
     expect(lines).toEqual(["merged b into main at abc123 (2 of 3 today)"]);
   });
 
@@ -610,6 +611,6 @@ describe("runMergeStep", () => {
     const { exec } = scripted({ "git rev-parse": { stdout: "abc123\n" } });
     const post = async (path: string) => { posts.push(path); return path.endsWith("/check") ? allowed : { used: 2, limit: 3 }; };
     await runMergeStep({ cwd: "/repo", run_id: "run_1", branch: "b", into: "main", task: "ct-7", post, exec });
-    expect(posts).toEqual(["/cli/line/merge/check", "/cli/line/merge/record"]);
+    expect(posts).toEqual(["/cli/line/merge/check", "/cli/line/merge/check", "/cli/workflow-runs/ask-landing", "/cli/line/merge/record"]);
   });
 });

@@ -21,7 +21,7 @@ const api = _api as any;
  *  pull request's page. */
 export function useSyncDeployTargets(workspace: StrictWorkspaceKey | null | undefined, repository?: string | null) {
   const syncTable = useInboxStore((s) => s.syncTable);
-  const { data } = useQueryNoThrow(api.deployTargets.view, workspace ? { ...deployScopeArgs(workspace), ...(repository ? { repository } : {}) } : "skip");
+  const { data, error } = useQueryNoThrow(api.deployTargets.view, workspace ? { ...deployScopeArgs(workspace), ...(repository ? { repository } : {}) } : "skip");
   useConvexSync(
     data,
     useCallback((d: { team_id?: string; targets?: any[]; productions?: Array<Omit<DeployProductionRow, "_id" | "workspace" | "team_id">> }) => {
@@ -46,7 +46,7 @@ export function useSyncDeployTargets(workspace: StrictWorkspaceKey | null | unde
     }, [syncTable, workspace]),
   );
   const { ready: recordsReady } = useSyncTeamDeployRecords(workspace);
-  return { ready: data !== undefined || recordsReady };
+  return { ready: data !== undefined || recordsReady, /** The targets could not be read. */ failed: data === undefined && !!error };
 }
 
 /** Feeder: a workspace's deploys by their records, every target, declared or not, with what each carried. The Deploys
@@ -74,11 +74,11 @@ const deploySig = (d: TeamDeployRow) => `${d.status}|${d.sha ?? ""}|${d.live_at 
 
 /** Reader: a workspace's targets, deploys and productions from the store. With a repository, only that one's are fed.
  *  Each target's queue reads as of the live deploy the store holds (readQueue): the two arrive by different feeds. */
-export function useDeployTargets(workspace: StrictWorkspaceKey | null | undefined, repository?: string | null): { targets: DeployTargetRow[]; deploys: TeamDeployRow[]; productions: DeployProductionRow[]; ready: boolean } {
-  const { ready } = useSyncDeployTargets(workspace, repository);
+export function useDeployTargets(workspace: StrictWorkspaceKey | null | undefined, repository?: string | null): { targets: DeployTargetRow[]; deploys: TeamDeployRow[]; productions: DeployProductionRow[]; ready: boolean; failed: boolean } {
+  const { ready, failed } = useSyncDeployTargets(workspace, repository);
   const stored = useWorkspaceCollection<DeployTargetRow>("deployTargets", targetSig, workspace ?? null);
   const deploys = useWorkspaceCollection<TeamDeployRow>("teamDeploys", deploySig, workspace ?? null);
   const productions = useWorkspaceCollection<DeployProductionRow>("deployProductions", productionSig, workspace ?? null);
   const targets = useMemo(() => stored.map((t) => readQueue(t, deploys)), [stored, deploys]);
-  return useMemo(() => ({ targets, deploys, productions, ready }), [targets, deploys, productions, ready]);
+  return useMemo(() => ({ targets, deploys, productions, ready, failed }), [targets, deploys, productions, ready, failed]);
 }

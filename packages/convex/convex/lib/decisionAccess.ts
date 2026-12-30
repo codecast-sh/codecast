@@ -5,6 +5,7 @@ export { decisionPageSlugs } from "./decisionParkWake";
 // question without an import cycle.
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessTask } from "./access";
+import { canReadChange } from "./codeChangeRead";
 import { roleGrants } from "./orgAccess";
 import { isTeamAdmin } from "../privacy";
 import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
@@ -44,18 +45,24 @@ export async function findDecision(ctx: Ctx, ref: string): Promise<DecisionRow |
 // member; team visible conversations are covered by the conversation clause.
 // A line decision (a run asks it about a problem) is the problem's: whoever can
 // read the problem reads it, answers it and assigns it, so a team's line
-// decisions are the whole team's, whichever session asked.
+// decisions are the whole team's, whichever session asked. A card about a code
+// change is its change's (changes.md CH14): its readers, and the people and
+// seats it asks, whichever session asked and whatever task the change is for.
 export async function userMayRead(ctx: Ctx, userId: Id<"users">, row: DecisionRow): Promise<boolean> {
   // A priority card is its person's alone, whoever can read the session it sits in (THE RULE on isPriorityCard).
   if (isPriorityCard(row)) return priorityCardVisibleTo(row, userId);
   const people = (row.asked_user_ids ?? [row.user_id]).map(String);
   if (people.includes(String(userId))) return true;
-  const conversation = await ctx.db.get(row.conversation_id);
-  if (conversation && (await canAccessConversation(ctx as any, userId, conversation))) return true;
   for (const hop of row.hops ?? []) {
     const role = await ctx.db.get(hop.role_id);
     if (role && (await roleGrants(ctx as any, userId, role, () => false))) return true;
   }
+  if (row.change_id) {
+    const change: Doc<"code_changes"> | null = await ctx.db.get(row.change_id);
+    return !!change && canReadChange(ctx, userId, change);
+  }
+  const conversation = await ctx.db.get(row.conversation_id);
+  if (conversation && (await canAccessConversation(ctx as any, userId, conversation))) return true;
   if (row.workflow_run_id && row.task_id) {
     const task = await ctx.db.get(row.task_id);
     if (task && (await canAccessTask(ctx as any, userId, task))) return true;

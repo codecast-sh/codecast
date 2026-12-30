@@ -224,7 +224,7 @@ test("a failed run's restart is the one its stop names in the graph's words, els
   // Never a literal placeholder: the station it stopped at, else its start; a run with no task says it cannot resume.
   expect(restartHint({ task_short_id: "ct-9", workflow_slug: "line", current_node_id: "build" }, null)).toBe("try it again from where it stopped: cast workflow resume ct-9 --at build");
   expect(restartHint({ task_short_id: "ct-9", workflow_slug: "line" }, null)).toBe("try it again from its start: cast workflow resume ct-9 --at start");
-  expect(restartHint({ workflow_slug: "line", current_node_id: "build" }, null)).toBe("it is bound to no task, so it cannot be resumed: start it again");
+  expect(restartHint({ workflow_slug: "line", current_node_id: "build" }, null)).toBe("it is bound to no change or task, so it cannot be resumed: start it again");
 });
 
 // Polish round 6 H1: ct-102786's Merge refused, the Release Captain merged #349, and show still said to ship it again.
@@ -267,14 +267,14 @@ test("a stop whose runner words name its restart prints that restart, the one th
   const fail_reason = `Could not freeze session jx7cgvq's change again: ${worktreeMovedWords("d87da407ea0000", "61d7c6b4cb0000")}. ${worktreeMovedRestartWords(command)}`;
   const run = { task_short_id: "ct-9", workflow_slug: "change", takes_change: true, current_node_id: "local_ci_fix", fail_reason };
   expect(restartHint(run, null)).toBe("to ship the run's worktree as it stands now, run it again: cast flow run change --task ct-9 --branch codecast/change-ct-9");
-  const told = runEndMessage({ name: "change", label: "Ship" } as any, { taskId: "ct-9", endLabel: "Fix Local CI", failed: true, failReason: fail_reason });
+  const told = runEndMessage({ name: "change", label: "Ship" } as any, { ref: "ct-9", endLabel: "Fix Local CI", failed: true, failReason: fail_reason });
   expect(told).toBe(`The Ship run on ct-9 stopped at Fix Local CI: ${fail_reason}`);
   expect(told).toContain("Something reset or rebased the run's worktree to d87da407ea");
   expect(told).not.toContain("Run it again with `cast flow run change` once it is ready");
   // Words a stage appends after the restart leave it standing; a task id and branch of any shape are read whole.
   const appended = `Could not freeze the checkout's change again: ${worktreeMovedWords("d87da407ea0000", "61d7c6b4cb0000")}. ${worktreeMovedRestartWords(worktreeMovedRestart("our-ship", "TK-12", "fix/a+b_c@2"))} Local CI said: red`;
   expect(restartHint({ ...run, fail_reason: appended }, null)).toBe("to ship the run's worktree as it stands now, run it again: cast flow run our-ship --task TK-12 --branch fix/a+b_c@2");
-  expect(runEndMessage({ name: "change", label: "Ship" } as any, { taskId: "ct-9", endLabel: "Fix Local CI", failed: true, failReason: appended })).not.toContain("once it is ready");
+  expect(runEndMessage({ name: "change", label: "Ship" } as any, { ref: "ct-9", endLabel: "Fix Local CI", failed: true, failReason: appended })).not.toContain("once it is ready");
   // The same words quoted after another stop's own (a finding that pastes them) name nothing.
   expect(restartHint({ ...run, fail_reason: `Stopped: the reviewer said: ${fail_reason}` }, null)).toBe("once the change is fixed, run it again: cast flow run change --task ct-9");
 });
@@ -299,7 +299,7 @@ test("a run handed to its role says so in its banner and to its session", async 
   const merge = "Merge is @release's: handed to it. @release's merge is off: `cast role line @release --merge on` lets its hands merge.";
   expect(completeBanner(merge)).toBe("Handed to @release");
   expect(completeBanner("Live: abc1234 on cli dp-1.")).toBe("Workflow complete");
-  expect(runEndMessage({ name: "change", label: "Ship" } as any, { taskId: "ct-9", endLabel: "Handed to its role", failed: false, lastOutput: merge }))
+  expect(runEndMessage({ name: "change", label: "Ship" } as any, { ref: "ct-9", endLabel: "Handed to its role", failed: false, lastOutput: merge }))
     .toBe("The Ship run on ct-9 handed its merge to @release: @release's merge is off, so @release merges the change itself. The run ends at Live once that merge goes live; nothing is waiting on this session for it meanwhile.");
 });
 
@@ -308,8 +308,8 @@ test("a run handed to its role says so in its banner and to its session", async 
 test("a run's end message skips a fenced block when it quotes the station's last words", async () => {
   const { runEndMessage } = await import("./subjectStation.js");
   const out = "Merged as abc1234.\n```\ngit log -1\nabc1234 fix\n```\n";
-  expect(runEndMessage({ name: "change", label: "Change" } as any, { taskId: "ct-9", endLabel: "Merged", failed: false, lastOutput: out }))
+  expect(runEndMessage({ name: "change", label: "Change" } as any, { ref: "ct-9", endLabel: "Merged", failed: false, lastOutput: out }))
     .toBe("The Change run on ct-9 is over: Merged. Merged as abc1234. Nothing more is waiting on this session for it.");
-  expect(runEndMessage({ name: "change", label: "Change" } as any, { taskId: "ct-9", endLabel: "Merged", failed: false, lastOutput: "```\nonly a log\n```" }))
+  expect(runEndMessage({ name: "change", label: "Change" } as any, { ref: "ct-9", endLabel: "Merged", failed: false, lastOutput: "```\nonly a log\n```" }))
     .toBe("The Change run on ct-9 is over: Merged. Nothing more is waiting on this session for it.");
 });

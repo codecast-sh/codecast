@@ -476,6 +476,17 @@ describe("evalCondition: every condition the shipped workflows use", () => {
     ["outcome = failure and land__in_line.json.exit = conflict and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"conflict"}', change_conversation: "conv_1" }, true],
     ["outcome = failure and land__in_line.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"in_line"}', "land__ship.exit_code": "4", change_conversation: "conv_1" }, false],
     ["outcome = failure and land__in_line.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"unshipped"}', "land__ship.exit_code": "7", change_conversation: "conv_1" }, true],
+    // Land finds the head unreviewed (exit 8 of the ship): the change goes back to its review, whichever exit the segment left by.
+    ["outcome = failure and ship.exit_code = 8", { outcome: "failure", "ship.exit_code": "8" }, true],
+    ["outcome = failure and ship.exit_code = 8", { outcome: "failure", "ship.exit_code": "7" }, false],
+    ["outcome = failure and land__ship.exit_code = 8", { outcome: "failure", "land__ship.exit_code": "8" }, true],
+    ["outcome = failure and land__ship.exit_code = 8", { outcome: "success", "land__ship.exit_code": "8" }, false],
+    ...["conflict", "unshipped", "unreviewed", "in_line"].flatMap((left): [string, Record<string, string>, boolean][] => [
+      [`outcome = failure and land__${left}.json.exit = unreviewed`, { outcome: "failure", [`land__${left}.json`]: '{"exit":"unreviewed"}' }, true],
+      [`outcome = failure and land__${left}.json.exit = unreviewed`, { outcome: "failure", [`land__${left}.json`]: '{"exit":"conflict"}' }, false],
+    ]),
+    ["outcome = failure and land__unreviewed.json.exit = conflict and change_conversation", { outcome: "failure", "land__unreviewed.json": '{"exit":"unreviewed"}', change_conversation: "conv_1" }, false],
+    ["outcome = failure and land__unreviewed.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__unreviewed.json": '{"exit":"unreviewed"}', "land__ship.exit_code": "8", change_conversation: "conv_1" }, false],
     // A Land still in line asks again at once, for a day, then stops in line.
     ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 36", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "35" }, true],
     ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 36", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "36" }, false],

@@ -52,8 +52,11 @@ const FULL_WIDTH_PATTERNS: RegExp[] = [
   /^\/browser$/,
   /^\/simulator$/,
   /^\/org(\/|$)/,
-  // The daily edition sets its own 1180px column and scrolls itself.
+  // The daily edition and the list of changes each set their own column and scroll themselves.
+  /^\/edition$/,
   /^\/changes$/,
+  // One change: its header bar spans the pane, its column is its own.
+  /^\/changes\/[^/]+$/,
   // Deploys: targets across the top, then one column or two, each its own scroll.
   /^\/deploys$/,
   // Prompts: a column per person, each its own scroll region.

@@ -206,7 +206,7 @@ export const DEPLOY_CANCELLED = 79;
 export function deployFailureSignal(d: any, step: LineDeployStep | null, note: string | null) {
   const label = step ? LINE_DEPLOY_STEP_LABELS[step] : "a step";
   const project = d.project_id ?? "workspace";
-  const carried = (d.carries ?? []).map((c: any) => `- ${c.task_short_id ?? c.task_id} ${c.task_title ?? ""}`.trimEnd());
+  const carried = (d.carries ?? []).map((c: any) => `- ${c.task_short_id ?? c.change_short_id ?? c.task_id ?? c.change_id} ${c.task_title ?? c.change_title ?? ""}`.trimEnd());
   return {
     source: "deploy",
     kind: "regression" as const,

@@ -333,7 +333,8 @@ export async function recomputeWorkspaceForConversation(
   const movedTasks: Id<"tasks">[] = [];
   const pageLinks = { conversation: conv._id, tasks: [] as Id<"tasks">[], plans: [] as Id<"plans">[] };
   for (const { table, row } of rows) {
-    if (linkedConversationId(row) !== convId) continue;
+    // A task that only carries a change's run stays in the change's workspace (changes.md CH8).
+    if (linkedConversationId(row) !== convId || row.carrier_of) continue;
     // For a doc limited to its owner the rules read and move the key it opens with.
     const key = currentWorkspaceKey(asOpened(row), conv);
     if (workspacePatch(row, key)) {

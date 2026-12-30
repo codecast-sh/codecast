@@ -29,7 +29,7 @@ export type DeployStageReply = {
   deploy: { command: string | null; target: string | null; trigger: string } | null;
   device_id: string | null;
   root: string | null;
-  waiting: Array<{ run_id: string; task_id: string; task_short_id: string | null; task_title: string | null; sha: string; branch: string; at: number; pr_url?: string }>;
+  waiting: Array<{ run_id: string; /** Left out where the project's readers may not read the task. */ task_id?: string; task_short_id: string | null; task_title: string | null; sha: string; branch: string; at: number; pr_url?: string }>;
   open: { short_id: string; status: string; target: string; created_at: number; steps?: Array<{ id: string; status: string }> } | null;
   /** The role trigger (DP4): the role, whether it may deploy now, why not, today's count. */
   auto?: { role: string; allowed: boolean; reason: string | null; used: number; limit: number | null } | null;
@@ -99,7 +99,7 @@ export function formatStage(s: DeployStageReply): string {
   if (!s.waiting.length) out.push(productionCurrent(s.production) ? "Nothing is waiting to go out: every shipped fix is live." : "No shipped fix is waiting to go out.");
   else {
     out.push(`${s.waiting.length} shipped fix${s.waiting.length === 1 ? "" : "es"} waiting to go out:`);
-    for (const w of s.waiting) out.push(`  ${w.task_short_id ?? w.task_id}  ${w.sha.slice(0, 10)}  ${w.task_title ?? ""}`);
+    for (const w of s.waiting) out.push(`  ${w.task_short_id ?? (w.branch || "no task")}  ${w.sha.slice(0, 10)}  ${w.task_title ?? ""}`);
     if (s.deploy?.command && !s.open) out.push("", "Send them: cast line deploy --go");
   }
   return out.join("\n");
@@ -143,8 +143,8 @@ export function formatDeploy(d: any): string {
   // The line's fixes it carried, when it carried any: a deploy from outside the line carries none, which says nothing.
   if (d.carries?.length) out.push("", `carried ${d.carries.length}`);
   for (const c of d.carries ?? []) {
-    const p = d.after?.problems?.find((x: any) => x.task_id === c.task_id);
-    out.push(`  ${c.task_short_id ?? c.task_id}  ${c.how}${c.decision_short_id ? ` · ${c.decision_short_id}` : ""}${p ? ` · ${p.findings} after${p.reopened ? ", reopened" : ""}` : ""}  ${c.task_title ?? ""}`);
+    const p = c.task_id ? d.after?.problems?.find((x: any) => x.task_id === c.task_id) : undefined;
+    out.push(`  ${c.task_short_id ?? c.change_short_id ?? c.task_id ?? c.change_id}  ${c.how}${c.decision_short_id ? ` · ${c.decision_short_id}` : ""}${p ? ` · ${p.findings} after${p.reopened ? ", reopened" : ""}` : ""}  ${c.task_title ?? c.change_title ?? ""}`);
   }
   if (d.after?.errors?.length) {
     out.push("", `errors in its window ${d.after.errors.length}`);

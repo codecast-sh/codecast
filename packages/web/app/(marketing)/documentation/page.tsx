@@ -128,7 +128,7 @@ const TOUR = [
   { id: "inbox", label: "Inbox", line: "Every agent, grouped by what it needs from you", src: "/docs/app/inbox.webp", focus: "97% 22%", zoom: 2.4 },
   { id: "conversations", label: "Conversations", line: "Watch and steer a session live", src: "/docs/app/conversation.webp", focus: "48% 38%", zoom: 1.9 },
   { id: "command-palette", label: "Command palette", line: "Jump to anything with one key", src: "/docs/app/palette.webp", focus: "50% 42%", zoom: 1.7 },
-  { id: "changes", label: "Changes", line: "What the team shipped, day by day", src: "/docs/app/changes.webp", focus: "45% 28%", zoom: 1.9 },
+  { id: "changes", label: "Daily edition", line: "What the team shipped, day by day", src: "/docs/app/changes.webp", focus: "45% 28%", zoom: 1.9 },
   { id: "tasks-plans", label: "Tasks & plans", line: "One board for people and agents", src: "/docs/app/tasks.webp", focus: "45% 28%", zoom: 1.9 },
   { id: "mobile-app", label: "Mobile", line: "Answer an agent from your phone", src: "/docs/app/mobile.webp", focus: "50% 30%", zoom: 1.3 },
 ];
@@ -541,21 +541,21 @@ export default function DocsPage() {
             <Kbd>Cmd+Option+Space</Kbd> brings the codecast window forward. Change both in <strong>Settings &gt; Desktop</strong>.
           </Callout>
 
-          {/* Changes */}
-          <Heading id="changes" level={2}>Changes</Heading>
+          {/* Daily edition */}
+          <Heading id="changes" level={2}>Daily edition</Heading>
           <P>
-            <strong>Changes</strong> is the team&apos;s timeline of what shipped, newest day first. Each day is one sentence and a
+            The <strong>Daily edition</strong> is the team&apos;s timeline of what shipped, newest day first. Each day is one sentence and a
             list of stories, one line each, and each week opens with a summary. Click a story, or press <Kbd>E</Kbd>, to read
             what changed, why, and the commits behind it; <Kbd>O</Kbd> opens the session that did the work. The header holds
             the filters, the work still in progress, and what is live.
           </P>
           <Screenshot
             src="/docs/app/changes.webp"
-            alt="The Changes page: a week's summary above a day's stories, each with its size and the release that shipped it"
-            caption="Changes: every day's work as a list of stories."
+            alt="The daily edition: a week's summary above a day's stories, each with its size and the release that shipped it"
+            caption="Daily edition: every day's work as a list of stories."
           />
           <p className="text-sm mb-2" style={{ color: SOL.base01 }}>
-            Changes is a team feature, off for a new team. An admin switches it on under <strong>Features</strong> in{" "}
+            The daily edition is a team feature, off for a new team. An admin switches it on under <strong>Features</strong> in{" "}
             <strong>Settings &gt; Team</strong>.
           </p>
 

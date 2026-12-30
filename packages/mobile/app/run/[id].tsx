@@ -8,6 +8,11 @@
 // Store-fed like the web page: useWorkflowRun feeds and reads the run,
 // useWorkflow its graph, useSyncDecisionDetail its card, useTaskRuns the
 // task's other runs. Every verb is a store action, so the run repaints on the press.
+import { useT } from '@codecast/web/hooks/useI18n';
+import { useCodeChange } from '@codecast/web/hooks/useCodeChanges';
+import { attemptWords, useOtherAttempts, useRunAttempt } from '@codecast/web/hooks/useRunAttempt';
+import { ChangeLine } from '@/components/changes/ChangeLine';
+import { ShipAgainPress } from '@/components/changes/ShipAgainPress';
 import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -35,9 +40,6 @@ import { changeAction, changeHeadline, changeJourney, changeLinks, changePr, cha
 import { roleRowsOf } from '@codecast/web/lib/roleRows';
 import { usePullRequestMerge } from '@codecast/web/hooks/useSyncTimeline';
 import { onPrHead } from '@codecast/shared/contracts/deployTargets';
-import { useShipAgain } from '@codecast/web/hooks/useShipAgain';
-import { judgedFileWords } from '@codecast/web/lib/ship/judgedEdits';
-import { approvalOf, shipConfirms } from '@codecast/web/lib/ship/approval';
 import { landedSha } from '@codecast/web/lib/ship/runRecord';
 import { reachTargets } from '@codecast/web/lib/ship/sessionShip';
 import { useDeployReachRead } from '@codecast/web/hooks/useDeployReach';
@@ -151,7 +153,14 @@ export default function RunScreen() {
 
   // Every other run on the same task, newest first.
   const taskRuns = useTaskRuns<Run>(run?.task_id);
-  const others = useMemo(() => taskRuns.filter((r) => r._id !== run?._id), [taskRuns, run?._id]);
+  // The change it is an attempt at names this screen, and its other attempts are what else was tried. A task may hold
+  // several changes, so its runs only stand in.
+  const t = useT();
+  const { refused: changeRefused } = useCodeChange(run?.change_short_id ?? null);
+  const read = useRunAttempt(run);
+  const attempt = changeRefused ? null : read;
+  const attempts = useOtherAttempts(run) as Run[] | null;
+  const others = useMemo(() => attempts ?? taskRuns.filter((r) => r._id !== run?._id), [attempts, taskRuns, run?._id]);
   const [allOthers, setAllOthers] = useState(false);
 
   const answeredBy = detail?.decision?.status === 'answered' ? answererNameOf(detail, meId) : null;
@@ -183,11 +192,6 @@ export default function RunScreen() {
   const holder = run ? mergeHolder(run as any) : null;
   const mergeRole = useInboxStore((s) => (run && (holder || (run.org_role_id && mergeIsOff(run as any))) ? roleRowsOf(s as any).roles.find((r) => (holder ? r.handle?.replace(/^@/, '') === holder : r._id === run.org_role_id))?.short_id ?? null : null));
   const act = journey && changeRun && changeFlow ? changeAction(journey, changeRun as any, changeFlow, { newer, pr: prMerge, mergeRole, targets }) : null;
-  // Ship again through the web's own press path (hooks/useShipAgain): one press in flight, and the confirm's judged files
-  // recorded as the person's approval.
-  const [confirmingAgain, setConfirmingAgain] = useState(false);
-  const again = useShipAgain(changeFlow, run?.spawner_conversation_id ?? null, confirmingAgain);
-
   // The run row paints alone; its graph (step labels) fills in when the workflow arrives.
   if (!run) return <ObjectMissing what="Run" loading={run === undefined} />;
 
@@ -206,7 +210,8 @@ export default function RunScreen() {
     : null;
   const st = statusVisual(run.status, Theme);
   const flow = flowName({ label: workflow?.label ?? run.workflow_label, name: workflow?.name ?? run.workflow_name });
-  const title = run.task_title ?? task?.title ?? flow;
+  // The change it ships is named in the line above, so an attempt's own name is which one it is, as on the web's run page.
+  const title = attempt ? attemptWords(attempt, t) : run.task_title ?? task?.title ?? flow;
   const taskRef = task?.short_id ?? run.task_short_id;
   const hostId = run.primary_conversation_id ?? run.primary_session_id;
 
@@ -236,14 +241,6 @@ export default function RunScreen() {
     { text: 'Rebase and land', onPress: () => { void useInboxStore.getState().landLineRun(run._id).catch((e: Error) => { if (!wasDispatchFailureReported(e)) appAlert('Could not land', e.message); }); } },
   ]);
   const answerGate = (text: string) => { const t = text.trim(); if (!t) return; respondToGate(run._id, t); setGateText(''); };
-  // Ship again: the session that made the change sends it through the same flow, as the web's Ship again does; a flow
-  // that asks before it lands (shipConfirms) is confirmed first, with the judged files the press approves.
-  const shipAgain = () => {
-    if (again.sent || !changeFlow) return;
-    if (shipConfirms(approvalOf(changeFlow))) setConfirmingAgain(true);
-    else again.send();
-  };
-
   const othersShown = allOthers ? others : others.slice(0, OTHER_RUNS_SHOWN);
 
   return (
@@ -259,6 +256,7 @@ export default function RunScreen() {
       />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID="run-screen">
         <RunFlowLink run={run} flow={runFlow} label={flow} />
+        {attempt ? <ChangeLine id={attempt.change} title={attempt.title} onPress={() => go(`/change/${attempt.change}`)} testID="run-change" /> : null}
         <RNText style={objectStyles.title}>{title}</RNText>
         <RNView style={objectStyles.chips}>
           {/* A change run says its state in its head below, as the web's run page does. */}
@@ -285,21 +283,13 @@ export default function RunScreen() {
         ) : <RNText style={[styles.outcome, { color: outcomeColor(outcome.tone, Theme) }]} testID="run-outcome">{outcome.text}</RNText>}
         {/* A change run's one action, as the web's run page offers it (changePage changeAction); a card the verbs below
             already open or answer is not offered twice. */}
-        {act && !(act.kind === 'card' && (waitingOnCard || ask?.open)) ? (
-          <RNView style={objectStyles.verbs}>
-            <ActionButton icon={ACT_ICON[act.kind]} label={act.kind === 'again' && again.sent ? 'Starting…' : act.label} color={Theme.blue} filled disabled={act.kind === 'again' && again.sent} onPress={act.kind === 'again' ? shipAgain : () => act.href && void openLink(act.href)} testID={`run-change-act-${act.kind}`} />
-          </RNView>
-        ) : null}
-        {act?.kind === 'again' && confirmingAgain && changeFlow ? (
-          <RNView style={[styles.gate, { borderColor: Theme.blue + '55', backgroundColor: Theme.blue + '10' }]} testID="run-ship-again-confirm">
-            <RNText style={[styles.gatePrompt, { fontWeight: '600' }]}>{`Ship again through ${changeFlow.label}`}</RNText>
-            {(again.files ?? []).map((f) => <RNText key={f.path} style={styles.gatePrompt}>{judgedFileWords(f)}</RNText>)}
-            <RNView style={styles.gateChoices}>
-              <ActionButton icon="rocket" label="Ship again" color={Theme.blue} filled onPress={() => { setConfirmingAgain(false); again.send(); }} testID="run-ship-again-confirm-send" />
-              <ActionButton icon="times" label="Not now" color={Theme.textMuted} onPress={() => setConfirmingAgain(false)} testID="run-ship-again-confirm-cancel" />
+        {act?.kind === 'again' && changeFlow
+          ? <ShipAgainPress flow={changeFlow} conversationId={run.spawner_conversation_id ?? null} change={mergedSha ? null : run.change_short_id ?? null} label={act.label} testID="run-change-act-again" confirmTestID="run-ship-again-confirm" />
+          : act && !(act.kind === 'card' && (waitingOnCard || ask?.open)) ? (
+            <RNView style={objectStyles.verbs}>
+              <ActionButton icon={ACT_ICON[act.kind]} label={act.label} color={Theme.blue} filled onPress={() => act.href && void openLink(act.href)} testID={`run-change-act-${act.kind}`} />
             </RNView>
-          </RNView>
-        ) : null}
+          ) : null}
         {asking && !head ? (
           <RNView style={[styles.gate, { borderColor: Theme.yellow + '55', backgroundColor: Theme.yellow + '10' }]} testID="run-session-asks">
             <RNText style={[styles.gatePrompt, { fontWeight: '600' }]}>{asking.head}</RNText>
@@ -343,7 +333,7 @@ export default function RunScreen() {
             {live ? <ActionButton icon="stop" label="Stop the run" color={Theme.red} onPress={stop} testID="run-stop" /> : null}
           </RNView>
         ) : null}
-        {resumeAt ? <ResumeAtAction runId={run._id} resume={resumeAt} /> : null}
+        {resumeAt ? <ResumeAtAction runId={run._id} resume={resumeAt} below /> : null}
 
         <Facts>
           {hostId ? <FactRow label="Ran in" icon="comments-o" tone={Theme.blue} onPress={() => go(`/session/${hostId}`)} testID="run-session">{hostTitle ?? 'Its session'}</FactRow> : null}
@@ -377,7 +367,7 @@ export default function RunScreen() {
                   </RNView>
                 </FactRow>
               ) : null}
-              {card ? <FactRow label="Change">{`+${card.diff.added} −${card.diff.removed} in ${card.diff.files} ${card.diff.files === 1 ? 'file' : 'files'}`}</FactRow> : null}
+              {card ? <FactRow label="Diff">{`+${card.diff.added} −${card.diff.removed} in ${card.diff.files} ${card.diff.files === 1 ? 'file' : 'files'}`}</FactRow> : null}
               {pr && !head ? <FactRow label="Pull request" icon="github" onPress={() => go(`/pr/${pr[1]}/${pr[2]}/${pr[3]}`)} testID="run-pr">{`${pr[2]}#${pr[3]}`}</FactRow> : null}
               {card?.headline ? <FactRow label="Card" onPress={() => go(`/decisions/${run.gate_decision_short_id ?? run.gate_decision_id}`)}>{card.headline}</FactRow> : null}
             </Facts>
@@ -389,7 +379,7 @@ export default function RunScreen() {
           <PathView phases={phases} ended={ended} onOpen={goHref} />
         </RNView>
 
-        {others.length > 0 ? (
+        {others.length > 0 && !attempt ? (
           <RNView style={objectStyles.section}>
             <SectionLabel>{`${others.some((r) => r.created_at > run.created_at) ? 'Other' : 'Earlier'} runs on ${taskRef ?? 'this task'} · ${others.length}`}</SectionLabel>
             <RNView style={objectStyles.list}>

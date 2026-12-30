@@ -207,8 +207,8 @@ export function captureWorkbench(
 /** Pages that read their view from the address while it names one:
  *  usePriorityFiltersState on /priorities, useTaskUrlState on /tasks,
  *  useDecisionView on /decisions, useActivityView on its two tabs,
- *  useRememberedFilters on /deploys and /prompts. */
-export const ADDRESS_VIEW_PAGES: ReadonlySet<string> = new Set(["/priorities", "/tasks", "/decisions", "/team/activity", "/feed", "/deploys", "/prompts"]);
+ *  useRememberedFilters on /deploys, /prompts and /changes. */
+export const ADDRESS_VIEW_PAGES: ReadonlySet<string> = new Set(["/priorities", "/tasks", "/decisions", "/team/activity", "/feed", "/deploys", "/prompts", "/changes"]);
 export const pathOnly = (path: string) => path.split(/[?#]/)[0];
 
 /** A split stage as a layout keeps it, or null for one pane. A view page and

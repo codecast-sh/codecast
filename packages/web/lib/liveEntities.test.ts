@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from "bun:test";
-import { isForeignSession, findEntityInStore, heldSessionTitle, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
+import { isForeignSession, entityTypeInStore, findEntityInStore, heldSessionTitle, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
 
 // Regression for "dismiss doesn't stick on a session assigned to me": the
 // resolver ignored the owner signals, so hideSessionInDraft treated an
@@ -210,5 +210,22 @@ describe("a task's one owning session", () => {
   test("the snapshot flag stands in only for a session the store does not hold", () => {
     expect(taskOwnerOf(linked, {}, "t1")?._id).toBe("a");
     expect(taskOwnerOf([{ _id: "b" }], {}, "t1")).toBeNull();
+  });
+});
+
+describe("a code change in the store", () => {
+  const row = (updated_at: number, title: string) => ({ _id: "c1", short_id: "chg-7", title, updated_at });
+  const state = (list: any, detail: any) => ({ codeChanges: list ? { c1: list } : {}, codeChangeDetails: detail ? { c1: detail } : {} });
+
+  test("resolves by chg-N and by Convex id", () => {
+    expect(findEntityInStore(state(row(1, "Fix it"), null), "change", "CHG-7")?.title).toBe("Fix it");
+    expect(findEntityInStore(state(row(1, "Fix it"), null), "change", "c1")?.title).toBe("Fix it");
+    expect(entityTypeInStore(state(row(1, "Fix it"), null), "c1")).toBe("change");
+    expect(findEntityInStore({}, "change", "chg-7")).toBeUndefined();
+  });
+
+  test("its own read lays on what only that read returns, and the record keeps its words", () => {
+    const found: any = findEntityInStore(state(row(2, "Renamed"), { _id: "c1", short_id: "chg-7", owner: "Dana" }), "change", "chg-7");
+    expect([found.title, found.owner]).toEqual(["Renamed", "Dana"]);
   });
 });

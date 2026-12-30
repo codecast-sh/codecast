@@ -9,6 +9,7 @@ import { patchPullRequest } from "./prShepherd";
 import { noteNews, pullNews } from "./lib/githubNews";
 import { releaseWaiting } from "./lib/waitsForPull";
 import { autoMergeValidator } from "./githubPrPayload";
+import { changeForPull } from "./lib/codeChangePull";
 import { authorFieldsToWrite, pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts } from "./lib/prParts";
 import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
@@ -197,6 +198,8 @@ export const syncPRFromGitHub = internalMutation({
     app_served: v.optional(v.boolean()),
     author_avatar_url: v.optional(v.string()),
     head_ref: v.optional(v.string()),
+    head_repository: v.optional(v.string()),
+    default_branch: v.optional(v.string()),
     base_ref: v.optional(v.string()),
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
@@ -226,6 +229,7 @@ export const syncPRFromGitHub = internalMutation({
       ...author,
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
+      ...(args.head_repository ? { head_repository: args.head_repository } : {}),
       base_ref: args.base_ref,
       head_sha: args.head_sha,
       base_sha: args.base_sha,
@@ -241,6 +245,12 @@ export const syncPRFromGitHub = internalMutation({
     };
 
     const news = { about: pullNews(args.github_pr_id), said_at: args.updated_at, state: args.state === "open" ? "open" : "closed" };
+    // An open one gets its code change here too (changes.md CH7): the webhook that opens one never comes for these.
+    const follow = async (id: Id<"pull_requests">): Promise<void> => {
+      const pr = (await ctx.db.get(id))!;
+      await changeForPull(ctx, pr, await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, pr.author_github_id), { default_branch: args.default_branch });
+    };
+
     if (existing) {
       if (args.app_served && existing.github_app_access) await ctx.db.patch(existing._id, { github_app_access: undefined });
       // A webhook may have moved the row past what the list says (a merge that
@@ -250,6 +260,8 @@ export const syncPRFromGitHub = internalMutation({
       if (existing.updated_at > args.updated_at || (await noteNews(ctx, news)).old) {
         // Newer than the list, but a row without the id still gets it, with the login it was listed under.
         if (!existing.author_github_id && args.author_github_id) await ctx.db.patch(existing._id, author);
+        if (!existing.head_repository && args.head_repository && existing.head_ref === args.head_ref) await ctx.db.patch(existing._id, { head_repository: args.head_repository });
+        await follow(existing._id);
         return { pr_id: existing._id, created: false };
       }
       const previousState = existing.state;
@@ -261,6 +273,7 @@ export const syncPRFromGitHub = internalMutation({
         args.state,
       );
       await scheduleClearOnPrEnd(ctx, existing._id, previousState, args.state);
+      await follow(existing._id);
       return { pr_id: existing._id, created: false };
     }
 
@@ -280,6 +293,7 @@ export const syncPRFromGitHub = internalMutation({
     // The head goes in where every head does, which brings the checks heard of it. Nothing is told: the webhook owns that.
     await patchPullRequest(ctx, prId, { head_sha, base_sha, updated_at: args.updated_at });
     await releaseWaiting(ctx, args.repository, args.number);
+    await follow(prId);
     return { pr_id: prId, created: true };
   },
 });

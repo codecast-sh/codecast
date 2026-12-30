@@ -148,6 +148,21 @@ A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/
     }),
   },
   {
+    token: "change",
+    description: `Code changes (chg-N): what ships, from edit to live, with a task or without one
+
+  cast change ls [--task ct-N] [--mine] [--all]
+  cast change show chg-N
+  cast change create "<title>" [--summary "..."] [--task ct-N] [--branch b]
+  cast change link chg-N --task ct-N | --no-task
+  cast change edit chg-N --title "..." --summary "..."
+  cast change note chg-N "<text>" [-t blocker]
+  cast change drop chg-N [--note "why"]      Stops its run and closes its pull request
+
+cast flow run makes a change for the work it ships, so create is only for one named ahead of its code.`,
+    load: () => import("./changeCommand.js").then((m) => m.registerChangeCommand),
+  },
+  {
     token: "migrate",
     description: `Move many sessions between this machine and a cloud host at once`,
     load: () => import("./migrate/cli.js").then((m) => m.registerMigrateCommand),

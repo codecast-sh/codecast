@@ -6,6 +6,7 @@ import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import {
   SessionData, sessionTitle, agentLabel, agentColor, formatRelativeTime, projectName, styles as sessionStyles,
 } from '@/components/SessionItem';
+import { tagStyles } from '@/components/SessionTags';
 
 // Stashed/Closed bucket row — the web SessionCard's hidden variants. Tap opens
 // the session; explicit buttons restore (both) and kill (stashed only — a
@@ -70,7 +71,7 @@ export function HiddenSessionRow({ session, variant, onPress, onRestore, onKill,
         {project && (
           <>
             <RNText style={sessionStyles.metaSeparator}>·</RNText>
-            <RNText style={sessionStyles.projectText} numberOfLines={1}>{project}</RNText>
+            <RNText style={tagStyles.text} numberOfLines={1}>{project}</RNText>
           </>
         )}
         <RNText style={sessionStyles.metaSeparator}>·</RNText>

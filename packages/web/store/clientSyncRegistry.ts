@@ -13,6 +13,7 @@ import { ANSWER_SYNC_COLLECTIONS } from "./clientSyncRegistry.answers";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
 import { MESSAGE_GIST_SYNC_COLLECTIONS } from "./clientSyncRegistry.messageGists";
 import { NARRATIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.narrative";
+import { CODE_CHANGE_REPLICATION, CODE_CHANGE_SYNC_COLLECTIONS } from "./clientSyncRegistry.codeChanges";
 import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
@@ -365,6 +366,7 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ANSWER_SYNC_COLLECTIONS,
   ...MESSAGE_GIST_SYNC_COLLECTIONS,
   ...NARRATIVE_SYNC_COLLECTIONS,
+  ...CODE_CHANGE_SYNC_COLLECTIONS,
   ...SETTINGS_SYNC_SINGLETONS,
   // The decision queue (cast decide). Answering is local-first: the action
   // flips status on the draft and the resolution fields ride the generic
@@ -2554,6 +2556,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   bucketAssignments: "shared",
   comments: "shared",
   ...CHAT_REPLICATION,
+  ...CODE_CHANGE_REPLICATION,
   // The viewer's read marks are the same in every window of theirs, and the
   // ack that clears a card must clear it everywhere at once.
   sessionReads: "shared",

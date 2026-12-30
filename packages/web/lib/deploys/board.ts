@@ -643,7 +643,7 @@ export function mineSessionIds(carried: ReadonlyArray<Carried | null>, userId: s
 /** The Branches row of commits that name no branch. */
 export const NO_BRANCH = "no-branch";
 
-export const VIEWS = ["sessions", "prs", "shas", "tasks", "branches", "priorities"] as const;
+export const VIEWS = ["sessions", "changes", "prs", "shas", "tasks", "branches", "priorities"] as const;
 export type BoardView = (typeof VIEWS)[number];
 
 export type BoardRow = Lines & {
@@ -656,6 +656,9 @@ export type BoardRow = Lines & {
   pr?: number | null;
   sha?: string;
   branch?: string;
+  /** The change the row names, and the commits it landed here (changeRows.ts). */
+  change?: string;
+  shas?: string[];
   /** A priority's sessions. */
   sessions?: string[];
   /** The priority a Priorities row groups, with its owner's rank. */

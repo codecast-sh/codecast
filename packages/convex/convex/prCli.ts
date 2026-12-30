@@ -30,11 +30,13 @@ import { foldShepherdState, normalizeRepository, prUrl, PASSING_CONCLUSIONS, typ
 import { withPrParts } from "./lib/prParts";
 import { tokenForPR } from "./lib/prAppAccess";
 import { appMergeRefusal, HELD_BY_PROTECTION, heldMessage, mergeStandingFor } from "./lib/mergeStanding";
+import { mergeAsked } from "./lib/mergeAsked";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
 import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { teamRepositories } from "./lib/teamRepositories";
+import { tasksOfPull } from "./lib/changeTasks";
 import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 
 const EVENT_LIMIT = 10;
@@ -447,7 +449,7 @@ export const show = query({
     }
 
     const tasks = [];
-    for (const id of pr.task_ids ?? []) {
+    for (const id of await tasksOfPull(ctx, pr)) {
       const task = await ctx.db.get(id);
       // Reading the pull request is team membership; a linked task keeps its own rule.
       if (!task || !(await canAccessTask(ctx, userId, task))) continue;
@@ -817,7 +819,7 @@ const mergeMethod = v.optional(v.union(v.literal("merge"), v.literal("squash"), 
  * the caller asked to bypass (`bypass`, what `--admin` sends) and GitHub says
  * their identity may; without the ask it is refused here, so an admin's token
  * never skips a team's required checks by accident, from the page or from an
- * agent running `cast pr merge`.
+ * agent running `cast pr merge`. Whoever asks, its change must be one that may land now (lib/mergeAsked.ts).
  */
 export const merge = action({
   args: {
@@ -834,6 +836,7 @@ export const merge = action({
   },
   handler: async (ctx, args): Promise<any> => args.as_app ? mergeAsApp(ctx, args) :
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
+      const at = { repository: actor.pr.repository, pr_number: actor.pr.number };
       const access = await mergeStandingFor(ctx, actor.pr, acting.token, !actor.github_token);
       const held = HELD_BY_PROTECTION.has(access.merge_state);
       if (held && !(args.bypass && access.can_bypass)) {
@@ -841,19 +844,21 @@ export const merge = action({
       }
       const refused = actor.github_token ? null : appMergeRefusal(actor.pr, access.merge_state);
       if (refused) throw new Error(refused);
-      const result: any = await ctx.runAction(internal.githubApi.mergePullRequest, {
-        repository: actor.pr.repository,
-        pr_number: actor.pr.number,
+      // What was asked about is what merges: GitHub refuses once the branch has moved on.
+      const head_sha = args.expected_head_sha ?? access.head_sha;
+      if (!head_sha) throw new Error(`GitHub did not say which commit ${actor.pr.repository}#${actor.pr.number} stands at: try again in a moment.`);
+      const result: any = await mergeAsked(ctx, { ...at, head_sha, pressed: !args.api_token }, () => ctx.runAction(internal.githubApi.mergePullRequest, {
+        ...at,
         method: args.method ?? "squash",
         github_access_token: acting.token,
         delete_branch: args.delete_branch,
         head_ref: actor.pr.head_ref ?? undefined,
-        // The app merges only the head the state was read on.
-        expected_head_sha: args.expected_head_sha ?? (actor.github_token ? undefined : access.head_sha ?? undefined),
+        expected_head_sha: head_sha,
         bypass_node_id: held ? access.id : undefined,
         ...(args.commit_title !== undefined ? { commit_title: args.commit_title } : {}),
         ...(args.commit_message !== undefined ? { commit_message: args.commit_message } : {}),
-      });
+      }));
+      if (result.error) throw new Error(result.error);
       return {
         merged: result.merged,
         sha: result.sha,
@@ -921,9 +926,11 @@ export const autoMerge = action({
   args: { api_token: v.optional(v.string()), ...locatorArgs, ...headGuard, enabled: v.boolean(), method: mergeMethod },
   handler: async (ctx, args): Promise<any> =>
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
+      const at = { repository: actor.pr.repository, pr_number: actor.pr.number };
+      const refused: string | null = args.enabled ? await ctx.runQuery(internal.changeMerges.mayMerge, { ...at, head_sha: args.expected_head_sha, pressed: !args.api_token }) : null;
+      if (refused) throw new Error(`auto-merge stays off: ${refused}`);
       const result: any = await ctx.runAction(internal.githubApi.setAutoMerge, {
-        repository: actor.pr.repository,
-        pr_number: actor.pr.number,
+        ...at,
         enabled: args.enabled,
         method: args.method,
         expected_head_sha: args.enabled ? args.expected_head_sha : undefined,

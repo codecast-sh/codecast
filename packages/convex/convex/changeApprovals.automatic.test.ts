@@ -330,6 +330,15 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
     expect(notice().map((n: any) => n.entity_id)).toEqual([`${REPO}#7@${HEAD}`, `${REPO}#7@${next}`]);
   });
 
+  test("the no-session notice opens the change that holds the pull request, for a person who may read it", async () => {
+    const change = { _id: "ch4", short_id: "chg-4", user_id: "u_jason", workspace: "team:team1", title: "Reword the guide", source: "pr", repository: REPO, pr_number: 7, started_at: 1, created_at: 1, updated_at: 1 };
+    for (const [row, link, name] of [[change, "/changes/chg-4", "Reword the guide (chg-4)"], [{ ...change, workspace: "user:u_jason" }, `https://github.com/${REPO}/pull/7`, `${REPO}#7`]] as const) {
+      const db = heldWorld({ conversations: [], code_changes: [row] });
+      await (settle as any)._handler(ctxOf(db), heldArgs);
+      expect(db._tables.notifications).toEqual([expect.objectContaining({ recipient_user_id: "u_ashot", link, entity_id: `${REPO}#7@${HEAD}`, message: expect.stringContaining(`${name} waits for your approval`) })]);
+    }
+  });
+
   test("a hold reaches past an unreadable pull request: the author's card approval never releases it, and the hold's card bars them (round 6, finding 1)", async () => {
     const run = { _id: "run1", user_id: "u_jason", team_id: "team1", status: "completed", created_at: 1, primary_conversation_id: "c_jason", node_statuses: [], pr: { repository: REPO, number: 7, first_head_sha: HEAD, head_sha: HEAD, at: 1 } };
     // Jason wrote it and earlier approved it whole on an unreadable card; no owner names the area.

@@ -586,6 +586,27 @@ describe("cast ship land holding the lease: a batch", () => {
       } finally { s.done(); }
     }, T);
   }
+  test("each mate is asked before the push: one whose change may not land goes out of the batch, and the rest land", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]);
+      const three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      line(s, [two.place, three.place]);
+      s.answers["/cli/workflow-runs/ask-landing"] = (b) => (b.going && b.run_id === "run_2" ? { refused: "its change may not land now" } : { refused: null, mark: b.run_id === RUN ? 11 : 13 });
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(["run_3: three.txt"]);
+      expect(onOrigin(s, "refs/heads/land/run_2")).toBe(two.sha);
+      expect(s.logged).toContain("run run_2 stays out of the batch: its change may not land now");
+      // The first round's marks are taken back before the batch is made again.
+      expect(s.posts.filter((p) => p.path === "/cli/workflow-runs/ask-landing").map((p) => [p.body.run_id, p.body.head_sha, p.body.going])).toEqual([
+        [RUN, head, true], ["run_2", two.sha, true], ["run_3", three.sha, true], [RUN, head, false], ["run_3", three.sha, false],
+        [RUN, head, true], ["run_3", three.sha, true],
+      ]);
+      expect(s.posts.filter((p) => p.path === "/cli/workflow-runs/ask-landing" && !p.body.going).map((p) => p.body.mark)).toEqual([11, 13]);
+    } finally { s.done(); }
+  }, T);
 
   test("a batch with no deploy step still writes one ship pass naming every landing it carried", async () => {
     const s = setup();

@@ -87,34 +87,12 @@ export type SessionData = {
 
 export * from '@/components/sessionFormat';
 import { useSessionShip } from '@codecast/web/hooks/useSessionShipState';
-import type { SessionShip } from '@codecast/web/lib/ship/sessionShip';
-import { formatRelativeTime, sessionTitle, projectColor, rowAsk, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
+import { formatRelativeTime, sessionTitle, rowAsk, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
 import type { PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 import { PriorityRankTag } from '@/components/PriorityRankTag';
-import { RepoIconOrDot } from '@/components/RepoIconMark';
+import { ProjectTag, ShipTag } from '@/components/SessionTags';
+export { ProjectTag };
 import { serverImageSource } from '@/lib/serverSources';
-
-/** Where a session's work is on its way to production, as a small tag in its tone. */
-function ShipTag({ ship }: { ship: SessionShip }) {
-  const Theme = useTheme();
-  const color = { working: Theme.blue, agent: Theme.orange, session: Theme.violet, you: Theme.yellow, wait: Theme.yellow, ok: Theme.green, bad: Theme.red }[ship.tone];
-  return (
-    <RNView style={styles.projectTag}>
-      <RNView style={[styles.projectDot, { backgroundColor: color }]} />
-      <RNText style={[styles.projectText, { color, fontWeight: '600' }]} numberOfLines={1}>{ship.words}</RNText>
-    </RNView>
-  );
-}
-
-/** A project's name in quiet ink, led by its repo's icon or its colour as a dot. Inbox rows and search hits draw it. */
-export function ProjectTag({ name, maxFontSizeMultiplier, repo }: { name: string; maxFontSizeMultiplier?: number; /** The session whose repo may have an icon, which takes the dot's place. */ repo?: object }) {
-  return (
-    <RNView style={styles.projectTag}>
-      <RepoIconOrDot repo={repo} fallback={<RNView style={[styles.projectDot, { backgroundColor: projectColor(name) }]} />} />
-      <RNText style={styles.projectText} numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier}>{name}</RNText>
-    </RNView>
-  );
-}
 
 // One breath of the pulse (down and back up) as a cosine sampled for native
 // interpolation, so the loop is a single timing the native driver repeats on
@@ -758,17 +736,6 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     marginTop: 4,
     gap: 10,
   },
-  projectTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    flexShrink: 1,
-  },
-  projectDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
   authorText: {
     fontSize: 12,
     color: Theme.cyan,
@@ -782,11 +749,6 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
   metaText: {
     fontSize: 12,
     color: Theme.textMuted,
-  },
-  projectText: {
-    fontSize: 12,
-    color: Theme.textMuted0,
-    maxWidth: 160,
   },
   metaSeparator: {
     color: Theme.textMuted0,

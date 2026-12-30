@@ -59,11 +59,11 @@ export function unfitFor(device: any, o: RunNeeds & { checkout: string | null; f
 }
 
 /** The run's place on the caller's machine `target` (or on any that can: ANY_MACHINE), in its checkout of `origin`, or why it takes no part of the run. */
-export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string }): Promise<DevicePlace> {
+export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string; change?: boolean }): Promise<DevicePlace> {
   // No machine is picked for a checkout its flow does not belong to.
   const foreign = o.target === ANY_MACHINE ? unfitFor(null, { ...o, checkout: normalizeGitOrigin(o.origin ?? "") }) : null;
   if (foreign) return { refusal: foreign };
-  if (o.target === ANY_MACHINE) return placeAnywhere(ctx, userId, { origin: o.origin, needs: o.needs, tried: o.asker ? [o.asker] : [], now: o.now });
+  if (o.target === ANY_MACHINE) return placeAnywhere(ctx, userId, { origin: o.origin, needs: o.needs, tried: o.asker ? [o.asker] : [], change: o.change, now: o.now });
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const place = placeRunOnDevice({ devices, target: o.target, asker: o.asker, project_path: o.project_path, origin: o.origin, now: o.now });
   if ("refusal" in place) return place;

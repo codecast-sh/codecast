@@ -203,6 +203,13 @@ describe("a landing commit, with no pull request", () => {
     expect(w.db._tables.change_approvals[0]).toMatchObject({ workflow_run_id: "run1", task_id: "t1" });
   });
 
+  test("a run of a change takes a press that names it, wherever it was pressed, and leaves one that names none", async () => {
+    const press = { repository: REPO, source: "ship_press", files: [JUDGED], user_id: "u_jason", created_at: 100 };
+    const w = world({ workflow_runs: [landingRun({ change_id: "chg_a" })], change_approvals: [{ ...press, _id: "p1", conversation_id: "c_log" }, { ...press, _id: "p2", conversation_id: "c_other", change_id: "chg_a" }] });
+    expect(await claimPress(w.ctx as any, "run1" as any, "c_log" as any, 200)).toBe("p2");
+    expect(w.db._tables.change_approvals[0].workflow_run_id).toBeUndefined();
+  });
+
   test("a settle for a commit the run has since replaced changes nothing and says so", async () => {
     const w = world({ workflow_runs: [landingRun({ landing: { repository: REPO, first_sha: SQUASH, sha: CARRIED, at: 2 } })] });
     expect(await (settle as any)._handler(w.ctx, args)).toEqual({ state: "pending", description: `replaced by ${CARRIED.slice(0, 10)}`, context: "approval (shadow)" });

@@ -5,7 +5,7 @@
 // (lineWords.machineDeathOf) and acts in transactions of its own:
 //   - a death at the station the run last resumed at, on its first visit there since (a resume is a new attempt, whose
 //     visits count from 1), is one more try there: the first resumes after RESUME_AFTER_MS[0], the second after
-//     RESUME_AFTER_MS[1], each with a note on the problem, and the next stays stopped with a blocker that says what
+//     RESUME_AFTER_MS[1], each with a note on its change and its task, and the next stays stopped with a blocker that says what
 //     restarting needs. A run that got past the station and died there on a later visit starts the count again;
 //   - a death inside a fan-out's branch, or at its fan-in, resumes the fan-out: its branches run only inside it;
 //   - a run whose checkout is gone cannot go on where it was: the line's own run puts its problem back in the line's
@@ -14,7 +14,7 @@
 //     fresh run starts its branch over from main, so started work stays stopped, with a blocker saying where it is;
 //   - the resume is flowStops' incident resume: queued for a role's run, which the line's sweep carries out on its own
 //     machine, else at once (resumeFailedRunCore).
-// A person who acts first wins. Each step reads the run again, and a run resumed, replaced, or whose problem closed
+// A person who acts first wins. Each step reads the run again, and a run resumed, replaced, or whose change or problem closed
 // since is left as it is.
 import { ConvexError, v } from "convex/values";
 import { internalMutation } from "./functions";
@@ -26,10 +26,10 @@ import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
 import { lineSlugOf } from "@codecast/shared/contracts/lineSlug";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { resumeFailedRunCore } from "./failedRunResume";
-import { lineResumes, standsForTask } from "./flowStops";
+import { lineResumes, standsForRun } from "./flowStops";
 import { requeueCore } from "./orgLine";
 import { scheduleFailedTell } from "./runStopTell";
-import { insertTaskComment } from "./tasks";
+import { noteOnRun, runRefOf } from "./lib/runNotes";
 import { projectLeadRole } from "./lib/orgAccess";
 import { runWorkflowOf } from "./lib/runGraph";
 import { withRunnerNames } from "./lib/runnerNames";
@@ -106,7 +106,7 @@ function heldBack(run: Doc<"workflow_runs">): string {
 /**
  * A failed run's death read once, scheduled by the runner's failed report (workflow_runs.updateProgress) and by the
  * stranded-run sweep (failStrandedPendingRuns): what it schedules or says, or null when the death is not the machine's
- * or the run no longer stands for an open problem.
+ * or the run no longer stands for its change (standsForRun).
  */
 export const noteMachineDeath = internalMutation({
   args: { run_id: v.id("workflow_runs") },
@@ -114,16 +114,15 @@ export const noteMachineDeath = internalMutation({
     const run: Doc<"workflow_runs"> | null = await ctx.db.get(args.run_id);
     if (!run || run.status !== "failed" || run.resume_queued || run.machine_tries?.failed_at === run.updated_at) return null;
     const death = machineDeathOf(run.fail_reason);
-    if (!death || !(await standsForTask(ctx, run))) return null;
-    const task: Doc<"tasks"> = (await ctx.db.get(run.task_id!))!;
+    if (!death || !(await standsForRun(ctx, run))) return null;
+    const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
     const wf = await runWorkflowOf(ctx, run);
     const graph = wf as Graph;
     const station = resumeStationOf(death, run, graph) ?? "start";
     const label = graph?.nodes?.find((n) => n.id === station)?.label || station;
     const machine = (await withRunnerNames(ctx, [run]))[0].runner_device_name || "its machine";
     const now = Date.now();
-    const say = (comment_type: "note" | "blocker", text: string) =>
-      insertTaskComment(ctx, task._id, { author: AUTHOR, comment_type, text, ...(run.primary_conversation_id ? { conversation_id: run.primary_conversation_id } : {}) });
+    const say = (kind: "note" | "blocker", text: string) => noteOnRun(ctx, run, { kind, text, author: AUTHOR, copy: true });
     const record = (tries: number, gave_up?: boolean) =>
       ctx.db.patch(run._id, { machine_tries: { station, tries, at: now, failed_at: run.updated_at, ...(gave_up ? { gave_up } : {}) } });
 
@@ -132,11 +131,11 @@ export const noteMachineDeath = internalMutation({
       const gone = death.kind === "machine_gone"
         ? `${label} could not go on: ${run.fail_reason}.`
         : `${label} could not go on on ${machine}: the checkout the run ran from is gone.`;
-      const role = await projectLeadRole(ctx, task);
+      const role = task ? await projectLeadRole(ctx, task) : null;
       let refused = death.kind === "machine_gone" ? heldBack(run) : "";
       // The line's own run: the role's flow, or, for one with nothing made yet, whatever flow its live flow's rules picked.
       const linesOwn = role && (wf?.slug === lineSlugOf(role) || (death.kind === "machine_gone" && run.org_role_id === role._id));
-      if (!refused && linesOwn) {
+      if (!refused && task && linesOwn) {
         try {
           const { queued } = await requeueCore(ctx, run.user_id, task.short_id!, now);
           await say("note", `${gone} ${queued}`);
@@ -155,7 +154,7 @@ export const noteMachineDeath = internalMutation({
     const what = `${label} stopped on ${machine}: ${machineDeathWords[death.kind]}.`;
     if (tries >= MACHINE_TRIES) {
       await record(tries, true);
-      await say("blocker", `${what} The run already resumed itself there ${MACHINE_TRIES} times in a row, so it stays stopped. Restarting needs ${RESTART_NEEDS[death.kind]}, then \`cast workflow resume ${task.short_id} --at ${station}\`.`);
+      await say("blocker", `${what} The run already resumed itself there ${MACHINE_TRIES} times in a row, so it stays stopped. Restarting needs ${RESTART_NEEDS[death.kind]}, then \`cast workflow resume ${await runRefOf(ctx, run)} --at ${station}\`.`);
       return "stopped";
     }
     await record(tries + 1);
@@ -168,14 +167,14 @@ export const noteMachineDeath = internalMutation({
 });
 
 /** One try, carried out when its time comes, unless the run moved since its death was read: a person resumed it (and
- *  any later death was read again, with its own try), a newer run replaced it, or its problem closed. True when it
+ *  any later death was read again, with its own try), a newer run replaced it, or its change or problem closed. True when it
  *  resumed or was queued to. */
 export const resumeMachineDeath = internalMutation({
   args: { run_id: v.id("workflow_runs"), station: v.string(), noted_at: v.number() },
   handler: async (ctx, args): Promise<boolean> => {
     const run: Doc<"workflow_runs"> | null = await ctx.db.get(args.run_id);
     if (!run || run.status !== "failed" || run.machine_tries?.at !== args.noted_at || run.machine_tries.gave_up || run.resume_queued) return false;
-    if (!(await standsForTask(ctx, run))) return false;
+    if (!(await standsForRun(ctx, run))) return false;
     try {
       await resumeFailedRunCore(ctx, run.user_id, run._id, args.station, { queue: await lineResumes(ctx, run) });
       return true;

@@ -37,6 +37,8 @@ export async function ingestPull(
       app_served: true,
       author_avatar_url: pull.author_avatar_url,
       head_ref: pull.head_ref,
+      ...(pull.head_repository ? { head_repository: pull.head_repository } : {}),
+      ...(pull.default_branch ? { default_branch: pull.default_branch } : {}),
       base_ref: pull.base_ref,
       head_sha: pull.head_sha,
       base_sha: pull.base_sha,

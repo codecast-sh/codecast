@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 import type { MyPhone } from "../phoneSettingsSlice";
-import { liveAgentBlock, makeAgentPrivate, pairingText, phoneScreen, smsLink } from "../../lib/phoneSettings";
+import { agentLeavesTeam, liveAgentBlock, makeAgentPrivate, pairingText, phoneScreen, smsLink } from "../../lib/phoneSettings";
 
 // Settings › Phone in the store (myPhone, localFirst): a pairing press shows
 // the number as pairing in the same tick and hands the server's code back to
@@ -92,6 +92,15 @@ describe("Settings › Phone", () => {
     expect(row()).toMatchObject({ is_private: true, team_visibility: "private", share_token: null });
     expect(liveAgentBlock(st().myPhone, row())).toBeNull();
     expect(calls.map((c) => [c.action, c.args])).toEqual([["setPrivacy", [AGENT, true]], ["setShareLink", [AGENT, null]]]);
+  });
+
+  it("the fix takes the agent from a team only where one can open it: a share link alone does not", () => {
+    const held = (row: object) => ({ conversations: { [AGENT]: row }, sessions: {} }) as any;
+    const shared = { _id: AGENT, team_id: "t1", is_private: false, team_visibility: "full" };
+    const mine = { _id: AGENT, team_id: "t1", is_private: true, team_visibility: "private", share_token: "tok" };
+    expect([agentLeavesTeam(held(shared), AGENT, "share_link"), agentLeavesTeam(held(mine), AGENT, "share_link")]).toEqual([true, false]);
+    // The server's word, where this window does not hold the row.
+    expect(agentLeavesTeam({ conversations: {}, sessions: {} }, AGENT, "team_visible")).toBe(true);
   });
 
   it("blocks one press cannot clear stay named", () => {

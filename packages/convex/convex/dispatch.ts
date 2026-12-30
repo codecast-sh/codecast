@@ -56,7 +56,7 @@ import { withStartBrief } from "./lib/startBrief";
 import { makeOrchestrator, orchestratorOpts, orchestratorStart } from "./prioritySessions";
 import { api, internal } from "./_generated/api";
 import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
-import { VAULT_SIDE_EFFECTS } from "./dispatchVault";
+import { VAULT_SIDE_EFFECTS } from "./dispatchVault"; import { CODE_CHANGE_SIDE_EFFECTS } from "./lib/codeChangeDispatch";
 import { REPO_LINK_SIDE_EFFECTS, placeByLinkOnCreate } from "./dispatchRepoLinks";
 import { sentryStatusFor } from "./sources/sentry";
 import { fromConvexAgentType, type ConvexAgentType,
@@ -3567,7 +3567,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   // Settings › Voice, dictation and Phone (dispatchSettings.ts).
   ...SETTINGS_SIDE_EFFECTS,
-  ...VAULT_SIDE_EFFECTS,
+  ...VAULT_SIDE_EFFECTS, ...CODE_CHANGE_SIDE_EFFECTS,
   ...REPO_LINK_SIDE_EFFECTS,
   setCallAgentMuted: async (ctx, _userId, [roomKey, conversationId, muted]: [string, string, boolean]) => await ctx.runMutation!(api.callFace.setAgentMuted, { room_key: roomKey, conversation_id: conversationId, muted: !!muted }),
   // A picture of the call taken off its public link (store

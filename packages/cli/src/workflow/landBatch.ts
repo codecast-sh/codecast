@@ -258,10 +258,10 @@ const localRef = (runId: string) => `refs/codecast/${landBranch(runId)}`;
  * that is not a landing with a valid note: a pull request's merge or a deploy keeps its turn between landings, and a
  * landing from a cast with no note lands in its own. A landing whose land/<runId> on origin is no longer the commit its
  * note names (it moved on, or left) is passed over and keeps its place. Each mate's commit is fetched to
- * refs/codecast/land/<runId> for stackMates. None when the line cannot be read: the holder lands alone. Called only
+ * refs/codecast/land/<runId> for stackMates. So is a run in `refused`, which the last question before the push held back. None when the line cannot be read: the holder lands alone. Called only
  * with the gate on, as the station read it once for the round (landSplit.ts judgeLanding).
  */
-export async function batchMates(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; onto: string; runId: string; log: (line: string) => void }): Promise<Mate[]> {
+export async function batchMates(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; onto: string; runId: string; refused?: ReadonlySet<string>; log: (line: string) => void }): Promise<Mate[]> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   let places: Array<{ holder: string; note?: string }>;
   try {
@@ -277,6 +277,7 @@ export async function batchMates(o: { post: (path: string, body: Record<string, 
     let note: LandingNote | null = null;
     try { note = place.note ? JSON.parse(place.note) : null; } catch { note = null; }
     if (note?.v !== 1 || !note.run || note.run === o.runId || !note.branch || note.branch !== landBranch(note.run) || !NOTE_SHA.test(note.sha ?? "")) break;
+    if (o.refused?.has(note.run)) continue;
     const who = note.task ?? `run ${note.run}`;
     // A landing a batch ahead already found red (landSplit.ts) has its brief waiting and is about to leave the line.
     if (refs.has(`refs/heads/${redBranch(note.run)}`)) { o.log(`${who} has CI's red verdict waiting for it, so it stays out of the batch`); continue; }

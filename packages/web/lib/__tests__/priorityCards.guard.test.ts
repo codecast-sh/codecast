@@ -85,6 +85,8 @@ const CLASSIFIED: Record<string, Kind> = {
   "lib/decisionQueue.ts:numberedQueue": { ignores: "the queue under the chip filter, numbered; decisionGroupKey files a card on its own" },
   "lib/decisionQueue.ts:askingOutsideQueue": { ignores: "the asking sessions with no ask in the queue; it reads sessions, never a card" },
   "lib/decisionQueue.ts:hostedDeclinedSince": { ignores: "a hosted session's declined approvals, never a card" },
+  "components/changes/object/ChangeWaiting.tsx:WaitingCard": { ignores: "the card open on a code change, named by the change's own record; a priority card is on no change" },
+  "hooks/useAnswerDecision.ts:useAnswerDecision": { ignores: "answers the row a card surface hands it; it jumps to the session only for own-words talk, which a card's answers never are" },
   "lib/liveEntities.ts:resolveTaskRelatedDocs": { ignores: "a task's docs; a card has no task" },
 };
 

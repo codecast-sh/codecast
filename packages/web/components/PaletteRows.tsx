@@ -1,4 +1,4 @@
-import { FolderGit2, Map as MapIcon, Clock, Waypoints, Cpu, Link as LinkIcon, ListTodo, Newspaper, Radar, Network, KeyRound, Rocket, User } from "lucide-react";
+import { FolderGit2, Map as MapIcon, Clock, Waypoints, Cpu, Link as LinkIcon, ListTodo, Newspaper, Diff, Radar, Network, KeyRound, Rocket, User } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { SessionGlyph, SessionIdentityLine } from "./identity";
@@ -79,6 +79,8 @@ export function NavIcon({ type, className }: { type: string; className?: string 
       return <Cpu className={c} />;
     case "link":
       return <LinkIcon className={c} />;
+    case "change":
+      return <Diff className={c} />;
     case "newspaper":
       return <Newspaper className={c} />;
     case "rocket":

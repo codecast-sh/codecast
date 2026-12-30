@@ -91,9 +91,10 @@ and exposes every value as a variable (`$line.commands.check`,
 `$line.principles`, `$line.prompting`, `$line.size_budget`,
 `$line.watch_days`), so the shipped template names no repository path and no
 tool of codecast's own; a malformed profile stops the run. A command runs from
-the run's worktree in its own shell, with `task_id`, `branch`,
-`default_branch`, `run_dir`, `run_id`, `project_path` and `worktree` in its
-environment (`LINE_COMMAND_VARS`), which is how `$run_dir` in a command
+the run's worktree in its own shell, with `run_ref` (the change it ships, else
+its task), `change_id`, `task_id`, `branch`, `default_branch`, `run_dir`,
+`run_id`, `project_path` and `worktree` in its environment
+(`LINE_COMMAND_VARS`), which is how `$run_dir` in a command
 expands. `$run_dir` is the run's files directory, inside the repository's git
 directory (`<git common dir>/cast-line/line-<task>`), the same for every
 station and never committed. The environment also names the run's own session

@@ -9,6 +9,7 @@ import { internalMutation } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { githubConnectUrl } from "./lib/githubConnect";
 import { autoMergeFrom } from "./githubPrPayload";
+import { normalizeRepository } from "@codecast/shared/contracts";
 
 const GITHUB_API_BASE = "https://api.github.com";
 
@@ -1616,6 +1617,9 @@ export function mapPull(pull: any) {
     author_github_id: pull.user?.id != null ? String(pull.user.id) : undefined,
     author_avatar_url: pull.user?.avatar_url as string | undefined,
     head_ref: pull.head?.ref as string | undefined,
+    // Whose branch the head is: a fork's has another repository, and a deleted fork none.
+    head_repository: pull.head?.repo?.full_name ? normalizeRepository(pull.head.repo.full_name) : undefined,
+    default_branch: pull.base?.repo?.default_branch as string | undefined,
     base_ref: pull.base?.ref as string | undefined,
     labels: (pull.labels ?? []).map((label: any) => ({
       name: label.name as string,

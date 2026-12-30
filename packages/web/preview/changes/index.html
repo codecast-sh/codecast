@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="codecast:height" content="900" />
+    <title>Code changes, every screen</title>
+    <style>
+      :root { color-scheme: light dark; --bg: light-dark(#e9e9ec, #17181a); --bar: light-dark(#fff, #232427); --line: light-dark(#d3d3d8, #3a3b40); --ink: light-dark(#1b1c1f, #ececef); --dim: light-dark(#5f6068, #a3a4ad); }
+      * { box-sizing: border-box; }
+      /* The published page puts its own bar above, as a margin on html: pinned to the window, the page gives that room back. */
+      html { position: absolute; inset: 0; }
+      body { height: 100%; margin: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 13px/1.3 system-ui, sans-serif; }
+      #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
+      #bar .sample { font-weight: 600; }
+      #bar .sample span { font-weight: 400; color: var(--dim); }
+      #bar .pick { display: flex; flex: 1 1 260px; max-width: 460px; }
+      select, button { font: inherit; color: inherit; height: 30px; border: 1px solid var(--line); background: var(--bar); }
+      select { flex: 1; min-width: 0; padding: 0 8px; }
+      button { padding: 0 10px; cursor: pointer; }
+      .pick > :first-child, .set > :first-child { border-radius: 6px 0 0 6px; }
+      .pick > :last-child, .set > :last-child { border-radius: 0 6px 6px 0; }
+      .pick > * + *, .set > * + * { margin-left: -1px; }
+      .set { display: flex; }
+      .set [aria-pressed="true"] { background: var(--ink); color: var(--bar); border-color: var(--ink); }
+      button:focus-visible, select:focus-visible { outline: 2px solid light-dark(#2f6fde, #7aa7f7); outline-offset: 1px; z-index: 1; }
+      #stage { flex: 1; min-height: 0; display: flex; justify-content: center; }
+      #stage.sized { padding: 14px; }
+      iframe { border: 0; width: 100%; height: 100%; background: var(--bar); }
+      #stage.sized iframe { box-shadow: 0 0 0 1px var(--line); }
+    </style>
+  </head>
+  <body>
+    <header id="bar">
+      <span class="sample">Sample data <span>Invented people and projects</span></span>
+      <span class="pick"><button id="prev" aria-label="Previous screen">←</button><select id="view" aria-label="Screen"></select><button id="next" aria-label="Next screen">→</button></span>
+      <span class="set" id="look" role="group" aria-label="Look"></span>
+      <span class="set" id="mode" role="group" aria-label="Theme"></span>
+      <span class="set" id="width" role="group" aria-label="Pane width"></span>
+    </header>
+    <main id="stage"></main>
+    <script type="module" src="./switcher.ts"></script>
+  </body>
+</html>

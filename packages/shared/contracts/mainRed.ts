@@ -15,7 +15,7 @@ export interface MainRedPayload {
   candidates: string[];
   culprit_subject: string | null;
   culprit_author: string | null;
-  /** The Codecast-Session trailer's session as its 7-character short id (`jx…`, what `cast read` and `cast send` take), or null. */
+  /** The Codecast-Session trailer's session, else the one that wrote the culprit's change, as its 7-character short id (`jx…`, what `cast read` and `cast send` take), or null. */
   culprit_session: string | null;
   /**
    * The change run whose merge put the culprit on the branch, as its full run id, or null. Runs have no short id:
@@ -24,6 +24,8 @@ export interface MainRedPayload {
   culprit_run: string | null;
   /** The culprit's task as its short id (ct-N), or null. */
   culprit_task: string | null;
+  /** The change the culprit landed, as its short id (chg-N), when the merging run carried one. */
+  culprit_change?: string;
   red_shas: string[];
   first_red_at: number;
   ci_run_url: string | null;

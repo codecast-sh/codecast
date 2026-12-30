@@ -14,6 +14,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { useT } from "../../hooks/useI18n";
 import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../../lib/teamFeatures";
 import { FOLDERS_HEADING, type NavGates } from "../../lib/navRegistry";
+import { useRailPath } from "../../hooks/usePlace";
 import { placeSection, RAIL_MORE_EVENT } from "../../lib/navPlace";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { sortedWorkbenches } from "../../lib/workbenchList";
@@ -159,7 +160,7 @@ export function ModernSidebar({
   // Every page lights its section, an object page reached by link included
   // (a session lights Inbox, a teammate Org): lib/navPlace.
   const t = useT();
-  const activeId = placeSection(pathname);
+  const activeId = placeSection(useRailPath(pathname));
   const isChat = pathname === "/chat" || !!pathname?.startsWith("/chat/");
   const isTasks = pathname === "/tasks" || !!pathname?.startsWith("/tasks/");
   const isDocs = activeId === "docs";
@@ -169,7 +170,7 @@ export function ModernSidebar({
   // flags the classic rail reads.
   const chatOn = useTeamFeature("chat");
   const callsOn = useCallsAvailable();
-  const changesOn = useTeamFeature("changes");
+  const editionOn = useTeamFeature("changes");
   const orgOn = useWorkspaceFeature("org");
   const orgOffer = useWorkspaceFeatureState("org") === "offer";
   const flowsOn = useWorkspaceFeature("line");
@@ -177,7 +178,7 @@ export function ModernSidebar({
   const prioritiesOn = useAnyWorkspaceFeature("priorities");
   const staff = useInboxStore((s) => (s.currentUser as { staff?: boolean } | null | undefined)?.staff === true);
   const gates: NavGates = {
-    chat: chatOn, calls: callsOn, changes: changesOn, priorities: prioritiesOn, team: hasTeam, staff,
+    chat: chatOn, calls: callsOn, changes: editionOn, priorities: prioritiesOn, team: hasTeam, staff,
     org: orgOn || (orgOffer ? "offer" : false), line: flowsOn || (flowsOffer ? "offer" : false),
   };
   // Saving the first layout is the palette's; the rail lists them once there is one.

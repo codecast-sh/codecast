@@ -33,12 +33,11 @@ import { verifyApiToken } from "./apiTokens";
 import { createWorkContext } from "./data";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { canAccessConversation } from "./lib/access";
-import { heldByIncident, isFlowStop, openFlowStopIncidents, stopStationOf, type FlowStopIncident } from "./flowStops";
+import { heldByIncident, isFlowStop, openFlowStopIncidents, standsForRun, stopStationOf, type FlowStopIncident } from "./flowStops";
 import { commitBySha, targetDeploys, targetRows } from "./deployTargetsState";
 import { mayForceTeamFleet, teamFleet } from "./teamCliFloor";
 import { liveRetireRefusal } from "./retireOnLive";
 import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
-import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { commitRowFiles, commitTouchesTarget, deployDeadlineMs, isLiveVersionBump } from "@codecast/shared/contracts/deployTargets";
 import { CLI_RELEASE_REPOSITORY, DEPLOY_SHORT_ID_RE, liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { getSystemConfig, highestFloor } from "./systemConfig";
@@ -72,9 +71,10 @@ export const SOAK_MS = 8 * 3600_000;
 // what the server made or checked: ids, counts, shas, versions, times, enum states, and names that pass `safeName`.
 // Never free text other people write (titles, stop reasons, device labels, people's names, update errors): the ids
 // lead to them (cast task show, cast line deploy show, cast devices).
-export type SweepIncident = { task_id: Id<"tasks">; short_id: string; status: string; runs: Array<{ run_id: Id<"workflow_runs">; task_short_id: string | null; station: string | null; stopped_at: number }> };
+export type SweepIncident = { task_id: Id<"tasks">; short_id: string; status: string; runs: Array<{ run_id: Id<"workflow_runs">; task_short_id: string | null; change_short_id?: string | null; station: string | null; stopped_at: number }> };
 export type LateTarget = { target: string; repository: string; commits: number; oldest_sha: string; waiting_since: number; deadline_ms: number; open: { short_id: string; status: string } | null };
-export type FailedRun = { run_id: Id<"workflow_runs">; task_short_id: string; flow: string; station: string | null; failed_at: number };
+/** `change_short_id`: the change it carries; a run with neither task nor change is resumed by its own id. */
+export type FailedRun = { run_id: Id<"workflow_runs">; task_short_id: string | null; change_short_id?: string; flow: string; station: string | null; failed_at: number };
 export type Laggard = { device: Id<"devices">; device_id: string | null; own: boolean; owner_id: Id<"users">; cli_version: string | null; floor: string; floor_set_at: number | null };
 export type Unretired = { conversation_id: Id<"conversations">; short_id: string };
 /** `floor`: the workspace's effective floor, null when none is set. */
@@ -174,21 +174,21 @@ async function failedRuns(ctx: any, workspace: string, now: number): Promise<{ r
     .take(FAILED_RUNS_READ + 1);
   const out: FailedRun[] = [];
   for (const run of rows.slice(0, FAILED_RUNS_READ)) {
-    // A queued resume is already acted on; a run with no task cannot be resumed.
-    if (run.resume_queued || !run.task_id || isCancelled(run.fail_reason)) continue;
+    // A queued resume is already acted on; a run with no task and no change is its own person's.
+    if (run.resume_queued || !(run.task_id || run.change_id) || isCancelled(run.fail_reason)) continue;
     // An open incident's runs are listed under it, while it still stops them; a stale mark hides nothing.
     if (await heldByIncident(ctx, run)) continue;
     // A stop is @release's only at a shared exit (its fingerprint), held while no second change shares it.
     if (isFlowStop(run.fail_reason) && !run.stop_fingerprint) continue;
-    const task: Doc<"tasks"> | null = await ctx.db.get(run.task_id);
-    if (!task || isTerminalTaskStatus(task.status)) continue;
-    // A later run of the same task is the re-run: this one is history.
-    const newer = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", run.task_id)).order("desc").first();
-    if (newer && String(newer._id) !== String(run._id)) continue;
+    // A later run of the same change (or task) is the re-run, and a closed one needs none: this one is history.
+    if (!(await standsForRun(ctx, run))) continue;
+    const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+    const change: Doc<"code_changes"> | null = run.change_id ? await ctx.db.get(run.change_id) : null;
     const wf: Doc<"workflows"> | null = run.workflow_id ? await ctx.db.get(run.workflow_id) : null;
     out.push({
       run_id: run._id,
-      task_short_id: task.short_id,
+      task_short_id: task?.short_id ?? null,
+      ...(change ? { change_short_id: change.short_id } : {}),
       flow: safeName(wf?.name ?? run.workflow_name) ?? "flow",
       // The stop's words are free text (CI and model output): the run's page holds them.
       station: safeName(run.stop_station ?? stopStationOf(run.node_statuses, run.current_node_id ?? "", wf?.nodes ?? [])),
@@ -325,7 +325,7 @@ export const incidents = internalQuery({
   handler: async (ctx, { workspace }): Promise<SweepIncident[]> =>
     (await openFlowStopIncidents(ctx, workspace)).map((i: FlowStopIncident) => ({
       task_id: i.task_id, short_id: i.short_id, status: i.status,
-      runs: i.runs.map((r) => ({ run_id: r.run_id, task_short_id: r.task_short_id, station: safeName(r.station), stopped_at: r.stopped_at })),
+      runs: i.runs.map((r) => ({ run_id: r.run_id, task_short_id: r.task_short_id, ...(r.change_short_id ? { change_short_id: r.change_short_id } : {}), station: safeName(r.station), stopped_at: r.stopped_at })),
     })),
 });
 

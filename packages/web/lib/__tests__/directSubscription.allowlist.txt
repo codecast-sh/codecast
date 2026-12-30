@@ -11,7 +11,8 @@ mobile/app/call.tsx 1  # a call in progress, its live transcript
 mobile/app/page/[slug].tsx 1  # feeds the store from the component, debt: move the feeder to a hook
 mobile/app/passkeys.tsx 1  # access and secrets, never kept on disk
 mobile/app/plan/[id].tsx 1  # feeds the store from the component, debt: move the feeder to a hook
-mobile/app/share/[...share].tsx 4  # signed-out or guest page, its viewer has no store
+mobile/app/change/[id].tsx 1  # a change opened by its share link, whose key is in the arguments
+mobile/app/share/[...share].tsx 5  # signed-out or guest page, its viewer has no store
 mobile/components/calls/CallControls.tsx 1  # a call in progress, its live transcript
 mobile/components/calls/CallOverlay.tsx 1  # a call in progress, its live transcript
 mobile/components/calls/CallRecording.tsx 1  # a call in progress, its live transcript

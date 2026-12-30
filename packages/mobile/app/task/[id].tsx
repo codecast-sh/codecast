@@ -11,11 +11,12 @@ import FontAwesome from "@expo/vector-icons/FontAwesome";
 import { Theme, Spacing, themedStyles, useTheme } from "@/constants/Theme";
 import { Mono } from "@/constants/fonts";
 import { ObjectHeader, ObjectMissing } from "@/components/objects/ObjectParts";
-import { FlowContext } from "@/components/flow/FlowContext";
+import { TaskChanges } from "@/components/changes/TaskChanges";
 import { useInboxStore, type TaskItem } from "@codecast/web/store/inboxStore";
 import { directChildren, isActiveTask, subtaskProgressOf, waitTone, type WaitTone } from "@codecast/shared/tasks";
 import { createTaskAndAdopt, openSubtasksOf } from "@codecast/web/lib/taskActions";
 import { useSyncTaskDetail, useTaskComments } from "@codecast/web/hooks/useSyncTasks";
+import { useTaskChangeView, type ChangeTask } from "@codecast/web/hooks/useTaskChangeView";
 import { useCoarseNow } from "@codecast/web/hooks/useCoarseNow";
 import { useRepoObject } from "@codecast/web/hooks/useRepoObject";
 import { useFeedLoading } from "@/hooks/useSyncWorkspaceData";
@@ -61,6 +62,7 @@ export default function TaskDetailScreen() {
 
   // The task's thread, read from the store by the row's own id (the route may name it by short id).
   const thread = useTaskComments(task?._id);
+  const changeView = useTaskChangeView(task as ChangeTask | null | undefined);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -206,9 +208,6 @@ export default function TaskDetailScreen() {
 
         <TaskTitleLines task={task} />
 
-        {/* A task a flow run works: the whole flow, every station one tap away. */}
-        {task.workflow_run_id ? <FlowContext runId={task.workflow_run_id} style={{ marginBottom: Spacing.md }} /> : null}
-
         <RNView style={styles.badgeRow}>
           <TouchableOpacity style={[styles.badge, { borderColor: status.color + "40" }]} onPress={handleStatusPress}>
             <TaskStatusMark status={task.status} size={13} />
@@ -226,6 +225,8 @@ export default function TaskDetailScreen() {
             </RNView>
           ))}
         </RNView>
+
+        <TaskChanges view={changeView} runId={task.workflow_run_id} />
 
         {graph?.supersededBy && (
           <TaskLinkRow icon="exchange" label="Superseded by" link={graph.supersededBy} color={Theme.orange} />
@@ -375,7 +376,7 @@ export default function TaskDetailScreen() {
           </RNView>
         )}
 
-        {task.files_changed && task.files_changed.length > 0 && (
+        {!changeView.replaces && task.files_changed && task.files_changed.length > 0 && (
           <RNView style={styles.section}>
             <TouchableOpacity style={styles.subtaskHeader} onPress={() => setShowFiles((v) => !v)} activeOpacity={0.6}>
               <RNText style={styles.sectionLabel}>{task.files_changed.length} {task.files_changed.length === 1 ? "file" : "files"} changed</RNText>

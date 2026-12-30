@@ -10,6 +10,7 @@
 // a person is not a failed run.
 
 import { poolCiOn, poolStandsIn } from "./workflow/poolCi.js";
+import type { Shown } from "./workflow/landingAsk.js";
 import { GIT_PUSH } from "./gitPush.js";
 import { spawnSync } from "./proc.js";
 import { withIndexLockRecoverySync } from "./gitIndexLock.js";
@@ -39,7 +40,7 @@ export type MergeCheck = {
   used: number;
   limit: number | null;
   role: { handle: string; short_id: string; name: string } | null; // null: no role started the run; `authorized` says whose word lets it merge
-  authorized?: { user_id: string; why: string };
+  authorized?: { user_id: string; why: string; shown?: Shown };
   task: { short_id: string; title: string; pr_url: string | null } | null;
 };
 
@@ -79,8 +80,8 @@ function poolSilent(exec: Exec, cwd: string, into: string, rollup: unknown): str
  *  branch of what landingCommit says lands, read again when the default branch
  *  moves between the read and the push, unless GitHub protects the default
  *  branch: then the branch's open pull request merges on the same terms, and
- *  with none one is opened (titled `title`) and the merge waits for its checks. */
-export function mergeBranch(args: { cwd: string; branch: string; into: string; pr_url: string | null; title?: string; exec?: Exec; wait?: Wait }): MergeOutcome {
+ *  with none one is opened (titled `title`) and the merge waits for its checks. Given `expected`, only that head lands. */
+export function mergeBranch(args: { cwd: string; branch: string; into: string; pr_url: string | null; title?: string; expected?: string; exec?: Exec; wait?: Wait }): MergeOutcome {
   const exec = args.exec ?? defaultExec;
   const { cwd, branch, into } = args;
   const fetch = fetchOrigin(exec, cwd, [branch, into], args.wait);
@@ -88,6 +89,7 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
   const headOf = exec("git", ["rev-parse", `origin/${branch}`], cwd);
   if (headOf.status !== 0) return { kind: "left", reason: `no branch ${branch} on origin` };
   const sha = headOf.stdout.trim();
+  if (args.expected && sha !== args.expected) return { kind: "left", reason: `${branch} moved to ${sha.slice(0, 10)} after ${args.expected.slice(0, 10)} was cleared to land` };
   if (args.pr_url) {
     const view = exec("gh", ["pr", "view", args.pr_url, "--json", "statusCheckRollup,mergeable,state"], cwd);
     if (view.status !== 0) return { kind: "left", reason: `gh pr view failed: ${(view.stderr || view.stdout).trim().split("\n")[0]}` };
@@ -203,6 +205,11 @@ export function squashBody(exec: Exec, cwd: string, head: string, into: string):
   return messages.length ? messages.map((m) => `* ${m}`).join("\n\n") : null;
 }
 
+/** Whether GitHub says a pull request is merged. */
+export function isMerged(exec: Exec, cwd: string, pr: string): boolean {
+  try { return JSON.parse(exec("gh", ["pr", "view", pr, "--json", "state"], cwd).stdout)?.state === "MERGED"; } catch { return false; }
+}
+
 /** `gh pr merge --squash` pinned to the head that was checked (never --admin), and the sha that landed. A gh that
  *  exits non-zero may still have merged, so a failed merge is read again before it counts as one. Only origin's
  *  branch is deleted, and only while it still stands at the merged head: gh's --delete-branch also deletes the local
@@ -212,9 +219,7 @@ export function mergePullRequest(exec: Exec, cwd: string, args: { pr: string; br
   const body = squashBody(exec, cwd, args.head, args.into);
   const merge = exec("gh", ["pr", "merge", args.pr, "--squash", "--match-head-commit", args.head, ...(body ? ["--body", body] : [])], cwd);
   if (merge.status !== 0) {
-    let merged = false;
-    try { merged = JSON.parse(exec("gh", ["pr", "view", args.pr, "--json", "state"], cwd).stdout)?.state === "MERGED"; } catch {}
-    if (!merged) return { reason: `gh pr merge failed: ${firstLine(merge)}` };
+    if (!isMerged(exec, cwd, args.pr)) return { reason: `gh pr merge failed: ${firstLine(merge)}` };
   }
   const landed = landedSha(exec, cwd, args.pr, args.into, args.wait);
   if ("sha" in landed) exec("git", [...GIT_PUSH, `--force-with-lease=refs/heads/${args.branch}:${args.head}`, "origin", "--delete", args.branch], cwd);
@@ -448,8 +453,23 @@ async function mergeStep(
     log(`merge left to a person: ${held}`);
     return { outcome: { kind: "left", reason: held }, check, recorded: null };
   }
-  const outcome = mergeBranch({ cwd: args.cwd, branch: args.branch, into: args.into, pr_url: check.task?.pr_url ?? null, title: check.task?.title, exec: args.exec });
+  // Asked again of the head that lands: a Ship covers what its card showed, and a Drop waits once this says yes.
+  const { askLanding, confirmInGit, postWithHead, takeLandingBack, uncoveredShip } = await import("./workflow/landingAsk.js");
+  const exec = args.exec ?? defaultExec;
+  const head = exec("git", ["rev-parse", `origin/${args.branch}`], args.cwd).stdout.trim();
+  let refused: string | null = null, mark: number | undefined;
+  try {
+    check = (await postWithHead(args.post, "/cli/line/merge/check", { run_id: args.run_id }, head)) as MergeCheck;
+    refused = !check.allowed ? check.reason ?? "not allowed" : uncoveredShip(exec, args.cwd, args.into, check.authorized?.shown, head);
+    if (!refused) ({ no: refused, mark } = await askLanding(args.post, args.run_id, head, confirmInGit(exec, args.cwd, args.into, head)));
+  } catch (err: any) { refused = err?.message ?? String(err); }
+  if (refused) {
+    log(`merge left to a person: ${refused}`);
+    return { outcome: { kind: "left", reason: refused }, check, recorded: null };
+  }
+  const outcome = mergeBranch({ cwd: args.cwd, branch: args.branch, into: args.into, pr_url: check.task?.pr_url ?? null, title: check.task?.title, expected: head, exec: args.exec });
   if (outcome.kind === "left") {
+    await takeLandingBack(args.post, args.run_id, head, mark);
     log(`merge left to a person: ${outcome.reason}`);
     return { outcome, check, recorded: null };
   }

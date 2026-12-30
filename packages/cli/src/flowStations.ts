@@ -5,6 +5,16 @@ import type { Command } from "commander";
 import { spawnSync } from "./proc.js";
 import type { FlowDeps } from "./flowCommand.js";
 import type { MergeProof } from "./workflow/prStation.js";
+import { changeRefOf } from "@codecast/shared/contracts/codeChange";
+import { choiceOption } from "./argChecks.js";
+import { fileFindings, findingLines } from "./reviewFindings.js";
+import { stdinText } from "./sendBody.js";
+import { sayOnRun, type RunCall } from "./workflow/runChange.js";
+import { runSpeakingOn } from "./workflow/runNoteCmd.js";
+
+/** cliPost as sayOnRun takes it: null for a refusal, whose words go in `said`. */
+const quietPost = (deps: Pick<FlowDeps, "cliPost">, said: string[] = []): RunCall => (route, body) =>
+  deps.cliPost(route, body, { throwOnError: true }).catch((err) => { said.push(err instanceof Error ? err.message : String(err)); return null; });
 
 /**
  * A waiting station's lines on its card. A post that fails is logged and the wait goes on: without throwOnError the
@@ -175,7 +185,7 @@ export function registerFlowStations(flow: Command, deps: FlowDeps): Command {
       await recordRunLanding(deps, { run_id: opts.run ?? process.env.run_id, repository, sha: opts.head });
     });
 
-  // And its rebases: a review of the head before covers the head after only once the run holds the link (orgLineMerge.coveredHeads).
+  // And its rebases: a review of the head before covers the head after only once the run holds the link (orgLineMerge.coversHead).
   flow
     .command("record-rebase")
     .description("From a station's script: record that it rebased the pull request's head (or the landing commit) from one commit to another, before it pushes the rebase, so the review of the first covers the second and a refreeze of the change takes the rebased worktree as the run's own. A report that fails is printed and exits 0, so it never fails the station")
@@ -267,29 +277,52 @@ export function registerFlowStations(flow: Command, deps: FlowDeps): Command {
   flow
     .command("review-verdict")
     .description("From a change flow's reviewer session: record the verdict and the head it read on the run, which a merge's clearance needs. The session names itself from its environment; the server finds the run and reviewer station it runs as")
-    .requiredOption("--verdict <verdict>", "ship, changes or rejected")
-    .requiredOption("--head <sha>", "The pull request head the review read (40 hex characters)")
+    .requiredOption("--verdict <verdict>", "ship, changes or rejected (approve and reject read as ship and rejected)")
+    .requiredOption("--head <sha>", "The commit the review read (40 hex characters)")
+    .option("--note <text>", stdinText("The review itself, kept on the run's change beside the verdict"))
     .option("--round <id>", "The review round, as pr.json names it")
     .option("--run <id>", "The run, when this session reviews for more than one (default: $run_id)")
     .option("--node <id>", "The reviewer station's id, when the session runs more than one")
     .option("--mechanism <answer>", "true or false: whether the change is a mechanism (a mistake that reaches many people and cannot be undone). Left out, the review has not said, and an approval status waits on it")
-    .action(async (opts: { verdict: string; head: string; round?: string; run?: string; node?: string; mechanism?: string }) => {
+    .action(async (opts: { verdict: string; head: string; round?: string; run?: string; node?: string; note?: string; mechanism?: string }) => {
       if (opts.mechanism !== undefined && opts.mechanism !== "true" && opts.mechanism !== "false") { console.error("--mechanism is true or false"); process.exit(1); }
       const session = deps.callingSession();
       if (!session) { console.error("no session: the review verdict is recorded from inside the reviewer station's own session"); process.exit(1); }
       // The run read by its id, when the station knows it: the server's fallback reads the session's own run pointers.
       const runId = opts.run ?? process.env.run_id;
+      const verdict = opts.verdict === "approve" ? "ship" : opts.verdict === "reject" ? "rejected" : opts.verdict;
       try {
         const r = await deps.cliPost("/cli/workflow-runs/review-verdict", {
-          session_id: session, verdict: opts.verdict, head_sha: opts.head,
+          ...(opts.note ? { note: opts.note } : {}), session_id: session, verdict, head_sha: opts.head,
           ...(opts.round ? { round: opts.round } : {}), ...(runId ? { run_id: runId } : {}), ...(opts.node ? { node_id: opts.node } : {}),
           ...(opts.mechanism !== undefined ? { mechanism: opts.mechanism === "true" } : {}),
         }, { throwOnError: true });
-        console.log(`recorded ${opts.verdict} on ${opts.head.slice(0, 10)} for ${r?.node_id ?? "the reviewer station"}`);
+        const { said, warned } = findingLines(await fileFindings((route, body) => deps.cliPost(route, body, { throwOnError: true }), opts.note, { task_id: r.task_id, change_id: r.change_id, run_id: r.run_id, conversation_id: session, cwd: deps.realCwd() }), "the change");
+        console.log(`recorded ${verdict} on ${opts.head.slice(0, 10)} for ${r?.node_id ?? "the reviewer station"}`);
+        for (const line of [...(said ? [said] : []), ...warned]) console.log(line);
       } catch (err) {
         console.error(`the review verdict was not recorded: ${err instanceof Error ? err.message : String(err)}`);
         process.exit(1);
       }
+    });
+
+  // What a run says of its work (convex lib/runNotes.ts noteOnRun): on its change, and on its task what followers hear.
+  flow
+    .command("note <text>")
+    .description("From a run's station: say something on the change the run carries, with a copy of a blocker or a review on its task; a run with no change says it on its task")
+    .option("-t, --type <type>", "Kind: blocker, progress, review, note", choiceOption(["blocker", "progress", "review", "note"]), "note")
+    .option("--on <ref>", "The change (chg-N) or task (ct-N) to say it on (default: the run's own, $change_id and $task_id)")
+    .option("--run <id>", "The run that says it (default: $run_id, for its own change)")
+    .action(async (text: string, opts: { type: "blocker" | "progress" | "review" | "note"; on?: string; run?: string }) => {
+      const fail = (why: string): never => { console.error(why); process.exit(1); };
+      const change = opts.on ? changeRefOf(opts.on) : process.env.change_id;
+      const task = opts.on ? (/^ct-\d+$/i.test(opts.on) ? opts.on : undefined) : process.env.task_id;
+      if (!change && !task) return fail(opts.on ? `${opts.on} is not a change or a task` : "no change or task to say it on: outside a run's station name one with --on chg-N");
+      const from = deps.callingSession();
+      const said: string[] = [];
+      const at = await sayOnRun(quietPost(deps, said), { changeId: change || undefined, taskId: task || undefined, runId: opts.run ?? (opts.on ? runSpeakingOn(opts.on) : process.env.run_id) }, { kind: opts.type, text, ...(from ? { from } : {}) });
+      if (!at) return fail(`Not said: ${said.at(-1) ?? "the server did not take it"}`);
+      console.log(`Noted on ${at === "both" ? `${change} and its task` : at === "change" ? change : task}`);
     });
   return flow;
 }

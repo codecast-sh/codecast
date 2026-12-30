@@ -98,6 +98,7 @@ describe("isHandoffEligiblePath", () => {
     expect(isHandoffEligiblePath("/tasks")).toBe(true);
     expect(isHandoffEligiblePath("/repo")).toBe(true);
     expect(isHandoffEligiblePath("/changes")).toBe(true);
+    expect(isHandoffEligiblePath("/edition")).toBe(true);
   });
 
   test("blocks the marketing site — the root is the landing page, not an app route", () => {

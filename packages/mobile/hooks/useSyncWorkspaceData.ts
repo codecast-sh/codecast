@@ -6,6 +6,7 @@ import { useSyncNamedProjects } from "@codecast/web/hooks/useSyncProjects";
 import { useSyncOrgTreeFeeder } from "@codecast/web/hooks/useSyncOrgTree";
 import { useSyncViewerRoles } from "@codecast/web/hooks/useSyncViewerRoles";
 import { useSyncUserRepoIcons } from "@codecast/web/hooks/useSyncUserRepoIcons";
+import { useSyncCodeChanges } from "@codecast/web/hooks/useCodeChanges";
 import { useSyncProjectRepoLinks } from "@codecast/web/hooks/useSyncProjectRepoLinks";
 import { useSyncIssueSyncSources } from "@codecast/web/hooks/useSyncIssueSyncSources";
 import { useSyncSavedViews } from "@codecast/web/hooks/useSyncSavedViews";
@@ -34,6 +35,9 @@ export function useSyncWorkspaceData(): void {
     { liveLoadingScope: "projects" },
   );
   useSyncNamedProjects();
+  // The workspace's code changes: every open one and the ones that moved last, so a pill, a linked row and /changes paint
+  // from the store.
+  useSyncCodeChanges();
   useSyncOrgTreeFeeder();
   // Every role the viewer can see, the one home of a role's face (lib/roleRows).
   useSyncViewerRoles();

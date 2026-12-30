@@ -77,8 +77,9 @@ export const forPullRequest = query({
 const RECENT_RUNS = 120;
 
 /**
- * A team's sessions' newest change runs, one per session (the newest it started or whose change is its own): what an inbox card reads to say
- * where the session's change is. Runs of other flows a session started (a deploy, a line run) are left out.
+ * A team's sessions' newest change runs, one per session (the newest it started or whose change is its own) and one per
+ * change (chg-N), whoever started it: what an inbox card reads to say where the session's change is, and what a list of
+ * changes reads of each. Runs of other flows a session started (a deploy, a line run) are left out.
  */
 export const forTeam = query({
   args: { team_id: v.id("teams") },
@@ -92,11 +93,11 @@ export const forTeam = query({
     const seen = new Set<string>();
     const picked: any[] = [];
     for (const r of runs) {
-      // It speaks for the session that started it and for the one whose change it carries.
-      const sessions = [r.spawner_conversation_id, r.subject_conversation_id].filter(Boolean).map(String).filter((id) => !seen.has(id));
-      if (!sessions.length || r.run_kind === "workflow") continue;
+      // It speaks for the session that started it for the one whose change it carries, and for that change.
+      const about = [r.spawner_conversation_id, r.subject_conversation_id, r.change_id].filter(Boolean).map(String).filter((id) => !seen.has(id));
+      if (!about.length || r.run_kind === "workflow") continue;
       if (!(await countsAsChangeRun(ctx, r, reads)) || !(await canReadRun(ctx, userId, r))) continue;
-      for (const id of sessions) seen.add(id);
+      for (const id of about) seen.add(id);
       picked.push(r);
     }
     // The same rows every run feed writes (one home: workflowRuns), so an inbox card and a run card read one run.
