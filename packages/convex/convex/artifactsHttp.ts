@@ -780,14 +780,15 @@ export const manage = httpAction(async (ctx, request) => {
 /** `cast publish set <page> --team`, and --public for a list: close one of the caller's own pages to its decision's team, or
  *  open it again. Says how the page stood and what was done; `dry_run` stops before the change. */
 export const setAudience = action({
-  args: { api_token: v.string(), slug: v.string(), audience: v.union(v.literal("team"), v.literal("public")), dry_run: v.optional(v.boolean()) },
+  args: { api_token: v.string(), slug: v.string(), audience: v.union(v.literal("team"), v.literal("public")), dry_run: v.optional(v.boolean()), from_list: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<any> => {
     const who = await ctx.runQuery(internal.artifacts.verify, { api_token: args.api_token });
     if (!who) throw new Error("Unauthorized");
     const artifact_id = await ctx.runQuery(internal.artifacts.ownPage, { user_id: who.user_id, slug: args.slug });
     if (!artifact_id) return { slug: args.slug, result: "not_found" };
-    const { page } = await ctx.runMutation(internal.artifacts.applyManage, { artifact_id, audience: args.audience, dry_run: args.dry_run });
+    const { page } = await ctx.runMutation(internal.artifacts.applyManage, { artifact_id, audience: args.audience, dry_run: args.dry_run, from_list: args.from_list });
     const { skip, done, ...row } = page!;
+    if (skip === "not_known") return { slug: args.slug, result: "not_known", note: "This page was not closed. Close pages one by one by name." };
     const word = args.audience === "team" ? (done ? "closed" : "would_close") : done ? "opened" : "would_open";
     return { ...row, result: skip ?? word };
   },

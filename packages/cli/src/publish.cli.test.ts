@@ -45,6 +45,7 @@ beforeAll(async () => {
         const body = JSON.parse(text);
         asked.push(body);
         const skip = body.slug === "locked1" ? "own_lock" : body.slug === "gone99" ? "not_found" : null;
+        if ((body.slug === "many21" || (body.slug === "late21" && !body.dry_run)) && body.from_list && body.audience === "team") return res.end(JSON.stringify({ slug: body.slug, result: "not_known", note: "This page was not closed. Close pages one by one by name." }));
         if (body.slug === "empty1") return res.end("");
         if (body.slug === "broken") return res.end(JSON.stringify({ error: "Uncaught Error: the server gave up" }));
         return res.end(JSON.stringify({ slug: body.slug, title: `Page ${body.slug}`, gate: "none", teams: ["Studio"], ...(body.slug === "many21" ? { older_decisions: 1 } : {}), last_viewed_at: body.slug === "warm11" ? Date.now() : 1, result: skip ?? (body.dry_run ? "would_close" : body.audience === "team" ? "closed" : "opened") }));
@@ -215,7 +216,7 @@ test("a list leaves open what another decision shows, in the dry run and in the 
   const dry = await castPublish(["set", "-", "--team", "--dry-run", "--json"], list);
   expect(looked.map((b) => [b.slugs, b.next, b.closed_so_far])).toEqual([[["plain1", "plain2", "locked1", "warm11"], undefined, 0], [["plain1", "plain2", "locked1", "warm11"], "on", 0]]);
   expect(rows(dry.out).map((r: any) => [r.slug, r.result])).toEqual([["locked1", "own_lock"], ["plain1", "would_close"], ["plain2", "shown_elsewhere"], ["warm11", "would_close"]]);
-  expect([dry.code, dry.err.includes("teams you are in"), dry.err.includes("can't be seen")]).toEqual([0, true, true]);
+  expect([dry.code, dry.err.includes("decisions you may read"), dry.err.includes("addressed to you")]).toEqual([0, true, true]);
 
   // Asked with a decision since the dry run: the real run finds it, although it is given the dry run's own answer.
   look = (body) => ({ body: { shown: ["plain2", "warm11"].filter((s) => body.slugs.includes(s)), next: null } });
@@ -247,7 +248,7 @@ test("after closing, a list is looked over once more, and what a decision shows 
   looked = [];
   look = () => (looked.length === 1 ? nothingShown() : { status: 400, body: { error: "Uncaught Error: gave up" } });
   const cut = await castPublish(["set", "-", "--team"], "plain1\nplain2\n");
-  expect([cut.code, cut.err.includes("Could not look a second time")]).toEqual([1, true]);
+  expect([cut.code, cut.err.includes("Could not finish checking the list")]).toEqual([1, true]);
 
   looked = [];
   look = nothingShown;
@@ -261,9 +262,11 @@ test("a list leaves open a page with more decisions than a closed one holds; nam
   for (const dry of [["--dry-run"], []]) {
     asked = [];
     const run = await castPublish(["set", "-", "--team", "--json", ...dry], "plain1\nmany21\n");
-    expect(rows(run.out).map((r: any) => [r.slug, r.result])).toEqual([["many21", "too_many_decisions"], ["plain1", dry.length ? "would_close" : "closed"]]);
+    expect(rows(run.out).map((r: any) => [r.slug, r.result])).toEqual([["many21", "not_known"], ["plain1", "not_known"]]);
     expect(asked.filter((b) => b.slug === "many21").every((b) => b.dry_run)).toBe(true);
-    expect(run.code).toBe(0);
+    expect(run.code).toBe(1);
+    expect(run.err).toContain("Nothing was closed. Close pages one by one by name.");
+    expect(asked.every((b) => b.dry_run)).toBe(true);
   }
   asked = [];
   await castPublish(["set", "many21", "--team"], "");
@@ -281,8 +284,38 @@ test("a look that stops halfway closes nothing: what it found is said, and every
     look = (body) => (body.next ? second() : { body: { shown: ["plain2"], next: "on" } });
     asked = [];
     const run = await castPublish(["set", "-", "--team", "--json"], "plain1\nplain2\n");
-    expect([name, run.code, rows(run.out).map((r: any) => [r.slug, r.result])]).toEqual([name, 1, [["plain1", "not_known"], ["plain2", "shown_elsewhere"]]]);
+    expect([name, run.code, rows(run.out).map((r: any) => [r.slug, r.result])]).toEqual([name, 1, [["plain1", "not_known"], ["plain2", "not_known"]]]);
     expect(asked.every((b) => b.dry_run)).toBe(true);
-    expect(run.err).toContain("Could not look through every decision");
+    expect(run.err).toContain("Nothing was closed. Close pages one by one by name.");
   }
 }, 90_000);
+
+
+test("an inconclusive scan and a list limit give identical answers, and a named close still works", async () => {
+  const list = "plain1\nmany21\n";
+  const reports: Array<{ out: string; err: string; code: number | null }> = [];
+  for (const unknown of [true, false]) {
+    asked = [];
+    look = () => ({ body: { shown: [], next: null, not_known: unknown } });
+    const run = await castPublish(["set", "-", "--team", "--json"], list);
+    reports.push(run);
+    expect(run.code).toBe(1);
+    expect(asked.every((body) => body.dry_run)).toBe(true);
+    expect(rows(run.out)).toEqual(["many21", "plain1"].map((slug) => ({ slug, result: "not_known", note: "This page was not closed. Close pages one by one by name." })));
+  }
+  expect(reports[0]).toEqual(reports[1]);
+  asked = [];
+  expect((await castPublish(["set", "plain1", "--team"], "")).code).toBe(0);
+  expect(sent()).toEqual([["plain1", "team", false]]);
+}, 60_000);
+
+
+test("a late list refusal keeps earlier closed rows honest and returns failure", async () => {
+  asked = [];
+  const run = await castPublish(["set", "-", "--team", "--json"], "plain1\nlate21\n");
+  expect(rows(run.out)).toContainEqual({ slug: "late21", result: "not_known", note: "This page was not closed. Close pages one by one by name." });
+  expect(rows(run.out).find((r: any) => r.slug === "plain1").result).toBe("closed");
+  expect(run.code).toBe(1);
+  expect(run.err).not.toContain("Nothing was closed");
+  expect(asked.filter((b) => !b.dry_run).every((b) => b.from_list)).toBe(true);
+}, 60_000);
