@@ -1345,6 +1345,8 @@ A session counts as doing something while it is in a turn, parked on checked
 background work, or active in the last 15 minutes; one that pinned `dormant`
 has two hours. An open but idle session does not hold the change. Only a session
 the run's owner may message, and whose account may read the run, hears of it.
+A new session starts only when the run's account may still work on the task;
+otherwise a person who can read the task is told it is theirs.
 `--then replaced` and a person's own cancel owe nothing. The record of how long
 a change is owed and what was tried goes on over resumes and newer runs, and
 ends when the change lands, its task closes or its newest run is given up: what is
