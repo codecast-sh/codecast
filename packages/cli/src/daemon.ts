@@ -320,7 +320,7 @@ import {
   type ProcessOwnership,
   type ProcessSessionClaim,
 } from "./sessionProcessMatcher.js";
-import { isSharedCodexServer } from "./codexSharedServer.js";
+import { codexSessionBusy, isSharedCodexServer, NO_SHARED_SERVER_FLAG, resumedOutsideSharedServer } from "./codexSharedServer.js";
 import { getPosition, setPosition } from "./positionTracker.js";
 import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
@@ -26887,7 +26887,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     effort: opts?.effort,
     forkFromSessionId,
     stableRulesFile,
-    args: [getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath)].filter(Boolean).join(" "),
+    args: [getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath), agentType === "codex" && resumedOutsideSharedServer.has(requestedId) && NO_SHARED_SERVER_FLAG].filter(Boolean).join(" "),
     permFlags: getPermissionFlags(agentType, config),
   });
   if (nonClaudeResumeCmd !== null) {
@@ -27074,6 +27074,14 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
             if (fatalReason) resumeFatalReasons.set(requestedId, fatalReason);
             logDelivery(`Auto-resume FATAL for ${shortId}: agent crashed. Pane: ${agentPane.slice(0, 300)}`);
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
+            const busy = agentType === "codex" ? codexSessionBusy(agentPane) : null;
+            if (busy === "closing" && !resumedOutsideSharedServer.has(requestedId)) {
+              resumedOutsideSharedServer.add(requestedId);
+              logDelivery(`Codex's shared server will not let go of ${shortId}; resuming outside it`);
+              return await autoResumeSessionInner(requestedId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
+            }
+            // The transcript is fine and may be open elsewhere: retry later, never rebuild it.
+            if (busy) noteResumeCancelled(requestedId);
             return false;
           }
           // The resume exited straight back to a bare shell (Claude prints "Resume this
