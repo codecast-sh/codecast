@@ -2,13 +2,16 @@
 // and the one mounted SessionDoneHost (components/inbox/SessionActions) reviews
 // it and ends the sessions. The review outlives the card or menu that asked.
 
-const listeners = new Set<(ids: string[]) => void>();
+/** `ask`: the surface lists sessions the inbox may not hold, so what stopping them loses is read from the server first. */
+export type DoneOptions = { ask?: boolean };
 
-export function subscribeDone(listener: (ids: string[]) => void) {
+const listeners = new Set<(ids: string[], opts: DoneOptions) => void>();
+
+export function subscribeDone(listener: (ids: string[], opts: DoneOptions) => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
 
-export function requestDone(ids: string[]) {
-  if (ids.length) for (const listener of listeners) listener(ids);
+export function requestDone(ids: string[], opts: DoneOptions = {}) {
+  if (ids.length) for (const listener of listeners) listener(ids, opts);
 }

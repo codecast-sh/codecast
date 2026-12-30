@@ -596,3 +596,40 @@ test("the gather reads the nested group once: the in-flight scan's read feeds th
   // The real path: the Close scan's read feeds the children; the inbox's own classifier reads the group once more for its producing rollup.
   expect(reads).toEqual({ groupReads: 2, children: 3 });
 });
+
+describe("stopLosses: what a Done would cut off, read before it stops anything", () => {
+  async function world() {
+    const t = convexTest(schema, allModules);
+    const ids = await t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "Riley" } as any);
+      const other = await ctx.db.insert("users", { name: "Sam" } as any);
+      const conv = (session_id: string, extra: object) => ctx.db.insert("conversations", { user_id: user, is_private: true, agent_type: "claude_code", status: "active", session_id, started_at: 1, updated_at: NOW - 60 * 60_000, message_count: 3, last_message_role: "assistant", title: session_id, ...extra } as any);
+      const live = (conversation_id: any, session_id: string, agent_status: string) => ctx.db.insert("managed_sessions", { session_id, conversation_id, user_id: user, agent_status, agent_status_updated_at: Date.now(), last_heartbeat: Date.now() } as any);
+      const lead = await conv("lead", { has_pending_messages: true });
+      await live(lead, "lead", "idle");
+      const worker = await conv("worker", { is_subagent: true, parent_conversation_id: lead, updated_at: Date.now() });
+      await live(worker, "worker", "working");
+      await conv("finished", { is_subagent: true, parent_conversation_id: lead, status: "completed" });
+      await conv("stopped", { is_subagent: true, parent_conversation_id: lead, inbox_killed_at: 5, inbox_dismissed_at: 5 });
+      await conv("released", { parent_conversation_id: lead, parent_released_at: 5, spawned_by_conversation_id: lead });
+      const quiet = await conv("quiet", {});
+      return { user, other, lead, quiet };
+    });
+    const as = (id: any) => t.withIdentity({ subject: `${id}|s` });
+    return { ...ids, as };
+  }
+
+  test("the session's queue and its worker's turn are both named; a killed or released worker is not", async () => {
+    const w = await world();
+    const out = await w.as(w.user).query(api.closeAdvice.stopLosses, { conversation_id: String(w.lead) });
+    expect(out!.map((l) => [l.title, l.reason, l.queued]).sort()).toEqual([["finished", null, false], ["lead", null, true], ["worker", "live", false]]);
+    const quiet = await w.as(w.user).query(api.closeAdvice.stopLosses, { conversation_id: String(w.quiet) });
+    expect(quiet!.map((l) => [l.reason, l.queued])).toEqual([[null, false]]);
+  });
+
+  test("someone else's session, or an id that is none, answers nothing", async () => {
+    const w = await world();
+    expect(await w.as(w.other).query(api.closeAdvice.stopLosses, { conversation_id: String(w.lead) })).toBeNull();
+    expect(await w.as(w.user).query(api.closeAdvice.stopLosses, { conversation_id: "nope" })).toBeNull();
+  });
+});

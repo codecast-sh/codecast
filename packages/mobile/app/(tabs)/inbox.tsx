@@ -42,7 +42,7 @@ import { bootMark } from '@/lib/bootProfile';
 import { MenuButton } from '@/components/nav/MenuButton';
 import { holdKill, showNotice, useUndoBar } from '@/lib/undoBar';
 import { appAlert, showActionSheet } from '@/lib/popups';
-import { reviewedKill } from '@/lib/sessionVerbs';
+import { offersDone, reviewedKill } from '@/lib/sessionVerbs';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
@@ -306,6 +306,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     const tasks = Object.values(useInboxStore.getState().agentTasks ?? {}) as TaskRow[];
     reviewedKill(session as any, tasks, {
       sessions: useInboxStore.getState().sessions,
+      facts: { pending: useInboxStore.getState().pendingMessages },
       hold: holdKill,
       ask: (review, confirm) => appAlert(review.title, review.message, [
         { text: review.keep, style: 'cancel' },
@@ -330,7 +331,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       { label: 'Label…', icon: 'tag', onPress: () => openLabelPicker(session) },
       ...workspaceSheetItems(session),
       { label: isDimmed(session) ? 'Undim' : 'Dim until something happens', icon: 'sun', onPress: () => store.dimSession(session._id) },
-      { label: 'Done', detail: 'Stop work and keep the transcript', icon: 'x', onPress: kill },
+      ...(offersDone(session) ? [{ label: 'Done', detail: 'Stop work and keep the transcript', icon: 'x' as const, onPress: kill }] : []),
     ]);
   }, [handlePin, handleStash, openLabelPicker, reviewedKillOf]);
 
@@ -642,7 +643,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       onOpen={openSession}
       onRestore={handleRestore}
       onKill={reviewedKillOf}
-      onKillAllStashed={() => confirmKillAllStashed(killAllIds(filteredStashed))}
+      onKillAllStashed={() => confirmKillAllStashed(killAllIds(filteredStashed.filter(offersDone)))}
     />
   ), [schedulePartition, filteredStashed, stashedCards, filteredKilled, openSession, handleRestore, confirmKillAllStashed, heldKillId, reviewedKillOf]);
 

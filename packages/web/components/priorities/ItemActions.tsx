@@ -47,7 +47,7 @@ export function ItemActions({ item }: { item: ItemLine }) {
     return (
       <>
         <SnoozeButton onPick={(until) => then(() => s().snoozeSession(id, until))} />
-        <RowAct label="Done" act="done" icon={<X className={ICON} />} onClick={() => then(() => requestDone([id]))} />
+        <RowAct label="Done" act="done" icon={<X className={ICON} />} onClick={() => then(() => requestDone([id], { ask: true }))} />
         {high}
       </>
     );
@@ -80,7 +80,7 @@ export function ClearFinished({ model }: { model: PriorityModel }) {
   const convex = useConvex();
   const ids = finishedSessions(model);
   if (!ids.length) return null;
-  const finish = () => { void holdSessions(convex, ids.map((i) => i.id)).then(requestDone); };
+  const finish = () => { void holdSessions(convex, ids.map((i) => i.id)).then((held) => requestDone(held, { ask: true })); };
   const n = ids.length;
   return (
     <span data-row-actions className="inline-flex [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden" onClick={stop} onKeyDown={stop}>
