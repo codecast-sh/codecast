@@ -6,6 +6,7 @@ import { openIconLegend } from "../lib/iconLegend";
 import { toast } from "sonner";
 import { isForeignSession } from "../lib/liveEntities";
 import { resolvePaletteTarget } from "../lib/paletteTarget";
+import { sessionVerbAccessIn } from "../lib/sessionVerbAccess";
 
 import { useCallback, useRef } from "react";
 import { useEventListener } from "../hooks/useEventListener";
@@ -74,9 +75,10 @@ export function focusedActionSessionId(
 export function rowVerbTarget(
   store: Parameters<typeof focusedActionSessionId>[0],
   isOnInboxPage: boolean,
+  opts?: { foreignOk?: boolean },
 ): { ids: string[]; advance: boolean } | null {
   const focused = focusedActionSessionId(store, isOnInboxPage);
-  const ids = rowVerbIds(focused);
+  const ids = rowVerbIds(focused, opts);
   return ids.length ? { ids, advance: ids.length === 1 && ids[0] === focused } : null;
 }
 
@@ -231,8 +233,8 @@ export function useGlobalShortcutActions() {
   // implementation shared with the triage bar's buttons, so a chord and its
   // button can never diverge (advance order, drill-in close, milestones).
   const triage = useTriageActions(isOnInboxPage);
-  const target = useCallback(() =>
-    rowVerbTarget(useInboxStore.getState(), isOnInboxPage), [isOnInboxPage]);
+  const target = useCallback((opts?: { foreignOk?: boolean }) =>
+    rowVerbTarget(useInboxStore.getState(), isOnInboxPage, opts), [isOnInboxPage]);
 
   // One press, one gesture. A multi-session target comes only from a bulk
   // context menu, and goes through that menu's own handler where it has one
@@ -245,8 +247,10 @@ export function useGlobalShortcutActions() {
     removed: boolean,
     single: (id: string, advance: boolean) => void,
     bulk?: (ids: string[]) => void,
+    // The verb is any reader's (rename, pin, label, unread), so a teammate's menu offers it too.
+    opts?: { foreignOk?: boolean },
   ) => {
-    const t = target();
+    const t = target(opts);
     if (!t) return;
     if (t.ids.length === 1) single(t.ids[0]!, t.advance);
     else if (bulk) bulk(t.ids);
@@ -255,7 +259,7 @@ export function useGlobalShortcutActions() {
   }, [target]);
 
   useShortcutAction('session.pin', useCallback(() => {
-    runVerb(false, (id) => triage.pin(id), (ids) => toggleSessionsLikeFirst(ids, "pin"));
+    runVerb(false, (id) => triage.pin(id), (ids) => toggleSessionsLikeFirst(ids, "pin"), { foreignOk: true });
   }, [runVerb, triage]));
 
   // Leave the row lit. Deliberately NOT a triage verb: it moves
@@ -266,7 +270,7 @@ export function useGlobalShortcutActions() {
       for (const id of ids) useInboxStore.getState().markSessionUnread(id);
       toast.success("Marked unread");
     };
-    runVerb(false, (id) => mark([id]), mark);
+    runVerb(false, (id) => mark([id]), mark, { foreignOk: true });
   }, [runVerb]));
 
   useShortcutAction('session.stash', useCallback(() => {
@@ -313,12 +317,12 @@ export function useGlobalShortcutActions() {
     runVerb(false, (id) => {
       const store = useInboxStore.getState();
       const session = store.sessions[id] ?? store.conversations[id];
-      if (session) store.openSessionRename(session);
-    });
+      if (session && sessionVerbAccessIn(store, id).annotate) store.openSessionRename(session);
+    }, undefined, { foreignOk: true });
   }, [runVerb]));
 
   useShortcutAction('session.moveToBucket', useCallback(() => {
-    runVerb(false, (id) => triage.label(id));
+    runVerb(false, (id) => triage.label(id), undefined, { foreignOk: true });
   }, [runVerb, triage]));
 
   useShortcutAction('view.switch', useCallback(() => {

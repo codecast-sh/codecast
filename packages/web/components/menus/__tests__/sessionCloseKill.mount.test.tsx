@@ -1,7 +1,9 @@
 // The session menu's Close and Kill, and the selection's Kill, mounted: Close
 // is one press; Kill ends at once when nothing is lost and asks first
 // (killReviewOf) when it would cancel a trigger, drop queued messages or cut a
-// turn off.
+// turn off. Move to workspace asks before it shares.
+// Also the menu a search result opens before its session was ever opened
+// (lib/searchSessionMenu).
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
@@ -33,6 +35,7 @@ const React = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { SessionMenuItems } = await import("../ObjectContextMenus");
+const { searchSessionMenu } = await import("../../../lib/searchSessionMenu");
 const { KillSelection } = await import("../../BulkMoveSessions");
 const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import("../../ui/dropdown-menu");
 type InboxSession = import("../../../store/inboxStore").InboxSession;
@@ -56,12 +59,12 @@ beforeEach(() => {
 });
 afterEach(async () => { await React.act(async () => root.unmount()); await tick(); w.document.body.innerHTML = '<div id="root"></div>'; });
 
-async function openMenu(session: InboxSession) {
+async function openMenu(session: InboxSession, isForeign = false) {
   await React.act(async () => root.render(
     <DropdownMenu open>
       <DropdownMenuTrigger asChild><button type="button">open</button></DropdownMenuTrigger>
       <DropdownMenuContent>
-        <SessionMenuItems session={session} onClose={() => calls.push("close")} onKill={() => calls.push("kill")} />
+        <SessionMenuItems session={session} isForeign={isForeign} onClose={() => calls.push("close")} onKill={() => calls.push("kill")} />
       </DropdownMenuContent>
     </DropdownMenu>,
   ));
@@ -100,6 +103,94 @@ describe("the session menu", () => {
     expect(itemNamed("Close")).toBeUndefined();
     expect(itemNamed("Kill session")).toBeDefined();
   });
+});
+
+describe("Move to workspace", () => {
+  const TEAM = "kn700000000000000000000000000001";
+  const ID = "jx700000000000000000000000000008";
+  const realMove = useInboxStore.getState().moveSessionToWorkspace;
+  const openWorkspaces = async (extra: Record<string, unknown>) => {
+    useInboxStore.setState({ teams: [{ _id: TEAM, name: "Acme" }], moveSessionToWorkspace: (id: string, team: string | null) => calls.push(`move ${id} ${team}`) } as any);
+    await openMenu(row(ID, extra));
+    await press(itemNamed("Move to workspace")!);
+    await tick();
+  };
+  afterEach(() => { useInboxStore.setState({ teams: [], moveSessionToWorkspace: realMove } as any); });
+
+  test("a team asks first: cancel moves nothing, confirm moves it once", async () => {
+    await openWorkspaces({ is_private: true });
+    await press(itemNamed("Acme")!);
+    await tick();
+    expect(calls).toEqual([]);
+    expect(q("[data-switch-review]")!.textContent).toContain("Everyone in Acme");
+    await press(q("[data-switch-cancel]")!);
+    await tick();
+    expect(q("[data-switch-review]")).toBeNull();
+    expect(calls).toEqual([]);
+
+    if (!itemNamed("Acme")) { await press(itemNamed("Move to workspace")!); await tick(); }
+    await press(itemNamed("Acme")!);
+    await tick();
+    await press(q("[data-switch-confirm]")!);
+    expect(calls).toEqual([`move ${ID} ${TEAM}`]);
+  });
+
+  test("Personal is one press", async () => {
+    await openWorkspaces({ is_private: false, team_id: TEAM });
+    await press(itemNamed("Personal")!);
+    expect(q("[data-switch-review]")).toBeNull();
+    expect(calls).toEqual([`move ${ID} null`]);
+  });
+});
+
+// The first right-click on a search result, with nothing about the session cached.
+describe("a search result nobody opened yet", () => {
+  // An id per test that writes: a name written to one stays held for it.
+  const ID = "jx700000000000000000000000000001";
+  const hit = (isOwn: boolean, id: string) => searchSessionMenu({ conversationId: id, title: "Found", isOwn });
+  const store = () => useInboxStore.getState() as any;
+  const openHit = async (isOwn: boolean, id = ID) => { const { session, isForeign } = hit(isOwn, id); await openMenu(session, isForeign); };
+
+  test("a teammate's offers Rename, Pin, Label and Mark unread, and none that move the owner's card", async () => {
+    await openHit(false);
+    for (const name of ["Mark unread", "Pin session", "Label", "Rename"]) expect(itemNamed(name)).toBeDefined();
+    for (const name of ["Close", "Kill session"]) expect(itemNamed(name)).toBeUndefined();
+    // Nothing joins the inbox for having been searched.
+    expect(store().sessions[ID]).toBeUndefined();
+  });
+
+  test("Pin puts a teammate's in my sidebar", async () => {
+    const ui = store().clientState.ui;
+    useInboxStore.setState({ clientState: { ...store().clientState, ui: { ...ui, sidebar_pins: [] } } } as any);
+    await openHit(false);
+    await press(itemNamed("Pin session")!);
+    expect(store().clientState.ui.sidebar_pins).toEqual([{ kind: "session", id: ID, label: "Found" }]);
+  });
+
+  test("Pin on my own pins it, and the next menu unpins it", async () => {
+    const mine = "jx700000000000000000000000000002";
+    await openHit(true, mine);
+    await press(itemNamed("Pin session")!);
+    expect(store().conversations[mine].inbox_pinned_at).toBeGreaterThan(0);
+    await React.act(async () => root.render(null));
+    await openHit(true, mine);
+    expect(itemNamed("Pin session")).toBeUndefined();
+    await press(itemNamed("Unpin session")!);
+    expect(store().conversations[mine].inbox_pinned_at).toBeNull();
+    expect(store().sessions[mine]).toBeUndefined();
+  });
+
+  for (const [whose, isOwn, id] of [["a teammate's", false, "jx700000000000000000000000000003"], ["my own", true, "jx700000000000000000000000000004"]] as const) {
+    test(`Rename opens on ${whose} and the new name is written, marked as a person's`, async () => {
+      await openHit(isOwn, id);
+      await press(itemNamed("Rename")!);
+      expect(store().palette).toMatchObject({ open: true, initialMode: "rename", targetType: "session" });
+      expect(store().palette.targets[0]).toMatchObject({ _id: id, title: "Found" });
+      store().renameSession(id, "Named");
+      expect(store().conversations[id]).toMatchObject({ title: "Named", title_is_custom: true });
+      store().closePalette();
+    });
+  }
 });
 
 describe("KillSelection", () => {

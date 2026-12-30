@@ -17,6 +17,7 @@ import { SessionQuerySuggestList } from "./SessionQuerySuggestList";
 import { useSessionQueryAutocomplete } from "../hooks/useSessionQuerySuggestions";
 import { SearchField, SearchGlyph } from "./search/SearchField";
 import { SessionHit } from "./search/SessionHit";
+import { searchSessionMenu } from "../lib/searchSessionMenu";
 import { useRemoteSearch } from "../hooks/useRemoteSearch";
 import { modernButton } from "./ui/modernLook";
 
@@ -208,19 +209,10 @@ export function GlobalSearch() {
     [autocomplete, groupedResults, selectedIndex, router, query, goToFullSearch]
   );
 
-  // One cursor menu for all result rows. The full triage menu (pin, label,
-  // stash…) mutates the inbox-store row, so it needs both proof of ownership
-  // (server-computed isOwn) AND the session present in the store; anything
-  // else gets the read-only foreign menu.
+  // One cursor menu for all result rows (lib/searchSessionMenu).
   const sessionCtxMenu = useContextMenu<{ session: InboxSession; isForeign: boolean; conversationId: string }>();
   const openSessionMenu = (e: React.MouseEvent, row: any) => {
-    const stored = useInboxStore.getState().sessions[row.conversationId];
-    const isForeign = !(row.isOwn === true && stored);
-    sessionCtxMenu.open(e, {
-      session: stored ?? ({ _id: row.conversationId, title: row.title } as InboxSession),
-      isForeign,
-      conversationId: row.conversationId,
-    });
+    sessionCtxMenu.open(e, { ...searchSessionMenu(row), conversationId: row.conversationId });
   };
 
   const isExpanded = isFocused || query.length > 0 || iconOpen;
