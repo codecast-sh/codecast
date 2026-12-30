@@ -251,7 +251,10 @@ A codecast judge is a model call step: one prompt, one answer, no tools.
   address beside its env is asked for the subject right before each review
   starts, since a moment's text waits in the queue and the product may no
   longer let it out. It answers with an env for that one session, or refuses.
-  A refusal ends every queued review of the moment for good and lets go of
+  A review of a judge with a gateway goes only to a machine whose cast says it
+  asks (`asks_gateway` on its claim); it waits in the queue for one otherwise.
+  A refusal ends every review of the moment that waits or runs, on any machine,
+  for good (a machine still running one stops it at its next renewal) and lets go of
   its text and every transcript kept of it, finished reviews' included. It
   holds for every judge's review of the moment claimed with it, one whose own
   gateway let it out included, and the machine keeps it on disk (no
