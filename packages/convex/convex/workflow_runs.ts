@@ -668,9 +668,12 @@ export async function queueRunOnDaemon(
   ctx: Ctx,
   userId: Id<"users">,
   runId: Id<"workflow_runs">,
-  opts: { slug?: string; device?: string; now?: number } = {},
+  opts: { slug?: string; device?: string; now?: number; existingRun?: boolean } = {},
 ): Promise<void> {
   const device = opts.device ?? (await runCheckoutDevice(ctx, userId, runId));
+  // The sticky checkout owner can be reserved even when other machines are open.
+  // Check the resolved destination for new work; an existing run may continue there.
+  if (!opts.existingRun) await refuseNewWorkOn(ctx, userId, device);
   await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "run_workflow",
@@ -1838,7 +1841,7 @@ export async function resumeRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
   if (!(await canCancelRun(ctx, userId, run))) throw new ConvexError("Only the run's owner can resume it");
   if (run.status !== "running" && run.status !== "paused") throw new ConvexError(`The run is ${run.status}: nothing to resume`);
   const now = Date.now();
-  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now });
+  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now, existingRun: true });
   await ctx.db.patch(run._id, { resume_requested_at: now, updated_at: now });
   return { ok: true };
 }
@@ -1860,7 +1863,7 @@ export async function resumeRunAt(ctx: Ctx, _by: Id<"users">, run: Doc<"workflow
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task?.execution_status === "blocked") await patchTask(ctx, task, { execution_status: undefined, execution_concerns: undefined });
   // The machine's daemon takes commands for its own account: the run's, whoever asked for the resume.
-  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now });
+  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now, existingRun: true });
   return { from_start: fromStart };
 }
 
@@ -1938,7 +1941,7 @@ export async function landAgainCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
   if (!device) throw new ConvexError("The machine that built the fix is not known");
   const now = Date.now();
   await ctx.db.patch(run._id, { status: "running", current_node_id: "rebase", fail_reason: undefined, fresh_branch: true, merge_cleared: undefined, resume_requested_at: now, updated_at: now });
-  await queueRunOnDaemon(ctx, run.user_id, run._id, { device, now });
+  await queueRunOnDaemon(ctx, run.user_id, run._id, { device, now, existingRun: true });
   return { ok: true };
 }
 

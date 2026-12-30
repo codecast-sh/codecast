@@ -8,8 +8,9 @@ import { ORIGIN, PATH, RECORDS, setup, TOKEN } from "./recordsMachines.testkit";
 import { drainStartQueue, enqueueStartSession, startQueuedOn } from "./lib/startQueue";
 import { admitSubagent, drainFleet } from "./subagentFleet";
 import { internal } from "./_generated/api";
-import { unplacedRunMachine } from "./workflow_runs";
+import { createRunCore, queueRunOnDaemon, resumeRunCore, unplacedRunMachine } from "./workflow_runs";
 import { queueTrialRun } from "./lineTrial";
+import { startRoleRun } from "./orgLine";
 import { lineHeld, slotRuns } from "./lib/linePlacement";
 import { performMoveSessionToDevice, performReassignToDevice, performReparentSessionToDevice } from "./devices";
 import { performBeginSession, performCreateBatch, performFinishSession } from "./sessionMigrations";
@@ -152,6 +153,42 @@ describe("a new run", () => {
     const sent = await t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).filter((c) => c.command === "run_workflow").map((c) => c.target_device_id));
     expect(sent).toHaveLength(1);
     expect(sent[0]).not.toBe("rec");
+  });
+
+  test("a new role run without a pool cannot inherit its anchor's reserved machine", async () => {
+    const { t, user, livingOn } = await setup();
+    const spawner = await livingOn("rec");
+    await expect(t.run(async (ctx) => {
+      const { run_id } = await createRunCore(ctx, user, { workflow_name: "a-flow", project_path: PATH, spawner_conversation_id: spawner });
+      await queueRunOnDaemon(ctx, user, run_id);
+    })).rejects.toThrow(/reserved for its records/);
+    expect(await runs(t)).toEqual([]);
+    expect(await t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).filter((c) => c.command === "run_workflow"))).toEqual([]);
+  });
+
+  test("startRoleRun without a pool refuses its standing session's records machine", async () => {
+    const { t, user, livingOn } = await setup();
+    const standing = await livingOn("rec");
+    const anchor = await t.run((ctx) => ctx.db.insert("anchors", { scope_type: "user", scope_user_id: user, host_user_id: user, bot_user_id: user, conversation_id: standing, name: "A role", status: "active", created_at: 1 }));
+    await expect(t.run((ctx) => startRoleRun(ctx, { anchor_id: anchor, host_user_id: user }, { slug: "a-flow", goal: "check", now: Date.now() }))).rejects.toThrow(/reserved for its records/);
+    expect(await runs(t)).toEqual([]);
+  });
+
+  test("new role runs still use an open anchor, and existing runs can resume on records machines", async () => {
+    const { t, user, livingOn } = await setup();
+    const spawner = await livingOn("lap");
+    const run = await t.run(async (ctx) => {
+      const { run_id } = await createRunCore(ctx, user, { workflow_name: "a-flow", project_path: PATH, spawner_conversation_id: spawner });
+      await queueRunOnDaemon(ctx, user, run_id);
+      return run_id;
+    });
+    await t.run(async (ctx) => {
+      await ctx.db.patch(run, { status: "paused", runner_device: "rec" });
+      await resumeRunCore(ctx, user, run);
+    });
+    const targets = await t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).filter((c) => c.command === "run_workflow").map((c) => c.target_device_id));
+    expect(targets).toEqual(["lap", "rec"]);
+    await expect(t.run((ctx) => queueRunOnDaemon(ctx, user, run, { device: "rec" }))).rejects.toThrow(/reserved for its records/);
   });
 
   test("a records machine offers no line slot, as a machine held from line runs", () => {
@@ -637,3 +674,26 @@ describe("the last review points", () => {
     expect(msgs.map((m: any) => m.status)).toEqual(["undeliverable"]);
   });
 });
+
+for (const blockedFirst of [false, true]) {
+  test(`a real summary with refusal-like wording survives a claim (previously blocked: ${blockedFirst})`, async () => {
+    const { t, user, livingOn, reserve } = await setup();
+    const elsewhere = await livingOn("lap");
+    const summary = "Not started: laptop is reserved for its records until Friday.\nKeep this run's actual result.";
+    if (!blockedFirst) await reserve("rec", null);
+    const task = await t.run((ctx) => ctx.db.insert("agent_tasks", { user_id: user, title: "a check", prompt: "look", schedule_type: "recurring", mode: "apply", status: "scheduled", retry_count: 0, run_count: 1, created_at: 1, run_at: 1, created_device_id: "rec", created_by_conversation_id: elsewhere, last_run_summary: summary }));
+    const claim = () => t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: task, daemon_id: "d1" });
+    if (blockedFirst) {
+      expect(await claim()).toBeNull();
+      expect((await t.run((ctx) => ctx.db.get(task)))?.last_run_summary).toEndWith(`\n${summary}`);
+      await reserve("rec", "records, another reason");
+      expect(await claim()).toBeNull();
+      expect((await t.run((ctx) => ctx.db.get(task)))?.last_run_summary).toEndWith(`\n${summary}`);
+      await reserve("rec", null);
+    }
+    expect(await claim()).toMatchObject({ status: "running", last_run_summary: summary });
+    const row = await t.run((ctx) => ctx.db.get(task));
+    expect(row?.last_run_summary).toBe(summary);
+    expect(row?.records_refusal_line).toBeUndefined();
+  });
+}

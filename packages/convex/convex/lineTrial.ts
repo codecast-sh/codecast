@@ -2106,7 +2106,7 @@ export const rebuildForCli = mutation({
     const graph = current && current.workflow_id !== run.workflow_id ? { workflow_id: current.workflow_id, workflow_name: current.workflow_name } : {};
     await restartRunFresh(ctx, run._id, graph, args.from ?? "fresh", now);
     await ctx.db.patch(row._id, { rebuild_at: now, updated_at: now });
-    await queueRunOnDaemon(ctx as any, userId, run._id, { device: run.runner_device, now });
+    await queueRunOnDaemon(ctx as any, userId, run._id, { device: run.runner_device, now, existingRun: true });
     return { short_id: row.short_id, run_id: run._id, stale: stale.detail };
   },
 });

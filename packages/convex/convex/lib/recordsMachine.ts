@@ -14,7 +14,7 @@ type DeviceRow = { device_id?: string; label?: string | null; reserved_for?: str
 /** Why `device` takes no new work, or null when it may. */
 export function recordsRefusal(device: DeviceRow): string | null {
   if (!device || !isRecordsReservation(device)) return null;
-  // One line, whatever the name and the purpose hold: a trigger's summary finds it again by that line (withoutRefusal).
+  // Keep the refusal one line, whatever the name and purpose hold.
   const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
   const name = oneLine(device.label || device.device_id || "This machine");
   return `${name} is reserved for its records (${oneLine(device.reserved_for!)}) and takes no new work. Choose another machine with --device <another machine>.`;
@@ -35,20 +35,15 @@ export async function refuseNewWorkOn(ctx: Ctx, userId: Id<"users">, deviceId: s
   if (refusal) throw new RecordsRefusal(what ? `${what} did not start: ${refusal}` : refusal);
 }
 
-/**
- * A trigger's last_run_summary with `refusal` as its first line, in front of the summary its last real run left, which
- * the next run reads (triggerFrame). A new refusal replaces only that line; withoutRefusal takes it off again.
- */
-export function withRefusal(summary: string | undefined, refusal: string): string {
-  const kept = withoutRefusal(summary);
+/** Replace only the exact prefix previously written by the server, never summary prose matching a pattern. */
+export function withRefusal(summary: string | undefined, refusal: string, previous?: string): string {
+  const kept = withoutRefusal(summary, previous);
   return kept ? `${refusal}\n${kept}` : refusal;
 }
-const REFUSAL_LINE = /^Not started: .* is reserved for its records .*$/;
-export function withoutRefusal(summary: string | undefined): string | undefined {
-  if (!summary) return summary;
-  const nl = summary.indexOf("\n");
-  if (!REFUSAL_LINE.test(nl < 0 ? summary : summary.slice(0, nl))) return summary;
-  return nl < 0 ? undefined : summary.slice(nl + 1);
+export function withoutRefusal(summary: string | undefined, previous?: string): string | undefined {
+  if (!previous || !summary) return summary;
+  if (summary === previous) return undefined;
+  return summary.startsWith(`${previous}\n`) ? summary.slice(previous.length + 1) : summary;
 }
 
 /**
