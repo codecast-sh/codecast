@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
-import { QUEUE_ENTRY_MAX_AGE_MS, SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
+import { HELD_RECHECK_MS, QUEUE_ENTRY_MAX_AGE_MS, SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 
 import { waitingForRestart } from "./ccFleetState.js";
 
@@ -27,6 +27,8 @@ function host(file?: string) {
   const state = {
     now: 1_800_000_000_000,
     parks: new Map<string, SwitchPark>(),
+    held: new Set<string>(),
+    restarts: [] as string[],
     memoryAvailable: 40 * GB,
     sent: [] as string[],
     startedAt: [] as number[],
@@ -38,6 +40,7 @@ function host(file?: string) {
     deviceId: () => "mac",
     sample: async (): Promise<QueueSample> => ({ at: state.now, memoryTotal: 64 * GB, memoryAvailable: state.memoryAvailable, memoryAvailableIsEstimate: false, pressure: "normal" }),
     parkOf: (id) => state.parks.get(id) ?? { owed: true, mark: `limit:${id}` },
+    restart: async (id) => { state.restarts.push(id); return state.held.has(id) ? "local-timer" : null; },
     enqueue: async (id) => { state.sent.push(id); state.startedAt.push(state.now); state.memoryAvailable -= state.perResume; return true; },
     log: () => {},
     file,
@@ -163,6 +166,40 @@ test("short memory holds the queue until room comes back", async () => {
   expect(await q.drain()).toBe(0);
   h.state.memoryAvailable = 40 * GB;
   expect(await q.drain()).toBe(1);
+});
+
+test("a held session never blocks the others, survives a daemon restart, and is continued only after its process stops", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "switch-continues-held-"));
+  try {
+    const h = host(path.join(dir, "queue.json"));
+    h.state.held.add("a");
+    h.make().offer([{ ...offers(["a"])[0], held: true }, ...offers(["b"])]);
+    const q = h.make();
+    expect(await q.drain()).toBe(1);
+    expect(h.state.sent).toEqual(["b"]);
+    expect(h.state.restarts).toEqual([]);
+    await tick(h, q, 3 * HELD_RECHECK_MS);
+    // Asked once per recheck, not on every drain.
+    expect(h.state.restarts).toEqual(["a", "a", "a"]);
+    expect(h.state.sent).toEqual(["b"]);
+    expect(q.waiting).toEqual(["a"]);
+    h.state.held.clear();
+    await tick(h, q, HELD_RECHECK_MS);
+    expect(h.state.sent).toEqual(["b", "a"]);
+    expect(q.waiting).toEqual([]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a held session that finished by itself is left alone", async () => {
+  const h = host();
+  const q = h.make();
+  q.offer([{ ...offers(["a"])[0], held: true }]);
+  h.state.parks.set("a", { owed: false, why: "turn finished" });
+  await tick(h, q, HELD_RECHECK_MS);
+  expect(h.state.restarts).toEqual([]);
+  expect(q.waiting).toEqual([]);
 });
 
 // The daemon's reader for a switched session (daemon.ts switchParkOf), run on real transcripts.

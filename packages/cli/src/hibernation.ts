@@ -207,6 +207,8 @@ export function hibernationPolicyFor(knobs: HibernationKnobs | null | undefined,
 
 /** Where a pass finds its candidates and how it parks one: tmux panes, or the hosts the Claude SDK backend runs. */
 export type HibernationSource<Io> = {
+  /** Independent SDK hosts may check work in parallel. Pane parks stay serial. */
+  concurrency?: number;
   /** The pass line's name in reaper.log. */
   name: string;
   /** Null when the source cannot answer (tmux unreachable): no facts, so nothing is parked. */
@@ -228,6 +230,10 @@ export function sdkHibernationPolicy(policy: HibernationPolicy): HibernationPoli
   const sdkBarRules = (policy.sdkIdleMs ?? 0) > 0 && (policy.sdkIdleMs ?? 0) <= (policy.strainIdleMs || Infinity);
   return {
     ...policy,
+    // SDK hosts accumulate much faster than terminal panes. The daemon
+    // limits concurrent checks. Keep explicit park requests on their own
+    // smaller budget because they already repeat the pass.
+    maxPerPass: sdkBarRules && policy.strainReason !== "requested" ? 32 : policy.maxPerPass,
     strainIdleMs: bars.length ? Math.min(...bars) : 0,
     strainReason: sdkBarRules ? "sdk-idle" : policy.strainReason,
   };
@@ -538,6 +544,8 @@ export function strainChangeLine(strained: string | null, bar: number): string {
 
 /** The facts the gates read. The daemon's HibernationPassIo extends it. */
 export type HibernationGateIo = {
+  /** A host can take ownership of an exact, confirmed one-shot timer. */
+  acceptLoop?(loop: import("@codecast/shared/contracts").LoopState): boolean;
   askSidecarMtimeMs(sessionId: string): Promise<number | null>;
   transcriptLastRealMs(sessionId: string): Promise<number | null>;
   lifecycle(conversationId: string, sessionId: string): Promise<ConversationLifecycle | null>;
@@ -618,7 +626,9 @@ export async function hibernationRefusalReason(cand: HibernationCandidate, io: H
   // kills it, and nothing resumes a parked session when it comes due, so the
   // loop would silently stop. A server too old to say counts as unknown.
   if (lifecycle.loopState === undefined) return "lifecycle-degraded";
-  if (lifecycle.loopState && isLoopFresh(lifecycle.loopState, io.now())) return "loop-armed";
+  if (lifecycle.loopState && isLoopFresh(lifecycle.loopState, io.now())) {
+    if (!io.acceptLoop?.(lifecycle.loopState)) return "loop-armed";
+  }
   // A borrowed process means the pane belongs to a parent. Killing the tree
   // would kill the parent on the child's behalf.
   if (!await io.canReapPidTree(cand.sessionId)) return "borrowed-process";

@@ -5,11 +5,13 @@
 // the real SDK against the replaying fake claude (claudeSdk/testing/fakeClaude.ts).
 
 import { afterEach, expect, test } from "bun:test";
+import { deviceId } from "./remote/device.js";
+import { LoopTransfers } from "./loopTransfer.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   clearHibernationPark, flushHibernationStamps, hibernateSessionNow, noteSdkResume, publishHookStatus, resetHibernationRefusalsForTests,
-  runHibernationPass, sdkHostStopped, sessionParkStateForTests, setClaudeSdkBackendForTests, setSyncServiceForTests,
+  parkLimitedHosts, restartForAccountSwitch, runHibernationPass, sdkHostStopped, sessionParkStateForTests, setClaudeSdkBackendForTests, setSyncServiceForTests,
   type HibernationPassIo,
 } from "./daemon.js";
 import { DEFAULT_SDK_IDLE_PARK_MS, HIBERNATE_RESUME_GRACE_MS, expectHibernationExit, hibernationPolicyFor, sdkHostedSessions } from "./hibernation.js";
@@ -28,7 +30,7 @@ afterEach(async () => {
 });
 
 function fixture(world: FakeWorld) {
-  const conv = "conv-sdk-park";
+  const conv = "conv-sdk-park-" + world.spec().sessionId;
   const sessionId = world.spec().sessionId;
   const writes: Array<{ status: unknown; hibernatedAt: unknown }> = [];
   const completed: string[] = [];
@@ -36,6 +38,7 @@ function fixture(world: FakeWorld) {
     updateSessionAgentStatus: async (...args: unknown[]) => { writes.push({ status: args[1], hibernatedAt: args[6] }); return true; },
     markSessionCompleted: async (id: string) => { completed.push(id); },
     cancelPermissionRequest: async () => true,
+    resetInjectedMessages: async () => {},
   } as unknown as SyncService;
   const turnsEnded: number[] = [];
   // The daemon's own handlers where the test can reach them: the host's
@@ -92,12 +95,15 @@ function fixture(world: FakeWorld) {
   const hostPid = () => readHostState(sessionId, world.hostDir)?.pid;
   // The host by its pid and its own spec file, so a reused pid never reads as the host.
   const hostAlive = (pid: number | undefined) => hostProcessAlive(pid, sessionId, world.hostDir);
-  return { conv, sessionId, backend, io, writes, completed, turnsEnded, hostPid, hostAlive, hibernate: () => hibernateSessionNow(sessionId, undefined, io) };
+  return { conv, sessionId, backend, io, transcript, writes, completed, turnsEnded, hostPid, hostAlive, hibernate: () => hibernateSessionNow(sessionId, undefined, io) };
 }
 
 async function idleAfterTurn(f: ReturnType<typeof fixture>, n: number) {
   await until(() => f.turnsEnded.length >= n, 240_000, `turn ${n} end`);
-  await until(() => sessionParkStateForTests(f.sessionId).status === "idle", 30_000, "idle status");
+  await until(() => {
+    const host = f.backend.hostSnapshot(f.conv);
+    return sessionParkStateForTests(f.sessionId).status === "idle" && host?.status === "idle" && !host.pending.length;
+  }, 30_000, "host idle after turn");
 }
 
 test("cast hibernate parks an SDK-hosted session, and a send and cast wake each bring it back", async () => {
@@ -178,6 +184,21 @@ test("the idle pass parks an SDK-hosted session silent past the SDK bar, its who
   expect(await pass(86_400_000, { deliveryActive: () => true })).toBe(0);
   expect(f.backend.isRunning(f.conv)).toBe(true);
   resetHibernationRefusalsForTests();
+
+  // The server still reports no loop. The host has already armed one.
+  const timer = (id: string, input: object) => fs.appendFileSync(f.transcript, JSON.stringify({
+    type: "assistant", sessionId: f.sessionId, timestamp: new Date().toISOString(),
+    message: { content: [{ type: "tool_use", id, name: "ScheduleWakeup", input }] },
+  }) + "\n");
+  timer("arm", { delaySeconds: 3600 });
+  expect(await pass(DEFAULT_SDK_IDLE_PARK_MS)).toBe(0);
+  expect(await f.hostAlive(f.hostPid())).toBe(true);
+  resetHibernationRefusalsForTests();
+  timer("stop", { stop: true });
+  fs.appendFileSync(f.transcript, JSON.stringify({
+    type: "user", sessionId: f.sessionId,
+    message: { content: [{ type: "tool_result", tool_use_id: "stop", content: "stopped" }] },
+  }) + "\n");
 
   const host = f.hostPid()!;
   const tree = descendantRows(await snapshotProcessTableAsync(), host);
@@ -269,3 +290,110 @@ for (const parked of [false, true]) test(`a host's stop during its park is ${par
     await until(() => writes.includes("stopped"), 10_000, "the held stop written");
   }
 }, 60_000);
+
+
+test("an acknowledged timer survives a host stop, a failed transfer and a daemon restart", async () => {
+  const world = fakeWorld(["text", "text"]);
+  const f = fixture(world);
+  const prompt = "Reply with exactly the word pong and nothing else.";
+  await f.backend.start(f.conv, world.spec({ conversationId: f.conv }));
+  await f.backend.deliver(f.conv, "m1", prompt);
+  await idleAfterTurn(f, 1);
+  const pid = f.hostPid()!;
+  const now = Date.now();
+  const loop = { status: "armed" as const, armed_at: now, event_at: now, wakeup_at: now + 1800000, prompt };
+  for (const [type, block] of [
+    ["assistant", { type: "tool_use", id: "timer", name: "ScheduleWakeup", input: { delaySeconds: 1800, prompt } }],
+    ["user", { type: "tool_result", tool_use_id: "timer", content: "scheduled" }],
+  ]) fs.appendFileSync(f.transcript, JSON.stringify({ type, sessionId: f.sessionId,
+    timestamp: new Date(now).toISOString(), message: { content: [block] } }) + "\n");
+  let ready = false, online = false, delivered = 0;
+  const dir = path.join(world.dir, "journal");
+  const journal = (destination = dir) => new LoopTransfers(destination, async (ticket, probe) => {
+    expect(ticket.wakeup_at).toBe(loop.wakeup_at);
+    if (probe) return ready ? "ready" : "stale";
+    if (!online) throw new Error("offline");
+    delivered++;
+    return "scheduled";
+  }, async () => f.hostAlive(pid));
+  const park = (transfers = journal(), state = loop) => hibernateSessionNow(f.sessionId, f.conv, {
+    ...f.io, transfers, lifecycle: async () => ({ ...life, loopState: state }),
+  });
+  expect((await park()).error).toContain("loop-not-accepted");
+  ready = true;
+  expect((await park(journal(), { ...loop, prompt: "changed" })).error).toContain("local-timer");
+  expect((await park(journal(f.transcript))).error).toBeTruthy();
+  expect(await f.hostAlive(pid)).toBe(true);
+  expect(await park()).toEqual({ result: "hibernated" });
+  expect(await f.hostAlive(pid)).toBe(false);
+  const errors: string[] = [];
+  await journal().drain(e => errors.push(e));
+  expect(errors.join()).toContain("offline");
+  online = true;
+  await journal().drain(e => errors.push(e));
+  await journal().drain(e => errors.push(e));
+  expect(delivered).toBe(1);
+  await f.backend.deliver(f.conv, "timer", prompt);
+  await idleAfterTurn(f, 2);
+  expect(world.fakeLog().filter(l => l.startsWith("spawn ")).at(-1)).toContain("--resume=");
+}, T);
+
+
+test("a fresh limit parks only after server confirmation, then resumes on delivery", async () => {
+  const world = fakeWorld(["limit", "text"]);
+  const f = fixture(world);
+  const prompt = "Reply with exactly the word pong and nothing else.";
+  await f.backend.start(f.conv, world.spec({ conversationId: f.conv }));
+  await f.backend.deliver(f.conv, "m1", prompt);
+  await idleAfterTurn(f, 1);
+  const at = f.backend.hostSnapshot(f.conv)!.lastError!.at;
+  const io = { ...f.io, now: () => at + 61000, policy: () => hibernationPolicyFor({}, null, Date.now()),
+    lifecycle: async () => ({ ...life, limitedSession: { session: f.sessionId, device: deviceId() } }) };
+  expect(await parkLimitedHosts({ ...io, now: () => at + 50000 })).toBe(0);
+  expect(await parkLimitedHosts({ ...io, lifecycle: async () => life })).toBe(0);
+  expect(await parkLimitedHosts({ ...io, deliveryActive: () => true })).toBe(0);
+  expect(await parkLimitedHosts({ ...io, policy: () => ({ ...io.policy(), dryRun: true }) })).toBe(0);
+  expect(await parkLimitedHosts(io)).toBe(1);
+  expect(f.completed).toEqual([]);
+  await f.backend.deliver(f.conv, "m2", prompt);
+  await idleAfterTurn(f, 2);
+  expect(world.fakeLog().filter(l => l.startsWith("spawn ")).at(-1)).toContain("--resume=");
+}, T);
+
+
+test("an account switch restarts a limited session whatever its inbox says, and keeps one whose timer nobody can take over", async () => {
+  const world = fakeWorld(["limit", "text", "text"]);
+  const f = fixture(world);
+  const prompt = "Reply with exactly the word pong and nothing else.";
+  await f.backend.start(f.conv, world.spec({ conversationId: f.conv }));
+  await f.backend.deliver(f.conv, "m1", prompt);
+  await idleAfterTurn(f, 1);
+  // Just resumed, pinned and with a message waiting: each refuses an idle park, none is work a restart cuts.
+  noteSdkResume(f.sessionId);
+  const watched = { ...life, inboxPinnedAt: 1, hasPendingMessages: true };
+  const first = f.hostPid();
+  expect(await hibernateSessionNow(f.sessionId, f.conv, { ...f.io, lifecycle: async () => watched })).toMatchObject({ error: expect.stringContaining("not parked") });
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, f.io)).toEqual({ stopped: true });
+  expect(await f.hostAlive(first)).toBe(false);
+  await f.backend.deliver(f.conv, "m2", prompt);
+  await idleAfterTurn(f, 2);
+
+  const now = Date.now();
+  const loop = { status: "armed" as const, armed_at: now, event_at: now, wakeup_at: now + 1_800_000, prompt };
+  for (const [type, block] of [
+    ["assistant", { type: "tool_use", id: "timer", name: "ScheduleWakeup", input: { delaySeconds: 1800, prompt } }],
+    ["user", { type: "tool_result", tool_use_id: "timer", content: "scheduled" }],
+  ]) fs.appendFileSync(f.transcript, JSON.stringify({ type, sessionId: f.sessionId,
+    timestamp: new Date(now).toISOString(), message: { content: [block] } }) + "\n");
+  let ready = false;
+  const second = f.hostPid();
+  const io = { ...f.io, lifecycle: async () => ({ ...watched, loopState: loop }),
+    transfers: new LoopTransfers(path.join(world.dir, "journal"), async () => ready ? "ready" : "stale", async () => f.hostAlive(second)) };
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, io)).toEqual({ stopped: false, held: "loop-not-accepted" });
+  expect(await f.hostAlive(second)).toBe(true);
+  // Once the server takes the timer, the pinned session moves with it.
+  ready = true;
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, io)).toEqual({ stopped: true });
+  expect(await f.hostAlive(second)).toBe(false);
+  expect(fs.readdirSync(path.join(world.dir, "journal"))).toHaveLength(1);
+}, T);

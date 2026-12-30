@@ -244,6 +244,7 @@ export interface ConversationLifecycle {
   agentType?: string | null;
   /** Its /loop state; undefined on the status fallback or from an older server. */
   loopState?: LoopState | null;
+  limitedSession?: { session?: string; device?: string } | null;
   /** True only when the hide fields were actually fetched (source === "lifecycle"). */
   hideStateKnown: boolean;
   source: "lifecycle" | "status-fallback";
@@ -780,6 +781,11 @@ export class SyncService {
       api_token: this.apiToken,
     });
     return queued === null || queued === undefined ? null : String(queued);
+  }
+
+  /** Hand a parked session's armed wakeup to the server's scheduler. A probe only asks whether it would be taken. */
+  transferLoop(ticket: import("./loopTransfer.js").LoopTicket, probe: boolean): Promise<"ready" | "scheduled" | "stale"> {
+    return this.mutate("pendingMessages:transferLoop", { ...ticket, probe, api_token: this.apiToken });
   }
 
   // After this (primary) daemon pushes a CHANGED credential to the remote
@@ -2055,6 +2061,7 @@ export class SyncService {
             hasPendingMessages: res.has_pending_messages ?? undefined,
             agentType: res.agent_type ?? null,
             loopState: res.loop_state,
+            limitedSession: res.limited_session,
             hideStateKnown: true,
             source: "lifecycle",
           };
