@@ -13,7 +13,7 @@ import { myMembership } from "../../lib/teamMachines";
 import { AssistantIntro } from "../AssistantIntro";
 import { LANE_COPY } from "../simple/lane";
 import { useReviewComposer } from "../reviewContext";
-import { useRef, useState, useMemo, useCallback, Fragment } from "react";
+import { useRef, useState, useMemo, useCallback, Fragment, type ReactNode } from "react";
 import { useNewSessionChords } from "../../hooks/useNewSessionChords";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { isMac } from "../../shortcuts";
@@ -46,7 +46,7 @@ import { useConvex, useConvexAuth } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { buildProjectPathOptions, inferHomeDir, resolveCustomPath, displayPath, inferProjectBase, isExplicitPath, type ProjectPathOption } from "../../lib/utils";
 import { createProjectFolder, useDirListing, useDirSearch } from "../../lib/fsBrowse";
-import { CollabComposer } from "../CollabComposer";
+import { CollabComposer, type TeammateBox } from "../CollabComposer";
 import { ComposerAttachButton } from "../chat/ComposerAttachButton";
 import { useInboxStore, isConvexId, convBucketMap, type BucketItem, resolveCloudStartFrom } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
@@ -1549,23 +1549,25 @@ function GuestJoinCTA() {
 
 // Isolated component: keeps useConvexAuth() out of ConversationView's render
 // scope so auth-context re-renders don't cascade through the tooltip ref chain.
-export function NonOwnerMessageInput({ conversation, onForkReply, autoFocusInput, onPopulateInput }: {
+export function NonOwnerMessageInput({ conversation, onForkReply, autoFocusInput, onPopulateInput, renderInput }: {
   conversation: ConversationData;
   onForkReply?: (content: string) => void;
   autoFocusInput?: boolean;
   onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>;
+  /** The session's own input box, for a viewer who may send. */
+  renderInput: (box: TeammateBox) => ReactNode;
 }) {
   const { isAuthenticated, isLoading } = useConvexAuth();
   if (!isAuthenticated && !isLoading) return <GuestJoinCTA />;
-  // Signed-in non-owner: a grant-aware composer that can co-write, request send
-  // access, send into the live session once granted, or fork as a fallback
-  // when the viewer may fork (owner or team access, not a share link).
+  // Signed in: the session's own box for whoever may send into it, else a
+  // small one to co-write, ask for send access, or fork.
   return (
     <CollabComposer
       conversation={conversation}
       onForkReply={onForkReply}
       autoFocusInput={autoFocusInput}
       onPopulateInput={onPopulateInput}
+      renderInput={renderInput}
     />
   );
 }

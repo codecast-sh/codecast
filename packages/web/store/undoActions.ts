@@ -5,6 +5,7 @@
 // grouping that makes a multi-row gesture one undo.
 import { askRetireInstead } from "../lib/seatKill";
 import { soundDormant } from "../lib/sounds";
+import { isSessionPinned, toggleSessionPin } from "../lib/sessionPins";
 import { isFavoriteInStore, useInboxStore, type InboxSession } from "./inboxStore";
 import type { UserRest } from "@codecast/shared/contracts";
 import { withCloseAdvice, type PendingCloseAdvice } from "../lib/closeAdviceBar";
@@ -267,7 +268,7 @@ registerUndoRevert("sessions", (rows) => {
 export type SessionToggle = "pin" | "favorite";
 
 const toggleIsOn = (state: any, id: string, kind: SessionToggle) =>
-  kind === "pin" ? !!state.sessions[id]?.is_pinned : isFavoriteInStore(state, id);
+  kind === "pin" ? isSessionPinned(state, id) : isFavoriteInStore(state, id);
 
 /**
  * Pin or favorite a selection the way its first row goes, so a mixed
@@ -285,7 +286,7 @@ export function toggleSessionsLikeFirst(ids: string[], kind: SessionToggle): voi
   const confirm = kind === "pin" ? `${verb}${many}` : on ? `Removed${many} from favorites` : `Added${many} to favorites`;
   gestureToast(confirm, () =>
     undoAsOne((entries) => `${verb} ${counted(entries.length, "session")}`, () => {
-      for (const id of changing) kind === "pin" ? state.pinSession(id) : state.toggleFavorite(id);
+      for (const id of changing) kind === "pin" ? toggleSessionPin(id) : state.toggleFavorite(id);
     }),
   );
 }

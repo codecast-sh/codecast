@@ -9,6 +9,7 @@
 import type { CellChange, Invocation, UndoCtx, UndoSpec } from "@platform/engine";
 import { isClosePatch, isDimmed, type UserRest } from "@codecast/shared/contracts";
 import type { UndoPolicy } from "../policy";
+import { inboxPinned } from "../../../lib/liveEntities";
 import { counted, quoted, sessionTitle } from "../labels";
 import { keepConversationRows } from "../thinConversation";
 
@@ -165,7 +166,7 @@ export const SESSIONS_UNDO_POLICY: UndoPolicy = {
       toast: true,
     },
   },
-  pinSession: onSession((ctx) => (ctx.before?.sessions?.[ctx.args[0] as string]?.is_pinned ? "Unpinned" : "Pinned")),
+  pinSession: onSession((ctx) => (inboxPinned(ctx.before, ctx.args[0] as string) ? "Unpinned" : "Pinned")),
   snoozeSession: onSession("Snoozed"),
   wakeSnoozedSession: onSession("Woke"),
   renameSession: {

@@ -33,16 +33,17 @@ export function ConversationHeaderTitle({
   text,
   lead,
   tooltip,
-  onDoubleClick,
+  onRename,
 }: {
   text: ReactNode;
   /** The session's mark, ahead of the title (SessionMark). */
   lead?: ReactNode;
   tooltip?: string;
-  onDoubleClick?: () => void;
+  /** Present when the viewer may rename the session: click the title to edit it. */
+  onRename?: () => void;
 }) {
   const title = (
-    <h1 data-cc-conv-title className="cc-panel__title truncate flex-1 min-w-0 cursor-default" title={tooltip} onDoubleClick={onDoubleClick}>
+    <h1 data-cc-conv-title className={`cc-panel__title truncate flex-1 min-w-0 ${onRename ? "cursor-text rounded-[4px] hover:bg-sol-bg-alt" : "cursor-default"}`} title={tooltip} onClick={onRename} data-title-rename={onRename ? "" : undefined}>
       {text}
     </h1>
   );
